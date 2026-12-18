@@ -13,14 +13,22 @@ stays import-cycle free.
 """
 from __future__ import annotations
 
+import os
 from typing import Iterable
 
 # Soft cap on tools expanded from a single enable_tools call (and overall expansion).
 CATEGORY_EXPAND_CAP = 72
 
-# Human history APIs remain registered, but agent writers are always refused.
-# Keep them out of every agent discovery/loading path, including family expansion.
-AGENT_DENIED_TOOLS: frozenset[str] = frozenset({"undo", "redo"})
+# Read once at worker startup. Changing models or prompts within a conversation
+# must not change the tool prefix. Explicit MCP clients retain the old methods.
+LEGACY_ASCII_VIEWS = os.environ.get("CHUDWARE_LEGACY_ASCII", "").strip() == "1"
+ASCII_VIEW_TOOLS = frozenset({
+    "render_ascii", "render_sketch_ascii", "render_board_ascii",
+    "render_schematic_ascii", "render_sim_ascii", "apply_ascii_edits",
+})
+AGENT_DENIED_TOOLS = frozenset({"undo", "redo"}) | (
+    frozenset() if LEGACY_ASCII_VIEWS else ASCII_VIEW_TOOLS
+)
 
 # Meta-tools the model uses to request more surface area. Always allowed.
 META_TOOLS: frozenset[str] = frozenset({
@@ -90,7 +98,6 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "sketch_fully_define",
         "sketch_preview_text",
         "render_sketch",
-        "render_sketch_ascii",
         "convert_face_to_sketch",
         "project_into_sketch",
         "suggest_dimension_scheme",
@@ -138,7 +145,6 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "contact_sheet",
         "render_part",
         "render_views",
-        "render_ascii",
         "wall_thickness",
         "find_stress_risers",
         "eval_curvature",
@@ -220,6 +226,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "eval_curvature",
         "eval_geometry_analysis",
         "fea_probe",
+        "fea_linearize",
         "run_fea_static",
         "run_fea_convergence",
         "run_fea_adaptive",
@@ -230,6 +237,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
     "sim": [
         "find_stress_risers",
         "fea_probe",
+        "fea_linearize",
         "run_fea_static",
         "run_fea_modal",
         "run_fea_frequency_response",
@@ -293,6 +301,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "cam_simulate",
         "cam_post",
         "cam_setup_sheet",
+        "cam_nest",
         "cam_tool_import",
         "feeds_speeds",
         "cam_audit",
@@ -324,7 +333,6 @@ CATEGORY_PACKS: dict[str, list[str]] = {
     # board layout, SI/PI, thermal, power, and antennas. Keep it under the 64-tool category
     # cap so no promised tool is silently trimmed.
     "ecad": [
-        "apply_ascii_edits",
         "board_from_schematic",
         "describe_board",
         "ecad_add_power",
@@ -388,7 +396,6 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "ecad_wire",
         "heatsink_select",
         "power_budget",
-        "render_schematic_ascii",
     ],
     "harness": [
         "harness_new", "harness_add_connector", "harness_add_wire", "harness_connect",
@@ -839,6 +846,11 @@ CATEGORY_PACKS: dict[str, list[str]] = {
     ],
 }
 
+if LEGACY_ASCII_VIEWS:
+    CATEGORY_PACKS["sketch"].append("render_sketch_ascii")
+    CATEGORY_PACKS["inspect"].append("render_ascii")
+    CATEGORY_PACKS["ecad"].extend(["apply_ascii_edits", "render_schematic_ascii"])
+
 _CATEGORY_DESCS: dict[str, str] = {
     "modeling": "Part/assembly geometry: add_features ops, new/save/export docs",
     "sketch": "2D sketch health, constraints, project/convert faces",
@@ -1088,7 +1100,7 @@ _MENU_GROUPS: tuple[_MenuGroup, ...] = (
                 "doc_diff_tool", "engine_profile", "engine_profile_tree",
                 "describe_", "apply_ascii_edits", "show_in_app", "get_job", "wait_job",
                 "list_artifacts"),
-               "Render/inspect views, health/DFM/overlap checks, describers, ASCII views"),
+               "Annotated screenshots, close-ups, sections, health, DFM and overlap checks"),
     _MenuGroup("plm", ("cad",), ("plm_graph_",),
                "Vault items, checkpoints/rollback, release, product graph, live collab, Box"),
     _MenuGroup("plm", ("plm",), (), ""),

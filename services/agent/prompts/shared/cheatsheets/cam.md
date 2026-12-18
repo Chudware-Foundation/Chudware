@@ -23,4 +23,4 @@ WCS / SETUP:
 RULES:
   feeds/speeds from tables, not memory
   cam_generate → cam_simulate MUST be clean before cam_post
-  never invent tool diameters — cam_add_tool / cam_tool_types
+  never invent tool diameters — cam_library_search → cam_library_apply, else cam_add_tool / cam_tool_types

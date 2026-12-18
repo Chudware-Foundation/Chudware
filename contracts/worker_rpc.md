@@ -36,6 +36,7 @@ for, and shows the repair-runtime flow. Workers tolerate unknown OPTIONAL params
 | `doc_list` (appended 2026-09-30) | each row also carries `native_source_path` (abs `.step+` or `null`) — the native file a `doc_open(detach_path=true)` session was loaded from (agent `import_part` of a `.step+`). While that session is unedited (`revision == 0`, not dirty) and the file exists, `reproducible_from` lists it, so the same skip/close rules apply. After edits, automatic and bare saves write back to `native_source_path` instead of minting `<project>/<name>.step+`; an explicit save path still wins, and hostd recovery-snapshot sources are never used as that destination |
 | `doc_open` (appended 2026-11-01) | `{path, detach_path: true, recovered: true}` opens a hostd recovery-tier artifact as unsaved work: the session starts `dirty` and carries no `native_source_path` (the artifact is deleted right after), so autosave, the GUI quit prompt and doc-GC retirement keep protecting it until it is saved or discarded |
 | `doc_open` (appended 2026-11-07) | optional `display_quality: "draft"\|"standard"\|"fine"` opens a native session at that display tier (absent = engine default; unknown → `invalid_op`), so a build cache saved at the caller's tier is served warm instead of re-tiered by a follow-up `doc_set_display_quality`. The response carries the session's `display_quality`. `doc_set_display_quality` at the session's current tier keeps its compile and caches |
+| `doc_open` / `import_file` (appended 2026-12-17) | optional `with_exact` (default `true`): `false` omits the `exact` B-rep statistics from the reply, as on `doc_apply_ops` (doc_ops.md §1); the GUI passes `false`. A `.step+` build cache stores `exact` in its saved reply only when the saving build had already computed it, so a warm open that wants `exact` computes it from the hydrated bodies when the file has none |
 | `doc_apply_ops` | doc_ops §1 envelope → ops-response (incl. `owner_map`) |
 | `doc_undo` / `doc_redo` | `{doc_id}` → ops-response |
 | `doc_tree` | `{doc_id}` → `{revision, tree, owner_map}` (no rebuild; uses the last build) |
@@ -602,7 +603,7 @@ against the native and Python implementations on 2026-08-15.
 |---|---|
 | `ping` | → `{pong: true, protocol: 2, sim: true}` |
 | `sim_mesh` | `{step_path, fineness?: 0..1, density?: 0..1 (legacy alias), order?\|mesh_order?, curvature?, curv_elems_per_circle?, target_size_mm?, min_size_mm?, max_size_mm?, optimize?, mesher_backend?: "netgen"\|"polymesh" (default "netgen"), structured?\|mesh_type?: "hex", auto_type?, quad_surface?, fallback_to_tet?, thin_wall_layers?}` → `{ok, points:[…], tets:[…], char_len_mm, n_nodes, n_elems, nodes_per_elem, min_tet_volume_mm3, max_tet_edge_ratio, aspect_min, aspect_avg, aspect_max, jacobian_min, pct_poor, aspect_hist:[…], mesh_type_used, note, mesher_backend}`. There is no `mesh_path`. Requesting `"polymesh"` when the build lacks `CHUDWARE_WITH_POLYMESH` returns `{ok:false,error}`. |
-| `sim_run_static` | `{study}` where `study` carries `step_path` or inline `points`/`tets`, material, fixtures, loads, mesh options, and optional `mesher_backend: "netgen"\|"polymesh"` → `{ok, displacement:[…], disp_magnitude:[…], von_mises:[…], principal1:[…], principal3:[…], max_shear:[…], stress_xx:[…], stress_yy:[…], stress_zz:[…], n_dof, n_nodes, n_elems, mesh_type_used, summary:{max_von_mises_mpa,max_disp_mm,min_fos,max_principal_mpa,min_principal_mpa,max_shear_mpa,min_fos_tresca,min_fos_rankine,max_tresca_mpa,max_abs_principal_mpa}, solver_notes:[…], cache_hit, cache_reason, input_hash, overlay_aicm?}`. `overlay_aicm` is best-effort for STEP-backed solves; there is no `results_npz`. |
+| `sim_run_static` | `{study}` where `study` carries `step_path` or inline `points`/`tets`, material, fixtures, loads, mesh options, and optional `mesher_backend: "netgen"\|"polymesh"` → `{ok, displacement:[…], disp_magnitude:[…], von_mises:[…], principal1:[…], principal3:[…], max_shear:[…], stress_xx:[…], stress_yy:[…], stress_zz:[…], stress_xy:[…], stress_yz:[…], stress_xz:[…], n_dof, n_nodes, n_elems, mesh_type_used, summary:{max_von_mises_mpa,max_disp_mm,min_fos,max_principal_mpa,min_principal_mpa,max_shear_mpa,min_fos_tresca,min_fos_rankine,max_tresca_mpa,max_abs_principal_mpa}, solver_notes:[…], cache_hit, cache_reason, input_hash, overlay_aicm?}`. `overlay_aicm` is best-effort for STEP-backed solves; there is no `results_npz`. |
 | `sim_run_modal` | `{study, n_modes?: 6}`; `study.mesher_backend` accepts `"netgen"` (default) or `"polymesh"` → `{ok, freqs_hz:[…], mode_shapes:[…], n_modes, n_nodes, n_dof, mesh_type_used, solver_notes:[…], cache_hit, cache_reason, input_hash, overlay_aicm?}`. |
 | `sim_run_thermal` | `{study}` (steady heat conduction; `study.mesher_backend` accepts `"netgen"` default or `"polymesh"`) → `{ok, temperature:[…], n_nodes, n_dof, n_elems, mesh_type_used, summary:{max_temp_c,min_temp_c}, flux_summary:[…], solver_notes:[…], cache_hit, cache_reason, input_hash}`. |
 | `sim_run_fatigue` | `{study}` (high-cycle fatigue over a static solve; `study.mesher_backend` accepts `"netgen"` default or `"polymesh"`) → `{ok, n_nodes, n_elems, n_dof, summary:{se_corrected_mpa,se_base_mpa,sut_mpa,sy_mpa,lmin,lmax,crit_sigma_a,crit_sigma_m,theories:{goodman,gerber,soderberg,asme,morrow}}, solver_notes:[…], overlay_aicm?}`. |
@@ -3425,6 +3426,12 @@ Hostd-specific registry and recovery behavior does not apply to direct in-proces
   operation degrades to detach. Actual document removals are logged with identity,
   caller, reason, dirty state and preservation outcome. This supersedes the old
   unconditional-discard description, not the direct engine's `doc_close` behavior.
+* Hostd `doc_discard` of a document whose origin is not `gui` and that has no human
+  edits is not held open by other clients' read-only attachments (an app mirror tab)
+  or by the caller's own agent turn: it closes (dirty work retired to recovery first,
+  in a cell too) and those clients receive `doc.closed`. A read-write attachment, an
+  edit hold, another agent turn, a revert to the saved file, or a `gui`-origin
+  document still keeps it open as above.
 
 ### Recovery and daemon identity
 
@@ -4060,3 +4067,97 @@ weighed with its key when all its bodies share one; before, it always fell to th
 
 `material_appearance {name}` → `{ok, result: {color, metallic, roughness, family} | null}`
 (doc_ops §40), read scope like the other `material_*` methods.
+
+## Overlap concerns and mesh export validation (append-only, 2026-12-17)
+
+`eval_feature_overlap` pairs may add `concern: "boss_removed"|"cut_filled"|"boss_redundant"|
+"cut_redundant"` when one pre-boolean tool lies at least 99 % inside the other, so one of the
+two features does nothing in the final part (`a` is the earlier feature: `boss_removed` = a
+later cut contains the whole boss, `cut_filled` = a later boss contains the whole cut).
+Pairs without `concern` are ordinary fuses and cuts; existing fields are unchanged.
+
+`doc_export_file` for `stl`, `3mf`, `obj`, `ply`, `gltf` and `glb` first checks every
+source solid for non-manifold B-rep edges (an edge bounding more than two faces of one
+solid) and refuses with `export_failed`, detail `{format, non_manifold_edge_count,
+non_manifold_edges:[{body, edge_start, edge_end, face_uses, features:[{id, name}]}] (first 8),
+features:[id…]}`; the message names the features. For these formats this amendment
+supersedes the STL paragraph of "Clearance and STL diagnostic metadata": every mesh export
+returns `validation_stages` with `source_solid_manifold_edges` (STL keeps its two facet
+stages) and `brep_round_trip: {status: "not_applicable"}`, and `validated` is true when every
+listed stage passed (false, with `validation_skipped`, when there were no source solids to
+check). Other non-B-rep formats return `validated:false` with `validation_skipped`. `bytes`
+is an integer.
+
+## Agent render explode toggle (append-only, 2026-12-17)
+
+`doc_set_render_explode {doc_id, on}` (assemblies only) switches the agent renders
+(`doc_render_png`, `doc_render_view`, `doc_render_contact_sheet`, `doc_view_metrics`) of
+that session to the full (factor 1) explode view: the authored steps, else the automatic
+plan, on top of the solved poses. It is view-only (no revision bump) and independent of
+`doc_set_explode_state`, the app's toggle. Without `on` it changes nothing and only
+reports. Reply: `{ok, render_explode, automatic, components:[{component, vector:[3]}]}`
+listing every component that moves.
+
+## Idle agent runtimes (append-only, 2026-12-17)
+
+A worker stops a conversation's OMP runtime once it has had no turn, run or control call
+for `CHUDWARE_OMP_IDLE_SECONDS` (default 600; `0` disables) and the runtime attests idle
+(settled, nothing queued, no async work, dictation or pending calls). The conversation
+stays owned by that worker; its next `agent_admin_turn` resumes the persisted session
+(`omp_session_file`, or the cell session link). Until then, session-scoped calls on it
+(`omp_session_stats`, `omp_export_session`, `omp_branch_session`, ...) answer as for a
+released session. A turn that arrives while the stop is in progress waits for it.
+
+
+## Agent turn memory admission (append-only, 2026-12-17)
+
+hostd admits an `agent_admin_turn` while other turns run only if the binding memory limit
+(cgroup v2 limit minus anon + shmem, else host `MemAvailable`) leaves
+`CHUDWARE_AGENT_MEMORY_RESERVE_MB` (default 768; half for a worker already running; `0`
+disables). A lone turn is always admitted. A turn that is not admitted waits; its stream
+first gets one event `{kind: "status", phase: "notice", text, run_id, session_id}` saying
+the machine is low on memory and how many agents run. A turn whose wait passes its timeout,
+and a compaction (never queued), fail with `{code: "memory_low", message}`.
+
+A turn result that failed (`ok: false`, or `turn.success: false`) while the cgroup's
+`memory.events` `oom_kill` count rose gains `out_of_memory: true` on the result and the
+failed object, and its `reason` starts with "Part of the agent was stopped because the
+machine ran out of memory", the worker's own reason kept in parentheses.
+`worker_out_of_memory` (the worker itself killed) keeps its code with reworded text.
+
+## Roller and symmetry fixtures in static solves (append-only, 2026-12-18)
+
+A `sim_run_static` fixture may carry `dofs`, a non-empty list of distinct world axes
+`0` (x), `1` (y), `2` (z). Only those axes are held at zero on the fixture's nodes and
+the others stay free, which makes it a roller or symmetry-plane support (a cut on the
+plane x = 0 of a symmetric part holds `dofs: [0]`). Without `dofs` a fixture holds all
+three axes, as before. Until this change the static solve ignored `dofs` and clamped
+every axis.
+
+- Each held axis reports its own reaction; the summary's fixture-ring exclusion still
+  covers only fully fixed nodes, because a symmetry plane is not a stress singularity.
+- When the fixtures together leave a rigid-body mode free (one plane, or parallel
+  planes only), the solve refuses with `the fixtures leave N of 6 rigid-body modes free`.
+- `dofs` with `contact` or `material.plasticity` is refused: rollers are a linear-static
+  feature. `sim_run_modal` and `sim_run_buckling` refuse a fixture with `dofs` too: a
+  symmetric model would miss the antisymmetric modes.
+- A malformed `dofs` (empty, more than three, out of range or repeated) is refused.
+- `export_system_path` dumps add `roller_dofs`, flat indices `node*3 + axis`.
+
+The 6-component `stress` point field of a static `.vtu` (VTK order xx, yy, zz, xy, yz,
+xz) is what `fea_linearize` reads for stress linearization through a wall.
+## Signed-out agent service and the stored prompt baseline (append-only, 2026-12-18)
+
+`omp_provider_list`, `omp_models_list`, `omp_auth_state`, `omp_config_get` and the sign-in
+and key calls work on a profile with no provider signed in: `omp_models_list` answers
+`{ok: true, models: []}` there (before, each failed with the runtime's exit, because OMP does
+not start without a selectable model). When the shared service process cannot be started,
+the reads above return the same `{ok: false, reason}` for 10 s, then 20 s, then 30 s after
+each further failed start without starting it again; `omp_login`, `omp_logout`,
+`omp_set_key`, `omp_remove_key` and `omp_config_set` always try at once.
+`omp_provider_list` returns the first failed read instead of making all three.
+
+`ai_prompt_baseline` may carry `cached: true`: the figures are then the ones the last
+composition stored for the same prompt inputs and worker build, returned because this worker
+has not finished composing yet (it does so in the background). The field is absent once the
+worker answers from its own composition. All other fields are unchanged.

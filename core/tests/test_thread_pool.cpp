@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <future>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -141,4 +142,50 @@ TEST_CASE("submit + wait drains the queue") {
     CHECK(hits.load() == 20);
     std::printf("[thread_pool] submit+wait hits=%d wall=%.3f ms\n", hits.load(),
                 wall_ms(t0));
+}
+
+TEST_CASE("concurrent pool resizes preserve every job and future") {
+    ThreadPool pool(4);
+    std::atomic<int> hits{0};
+    constexpr int repeats = 50;
+    std::vector<std::future<void>> callers;
+    for (int t = 0; t < 5; ++t) {
+        callers.push_back(std::async(std::launch::async, [&, t] {
+            for (int i = 0; i < repeats; ++i) {
+                if (t < 2) {
+                    pool.set_max_workers(1 + (i + t * 2) % 4);
+                    continue;
+                }
+                auto job = pool.submit([&] { ++hits; });
+                pool.parallel_for(32, [&](int) { ++hits; });
+                job.get();
+            }
+        }));
+    }
+    for (auto& f : callers) f.get();
+    pool.wait();
+    CHECK(hits.load() == 3 * repeats * 33);
+}
+
+TEST_CASE("per-batch limits and exceptions do not change the pool budget") {
+    ThreadPool pool(4);
+    const auto caller = std::this_thread::get_id();
+    std::atomic<int> serial_hits{0};
+    pool.parallel_for(8, [&](int) {
+        CHECK(std::this_thread::get_id() == caller);
+        ++serial_hits;
+    }, 1);
+    CHECK(serial_hits.load() == 8);
+    CHECK_THROWS_AS(pool.parallel_for(12, [](int i) {
+        if (i == 2) throw std::runtime_error("batch");
+    }, 2), std::runtime_error);
+    auto failed = pool.submit([] { throw std::runtime_error("task"); });
+    CHECK_THROWS_AS(failed.get(), std::runtime_error);
+    std::atomic<int> hits{0};
+    pool.parallel_for(16, [&](int) {
+        pool.set_max_workers(1);  // a worker cannot join itself
+        ++hits;
+    });
+    CHECK(hits.load() == 16);
+    CHECK(pool.max_workers() == 4);
 }

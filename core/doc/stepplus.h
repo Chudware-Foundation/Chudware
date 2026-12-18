@@ -199,6 +199,19 @@ std::vector<TopoDS_Shape> brep_cache_decode(const std::string& blob);
 // a body with no solid (open sheet/shell) is transferred as-is so surfaces still travel.
 // Returns "" when there is nothing to write or the OCCT writer refuses — an honest drop, so
 // a writer problem can never fail the save (the entry is then simply absent).
-std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies);
+// With `share_placed` (an assembly), a solid that occurs more than once under different
+// placements is written once and each occurrence as a STEP assembly usage of it with its
+// own transform; the solids a reader recovers are the same placed set.
+std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies,
+                                         bool share_placed = false);
+
+// Keep a fingerprint of a generated or verified member instead of keeping
+// a second copy of the serialized geometry in every open part.
+struct SavedBuildMember {
+    std::size_t bytes = 0;
+    std::string sha256;
+    void remember(const std::string& data);
+    std::string read_matching(const std::string& path, const char* name) const;
+};
 
 }  // namespace chudware::doc

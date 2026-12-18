@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import zipfile
 from pathlib import Path
@@ -17,7 +18,9 @@ def exchange_daemon():
     from services.mcp import cad_common as C
     from services.mcp import daemon_bridge, private_hostd
 
-    with tempfile.TemporaryDirectory(prefix="cw-exchange-", dir="/tmp") as directory:
+    # Keep Unix socket paths short. Windows named pipes use the normal temp root.
+    root = None if os.name == "nt" else "/tmp"
+    with tempfile.TemporaryDirectory(prefix="cw-exchange-", dir=root) as directory:
         scratch = Path(directory)
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("CHUDWARE_ENGINE_DAEMON", "1")
@@ -125,8 +128,9 @@ def test_nested_reference_export_is_complete_or_refuses(tmp_path, docs):
         refused, _ = _call("export_part", {"doc_id": parent, "fmt": fmt,
                                              "path": str(destination)})
         assert refused.get("ok") is False, refused
-        assert "wheel-module" in json.dumps(refused)
-        assert str(child_path) in json.dumps(refused)
+        assert refused["code"] == "export_failed"
+        assert refused["detail"]["name"] == "wheel-module"
+        assert str(child_path) in refused["error"]
         assert not refused.get("validated")
         assert not destination.exists()
     target = new_doc(docs)
@@ -296,7 +300,8 @@ def test_detached_native_import_is_reproducible_and_edits_save_separately(
     assert detached_path.is_file()
     assert destination.read_bytes() == before
 
-    # Authoring a detached import creates another file; provenance remains read-only.
+    # Editing a detached import is scratch: no new workspace file, provenance read-only.
+    # An explicit save keeps it as another file.
     again, _ = _call("import_part", {"path": str(destination), "copy": True})
     edited = again["doc_id"]
     docs.append(edited)
@@ -304,9 +309,13 @@ def test_detached_native_import_is_reproducible_and_edits_save_separately(
     moved, _ = _call("add_features", {"doc_id": edited, "ops": [
         {"type": "transform", "body": "f1", "translate": [40, 0, 0]}]})
     assert moved["ok"], moved
-    authored_path = Path(moved["saved_path"])
-    assert authored_path != destination
-    assert authored_path != detached_path
+    assert moved["scratch"] is True and "saved_path" not in moved, moved
+    assert list(tmp_path.glob("*.step+")) == [detached_path]
+    assert destination.read_bytes() == before
+    authored_path = tmp_path / "authored.step+"
+    kept, _ = _call("save_part", {"doc_id": edited, "path": str(authored_path)})
+    assert kept["ok"], kept
+    assert authored_path.is_file()
     assert destination.read_bytes() == before
     reopened = cb.call("doc_open", {"path": str(authored_path)})["doc_id"]
     docs.append(reopened)

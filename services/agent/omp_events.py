@@ -2284,8 +2284,12 @@ def map_rpc_frame(
     if event == "auto_retry_end":
         work = dict(data)
         success = _bool(data, "success") is True
-        work.setdefault("purpose", "Retry " + ("succeeded" if success else "failed"))
-        return [_subrun(work, ctx, event, "done" if success else "fail", "Retry")]
+        # A retry the harness cancelled on purpose (a spent allowance will not come back by
+        # waiting) is not a second failure next to the turn's own error.
+        cancelled = not success and "cancel" in (_str(data, "finalError", "final_error") or "").lower()
+        work.setdefault("purpose", "Retry " + (
+            "succeeded" if success else "stopped" if cancelled else "failed"))
+        return [_subrun(work, ctx, event, "done" if success or cancelled else "fail", "Retry")]
     if event in {
         "fallback",
         "provider_fallback",

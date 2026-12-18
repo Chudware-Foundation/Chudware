@@ -76,7 +76,10 @@ def _pid(c: DaemonClient) -> int:
 
 
 def _hello(c: DaemonClient, client: str, user_id: str, display: str) -> dict:
-    """Re-hello so the daemon stores client kind + user identity on this conn."""
+    """Re-hello so the daemon stores the user identity on this conn.
+
+    hostd fixes a connection's kind at its first hello (DaemonClient.client_kind); a
+    later hello only updates the user."""
     return c.call("hello", {
         "client": client,
         "pid": os.getpid(),
@@ -87,6 +90,7 @@ def _hello(c: DaemonClient, client: str, user_id: str, display: str) -> dict:
 
 def _gui(user_id: str, display: str) -> DaemonClient:
     c = DaemonClient()
+    c.client_kind = "gui"
     c.connect()
     _hello(c, "gui", user_id, display)
     c.call("subscribe", {"doc_ids": "*"})

@@ -72,6 +72,10 @@ struct PostConfig {
     std::string tool_change = "M6";     // "" = none (single-tool controllers)
     bool tool_word_before_change = true;// T then M6 (true) vs M6 T (false)
     std::string tool_change_extra;      // e.g. retract macro lines
+    // Controllers without a changer (tool_change ""): still emit the T word so the
+    // program names its tool, and stop with M5 + M0 before each later tool so the
+    // operator swaps it.
+    bool manual_tool_change = false;
     bool length_offset = true;          // emit G43 H on tool change
     std::string length_offset_code = "G43";
 
@@ -102,11 +106,20 @@ struct PostConfig {
     // program end
     std::string program_stop = "M30";
 
-    // laser/plasma/waterjet specifics
+    // laser/plasma/waterjet specifics. torch_on/torch_off/mark_on/mark_off may hold
+    // several blocks separated by '\n' (e.g. waterjet jet + abrasive valves).
     bool laser_mode = false;            // S = power, M3/M5 gate the beam
     std::string torch_on = "M3";
     std::string torch_off = "M5";
     double power_max = 1000;            // S value at 100% power
+    std::string process;                // "" any machine; "laser" | "plasma" | "waterjet": cut-head-only dialect
+    bool power_word = true;             // append S<power * power_max> to torch_on when op.power > 0
+    bool head_z = true;                 // false: the controller owns torch height, emit no Z words
+    bool controller_pierce = false;     // the controller times the pierce: skip G4 pierce dwells
+    std::string mark_on;                // marking/etch tool on; "" = torch_on at mark power (lasers only)
+    std::string mark_off;               // marking tool off; "" = torch_off
+    std::string material_select;        // e.g. "M190": emitted with P<op extra.plasma_material>
+    std::string material_wait;          // block after material_select, e.g. "M66 P3 L3 Q1"
 
     // number formats
     NumFmt xyz{3, true, true, false};
@@ -126,6 +139,25 @@ struct PostConfig {
     std::string feed_per_min = "G94";
     std::string thread_cycle = "G76";
     bool turn_arc_ik = true;
+    // threading canned-cycle form: "linuxcnc" (one-line G76 P Z I J R K Q H, I/J/K in X
+    // units), "fanuc2" (two-line G76), "haas" (one-line G76 X Z K D F A P); "" = long-hand only
+    std::string thread_style = "linuxcnc";
+    std::string thread_longhand = "G33";   // spindle-synchronised move (Fanuc/Haas: G32)
+    std::string thread_lead_word = "K";    // lead word on that move (Fanuc/Haas: F)
+    std::string rough_cycle;               // "fanuc2" (two-line G71/G70), "haas" (one-line G71/G70), "" none
+    std::string rigid_tap;                 // centre-line rigid tap "G33.1" (Z K); "" = long-hand + M4
+    bool turret_offset_word = false;       // lathe turret: "T0101" (tool + offset), no M6 / G43
+
+    // 4/5-axis (rotary words are the machine kinematics' axis letters)
+    std::string multiaxis;               // "" none | "tcp" | "machine": default output
+    std::string tcp_on = "G43.4";        // tool-centre-point control on (+ H<tool>)
+    std::string tcp_off = "G49";
+    std::string tilt_plane_on;           // 3+2 work plane: "<code> X Y Z I J K" (ZXZ Euler)
+    std::string tilt_plane_orient;       // turns the rotaries to the plane (Fanuc G53.1)
+    std::string tilt_plane_off = "G69";
+    std::string inverse_time = "G93";    // feed = 1/minutes while rotaries move (machine mode)
+    std::string safe_retract;            // lines ('\n') that lift Z clear before rotaries turn
+    NumFmt rot{3, true, true, false};
 
     json to_json() const;
     static PostConfig from_json(const json&);
@@ -144,6 +176,11 @@ struct PostOptions {
     std::string program_name = "Chudware";
     int program_number = 1000;
     bool separate_files_per_setup = false;
+    // 4/5-axis output: "" = the dialect's default; "tcp" (tool tip + angles, the
+    // controller's TCP mode), "machine" (joint positions from the kinematics, inverse-
+    // time feed) or "plane" (3+2 work-plane cycle where the dialect has one)
+    std::string multiaxis_mode;
+    double multiaxis_tolerance = 0.01; // machine mode: max tip deviation between joints (mm)
     json overrides = json::object();   // PostConfig field overrides
 };
 
@@ -153,7 +190,7 @@ struct PostResult {
     std::string gcode;                 // the NC program text
     int line_count = 0;
     int tool_changes = 0;
-    double est_time_s = 0;             // summed from toolpath stats
+    double est_time_s = 0;             // program_time_s: paths + tool changes + spindle dwells
     std::vector<std::string> warnings;
     json to_json() const;
 };
@@ -176,6 +213,10 @@ struct SheetResult {
     std::string text;
     json to_json() const;
 };
+// Spindle spin-up dwell the dialect posts on `machine` (0 when it does not wait or the
+// machine has no spindle), for program_time_s.
+double post_spindle_dwell_s(const PostConfig& c, const Machine& machine);
+
 SheetResult setup_sheet(const Job&, const std::vector<std::vector<Toolpath>>& per_setup,
                         const std::string& dialect_id);
 

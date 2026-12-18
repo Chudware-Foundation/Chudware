@@ -43,15 +43,21 @@ OMP_SOURCE_ARCHIVE = (
 )
 
 
+def _is_link(path: Path) -> bool:
+    """A symlink, or an NTFS junction: Path.is_symlink() is False for a junction, and a
+    standard Windows account can create one without the symlink privilege."""
+    return path.is_symlink() or path.is_junction()
+
+
 def local_path(path: Path) -> Path:
-    """Reject lexical traversal and symlinks, including existing ancestors."""
+    """Reject lexical traversal and links (symlinks, junctions), including existing ancestors."""
     path = Path(path)
     if ".." in path.parts:
         raise WheelhouseError(f"parent traversal is not permitted: {path}")
     absolute = path.absolute()
     for parent in reversed((absolute, *absolute.parents)):
-        if parent.is_symlink():
-            raise WheelhouseError(f"symlink in runtime input/output path: {path}")
+        if _is_link(parent):
+            raise WheelhouseError(f"link in runtime input/output path: {path}")
     return absolute
 
 
@@ -366,7 +372,7 @@ def verified_wheelhouse(wheelhouse: Path, requirements: Path, lock_path: Path,
             if not {str(tag) for tag in wheel_tags}.intersection(supported_tags):
                 raise WheelhouseError(f"wheel does not support selected target: {filename}")
             original = root / filename
-            if original.is_symlink() or not original.is_file():
+            if _is_link(original) or not original.is_file():
                 raise WheelhouseError(f"approved wheel absent or symlinked: {filename}")
             copied = snapshot / filename
             _copy_wheel(original, copied)
@@ -490,7 +496,7 @@ def verify_venv_interpreter(venv: Path) -> Path:
     base_target = base.resolve(strict=True)
     directory = venv.absolute()
     configuration = directory / "pyvenv.cfg"
-    if configuration.is_symlink():
+    if _is_link(configuration):
         raise WheelhouseError("candidate pyvenv.cfg must not be a symlink")
     fields = {}
     for line in configuration.read_text(encoding="utf-8").splitlines():
@@ -521,7 +527,7 @@ def verify_venv_interpreter(venv: Path) -> Path:
             scripts / ("venvlauncher" + free_threaded + debug + ".exe"),
             base.parent / ("venvlauncher" + free_threaded + debug + ".exe"),
         ) if path.is_file())
-    if candidate.is_symlink():
+    if _is_link(candidate):
         if candidate.resolve(strict=True) != base_target:
             raise WheelhouseError("candidate Python symlink does not resolve to the trusted base")
     elif _digest(candidate) not in {_digest(path) for path in references}:
@@ -584,7 +590,7 @@ def verify_installed_runtime(venv: Path, identity: dict) -> None:
     for files in all_files.values():
         for member in files:
             path = Path(scheme[member["scheme"]]) / member["path"]
-            if path.is_symlink() or not path.is_file() or _digest(path) != member["sha256"]:
+            if _is_link(path) or not path.is_file() or _digest(path) != member["sha256"]:
                 raise WheelhouseError(f"installed payload differs from authenticated wheel: {path}")
             approved_paths.add(path)
             parts = member["path"].split("/")
@@ -617,7 +623,7 @@ def verify_installed_runtime(venv: Path, identity: dict) -> None:
             raise WheelhouseError(f"invalid installed bytecode: {path}") from exc
 
     def inspect_extra(path):
-        if path.is_symlink():
+        if _is_link(path):
             raise WheelhouseError(f"symlink in authenticated package tree: {path}")
         if path.is_file() and path not in approved_paths:
             if path.suffix == ".pyc":
@@ -626,7 +632,7 @@ def verify_installed_runtime(venv: Path, identity: dict) -> None:
                 raise WheelhouseError(f"unapproved file in authenticated package tree: {path}")
 
     for root in package_roots:
-        if root.is_symlink():
+        if _is_link(root):
             raise WheelhouseError(f"symlinked authenticated package root: {root}")
         for path in root.rglob("*"):
             inspect_extra(path)

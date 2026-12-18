@@ -28,6 +28,12 @@ Clock::time_point g_frameStart = Clock::now();
 Clock::time_point g_ambientDeadline = Clock::time_point::max();
 double g_ambientInterval = std::numeric_limits<double>::infinity();
 
+constexpr std::chrono::seconds kBrandRest{15};
+Clock::time_point g_lastInput = Clock::now();
+double g_brandTime = 0.0;
+int g_brandFrame = -1;
+bool g_brandTurned = false;
+
 std::mutex g_wakeMutex;
 bool g_wakeEnabled = false;
 
@@ -104,6 +110,23 @@ void requestFrames() { g_wantFrames = true; }
 void requestFramesAt(float hz) {
     if (!(hz > 0.0f) || !std::isfinite(hz)) return;
     g_ambientInterval = std::min(g_ambientInterval, 1.0 / static_cast<double>(hz));
+}
+
+void noteInput() { g_lastInput = Clock::now(); }
+
+double brandTime(bool working) {
+    // Marks are drawn in any order, so this frame advances by what the last one asked for.
+    const int frame = ImGui::GetFrameCount();
+    if (frame != g_brandFrame) {
+        if (g_brandTurned) g_brandTime += dt();
+        g_brandTurned = false;
+        g_brandFrame = frame;
+    }
+    if (working || Clock::now() - g_lastInput < kBrandRest) {
+        g_brandTurned = true;
+        requestFramesAt(30.0f);
+    }
+    return g_brandTime;
 }
 
 void setLoopWakeEnabled(bool enabled) {

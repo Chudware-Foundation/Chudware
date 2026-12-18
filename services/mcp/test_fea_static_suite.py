@@ -36,6 +36,7 @@ _ROOT = str(Path(__file__).resolve().parents[2])
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from services.mcp import cad_animation_tools  # noqa: E402
 from services.mcp.cad_tools import register_cad_tools  # noqa: E402
 from services.mcp.sim_evidence_tools import (  # noqa: E402
     register_sim_evidence_tools,
@@ -460,7 +461,7 @@ def test_convergence_legs_write_one_field_each_and_the_reply_names_the_released_
 
     # An evidence packet of this study pins the solver that produced the released number.
     assert out["provenance"] == rows[-1]["provenance"]
-    assert out["provenance"]["engine_build_id"]
+    assert out["provenance"]["engine_build_id"] == cad_animation_tools._engine_build_id()[0]
     released = out.get("released_leg")
     assert released, out
     assert released["index"] == 1, released

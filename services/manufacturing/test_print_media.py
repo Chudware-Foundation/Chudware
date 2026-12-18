@@ -12,6 +12,7 @@ import errno
 import hashlib
 import json
 import os
+import types
 import zipfile
 from pathlib import Path
 
@@ -889,6 +890,56 @@ def test_root_destination_collision_protects_unknown_files(drive, tmp_path, coll
     _assert_absent_bytes(drive, b"unknown source\n")
     _assert_delivery(drive, {"base.gcode": b"G1 BASE\n",
                              "old_upper_arm.gcode": b"G1 legacy upper arm\n"})
+
+
+@pytest.fixture
+def ignore_case(monkeypatch):
+    """Look names up as FAT and exFAT do, also where the temp directory minds case."""
+    def found(path):
+        names = os.listdir(path.parent) if path.parent.is_dir() else []
+        return path.parent / next((n for n in names if n.lower() == path.name.lower()), path.name)
+    for name in ("_lexists", "_hash_or_none"):
+        original = getattr(pm, name)
+        monkeypatch.setattr(pm, name, lambda path, original=original: original(found(path)))
+
+
+def test_reviewed_file_that_differs_only_in_case_is_replaced(drive, tmp_path, ignore_case):
+    (drive / "BASE.GCODE").write_bytes(b"unknown source\n")
+    job = [_job(tmp_path / "src", "base", b"G1 BASE\n")]
+    result = _publish(drive, "robot", job, retire_paths=["BASE.GCODE"])
+    assert result["ok"], result
+    _assert_delivery(drive, {"base.gcode": b"G1 BASE\n",
+                             "old_upper_arm.gcode": b"G1 legacy upper arm\n"})
+
+
+def test_failed_swap_of_a_name_that_differs_only_in_case_rolls_back(
+        drive, tmp_path, monkeypatch, ignore_case):
+    (drive / "BASE.GCODE").write_bytes(b"unknown source\n")
+    job = [_job(tmp_path / "src", "base", b"G1 BASE\n")]
+    snapshot = _tree(drive)
+    move = pm._move
+
+    def failing(src, dst):
+        if src.name == "BASE.GCODE":
+            raise OSError("card removed")
+        move(src, dst)
+
+    monkeypatch.setattr(pm, "_move", failing)
+    result = _publish(drive, "robot", job, retire_paths=["BASE.GCODE"])
+    assert result["error"] == "publish_rolled_back", result
+    assert _tree(drive) == snapshot
+
+
+def test_lock_file_is_removed_with_the_lock(drive, monkeypatch):
+    """Windows locks a file on the card; it must not stay there."""
+    monkeypatch.setattr(pm, "fcntl", None)
+    if pm.msvcrt is None:
+        monkeypatch.setattr(pm, "msvcrt", types.SimpleNamespace(
+            LK_NBLCK=2, LK_UNLCK=0, locking=lambda *_: None))
+    snapshot = _tree(drive)
+    with pm._drive_lock(drive):
+        assert (drive / pm.LOCK_FILE).is_file()
+    assert _tree(drive) == snapshot
 
 
 def test_slug_collisions_refuse_before_writing_any_files(drive, tmp_path):

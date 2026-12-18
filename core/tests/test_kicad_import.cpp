@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 #include <doctest/doctest.h>
+#include "ecad/kicad_frame.h"
 #include <miniz.h>
 #include <map>
 
@@ -857,4 +858,16 @@ TEST_CASE("PCB recovery retains unsaved project-level design settings") {
     CHECK(reopened["tree"]["net_classes"]["default"]["rise_time_ps"] == 180);
     CHECK(reopened["tree"]["rules"]["track_width_min"] == 0.19);
     ecad_close(reopened["doc_id"].get<std::string>());
+}
+
+TEST_CASE("kicad: upgrading an older board survives a footprint with a short or missing position") {
+    // A back-side footprint is given half a turn; (at 1) has nowhere to put the angle.
+    for (const json& at : {json::array({"at", 1}), json::array({"at"}), json()}) {
+        json footprint = json::array({"footprint", "X"});
+        if (!at.is_null()) footprint.push_back(at);
+        footprint.push_back(json::array({"layer", "B.Cu"}));
+        json tree = json::array({"kicad_pcb", json::array({"generator", "chudware"}), footprint});
+        std::vector<std::string> warnings;
+        CHECK_NOTHROW(chudware::ecad::kicad::upgrade_board_file(tree, warnings));
+    }
 }

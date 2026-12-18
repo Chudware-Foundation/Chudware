@@ -862,6 +862,60 @@ double exact_doc_volume(const std::string& id) {
 
 }  // namespace
 
+TEST_CASE("repeat save uses only matching build members of the current part") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    AppearanceFiles files(id);
+    const auto path = files.dir / "repeat.step+";
+    doc_save(id, path.string());
+    const auto initial = zip_members(path);
+    const auto recovery = files.dir / "recovery.step+";
+    doc_save(id, recovery.string(), true);
+    const auto recovered = zip_members(recovery);
+    for (const auto name : {"geometry.step", "cache.brep", "cache.ckpt"}) {
+        const auto& bytes = initial.at(name);
+        REQUIRE_FALSE(bytes.empty());
+        CHECK(recovered.at(name) == bytes);
+        SavedBuildMember key;
+        key.remember(bytes);
+        CHECK(key.read_matching(path.string(), name) == bytes);
+        CHECK(key.read_matching((files.dir / "absent.step+").string(), name).empty());
+        CHECK(key.read_matching(path.string(), "missing").empty());
+        ++key.bytes;
+        CHECK(key.read_matching(path.string(), name).empty());
+        std::string different = bytes;
+        different.back() ^= 1;
+        key.remember(different);
+        CHECK(key.read_matching(path.string(), name).empty());
+    }
+
+    doc_save(id, path.string());
+    const auto repeated = zip_members(path);
+    for (const auto name : {"geometry.step", "cache.brep", "cache.ckpt"})
+        CHECK(repeated.at(name) == initial.at(name));
+    const auto fid = doc_tree(id).at("tree").at("features").at(0).at("id");
+    const auto edited = doc_apply_ops(id, -1, json::array({
+        {{"op", "edit_feature"}, {"id", fid}, {"params", {{"height", 19.0}}}}}), false);
+    REQUIRE(edited.at("volume").get<double>() == Approx(40.0 * 24.0 * 19.0));
+    doc_save(id, path.string());
+    const auto updated = zip_members(path);
+    for (const auto name : {"geometry.step", "cache.brep", "cache.ckpt"}) {
+        REQUIRE_FALSE(updated.at(name).empty());
+        CHECK(updated.at(name) != initial.at(name));
+    }
+    doc_save(id, path.string());
+    CHECK(zip_members(path).at("geometry.step") == updated.at("geometry.step"));
+    CHECK(doc_close(id));
+    const auto reopened = doc_open(path.string());
+    CHECK(reopened.at("warm") == true);
+    CHECK(reopened.at("volume").get<double>() == Approx(40.0 * 24.0 * 19.0));
+    const auto reopened_id = reopened.at("doc_id").get<std::string>();
+    const auto resaved = doc_save(reopened_id, path.string());
+    CHECK(resaved.at("cache").at("checkpoints").value("reused_from_open", false));
+    CHECK(zip_members(path).at("cache.ckpt") == updated.at("cache.ckpt"));
+    CHECK(doc_close(reopened_id));
+}
+
 TEST_CASE("fillet correction is one undoable literal edit with matching saved geometry") {
     using namespace chudware::doc;
     const std::string id = make_box_doc();
@@ -1690,6 +1744,135 @@ TEST_CASE("compile cache: edits behind the rollback bar keep downstream meshes w
     CHECK(compile_cache_stats().at("bodies_reused").get<long long>() -
               before.at("bodies_reused").get<long long>() == 3);
     CHECK(compile_cache_body_count(*cache) == 3);
+}
+
+TEST_CASE("persisted build state: long histories stream and restore in either CBOR map order") {
+    using namespace chudware::doc;
+    const auto quality = ::geom::DisplayQuality::Fine;
+    const auto engine = stepplus_cache_engine_key();
+    const json env = json::object();
+    json tree;
+    tree["features"] = json::array({
+        {{"id", "base"}, {"type", "box"}, {"name", "Block"}, {"length", 10.0},
+         {"width", 4.0}, {"height", 3.0}, {"mode", "new"}}});
+    for (int i = 1; i <= 256; ++i) {
+        const auto id = "p" + std::to_string(i);
+        tree["features"].push_back({{"id", id}, {"type", "point"}, {"name", id},
+                                    {"method", "coordinate"}, {"x", i}, {"y", 0}, {"z", 0}});
+    }
+    auto cache = make_compile_cache();
+    const auto initial = compile_document(tree, env, cache.get(), quality);
+    REQUIRE(initial.ok);
+    json report;
+    auto blob = compile_cache_encode(*cache, tree, env, quality, engine, "hash",
+                                     std::size_t(1) << 30, report);
+    REQUIRE(blob.size() > 8);
+    REQUIRE(report.at("checkpoints_written") == 257);
+    // A stock CBOR reader must see the same single document. Re-encoding
+    // in sorted key order recreates the layout used by older builds.
+    json decoded = json::from_cbor(blob.begin() + 8, blob.end());
+    REQUIRE(decoded.at("snaps").size() == 257);
+    std::string legacy = blob.substr(0, 8);
+    json::to_cbor(decoded, legacy);
+    CHECK(legacy.size() == blob.size());
+    // Readers also accept indefinite-length CBOR maps.
+    REQUIRE((static_cast<unsigned char>(legacy[8]) & 0xe0) == 0xa0);
+    auto indefinite = legacy;
+    indefinite[8] = static_cast<char>(0xbf);
+    indefinite.push_back(static_cast<char>(0xff));
+    const std::string mesh(initial.aicm.begin(), initial.aicm.end());
+    for (const auto* bytes : {&blob, &legacy, &indefinite}) {
+        auto restored = compile_cache_decode(*bytes, tree, env, quality, engine, &mesh, report);
+        REQUIRE(restored);
+        CHECK(report.at("checkpoints") == 257);
+        CHECK(report.at("full_result") == true);
+        auto edit = tree;
+        edit["features"].back()["x"] = -1;
+        const auto updated = compile_document(edit, env, restored.get(), quality);
+        REQUIRE(updated.ok);
+        CHECK(updated.features_executed == 1);
+        CHECK(updated.aicm == initial.aicm);
+        CHECK(updated.owner_map == initial.owner_map);
+    }
+    for (const auto& broken : {blob.substr(0, blob.size() - 1), blob + "x",
+                              legacy.substr(0, legacy.size() / 2), legacy + "x"}) {
+        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &mesh, report));
+        CHECK(report.at("reason") == "decode_error");
+    }
+    auto& results = decoded.at("snaps").back().at("r");
+    REQUIRE_FALSE(results.empty());
+    const auto saved = results.front();
+    for (const auto& invalid : {json::array({0}), json::array({0, 0, 0}),
+                                json::array({0, "bad"}), json::array({-1, 0}),
+                                json::array({uint64_t{1} << 32, 0})}) {
+        results.front() = invalid;
+        auto broken = blob.substr(0, 8);
+        json::to_cbor(decoded, broken);
+        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &mesh, report));
+        CHECK(report.at("reason") == "decode_error");
+        broken[8] = static_cast<char>(0xbf);
+        broken.push_back(static_cast<char>(0xff));
+        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &mesh, report));
+        CHECK(report.at("reason") == "decode_error");
+    }
+    results.front() = saved;
+    // Even an otherwise reusable block must not mask a duplicate at its edge.
+    auto& names = decoded.at("snaps").back().at("sn");
+    REQUIRE(names.size() == 257);
+    names[32] = names[31];
+    auto duplicate = blob.substr(0, 8);
+    json::to_cbor(decoded, duplicate);
+    CHECK_FALSE(compile_cache_decode(duplicate, tree, env, quality, engine, &mesh, report));
+    CHECK(report.at("reason") == "decode_error");
+}
+
+TEST_CASE("checkpoint tools and duplicate names follow the restored prefix across moves") {
+    using namespace chudware::doc;
+    const auto quality = ::geom::DisplayQuality::Fine;
+    const auto engine = stepplus_cache_engine_key();
+    const json env = json::object();
+    json tree;
+    tree["features"] = json::array({
+        {{"id", "base"}, {"type", "box"}, {"name", "Block"}, {"length", 10.0},
+         {"width", 4.0}, {"height", 3.0}, {"mode", "new"}},
+        {{"id", "move"}, {"type", "transform"}, {"name", "Shift"}, {"body", "base"},
+         {"translate", {20.0, 0.0, 0.0}}},
+        {{"id", "pt"}, {"type", "point"}, {"name", "Datum"},
+         {"method", "coordinate"}, {"x", 0}, {"y", 0}, {"z", 0}}});
+    auto cache = make_compile_cache();
+    const auto initial = compile_document(tree, env, cache.get(), quality);
+    REQUIRE(initial.ok);
+    auto center = [](const TopoDS_Shape& shape) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        return props.CentreOfMass().X();
+    };
+    REQUIRE(initial.shapes.size() == 1);
+    const double moved = center(initial.shapes.front());
+    SUBCASE("from file") {
+        json report;
+        const auto bytes = compile_cache_encode(*cache, tree, env, quality, engine, "hash",
+                                                std::size_t(1) << 30, report);
+        const std::string mesh(initial.aicm.begin(), initial.aicm.end());
+        cache = compile_cache_decode(bytes, tree, env, quality, engine, &mesh, report);
+        REQUIRE(cache);
+        CHECK(report.at("checkpoints") == 3);
+    }
+    SUBCASE("in memory") {}
+    auto& features = tree["features"];
+    features[2]["name"] = "Block";
+    const auto renamed = compile_document(tree, env, cache.get(), quality);
+    REQUIRE(renamed.ok);
+    CHECK(renamed.features_executed == 1);
+    REQUIRE(renamed.tool_recs.size() == 1);
+    CHECK(center(renamed.tool_recs.front().tool) == Approx(moved));
+    CHECK(renamed.statuses.back().warning.find("duplicate feature name") != std::string::npos);
+    features[1]["translate"][0] = 7.0;
+    const auto earlier = compile_document(tree, env, cache.get(), quality);
+    REQUIRE(earlier.ok);
+    REQUIRE(earlier.tool_recs.size() == 1);
+    CHECK(center(earlier.tool_recs.front().tool) == Approx(moved - 13.0));
+    CHECK(center(renamed.tool_recs.front().tool) == Approx(moved));
 }
 
 TEST_CASE("persisted build state: over-budget checkpoints drop oldest first, then report") {

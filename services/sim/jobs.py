@@ -1220,10 +1220,21 @@ def _reconcile(row: sqlite3.Row) -> dict:
         else:
             state = FAILED
             tail = _log_tail(job_id)
-            if oom_killed:
-                limit = _child_memory.memory_limit_bytes()
-                error = ("the solver ran out of memory and was killed"
-                         + (f" (memory limit {_child_memory.gib(limit)})" if limit else "")
+            limit = _child_memory.memory_limit_bytes()
+            peak = _last_memory_peak(d)
+            # Only the process that started the job can read its exit status. Any other
+            # reader (a restarted worker, another session) still has the solver's last
+            # published resident peak: a solve that died silently while holding most of
+            # the memory limit was, in all likelihood, taken by the out-of-memory killer.
+            near_limit = bool(peak and limit and peak >= _OOM_SUSPECT_FRACTION * limit)
+            if oom_killed or near_limit:
+                error = (("the solver ran out of memory and was killed" if oom_killed else
+                          "the solver was killed without writing a result, most likely "
+                          "for running out of memory")
+                         + (f" (memory limit {_child_memory.gib(limit)}" if limit else "")
+                         + (f"; it held {_child_memory.gib(peak)} when last measured"
+                            if limit and peak else "")
+                         + (")" if limit else "")
                          + ": use a coarser mesh (a larger mesh size), first-order "
                            "elements, or a smaller model")
             else:
@@ -1237,6 +1248,18 @@ def _reconcile(row: sqlite3.Row) -> dict:
 
     out["state"] = RUNNING
     return out
+
+
+#: A silent death with a resident peak at or above this share of the memory limit is
+#: reported as a likely out-of-memory kill. The peak is published in tenths of growth,
+#: so the solver held more than this when it died.
+_OOM_SUSPECT_FRACTION = 0.6
+
+
+def _last_memory_peak(directory: Path) -> Optional[int]:
+    memory = (_read_json(directory / "partial.json") or {}).get("memory")
+    peak = memory.get("rss_peak_bytes") if isinstance(memory, dict) else None
+    return peak if isinstance(peak, int) and peak > 0 else None
 
 
 def _read_json_str(s) -> dict:

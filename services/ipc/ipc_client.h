@@ -163,7 +163,8 @@ public:
     bool tryReconnectNonBlocking(std::string& err, bool* deferred = nullptr);
 
 private:
-    bool connectInner(const Options& opts, std::string& err);
+    // `spawned`: this call started the daemon it connected to.
+    bool connectInner(const Options& opts, std::string& err, bool& spawned);
     bool tryConnect(std::string& err, const std::atomic<bool>* cancelled = nullptr);
     // Close the connection the daemon closes after it refuses hello, and name the
     // refusal (code, message, hint) in err.

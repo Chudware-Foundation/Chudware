@@ -27,13 +27,13 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <set>
 #include <string>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
-#include <thread>
 
 #include <Eigen/Dense>
 #include <Eigen/IterativeLinearSolvers>
@@ -48,8 +48,8 @@
 #include <omp.h>
 #endif
 
+#include "sim/solver_threads.h"
 #include "util/resource_governor.h"
-#include "util/thread_pool.h"
 
 namespace chudware::sim {
 
@@ -69,25 +69,203 @@ FeaIterativeSolverScope::FeaIterativeSolverScope() : previous_(t_iterative_scope
 
 FeaIterativeSolverScope::~FeaIterativeSolverScope() { t_iterative_scope = previous_; }
 
-uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, int nodes_per_elem) {
-    // Mean distinct neighbours per node (itself included) of the element family's
-    // node graph on graded tet meshes and structured hex grids; the kernel later
-    // admits on the pattern it actually built.
-    const long double neighbours = nodes_per_elem == 10 ? 32 : nodes_per_elem == 8 ? 27 : 15;
-    const long double nodes = static_cast<long double>(n_nodes);
-    const long double nnz = 9 * nodes * neighbours, n = 3 * nodes;
+
+namespace {
+// Peak bytes an ICCG static solve allocates for a reduced stiffness of `nnz` stored
+// entries (both triangles) and `n` free DOFs, phase by phase as Eigen's
+// IncompleteCholesky<double, Lower, AMDOrdering> and the CG loop below allocate them.
+// `matrix` is the assembled CSC; `solve` the largest set of allocations that coexist
+// with it. Measured on the 2 mm L-bracket at 0.8 mm (205k tet10, 866k free DOFs,
+// nnz 6.92e7), VmHWM over the 0.28 GB resident before the solve:
+//   pattern + assembly                 +0.77 GB  (matrix: 0.83 GB)
+//   analyzePattern (AMD on A + A^T)    +1.52 GB transient, i.e. 22 B per nnz
+//   factorize                          +1.76 GB  (permuted full copy, then L, L_save
+//                                                 and one list node per factor entry)
+// for a 2.81 GB peak; CG vectors and stress recovery come in well below it. With the
+// margin below, the admitted forecast over the measured peak was 1.23x on that mesh,
+// 1.23x on the bracket at 0.6 mm (366k tet10: 6.04 GB vs 4.92 GB) and 1.24x / 1.21x on
+// 200 x 200 x 2 mm tet4 plates of 480k / 960k elements (0.71 vs 0.58, 1.22 vs 1.01 GB).
+// The previous bound charged a list link per factor entry at 44 B, a full-size
+// temporary beside both factor copies and the ordering all at once: 4.88 GB here.
+struct IccgStorage {
+    long double matrix = 0, solve = 0;
+};
+
+IccgStorage iccg_storage(long double nnz, long double n, long double nodes,
+                         long double elems) {
+    IccgStorage s;
+    const long double index = sizeof(int), value = sizeof(double);
+    s.matrix = nnz * (value + index) + (n + 1) * index;
     const long double lower = (nnz + n) / 2;
-    // The same terms as the kernel's "ICCG matrix/preconditioner/recovery" admission.
-    const long double sparse = (2 * nnz + 2 * lower) * (sizeof(double) + sizeof(int));
-    const long double lists = lower * (sizeof(int) + 5 * sizeof(void*)) +
-                              n * sizeof(std::list<int>);
-    const long double vectors = n * (16 * sizeof(double) + 8 * sizeof(int));
-    const long double ordering = (2 * nnz + 8 * n) * sizeof(int);
-    const long double recovery = nodes * (40 * sizeof(double) + 12 * sizeof(int)) +
-                                 static_cast<long double>(n_elems) * 2 * sizeof(double);
-    const long double total = sparse + lists + vectors + ordering + recovery + (40ull << 20);
+    const long double factor = lower * (value + index) + (n + 1) * index;
+    const long double ordering = 24 * nnz;               // measured 22 B/nnz
+    const long double permuted = s.matrix + factor;      // twisted copy while L fills
+    // L, L_save and listCol: one std::list<int> node (32 B with malloc's header) per
+    // factor entry at most, as updateList pushes a column once per entry it updates.
+    const long double copies = 2 * factor + lower * 32;
+    const long double cg = factor + n * (16 * value + 8 * index);
+    const long double recovery = nodes * (40 * value + 12 * index) + elems * 2 * value;
+    s.solve = std::max({ordering, permuted, copies, cg, recovery});
+    return s;
+}
+
+// The margin ICCG admission keeps over the model above, which is a phase-by-phase
+// bound, not a fit: unscaled it landed within 0-9% of the measured peaks (a 480k tet4
+// 200 x 200 x 2 mm plate: 0.58 GB model, 0.576 GB peak), too close for allocator and
+// thread-stack slack on another machine.
+constexpr long double kIccgMargin = 1.2L;
+}  // namespace
+
+uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, uint64_t node_pairs) {
+    // Every node free, so an upper bound on the reduced system the kernel will build.
+    const long double nodes = static_cast<long double>(n_nodes);
+    const long double nnz = 9 * (2 * static_cast<long double>(node_pairs) + nodes);
+    const IccgStorage s = iccg_storage(nnz, 3 * nodes, nodes,
+                                       static_cast<long double>(n_elems));
+    const long double total = kIccgMargin * (s.matrix + s.solve) + (40ull << 20);
     return total >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX
                                                          : static_cast<uint64_t>(total);
+}
+
+#ifdef CHUDWARE_WITH_CHOLMOD
+namespace {
+// CHOLMOD's ordering for a system of n_free unknowns: METIS from 50k unknowns (or
+// CHUDWARE_FEA_ORDER), its own default below. Shared by the factorization and by the
+// direct-solve storage forecast, which must analyze what the factorization will do.
+void choose_cholmod_ordering(cholmod_common& cc, int n_free) {
+    const char* ord = std::getenv("CHUDWARE_FEA_ORDER");
+    const std::string o = ord ? ord : (n_free >= 50000 ? "metis" : "default");
+    if      (o == "metis")  { cc.nmethods = 1; cc.method[0].ordering = CHOLMOD_METIS;  cc.postorder = 1; }
+    else if (o == "nesdis") { cc.nmethods = 1; cc.method[0].ordering = CHOLMOD_NESDIS; cc.postorder = 1; }
+    else if (o == "amd")    { cc.nmethods = 1; cc.method[0].ordering = CHOLMOD_AMD;    cc.postorder = 1; }
+}
+}  // namespace
+#endif
+
+namespace {
+// Lower-triangle node graph of a mesh (diagonal included), compressed by column into
+// outer/rows. Two passes over the elements size each column for its pairs, duplicates
+// included, so nothing beyond the final pattern is ever held per node. extra_pairs are
+// node pairs coupled outside any element. False on a malformed mesh or pair, or a graph
+// past int indexing.
+bool node_graph(const std::vector<int>& elements, int nodes_per_elem, uint64_t n_nodes,
+                std::vector<int>& outer, std::vector<int>& rows,
+                const std::vector<std::array<int, 2>>& extra_pairs = {}) {
+    if (nodes_per_elem <= 0 || n_nodes == 0 || n_nodes > 600000000ull ||
+        elements.size() % static_cast<std::size_t>(nodes_per_elem) != 0)
+        return false;
+    const int nn = static_cast<int>(n_nodes);
+    const std::size_t npe = static_cast<std::size_t>(nodes_per_elem);
+    std::vector<int64_t> start(static_cast<std::size_t>(nn) + 1, 0);
+    for (std::size_t e = 0; e < elements.size(); e += npe)
+        for (std::size_t a = 0; a < npe; ++a)
+            for (std::size_t b = 0; b < npe; ++b) {
+                const int r = elements[e + a], c = elements[e + b];
+                if (r < 0 || c < 0 || r >= nn || c >= nn) return false;
+                if (r > c) ++start[static_cast<std::size_t>(c) + 1];
+            }
+    for (const auto& p : extra_pairs) {
+        if (p[0] < 0 || p[1] < 0 || p[0] >= nn || p[1] >= nn) return false;
+        if (p[0] != p[1]) ++start[static_cast<std::size_t>(std::min(p[0], p[1])) + 1];
+    }
+    for (int c = 0; c < nn; ++c) start[c + 1] += start[c] + 1;  // + the diagonal
+    if (start[nn] > 2000000000LL) return false;
+    rows.assign(static_cast<std::size_t>(start[nn]), 0);
+    std::vector<int64_t> at(start.begin(), start.end() - 1);
+    for (int c = 0; c < nn; ++c) rows[static_cast<std::size_t>(at[c]++)] = c;
+    for (std::size_t e = 0; e < elements.size(); e += npe)
+        for (std::size_t a = 0; a < npe; ++a)
+            for (std::size_t b = 0; b < npe; ++b) {
+                const int r = elements[e + a], c = elements[e + b];
+                if (r > c) rows[static_cast<std::size_t>(at[c]++)] = r;
+            }
+    for (const auto& p : extra_pairs)
+        if (p[0] != p[1])
+            rows[static_cast<std::size_t>(at[std::min(p[0], p[1])]++)] = std::max(p[0], p[1]);
+    outer.assign(static_cast<std::size_t>(nn) + 1, 0);
+    int64_t kept = 0;
+    for (int c = 0; c < nn; ++c) {
+        auto first = rows.begin() + start[c], last = rows.begin() + start[c + 1];
+        std::sort(first, last);
+        last = std::unique(first, last);
+        outer[c] = static_cast<int>(kept);
+        kept = std::copy(first, last, rows.begin() + kept) - rows.begin();
+    }
+    outer[nn] = static_cast<int>(kept);
+    rows.resize(static_cast<std::size_t>(kept));
+    rows.shrink_to_fit();
+    return true;
+}
+}  // namespace
+
+uint64_t fea_node_pairs(const std::vector<int>& elements, int nodes_per_elem,
+                        uint64_t n_nodes) {
+    try {
+        std::vector<int> outer, rows;
+        if (!node_graph(elements, nodes_per_elem, n_nodes, outer, rows)) return 0;
+        return static_cast<uint64_t>(rows.size()) - n_nodes;
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
+}
+
+uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_per_elem,
+                                  uint64_t n_nodes,
+                                  const std::vector<std::array<int, 2>>& extra_pairs) {
+    try {
+        std::vector<int> outer, rows;
+        if (!node_graph(elements, nodes_per_elem, n_nodes, outer, rows, extra_pairs))
+            return 0;
+        const int nn = static_cast<int>(n_nodes);
+        const int64_t kept = static_cast<int64_t>(rows.size());
+        std::vector<double> values(static_cast<std::size_t>(kept), 1.0);
+        Eigen::Map<const Eigen::SparseMatrix<double>> graph(nn, nn, kept, outer.data(),
+                                                             rows.data(), values.data());
+        // Fill of the factorization this build actually runs (default_solver_kind):
+        // CHOLMOD's own analysis with the ordering CholmodFactorSolver picks, else the
+        // in-tree supernodal LLT's. The two differ by more than 2x on the same graph
+        // (2 mm tet10 bracket, 305k nodes: 6.9e7 vs 1.5e8 node-graph entries), so the
+        // estimate must come from the solver that will factor.
+        long double entries = 0.0L;
+#ifdef CHUDWARE_WITH_CHOLMOD
+        {
+            const Eigen::SparseMatrix<double> lower = graph;
+            Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> chol;
+            choose_cholmod_ordering(chol.cholmod(), 3 * nn);
+            chol.analyzePattern(lower);
+            if (chol.info() != Eigen::Success) return 0;
+            // lnz counts the scalar factor; CHOLMOD's relaxed supernodes store a little
+            // more, which the 3x3 expansion below (it also counts fixed DOFs) covers:
+            // the bracket's DOF factor measured 5.32e8 entries against 9 x 6.87e7.
+            entries = static_cast<long double>(chol.cholmod().lnz);
+        }
+#else
+        {
+            SupernodalLLT symbolic;
+            if (!symbolic.analyze(graph)) return 0;
+            // The multifrontal update matrices live beside the factor while it fills.
+            entries = static_cast<long double>(symbolic.factor_entries()) +
+                      static_cast<long double>(symbolic.update_entries_peak());
+        }
+#endif
+        // Each node pair is a 3x3 block of the displacement system.
+        const long double lower_pairs = static_cast<long double>(kept - nn);
+        const long double factor = 9.0L * entries * sizeof(double);
+        // Assembled stiffness (both triangles) and its reduced copy, values and indices.
+        const long double matrix = 2.0L * 9.0L * (2.0L * lower_pairs + nn) *
+                                   (sizeof(double) + sizeof(int));
+        // Load, displacement, residual and recovered stress fields per node.
+        const long double vectors = static_cast<long double>(nn) * 3 * 24 * sizeof(double);
+        // x1.25, the element-count model's own safety factor: unscaled, this forecast
+        // plus the resident process came within 8% of the bracket's measured peak
+        // (6.83 GB forecast, 6.30 GB peak), too close for thread workspaces, BLAS
+        // buffers and allocator slack on another machine.
+        const long double total = 1.25L * (factor + matrix + vectors + (64ull << 20));
+        return total >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX
+                                                             : static_cast<uint64_t>(total);
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
 }
 
 nlohmann::json fea_iterative_report_json(const FeaStaticResult& r) {
@@ -132,13 +310,6 @@ namespace {
 // Env CHUDWARE_FEA_THREADS overrides; default = governor plan capped at hw-2 / 8.
 // Size-adaptive: tiny systems stay serial (thread spawn costs more than the work).
 int fea_solver_threads(long n_free) {
-    if (const char* e = std::getenv("CHUDWARE_FEA_THREADS")) {
-        const int n = std::atoi(e);
-        if (n >= 1) return n;
-    }
-    unsigned hw = std::thread::hardware_concurrency();
-    if (hw == 0) hw = 4;
-    const int hw_cap = std::max(1, static_cast<int>(hw) - 2);  // always leave 2 cores for GUI/render/IPC
     // Size-adaptive parallelism (measured on tet10 3D elasticity, this box):
     //   * Tiny systems: thread spawn + OpenMP/BLAS setup costs MORE than the work. A ~10k-DOF
     //     factorize is 31 ms on 1 thread but 65 ms on 10 — so serialize the small solves.
@@ -150,11 +321,9 @@ int fea_solver_threads(long n_free) {
     if      (n_free <  20000) want = 1;
     else if (n_free <  60000) want = 4;
     else                      want = 8;
-    // Fold through the shared governor/pool so nested solves share one budget.
-    const auto plan = chudware::governor::plan_for(0, "fea_solver", want);
-    const int governed = std::max(1, std::min({want, plan.workers, hw_cap, 8}));
-    chudware::pool::shared().set_max_workers(governed);
-    return governed;
+    // OpenMP uses its own threads. An adaptive cap for this phase must not
+    // leave the shared pool at one worker for unrelated subsequent operations.
+    return chudware::governor::plan_for(0, "fea_solver", governed_solver_threads(want)).workers;
 }
 
 // Threads for the element loops (assembly + stress recovery) — P1 / F3. These are pure
@@ -169,19 +338,9 @@ int fea_assembly_threads(int n_elems) {
     return 1;
 #else
     if (n_elems < 4000) return 1;
-    if (const char* e = std::getenv("CHUDWARE_FEA_THREADS")) {
-        const int n = std::atoi(e);
-        if (n >= 1) return n;
-    }
-    unsigned hw = std::thread::hardware_concurrency();
-    if (hw == 0) hw = 4;
-    const int hw_cap = std::max(1, std::min(static_cast<int>(hw) - 2, 8));
     // ~1 KB working set per element as a coarse peak estimate for the assembly pass.
     const uint64_t est = static_cast<uint64_t>(std::max(0, n_elems)) * 1024ull;
-    const auto plan = chudware::governor::plan_for(est, "fea_assembly", hw_cap);
-    const int n = std::max(1, std::min(plan.workers, hw_cap));
-    chudware::pool::shared().set_max_workers(n);
-    return n;
+    return chudware::governor::plan_for(est, "fea_assembly", governed_solver_threads()).workers;
 #endif
 }
 
@@ -845,7 +1004,8 @@ inline uint64_t factor_fnv1a(const void* p, size_t n, uint64_t h = 1469598103934
 }
 inline uint64_t factor_system_key(const std::vector<double>& points, const std::vector<int>& tets,
                            double E_mpa, double nu, const std::vector<int>& fixed_nodes,
-                           int nodes_per_elem, const std::vector<BondSpring>& bond_springs) {
+                           int nodes_per_elem, const std::vector<BondSpring>& bond_springs,
+                           const std::vector<int>& roller_dofs) {
     uint64_t h = factor_fnv1a(points.data(), points.size() * sizeof(double));
     // A forced backend must never reuse another backend's retained factor.
     const char* backend = std::getenv("CHUDWARE_FEA_SOLVER");
@@ -858,6 +1018,12 @@ inline uint64_t factor_system_key(const std::vector<double>& points, const std::
     std::sort(fx.begin(), fx.end());
     fx.erase(std::unique(fx.begin(), fx.end()), fx.end());
     h = factor_fnv1a(fx.data(), fx.size() * sizeof(int), h);
+    std::vector<int> rd = roller_dofs;
+    std::sort(rd.begin(), rd.end());
+    rd.erase(std::unique(rd.begin(), rd.end()), rd.end());
+    const uint64_t n_rd = rd.size();
+    h = factor_fnv1a(&n_rd, sizeof n_rd, h);
+    h = factor_fnv1a(rd.data(), rd.size() * sizeof(int), h);
     std::vector<BondSpring> bs = bond_springs;
     std::sort(bs.begin(), bs.end(), [](const BondSpring& x, const BondSpring& y) {
         if (x.a != y.a) return x.a < y.a;
@@ -895,8 +1061,8 @@ struct FactorSolver {
 // AMDOrdering is spelled out rather than left implicit because the ordering is half
 // the memory story on a 3D solid.
 //
-// This is the DEFAULT only in a build without SuiteSparse, and it is the pure-Eigen
-// path CHUDWARE_FEA_SOLVER=ldlt selects. MEASURED on this box (100 mm box, Kuhn 6-tet
+// This is the pure-Eigen path CHUDWARE_FEA_SOLVER=ldlt selects, including as
+// fallback for the contact-specific LDLT. MEASURED on this box (100 mm box, Kuhn 6-tet
 // mesh, CHUDWARE_SIM_THREADS=2, one process per point, peak RSS):
 //
 //   order  n_elems  n_dof    SparseLU        SimplicialLDLT   CholmodSupernodal
@@ -1002,13 +1168,7 @@ struct CholmodFactorSolver : FactorSolver {
     Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> chol;
     uint64_t pattern_nnz = 0;
     bool analyze(const Eigen::SparseMatrix<double>& K) override {
-        const char* ord = std::getenv("CHUDWARE_FEA_ORDER");
-        const int n_free = static_cast<int>(K.rows());
-        const std::string o = ord ? ord : (n_free >= 50000 ? "metis" : "default");
-        cholmod_common& cc = chol.cholmod();
-        if      (o == "metis")  { cc.nmethods = 1; cc.method[0].ordering = CHOLMOD_METIS;  cc.postorder = 1; }
-        else if (o == "nesdis") { cc.nmethods = 1; cc.method[0].ordering = CHOLMOD_NESDIS; cc.postorder = 1; }
-        else if (o == "amd")    { cc.nmethods = 1; cc.method[0].ordering = CHOLMOD_AMD;    cc.postorder = 1; }
+        choose_cholmod_ordering(chol.cholmod(), static_cast<int>(K.rows()));
         pattern_nnz = static_cast<uint64_t>(K.nonZeros());
         chol.analyzePattern(K);
         return chol.info() == Eigen::Success;
@@ -1150,17 +1310,21 @@ struct PreparedSystem {
     // A cache hit re-serves the SAME matrix, so it must re-serve its verdict too.
     std::string conditioning_warning;
     size_t bytes() const {
-        return reduced.size() * sizeof(int) +
+        return reduced.capacity() * sizeof(int) +
                nnz * (sizeof(double) + sizeof(int)) +  // the retained matrix pattern
                factor_bytes + 4096;
     }
 };
 struct FactorCacheState {
     std::mutex mtx;
-    std::unordered_map<uint64_t, std::shared_ptr<const PreparedSystem>> map;
-    std::list<uint64_t> lru;
+    // Eight entries at most. Keep keys and payloads in one allocation and
+    // splice a hit to the front without allocating under the cache lock.
+    std::list<std::pair<uint64_t, std::shared_ptr<const PreparedSystem>>> lru;
     uint64_t resident = 0;
     FeaFactorCacheStats stats;
+    auto find(uint64_t key) {
+        return std::find_if(lru.begin(), lru.end(), [key](const auto& e) { return e.first == key; });
+    }
 };
 inline FactorCacheState& factor_cache_state() {
     static FactorCacheState s;
@@ -1170,23 +1334,18 @@ inline FactorCacheState& factor_cache_state() {
 // tracks the governor's live budget (which itself shrinks as other work takes RAM),
 // never a fixed number.
 inline uint64_t factor_cache_budget() {
+    if (chudware::governor::low_memory_now()) return 0;
     const uint64_t host = chudware::governor::budget_bytes();
     if (host == UINT64_MAX) return 1024ull * 1024ull * 1024ull;
-    return std::max<uint64_t>(128ull * 1024ull * 1024ull, host / 6);
+    return host / 6;
 }
 // Evict least-recently-used prepared systems until the cache fits `budget` (and
 // entirely when the host is under memory pressure). Caller holds cs.mtx.
 inline void factor_cache_trim_locked(FactorCacheState& cs, uint64_t budget) {
-    if (chudware::governor::low_memory_now()) budget = 0;
     while (!cs.lru.empty() && (cs.resident > budget || cs.lru.size() > 8)) {
-        auto it = cs.map.find(cs.lru.back());
-        if (it != cs.map.end()) {
-            cs.resident -= std::min<uint64_t>(cs.resident,
-                                              static_cast<uint64_t>(it->second->bytes()));
-            cs.map.erase(it);
-            ++cs.stats.evictions;
-        }
+        cs.resident -= cs.lru.back().second->bytes();
         cs.lru.pop_back();
+        ++cs.stats.evictions;
     }
     cs.stats.resident_bytes = cs.resident;
 }
@@ -1220,7 +1379,6 @@ void fea_factor_cache_reset_stats() {
 void fea_factor_cache_clear() {
     auto& s = factor_cache_state();
     std::lock_guard<std::mutex> lk(s.mtx);
-    s.map.clear();
     s.lru.clear();
     s.resident = 0;
     s.stats.resident_bytes = 0;
@@ -1348,13 +1506,12 @@ public:
                 if (!std::isfinite(it.value())) return fail("non-finite matrix");
             if ((col & 1023) == 0 && cancelled()) return fail("cancelled");
         }
-        const long double nnz = K.nonZeros(), n = K.rows(), lower = (nnz + n) / 2;
         // Recheck the live budget after assembly / waiting for the solve gate and
-        // on every contact numeric update. Existing K/base values/old IC are in
-        // process RSS; forecast the NEW factorization workspace and solve vectors.
-        if (!admit_iccg((nnz + 2 * lower) * (sizeof(double) + sizeof(int)) +
-                       lower * (sizeof(int) + 5 * sizeof(void*)) +
-                       n * (sizeof(std::list<int>) + 16 * sizeof(double) + 8 * sizeof(int)),
+        // on every contact numeric update. K, the contact base values and any previous
+        // IC factor are already in process RSS; forecast what the factorization and CG
+        // allocate on top of them (iccg_storage's `solve` phases).
+        const IccgStorage storage = iccg_storage(K.nonZeros(), K.rows(), 0, 0);
+        if (!admit_iccg(kIccgMargin * storage.solve,
                        "ICCG numeric update (storage bound)", res))
             return false;
         if (!analyzed_) {
@@ -1395,10 +1552,19 @@ public:
         // CG minimises the energy norm of the error, not the residual: on stiff thin
         // parts the residual first GROWS for hundreds of iterations (a 2 mm bracket
         // peaked at 26x the load before converging). Stagnation is judged only once
-        // the residual has fallen below the load; that early phase may use a quarter
-        // of the iteration budget.
+        // the residual has fallen below the load; that early phase may use half
+        // of the iteration budget (the 2 mm bracket fell below the load after ~1000
+        // iterations at 0.8 mm and ~1850 at 0.6 mm: the climb grows with refinement).
+        //
+        // Once descending, the residual still is not monotone: it plateaus and climbs
+        // between descents while the energy-norm error keeps falling. A 0.6 mm mesh of a
+        // 2 mm L-bracket (366k tet10) sat between 1.6e-2 and 5e-2 for 700 iterations
+        // from iteration 2784, was declared stagnant at 3296 by a fixed 16-checkpoint
+        // window, and converged to the rounding floor at 4800 when left to run. So the
+        // window grows with the work done: no new best for 512 iterations or half the
+        // iterations so far, whichever is longer. The iteration limit still bounds it.
         bool descending = false;
-        const int climb_limit = std::max(512, report.iteration_limit / 4);
+        const int climb_limit = std::max(512, report.iteration_limit / 2);
         // ||K*u - f|| cannot be evaluated more accurately than the rounding of K*u
         // itself, eps*|| |K||u| ||. On a stiff part that exceeds 1e-10*||f|| (6e-10
         // on the bracket above), so no double-precision solution, direct or
@@ -1455,7 +1621,8 @@ public:
                     best = step.relative_residual;
                     stale = 0;
                     descending = descending || best < 1.0;
-                } else if (descending ? ++stale >= 16 : step.iterations >= climb_limit) {
+                } else if (descending ? ++stale >= std::max(16, step.iterations / 64)
+                                      : step.iterations >= climb_limit) {
                     return fail("stagnated without satisfying true residual tolerance");
                 }
                 // Preserve conjugacy unless the recursively updated residual has
@@ -1502,7 +1669,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                  const FeaPlasticity* plasticity,
                                  FeaPlasticReport* plastic_report,
                                  const SimCancelToken& cancel_token,
-                                 const FeaMaterials& materials) {
+                                 const FeaMaterials& materials,
+                                 const std::vector<int>& roller_dofs) {
     FeaProf prof;
     FeaStaticResult res;
     const bool iterative = fea_static_uses_iccg();
@@ -1657,6 +1825,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     for (int nid : fixed_nodes) {
         if (nid < 0 || nid >= n_nodes) {
             res.error = "fea_static: fixed node index out of range";
+            return res;
+        }
+    }
+    for (int d : roller_dofs) {
+        if (d < 0 || d >= 3 * n_nodes) {
+            res.error = "fea_static: roller DOF index out of range";
             return res;
         }
     }
@@ -1847,14 +2021,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     uint64_t sys_key = 0;
     if (use_factor_cache) {
         sys_key = factor_system_key(points, tets, E_mpa, nu, fixed_nodes, nodes_per_elem,
-                                    bond_springs);
+                                    bond_springs, roller_dofs);
+        const uint64_t budget = factor_cache_budget();
         auto& cs = factor_cache_state();
         std::lock_guard<std::mutex> lk(cs.mtx);
-        auto it = cs.map.find(sys_key);
-        if (it != cs.map.end()) {
+        auto it = cs.find(sys_key);
+        if (it != cs.lru.end()) {
             prepared = it->second;
-            cs.lru.remove(sys_key);
-            cs.lru.push_front(sys_key);
+            cs.lru.splice(cs.lru.begin(), cs.lru, it);
             ++cs.stats.hits;
             res.factor_cache_hit = true;
             prof.note("factor-cache HIT (skip assemble/analyze/factorize)");
@@ -1865,7 +2039,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         // The governor's budget is recomputed live, so a cache that fitted when it was
         // filled can be over budget now (another study, the GUI, a build). Trim on every
         // lookup, not only on store.
-        factor_cache_trim_locked(cs, factor_cache_budget());
+        factor_cache_trim_locked(cs, budget);
     }
 
     std::vector<int> reduced;
@@ -1876,14 +2050,21 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // and report passes below read it, so it outlives the solve branch.
     std::vector<char> contact_active;
 
+    // Roller / symmetry DOFs. The stiffness is assembled in 3x3 node blocks, so a
+    // node is either wholly free or wholly eliminated; a roller node stays free and
+    // each held DOF is enforced exactly afterwards: its row and column of Kff are
+    // zeroed, its diagonal set to a representative stiffness and its load to zero,
+    // so the solve returns u = 0 there and the other two DOFs slide freely.
+    std::vector<char> roller(static_cast<std::size_t>(n_dof), 0);
+    for (int d : roller_dofs) roller[static_cast<std::size_t>(d)] = 1;
     if (prepared) {
         // ── Cache hit: only rebuild RHS and back-substitute ──────────────────
-        reduced = prepared->reduced;
+        const auto& dofs = prepared->reduced;
         n_free = prepared->n_free;
         prof.mark("setup+dof-map");
         Eigen::VectorXd ff(n_free);
         for (int d = 0; d < n_dof; ++d)
-            if (reduced[d] >= 0) ff(reduced[d]) = nodal_forces[d];
+            if (dofs[d] >= 0) ff(dofs[d]) = roller[d] ? 0.0 : nodal_forces[d];
         if (!(ff.squaredNorm() > 0.0)) {
             res.error = "fea_static: no non-zero force acts on a free DOF";
             return res;
@@ -1997,29 +2178,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             report.free_dofs = static_cast<uint64_t>(n_free);
             report.stored_nonzeros = 9ull * bp.col.size();
             const long double nnz = report.stored_nonzeros, n = n_free;
-            const long double lower = (nnz + n) / 2;
-            // Inspected Eigen IncompleteCholesky storage:
-            // K(double/int CSC); lower L and L_save; reserve another full sparse
-            // temporary for selfadjoint assignment/reallocation; listCol contains
-            // at most one allocated list link per visited lower entry. Five pointer
-            // widths plus index bound each link including allocator overhead/alignment.
-            // Per DOF: CSC starts, scale, firstElt/col_irow/col_pattern, col_vals,
-            // list heads and CG/RHS/active-set vectors. Recovery arrays coexist only
-            // later, but include them as well rather than relying on allocator release.
-            const long double sparse = (2 * nnz + 2 * lower) *
-                                       (sizeof(double) + sizeof(int));
-            const long double lists = lower * (sizeof(int) + 5 * sizeof(void*)) +
-                                      n * sizeof(std::list<int>);
-            const long double vectors = n * (16 * sizeof(double) + 8 * sizeof(int));
-            // AMD ordering of the full symmetric pattern and its permutations.
-            const long double ordering = (2 * nnz + 8 * n) * sizeof(int);
-            const long double recovery = static_cast<long double>(n_nodes) *
-                                         (40 * sizeof(double) + 12 * sizeof(int)) +
-                                         static_cast<long double>(n_tets) * 2 * sizeof(double);
+            // The phase model and margin are iccg_storage's; contact adds its base
+            // values and candidate pairs, which live for the whole active-set loop.
+            const IccgStorage storage =
+                iccg_storage(nnz, n, n_nodes, static_cast<long double>(n_tets));
             const long double contact = contact_mode
                 ? nnz * sizeof(double) + static_cast<long double>(pairs.size()) *
                   (2 * sizeof(ContactPair) + 16 * sizeof(double)) : 0;
-            if (!admit_iccg(sparse + lists + vectors + ordering + recovery + contact +
+            if (!admit_iccg(kIccgMargin * (storage.matrix + storage.solve) + contact +
                                 (40ull << 20),
                             "ICCG matrix/preconditioner/recovery (storage bound)", res))
                 return res;
@@ -2128,6 +2294,22 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             prof.note("bond springs: %zu applied (of %zu requested)", n_applied,
                       bond_springs.size());
         }
+        if (!roller_dofs.empty()) {
+            std::vector<char> held(static_cast<std::size_t>(n_free), 0);
+            for (int d = 0; d < n_dof; ++d)
+                if (roller[d] && reduced[d] >= 0) held[static_cast<std::size_t>(reduced[d])] = 1;
+            double diag_sum = 0.0;
+            int diag_n = 0;
+            for (int c = 0; c < Kff.outerSize(); ++c)
+                for (Eigen::SparseMatrix<double>::InnerIterator it(Kff, c); it; ++it)
+                    if (it.row() == it.col()) { diag_sum += std::abs(it.value()); ++diag_n; }
+            const double diag = diag_n > 0 && diag_sum > 0.0 ? diag_sum / diag_n : 1.0;
+            for (int c = 0; c < Kff.outerSize(); ++c)
+                for (Eigen::SparseMatrix<double>::InnerIterator it(Kff, c); it; ++it)
+                    if (held[static_cast<std::size_t>(it.row())] ||
+                        held[static_cast<std::size_t>(it.col())])
+                        it.valueRef() = it.row() == it.col() ? diag : 0.0;
+        }
         prof.note("Kff %dx%d  nnz=%lld  (~%.1f MB compressed)", n_free, n_free,
                   static_cast<long long>(Kff.nonZeros()),
                   static_cast<double>(Kff.nonZeros()) * (sizeof(double) + sizeof(int)) / 1.048576e6);
@@ -2135,7 +2317,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
 
         Eigen::VectorXd ff(n_free);
         for (int d = 0; d < n_dof; ++d)
-            if (reduced[d] >= 0) ff(reduced[d]) = nodal_forces[d];
+            if (reduced[d] >= 0) ff(reduced[d]) = roller[d] ? 0.0 : nodal_forces[d];
         if (!(ff.squaredNorm() > 0.0)) {
             res.error = "fea_static: no non-zero force acts on a free DOF";
             return res;
@@ -3040,16 +3222,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // while penetrating, positive (tensile — not allowed) once separated.
             // The pattern already carries every CANDIDATE pair, so K's sparsity is
             // invariant across the loop: an iteration restores the element+bond values
-            // and adds only the ACTIVE springs. The symbolic analysis (ordering +
-            // elimination tree) is therefore paid ONCE and every iteration is a numeric
-            // refactorization — the expensive half of a direct solve stops being
-            // repeated work.
+            // and adds only the ACTIVE springs. Usually we reuse one symbolic
+            // analysis. For large LDLT systems the inactive links cost more in
+            // extra fill at every step than reordering the active graph costs.
             const std::size_t knnz = static_cast<std::size_t>(Kff.nonZeros());
             std::vector<double> base_values(kval, kval + knnz);
+            const SolverKind kind = requested_solver_kind();
             auto solver = iterative ? std::unique_ptr<FactorSolver>{}
-                                    : make_solver(requested_solver_kind());
+                                    : make_solver(kind);
             IccgSolver iccg;
-            const bool symbolic_ok = solver && solver->analyze(Kff);
+            bool block_ldlt = !iterative && kind == SolverKind::Ldlt && n_free >= 3 * 1024;
+            bool symbolic_ok = solver && !block_ldlt && solver->analyze(Kff);
             prof.mark("contact symbolic analyze");
             std::string solver_label;
             auto solve_iteration = [&](const Eigen::VectorXd& rhs,
@@ -3059,6 +3242,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (iterative) {
                     solver_label = res.solver;
                     return iccg.solve(Kff, rhs, out, cancel_token, res);
+                }
+                if (block_ldlt) {
+                    if (solve_contact_ldlt(Kff, rhs, out)) {
+                        solver_label = "BlockLDLT(AMD)";
+                        return true;
+                    }
+                    // Unsupported layout, pivot or residual. The original
+                    // factorization and its fallback ladder handle this step
+                    // and every subsequent step on the fixed pattern.
+                    block_ldlt = false;
+                    symbolic_ok = solver->analyze(Kff);
                 }
                 if (symbolic_ok && solver->factorize(Kff)) {
                     out = solver->solve(rhs);
@@ -3331,7 +3525,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // Store prepared system for load-only reuse (governor-bounded).
             if (use_factor_cache) {
                 auto ps = std::make_shared<PreparedSystem>();
-                ps->reduced = reduced;
+                ps->reduced = std::move(reduced);
                 ps->n_free = n_free;
                 ps->n_dof = n_dof;
                 ps->nnz = static_cast<std::size_t>(Kff.nonZeros());
@@ -3343,25 +3537,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const uint64_t budget = factor_cache_budget();
                 auto& cs = factor_cache_state();
                 std::lock_guard<std::mutex> lk(cs.mtx);
-                // Make room for this entry, then keep the whole cache inside the live
-                // governor budget (which shrinks when the host gets busy).
-                while (!cs.lru.empty() && cs.resident + need > budget) {
-                    auto bit = cs.map.find(cs.lru.back());
-                    if (bit != cs.map.end()) {
-                        cs.resident -= std::min<uint64_t>(
-                            cs.resident, static_cast<uint64_t>(bit->second->bytes()));
-                        cs.map.erase(bit);
-                        ++cs.stats.evictions;
-                    }
-                    cs.lru.pop_back();
-                }
-                // A factor bigger than the entire budget is not worth holding: the next
-                // solve needs that memory more than a possible repeat does.
-                if (need <= budget && cs.map.find(sys_key) == cs.map.end()) {
-                    cs.map[sys_key] = ps;
-                    cs.lru.push_front(sys_key);
+                // An oversized or concurrently filled entry must not evict
+                // unrelated solves. Keep the DOF map alive through scatter.
+                if (need <= budget && cs.find(sys_key) == cs.lru.end()) {
+                    cs.lru.emplace_front(sys_key, ps);
                     cs.resident += need;
                     ++cs.stats.stores;
+                    prepared = std::move(ps);
+                } else {
+                    reduced = std::move(ps->reduced);
                 }
                 factor_cache_trim_locked(cs, budget);
             }
@@ -3375,10 +3559,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     }
 
     // Scatter back to the full DOF vector (fixed DOFs stay zero).
-    std::vector<double> u_full(n_dof, 0.0);
-    for (int d = 0; d < n_dof; ++d)
-        if (reduced[d] >= 0) u_full[d] = uf(reduced[d]);
-    for (double x : u_full) {
+    std::vector<double> expanded(n_dof, 0.0);
+    {
+        const auto& dofs = prepared ? prepared->reduced : reduced;
+        for (int d = 0; d < n_dof; ++d)
+            if (dofs[d] >= 0) expanded[d] = uf(dofs[d]);
+    }
+    // Release solve-only storage before the nodal and element output arrays.
+    prepared.reset();
+    std::vector<int>().swap(reduced);
+    uf.resize(0);
+    for (double x : expanded) {
         if (!std::isfinite(x)) {
             res.error = "fea_static: sparse solve produced non-finite displacement";
             return res;
@@ -3386,7 +3577,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     }
 
     // Displacement + magnitude.
-    res.displacement = u_full;
+    res.displacement = std::move(expanded);
+    const auto& u_full = res.displacement;
     res.disp_magnitude.assign(n_nodes, 0.0);
     for (int i = 0; i < n_nodes; ++i) {
         double x = u_full[i * 3], y = u_full[i * 3 + 1], z = u_full[i * 3 + 2];
@@ -3409,6 +3601,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             if (nid < 0 || nid >= n_nodes) continue;
             fixed_node[static_cast<std::size_t>(nid)] = 1;
             for (int k = 0; k < 3; ++k) fixed_dof[static_cast<std::size_t>(nid) * 3 + k] = 1;
+        }
+        // A roller support's reaction is its single constrained component.
+        for (int d : roller_dofs) {
+            fixed_node[static_cast<std::size_t>(d / 3)] = 1;
+            fixed_dof[static_cast<std::size_t>(d)] = 1;
         }
         std::vector<double> f_int(static_cast<std::size_t>(n_dof), 0.0);
         const HexGauss8 hg;
@@ -3800,6 +3997,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     res.stress_xx.assign(n_nodes, 0.0);
     res.stress_yy.assign(n_nodes, 0.0);
     res.stress_zz.assign(n_nodes, 0.0);
+    res.stress_xy.assign(n_nodes, 0.0);
+    res.stress_yz.assign(n_nodes, 0.0);
+    res.stress_xz.assign(n_nodes, 0.0);
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig_solver;
     for (int i = 0; i < n_nodes; ++i) {
         if (vm_count[i] <= 0) continue;  // no incident elements -> leave zeros
@@ -3813,6 +4013,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         res.stress_xx[i] = sx;
         res.stress_yy[i] = sy;
         res.stress_zz[i] = sz;
+        res.stress_xy[i] = txy;
+        res.stress_yz[i] = tyz;
+        res.stress_xz[i] = txz;
         Eigen::Matrix3d T;
         T << sx, txy, txz,
              txy, sy, tyz,
@@ -3943,10 +4146,11 @@ FeaStaticResult fea_static_solve(const std::vector<double>& points, const std::v
                                  const std::vector<double>& nodal_forces, int nodes_per_elem,
                                  const std::vector<BondSpring>& bond_springs,
                                  const SimCancelToken& cancel_token,
-                                 const FeaMaterials& materials) {
+                                 const FeaMaterials& materials,
+                                 const std::vector<int>& roller_dofs) {
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                       nodes_per_elem, bond_springs, {}, FeaContactOptions{}, nullptr,
-                      nullptr, nullptr, cancel_token, materials);
+                      nullptr, nullptr, cancel_token, materials, roller_dofs);
 }
 
 FeaStaticResult fea_static_solve_contact(
@@ -3968,7 +4172,7 @@ FeaStaticResult fea_static_solve_contact(
     }
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                       nodes_per_elem, bond_springs, contact_springs, options, &report,
-                      nullptr, nullptr, cancel_token, materials);
+                      nullptr, nullptr, cancel_token, materials, {});
 }
 
 FeaStaticResult fea_static_solve_plastic(
@@ -3993,7 +4197,8 @@ FeaStaticResult fea_static_solve_plastic(
     }
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                       nodes_per_elem, bond_springs, contact_springs, options,
-                      &contact_report, &plasticity, &plastic_report, cancel_token, materials);
+                      &contact_report, &plasticity, &plastic_report, cancel_token, materials,
+                      {});
 }
 
 }  // namespace chudware::sim

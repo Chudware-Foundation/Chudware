@@ -72,31 +72,23 @@ def rounded(value):
 
 
 def _edge_pairs(g, tids):
-    """(left, right, unit shared-edge direction, edge length) for edge-adjacent triangles.
-
-    Display and STL vertices are welded by position first; left/right index into `tids`."""
-    corners = g.triangles[tids]
-    _, welded = np.unique(np.round(corners.reshape(-1, 3) / 1e-4).astype(np.int64), axis=0,
-                          return_inverse=True)
-    faces = welded.reshape(-1, 3)
-    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
-    vectors = np.concatenate([corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 1],
-                              corners[:, 0] - corners[:, 2]])
-    edges.sort(axis=1)
-    owners = np.tile(np.arange(len(tids)), 3)
-    order = np.lexsort((edges[:, 1], edges[:, 0]))
-    adjacent = np.all(edges[order[1:]] == edges[order[:-1]], axis=1)
+    """Adjacent indices into tids, and the first corner on the left triangle."""
+    # Keep corner-major order so equal edges (including non-manifold
+    # junctions) retain the same neighbours and winding after the stable sort.
+    count = len(tids)
+    a = g.welded_vertices[g.mesh.triangles[tids]].T.ravel()
+    b = np.roll(a, -count)
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    order = np.lexsort((hi, lo))
+    lo, hi = lo[order], hi[order]
+    adjacent = (lo[1:] == lo[:-1]) & (hi[1:] == hi[:-1])
     first = order[:-1][adjacent]
-    lengths = np.linalg.norm(vectors[first], axis=1)
-    direction = vectors[first] / np.maximum(lengths, 1e-30)[:, None]
-    return owners[first], owners[order[1:][adjacent]], direction, lengths
+    return first % count, order[1:][adjacent] % count, first // count
 
 
 def _labels(count: int, left, right) -> np.ndarray:
     """Connected-component label per node of the undirected (left, right) graph."""
-    graph = csr_matrix((np.ones(2*len(left), dtype=np.int8),
-                        (np.concatenate([left, right]), np.concatenate([right, left]))),
-                       shape=(count, count))
+    graph = csr_matrix((np.ones(len(left), dtype=np.int8), (left, right)), shape=(count, count))
     return connected_components(graph, directed=False)[1]
 
 
@@ -111,7 +103,7 @@ def _smooth_groups(g, tids):
     """Weld display vertices by position, then split at sharp normal creases."""
     if len(tids) < 6:
         return []
-    left, right, _, _ = _edge_pairs(g, tids)
+    left, right, _ = _edge_pairs(g, tids)
     smooth = np.einsum("ij,ij->i", g.normals[tids[left]], g.normals[tids[right]]) > math.cos(math.radians(20))
     return _components(tids, _labels(len(tids), left[smooth], right[smooth]))
 
@@ -130,12 +122,16 @@ def _axial_patches(g, tids):
     is the longest crease of both, or across a flat edge (the other half of a facet quad)
     when both longest creases are parallel; a patch whose internal creases are not all
     parallel is not a cylinder and is dropped (torus and cone bands)."""
-    left, right, direction, lengths = _edge_pairs(g, tids)
+    left, right, corner = _edge_pairs(g, tids)
     dot = np.einsum("ij,ij->i", g.normals[tids[left]], g.normals[tids[right]])
     flat = dot >= math.cos(math.radians(.5))
     crease = ~flat & (dot > math.cos(math.radians(20)))
     if crease.sum() < 3:
         return []
+    # Only this pass needs vectors. Use original (unwelded) coordinates.
+    vectors = g.triangles[tids[left], (corner + 1) % 3] - g.triangles[tids[left], corner]
+    lengths = np.linalg.norm(vectors, axis=1)
+    direction = vectors / np.maximum(lengths, 1e-30)[:, None]
     # Longest crease edge per triangle; a triangle without a crease joins no patch.
     edge = np.tile(np.flatnonzero(crease), 2)
     owner = np.concatenate([left[crease], right[crease]])
@@ -209,8 +205,17 @@ class CheckContext:
 
     def groups(self, tids):
         tids = np.asarray(tids, dtype=int)
-        for fid in np.unique(self.geom.mesh.tri_face[tids]):
-            yield tids[self.geom.mesh.tri_face[tids] == fid]
+        if not len(tids):
+            return
+        faces = self.geom.mesh.tri_face[tids]
+        if np.any(faces[1:] < faces[:-1]):
+            order = np.argsort(faces, kind="stable")
+            tids, faces = tids[order], faces[order]
+        start = 0
+        for end in np.flatnonzero(faces[1:] != faces[:-1]) + 1:
+            yield tids[start:end]
+            start = end
+        yield tids[start:]
 
     @property
     def angles(self):
@@ -228,8 +233,8 @@ class CheckContext:
         candidates = []
         g = self.geom
         groups = []  # (triangle ids, raw smooth group that may hide cylinders)
-        for fid, info in enumerate(g.mesh.faces):
-            tids = np.flatnonzero(g.mesh.tri_face == fid)
+        for tids in self.groups(np.flatnonzero(g.mesh.tri_face >= 0)):
+            info = g.mesh.faces[g.mesh.tri_face[tids[0]]]
             if info.surf_type in (1, 4, 5) and len(tids) >= 6:
                 groups.append((tids, False))
             elif info.surf_type == 6:
@@ -303,9 +308,9 @@ def min_wall(ctx: CheckContext) -> dict:
     finite = np.isfinite(thickness)
     # Orientation follows the measured thickness direction, not the sample's own normal:
     # the side face of a thin horizontal skin is covered by the skin's vertical span.
-    direction = np.array([d if d is not None else n for d, n in
-                          zip(measured["wall_direction"], normals.tolist())], dtype=float)
-    vertical = np.abs(direction[:, 2]) < 0.5
+    z = np.fromiter((d[2] if d is not None else n for d, n in
+                     zip(measured["wall_direction"], normals[:, 2])), dtype=float, count=len(normals))
+    vertical = np.abs(z) < 0.5
     fdm = p.process == "fdm"
     required = max(p.min_wall_mm, p.nozzle_mm, p.walls * p.line_width_mm) if fdm else p.min_wall_mm
     # A wall has near-parallel opposing faces. Where they converge at more than ~25°

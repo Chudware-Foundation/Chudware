@@ -163,6 +163,10 @@ void drawSessionCostStrip(AppState& state);
 // returned as sent. One table for the composer dial and the Settings > AI pickers.
 const char* reasoningEffortLabel(const std::string& id);
 
+// Open the composer's model picker on its next frame (the chat's "Pick a model" action on a
+// provider-refusal card).
+void requestModelPicker();
+
 struct ChatModelSummary {
     std::string provider;
     std::string model;

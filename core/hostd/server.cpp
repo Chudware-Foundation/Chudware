@@ -30,6 +30,7 @@
 
 #include "../../services/worker/cpp_core.h"
 #include "../../services/ipc/ipc_private.h"
+#include "../../services/ipc/line_buffer.h"
 #include "../util/sha256.h"
 #include "file_watch.h"
 #include "hostd_log.h"
@@ -168,6 +169,30 @@ void Server::cacheRefreshThunk(const char* docId, const char* responseJson, void
     } catch (const std::exception& e) {
         log().line("cache refresh publication failed: %s", e.what());
     }
+}
+
+// True when a request line nests arrays/objects deeper than any real request does. The
+// parser copes with any depth, but copying and serializing the result recurse per level, so
+// a few megabytes of "[[[[..." from any client would overflow the stack and take the
+// daemon, and every other client's session, down with it.
+static bool nestedTooDeep(const std::string& line) {
+    constexpr int kMaxDepth = 256;
+    int depth = 0;
+    bool inString = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char ch = line[i];
+        if (inString) {
+            if (ch == '\\') ++i;
+            else if (ch == '"') inString = false;
+        } else if (ch == '"') {
+            inString = true;
+        } else if (ch == '[' || ch == '{') {
+            if (++depth > kMaxDepth) return true;
+        } else if (ch == ']' || ch == '}') {
+            --depth;
+        }
+    }
+    return false;
 }
 
 static long selfPid() {
@@ -464,7 +489,12 @@ void Server::retireActorGeneration(const std::string& actor, long long revokedTh
                 {"data", {{"kind", "run_stopped"}, {"run_id", run}, {"reason", "revoked"},
                           {"actor_key", actor}}}}.dump());
         if (conn->id != controlClient) {
-            registry_.onDisconnect(conn->id, conn->kind);
+            std::string kind;
+            {
+                std::lock_guard<std::mutex> lock(clientsMtx_);
+                kind = conn->kind;
+            }
+            registry_.onDisconnect(conn->id, kind);
             conn->outbox.flush(kFinalEventWait);
             conn->conn.shutdown();
         }
@@ -884,6 +914,9 @@ Server::~Server() {
     // close() after the join reclaims the fd.
     for (auto& c : live) c->conn.shutdown();
     for (auto& t : threads) t.join();
+    // A loop that left before the collection above detached itself and may still be in its
+    // disconnect tail, which uses this object.
+    while (clientTails_.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     for (auto& c : live) c->conn.close();
 }
 
@@ -1126,7 +1159,7 @@ int Server::pinningClients(int idleWindowSecs) {
     for (const auto& c : live) {
         if (c->controlOnly) continue;
         // The app being open is itself the reason this process exists.
-        if (c->kind == "gui") { ++n; continue; }
+        if (c->isGui) { ++n; continue; }
         if (now - c->lastRpcMs.load() <= windowMs) { ++n; continue; }
         {
             std::lock_guard<std::mutex> lk(inflightMtx_);
@@ -1203,7 +1236,8 @@ void Server::acceptClient(chudware_ipc::IpcConn conn, bool gateway, const std::s
     if (cell_ && gateway && cellAdmissionClosed_) {
         lock.unlock();
         if (firstLine.empty() && !conn.readLine(firstLine, 1000)) return;
-        const json request = json::parse(firstLine, nullptr, false);
+        const json request = nestedTooDeep(firstLine) ? json(json::value_t::discarded)
+                                                      : json::parse(firstLine, nullptr, false);
         const bool control = request.is_object() && request.contains("method") &&
             request["method"] == "hello" && request.contains("params") &&
             request["params"].is_object() && request["params"].contains("client") &&
@@ -1348,11 +1382,12 @@ void Server::run(int lingerSecs) {
 }
 
 bool Server::gcCloseDoc(const std::string& docId, const char* reason, int clientId,
-                        const std::string& clientKind, const char* method) {
+                        const std::string& clientKind, const char* method,
+                        bool explicitDiscard) {
     if (status_.engineState.load() != 1) return false;
     for (int attempt = 0; attempt < 3; ++attempt) {
         std::uint64_t token = 0;
-        if (!registry_.reapToken(docId, token)) return false;
+        if (!registry_.reapToken(docId, token, explicitDiscard)) return false;
         json docs;
         std::string err;
         if (!core::cpp_core().call("doc_list", json::object(), docs, err) ||
@@ -1362,14 +1397,17 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
         for (const auto& d : docs["docs"])
             if (d.is_object() && d.value("doc_id", std::string()) == docId) { row = d; break; }
         if (!row.is_object()) {
-            if (!registry_.closeAbandoned(docId, token, reason, [] { return true; })) return false;
+            if (!registry_.closeAbandoned(docId, token, reason, [] { return true; },
+                                          explicitDiscard))
+                return false;
             log().line("doc removal: doc=%s client=%d kind=%s method=%s reason=%s dirty=unknown preservation=absent",
                        docId.c_str(), clientId, clientKind.c_str(), method, reason);
             return true;
         }
         const bool internal = registry_.isInternal(docId);
         const bool dirty = row.value("dirty", false) || registry_.humanDirty(docId);
-        if (cell_ && !internal && (dirty || row.value("busy", false))) return false;
+        if (row.value("busy", false) && cell_ && !internal) return false;
+        if (cell_ && !internal && dirty && !explicitDiscard) return false;
         const std::string path = row.contains("path") && row["path"].is_string()
                                    ? row["path"].get<std::string>() : std::string();
         long revision = row.value("revision", -1L);
@@ -1403,7 +1441,7 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
             if (!ok && result.is_object() && result.value("code", "") == "stale_revision")
                 changed = true;
             return ok;
-        });
+        }, explicitDiscard);
         if (closed) {
             if (autosave_) autosave_->onDocClosed(docId);
             log().line("doc removal: doc=%s client=%d kind=%s method=%s reason=%s dirty=%s preservation=%s",
@@ -1429,12 +1467,13 @@ struct InflightTally {
 
 // Large CAD operations leave substantial freed OCCT/JSON allocations in glibc
 // arenas. Return free pages after the reply's temporary objects are destroyed;
-// allocated geometry, history and caches are untouched. Limit this to calls
-// that can build or release document geometry.
+// allocated geometry, history and caches are untouched. Limit this to
+// geometry changes and large frames (including bulk queries and exports).
 struct DocumentArenaTrim {
+    static constexpr std::size_t largeFrame = 4u * 1024u * 1024u;
     bool active;
-    explicit DocumentArenaTrim(const std::string& method)
-        : active(method == "doc_apply_ops" || method == "doc_open" ||
+    DocumentArenaTrim(const std::string& method, std::size_t requestBytes)
+        : active(requestBytes >= largeFrame || method == "doc_apply_ops" || method == "doc_open" ||
                  method == "doc_rebuild" || method == "doc_undo" ||
                  method == "doc_redo" || method == "doc_revert" ||
                  method == "doc_save" || method == "doc_close") {}
@@ -1472,7 +1511,10 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                 log().line("client #%d: dropped abandoned queued request", c->id);
                 break;
             }
-            json msg = json::parse(line, nullptr, false);
+            const auto requestBytes = line.size();
+            json msg = nestedTooDeep(line) ? json(json::value_t::discarded)
+                                           : json::parse(line, nullptr, false);
+            chudware_ipc::clearLineBuffer(line);
             if (msg.is_discarded()) continue;
             // The envelope is client-supplied too: msg.value("id", -1) throws on a string id
             // exactly like a bad param does, and we need the id to answer with an error at all.
@@ -1482,7 +1524,7 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
             const std::string method = msg.contains("method") && msg["method"].is_string()
                                            ? msg["method"].get<std::string>()
                                            : std::string();
-            DocumentArenaTrim arenaTrim(method);
+            DocumentArenaTrim arenaTrim(method, requestBytes);
             const bool operatorRequest = c->controlOnly ||
                 (cell_ && c->gateway && method == "hello" && msg.contains("params") &&
                  msg["params"].is_object() && msg["params"].contains("client") &&
@@ -1497,9 +1539,9 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                 // makes the first `params.value(...)` in a handler throw type_error.306.
                 // Coerce anything that is not an object so a zero-argument request can never
                 // be rejected for it (client-side normalization also exists in AsyncRpc).
-                const json rawParams = msg.value("params", json::object());
-                payload = dispatch(*c, method,
-                                   rawParams.is_object() ? rawParams : json::object(), isError);
+                auto params = msg.find("params");
+                payload = dispatch(*c, method, params != msg.end() && params->is_object()
+                                                   ? std::move(*params) : json::object(), isError);
             } catch (const std::exception& e) {
                 // Canonical case: a field of the wrong JSON type ({"force":1} instead of
                 // {"force":true}) throws nlohmann::json::type_error out of one of dispatch()'s
@@ -1550,6 +1592,7 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                                                       " bytes) is too large for the web connection."}}}}
                           .dump();
             }
+            if (out.size() >= DocumentArenaTrim::largeFrame) arenaTrim.active = true;
             if (!c->outbox.reply(std::move(out))) break;
             if (c->retireAfterReply) break;
         }
@@ -1564,6 +1607,11 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
     // it would leak this client's slot and the clients_ count — and a stuck count is itself one
     // of the things that stops the daemon ever idle-exiting. It must not throw out of the thread
     // either, hence the guard around it.
+    struct Tail {
+        std::atomic<int>& n;
+        explicit Tail(std::atomic<int>& count) : n(count) { ++n; }
+        ~Tail() { --n; }
+    } tail(clientTails_);
     c->outbox.stop();
     try {
         {
@@ -1590,9 +1638,8 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
     }
 }
 
-json Server::dispatch(ClientConn& c, const std::string& method, const json& rawParams,
+json Server::dispatch(ClientConn& c, const std::string& method, json params,
                       bool& isError) {
-    json params = rawParams;
     const bool internalWatcher = c.id == -1 && method == "doc_reload";
     if (!internalWatcher) {
         params.erase("_watch_path");
@@ -1614,7 +1661,11 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
         if (cell_) {
             json result = cellHello(c, params, isError);
             if (isError) return result;
-            c.kind = c.controlOnly ? "control" : c.gateway ? "gui" : "agent";
+            if (c.kind.empty()) {
+                std::lock_guard<std::mutex> lk(clientsMtx_);
+                c.kind = c.controlOnly ? "control" : c.gateway ? "gui" : "agent";
+            }
+            c.isGui = c.kind == "gui";
             if (c.kind == "agent")
                 registry_.joinAgentRun(c.id, params.value("agent_run_scope", std::string()),
                                        c.actorKey);
@@ -1627,7 +1678,13 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             if (c.operatorControl) { hello["operator"] = true; hello["cell_id"] = cellId_; }
             return hello;
         }
-        c.kind = params.value("client", "unknown");
+        if (c.kind.empty()) {  // a later hello cannot change what this connection is
+            std::string kind = params.value("client", "unknown").substr(0, 32);
+            if (kind.empty()) kind = "unknown";
+            std::lock_guard<std::mutex> lk(clientsMtx_);
+            c.kind = std::move(kind);
+        }
+        c.isGui = c.kind == "gui";
         if (c.kind == "control") c.controlOnly = true;
         c.pid = params.value("pid", 0L);
         c.writerGroup = params.value("writer_group", std::string());
@@ -1953,7 +2010,7 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             isError = true;
             return json{{"code", "invalid_params"}, {"message", "doc_id required"}};
         }
-        const bool blocked = registry_.closeBlockedBy(docId, c.id);
+        bool blocked = registry_.closeBlockedBy(docId, c.id);
         // Discarding means the unsaved changes go, even when another client (an agent's
         // MCP connection) keeps the document open: detaching alone left them live, and the
         // next open of that file showed them again. A file-backed document reverts to its
@@ -1979,12 +2036,18 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
                            : reload.is_object() ? reload.value("message", reload.dump()).c_str()
                                                 : "no result");
         }
+        // An agent discarding its own scratch or AI part is not kept open by the app's
+        // read-only mirror tab or by the agent's own turn: the mirror hears doc.closed.
+        // A writer, an edit hold, another turn or a user's document still keeps it open.
+        bool released = false;
+        if (method == "doc_discard" && blocked && !reverted)
+            blocked = !(released = registry_.releaseForDiscard(docId, c.id));
         json det;
         bool de = false;
         registry_.handleMethod(c.id, c.kind, "detach_doc", params, det, de);
         const bool closed = !blocked && gcCloseDoc(docId,
                             method == "doc_discard" ? "discarded" : "closed",
-                            c.id, c.kind, method.c_str());
+                            c.id, c.kind, method.c_str(), released);
         json out{{"ok", true}, {"detached", !closed}};
         if (method == "doc_discard") {
             out["discarded"] = closed || reverted;
@@ -2184,7 +2247,7 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
     }
 
     // Registry policy gate: read-only attaches, edit holds and agent undo.
-    json p = params;
+    json& p = params;
     p.erase("_watch_path");
     p.erase("_watch_stamp");
     std::string attachWarning;
@@ -2556,11 +2619,17 @@ int Server::engineInflightCount() const {
 // Agent turns end on their caller's optional budget, Stop, or worker death, not this tier.
 void Server::cacheJanitorLoop() {
     constexpr long long kCacheTrimPeriodMs = 15000;
+    constexpr long long kWorkerReapPeriodMs = 60000;
     long long last = monoMs();
+    long long lastReap = last;
     while (!stopping_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         if (stopping_.load() || monoMs() - last < kCacheTrimPeriodMs) continue;
         last = monoMs();
+        if (last - lastReap >= kWorkerReapPeriodMs) {
+            lastReap = last;
+            WorkerBridge::reapIdleWorkers();
+        }
         // Never load the engine just to trim it; an engine that predates the method
         // answers unknown-method, which is harmless.
         if (!core::cpp_core().available()) continue;

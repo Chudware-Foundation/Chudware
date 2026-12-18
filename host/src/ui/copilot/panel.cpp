@@ -248,20 +248,20 @@ static void drawCopilotHeader(AppState& st, bool busy, bool drawer) {
     }
 #ifdef __EMSCRIPTEN__
     // The browser build renders on demand (see title_bar.cpp): turn only while running.
-    const bool turning = running;
+    if (running) ui::anim::requestFramesAt(30);
+    const double markTime = running ? ImGui::GetTime() : 0.0;
 #else
-    const bool turning = true;
+    const double markTime = ui::anim::brandTime(running || st.anyRunActive());
 #endif
     ImGui::SetCursorPos(ImVec2(left, top + (rowH - mark) * 0.5f));
     ImGui::Dummy(ImVec2(mark, mark));
     const ImVec2 mkMin = ImGui::GetItemRectMin();
     ui::drawTesseract(ImGui::GetWindowDrawList(),
                       ImVec2(mkMin.x + mark * 0.5f, mkMin.y + mark * 0.5f),
-                      mark, turning ? ImGui::GetTime() : 0.0,
+                      mark, markTime,
                       ui::tesseractAnimFromInt(st.settings.brandAnim),
                       ImGui::ColorConvertFloat4ToU32(
                           ImVec4(statusCol[0], statusCol[1], statusCol[2], 1.0f)));
-    if (turning) ui::anim::requestFramesAt(30);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", statusTip);
 
     float x = left + mark + gap;
@@ -986,6 +986,8 @@ struct SessRowStyle {
 struct SessRowResult {
     bool running = false;
     bool del = false, fork = false, archive = false, manage = false;
+    bool pick = false;   // open this session in the chat
+    int pickTab = -1;    // or switch to the document tab its chip names
 };
 
 // One session row at `rowMin`, `g.rowH` tall: leading slot (running spinner), title, one meta line
@@ -1114,21 +1116,17 @@ SessRowResult drawSessionRow(AppState& st, int i, const SessRowStyle& g, const I
 
     // Picking stays live during a run (multi-session): switching parks the viewed conversation;
     // its run keeps streaming into it in the background.
+    // Returned like the other list actions: switching can drop an untouched new conversation
+    // from st.conversations, and this row still reads its own entry below.
     if (picked) {
-        if (chipHit && badgeTab >= 0) {
-            st.switchToTab(badgeTab);
-        } else {
-            // Always land in chat for the chosen session — including re-clicking
-            // the already-active one (switchConversation early-returns on same idx).
-            if (i != st.activeConv) switchConversation(st, i);
-            cpSetTab(st, CpTab::Chat);
-        }
+        if (chipHit && badgeTab >= 0) out.pickTab = badgeTab;
+        else out.pick = true;
     }
 
     // ---- paint
     // Re-read the selection: it may have just changed under the click above, and painting from a
     // stale value left the row you clicked unhighlighted for a frame (and the old row still lit).
-    const bool active = (i == st.activeConv);
+    const bool active = (i == st.activeConv) || out.pick;
     // The wash tracks the whole row rect, not only the two hit items, so crossing the few pixels
     // between the row button and the overflow button never flickers it off.
     const bool overRow = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
@@ -1539,6 +1537,15 @@ void drawSessionsPanel(AppState& st, bool busy) {
             listChanged = true;
         } else if (res.archive) {
             archiveConversation(st, i, !c.archived);
+            listChanged = true;
+        } else if (res.pickTab >= 0) {
+            st.switchToTab(res.pickTab);
+            listChanged = true;
+        } else if (res.pick) {
+            // Always land in chat for the chosen session — including re-clicking
+            // the already-active one (switchConversation early-returns on same idx).
+            if (i != st.activeConv) switchConversation(st, i);
+            cpSetTab(st, CpTab::Chat);
             listChanged = true;
         }
     }
@@ -2406,6 +2413,60 @@ static void artiKindChips(ArtiUiState& ui_, const int (&count)[kArtiKinds], int 
     ImGui::Dummy(ImVec2(availW, y + chipH));
 }
 
+// The files the viewed conversation produced, in the order the chat produced them. Finding them
+// reads every activity row of the session, so the list is kept until the transcript changes
+// (chatContentSignature) or another conversation is shown.
+static const std::vector<ArtiDocRow>& artiProducedFiles(AppState& st) {
+    static std::vector<ArtiDocRow> files;
+    static uint64_t builtFor = 0;
+    static bool built = false;
+    const uint64_t signature =
+        chatContentSignature(st.chat, std::hash<std::string>{}(st.activeConvId()));
+    if (built && signature == builtFor) return files;
+    built = true;
+    builtFor = signature;
+    files.clear();
+    std::set<std::string> seen;
+    for (const auto& m : st.chat) {
+        if (m.fromUser) continue;
+        for (const auto& a : m.activity) {
+            const size_t sep = a.detail.find("\x1e" "ART\x1e");
+            if (sep == std::string::npos) continue;
+            std::string blob = a.detail.substr(sep);
+            size_t nl = blob.find('\n');
+            if (nl != std::string::npos) blob = blob.substr(nl + 1);
+            std::istringstream iss(blob);
+            std::string line;
+            while (std::getline(iss, line)) {
+                std::string kindA, path;
+                if (!artifactLine(line, &kindA, &path) || !seen.insert(path).second) continue;
+                std::string base = path;
+                size_t slash = base.find_last_of("/\\");
+                if (slash != std::string::npos) base = base.substr(slash + 1);
+                ArtiDocRow r;
+                r.label      = base;
+                r.path       = path;
+                r.revealPath = path;
+                r.key        = "file:" + path;
+                r.cls        = artiClassify(path, base);
+                // One classifier drives the icon, the "what it IS" line AND the section; the
+                // ART stream can still know an image the extension does not say so.
+                if (kindA == "image" && r.cls.bucket != ArtiImages) {
+                    r.cls.icon   = "file_image";
+                    r.cls.what   = "Render";
+                    r.cls.bucket = ArtiImages;
+                }
+                if (r.cls.bucket == ArtiImages)
+                    r.open = [path]() { openImageLightbox(path); };
+                else
+                    r.open = [&st, path]() { chatArtifactOpenSmart(st, path); };
+                files.push_back(std::move(r));
+            }
+        }
+    }
+    return files;
+}
+
 // Session Artifacts is a browser for session output: agent-touched documents, render images and
 // produced files, grouped by kind. Run telemetry stays in the Tasks panel.
 static void drawArtifactsPanel(AppState& st, bool busy) {
@@ -2474,51 +2535,14 @@ static void drawArtifactsPanel(AppState& st, bool busy) {
             };
             rows.push_back(std::move(r));
         }
-        // Cross-source dedup: seed `seen` with the doc tabs' real file paths so a file
-        // already listed as an open document is not repeated as a produced-file row.
-        std::set<std::string> seen;
+        // Cross-source dedup: a file already listed as an open document is not repeated as a
+        // produced-file row.
+        std::set<std::string> tabPaths;
         for (const auto& t : st.docTabs)
-            if (!t.path.empty()) seen.insert(t.path);
-        std::vector<ArtiDocRow> files;   // chronological, as the chat produced them
-        for (const auto& m : st.chat) {
-            if (m.fromUser) continue;
-            for (const auto& a : m.activity) {
-                const size_t sep = a.detail.find("\x1e" "ART\x1e");
-                if (sep == std::string::npos) continue;
-                std::string blob = a.detail.substr(sep);
-                size_t nl = blob.find('\n');
-                if (nl != std::string::npos) blob = blob.substr(nl + 1);
-                std::istringstream iss(blob);
-                std::string line;
-                while (std::getline(iss, line)) {
-                    std::string kindA, path;
-                    if (!artifactLine(line, &kindA, &path) || !seen.insert(path).second) continue;
-                    std::string base = path;
-                    size_t slash = base.find_last_of("/\\");
-                    if (slash != std::string::npos) base = base.substr(slash + 1);
-                    ArtiDocRow r;
-                    r.label      = base;
-                    r.path       = path;
-                    r.revealPath = path;
-                    r.key        = "file:" + path;
-                    r.cls        = artiClassify(path, base);
-                    // One classifier drives the icon, the "what it IS" line AND the section; the
-                    // ART stream can still know an image the extension does not say so.
-                    if (kindA == "image" && r.cls.bucket != ArtiImages) {
-                        r.cls.icon   = "file_image";
-                        r.cls.what   = "Render";
-                        r.cls.bucket = ArtiImages;
-                    }
-                    if (r.cls.bucket == ArtiImages)
-                        r.open = [path]() { openImageLightbox(path); };
-                    else
-                        r.open = [&st, path]() { chatArtifactOpenSmart(st, path); };
-                    files.push_back(std::move(r));
-                }
-            }
-        }
-        rows.insert(rows.end(), std::make_move_iterator(files.rbegin()),
-                    std::make_move_iterator(files.rend()));
+            if (!t.path.empty()) tabPaths.insert(t.path);
+        const std::vector<ArtiDocRow>& files = artiProducedFiles(st);
+        for (auto it = files.rbegin(); it != files.rend(); ++it)   // newest first
+            if (!tabPaths.count(it->path)) rows.push_back(*it);
     }
     int agentCount = 0;
     for (const ArtiDocRow& r : rows)

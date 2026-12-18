@@ -340,6 +340,25 @@
         "source": "BGM International G10/FR4 Data Sheet, catalog BGM301 (typical physical properties)",
         "source_type": "manufacturer",
         "url": "https://www.curbellplastics.com/wp-content/uploads/2024/04/BGM-International-FR4-Data-Sheet.pdf"
+      },
+      "cam": {
+        "id": "g10",
+        "sfm_mill": 500.0,
+        "sfm_drill": 200.0,
+        "sfm_turn": 350.0,
+        "hss_factor": 0.2,
+        "fz_ref": 0.04,
+        "fz_ref_dia": 6.0,
+        "stepover_frac": 0.3,
+        "stepdown_frac": 0.5,
+        "plunge_frac": 0.3,
+        "cut_feed_ref": 0.0,
+        "provenance": {
+          "source": "Chudware CuttingDB builtin — clean-room from public machining-handbook ranges (Machinery's Handbook / tool-maker speed & feed charts; dimensional facts)",
+          "source_type": "first_party",
+          "license": "first-party compilation",
+          "url": null
+        }
       }
     },
     "cfrp_plate_quasi_iso_dragonplate": {
@@ -374,7 +393,7 @@
         "Laminate in-plane stiffness and strength (use composite_layup with the ply stack)",
         "Through-thickness, bearing and impact data; no isotropic E/nu/yield substitute"
       ],
-      "selection_status": "Mass and look for cut CF plates (frames, arms); analyse stiffness through composite_layup.",
+      "selection_status": "Mass and look for cut CF plates (frames, arms); analyse stiffness through composite_layup, or with cfrp_quasi_iso_ud55_clt as a stated in-plane equivalent.",
       "appearance": {
         "color": [
           0.06,
@@ -389,6 +408,76 @@
         "source": "DragonPlate quasi-isotropic carbon fiber twill/uni sheet product specifications",
         "source_type": "manufacturer",
         "url": "https://dragonplate.com/quasi-isotropic-carbon-fiber-twill_uni-sheet-1_8-x-12-x-24"
+      },
+      "cam": {
+        "id": "carbon_fiber",
+        "sfm_mill": 600.0,
+        "sfm_drill": 250.0,
+        "sfm_turn": 400.0,
+        "hss_factor": 0.2,
+        "fz_ref": 0.05,
+        "fz_ref_dia": 6.0,
+        "stepover_frac": 0.3,
+        "stepdown_frac": 0.5,
+        "plunge_frac": 0.3,
+        "cut_feed_ref": 0.0,
+        "provenance": {
+          "source": "Chudware CuttingDB builtin — clean-room from public machining-handbook ranges (Machinery's Handbook / tool-maker speed & feed charts; dimensional facts)",
+          "source_type": "first_party",
+          "license": "first-party compilation",
+          "url": null
+        }
+      }
+    },
+    "cfrp_quasi_iso_ud55_clt": {
+      "name": "Carbon/epoxy quasi-isotropic laminate [0/+45/-45/90]s, 55% fiber volume (in-plane equivalent)",
+      "category": "composite",
+      "aliases": [
+        "quasi-isotropic carbon epoxy",
+        "quasi-isotropic carbon/epoxy",
+        "quasi-isotropic CFRP laminate",
+        "quasi-iso CFRP",
+        "quasi-iso carbon fiber",
+        "quasi-iso carbon fibre",
+        "carbon fiber plate quasi-iso equivalent",
+        "carbon fibre plate quasi-iso equivalent"
+      ],
+      "condition": "Balanced symmetric [0/+45/-45/90]s stack of the 55% fiber volume carbon/epoxy lamina (ud_carbon_epoxy_55); in-plane isotropic equivalent for solid FEA of cut plates. Illustrative estimates only, like the lamina it is derived from.",
+      "constitutive_model": "isotropic",
+      "mechanical": {
+        "E_mpa": 50300,
+        "nu": 0.31,
+        "density_g_cm3": 1.6,
+        "yield_mpa": 219
+      },
+      "property_basis": {
+        "E_mpa": "Classical lamination theory on ud_carbon_epoxy_55 (E1 130 GPa, E2 10 GPa, G12 4.5 GPa, nu12 0.28): in-plane laminate modulus, the same in every in-plane direction for this stack (G = E/(2(1+nu)) = 19.2 GPa)",
+        "nu": "Same derivation, in-plane laminate Poisson ratio 0.313",
+        "density_g_cm3": "Lamina density, as ud_carbon_epoxy_55",
+        "yield_mpa": "First-ply failure under uniaxial in-plane tension by the maximum-stress criterion: transverse matrix cracking in the 90 degree plies (lamina Yt 40 MPa). A conservative laminate allowable, not a yield point; in-plane compression first-ply failure is about 465 MPa",
+        "bending_note": "Flexural stiffness depends on ply order: the [0/+45/-45/90]s stack has a flexural modulus of 83 GPa about one axis and 21 GPa about the other. Thick plates with many repeated sub-laminates approach the in-plane value. Use composite_layup with the real ply stack when bending governs and the stack is known.",
+        "value_class": "Derived analyst estimate from a reference lamina, not a supplier datasheet. Real plates (3K twill, other fibre volume or resin) differ; confirm against the plate supplier."
+      },
+      "constitutive_gaps": [
+        "Through-thickness stiffness and strength, bearing at bolt holes, impact and fatigue",
+        "Direction-dependent bending stiffness of a specific ply order"
+      ],
+      "selection_status": "Ready isotropic in-plane equivalent for FEA of carbon plates (drone frames, arms) when the supplier publishes no laminate stiffness; state it as an assumption in results.",
+      "appearance": {
+        "color": [
+          0.06,
+          0.06,
+          0.07
+        ],
+        "metallic": 0.0,
+        "roughness": 0.35
+      },
+      "finish_note": "Illustrative satin black carbon, not a woven texture.",
+      "provenance": {
+        "source": "Derived by classical lamination theory from NTNU TMM4175, Material properties, Table 1, Carbon/epoxy (a)",
+        "source_type": "derived",
+        "license": "Numerical facts, first-party compilation",
+        "url": "https://nilspv.folk.ntnu.no/TMM4175_LEGACY/material-properties.html"
       }
     },
     "petg_cf_bambu": {
@@ -3149,14 +3238,14 @@
       },
       "cam": {
         "id": "carbon_fiber",
-        "sfm_mill": 300.0,
-        "sfm_drill": 120.0,
-        "sfm_turn": 300.0,
-        "hss_factor": 0.35,
-        "fz_ref": 0.03,
+        "sfm_mill": 600.0,
+        "sfm_drill": 250.0,
+        "sfm_turn": 400.0,
+        "hss_factor": 0.2,
+        "fz_ref": 0.05,
         "fz_ref_dia": 6.0,
         "stepover_frac": 0.3,
-        "stepdown_frac": 0.4,
+        "stepdown_frac": 0.5,
         "plunge_frac": 0.3,
         "cut_feed_ref": 0.0,
         "provenance": {

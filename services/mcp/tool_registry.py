@@ -51,6 +51,8 @@ _READ_EXACT = {"hover", "cad_guide", "intake_status", "ecad_status", "cam_job_tr
               # zero-risk knowledge class as cad_guide, no document is touched.
               "cad_skill",
               "cam_materials", "cam_op_types", "cam_tool_types", "cam_post_dialects",
+              # Machining-library lookups read the library files; nothing is written.
+              "cam_library_search", "cam_library_get",
               "list_parts", "list_configurations", "list_world_bodies",
               "list_standard_parts",
               # Design ledger: ledger_get reads the ledger; the name starts with
@@ -499,7 +501,8 @@ def _denial(name: str, risk: str | None = None) -> tuple[str, str] | None:
     # Per-tool enabled flag (Settings → AI → Tools options).
     try:
         from services.agent import config  # lazy: avoid import cycles
-        cfg = config.load_config()  # one config read, shared by the tool and family lookups
+        # One config read, shared by the tool and family lookups; both only read it.
+        cfg = config.load_config_readonly()
         tool_enabled = config.get_tool_options(cfg, name).get("enabled", True)
     except Exception as exc:  # noqa: BLE001 — fail closed; the reason names the error
         return "policy_unevaluable", _policy_failure(name, "per-tool settings", exc)

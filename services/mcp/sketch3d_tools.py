@@ -1338,91 +1338,52 @@ def register_sketch3d_tools(mcp: FastMCP) -> None:
         doc_id: Optional[str] = None,
         views: Optional[list] = None,
     ) -> Any:
-        """Render the part containing a 2D sketch as a multi-view image.
+        """Show a 2D sketch in its own plane with entity IDs and solver status.
 
-        Shows the SOLID BODIES from standard camera angles so you can see the model context
-        around the sketch.  The caption includes the sketch health summary (DOF, closure).
-
-        IMPORTANT LIMITS:
-          • The engine has no sketch-isolated flat-view RPC — there is no "doc_render_sketch"
-            method.  This renders solid bodies (doc_render_view / doc_render_contact_sheet),
-            not bare sketch wireframes.  If the doc has no solid geometry yet the call falls
-            back to a matplotlib wireframe of the sketch entities.
-          • For the 2D sketch geometry itself (entity coords, constraint list, DOF, regions)
-            use sketch_preview_text — it gives full text without needing a rendered image.
-          • For a 3D sketch (sketch3d feature) use sketch3d_preview (text) — this tool is
-            for 2D plane sketches.
-
-        sketch: the sketch feature id (e.g. "s1", "s2").  Used only for the health caption.
-        doc_id: part document (default: current part).
-        views: camera list — any subset of ["front","right","top","iso","left","back","bottom"]
-               (default: ["top", "iso"]).
-
-        Returns [image, caption] — the PNG contact sheet plus a sketch health summary.
+        Omit views (or use ["flat"]) for the actual profile in local millimetres,
+        including construction geometry, even when a solid hides the sketch.
+        Explicit views such as ["top", "iso"] show the surrounding solid instead.
+        Use sketch_health for constraints and render_part for a planned review
+        of the solid. For a 3D path use sketch3d_preview.
         """
         try:
             d = _doc(doc_id)
             view_list = require_list(views, "views", 'a list of view names, e.g. '
-                                      '["front","top"]') if views else ["top", "iso"]
-            view_list = ["top" if v == "flat" else v for v in view_list]
-            png = _tmp(".png")
-
-            rendered = False
-            try:
-                r = cb.call("doc_render_contact_sheet", {
-                    "doc_id": d, "out_path": png, "views": view_list})
-                rendered = r.get("ok") and os.path.exists(png)
-            except Exception:  # noqa: BLE001
-                rendered = False
-
-            if not rendered:
+                                      '["front","top"]') if views else ["flat"]
+            if any(not isinstance(v, str) or v not in (
+                    "flat", "front", "back", "left", "right", "top", "bottom", "iso")
+                    for v in view_list):
+                return _dumps({"ok": False, "error": "Use flat alone, or select solid views "
+                               "from front, back, left, right, top, bottom, iso."})
+            if "flat" in view_list and view_list != ["flat"]:
+                return _dumps({"ok": False, "error": "Request the flat sketch and solid views separately."})
+            overview = cb.call("doc_sketch_overview", {"doc_id": d, "sketch": sketch})
+            if overview.get("ok") is False:
+                return _dumps(overview)
+            status = "SOLVE REJECTED, authored seed" if overview.get("solve_rejected") else str(
+                overview.get("status") or "unknown").upper()
+            caption = f"Sketch {sketch!r} in {d} • {status} • DOF {overview.get('dof', '?')}"
+            for key in ("conflicting", "redundant", "skipped_constraints"):
+                items = overview.get(key) or []
+                if items:
+                    caption += f" • {key} ({len(items)}): " + ", ".join(map(str, items[:6]))
+            if view_list != ["flat"]:
+                png = _tmp(".png")
                 try:
-                    r2 = cb.call("doc_render_view", {
-                        "doc_id": d, "out_path": png, "view": "iso"})
-                    rendered = r2.get("ok") and os.path.exists(png)
-                except Exception:  # noqa: BLE001
-                    rendered = False
+                    reply = cb.call("doc_render_contact_sheet", {
+                        "doc_id": d, "out_path": png, "views": view_list})
+                    if reply.get("ok") and os.path.isfile(png) and os.path.getsize(png):
+                        return [Image(path=png), f"Solid context ({', '.join(view_list)}) — {caption}"]
+                except CoreError as exc:
+                    if exc.code == "engine_connection_lost":
+                        raise
+                caption += " • Solid view unavailable, showing the sketch plane."
 
-            if not rendered:
-                # Fallback: matplotlib wireframe of the 2D sketch entities (pre-extrude).
-                try:
-                    overview = cb.call("doc_sketch_overview", {"doc_id": d, "sketch": sketch})
-                    wf_ok = _render_sketch_wireframe(overview, sketch, png)
-                except Exception:  # noqa: BLE001
-                    wf_ok = False
-                if wf_ok:
-                    try:
-                        h = cb.call("sketch_health", {"doc_id": d, "sketch": sketch})
-                        health_text = (f"Sketch {sketch!r} wireframe (pre-extrude): "
-                                       f"{h.get('status', 'unknown').upper()} "
-                                       f"dof={h.get('dof', '?')}")
-                    except Exception:  # noqa: BLE001
-                        health_text = f"Sketch {sketch!r} wireframe (no solid yet)"
-                    return [Image(path=png), health_text]
-                return _dumps({
-                    "ok": False,
-                    "error": ("could not render — no solid geometry built yet and "
-                              "sketch entity coords not available. "
-                              "Call sketch_preview_text for text-only sketch info."),
-                })
-
-            health_text = ""
-            try:
-                h = cb.call("sketch_health", {"doc_id": d, "sketch": sketch})
-                status = h.get("status", "unknown")
-                dof = h.get("dof", "?")
-                closure = (h.get("closure") or {})
-                open_eps = closure.get("open_endpoints") or []
-                closure_str = "CLOSED" if not open_eps else f"OPEN ({len(open_eps)} endpoint(s))"
-                health_text = (f"Sketch {sketch!r}: {status.upper()} "
-                               f"(dof={dof}, closure={closure_str})")
-                if h.get("dof_narration"):
-                    health_text += f" — {h['dof_narration']}"
-            except Exception:  # noqa: BLE001
-                health_text = f"(sketch health unavailable for {sketch!r})"
-
-            caption = f"Part render (views: {', '.join(view_list)})\n{health_text}"
-            return [Image(path=png), caption]
+            data, note = _render_sketch_wireframe(overview, sketch)
+            if not data:
+                return _dumps({"ok": False, "error": note,
+                               "hint": "Check sketch_health and sketch_preview_text for this sketch."})
+            return [Image(data=data, format="png"), f"{caption}\n{note}"]
         except Exception as e:  # noqa: BLE001
             return _err(e)
 
@@ -1483,12 +1444,11 @@ def register_sketch3d_tools(mcp: FastMCP) -> None:
         doc_id: Optional[str] = None,
         include_health: bool = True,
     ) -> Any:
-        """Multi-view contact sheet of the whole doc INCLUDING all sketches-in-progress.
+        """Solid views with a health table for 2D and 3D sketches.
 
-        Renders the part from standard angles (front / right / top / iso) and appends a
-        per-sketch health summary — 2D sketches AND 3D sketches (sketch3d features) — so
-        you can see everything in one call.  Ideal before a commit: it flags any
-        under-defined sketches that would fail an extrude/sweep.
+        Renders the solid from front, right, top and iso. Use render_sketch(sketch)
+        for the actual profile, including before a solid exists. Check open endpoints
+        against design intent. A sweep path can be open.
 
         doc_id: part document (default: current part).
         include_health: True (default) — append the per-sketch health table to the caption.
@@ -1507,7 +1467,7 @@ def register_sketch3d_tools(mcp: FastMCP) -> None:
                     return _dumps({
                         "ok": False,
                         "error": "nothing to render — build geometry first",
-                        "hint": "add_features([{op:sketch,...},{op:extrude,...}]) then retry",
+                        "hint": "Use render_sketch(sketch) for a profile before building a solid.",
                     })
 
             caption_lines: list[str] = []
@@ -1532,8 +1492,9 @@ def register_sketch3d_tools(mcp: FastMCP) -> None:
                                 h = cb.call("sketch_health", {"doc_id": d, "sketch": sid})
                                 status = h.get("status", "?")
                                 closure = h.get("closure") or {}
-                                open_eps = closure.get("open_endpoints") or []
-                                cl = "CLOSED" if not open_eps else f"OPEN({len(open_eps)})"
+                                open_eps = closure.get("open_endpoints")
+                                cl = ("closure unknown" if open_eps is None else
+                                      f"OPEN({len(open_eps)})" if open_eps else "CLOSED")
                                 emoji = {"full": "[OK]", "under": "[?]",
                                          "over": "[!]"}.get(status, "[-]")
                                 rows.append(f"  {emoji} {sid}: {status.upper()} "
@@ -1553,7 +1514,7 @@ def register_sketch3d_tools(mcp: FastMCP) -> None:
                             except Exception:  # noqa: BLE001
                                 rows.append(f"  [-] {sid} (3D): (health unavailable)")
                 except Exception:  # noqa: BLE001
-                    pass
+                    rows.append("  [-] Feature tree unavailable")
                 if rows:
                     caption_lines.append("Sketches:")
                     caption_lines.extend(rows)
@@ -1566,105 +1527,193 @@ def register_sketch3d_tools(mcp: FastMCP) -> None:
             return _err(e)
 
 
-# ─────────────────────────────── matplotlib 2D wireframe fallback ─────────────────────────────────
+def _profile_points(entity: dict) -> list:
+    """Sample the native overview's local coordinates. Angles are in radians."""
+    kind = entity.get("type")
+    if kind == "line":
+        return [entity["p1"], entity["p2"]]
+    if kind == "point":
+        return [entity["p"]]
+    if kind == "slot":
+        a, b = entity["p1"], entity["p2"]
+        r = entity["width"] / 2
+        angle = math.atan2(b[1] - a[1], b[0] - a[0])
+        points = []
+        for center, start in ((a, angle + math.pi / 2), (b, angle - math.pi / 2)):
+            for i in range(65):
+                t = start + math.pi * i / 64
+                points.append((center[0] + r * math.cos(t), center[1] + r * math.sin(t)))
+        return points + [points[0]]
+    if kind not in ("circle", "arc", "ellipse", "ellipse_arc"):
+        return []
+    cx, cy = entity["center"]
+    if kind in ("circle", "arc"):
+        rx = ry = entity["radius"]
+        rot = 0
+    else:
+        rx, ry, rot = entity["rx"], entity["ry"], entity.get("rot", 0)
+    start, sweep = 0, math.tau
+    if kind in ("arc", "ellipse_arc"):
+        start, end = ((entity["start"], entity["end"]) if kind == "arc" else
+                      (entity["a0"], entity["a1"]))
+        sign = 1 if entity.get("ccw", True) else -1
+        sweep = sign * (((end - start) * sign) % math.tau or math.tau)
+    cr, sr = math.cos(rot), math.sin(rot)
+    steps = max(8, math.ceil(128 * abs(sweep) / math.tau))
+    points = []
+    for i in range(steps + 1):
+        t = start + sweep * i / steps
+        x, y = rx * math.cos(t), ry * math.sin(t)
+        points.append((cx + cr * x - sr * y, cy + sr * x + cr * y))
+    return points
 
-def _render_sketch_wireframe(overview: dict, sketch_id: str, out_path: str) -> bool:
-    """Render a 2D sketch wireframe to a PNG using matplotlib (pre-extrude fallback).
 
-    Reads entity solved-coords from a doc_sketch_overview response and draws each entity
-    as a colored line/arc in the sketch's 2D plane.  Returns True if the PNG was written.
-    Works headless (Agg backend).
-    """
-    try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        import matplotlib.patches as mpatches
-    except ImportError:
+def _draw_construction(draw, path, color, stroke):
+    """Carry the dash phase across the sampled segments of arcs and circles."""
+    distance = 0
+    for (x, y), (u, v) in zip(path, path[1:]):
+        length = math.hypot(u - x, v - y)
+        if not length:
+            continue
+        for i in range(math.floor(distance / 30), math.ceil((distance + length) / 30)):
+            offset = 30 * i - distance
+            if offset + 18 > 0:
+                draw.line([(x + (u - x) * t / length, y + (v - y) * t / length)
+                           for t in (max(offset, 0), min(offset + 18, length))],
+                          fill=color, width=stroke)
+        distance += length
+
+
+def _sketch_label(draw, ink, mask, font, name, path, color):
+    """Try several points on the entity so a crossing needn't carry its ID."""
+    w = round(draw.textlength(name, font=font)) + 20
+    if w > 600:
         return False
+    if len(path) == 2:
+        anchors = [tuple(round(a + (b - a) * f) for a, b in zip(*path))
+                   for f in (0.5, 0.35, 0.65, 0.2, 0.8)]
+    elif len(path) == 1:
+        anchors = path
+    else:
+        anchors = [path[round((len(path) - 1) * f)] for f in (0.25, 0.75, 0.5, 0.125, 0.625)]
+    for x, y in anchors:
+        for dx, dy in ((0, -1), (0, 1), (1, 0), (-1, 0),
+                       (1, -1), (-1, -1), (1, 1), (-1, 1)):
+            lx, ly = x + dx * 24, y + dy * 24
+            mx, my = lx + dx * (w // 2), ly + dy * 22
+            box = (mx - w // 2, my - 22, mx + w // 2, my + 22)
+            if (box[0] < 116 or box[1] < 105 or box[2] > 1820 or box[3] > 1194 or
+                    ink.crop((box[0]-5, box[1]-5, box[2]+5, box[3]+5)).getbbox()):
+                continue
+            if any(ink.getpixel((x + dx * i, y + dy * i)) for i in range(11, 25, 2)):
+                continue
+            draw.line((x, y, lx, ly), fill=color, width=3)
+            draw.rounded_rectangle(box, 7, fill="white", outline=color, width=2)
+            draw.text((mx, my), name, anchor="mm", font=font, fill=color)
+            mask.line((x, y, lx, ly), fill=255, width=9)
+            mask.rectangle(box, fill=255)
+            return True
+    return False
 
-    entities = (overview.get("entities") or [])
-    if not entities:
-        return False
 
-    fig, ax = plt.subplots(figsize=(6, 6))
-    ax.set_aspect("equal")
-    ax.set_title(f"Sketch {sketch_id!r} — wireframe preview", fontsize=10)
-    ax.set_xlabel("u (mm)")
-    ax.set_ylabel("v (mm)")
-    ax.grid(True, linestyle="--", alpha=0.4)
+def _render_sketch_wireframe(overview: dict, sketch_id: str) -> tuple[bytes, str]:
+    """Draw one bounded, equal-scale view without a GUI backend or a temporary file."""
+    from io import BytesIO
 
-    color_map = {
-        "line": "#2196F3",
-        "circle": "#4CAF50",
-        "arc": "#FF9800",
-        "spline": "#9C27B0",
-        "polyline": "#9C27B0",
-        "point": "#F44336",
-    }
+    from PIL import Image as Raster, ImageDraw
+    from .cad_common import _annot_font
 
-    any_drawn = False
-    for ent in entities:
-        etype = (ent.get("type") or "").lower()
-        color = color_map.get(etype, "#607D8B")
-        coords = ent.get("coords") or ent.get("solved_coords") or {}
-        eid = ent.get("id", "")
+    curves, skipped = [], []
+    left = bottom = math.inf
+    right = top = -math.inf
+    for entity in overview.get("entities") or []:
+        name = str(entity.get("id") or "")
+        try:
+            points = _profile_points(entity)
+            if not points or not all(math.isfinite(x) and math.isfinite(y) for x, y in points):
+                raise ValueError
+        except (KeyError, IndexError, ValueError, TypeError, ArithmeticError):
+            skipped.append(name or "?")
+            continue
+        for x, y in points:
+            left, right = min(left, x), max(right, x)
+            bottom, top = min(bottom, y), max(top, y)
+        curves.append((name, points, entity.get("construction")))
+    if not curves:
+        return b"", "No supported profile geometry in this sketch."
+    # Work at twice the output resolution for smooth arcs and legible small labels.
+    width, height = 1840, 1280
+    span = max(right - left, top - bottom)
+    scale = min(1560 / (right - left or span or 1), 960 / (top - bottom or span or 1))
+    if not math.isfinite(scale) or scale <= 0:
+        return b"", "The sketch coordinate range cannot be displayed."
+    cx, cy = left + (right - left) / 2, bottom + (top - bottom) / 2
 
-        if etype == "line":
-            sx = coords.get("start_x") or coords.get("x1", 0)
-            sy = coords.get("start_y") or coords.get("y1", 0)
-            ex = coords.get("end_x") or coords.get("x2", 0)
-            ey = coords.get("end_y") or coords.get("y2", 0)
-            ax.plot([sx, ex], [sy, ey], color=color, linewidth=1.5)
-            mx, my = (sx + ex) / 2, (sy + ey) / 2
-            ax.annotate(eid, (mx, my), fontsize=6, color=color, alpha=0.7)
-            any_drawn = True
+    def screen(x, y):
+        return round(960 + (x - cx) * scale), round(668 - (y - cy) * scale)
 
-        elif etype == "circle":
-            cx = coords.get("center_x", 0)
-            cy = coords.get("center_y", 0)
-            r = coords.get("radius", 1)
-            circ = mpatches.Circle((cx, cy), r, fill=False, color=color, linewidth=1.5)
-            ax.add_patch(circ)
-            ax.annotate(eid, (cx + r * 0.7, cy + r * 0.7), fontsize=6, color=color, alpha=0.7)
-            ax.set_xlim(auto=True)
-            ax.set_ylim(auto=True)
-            any_drawn = True
+    canvas = Raster.new("RGB", (width, height), "#ffffff")
+    draw = ImageDraw.Draw(canvas)
+    font, small = _annot_font(30), _annot_font(25)
+    draw.rectangle((0, 0, width, 92), fill="#172e49")
+    draw.text((48, 46), f"Sketch {sketch_id[:24]}    /    U–V  (mm)", anchor="lm", fill="white", font=font)
+    if any(construction for _, _, construction in curves):
+        _draw_construction(draw, [(820, 46), (905, 46)], "#ffbd80", 4)
+        draw.text((917, 46), "Construction", anchor="lm", fill="#ffcf98", font=small)
+    rejected = overview.get("solve_rejected")
+    status = "SOLVE REJECTED  /  AUTHORED SEED" if rejected else (
+        f"{str(overview.get('status', 'unknown')).upper()}    /    DOF  {overview.get('dof', '?')}")
+    draw.text((width - 44, 46), status, anchor="rm", font=font,
+              fill="#ffbd80" if rejected else "#a9e5e0")
 
-        elif etype == "arc":
-            cx = coords.get("center_x", 0)
-            cy = coords.get("center_y", 0)
-            r = coords.get("radius", 1)
-            a1 = math.degrees(coords.get("start_angle", 0))
-            a2 = math.degrees(coords.get("end_angle", math.pi))
-            arc_patch = mpatches.Arc((cx, cy), 2 * r, 2 * r,
-                                     angle=0, theta1=a1, theta2=a2,
-                                     color=color, linewidth=1.5)
-            ax.add_patch(arc_patch)
-            any_drawn = True
+    # A 1, 2, 5 mm grid keeps U and V on the same scale across zoom levels.
+    step = 10.0 ** math.floor(math.log10(155 / scale))
+    step *= next(k for k in (1, 2, 5, 10) if k * step * scale >= 154)
+    for axis, center in enumerate((cx, cy)):
+        middle = round(center / step)
+        for i in range(middle - 7, middle + 8):
+            value = i * step
+            color = "#99acbd" if not i else "#e3ebf1"
+            x, y = screen(value, cy) if axis == 0 else screen(cx, value)
+            if axis == 0 and 130 <= x <= 1780:
+                draw.line((x, 130, x, 1190), fill=color, width=3)
+                draw.text((x, 1220), f"{value:g}", fill="#526579", font=small, anchor="mt")
+            elif axis == 1 and 140 <= y <= 1180:
+                draw.line((122, y, 1790, y), fill=color, width=3)
+                draw.text((100, y), f"{value:g}", fill="#526579", font=small, anchor="rm")
 
-        elif etype in ("spline", "polyline"):
-            pts = coords.get("points") or coords.get("control_points") or []
-            if len(pts) >= 2:
-                xs = [p[0] for p in pts]
-                ys = [p[1] for p in pts]
-                ax.plot(xs, ys, color=color, linewidth=1.5, linestyle="--")
-                ax.annotate(eid, (xs[0], ys[0]), fontsize=6, color=color, alpha=0.7)
-                any_drawn = True
+    ink = Raster.new("L", canvas.size)
+    mask = ImageDraw.Draw(ink)
+    labels = []
+    for name, points, construction in sorted(curves, key=lambda c: not c[2]):
+        path = [screen(x, y) for x, y in points]
+        color = "#ba6108" if construction else "#065eb0"
+        stroke = 4 if construction else 6
+        if len(path) == 1:
+            x, y = path[0]
+            draw.ellipse((x-8, y-8, x+8, y+8), fill=color)
+            mask.ellipse((x-10, y-10, x+10, y+10), fill=255)
+        else:
+            if construction:
+                _draw_construction(draw, path, color, stroke)
+            else:
+                draw.line(path, fill=color, width=stroke, joint="curve")
+            mask.line(path, fill=255, width=stroke + 6)
+        if name and len(labels) < 48:
+            labels.append((name, path, color))
 
-        elif etype == "point":
-            px = coords.get("x", 0)
-            py = coords.get("y", 0)
-            ax.plot(px, py, "+", color=color, markersize=8)
-            ax.annotate(eid, (px, py), fontsize=6, color=color, alpha=0.7)
-            any_drawn = True
-
-    if not any_drawn:
-        plt.close(fig)
-        return False
-
-    ax.autoscale_view()
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=120, bbox_inches="tight")
-    plt.close(fig)
-    return os.path.exists(out_path)
+    # Omit crowded labels instead of obscuring the geometry they identify.
+    labeled = sum(_sketch_label(draw, ink, mask, small, *label) for label in labels)
+    buf = BytesIO()
+    canvas.resize((width // 2, height // 2), Raster.Resampling.LANCZOS).save(buf, format="PNG")
+    note = (f"Local U right, V up. Grid {step:g} mm. Blue profile, dashed orange construction. "
+            f"{len(curves)} entities drawn, {labeled} labeled.")
+    frame = overview.get("plane_frame") or []
+    if len(frame) == 16:
+        # Row-major local-to-world transform, as in describe_sketch.
+        def vector(column):
+            return "[" + ", ".join(f"{n:.6g}" for n in frame[column:12:4]) + "]"
+        note += f" World origin of sketch {vector(3)} mm, U {vector(0)}, V {vector(1)}."
+    if skipped:
+        note += f" Omitted {len(skipped)} unsupported or invalid entities ({', '.join(skipped[:12])})."
+    return buf.getvalue(), note

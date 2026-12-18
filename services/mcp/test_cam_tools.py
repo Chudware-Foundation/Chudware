@@ -122,8 +122,17 @@ def _check_add_setup_material_resolution(check) -> None:
     check(ralias == "aluminum", "registry alias '6061' -> group 'aluminum'")
     rgroup, _ = _resolve_cam_material("steel_mild")
     check(rgroup == "steel_mild", "bare CuttingDB id 'steel_mild' passes through")
-    rnone, note2 = _resolve_cam_material("peek")   # a registry material with no cam fold-in
-    check(rnone == "peek" and bool(note2), "registry material w/o cam data accepted + noted")
+    # Composites route with their own data (the demo job's carbon fibre fell back silently).
+    check(_resolve_cam_material("carbon_fiber")[0] == "carbon_fiber", "CuttingDB id carbon_fiber")
+    check(_resolve_cam_material("CFRP plate")[0] == "carbon_fiber", "registry alias 'CFRP plate'")
+    check(_resolve_cam_material("FR4")[0] == "g10", "registry alias 'FR4' -> g10")
+    # No cutting data: refused with the valid ids, never machined as another material.
+    for bad in ("peek", "unobtanium"):
+        try:
+            _resolve_cam_material(bad)
+            check(False, f"material {bad!r} without cutting data is refused")
+        except ValueError as e:
+            check("carbon_fiber" in str(e), f"material {bad!r} refused, naming the valid ids")
 
 
 def _registry_path():
@@ -347,7 +356,7 @@ def main() -> int:
     # reference data
     dl = cb.call("cam_post_dialects", {})
     ids = [d["id"] for d in dl["dialects"]]
-    check(len(ids) == 8, f"8 post dialects ({ids})")
+    check(len(ids) == 12, f"12 post dialects ({ids})")
     check("fanuc" in ids and "grbl" in ids, "fanuc + grbl present")
     check(len(cb.call("cam_materials", {})["materials"]) >= 20, "cutting DB has >=20 materials")
     check(len(cb.call("cam_op_types", {})["op_types"]) == 28, "28 operation types")
@@ -595,6 +604,42 @@ def test_cam_add_tool_stores_the_canonical_type_and_matching_name(monkeypatch):
     assert stored[-1]["type"] == "tap" and stored[-1]["name"] == "M6 tapper", stored[-1]
 
 
+def test_cam_lathe_setup_and_insert_fields_reach_the_engine(monkeypatch):
+    """cam_add_setup forwards lathe workholding and cam_add_tool the insert lead angle."""
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    applied: list = []
+
+    def fake_call(method, params=None):
+        if method == "cam_tool_types":
+            return {"tool_types": [{"id": t} for t in ct._TOOL_TYPES_KTOOL]}
+        if method in ("material_cam_id", "material_resolve_key"):
+            return {"result": "aluminum"}
+        if method == "cam_apply_ops":
+            applied.append(params["ops"][0])
+            return {"revision": 1, "id_map": {"_s": "setup_1"}, "tree": {"tools": [], "setups": []}}
+        raise AssertionError(f"unexpected method {method}")
+
+    monkeypatch.setitem(ct._TOOL_TYPES_CACHE, "ids", None)
+    monkeypatch.setattr(ct.cb, "call", fake_call)
+    monkeypatch.setitem(ct._CAM, "doc_id", "doc-1")
+    mcp = FastMCP("test-cam-lathe")
+    ct.register_cam_tools(mcp)
+
+    chuck = {"kind": "three_jaw_chuck", "body_face_z": -80, "jaw_length": 25}
+    out = _call_tool(mcp, "cam_add_setup", {
+        "name": "Lathe", "machine": "lathe", "material": "aluminum",
+        "stock": {"type": "cylinder", "radius": 20, "height": 80, "base": [0, 0, -80]},
+        "workholding": chuck})
+    assert out.get("setup_id") == "setup_1", out
+    assert applied[-1]["setup"]["workholding"] == chuck, applied[-1]
+
+    _call_tool(mcp, "cam_add_tool", {"number": 1, "type": "turning_general", "corner_radius": 0.4,
+                                     "tip_angle": 35, "lead_angle": 93})
+    assert applied[-1]["tool"]["lead_angle"] == 93, applied[-1]
+
+
 def test_resolve_extract_kind_vocabulary_and_aliases():
     from services.mcp import cam_tools as ct
 
@@ -629,6 +674,7 @@ def test_cam_extract_rejects_unknown_kind_before_exporting_anything(monkeypatch)
 
     monkeypatch.setattr(ct.cb, "call", fake_call)
     monkeypatch.setitem(ct._CUR, "doc_id", "part-1")
+    monkeypatch.setitem(ct._CAM, "doc_id", None)  # no CAM job: the current part is read
     mcp = FastMCP("test-cam-extract-kind")
     ct.register_cam_tools(mcp)
 
@@ -650,6 +696,8 @@ def test_cam_simulate_forwards_extracted_mesh_and_gouge_evidence(monkeypatch):
     calls = []
 
     def call(method, params):
+        if method == "cam_tree":  # the job has no bound part: the current part is used
+            return {"tree": {"part": {}}}
         calls.append((method, params))
         if method == "export_file":
             assert params["doc_id"] == "part"
@@ -685,6 +733,8 @@ def test_cam_simulate_unavailable_gouge_is_not_zero(monkeypatch, failure):
     calls = []
 
     def call(method, params):
+        if method == "cam_tree":
+            return {"tree": {"part": {}}}
         calls.append(method)
         if method == "export_file":
             return {}
@@ -1192,3 +1242,184 @@ def test_cam_add_setup_keeps_an_explicit_box_stock_untouched(monkeypatch):
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_cam_add_setup_carries_rotary_kinematics(monkeypatch):
+    """A 4/5-axis machine profile, or explicit kinematics, reaches the setup machine:
+    without it the post cannot turn tool axes into rotary angles."""
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    profile = json.load(open(os.path.join(_HERE, "..", "research", "data", "machines.json"),
+                             encoding="utf-8"))
+    sent = []
+
+    def fake_call(method, params=None):
+        params = dict(params or {})
+        if method == "material_cam_id":
+            return {"result": "aluminum"}
+        if method == "cam_machines":
+            return profile
+        if method == "cam_apply_ops":
+            setup = dict(params["ops"][0]["setup"])
+            sent.append(setup)
+            setup["id"] = "su1"
+            setup["operations"] = []
+            return {"revision": 1, "id_map": {"_s": "su1"}, "tree": {"tools": [], "setups": [setup]}}
+        raise AssertionError(f"unexpected method {method}")
+
+    monkeypatch.setattr(ct.cb, "call", fake_call)
+    monkeypatch.setitem(ct._CAM, "doc_id", "doc-1")
+    mcp = FastMCP("test-cam-add-setup-kinematics")
+    ct.register_cam_tools(mcp)
+
+    out = _call_tool(mcp, "cam_add_setup", {"name": "5ax", "machine_profile": "trunnion_5ax"})
+    assert out.get("setup_id") == "su1", out
+    kin = sent[-1]["machine"]["kinematics"]
+    assert sent[-1]["machine"]["kind"] == "mill5"
+    assert kin["primary"]["letter"] == "A" and kin["secondary"]["letter"] == "C" and kin["tcp"]
+
+    custom = {"type": "head_head", "primary": {"letter": "C", "direction": [0, 0, 1]},
+              "secondary": {"letter": "B", "direction": [0, 1, 0]}}
+    _call_tool(mcp, "cam_add_setup", {"name": "fork", "machine": "mill5", "kinematics": custom})
+    assert sent[-1]["machine"]["kinematics"] == custom
+
+
+def test_cam_post_passes_the_multiaxis_mode(monkeypatch):
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    seen = {}
+
+    def fake_call(method, params=None):
+        if method == "cam_post":
+            seen.update(params)
+            return {"ok": True, "gcode": "G0 X0 Y0 Z10 A0 C0\nG1 X1 F100\nM30\n", "line_count": 3,
+                    "tool_changes": 0, "est_time_s": 1.0, "warnings": [], "error": ""}
+        raise AssertionError(f"unexpected method {method}")
+
+    monkeypatch.setattr(ct.cb, "call", fake_call)
+    monkeypatch.setitem(ct._CAM, "doc_id", "doc-1")
+    mcp = FastMCP("test-cam-post-multiaxis")
+    ct.register_cam_tools(mcp)
+
+    out = _call_tool(mcp, "cam_post", {"dialect": "linuxcnc", "multiaxis_mode": "machine"})
+    assert out.get("ok") is True, out
+    assert seen["options"]["multiaxis_mode"] == "machine"
+
+
+def test_cam_guide_documents_multiaxis():
+    from services.mcp.cad_guide import cad_guide_text
+
+    text = cad_guide_text("cam")
+    for word in ("rotary_wrap", "rotary4", "swarf", "multiaxis_finish", "geometry.axes",
+                 "trunnion_5ax", "G68.2", "multiaxis_mode"):
+        assert word in text, word
+
+
+# --------------------------------------------------------------------------------------- #
+# Router-job regressions: material data, part binding, .step+ extraction.
+# --------------------------------------------------------------------------------------- #
+def test_cam_extract_and_simulate_read_the_jobs_bound_part(monkeypatch):
+    """With another part current, extraction and the gouge check still read the part the
+    job was created for (the demo sim compared against the wrong part: 46k gouges)."""
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    exported: list = []
+
+    def fake_call(method, params=None):
+        if method == "cam_tree":
+            return {"tree": {"part": {"doc_id": "plate"}}}
+        if method == "export_file":
+            exported.append(params["doc_id"])
+            return {}
+        if method == "cam_extract":
+            return {"bbox": {}, "mesh": {"verts": [0, 0, 0, 1, 0, 0, 0, 1, 0], "tris": [0, 1, 2]}}
+        if method == "cam_simulate":
+            return {"results": [{"gouge_evaluated": True, "gouges": 0, "max_gouge_mm": 0}]}
+        raise AssertionError(f"unexpected method {method}")
+
+    monkeypatch.setattr(ct.cb, "call", fake_call)
+    monkeypatch.setitem(ct._CAM, "doc_id", "cam1")
+    monkeypatch.setitem(ct._CUR, "doc_id", "some-other-part")
+    mcp = FastMCP("test-cam-bound-part")
+    ct.register_cam_tools(mcp)
+    _call_tool(mcp, "cam_extract", {"kind": "stock"})
+    _call_tool(mcp, "cam_simulate", {})
+    assert exported == ["plate", "plate"], exported
+
+
+def test_cam_new_job_binds_the_current_part(monkeypatch):
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    sent: list = []
+
+    def fake_call(method, params=None):
+        assert method == "cam_new"
+        sent.append(params)
+        return {"doc_id": "cam9", "revision": 0, "tree": {}}
+
+    monkeypatch.setattr(ct.cb, "call", fake_call)
+    monkeypatch.setitem(ct._CUR, "doc_id", "plate")
+    monkeypatch.setitem(ct._CAM, "doc_id", None)
+    mcp = FastMCP("test-cam-new-bind")
+    ct.register_cam_tools(mcp)
+    out = _call_tool(mcp, "cam_new_job", {"name": "Plates"})
+    assert sent[-1]["part"] == {"doc_id": "plate"}
+    assert "part=plate" in out["changes"]
+    _call_tool(mcp, "cam_new_job", {"name": "Other", "part_doc_id": "arm"})
+    assert sent[-1]["part"] == {"doc_id": "arm"}
+
+
+@pytest.mark.skipif(not cb.available(), reason="native engine unavailable")
+def test_cam_extract_reads_a_step_plus_document(tmp_path, monkeypatch):
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("TEMP", str(tmp_path))
+    part = cb.call("doc_new", {"kind": "part", "name": "Plate", "internal": True})["doc_id"]
+    try:
+        dim = lambda v: {"value": v, "expr": None}
+        cb.call("doc_apply_ops", {"doc_id": part, "base_revision": -1, "ops": [
+            {"op": "add_feature", "feature": {"type": "box", "name": "Box",
+             "params": {"length": dim(72), "width": dim(40), "height": dim(3), "centered": True}}}]})
+        path = str(tmp_path / "plate.step+")
+        cb.call("doc_save", {"doc_id": part, "path": path})
+    finally:
+        cb.call("doc_close", {"doc_id": part})
+    monkeypatch.setitem(ct._CAM, "doc_id", None)
+    monkeypatch.setitem(ct._CUR, "doc_id", None)
+    mcp = FastMCP("test-cam-extract-step-plus")
+    ct.register_cam_tools(mcp)
+    out = _call_tool(mcp, "cam_extract", {"kind": "stock", "path": path})
+    assert "error" not in out, out
+    lo, hi = out["bbox"]["min"], out["bbox"]["max"]
+    assert hi[0] - lo[0] == pytest.approx(72, abs=1e-3)
+    assert hi[2] - lo[2] == pytest.approx(3, abs=1e-3)
+
+
+@pytest.mark.skipif(not cb.available(), reason="native engine unavailable")
+def test_feeds_speeds_answers_every_cam_material():
+    """cam_materials is the one list of machinable materials: feeds_speeds and
+    cam_check_feeds_envelope answer for each id (carbon_fiber was 'not found')."""
+    from services.mcp.cam_tools import _resolve_cam_material
+    from services.research import machining as m
+
+    ids = [r["id"] for r in cb.call("cam_materials", {})["materials"]]
+    assert "carbon_fiber" in ids and "g10" in ids
+    for mid in ids:
+        resolved, _ = _resolve_cam_material(mid)
+        assert resolved == mid
+        env = m.feeds_speeds(resolved, "endmill_flat", 2.0, "roughing")
+        assert env.get("ok") is not False, (mid, env)
+        assert env["answer"]["rpm"]["mid"] > 0, mid
+    # Carbon fibre answers from its own row: carbide router speeds, a real chip.
+    cf = m.feeds_speeds("carbon_fiber", "endmill_flat", 2.0, "roughing", {"max_rpm": 24000})
+    assert cf["answer"]["vc_sfm"] == [500, 800]
+    assert cf["answer"]["chipload"]["min"] >= 0.02
+    assert "dust" in cf["answer"]["coolant"]
+    assert m.check_envelope("carbon_fiber", "endmill_flat", 2.0, "roughing", {"max_rpm": 24000},
+                            rpm=24000, feed=1200) is None

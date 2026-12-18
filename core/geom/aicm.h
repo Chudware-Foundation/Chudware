@@ -11,6 +11,8 @@
 //   Chunk  : fourcc[4] · u64 payload_len · payload
 //   String : u16 byte_len + UTF-8 bytes (no terminator)
 // Per body, in order: BODY, FACE, EDGE, VERT, then optional APRG appearance regions.
+// An assembly stores each distinct part mesh once as PROT and places it with one INST
+// per component (contracts/mesh_format.md §6).
 #pragma once
 
 #include <cstdint>
@@ -59,6 +61,8 @@ template <typename T>
 class CowVec {
 public:
     CowVec() : p_(std::make_shared<std::vector<T>>()) {}
+    explicit CowVec(std::vector<T>&& data)
+        : p_(std::make_shared<std::vector<T>>(std::move(data))) {}
     CowVec(std::initializer_list<T> il)
         : p_(std::make_shared<std::vector<T>>(il)) {}
     CowVec(const CowVec&) = default;
@@ -69,13 +73,20 @@ public:
         p_ = std::make_shared<std::vector<T>>(il);
         return *this;
     }
+    CowVec& operator=(std::vector<T>&& data) {
+        p_ = std::make_shared<std::vector<T>>(std::move(data));
+        return *this;
+    }
 
     size_t size() const { return p_->size(); }
     bool empty() const { return p_->empty(); }
     void reserve(size_t n) { detach(); p_->reserve(n); }
     void resize(size_t n) { detach(); p_->resize(n); }
     void resize(size_t n, const T& v) { detach(); p_->resize(n, v); }
-    void clear() { detach(); p_->clear(); }
+    void clear() {
+        if (p_.use_count() == 1) p_->clear();
+        else p_ = std::make_shared<std::vector<T>>();
+    }
     void assign(size_t n, const T& v) { detach(); p_->assign(n, v); }
     void push_back(const T& v) { detach(); p_->push_back(v); }
     void push_back(T&& v) { detach(); p_->push_back(std::move(v)); }
@@ -104,8 +115,20 @@ public:
     typename std::vector<T>::const_iterator cend() const { return p_->cend(); }
 
     // Const view — never detaches (encode/serialize path).
+    const T* data() const { return p_->data(); }
+    std::shared_ptr<const std::vector<T>> shared() const { return p_; }
     const std::vector<T>& vec() const { return *p_; }
+    // Transfer a temporary mesh into an analysis without disturbing shared readers.
+    std::vector<T> take() && {
+        detach();
+        return std::move(*p_);
+    }
     operator const std::vector<T>&() const { return *p_; }
+    friend bool operator==(const CowVec& a, const CowVec& b) {
+        return a.p_ == b.p_ || a.vec() == b.vec();
+    }
+    friend bool operator==(const std::vector<T>& a, const CowVec& b) { return a == b.vec(); }
+    friend bool operator==(const CowVec& a, const std::vector<T>& b) { return a.vec() == b; }
 
 private:
     void detach() {
@@ -162,6 +185,30 @@ std::vector<uint8_t> disp_chunk(uint32_t body_id, float scale_hint,
 std::vector<uint8_t> lines_chunk(const std::string& name,
                                  const std::vector<std::vector<float>>& polylines,
                                  const std::vector<std::vector<float>>* scalars = nullptr);
+
+// --- Instanced bodies (contracts/mesh_format.md §6) ---
+// Each returns a complete length-prefixed chunk, to append to an AICM stream whose header
+// chunk_count the caller maintains.
+//
+// PROT payload: u32 prototype_id · the mesh's BODY, FACE, EDGE and VERT chunks. The mesh
+// is in its own frame and is not drawn by itself; its body id, name and appearance are unused.
+std::vector<uint8_t> prototype_chunk(uint32_t prototype_id, const AicmBody& mesh);
+
+// INST payload: u32 body_id · str name · f32 color[3] · f32 metallic · f32 roughness ·
+//   u32 prototype_id · f64 m[12]. `m` is the row-major 3x4 rigid transform (rotation |
+//   translation) that places the prototype; the prototype's PROT precedes the instance.
+std::vector<uint8_t> instance_chunk(uint32_t body_id, const std::string& name,
+                                    const float color[3], float metallic, float roughness,
+                                    uint32_t prototype_id, const double m[12]);
+
+// APRG chunk for `body_id` (an instance carries its own appearance regions).
+std::vector<uint8_t> appearance_chunk(uint32_t body_id,
+                                      const std::vector<AppearanceRegion>& regions);
+
+// For mixed streams of cached and new bodies. No file header is emitted.
+// append_body_chunks returns the number of chunks added to the stream.
+size_t body_chunk_bytes(const AicmBody& body);
+uint32_t append_body_chunks(std::vector<uint8_t>& out, const AicmBody& body);
 
 // Serialize a list of bodies to an AICM v1 byte blob (deterministic). Any
 // pre-encoded `extra_chunks` (SCLR/DISP/LINS …) are appended after the body chunks

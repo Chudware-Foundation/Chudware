@@ -153,6 +153,28 @@ def _wall_thickness_intent(value) -> bool:
     return normal in _WALL_THICKNESS_INTENTS
 
 
+def _brief_advisory(items: Any) -> Any:
+    """Advisory records cut to what an agent acts on: severity, check, finding, first fix.
+
+    A fully defined sketch with seven redundant relations carried 5 KB of identical
+    basis/source boilerplate (check_sketch(detail=True) keeps it)."""
+    if not isinstance(items, list):
+        return items
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        brief = {k: item[k] for k in ("severity", "check", "finding") if k in item}
+        fixes = [f for f in item.get("candidate_fixes") or [] if isinstance(f, dict)]
+        if fixes:
+            brief["fix"] = {k: fixes[0][k] for k in ("action", "params") if k in fixes[0]}
+            if len(fixes) > 1:
+                brief["more_fixes"] = len(fixes) - 1
+        out.append(brief)
+    return out
+
+
 def _reject_unknown(tool: str, kwargs: dict, accepted: str) -> None:
     """Leftover kwargs are a real mistake — name them and the parameters that DO exist."""
     if not kwargs:
@@ -675,7 +697,7 @@ def _thinnest_wall_faces(doc_id: str, fields: list, *, metadata: dict | None = N
     import numpy as np
 
     from services.aicm_handoff import read_handoff
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     candidates = []
     for body_no, handle in fields:
@@ -1213,6 +1235,10 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         Shared SIDs are reported in ambiguous_sids; never assume a SID uniquely identifies
         geometry when it is listed there.
 
+        On an ASSEMBLY each match also names its `component` (id, plus component_name,
+        body and topo) and, when the component is a native .step+ part, the owner_feature
+        inside that component's own part — not a feature of the assembly.
+
         Returns each matching face/edge with its shape (surf), side, signed outward normal,
         centroid, size and revision-scoped sid (round faces add radius, concavity and axis_point — a point
         ON the cylinder/cone axis; torus faces such as sweep bends instead add major_radius,
@@ -1440,6 +1466,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def check_sketch(sketch: Optional[str] = None, doc_id: Optional[str] = None,
+                     detail: bool = False,
                      **kwargs: Annotated[Any, Field(default=None)]) -> str:
         """Check whether a sketch is well-constrained (fully defined) and report what's missing.
 
@@ -1468,15 +1495,16 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                        dimension_heavy (with relation_dimension_ratio) say when to confirm/replace
                        auto values with the critical dimensions or trade dimensions for relations
           hints        unordered suggestions from sketch_health (NOT an ordered plan)
+          advisory     one line per finding: severity, check, finding and its first fix
+                       (action + params); detail=True returns the full advisory records
+                       (every candidate fix with basis, confidence and source)
           closure_usage / open_endpoints  open endpoints are a defect only when closure_usage is
                        closed_profile or mixed; for open_path / unknown they are informational
 
-        Workflow: after authoring a sketch, READ the ASCII readback from the mutation response
-        (or call render_sketch_ascii), then call this / sketch_health; if `under`, add the missing
-        relations/driving dimensions and re-check; if `over`, drop a conflicting/redundant
-        constraint. Aim for dof 0 so editing a driving dimension re-solves the geometry
-        parametrically. Before declaring a sketch done: render_sketch_ascii + sketch_health /
-        check_sketch with dof 0.
+        Review sketch_readbacks after edits. If under-constrained, add the missing
+        relations or driving dimensions and re-check. If over-constrained, remove
+        the conflict or redundancy. Inspect the final profile with render_sketch
+        and confirm dof 0 with check_sketch or sketch_health.
         """
         d = None
         try:
@@ -1486,7 +1514,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                                 ("sketch_id", "sketch_name", "sketch_fid", "feature",
                                  "feature_id", "id", "name", "target"), sketch, notes)
             _reject_unknown("check_sketch", extra,
-                            'it takes sketch= (the sketch feature id, e.g. "s1") and doc_id=.')
+                            'it takes sketch= (the sketch feature id, e.g. "s1"), doc_id= and detail=.')
             d = _doc(doc_id)
             if not sketch:
                 raise ValueError(
@@ -1574,7 +1602,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                    "open_endpoints": closure.get("open_endpoints"),
                    "closure_usage": closure.get("usage"),
                    "dof_narration": narration, "hints": r.get("hints"),
-                   "advisory": r.get("advisory")}
+                   "advisory": r.get("advisory") if detail else _brief_advisory(r.get("advisory"))}
             out.update(intent)
             out["skipped_constraints"] = skipped
             if type(revision_before) is int and type(revision_after) is int and revision_before == revision_after:
@@ -1795,58 +1823,32 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                      body_id: Optional[int] = None,
                      body_limit: int = _MASS_BODY_ROWS, body_offset: int = 0,
                      **kwargs: Annotated[Any, Field(default=None)]) -> str:
-        """Mass properties of the current part: volume (mm^3), mass (g), centre of mass, inertia.
+        """Measure solid volume, mass, centre of mass and inertia. Use measure_between for distances.
 
-        Mass uses the material applied to the model: each body's set_material override, else
-        the part material (assembly components use their component material, else their source
-        parts' materials). A body with no material — or a material key the registry has no
-        density for — is NOT weighed (no density is ever assumed): its row reads
-        `weighed: false`, `mass.unweighed` lists it (with its component), `mass.mass_complete`
-        is false, mass_g/com/inertia cover only the weighed bodies (null when none), and
-        `warnings` names each unweighed component with the set_material(..., component=) fix.
-        `mass.material` names the density and its `source` (body_material | document_material |
-        component_material | none | explicit; `per_body` with `mixed:true` when bodies
-        differ). An applied material whose registry entry carries no density (visual-only or
-        identity-only) is marked `density_known: false` and named in `warnings`: its density
-        is a fallback, not material-backed. A part whose material nobody set is weighed as the
-        6061 it starts with and marked `template_default: true`, `density_known: false`;
-        on an assembly, `mass.components_without_material` lists the component parts in
-        that state and `warnings` names them. `mass.mass_known` is false whenever any density
-        in the readout is such a fallback: then mass_g is a guess, not the part's mass. A
-        custom material set from a catalog mass (set_material({name, mass_g})) warns when the
-        geometry no longer weighs that mass.
-        density_g_cm3 overrides every body for this readout. It is also accepted as
-        density= / density_g_cc= / material_density= / rho=, or as a NAME: material="aluminum"
-        resolves its registry density, including density-only and orthotropic records. The
-        density is g/cm^3 and a value above 25 (osmium, the densest element, is 22.6) is
-        REFUSED as a unit error — steel is 7.85, not 7850. The geometry sanity check covers
-        only the last compiled body and is skipped for a selected physical solid; use
-        check_geometry_health to check every body. Check failures appear in `warnings`.
+        Read mass.volume_mm3, mass.mass_g, mass.com (mm) and mass.inertia (g·mm²,
+        row-major 3×3 about the centre of mass, axes parallel to world axes).
+        mass.principal_moments and principal_axes describe the principal frame.
+        volume_mm3 is also available at the top level.
 
-        Results are nested under `mass`: use `result["mass"]["volume_mm3"]` and
-        `result["mass"]["mass_g"]`. Volume is also available as top-level `volume_mm3`.
-        Units and frame are stated in `mass.units` / `mass.inertia_frame`: volume mm^3, mass g,
-        com mm, inertia g*mm^2 as the full 3x3 tensor (row-major) about the CENTRE OF MASS with
-        axes parallel to the world axes; principal_moments (g*mm^2, ascending) and
-        principal_axes are its eigen-decomposition.
-        For multi-body docs these are the COMBINED total of ALL bodies (about the combined
-        centre of mass), and `mass.bodies[]` lists each body's own properties (with
-        `mass.body_count`). body_id=N (1-based, an entry of mass.bodies[]) measures just that
-        one physical solid. With more than body_limit bodies (default 20), mass.bodies[] is
-        one page, heaviest first, of {body_id, volume_mm3, mass_g, com, material, ...}
-        without per-body inertia (`mass.bodies_page`; the next page is
-        body_offset=next_offset), plus `mass.bodies_by_material` (count/mass/volume per
-        density source) and `mass.open_body_ids`; totals always cover every body. Per-body
-        warnings repeated by more than three bodies are grouped into one line.
+        Totals cover all bodies unless body_id selects one physical solid (1-based).
+        mass.bodies lists per-body properties. For large models it pages heaviest first
+        without per-body inertia. Pass body_offset=mass.bodies_page.next_offset for more.
+        See mass.bodies_by_material and mass.open_body_ids for grouped results.
+        The whole part's exact bbox {min, max, size} (mm) sits beside top-level volume_mm3,
+        the same box add_features reports (omitted with body_id).
 
-        Whole-part wall thickness is also accepted only under exact intent spellings — e.g.
-        `measure_part(kind="thickness")` or `measure_part(what="wall thickness")` routes to
-        `wall_thickness` and returns its exact structured result plus `interpreted`. A face/edge
-        phrase remains a real geometry target and is refused rather than guessed.
-
-        A document with no solid says WHICH situation it is — empty, or every feature failed to
-        rebuild — and gives the call that fixes it.
-        """
+        Density comes from the body, part or assembly component material. A body with no
+        known density is not weighed: it is listed in mass.unweighed, mass.mass_complete is
+        false, mass_g, com and inertia cover only weighed bodies (null when none), and
+        warnings names the set_material(..., component=) fix. A part whose
+        material nobody set is weighed as its starting 6061 and marked template_default: true
+        and density_known: false; on an assembly mass.components_without_material names such
+        parts. mass.mass_known is false whenever any density is a fallback: mass_g is then
+        a guess. A custom material set from a catalog mass (set_material({name, mass_g}))
+        warns when the geometry no longer weighs that mass.
+        Override this readout with density_g_cm3 (values above
+        25 are refused) or material="aluminum".
+        Use check_geometry_health for all bodies. For wall thickness use wall_thickness."""
         d = None
         try:
             extra = _extra_kwargs(dict(kwargs))
@@ -1915,8 +1917,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                     # A combined ask ("mass and bounding box") gets its mass half answered here;
                     # say where the other half lives rather than leaving it unmentioned.
                     if _BBOX_INTENT_RE.search(wanted):
-                        notes.append("the bounding box is NOT part of mass properties — "
-                                     "describe_part(doc_id) reports it as `bbox WxDxH mm`")
+                        notes.append("the whole part's bounding box is in `bbox`")
                 else:
                     raise ValueError(
                         f"measure_part({asked}={extra[asked]!r}) — measure_part reports the WHOLE "
@@ -1976,6 +1977,14 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
             out = {"ok": True, "doc_id": d, "mass": mass}
             if "volume_mm3" in mass:
                 out["volume_mm3"] = mass["volume_mm3"]
+            if body_id is None:
+                # The same exact whole-part box add_features reports as `bbox`.
+                try:
+                    box = cb.call("doc_bbox", {"doc_id": d})
+                    out["bbox"] = {k: box[k] for k in ("min", "max", "size") if k in box}
+                    out["bbox_basis"] = "brep_exact"
+                except CoreError:
+                    pass
             # eval_check inspects the last compiled body, not all physical solids; its body
             # numbering differs from eval_mass's exploded solids. State its scope explicitly.
             if body_id is None:
@@ -2340,8 +2349,12 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         coarse fillet tolerance (e.g. a 0.01 mm step) make OCCT merge them.
         Additional fallback attempts share a 10 s cooperative OCCT budget per pair;
         exhaustion leaves that pair incomplete rather than reporting a clear result.
-        A threshold clearance has distance_status="lower_bound" and distance_lower_bound_mm,
-        or distance_status="exact" and distance; contacts carry exact distance.
+        A threshold clearance has distance_status="lower_bound" and a positive
+        distance_lower_bound_mm (bounding-box separation), distance_status="not_measured"
+        and no distance when the boxes overlap but the solids do not (a 0 mm bound says
+        nothing; such rows sort last in the tightest-first page), or distance_status="exact"
+        and distance; contacts carry exact distance. Clearance violations are listed in
+        clearance_violations (each row's clearance_status says which).
         ok tells you if the check ran to completion. It does NOT tell you if the bodies clash.
         clear is the verdict: true when the complete check found no interference, false
         when it found interference or did not complete. A completed check that finds
@@ -2545,14 +2558,18 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
 
         features (optional): restrict the scan to pairs involving these feature ids (e.g. the
         ids you just added) instead of the whole tree — add_features already runs this
-        automatically on each new batch and surfaces it as `overlap_warnings` in its return, so
-        you rarely need to call this yourself right after building; call it explicitly to
+        automatically on each new batch and surfaces the pairs with a `concern` as
+        `overlap_warnings` in its return, so you rarely need to call this yourself right
+        after building; call it explicitly to see every overlapping pair, or to
         re-check the whole part or a specific subset. A single id on its own (features="f2") is
         accepted and wrapped into a list, as are feature= / feature_ids= / ids= (echoed in
         `interpreted`).
 
         Returns {ok, summary, basis, note, pairs:[{a, b, a_name, b_name, kind,
-        tool_kind, volume_mm3, volume_basis}], dead_features}. The basis is
+        tool_kind, volume_mm3, volume_basis, concern?}], dead_features}. `concern` marks a
+        pair where one tool lies wholly inside the other, so one feature does nothing:
+        boss_removed (a later cut takes the whole boss), cut_filled (a later boss fills
+        the whole cut), boss_redundant or cut_redundant. The basis is
         "pre_boolean_tool_intersection"; tool_kind is "add_tool_overlap",
         "cut_tool_overlap", or "add_cut_tool_overlap". Legacy kind values are
         "boss_overlap", "cut_overlap", "cut_into_boss", and "boss_swallowed".

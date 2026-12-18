@@ -136,6 +136,25 @@ class HostToolDefinitionTests(unittest.TestCase):
         for field in ("thinking", "reasoning_effort", "effort"):
             self.assertIn(field, binding.input_schema["properties"])
 
+    def test_visual_review_bootstrap_and_legacy_tool_visibility(self):
+        from services.agent.tool_categories import (
+            ASCII_VIEW_TOOLS, LEGACY_ASCII_VIEWS, MAIN_CHAT_CORE_TOOLS,
+            MAIN_CHAT_MODELING_TOOLS,
+        )
+
+        entries = {name: _entry(_alpha, "View") for name in
+                   ("measure_part", "render_part", "render_sketch", *sorted(ASCII_VIEW_TOOLS))}
+        # Even a persisted exact-name selection must respect the current catalog.
+        main_chat = [*MAIN_CHAT_CORE_TOOLS, *MAIN_CHAT_MODELING_TOOLS]
+        for allowed in (None, main_chat, list(entries)):
+            bindings = {b.name: b for b in build_host_tools(
+                _context(entries, allowed_tools=allowed, mode="agent", categories=[]))}
+            self.assertTrue(bindings["measure_part"].active)
+            self.assertTrue(bindings["render_part"].active)
+            self.assertIn("render_sketch", bindings)
+            self.assertEqual(set(bindings) & ASCII_VIEW_TOOLS,
+                             ASCII_VIEW_TOOLS if LEGACY_ASCII_VIEWS else set())
+
     def test_general_agent_loads_domain_schemas_only_on_request(self):
         from services.agent.roles import load_role
         from services.agent.tool_categories import MAIN_CHAT_CORE_TOOLS
@@ -2113,6 +2132,29 @@ class HostToolResultEdgeTests(unittest.TestCase):
         self.assertTrue(source.startswith(prefix))
         self.assertEqual(recovered, source)
         self.assertIn(f"original text is {len(source.encode('utf-8'))} UTF-8 bytes", text)
+
+    def test_repeated_identical_guide_points_to_the_earlier_copy_once(self):
+        guide = "Sketch guide line.\n" * 100
+        with mock.patch("services.agent.omp_tools._skill_prefix", return_value=""):
+            run = lambda params, **kw: self._execute(
+                lambda **_: guide, params, name="cad_guide", session_id="guide-repeat", **kw)[0]
+            first = run({"topic": "sketch"})
+            self.assertEqual(first["content"][0]["text"], guide)
+            second = run({"topic": "sketch"})
+            note = second["content"][0]["text"]
+            self.assertIn("cad_guide(topic='sketch') returned exactly this text earlier", note)
+            self.assertLess(len(note), 300)
+            # Structured consumers still get the guide itself.
+            self.assertEqual(second["details"], guide)
+            # Asking once more (an earlier copy compacted away) returns the full text.
+            self.assertEqual(run({"topic": "sketch"})["content"][0]["text"], guide)
+            # Another topic, another conversation and eval code are not pointed anywhere.
+            self.assertEqual(run({"topic": "fillet"})["content"][0]["text"], guide)
+            other = self._execute(lambda **_: guide, {"topic": "sketch"}, name="cad_guide",
+                                  session_id="guide-repeat-2")[0]
+            self.assertEqual(other["content"][0]["text"], guide)
+            run({"topic": "hole"}, call_id="js-cad_guide-1")
+            self.assertEqual(run({"topic": "hole"}, call_id="js-cad_guide-2")["content"][0]["text"], guide)
 
     def test_plain_text_budget_reserves_the_unicode_skill_prefix(self):
         source = "Guide line 🔧轴\n" * 8000

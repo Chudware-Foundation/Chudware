@@ -33,16 +33,20 @@ set "CORE_BUILD=%ROOT%\build\windows-occt"
 set "CORE_BIN=%CORE_BUILD%\bin"
 set STAGE=powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stage_swap.ps1"
 
-rem --- locate cmake (PATH, then VS-bundled) -----------------------------------
+rem --- locate Visual Studio with the C++ tools -------------------------------
+rem vswhere finds every edition and install folder: Build Tools 2022 installs under
+rem "Program Files (x86)", the other editions under "Program Files".
+set "VSROOT="
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if exist "%VSWHERE%" for /f "usebackq delims=" %%V in (`call "%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%V"
+
+rem --- locate cmake (PATH, then VS-bundled, then Kitware) ---------------------
 set "CMAKE=cmake"
 where cmake >nul 2>&1
 if errorlevel 1 (
   set "CMAKE="
   for %%C in (
-    "%ProgramFiles%\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-    "%ProgramFiles%\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-    "%ProgramFiles%\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-    "%ProgramFiles%\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+    "%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
     "%ProgramFiles%\CMake\bin\cmake.exe"
   ) do if not defined CMAKE if exist %%~C set "CMAKE=%%~C"
 )
@@ -94,7 +98,7 @@ if /i not "%MODE%"=="app" (
     call :build_core || goto :fail
   )
 
-  if not exist "%BUILD%\build.ninja" if not exist "%BUILD%\CMakeCache.txt" (
+  if not exist "%BUILD%\build.ninja" (
     echo [build] configuring host ^(Ninja + MSVC, Release^) ...
     rem Auto-enable CEF when the Chromium 149 Windows SDK is under extern\cef\
     rem (scripts\fetch_cef_windows.ps1). Forward-slash CEF_ROOT so CEF cmake
@@ -233,23 +237,14 @@ endlocal & exit /b 1
 
 rem ===========================================================================
 :load_vcvars
-for %%V in (
-  "%ProgramFiles%\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
-  "%ProgramFiles%\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-  "%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
-  "%ProgramFiles%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-  "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-  "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
-) do if exist "%%~V" (
-  echo [build] loading MSVC env from %%~V
-  call "%%~V" >nul
-  exit /b 0
-)
-exit /b 1
+if not exist "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" exit /b 1
+echo [build] loading MSVC env from %VSROOT%
+call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul
+exit /b 0
 
 :build_core
 echo [build] building C++ core ^(windows-occt: chudware + chudware-hostd^) ...
-if not exist "%CORE_BUILD%\build.ninja" if not exist "%CORE_BUILD%\CMakeCache.txt" (
+if not exist "%CORE_BUILD%\build.ninja" (
   "%CMAKE%" --preset windows-occt || exit /b 1
 )
 "%CMAKE%" --build "%CORE_BUILD%" --config Release --target chudware chudware-hostd || exit /b 1

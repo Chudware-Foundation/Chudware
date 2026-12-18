@@ -5196,15 +5196,23 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
             {"type": "extrude", "refs": {"profile": "$0"}, "params": {"depth": 4}}]))
         assert initial["ok"], initial
         sketch, body = initial["id_map"]["$0"], initial["id_map"]["$1"]
-        replacement = json.loads(add(doc_id=doc, ops=[{
-            "op": "edit_feature", "id": sketch, "params": {
-                "entities": json.dumps([
-                    {"id": "e7", "type": "circle", "center": [0, 0], "radius": 6},
-                    {"id": "bore", "type": "circle", "center": [0, 0], "radius": 2}]),
-                "constraints": json.dumps([
-                    {"id": "locked", "type": "fixed", "refs": ["e7"]},
-                    {"id": "c1", "type": "fix", "refs": ["bore"]}])}},
-            {"op": "edit_feature", "id": body, "refs": {"profile": sketch}}]))
+        rewrite = {"op": "edit_feature", "id": sketch, "params": {
+            "entities": json.dumps([
+                {"id": "e7", "type": "circle", "center": [0, 0], "radius": 6},
+                {"id": "bore", "type": "circle", "center": [0, 0], "radius": 2}]),
+            "constraints": json.dumps([
+                {"id": "locked", "type": "fixed", "refs": ["e7"]},
+                {"id": "c1", "type": "fix", "refs": ["bore"]}])}}
+        rebind = {"op": "edit_feature", "id": body, "refs": {"profile": sketch}}
+        # The new constraint list omits c11, so it is a rewrite: refused until the op says
+        # so (contracts/doc_ops.md section 41), and the refused batch changes nothing.
+        dropped = json.loads(add(doc_id=doc, ops=[rewrite, rebind]))
+        assert not dropped["ok"] and dropped["detail"]["reason"] == "sketch_list_drop", dropped
+        assert "params.constraints would drop c11" in dropped["error"], dropped
+        assert "params.entities" not in dropped["error"], dropped
+        assert _cb.call("doc_tree", {"doc_id": doc})["tree"]["features"][0]["params"][
+            "constraints"] == [{"id": "c11", "type": "fix", "refs": ["e7"]}]
+        replacement = json.loads(add(doc_id=doc, ops=[{**rewrite, "replace": True}, rebind]))
         assert replacement["ok"], replacement
         # add_features' mass readback is tessellation-based for curved profiles.
         assert replacement["volume_mm3"] == pytest.approx(128 * math.pi, rel=1e-3)
@@ -5218,8 +5226,9 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
         assert len({c["id"] for c in constraints}) == 2
 
         # Only replace constraints: creation defaults must not clear the entity list.
+        # The new constraints carry no ids, so every existing one is dropped on purpose.
         partial = json.loads(add(doc_id=doc, ops=[{"op": "edit_feature", "id": sketch,
-            "params": {"constraints": json.dumps([
+            "replace": True, "params": {"constraints": json.dumps([
                 {"type": "fix", "refs": [e["id"]]} for e in entities])}}]))
         assert partial["ok"] and partial["volume_mm3"] == pytest.approx(replacement["volume_mm3"]), partial
         after = _cb.call("doc_tree", {"doc_id": doc})["tree"]["features"][0]
@@ -5227,6 +5236,7 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
         assert after["refs"] == feature["refs"]
 
         # Only replace entities: retained constraints must still refer to the same circles.
+        # Every existing id is kept, so these in-place edits need no replace flag.
         changed = [{**e, "radius": 7 if e["id"] == "e7" else 2} for e in entities]
         for e in changed:
             e.pop("construction")
@@ -5273,10 +5283,20 @@ def test_compound_sketch_fix_pins_all_segments_for_creation_and_replacement(repl
             "type": "extrude", "refs": {"profile": sketch}, "params": {"depth": 3}}]))
         assert extruded["ok"] and extruded["volume_mm3"] == pytest.approx(720), extruded
 
-        refused = json.loads(add(doc_id=doc, ops=[{"op": "edit_feature", "id": sketch,
-            "params": {"entities": params["entities"], "constraints": [
-                {"type": "length", "refs": ["e1"], "value": 30}]}}]))
+        # Re-sending the rectangle re-expands it into new segments and the one-item
+        # constraint list omits the pins, so without the opt-in the edit is refused as a
+        # silent drop of both lists. With it, the constraint on the whole shape is still
+        # refused as ambiguous. Neither refusal changes the sketch.
+        rewrite = {"op": "edit_feature", "id": sketch,
+                   "params": {"entities": params["entities"], "constraints": [
+                       {"type": "length", "refs": ["e1"], "value": 30}]}}
+        dropped = json.loads(add(doc_id=doc, ops=[rewrite]))
+        assert not dropped["ok"] and dropped["detail"]["reason"] == "sketch_list_drop", dropped
+        assert "params.entities would drop" in dropped["error"], dropped
+        assert "params.constraints would drop" in dropped["error"], dropped
+        refused = json.loads(add(doc_id=doc, ops=[{**rewrite, "replace": True}]))
         assert not refused["ok"] and "ambiguous" in refused["error"], refused
+        assert _cb.call("doc_tree", {"doc_id": doc})["tree"]["features"][0] == feature
         assert _cb.call("eval_mass", {"doc_id": doc})["volume_mm3"] == pytest.approx(720)
     finally:
         _cb.call("doc_close", {"doc_id": doc})
@@ -5385,3 +5405,85 @@ def test_live_part_exported_by_file_name_opens_again(suffix, tmp_path):
     assert opened["ok"] is True, opened
     volume = call("measure_part", doc_id=opened["doc_id"])["volume_mm3"]
     assert volume == pytest.approx(40 * 30 * 20 - math.pi * 16 * 20, rel=1e-3)
+
+
+# --------------------------------------------------- reply noise (#5): only real problems
+def test_overlap_feedback_keeps_only_pairs_with_a_concern_and_counts_them_honestly():
+    ordinary = {"a": "f1", "b": "f2", "a_name": "Base", "b_name": "Boss", "kind": "boss_overlap",
+                "tool_kind": "add_tool_overlap", "volume_mm3": 600.0}
+    moot = [{"a": "f3", "b": f"f{9 + i}", "a_name": "Nub", "b_name": f"Pocket{i}",
+             "kind": "boss_swallowed", "concern": "boss_removed", "volume_mm3": 8.0}
+            for i in range(25)]
+    assert M._overlap_feedback({"pairs": [ordinary] * 30, "dead_features": ["f1"]}, "f9") == {}
+    warn = M._overlap_feedback({"pairs": [ordinary] + moot, "dead_features": []},
+                               "f33")["overlap_warnings"]
+    assert len(warn["pairs"]) == M._OVERLAP_PAIRS_MAX and warn["pairs_total"] == 25
+    assert warn["summary"].startswith(
+        f"25 feature pair(s) where one tool lies wholly inside the other (showing "
+        f"{M._OVERLAP_PAIRS_MAX})"), warn["summary"]
+    assert "a later cut removes the whole boss" in warn["summary"]
+    assert set(warn["pairs"][0]) == {"a", "b", "a_name", "b_name", "concern", "volume_mm3"}
+    dead = M._overlap_feedback({"pairs": [ordinary], "dead_features": ["f1", "f9"]}, "f9")
+    assert dead["overlap_warnings"]["dead_features"] == ["f9"]
+    assert dead["overlap_warnings"]["pairs"] == []
+
+
+def test_attachment_feedback_names_not_checked_and_a_primitive_fix():
+    flagged = {"feature_id": "f4", "type": "cylinder", "verdict": "floating", "detail": "x",
+               "location": [0, 0, 0]}
+    assert M._attachment_feedback({"ok": True, "features": []}) == {}
+    assert M._attachment_feedback({"ok": False, "features": [], "not_checked": ["f9"]}) == {}
+    warn = M._attachment_feedback({
+        "ok": False, "summary": "Attachment check incomplete; see not_checked and flagged "
+        "features.", "features": [flagged], "not_checked": ["f9"],
+        "not_checked_reasons": {"f9": "the check's time budget was exhausted"}})["attachment_warnings"]
+    assert warn["not_checked"] == ["f9"] and "budget" in warn["not_checked_reasons"]["f9"]
+    assert "at/axis placement" in warn["next"] and "sketch" not in warn["next"]
+    sketched = M._attachment_feedback({"ok": False, "features": [{**flagged, "type": "extrude"}]})
+    assert "sketch plane" in sketched["attachment_warnings"]["next"]
+    assert "not_checked" not in sketched["attachment_warnings"]
+
+
+def test_model_history_feedback_shows_each_warning_once_and_counts_info():
+    row = {"severity": "warning", "code": "repeated_transform", "feature_ids": ["f2", "f3"],
+           "message": "Multiple transforms use the same literal placement.", "suggestion": "s"}
+    info = {"severity": "info", "code": "repeated_dimension", "feature_ids": ["f6", "f7"],
+            "message": "Multiple features use the same literal size.", "suggestion": "s"}
+    got = M._model_history_feedback({"model_history": {
+        "summary": "4 findings", "complete": True, "findings": [row, row, info, info],
+        "limitations": ["static"]}})
+    assert len(got["findings"]) == 1 and got["finding_count"] == 4
+    assert got["info_findings"] == 2 and got["limitations"] == ["static"]
+    only_info = M._model_history_feedback({"model_history": {
+        "complete": True, "findings": [info], "limitations": ["static"]}})
+    assert only_info["findings"] == [] and "limitations" not in only_info
+    assert M._model_history_feedback({"model_history": {"complete": True, "findings": []}}) is None
+
+
+def test_a_duplicate_name_note_does_not_lead_the_changes_summary():
+    assert M._without_name_notes("duplicate feature name 'Phalanx' in this document") == ""
+    assert M._without_name_notes(
+        "hole: clamped to a through hole; duplicate feature name 'H' in this document"
+    ) == "hole: clamped to a through hole"
+
+
+def test_ops_file_reads_a_batch_inside_the_project_root(monkeypatch, tmp_path):
+    batch = [_CANON_BOX]
+    (tmp_path / "batch.json").write_text(json.dumps(batch), encoding="utf-8")
+    (tmp_path / "wrapped.json").write_text(json.dumps({"ops": batch}), encoding="utf-8")
+    (tmp_path / "bad.json").write_text("{\"op\": 1}", encoding="utf-8")
+    monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
+    assert M._read_ops_file("batch.json") == batch
+    assert M._read_ops_file(str(tmp_path / "wrapped.json")) == batch
+    with pytest.raises(ValueError, match="JSON list of ops"):
+        M._read_ops_file("bad.json")
+    outside = tmp_path.parent / f"outside-{uuid.uuid4().hex}.json"
+    outside.write_text(json.dumps(batch), encoding="utf-8")
+    try:
+        with pytest.raises(ValueError, match="outside_workspace_root"):
+            M._read_ops_file(str(outside))
+    finally:
+        outside.unlink()
+    monkeypatch.delenv("CHUDWARE_FS_ROOT")
+    with pytest.raises(ValueError, match="workspace_root_unavailable"):
+        M._read_ops_file("batch.json")

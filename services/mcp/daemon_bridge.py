@@ -386,7 +386,9 @@ def socket_path(hostd_bin: Optional[Path]) -> Optional[str]:
             return f"{run_user}/chudware/hostd-{key}.sock"
     except OSError:
         pass
-    return f"/tmp/chudware-{os.getuid()}/hostd-{key}.sock"
+    from services.paths import owned_tmp_dir
+    fallback = owned_tmp_dir()
+    return f"{fallback}/hostd-{key}.sock" if fallback else None
 
 
 def _pid_alive(pid: int) -> bool:
@@ -432,7 +434,8 @@ def _disk_build_id(hostd: Optional[Path]) -> str:
         hit = _DISK_BUILD_ID_CACHE.get(key)
         if hit and hit[0] == mtime:
             return hit[1]
-        out = subprocess.run([key, "--version"], capture_output=True, text=True,
+        out = subprocess.run([key, "--version"], capture_output=True,
+                             encoding="utf-8", errors="replace",
                              timeout=10).stdout.strip()
         bid = out.split()[-1] if out else ""
         _DISK_BUILD_ID_CACHE[key] = (mtime, bid)
@@ -574,6 +577,9 @@ class DaemonClient:
     # "chudware-hostd failed to start" errors the HERC rover agents hit.
     SPAWN_BIND_GRACE_S = 25.0 if sys.platform == "win32" else 5.0
     CONNECT_BUDGET_S = 30.0 if sys.platform == "win32" else 15.0
+    # The kind this connection's hello declares. hostd fixes a connection's kind at its
+    # first hello, so a test that stands in for another client sets it before connect().
+    client_kind = "mcp"
 
     def __init__(self, *, writer_group: str = "", agent_run_scope: str = "") -> None:
         self.writer_group = writer_group
@@ -741,7 +747,7 @@ class DaemonClient:
         so a transport failure after that event is the same refusal, not a lost daemon.
         """
         try:
-            params = {"client": "mcp", "pid": os.getpid(), "proto": 1}
+            params = {"client": self.client_kind, "pid": os.getpid(), "proto": 1}
             ctx = current_context()
             if ctx.get("cell"):
                 params["user"] = {"id": ctx["actor_key"]}
@@ -1288,7 +1294,8 @@ def _kill_process(pid: int) -> None:
 def _hostd_cli(hostd: Path, *args: str, timeout: float) -> tuple[int, str, str]:
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
-        p = subprocess.run([str(hostd), *args], capture_output=True, text=True,
+        p = subprocess.run([str(hostd), *args], capture_output=True,
+                           encoding="utf-8", errors="replace",
                            timeout=timeout, creationflags=flags)
     except subprocess.TimeoutExpired:
         return -1, "", f"`chudware-hostd {' '.join(args)}` timed out after {timeout:.0f}s"

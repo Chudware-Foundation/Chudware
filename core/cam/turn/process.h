@@ -9,19 +9,11 @@
 namespace chudware::cam::turn {
 
 enum class XMode { Diameter, Radius };
-enum class WorkholdingKind { ThreeJawChuck, FourJawChuck, Collet, BetweenCenters };
+using WorkholdingKind = cam::WorkholdingKind;
+using Workholding = cam::Workholding;
 enum class ToolOrientation { ExternalRight, ExternalLeft, InternalRight, InternalLeft };
 enum class FeedMode { PerMinute, PerRevolution };
 enum class SpindleMode { FixedRpm, ConstantSurfaceSpeed };
-
-struct Workholding {
-    bool declared = false;
-    WorkholdingKind kind = WorkholdingKind::ThreeJawChuck;
-    double grip_radius_mm = 0;
-    double body_face_z_mm = 0;
-    double jaw_length_mm = 0;
-    double safety_margin_mm = 1;
-};
 
 struct ToolGeometry {
     ToolOrientation orientation = ToolOrientation::ExternalRight;

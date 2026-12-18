@@ -354,6 +354,23 @@ def test_mounting_holes_take_the_corners():
         assert pos == pytest.approx(corner)
 
 
+def test_turned_parts_never_land_on_each_other():
+    """Courtyards are placed as the parts sit: a part turned a quarter is as tall as the
+    unturned one is wide, and the board is crowded enough that an unturned box would collide."""
+    board = build_mcu_board()
+    for i, fp in enumerate(board["footprints"]):
+        fp["angle"] = 90.0 if i % 2 else 0.0
+    placed = place_board(board, {"board_size": [30, 25]})
+    viols = run_dfm(placed["doc"])
+    assert [v for v in viols if v.get("rule") == "courtyard_overlap"] == []
+    assert placed["report"]["overlaps"] == 0
+    # a part with no room left on the board is reported, never stacked on another
+    tiny = place_board(board, {"board_size": [12, 10]})
+    assert tiny["report"]["overlaps"] == 0
+    assert tiny["report"]["off_board"]
+    assert max(tiny["report"]["fill"].values()) > 0.6
+
+
 def test_place_board_beats_grid_ratsnest():
     """(e) connectivity-aware ratsnest length strictly less than grid placement."""
     board = build_mcu_board()

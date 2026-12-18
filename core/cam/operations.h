@@ -19,6 +19,7 @@ struct OpContext {
     Stock stock;
     WCS wcs;
     Tool tool;
+    Workholding workholding;   // lathe chuck / tailstock limits (turning ops)
     std::string material_id = "aluminum";
 };
 
@@ -72,6 +73,16 @@ GenResult gen_turn_drill(const Operation&, const OpContext&);
 // 2D cutting heads + metrology
 GenResult gen_cut2d(const Operation&, const OpContext&);
 GenResult gen_probe(const Operation&, const OpContext&);
+
+// multi-axis (op_multiaxis.cpp). generate() routes any operation whose WCS tilts
+// the tool axis through generate_indexed (3+2), and drilling with per-hole axes
+// through gen_drill_axes.
+GenResult generate_indexed(const Operation&, const OpContext&);
+GenResult gen_drill_axes(const Operation&, const OpContext&);
+GenResult gen_rotary_wrap(const Operation&, const OpContext&);
+GenResult gen_rotary4(const Operation&, const OpContext&);
+GenResult gen_swarf(const Operation&, const OpContext&);
+GenResult gen_multiaxis_finish(const Operation&, const OpContext&);
 
 }  // namespace cam
 }  // namespace chudware

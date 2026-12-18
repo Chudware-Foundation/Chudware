@@ -33,6 +33,7 @@ import atexit
 import ctypes
 import json
 import os
+import posixpath
 import sys
 import threading
 import time
@@ -295,7 +296,22 @@ def _warn_if_sim_missing(dll: ctypes.CDLL, lib_path: Path) -> None:
 
 
 def available() -> bool:
-    """True if the DLL can be located + loaded (for graceful degradation / test skips)."""
+    """True if the engine can serve calls (for graceful degradation / test skips).
+
+    In daemon mode the engine runs in hostd, so this only checks that a daemon or a
+    library exists. Loading the library here put a second, private engine in every
+    services worker (op_vocab's first lookup did it on the first add_features) and
+    locked the staged DLL."""
+    if active_daemon_mode():
+        from . import daemon_bridge  # noqa: PLC0415
+
+        if daemon_bridge.resolve_hostd_bin() is not None or daemon_bridge.daemon_socket_alive():
+            return True
+        try:  # a direct client may still fall back to the in-process engine
+            _resolve_lib()
+            return True
+        except Exception:
+            return False
     try:
         _load()
         return True
@@ -617,7 +633,7 @@ _HOSTD_READ_EXACT = frozenset({
     "config_list", "sim_study_list", "weld_cut_list", "sketch_health",
     "sketch3d_health", "sketch_probe", "drawing_get", "drawing_bom",
     "drawing_model_items", "drawing_render_png", "cam_describe", "cam_tree",
-    "cam_extract", "ecad_describe", "ecad_tree", "ecad_kicad_status",
+    "cam_extract", "cam_bend_plan", "ecad_describe", "ecad_tree", "ecad_kicad_status",
     "ecad_kicad_check", "ecad_footprints", "ecad_kicad_libraries", "ecad_symbols",
     "piping_route", "piping_edit", "piping_fitting_k",
     "harness_route", "harness_path_check",
@@ -802,7 +818,9 @@ def _workspace_relative_refs(value: Any, root: str, depth: int = 0, key: str = "
     if depth > 1 and key in _NESTED_PATH_KEYS and isinstance(value, str):
         prefix = root.rstrip("/") + "/"
         if value.startswith(prefix):
-            return os.path.normpath(value[len(prefix):])
+            # Cell document references use the workspace's POSIX separators
+            # even when a Windows client prepares the request.
+            return posixpath.normpath(value[len(prefix):])
     return value
 
 

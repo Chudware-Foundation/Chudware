@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import stat
 import threading
 import time
@@ -1835,6 +1836,12 @@ def test_xai_all_revoked_predicate_empty_store(tmp_config):
 
 # ── 0600 credential-store permissions ───────────────────────────────────────
 
+# POSIX modes only: on Windows the files sit in the user's own profile, whose ACL
+# already keeps other accounts out, and chmod only toggles the read-only bit.
+posix_modes = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+
+
+@posix_modes
 def test_credential_store_file_is_0600(tmp_config):
     """OAuth tokens must never persist world/group readable (default umask)."""
     sub_auth.save_credential("prov", {"access_token": "x"}, account_id="a")
@@ -1842,6 +1849,7 @@ def test_credential_store_file_is_0600(tmp_config):
     assert mode == 0o600
 
 
+@posix_modes
 def test_load_cfg_tightens_existing_insecure_permissions(tmp_config):
     """A config.json left over from before this fix gets chmod'd on load."""
     tmp_config.write_text("{}", encoding="utf-8")
@@ -1851,6 +1859,7 @@ def test_load_cfg_tightens_existing_insecure_permissions(tmp_config):
     assert mode == 0o600
 
 
+@posix_modes
 def test_account_lock_file_is_0600(tmp_config):
     with sub_auth.account_lock("prov", "acct-a"):
         pass

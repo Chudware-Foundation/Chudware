@@ -717,6 +717,11 @@ void launchAgentRunV2(WorkerClient& w, std::shared_ptr<JobState> job,
                 if (detail.empty()) detail = result.value("error_detail", std::string());
                 if (detail.empty()) detail = result.value("error", std::string());
                 if (detail.empty()) detail = err.empty() ? (route.method + " failed") : err;
+                // The worker names a front-door refusal's code (demo_quota_exhausted, …) beside
+                // its sentence; keep it in OMP's "(type=<code>)" form so the chat recognises it.
+                const std::string errorType = result.value("error_type", std::string());
+                if (!errorType.empty() && detail.find(errorType) == std::string::npos)
+                    detail += " (type=" + errorType + ")";
                 job->error = detail;
                 job->errorDetail = detail;
                 job->errorIsCad = false;
@@ -901,6 +906,11 @@ void launchMissionRun(WorkerClient& w, std::shared_ptr<JobState> job,
                 std::string detail = result.value("error_detail", std::string());
                 if (detail.empty()) detail = result.value("error", std::string());
                 if (detail.empty()) detail = err.empty() ? (route.method + " failed") : err;
+                // The worker names a front-door refusal's code (demo_quota_exhausted, …) beside
+                // its sentence; keep it in OMP's "(type=<code>)" form so the chat recognises it.
+                const std::string errorType = result.value("error_type", std::string());
+                if (!errorType.empty() && detail.find(errorType) == std::string::npos)
+                    detail += " (type=" + errorType + ")";
                 job->error = detail;
                 job->errorDetail = detail;
                 job->errorIsCad = false;

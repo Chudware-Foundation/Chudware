@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -14,7 +15,7 @@ nlohmann::json resolve_symbol(const std::string& libid);
 std::vector<std::string> symbol_libids();
 
 // [{libid,name,description,keywords:[..],prefix,pin_count,default_footprint,power:bool}] sorted by libid.
-nlohmann::json symbol_catalog();
+nlohmann::json symbol_catalog(int limit = 0, std::size_t* total = nullptr);
 
 // Ranked substring/keyword search. limit<=0 means "all".
 nlohmann::json search_symbols(const std::string& query, int limit);

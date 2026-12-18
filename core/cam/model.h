@@ -118,6 +118,38 @@ enum class MachineKind {
     Waterjet,  // waterjet cutter
 };
 
+// Rotary-axis layout of a 4/5-axis machine (see cam/kinematics.h).
+enum class KinematicsType {
+    None,        // no rotaries (or a Mill4 described only by rotary_axis)
+    TableTable,  // both rotaries move the part (primary carries secondary)
+    HeadTable,   // primary rotary tilts the head, secondary turns the table
+    HeadHead,    // both rotaries move the spindle head
+};
+
+struct RotaryAxis {
+    std::string letter;           // "A" | "B" | "C"; empty = axis absent
+    Vec3 direction{1, 0, 0};      // rotation axis at zero position, right-handed
+    // A point on the axis at zero position: table axes in program coordinates,
+    // head axes relative to the spindle gauge point (the controlled point).
+    Vec3 point{0, 0, 0};
+    double min_deg = -360;
+    double max_deg = 360;
+    bool continuous = false;      // unlimited rotation (rotary table C)
+
+    json to_json() const;
+    static RotaryAxis from_json(const json&);
+};
+
+struct Kinematics {
+    KinematicsType type = KinematicsType::None;
+    RotaryAxis primary;           // outer axis; on head_table the head axis
+    RotaryAxis secondary;         // inner axis; on head_table the table axis
+    bool tcp = false;             // controller offers tool-centre-point control
+
+    json to_json() const;
+    static Kinematics from_json(const json&);
+};
+
 struct Machine {
     MachineKind kind = MachineKind::Mill3;
     std::string name = "Generic 3-axis mill";
@@ -138,6 +170,7 @@ struct Machine {
     // rotary / multi-axis
     std::string rotary_axis = "A";   // Mill4 rotary letter (A/B/C)
     double rotary_center = 0;        // rotary axis offset along the linear axis (mm)
+    Kinematics kinematics;           // 4/5-axis layout (cam/kinematics.h)
 
     json to_json() const;
     static Machine from_json(const json&);
@@ -170,6 +203,10 @@ struct Tool {
     double shank_diameter = 6;
     double taper_angle = 0;     // tapered wall tools (deg per side)
     double thread_pitch = 0;    // tap / thread-mill pitch (mm)
+    // Turning inserts: tip_angle is the insert's included angle (80 = C, 55 = D, 35 = V) and
+    // lead_angle the main cutting edge's approach angle from the feed direction (deg).
+    // corner_radius is the nose radius; a grooving/parting tool's diameter is its width.
+    double lead_angle = 0;      // 0 -> 95 for turning/boring tools, 90 for grooving/parting
     // holder geometry (collision)
     double holder_diameter = 32;
     double holder_length = 45;
@@ -178,6 +215,12 @@ struct Tool {
     // optional per-tool cutting-data overrides, keyed by material group:
     //   {"aluminum": {"sfm": 800, "fz": 0.05, "stepover": 0.5, "stepdown": 1.0}, ...}
     json cutting_overrides = json::object();
+    // Cutting-edge detail a machining-library record carries over verbatim (contracts/cam.md
+    // §11): `insert` for turning tools (ISO designation, nose_radius_mm, insert_width_mm,
+    // orientation, …), `head` for laser/plasma/waterjet heads (kerf, consumables).
+    // Empty objects are omitted from to_json.
+    json insert = json::object();
+    json head = json::object();
 
     double effective_radius() const { return diameter * 0.5; }
     json to_json() const;
@@ -242,6 +285,11 @@ enum class OpType {
     Cut2D,
     // metrology
     Probe,
+    // multi-axis (4/5-axis simultaneous; 3+2 is any op with a tilted WCS)
+    RotaryWrap,       // 2D paths wrapped onto a cylinder about the 4th axis
+    Rotary4,          // 4-axis rotary roughing/finishing of a mesh about X
+    Swarf,            // flank milling along ruled rails
+    MultiAxisFinish,  // ball-mill surface finishing with a tilted tool axis
 };
 
 // Cutting-strategy enums shared by several ops.
@@ -315,6 +363,15 @@ struct Operation {
     double thread_depth = 0;    // total thread depth (mm)
     int thread_passes = 0;      // 0 -> auto from depth/infeed
     bool id_op = false;         // internal (ID) vs external (OD) turning
+    bool back_turn = false;     // feed toward +Z (away from the chuck) with a left-hand tool
+    double chamfer = 0;         // groove-top / part-off edge chamfer (mm)
+    int thread_starts = 1;      // multi-start thread: lead = pitch * starts
+    double thread_taper = 0;    // thread radius change from start to end (mm); 0 = straight
+    double thread_angle = 60;   // thread form included angle (deg)
+    double infeed_angle = 0;    // flank (compound) infeed angle (deg); 0 = radial infeed
+    std::string infeed_mode = "constant_area"; // constant_area | constant_depth
+    double slow_radius = 0;     // part-off: feed is reduced inside this radius (0 = insert width)
+    double slow_feed_scale = 0.5; // part-off feed multiplier inside slow_radius
 
     // 2D cutting (laser/plasma/waterjet)
     int passes = 1;             // repeated cut passes (plasma/multi-pass)
@@ -339,6 +396,27 @@ struct Operation {
     static Operation from_json(const json&);
 };
 
+// ─────────────────────────────────────────────────── lathe workholding ──
+// What holds the part on a lathe, in part Z (the spindle axis). Chuck jaws occupy
+// body_face_z..body_face_z+jaw_length; a tailstock centre occupies Z >= tailstock_z
+// inside tailstock_radius. Turning toolpaths are refused if they enter either.
+enum class WorkholdingKind { ThreeJawChuck, FourJawChuck, Collet, BetweenCenters };
+
+struct Workholding {
+    bool declared = false;
+    WorkholdingKind kind = WorkholdingKind::ThreeJawChuck;
+    double grip_radius_mm = 0;
+    double body_face_z_mm = 0;
+    double jaw_length_mm = 0;
+    double safety_margin_mm = 1;
+    bool tailstock = false;           // implied by BetweenCenters
+    double tailstock_z_mm = 0;        // Z of the centre point (the part's free-end face)
+    double tailstock_radius_mm = 0;   // radius of the centre/quill body near the part
+
+    json to_json() const;
+    static Workholding from_json(const json&);
+};
+
 // ───────────────────────────────────────────────────── generated toolpath ──
 enum class MoveKind {
     Rapid,       // G0 traverse
@@ -359,6 +437,8 @@ struct Move {
     double feed = 0;         // mm/min (0 for Rapid/Dwell/ToolChange)
     int spindle_rpm = 0;     // 0 = unchanged from prior state
     double dwell_s = 0;      // Dwell seconds
+    Vec3 axis{0, 0, 1};      // tool axis, tip toward spindle (part frame, unit)
+    bool mark = false;       // cut head: marking/etch pass (marking tool / reduced power)
 
     json to_json() const;
     static Move from_json(const json&);
@@ -388,6 +468,7 @@ struct Setup {
     Machine machine;
     Stock stock;
     WCS wcs;
+    Workholding workholding;                // lathe setups only
     std::vector<std::string> model_bodies;  // doc body ids machined in this setup
     std::vector<Operation> operations;
 
@@ -403,6 +484,9 @@ struct Job {
     std::vector<Setup> setups;
     std::string post = "grbl";   // default post dialect id
     json post_options = json::object();
+    // The part this job machines: {doc_id, path, name}. cam_extract and cam_simulate's
+    // gouge check read their geometry from it instead of whichever part is active.
+    json part = json::object();
 
     json to_json() const;
     static Job from_json(const json&);
@@ -419,6 +503,8 @@ const char* to_string(RampType);
 const char* to_string(CutPattern);
 const char* to_string(CutDirection);
 const char* to_string(CompSide);
+const char* to_string(KinematicsType);
+const char* to_string(WorkholdingKind);
 
 StockType stock_type_from_string(const std::string&);
 MachineKind machine_kind_from_string(const std::string&);
@@ -430,6 +516,8 @@ RampType ramp_type_from_string(const std::string&);
 CutPattern cut_pattern_from_string(const std::string&);
 CutDirection cut_direction_from_string(const std::string&);
 CompSide comp_side_from_string(const std::string&);
+KinematicsType kinematics_type_from_string(const std::string&);
+WorkholdingKind workholding_kind_from_string(const std::string&);
 
 // Tool-class grouping for cutting-data lookup ("endmill"|"ballmill"|"drill"|"tap"|
 // "face"|"chamfer"|"thread"|"turning"|"laser"|"plasma"|"waterjet"|"probe").

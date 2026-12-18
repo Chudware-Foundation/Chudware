@@ -41,7 +41,7 @@ const std::set<string> SELECTOR_KINDS = {"face", "edge", "vertex", "body", "datu
 const std::set<string> FACE_SURFS = {"plane", "cylinder", "cone", "sphere", "torus", "bspline", "other"};
 const std::set<string> EDGE_SURFS = {"line", "circle", "ellipse", "bspline", "other"};
 
-const std::regex HANDLE_RE(R"(^e\d+(\.(p1|p2|mid|p|center|start|end|vertex|apex|p\d+))?$)");
+const std::regex HANDLE_RE(R"(^e\d+(\.(p1|p2|mid|p|center|start|end|vertex|focus|apex|p\d+))?$)");
 const std::regex FEATURE_ID_RE(R"(^f\d+$)");
 const std::regex ENTITY_ID_RE(R"(^e\d+$)");
 const std::regex CONSTRAINT_ID_RE(R"(^c\d+$)");

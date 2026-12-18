@@ -88,7 +88,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "before an expensive FEA mesh, a CAM toolpath or a STEP/STL "
             "export. `self_intersection` is a REAL kernel check now "
             "(BOPAlgo_CheckerSI, 20 s per-body budget): a body it flags is "
-            "NOT sound; checked:false + a reason means it could not run. "
+            "NOT sound; checked:false + a reason means it did not finish. "
+            "A body too slow to check whole gets `partial` (faces_checked "
+            "of faces, and any interference found among them, which does "
+            "make it unsound). "
             "Body-vs-body overlap is still check_interference. "
             "`volume_mm3` is null for a body with no solid. "
             "repair/fill_holes/fix_normals/fix_winding are REFUSED here: for "
@@ -455,8 +458,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "doc_sketch_contact_sheet": {
         "prompt_note": (
-            "One image of the doc PLUS every in-progress sketch's health — the "
-            "pre-commit check that catches under-defined sketches before an extrude fails."
+            "Solid views with a sketch health table. Use render_sketch for individual profiles."
         ),
     },
     "draft_analysis": {
@@ -505,9 +507,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "To save a standalone native drawing use fmt='draw+', doc_id=<drawing_id>, "
             "path='sheet.draw+'; save_part takes its open source part/assembly instead. "
             "fmt='step' is machine-shop exchange; fmt='step+' is the editable native ZIP. "
-            "Assembly exports resolve nested children or refuse missing paths. STL "
-            "validation_stages reports facet checks and a skipped B-rep round-trip, "
-            "not an independent mesh reimport."
+            "Assembly exports resolve nested children or refuse missing paths. Mesh "
+            "validation_stages report manifold/facet checks (a mesh has no B-rep round "
+            "trip); a non-manifold edge is refused by every mesh format, naming features."
         ),
     },
     "export_solidworks": {
@@ -862,18 +864,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "render_part": {
         "prompt_note": (
-            "Check numbers first; don't render after every mutation. One call = a 2x2 grid of "
-            "the 4 most useful complementary shots (measured, SID-tagged, caption lists what "
-            "each tile shows and faces no tile sees); target= the feature id to frame it "
-            "(emphasize= is the same thing — pass one, not both); view= only for one "
-            "specific single shot (\"auto\" = planner's best camera; an unknown name is an "
-            "error). section=\"top\"|{plane,offset}|{origin,normal} cuts on a plane you name."
+            "Check numbers first. Reuse the grid until geometry changes. "
+            "If a feature is unclear, frame it with target= or cut through it with section=."
         ),
     },
     "render_sketch": {
         "prompt_note": (
-            "Renders the SOLID context + sketch health caption — there is no isolated "
-            "flat view; the sketch entities themselves → sketch_preview_text."
+            "Omit views for the 2D sketch plane with entity IDs and solver status. "
+            "A rejected solve shows the authored seed. Named camera views show the solid. "
+            "Use sketch_health for constraints and closure."
         ),
     },
     "render_study_setup": {

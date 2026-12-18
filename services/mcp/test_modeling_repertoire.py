@@ -559,12 +559,12 @@ def test_dogfood_rib_and_sheetmetal_development(tmp_path, monkeypatch):
         assert restored["ok"] and restored["flat_area"] == pytest.approx(exported["flat_area"], abs=1e-5)
         assert _dxf_polyline_layers(restored_path).get("CUTS") == 4
         stl = _call("export_part", doc_id=doc, fmt="stl", path=str(tmp_path / "flat.stl"))
-        assert stl["ok"] and stl["validated"] is False, stl
+        assert stl["ok"] and stl["validated"] is True, stl
         stages = stl["validation_stages"]
+        assert stages["source_solid_manifold_edges"]["status"] == "passed"
         assert stages["serialized_facet_collapse"]["status"] == "passed"
         assert stages["source_solid_facet_incidence_and_orientation"]["status"] == "passed"
-        assert stages["brep_round_trip"]["status"] == "skipped"
-        assert "no B-rep round-trip" in stages["brep_round_trip"]["reason"]
+        assert stages["brep_round_trip"]["status"] == "not_applicable"
 
         reopened = cb.call("doc_open", {"path": str(folded_path), "detach_path": True})
         docs.append(reopened["doc_id"])

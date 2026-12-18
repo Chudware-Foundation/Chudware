@@ -5,7 +5,19 @@
   "repository_commit": "b0568c01ae28ccfe9ac90f5bdf4a580a36b2a51d",
   "version": "0.5.0",
   "license": "Apache-2.0",
-  "vendored_paths": ["LICENSE", "NOTICE", "README.md", "package.json", "bin/", "src/"],
-  "local_files": ["chudware_driver.js", "chudware_provenance.js", "SLDPRT_ARTIFACT.lock"],
-  "modifications": "none; upstream files are byte-identical to the pinned commit"
+  "vendored_paths": [
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "package.json",
+    "bin/",
+    "src/"
+  ],
+  "local_files": [
+    "chudware_driver.js",
+    "chudware_provenance.js",
+    "chudware_nx.js",
+    "SLDPRT_ARTIFACT.lock"
+  ],
+  "modifications": "src/parasolid/xt.js: base layouts for node types 90 FEATURE, 91 MEMBER_OF_FEATURE, 96 SHORT_VALUES, 97 BOX_VALUES and 99 FIELD_NAMES (Parasolid XT Format Reference), which Siemens NX transmits carry. Every other upstream file is byte-identical to the pinned commit"
 }

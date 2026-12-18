@@ -91,7 +91,7 @@ def ngspice_version(path: Optional[str] = None) -> str:
     if not p:
         return ""
     try:
-        out = subprocess.run([p, "--version"], capture_output=True, text=True,
+        out = subprocess.run([p, "--version"], capture_output=True, encoding="utf-8", errors="replace",
                              timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -385,7 +385,7 @@ def _run_ngspice(deck: str, want_raw: bool) -> tuple[str, str]:
         env = {key: os.environ[key] for key in ("PATH", "SystemRoot") if key in os.environ}
         env.update({"HOME": td, "SPICE_ASCIIRAWFILE": "1"})
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True,
+            proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace",
                                   timeout=_TIMEOUT_S, env=env, cwd=td)
         except subprocess.TimeoutExpired as e:
             raise NgspiceError(f"ngspice timed out after {_TIMEOUT_S:.0f}s") from e

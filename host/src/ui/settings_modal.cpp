@@ -245,6 +245,16 @@ static void flushSystemPromptOverride(AppState& st, bool force) {
     if (!force && ImGui::GetTime() - s_spOverrideLastEdit < 1.0) return;
     commitSystemPromptOverride(st);
 }
+// Appearance colours and sliders restyle the UI on every frame of a drag; the settings file is
+// written once, when the drag ends. Called each frame from drawSettingsModal, forced on close
+// and at app exit.
+static bool s_appearanceSavePending = false;
+static void flushAppearanceSave(AppState& st, bool force) {
+    if (!s_appearanceSavePending) return;
+    if (!force && ImGui::IsAnyItemActive()) return;
+    saveSettings(st.settings);
+    s_appearanceSavePending = false;
+}
 // Every free-text editor on Settings > AI > Prompts autosaves through this: called each frame
 // from drawSettingsModal (a tab switch cannot strand an edit), forced on close and at app exit.
 static void flushPromptEditors(AppState& st, bool force) {
@@ -469,8 +479,9 @@ static void helpMarker(const char* desc) {
         dl->AddCircleFilled(c, r, ui::Palette::toU32(fill), 20);
     }
     dl->AddCircle(c, r, ui::Palette::toU32(ring), 20, 1.2f * sc);
-    const ImVec2 ts = ImGui::CalcTextSize("?");
-    dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), ui::Palette::toU32(glyph), "?");
+    // Ink-centred: the line box left the "?" low in its ring.
+    ui::kit::inkCenteredText(dl, ImGui::GetFont(), ImGui::GetFontSize(), c,
+                             ui::Palette::toU32(glyph), "?");
     ImGui::PopID();
     if (hov) {
         ImGui::BeginTooltip();
@@ -2705,12 +2716,11 @@ static size_t s_legacyKeyIndex = 0;
 static bool s_legacyKeyBusy = false;
 static std::string s_legacyKeyStatus;
 
-static std::vector<LegacyKeyMove> legacyKeyMoves() {
+static std::vector<LegacyKeyMove> legacyKeyMoves(const nlohmann::json& config) {
     static const std::pair<const char*, const char*> mappings[] = {
         {"anthropic", "anthropic"}, {"openai", "openai"}, {"gemini", "google"},
         {"xai", "xai"}, {"moonshot", "moonshot"}};
     std::vector<LegacyKeyMove> result;
-    const auto config = readConfigJson();
     if (!config.is_object()) return result;
     const auto keys = config.value("keys", nlohmann::json::object());
     if (keys.is_object()) {
@@ -2788,8 +2798,7 @@ static void moveNextLegacyKey(AppState& st) {
     }, 20000);
 }
 
-static bool hasLegacyKeys() {
-    const auto config = readConfigJson();
+static bool hasLegacyKeys(const nlohmann::json& config) {
     if (!config.is_object()) return false;
     const auto keys = config.value("keys", nlohmann::json::object());
     if (keys.is_object())
@@ -2807,20 +2816,44 @@ static bool hasLegacyKeys() {
            !ui::baseUrlIsLoopback(endpoint.value("base_url", std::string()));
 }
 
+// The legacy key fields of config.json, as the Providers page shows them. Reading them reads and
+// parses the settings file, so that happens when this process has written settings since the
+// last read, and otherwise once a second (another process may write the file), not on every
+// frame.
+struct LegacyKeyState {
+    std::vector<LegacyKeyMove> moves;  // keys that can be moved to OMP
+    bool any = false;                  // some legacy key is still saved
+};
+static const LegacyKeyState& legacyKeyState() {
+    static LegacyKeyState state;
+    static unsigned readAtWrite = 0;
+    static double readAt = -1e9;
+    const unsigned writes = configWriteGeneration();
+    const double now = ImGui::GetTime();
+    if (readAtWrite != writes || now - readAt >= 1.0) {
+        readAtWrite = writes;
+        readAt = now;
+        const nlohmann::json config = readConfigJson();
+        state.moves = legacyKeyMoves(config);
+        state.any = hasLegacyKeys(config);
+    }
+    return state;
+}
+
 static void drawLegacyKeyMigration(AppState& st) {
-    const auto candidates = s_legacyKeyBusy ? std::vector<LegacyKeyMove>{} : legacyKeyMoves();
-    if (!s_legacyKeyBusy && !hasLegacyKeys() && s_legacyKeyStatus.empty()) return;
-    const bool disabled = s_legacyKeyBusy || candidates.empty();
+    const LegacyKeyState& legacy = legacyKeyState();
+    if (!s_legacyKeyBusy && !legacy.any && s_legacyKeyStatus.empty()) return;
+    const bool disabled = s_legacyKeyBusy || legacy.moves.empty();
     if (disabled) ImGui::BeginDisabled();
-    if (ImGui::Button("Move saved API keys to OMP") && !candidates.empty()) {
-        s_legacyKeyMoves = candidates;
+    if (ImGui::Button("Move saved API keys to OMP") && !disabled) {
+        s_legacyKeyMoves = legacy.moves;
         s_legacyKeyIndex = 0;
         s_legacyKeyBusy = true;
         s_legacyKeyStatus.clear();
         moveNextLegacyKey(st);
     }
     if (disabled) ImGui::EndDisabled();
-    if (!s_legacyKeyBusy && candidates.empty() && hasLegacyKeys())
+    if (!s_legacyKeyBusy && legacy.moves.empty() && legacy.any)
         dimText("Some saved keys need manual account setup; ambiguous providers are not moved.");
     if (!s_legacyKeyStatus.empty()) dimText(s_legacyKeyStatus.c_str());
 }
@@ -3199,13 +3232,13 @@ static void drawRoleBadge(int roleIdx, float sc) {
     dl->AddCircleFilled(ImVec2(p.x + sz * 0.5f, p.y + sz * 0.5f), sz * 0.48f, fill, 16);
     dl->AddCircle(ImVec2(p.x + sz * 0.5f, p.y + sz * 0.5f), sz * 0.48f, border, 16, 1.2f * sc);
     const char* glyph = kRoleIcons[roleIdx];
-    const ImVec2 ts = ImGui::CalcTextSize(glyph);
     // Letter ink picked against the badge's own hue: every kRoleColors entry is a pastel above the
     // 0.5 luminance split, so white was the low-contrast choice on all fifteen.
     ImVec4 ink = ui::maxContrastTextOn(col);
     ink.w = 240.0f / 255.0f;
-    dl->AddText(ImVec2(p.x + (sz - ts.x) * 0.5f, p.y + (sz - ts.y) * 0.5f),
-                ImGui::ColorConvertFloat4ToU32(ink), glyph);
+    ui::kit::inkCenteredText(dl, ImGui::GetFont(), std::min(ImGui::GetFontSize(), sz * 0.72f),
+                             ImVec2(p.x + sz * 0.5f, p.y + sz * 0.5f),
+                             ImGui::ColorConvertFloat4ToU32(ink), glyph);
     ImGui::Dummy(ImVec2(sz + 4.0f * sc, sz));
 }
 
@@ -7205,11 +7238,11 @@ static void drawAppearancePage(AppState& st) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Restore the shipped orange / blue pair");
         if (accentChanged) {
-            // Live-apply then persist, matching the glass pair below: setAccentColors
-            // rewrites the palette, the accent-derived ImGuiCol slots and the baked
-            // icon atlas in one call, so the whole UI tracks the drag.
+            // Live-apply, matching the glass pair below: setAccentColors rewrites the
+            // palette, the accent-derived ImGuiCol slots and the baked icon atlas in one
+            // call, so the whole UI tracks the drag. The save follows the drag's end.
             ui::setAccentColors(settings.accentPrimary, settings.accentSecondary);
-            saveSettings(settings);
+            s_appearanceSavePending = true;
         }
     }
     settingsGlassSectionEnd();
@@ -7406,7 +7439,7 @@ static void drawAppearancePage(AppState& st) {
 
     if (glassChanged) {
         ui::setGlassConfig(settings.glassCfg);  // live-apply (idempotent)
-        saveSettings(settings);                 // glass knobs persist immediately
+        s_appearanceSavePending = true;         // saved when the drag ends
     }
     settingsGlassSectionEnd();
 
@@ -8220,7 +8253,7 @@ static void drawToolsSections(AppState& st, float sc) {
     static constexpr int kToolGuidanceN = tool_panel_tables::kToolGuidanceN;
 
     // Live tool catalog (worker ai_tool_catalog RPC) — the
-    // panel shows every registered tool with its real
+    // panel shows the agent tools with their real
     // family + live description, and the curated
     // tool_guidance defaults in the per-tool Options popup.
     static bool s_liveCatTried = false;
@@ -8579,9 +8612,16 @@ static void drawToolsSections(AppState& st, float sc) {
     } else {
         for (int fi = 0; fi < kFamToolMapN; ++fi) {
             const FamTools& ft = kFamToolMap[fi];
-            famView.emplace_back(
-                ft.fam,
-                std::vector<std::string>(ft.tools, ft.tools + ft.n));
+            // The fallback snapshot includes external MCP tools. Wait for the
+            // worker to confirm legacy views before offering their settings.
+            auto& tools = famView.emplace_back(ft.fam, std::vector<std::string>{}).second;
+            for (int i = 0; i < ft.n; ++i) {
+                const std::string name = ft.tools[i];
+                if (name == "undo" || name == "redo" || name == "apply_ascii_edits" ||
+                    (name.rfind("render_", 0) == 0 && name.compare(name.size() - 6, 6, "_ascii") == 0))
+                    continue;
+                tools.push_back(name);
+            }
         }
     }
     for (const auto& famEntry : famView) {
@@ -9745,6 +9785,7 @@ void drawSubagentLimitKnobs(float sc) {
 
 void flushSettingsModalEdits(AppState& st) {
     flushPromptEditors(st, /*force=*/true);
+    flushAppearanceSave(st, /*force=*/true);
 }
 
 void flushSettingsModalRpcEdits(AppState& st) {
@@ -9799,6 +9840,7 @@ void drawSettingsModal(AppState& st, bool busy) {
     // switching tabs (or the page being scrolled off) cannot strand a pending edit.
     flushPromptEditors(st, /*force=*/false);
     flushSkillRuleEdits(st, /*force=*/false);
+    flushAppearanceSave(st, /*force=*/false);
 
     // ---------- Settings window ----------
     static bool s_settingsOpen = false;
@@ -10069,6 +10111,7 @@ void drawSettingsModal(AppState& st, bool busy) {
         }
         flushPromptEditors(st, /*force=*/true);
         flushSkillRuleEdits(st, /*force=*/true);
+        flushAppearanceSave(st, /*force=*/true);
         for (const SettingsCategory& cat : kSettingsCategories)
             if (cat.commitPending) cat.commitPending(st);
         if (s_omp.modalOpen) closeOmpProviderModal(st);

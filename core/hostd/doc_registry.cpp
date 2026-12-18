@@ -46,7 +46,7 @@ static bool isDocumentReadOnlyMethod(const std::string& m) {
         "asm_world_bodies", "asm_source_status", "config_list", "sim_study_list", "weld_cut_list",
         "sketch_health", "sketch3d_health", "sketch_probe",
         "drawing_get", "drawing_bom", "drawing_model_items", "drawing_render_png",
-        "cam_describe", "cam_tree", "cam_extract", "ecad_describe", "ecad_tree",
+        "cam_describe", "cam_tree", "cam_extract", "cam_bend_plan", "ecad_describe", "ecad_tree",
         "ecad_kicad_status", "ecad_kicad_check", "ecad_footprints", "ecad_kicad_libraries", "ecad_symbols",
         // Piping RPCs return networks/K without editing the CAD doc; piping_route
         // also reads world body boxes as obstacles. Persistence uses sim_study_*.
@@ -107,11 +107,13 @@ bool DocRegistry::isReadOnlyMethod(const std::string& m) {
         "doc_face_edges", "doc_face_points", "doc_face_wires", "doc_formats", "doc_list_ops",
         "doc_mesh_ref_list", "doc_mesh_ref_mesh",
         "doc_render_contact_sheet", "doc_render_diff", "doc_render_png", "doc_render_view",
+        "doc_set_render_explode",
         "asm_bom_components",
         "asm_world_bodies", "asm_source_status", "config_list", "sim_study_list", "weld_cut_list",
         "sketch_health", "sketch3d_health", "sketch_probe",
         "drawing_get", "drawing_bom", "drawing_model_items", "drawing_list_sheets",
         "drawing_render_png", "cam_describe", "cam_tree", "cam_extract", "cam_extract_from_doc",
+        "cam_bend_plan",
         "ecad_describe", "ecad_tree", "ecad_resolve_pick", "ecad_dfm",
         "ecad_kicad_status", "ecad_kicad_check", "ecad_footprints", "ecad_kicad_libraries", "ecad_symbols",
         "eval_assembly_dof",
@@ -423,23 +425,35 @@ bool DocRegistry::hasUserDocs() {
 
 
 
-bool DocRegistry::reapToken(const std::string& docId, std::uint64_t& token) const {
+template <class AttachMap>
+static bool heldByAttachment(const AttachMap& attach, bool ignoreReadOnly) {
+    for (const auto& [client, attachment] : attach) {
+        (void)client;
+        if (!ignoreReadOnly || attachment.mode != "ro") return true;
+    }
+    return false;
+}
+
+bool DocRegistry::reapToken(const std::string& docId, std::uint64_t& token,
+                            bool ignoreReadOnly) const {
     std::lock_guard<std::mutex> lk(mtx_);
     const auto it = docs_.find(docId);
-    if (it == docs_.end() || !it->second.attach.empty() || !it->second.agentRuns.empty() ||
-        it->second.hold.active) return false;
+    if (it == docs_.end() || heldByAttachment(it->second.attach, ignoreReadOnly) ||
+        !it->second.agentRuns.empty() || it->second.hold.active) return false;
     token = it->second.attachmentGeneration;
     return true;
 }
 
 
 bool DocRegistry::closeAbandoned(const std::string& docId, std::uint64_t token,
-                                 const std::string& reason, const std::function<bool()>& closeFn) {
+                                 const std::string& reason, const std::function<bool()>& closeFn,
+                                 bool ignoreReadOnly) {
     std::vector<PendingEvent> pending;
     {
         std::lock_guard<std::mutex> lk(mtx_);
         const auto it = docs_.find(docId);
-        if (it == docs_.end() || !it->second.attach.empty() || !it->second.agentRuns.empty() ||
+        if (it == docs_.end() || heldByAttachment(it->second.attach, ignoreReadOnly) ||
+            !it->second.agentRuns.empty() ||
             it->second.hold.active ||
             it->second.attachmentGeneration != token || !closeFn()) return false;
         if (!it->second.internal)
@@ -1231,6 +1245,30 @@ bool DocRegistry::closeBlockedBy(const std::string& docId, int requester) const 
         if (client != requester) return true;
     }
     return false;
+}
+
+bool DocRegistry::releaseForDiscard(const std::string& docId, int requester) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    const auto it = docs_.find(docId);
+    if (it == docs_.end()) return false;
+    DocState& d = it->second;
+    if (d.internal || d.originKind.empty() || d.originKind == "gui" || d.humanDirty) return false;
+    if (d.hold.active && d.hold.clientId != requester) return false;
+    for (const auto& [client, attachment] : d.attach)
+        if (client != requester && attachment.mode != "ro") return false;
+    std::set<std::string> own;
+    if (const auto runs = clientAgentRuns_.find(requester); runs != clientAgentRuns_.end())
+        own.insert(runs->second.begin(), runs->second.end());
+    for (const auto& scope : d.agentRuns)
+        if (!own.count(scope)) return false;
+    // Read-only views stay attached so they hear doc.closed (cell events are
+    // attachment-scoped); the close ignores them. The requester's own turn lets go now.
+    if (!d.agentRuns.empty()) {
+        d.agentRuns.clear();
+        ++d.attachmentGeneration;
+        updateOrphanDeadlineLocked(d);
+    }
+    return true;
 }
 
 void DocRegistry::restoreRecoveryState(const std::string& docId, const std::string& originKind,

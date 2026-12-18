@@ -118,7 +118,12 @@ def socket_path(cef_bin: Optional[Path]) -> Optional[str]:
     if not cef_bin:
         return None
     key = os.environ.get("CHUDWARE_CEF_KEY") or _fnv1a64_hex(str(Path(cef_bin).resolve()))
-    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/chudware-{os.getuid()}"
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        from services.paths import owned_tmp_dir
+        runtime = owned_tmp_dir()
+        if not runtime:
+            return None
     return str(Path(runtime) / "chudware" / f"cefd-{key}.sock")
 
 

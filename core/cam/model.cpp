@@ -3,6 +3,8 @@
 #include "cam/session.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 
@@ -20,6 +22,30 @@ template <typename E>
 E lookup_rev(const std::vector<std::pair<E, const char*>>& tbl, const std::string& s, E dflt) {
     for (auto& e : tbl) if (s == e.second) return e.first;
     return dflt;
+}
+// User-facing enum fields are refused, never silently defaulted: a misspelled value would
+// otherwise machine something other than what was asked for.
+template <typename E>
+E lookup_strict(const std::vector<std::pair<E, const char*>>& tbl, const std::string& s,
+                const char* field, const char* extra_note = "") {
+    for (auto& e : tbl) if (s == e.second) return e.first;
+    std::string valid;
+    json names = json::array();
+    for (auto& e : tbl) {
+        valid += (valid.empty() ? "" : "|") + std::string(e.second);
+        names.push_back(e.second);
+    }
+    throw OpError("invalid_op", std::string("unknown ") + field + " '" + s + "'; use " + valid +
+                                    extra_note,
+                  json{{"field", field}, {"value", s}, {"valid", names}});
+}
+std::string enum_word(const json& j, const char* field) {
+    if (!j.is_string())
+        throw OpError("invalid_op", std::string(field) + " must be a string, got " + j.dump(),
+                      json{{"field", field}, {"value", j}});
+    std::string s = j.get<std::string>();
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
 }
 
 const std::vector<std::pair<StockType, const char*>> kStock = {
@@ -58,7 +84,9 @@ const std::vector<std::pair<OpType, const char*>> kOp = {
     {OpType::TurnFace, "turn_face"}, {OpType::TurnRough, "turn_rough"},
     {OpType::TurnFinish, "turn_finish"}, {OpType::TurnGroove, "turn_groove"},
     {OpType::TurnThread, "turn_thread"}, {OpType::TurnPart, "turn_part"},
-    {OpType::TurnDrill, "turn_drill"}, {OpType::Cut2D, "cut2d"}, {OpType::Probe, "probe"}};
+    {OpType::TurnDrill, "turn_drill"}, {OpType::Cut2D, "cut2d"}, {OpType::Probe, "probe"},
+    {OpType::RotaryWrap, "rotary_wrap"}, {OpType::Rotary4, "rotary4"},
+    {OpType::Swarf, "swarf"}, {OpType::MultiAxisFinish, "multiaxis_finish"}};
 
 const std::vector<std::pair<MoveKind, const char*>> kMove = {
     {MoveKind::Rapid, "rapid"}, {MoveKind::Lead, "lead"}, {MoveKind::Cut, "cut"},
@@ -81,8 +109,22 @@ const std::vector<std::pair<CutPattern, const char*>> kPattern = {
 const std::vector<std::pair<CutDirection, const char*>> kDir = {
     {CutDirection::Climb, "climb"}, {CutDirection::Conventional, "conventional"}};
 
+// Left/Right are the engine's historical names for outside/inside; to_string writes the
+// descriptive names and every spelling below reads back.
 const std::vector<std::pair<CompSide, const char*>> kComp = {
-    {CompSide::On, "on"}, {CompSide::Left, "left"}, {CompSide::Right, "right"}};
+    {CompSide::On, "on"}, {CompSide::Left, "outside"}, {CompSide::Right, "inside"}};
+const std::vector<std::pair<CompSide, const char*>> kCompRead = {
+    {CompSide::On, "on"}, {CompSide::On, "center"}, {CompSide::On, "centre"},
+    {CompSide::Left, "outside"}, {CompSide::Left, "left"},
+    {CompSide::Right, "inside"}, {CompSide::Right, "right"}};
+
+const std::vector<std::pair<KinematicsType, const char*>> kKin = {
+    {KinematicsType::None, "none"}, {KinematicsType::TableTable, "table_table"},
+    {KinematicsType::HeadTable, "head_table"}, {KinematicsType::HeadHead, "head_head"}};
+
+const std::vector<std::pair<WorkholdingKind, const char*>> kHold = {
+    {WorkholdingKind::ThreeJawChuck, "three_jaw_chuck"}, {WorkholdingKind::FourJawChuck, "four_jaw_chuck"},
+    {WorkholdingKind::Collet, "collet"}, {WorkholdingKind::BetweenCenters, "between_centers"}};
 }  // namespace
 
 const char* to_string(StockType v) { return lookup(kStock, v); }
@@ -95,6 +137,8 @@ const char* to_string(RampType v) { return lookup(kRamp, v); }
 const char* to_string(CutPattern v) { return lookup(kPattern, v); }
 const char* to_string(CutDirection v) { return lookup(kDir, v); }
 const char* to_string(CompSide v) { return lookup(kComp, v); }
+const char* to_string(KinematicsType v) { return lookup(kKin, v); }
+const char* to_string(WorkholdingKind v) { return lookup(kHold, v); }
 
 StockType stock_type_from_string(const std::string& s) { return lookup_rev(kStock, s, StockType::BoxOffset); }
 MachineKind machine_kind_from_string(const std::string& s) { return lookup_rev(kMachine, s, MachineKind::Mill3); }
@@ -105,7 +149,18 @@ LeadType lead_type_from_string(const std::string& s) { return lookup_rev(kLead, 
 RampType ramp_type_from_string(const std::string& s) { return lookup_rev(kRamp, s, RampType::Helix); }
 CutPattern cut_pattern_from_string(const std::string& s) { return lookup_rev(kPattern, s, CutPattern::Zigzag); }
 CutDirection cut_direction_from_string(const std::string& s) { return lookup_rev(kDir, s, CutDirection::Climb); }
-CompSide comp_side_from_string(const std::string& s) { return lookup_rev(kComp, s, CompSide::On); }
+CompSide comp_side_from_string(const std::string& s) {
+    return lookup_strict(kCompRead, s, "comp_side",
+                         " (outside keeps the material: a region's outer boundary is cut "
+                         "outside it and its holes inside them; left/right are synonyms of "
+                         "outside/inside)");
+}
+KinematicsType kinematics_type_from_string(const std::string& s) {
+    return lookup_rev(kKin, s, KinematicsType::None);
+}
+WorkholdingKind workholding_kind_from_string(const std::string& s) {
+    return lookup_rev(kHold, s, WorkholdingKind::ThreeJawChuck);
+}
 
 std::string tool_class(ToolType t) {
     switch (t) {
@@ -253,7 +308,8 @@ json Machine::to_json() const {
                 {"min_rpm", min_rpm}, {"max_feed", max_feed}, {"tool_change_s", tool_change_s},
                 {"accel", accel}, {"has_coolant", has_coolant}, {"has_flood", has_flood},
                 {"has_mist", has_mist}, {"has_through", has_through}, {"kerf", kerf},
-                {"rotary_axis", rotary_axis}, {"rotary_center", rotary_center}};
+                {"rotary_axis", rotary_axis}, {"rotary_center", rotary_center},
+                {"kinematics", kinematics.to_json()}};
 }
 Machine Machine::from_json(const json& j) {
     Machine m;
@@ -267,26 +323,66 @@ Machine Machine::from_json(const json& j) {
     m.max_feed = num(j.value("max_feed", json(m.max_feed)), m.max_feed);
     m.tool_change_s = num(j.value("tool_change_s", json(m.tool_change_s)), m.tool_change_s);
     m.accel = num(j.value("accel", json(0.0)));
-    m.has_coolant = j.value("has_coolant", true);
-    m.has_flood = j.value("has_flood", true);
-    m.has_mist = j.value("has_mist", true);
+    // Coolant is opt-in on routers and cutting heads: most have none, and an M8 there
+    // switches whatever relay is wired to it.
+    const bool coolant_default = m.kind != MachineKind::Router && m.kind != MachineKind::Laser &&
+                                 m.kind != MachineKind::Plasma && m.kind != MachineKind::Waterjet;
+    m.has_coolant = j.value("has_coolant", coolant_default);
+    m.has_flood = j.value("has_flood", m.has_coolant);
+    m.has_mist = j.value("has_mist", m.has_coolant);
     m.has_through = j.value("has_through", false);
     m.kerf = num(j.value("kerf", json(0.0)));
     m.rotary_axis = j.value("rotary_axis", std::string("A"));
     m.rotary_center = num(j.value("rotary_center", json(0.0)));
+    if (j.contains("kinematics") && j["kinematics"].is_object())
+        m.kinematics = Kinematics::from_json(j["kinematics"]);
     return m;
+}
+
+json RotaryAxis::to_json() const {
+    return json{{"letter", letter}, {"direction", cam::to_json(direction)},
+                {"point", cam::to_json(point)}, {"min_deg", min_deg}, {"max_deg", max_deg},
+                {"continuous", continuous}};
+}
+RotaryAxis RotaryAxis::from_json(const json& j) {
+    RotaryAxis a;
+    a.letter = j.value("letter", std::string());
+    if (j.contains("direction")) a.direction = vec3_from_json(j["direction"]);
+    if (j.contains("point")) a.point = vec3_from_json(j["point"]);
+    a.min_deg = num(j.value("min_deg", json(a.min_deg)), a.min_deg);
+    a.max_deg = num(j.value("max_deg", json(a.max_deg)), a.max_deg);
+    a.continuous = j.value("continuous", false);
+    return a;
+}
+json Kinematics::to_json() const {
+    return json{{"type", cam::to_string(type)}, {"primary", primary.to_json()},
+                {"secondary", secondary.to_json()}, {"tcp", tcp}};
+}
+Kinematics Kinematics::from_json(const json& j) {
+    Kinematics k;
+    k.type = kinematics_type_from_string(j.value("type", std::string("none")));
+    if (j.contains("primary") && j["primary"].is_object())
+        k.primary = RotaryAxis::from_json(j["primary"]);
+    if (j.contains("secondary") && j["secondary"].is_object())
+        k.secondary = RotaryAxis::from_json(j["secondary"]);
+    k.tcp = j.value("tcp", false);
+    return k;
 }
 
 // ────────────────────────────────────────────────────────────────────── Tool ──
 json Tool::to_json() const {
-    return json{{"number", number}, {"name", name}, {"type", cam::to_string(type)},
-                {"diameter", diameter}, {"corner_radius", corner_radius}, {"tip_angle", tip_angle},
-                {"flutes", flutes}, {"flute_length", flute_length},
-                {"shoulder_length", shoulder_length}, {"overall_length", overall_length},
-                {"shank_diameter", shank_diameter}, {"taper_angle", taper_angle},
-                {"thread_pitch", thread_pitch}, {"holder_diameter", holder_diameter},
-                {"holder_length", holder_length}, {"pocket", pocket},
-                {"tool_material", tool_material}, {"cutting_overrides", cutting_overrides}};
+    json j{{"number", number}, {"name", name}, {"type", cam::to_string(type)},
+           {"diameter", diameter}, {"corner_radius", corner_radius}, {"tip_angle", tip_angle},
+           {"flutes", flutes}, {"flute_length", flute_length},
+           {"shoulder_length", shoulder_length}, {"overall_length", overall_length},
+           {"shank_diameter", shank_diameter}, {"taper_angle", taper_angle},
+           {"thread_pitch", thread_pitch}, {"lead_angle", lead_angle},
+           {"holder_diameter", holder_diameter},
+           {"holder_length", holder_length}, {"pocket", pocket},
+           {"tool_material", tool_material}, {"cutting_overrides", cutting_overrides}};
+    if (!insert.empty()) j["insert"] = insert;
+    if (!head.empty()) j["head"] = head;
+    return j;
 }
 Tool Tool::from_json(const json& j) {
     Tool t;
@@ -303,12 +399,15 @@ Tool Tool::from_json(const json& j) {
     t.shank_diameter = num(j.value("shank_diameter", json(t.shank_diameter)), t.shank_diameter);
     t.taper_angle = num(j.value("taper_angle", json(0.0)));
     t.thread_pitch = num(j.value("thread_pitch", json(0.0)));
+    t.lead_angle = num(j.value("lead_angle", json(0.0)));
     t.holder_diameter = num(j.value("holder_diameter", json(t.holder_diameter)), t.holder_diameter);
     t.holder_length = num(j.value("holder_length", json(t.holder_length)), t.holder_length);
     t.pocket = j.value("pocket", 0);
     t.tool_material = j.value("tool_material", std::string("carbide"));
     if (j.contains("cutting_overrides") && j["cutting_overrides"].is_object())
         t.cutting_overrides = j["cutting_overrides"];
+    if (j.contains("insert") && j["insert"].is_object()) t.insert = j["insert"];
+    if (j.contains("head") && j["head"].is_object()) t.head = j["head"];
     return t;
 }
 
@@ -346,7 +445,27 @@ json Lead::to_json() const {
 }
 Lead Lead::from_json(const json& j) {
     Lead l;
-    l.type = lead_type_from_string(j.value("type", std::string("arc")));
+    // Shorthands: "none"/0/false/null switch the lead off, a type name keeps the default
+    // size, a positive number is an arc lead of that radius.
+    if (j.is_null() || (j.is_boolean() && !j.get<bool>())) { l.type = LeadType::None; return l; }
+    if (j.is_boolean()) return l;
+    if (j.is_number()) {
+        const double r = j.get<double>();
+        if (!(r >= 0))
+            throw OpError("invalid_op", "lead radius must be >= 0", json{{"lead", j}});
+        if (r == 0) l.type = LeadType::None;
+        else l.radius = r;
+        return l;
+    }
+    if (j.is_string()) {
+        l.type = lookup_strict(kLead, enum_word(j, "lead type"), "lead type");
+        return l;
+    }
+    if (!j.is_object())
+        throw OpError("invalid_op", "lead_in/lead_out must be an object, a type name, a radius "
+                                    "or false; got " + j.dump(), json{{"lead", j}});
+    l.type = lookup_strict(kLead, enum_word(j.value("type", json("arc")), "lead type"),
+                           "lead type");
     l.radius = num(j.value("radius", json(l.radius)), l.radius);
     l.length = num(j.value("length", json(l.length)), l.length);
     l.angle = num(j.value("angle", json(l.angle)), l.angle);
@@ -359,7 +478,8 @@ json Ramp::to_json() const {
 }
 Ramp Ramp::from_json(const json& j) {
     Ramp r;
-    r.type = ramp_type_from_string(j.value("type", std::string("helix")));
+    r.type = lookup_strict(kRamp, enum_word(j.value("type", json("helix")), "ramp type"),
+                           "ramp type");
     r.angle = num(j.value("angle", json(r.angle)), r.angle);
     r.diameter = num(j.value("diameter", json(0.0)));
     r.clearance = num(j.value("clearance", json(r.clearance)), r.clearance);
@@ -386,7 +506,10 @@ json Operation::to_json() const {
         {"tip_through", tip_through},
         {"css", css}, {"max_turn_rpm", max_turn_rpm}, {"turn_clearance", turn_clearance},
         {"infeed", infeed}, {"thread_pitch", thread_pitch}, {"thread_depth", thread_depth},
-        {"thread_passes", thread_passes}, {"id_op", id_op},
+        {"thread_passes", thread_passes}, {"id_op", id_op}, {"back_turn", back_turn},
+        {"chamfer", chamfer}, {"thread_starts", thread_starts}, {"thread_taper", thread_taper},
+        {"thread_angle", thread_angle}, {"infeed_angle", infeed_angle}, {"infeed_mode", infeed_mode},
+        {"slow_radius", slow_radius}, {"slow_feed_scale", slow_feed_scale},
         {"passes", passes}, {"pierce_delay", pierce_delay}, {"pierce_height", pierce_height},
         {"cut_height", cut_height}, {"kerf_override", kerf_override}, {"power", power},
         {"feed_rate", feed_rate},
@@ -398,7 +521,8 @@ Operation Operation::from_json(const json& j) {
     Operation o;
     o.id = j.value("id", std::string());
     o.name = j.value("name", std::string());
-    o.type = op_type_from_string(j.value("type", std::string("contour2d")));
+    o.type = lookup_strict(kOp, enum_word(j.value("type", json("contour2d")), "operation type"),
+                           "operation type");
     o.suppressed = j.value("suppressed", false);
     o.tool_number = j.value("tool_number", 1);
     if (j.contains("wcs")) o.wcs = WCS::from_json(j["wcs"]);
@@ -408,14 +532,21 @@ Operation Operation::from_json(const json& j) {
     o.stock_to_leave = num(j.value("stock_to_leave", json(0.0)));
     o.stock_to_leave_axial = num(j.value("stock_to_leave_axial", json(0.0)));
     o.tolerance = num(j.value("tolerance", json(o.tolerance)), o.tolerance);
-    o.pattern = cut_pattern_from_string(j.value("pattern", std::string("zigzag")));
-    o.direction = cut_direction_from_string(j.value("direction", std::string("climb")));
+    o.pattern = lookup_strict(kPattern, enum_word(j.value("pattern", json("zigzag")), "pattern"),
+                              "pattern");
+    o.direction = lookup_strict(kDir, enum_word(j.value("direction", json("climb")), "direction"),
+                                "direction");
     o.angle = num(j.value("angle", json(0.0)));
     o.multi_depth = j.value("multi_depth", true);
     o.arc_blend_linking = j.value("arc_blend_linking", true);
     if (j.contains("lead_in")) o.lead_in = Lead::from_json(j["lead_in"]);
     if (j.contains("lead_out")) o.lead_out = Lead::from_json(j["lead_out"]);
-    if (j.contains("ramp")) o.ramp = Ramp::from_json(j["ramp"]);
+    if (j.contains("ramp")) {
+        if (!j["ramp"].is_object())
+            throw OpError("invalid_op", "ramp must be an object such as {\"type\":\"helix\","
+                                        "\"diameter\":1.5}", json{{"ramp", j["ramp"]}});
+        o.ramp = Ramp::from_json(j["ramp"]);
+    }
     o.rpm = num(j.value("rpm", json(0.0)));
     if (o.rpm < 0)
         throw OpError("invalid_op", "operation rpm must be non-negative; use spindle_dir for direction",
@@ -427,7 +558,7 @@ Operation Operation::from_json(const json& j) {
     o.spindle_dir = j.value("spindle_dir", 1);
     o.coolant = j.value("coolant", std::string("flood"));
     o.surface_speed_mode = j.value("surface_speed_mode", std::string("rpm"));
-    o.comp_side = comp_side_from_string(j.value("comp_side", std::string("on")));
+    o.comp_side = comp_side_from_string(enum_word(j.value("comp_side", json("on")), "comp_side"));
     o.comp_in_control = j.value("comp_in_control", false);
     o.tab_count = j.value("tab_count", 0);
     o.tab_height = num(j.value("tab_height", json(0.0)));
@@ -447,6 +578,18 @@ Operation Operation::from_json(const json& j) {
     o.thread_depth = num(j.value("thread_depth", json(0.0)));
     o.thread_passes = j.value("thread_passes", 0);
     o.id_op = j.value("id_op", false);
+    o.back_turn = j.value("back_turn", false);
+    o.chamfer = num(j.value("chamfer", json(0.0)));
+    o.thread_starts = j.value("thread_starts", 1);
+    o.thread_taper = num(j.value("thread_taper", json(0.0)));
+    o.thread_angle = num(j.value("thread_angle", json(o.thread_angle)), o.thread_angle);
+    o.infeed_angle = num(j.value("infeed_angle", json(0.0)));
+    o.infeed_mode = j.value("infeed_mode", o.infeed_mode);
+    if (o.infeed_mode != "constant_area" && o.infeed_mode != "constant_depth")
+        throw OpError("invalid_op", "infeed_mode must be constant_area or constant_depth",
+                      json{{"infeed_mode", o.infeed_mode}});
+    o.slow_radius = num(j.value("slow_radius", json(0.0)));
+    o.slow_feed_scale = num(j.value("slow_feed_scale", json(o.slow_feed_scale)), o.slow_feed_scale);
     o.passes = j.value("passes", 1);
     o.pierce_delay = num(j.value("pierce_delay", json(0.0)));
     o.pierce_height = num(j.value("pierce_height", json(0.0)));
@@ -466,6 +609,9 @@ json Move::to_json() const {
     if (feed > 0) j["feed"] = feed;
     if (spindle_rpm > 0) j["rpm"] = spindle_rpm;
     if (dwell_s > 0) j["dwell_s"] = dwell_s;
+    if (std::fabs(axis.x) > 1e-12 || std::fabs(axis.y) > 1e-12 || std::fabs(axis.z - 1) > 1e-12)
+        j["axis"] = cam::to_json(axis);
+    if (mark) j["mark"] = true;
     return j;
 }
 Move Move::from_json(const json& j) {
@@ -477,6 +623,8 @@ Move Move::from_json(const json& j) {
     m.feed = num(j.value("feed", json(0.0)));
     m.spindle_rpm = j.value("rpm", 0);
     m.dwell_s = num(j.value("dwell_s", json(0.0)));
+    if (j.contains("axis")) m.axis = vec3_from_json(j["axis"]);
+    m.mark = j.value("mark", false);
     return m;
 }
 json Toolpath::to_json() const {
@@ -501,12 +649,36 @@ Toolpath Toolpath::from_json(const json& j) {
     return t;
 }
 
+// ──────────────────────────────────────────────────────────── Workholding ──
+json Workholding::to_json() const {
+    if (!declared) return json::object();
+    return json{{"kind", cam::to_string(kind)}, {"grip_radius", grip_radius_mm},
+                {"body_face_z", body_face_z_mm}, {"jaw_length", jaw_length_mm},
+                {"safety_margin", safety_margin_mm}, {"tailstock", tailstock},
+                {"tailstock_z", tailstock_z_mm}, {"tailstock_radius", tailstock_radius_mm}};
+}
+Workholding Workholding::from_json(const json& j) {
+    Workholding w;
+    if (!j.is_object() || j.empty()) return w;
+    w.declared = true;
+    w.kind = workholding_kind_from_string(j.value("kind", std::string("three_jaw_chuck")));
+    w.grip_radius_mm = num(j.value("grip_radius", json(0.0)));
+    w.body_face_z_mm = num(j.value("body_face_z", json(0.0)));
+    w.jaw_length_mm = num(j.value("jaw_length", json(0.0)));
+    w.safety_margin_mm = num(j.value("safety_margin", json(w.safety_margin_mm)), w.safety_margin_mm);
+    w.tailstock = j.value("tailstock", false) || w.kind == WorkholdingKind::BetweenCenters;
+    w.tailstock_z_mm = num(j.value("tailstock_z", json(0.0)));
+    w.tailstock_radius_mm = num(j.value("tailstock_radius", json(0.0)));
+    return w;
+}
+
 // ───────────────────────────────────────────────────────────── Setup/Job ──
 json Setup::to_json() const {
     json ops = json::array();
     for (auto& o : operations) ops.push_back(o.to_json());
     return json{{"id", id}, {"name", name}, {"machine", machine.to_json()},
                 {"stock", stock.to_json()}, {"wcs", wcs.to_json()},
+                {"workholding", workholding.to_json()},
                 {"model_bodies", model_bodies}, {"operations", ops}};
 }
 Setup Setup::from_json(const json& j) {
@@ -516,6 +688,8 @@ Setup Setup::from_json(const json& j) {
     if (j.contains("machine")) s.machine = Machine::from_json(j["machine"]);
     if (j.contains("stock")) s.stock = Stock::from_json(j["stock"]);
     if (j.contains("wcs")) s.wcs = WCS::from_json(j["wcs"]);
+    if (j.contains("workholding") && j["workholding"].is_object())
+        s.workholding = Workholding::from_json(j["workholding"]);
     if (j.contains("model_bodies")) for (auto& b : j["model_bodies"]) s.model_bodies.push_back(b.get<std::string>());
     if (j.contains("operations")) for (auto& o : j["operations"]) s.operations.push_back(Operation::from_json(o));
     return s;
@@ -524,7 +698,7 @@ json Job::to_json() const {
     json sj = json::array();
     for (auto& s : setups) sj.push_back(s.to_json());
     return json{{"id", id}, {"name", name}, {"units", units}, {"tools", tools.to_json()},
-                {"setups", sj}, {"post", post}, {"post_options", post_options}};
+                {"setups", sj}, {"post", post}, {"post_options", post_options}, {"part", part}};
 }
 Job Job::from_json(const json& j) {
     Job job;
@@ -535,6 +709,7 @@ Job Job::from_json(const json& j) {
     if (j.contains("setups")) for (auto& s : j["setups"]) job.setups.push_back(Setup::from_json(s));
     job.post = j.value("post", std::string("grbl"));
     if (j.contains("post_options") && j["post_options"].is_object()) job.post_options = j["post_options"];
+    if (j.contains("part") && j["part"].is_object()) job.part = j["part"];
     return job;
 }
 

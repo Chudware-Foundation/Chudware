@@ -26,6 +26,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from typing import Optional
 
 from services.sim import jobs as J
 from services.agent import request_context as _rc
@@ -85,6 +86,8 @@ class _Progress:
         self.fill_elements: list = []
         self.awaiting_fill = False
         self.latest: dict = {"phase": "starting", "elements": None}
+        self.memory_peak = 0
+        self.memory_published = 0
         # SIGTERM may interrupt the main thread during its heartbeat publication.
         self.lock = threading.RLock()
 
@@ -183,10 +186,36 @@ class _Progress:
             solid.get("index") if isinstance(solid, dict) else None,
         )
 
+    def memory_tick(self) -> None:
+        """Publish this solver's resident peak whenever it has grown by a tenth.
+
+        A solve the out-of-memory killer ends writes nothing more, and the registry can
+        read the kill from the exit status only in the process that started the job. The
+        last published peak lets any reader say how close to the memory limit it was."""
+        rss = _resident_bytes()
+        if rss is None or rss <= self.memory_peak:
+            return
+        self.memory_peak = rss
+        if rss >= self.memory_published * 1.1 + (16 << 20):
+            self.memory_published = rss
+            self.emit({"memory": {"rss_peak_bytes": rss}})
+
     def heartbeat(self) -> None:
         with self.lock:
             if self.clock() - self.last_write >= _HEARTBEAT_S:
                 self.emit({})
+
+
+def _resident_bytes() -> Optional[int]:
+    """This process's resident set (Linux /proc), else None."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def _make_disposable() -> None:
@@ -206,7 +235,7 @@ def _make_disposable() -> None:
 #: again in the agent's worker on every status poll and kept in the spool.
 _FIELD_ARRAYS = frozenset((
     "displacement", "disp_magnitude", "von_mises", "principal1", "principal3", "max_shear",
-    "stress_xx", "stress_yy", "stress_zz", "summary_node", "element_von_mises",
+    "stress_xx", "stress_yy", "stress_zz", "stress_xy", "stress_yz", "stress_xz", "summary_node", "element_von_mises",
     "factor_of_safety", "element_factor_of_safety", "material_id"))
 
 
@@ -332,6 +361,7 @@ def _main(job_id: str, d: Path, spec: dict) -> int:
 
     threading.Thread(target=_bound(_run), name=f"sim-stage-{stage_name}", daemon=True).start()
     while not finished.wait(0.25):
+        progress.memory_tick()
         progress.heartbeat()
     stop.set()
     emit({"state": "failed" if outcome.get("error") else "done"})

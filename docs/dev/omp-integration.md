@@ -6,6 +6,20 @@ Runtime discovery (`services/agent/omp_runtime.py`) checks an explicit binary or
 
 OMP owns provider authentication, model metadata, session journals, nested agents, memory and compaction. Chudware owns the workspace, CAD registry, document operations, policy, roles, missions, approvals and event presentation. Online tool-internal helpers use `services/agent/providers/omp_provider.py` and `OmpSessionHost.complete_text` with scoped settings and cancellation. The experimental browser deployment has no provider credential route to tenant cells; do not mistake provider setup discovery for a usable online model there. The one exception is a public-demo container (`CHUDWARE_WEB_DEMO=1`, see [web/README.md](../../web/README.md#public-demo-mode)): its actor sandboxes reach only a fixed loopback lane to the front door's model allowlist (free OpenRouter models under the `openrouter` provider over `openai-completions`, capped Claude 5.5 models under the `anthropic` provider over `anthropic-messages`; `services/agent/demo_lane.py`), with a placeholder key and a private `models.yml`; key management and the model probe are refused in every cell.
 
+The provider list, model catalog, sign-in, key and OMP settings calls share one no-session
+service process (`OmpSessionHost._service_client_locked`). OMP refuses to start `--mode rpc`
+without a usable default model ("No default model selected", exit 1), which is every profile
+before the first sign-in, so the service process is started with `--model` and a list of
+selectors (`_SERVICE_MODEL_SELECTORS`): OMP takes the first that matches a signed-in
+provider's model, else the first that matches its bundled catalog, and skips the unknown
+ones. The process never sends a model request, and it loads none of the user's skills, rules,
+LSP or MCP servers. If OMP refuses every selector the host starts it once more without them.
+The real-binary tests set a placeholder key, so they do not cover the signed-out start: check
+it by hand when the launch arguments change. A service start that fails is remembered for 10,
+20, then 30 s (`_SERVICE_RETRY_SECONDS`): the reads the GUI polls get the same error back
+without starting another process, while a sign-in, sign-out, key change or settings write
+starts it at once.
+
 ## Sessions and lifecycle
 
 The worker handles `agent_admin_turn` through `services/agent/worker_rpc.py`, `online_turn.py` and `omp_host.OmpSessionHost`, using `omp_rpc` to drive a separate `omp` process per bound conversation. Authenticated private `omp_control` endpoints handle stop, steer, status and answers without waiting behind the turn: owner-only Unix sockets or owner/SYSTEM Windows named pipes, never public TCP. Do not expose endpoint tokens or credentials in logs or model-visible text.
@@ -87,6 +101,18 @@ teardown is not proof that another worker may resume the same file. Stop is
 also honored while a turn or maintenance request waits for a worker or a
 session transfer, including the interval before the worker registers the run.
 It prevents that request from starting without cancelling unrelated work.
+
+Each worker also stops its own idle runtimes (`OmpSessionHost.reap_idle_sessions`, on a
+`omp-idle-reaper` thread): a conversation with no turn, run or control call for
+`CHUDWARE_OMP_IDLE_SECONDS` (default 600, `0` disables) whose runtime attests through
+`get_state` and the SDK's pending tables that it is settled, with no queued messages,
+async work, dictation or pending calls, is stopped through the same flush-and-stop path
+as release. Its next turn resumes the persisted file (`omp_session_file`, or the cell's
+session link). A turn racing the stop waits for it to finish rather than failing
+`session is closing`; a failed stop keeps the closing tombstone. After a stop and after
+every `agent_admin_turn`, the worker collects garbage and trims the C heap
+(`services/agent/worker_memory.py`). Readers of AICM meshes import
+`services.sim.aicm_read`, not `services.sim.tessellate`, so they never load OpenCASCADE.
 
 Cell gateways broadcast an actor's agent events to its gateway connections, never to
 its sandboxed workers' connections: those are request/response clients that read only
@@ -208,7 +234,26 @@ An off/no-replacement response is reported as skipped.
 
 ## CAD tools and events
 
+Main chat starts with `measure_part` for mass and volume and `render_part`
+for visual review. Check critical distances with `measure_between` first,
+then inspect one planned four-view image. Use `target` for a feature or face
+and add `view="auto"` for one close-up. The sketch tools include
+`render_sketch(sketch)` for the local profile and `sketch_health` for solver
+diagnostics. Explicit solid views such as `views=["top", "iso"]` show the part
+around a sketch. A rejected solve shows the authored seed and says so.
+
+For older text-only models, set `CHUDWARE_LEGACY_ASCII=1` before starting
+the app and its worker to expose the legacy grid tools and cell edits in
+agent discovery and include ruled grids in mutation readbacks. Unset it to
+restore the default. The worker reads this setting once. Let active runs
+settle and the daemon exit before reopening. External MCP clients can still
+call the legacy tools explicitly with either setting.
+
 `omp_tools.py` projects the live `services/mcp` registry and enforces existing authorization, guardrails and result envelopes. `omp_extension.ts` is a trusted per-session extension; each root or child factory binds its own agent identity and reaches the same Python registry through `omp_bridge.py` and its private authenticated control transport. Tools are discoverable, including the CAD toolbox/discovery and enablement helpers; callbacks carry trusted agent context, not identity supplied in tool arguments. Preserve structured results, images and spill references, and consult the actual registry schemas/result contracts instead of inventing tools or fields. `omp_events.py` maps runtime frames to the feed, including real settlement and errors. `omp_questions.py` handles user-question batches.
+
+### Context budget
+
+`tools/agent_context_audit.py <journal.jsonl> --steps --pass-tool save_part` splits a conversation's context into system prompt and tool schemas, thinking, the assistant's own output, tool-result text per tool, images and reminders, using the exact per-request `usage` OMP records. On Anthropic requests the extension's `before_provider_request` hook rewrites OMP's `context_management`: `clear_thinking` keeps only the turn in progress (OMP sends `keep: "all"`; the API counts a whole tool loop as one turn, so a running loop keeps its reasoning), and `clear_tool_uses` clears the oldest tool results once a request passes 100k input tokens, at least 25k at a time, keeping the newest 12 and never `cad_guide`, `cad_skill` or `todo`. The edits run on the provider side: the journal and the GUI keep every result. Do not rewrite earlier messages in the `context` hook to save tokens: with thinking block binding, any client-side change to an earlier message drops the thinking of every later assistant message. A repeated identical `cad_guide`/`cad_skill` call (direct, not from eval) returns a one-line pointer to the earlier copy; the next identical call returns the full text again. `list_parts`, `workspace_status`, `describe_part` and `check_sketch` answer compactly unless called with `detail=True`.
 
 The Copilot transcript mirrors OMP's own activity views from frames the runtime already
 streams, never from a Chudware board or prompt injection: IRC traffic between task

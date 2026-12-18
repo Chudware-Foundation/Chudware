@@ -162,7 +162,6 @@ private:
   mutable Eigen::VectorXd adjoint_rhs_free_, adjoint_free_, scratch_full_;
   mutable Eigen::VectorXd residual_free_, adjoint_full_;
   bool solved_ = false;
-  long numeric_factorizations_ = 0;
   double relative_residual_ = 0;
   mutable double max_adjoint_residual_ = 0;
 };

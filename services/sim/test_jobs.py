@@ -260,6 +260,36 @@ def test_solver_killed_for_memory_is_the_disposable_child_and_says_so(isolated_r
     assert "ran out of memory" in status["error"]
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="OOM killer is Linux-only")
+def test_a_reader_without_the_exit_status_still_names_memory(isolated_registry, monkeypatch):
+    """Only the process that started a job reads its exit status. Any other reader
+    (a restarted worker) must not call a solve that died holding most of the memory
+    limit an unexplained exit."""
+    job = J.start("test", "selftest_sleep", {"seconds": 60, "steps": 600})
+    row = J._row(job["job_id"])
+    proc = J._LOCAL_PROCS.pop(J._rc.scoped_key(job["job_id"]))
+    os.kill(row["pid"], signal.SIGKILL)
+    proc.wait(timeout=10.0)
+    monkeypatch.setattr(J._child_memory, "memory_limit_bytes", lambda: 4 << 30)
+    partial = J.job_dir(job["job_id"]) / "partial.json"
+    partial.write_text(json.dumps({"phase": "solve", "memory": {"rss_peak_bytes": 3 << 30}}),
+                       encoding="utf-8")
+    status = J.status(job["job_id"])
+    assert status["state"] == J.FAILED
+    assert "most likely for running out of memory" in status["error"], status["error"]
+    assert "4.0 GB" in status["error"] and "3.0 GB" in status["error"]
+
+
+def test_the_worker_publishes_its_resident_peak_as_it_grows(tmp_path):
+    progress = job_worker._Progress(tmp_path, "sim-test")
+    progress.memory_tick()
+    peak = json.loads((tmp_path / "partial.json").read_text(encoding="utf-8"))["memory"]
+    assert peak["rss_peak_bytes"] > 0
+    written = (tmp_path / "partial.json").stat().st_mtime_ns
+    progress.memory_tick()  # no growth: no write
+    assert (tmp_path / "partial.json").stat().st_mtime_ns == written
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows refuses to replace an open file")
 def test_progress_publication_waits_out_a_reader_holding_the_file(tmp_path):
     import threading

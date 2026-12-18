@@ -74,3 +74,44 @@ def test_render_failure_reason_distinguishes_empty_from_no_mesh(monkeypatch):
     assert "no mesh" in msg and "2 bodies" in msg and "check_geometry_health" in msg
     monkeypatch.setattr(cb, "call", lambda m, p=None, *a, **k: {})
     assert cad_common.render_failure_reason("d", {}) == "no bodies to render"
+
+
+def test_read_tools_answer_compactly_unless_detail_is_asked(monkeypatch):
+    import json
+    from services.mcp import cad_doc_tools, workspace_tools
+    from services.mcp import core_bridge as cb
+    from services.mcp.cad_eval_tools import _brief_advisory
+
+    row = {"doc_id": "doc-1", "name": "frame", "kind": "part", "feature_count": 6,
+           "dirty": False, "path": None, "revision": 3, "empty": False, "presented": True,
+           "native_source_path": "/work/frame.step+", "file_stamp": {"ino": 1},
+           "lastWriter": {"actor_key": "demo"}, "saved_revision": 3, "presented_seq": 7,
+           "reproducible_from": ["/work/frame.step+"], "component_count": 0}
+    assert workspace_tools.compact_doc_row(row) == {
+        "doc_id": "doc-1", "name": "frame", "kind": "part", "feature_count": 6, "dirty": False,
+        "path": None, "revision": 3, "presented": True, "native_source_path": "/work/frame.step+"}
+
+    tools = {}
+
+    class Registry:
+        def tool(self, *a, **k):
+            return lambda fn: tools.setdefault(fn.__name__, fn)
+
+    cad_doc_tools.register_cad_doc_tools(Registry())
+    monkeypatch.setattr(cb, "call", lambda method, params=None, *a, **k: {"docs": [row]})
+    monkeypatch.setattr(cb, "lease_documents", lambda rows: None)
+    monkeypatch.setattr(cb, "note_doc_identities", lambda rows: None)
+    monkeypatch.setattr(cad_doc_tools, "open_drawings", lambda *a, **k: None)
+    brief = json.loads(tools["list_parts"]())
+    assert brief["docs"] == [workspace_tools.compact_doc_row(row)]
+    assert json.loads(tools["list_parts"](detail=True))["docs"] == [row]
+
+    fixes = [{"action": "delete_constraint", "params": {"id": "c9"}, "basis": "trial",
+              "confidence": "kernel"}, {"action": "keep"}]
+    advisory = [{"candidate_fixes": fixes, "check": "sketch_redundant", "severity": "hint",
+                 "finding": "constraint c9 is redundant", "schema": "aicad.advisory/1",
+                 "source": {"kind": "kernel"}, "refs": {"constraints": ["c9"]}}]
+    assert _brief_advisory(advisory) == [{
+        "severity": "hint", "check": "sketch_redundant", "finding": "constraint c9 is redundant",
+        "fix": {"action": "delete_constraint", "params": {"id": "c9"}}, "more_fixes": 1}]
+    assert _brief_advisory(None) is None

@@ -71,6 +71,12 @@ def test_post_origin_is_rewritten_so_the_inner_same_origin_check_passes(tmp_path
         seen = inner.seen[-1]["headers"]
         assert seen["origin"] == f"http://127.0.0.1:{inner.port}" and seen["host"] == f"127.0.0.1:{inner.port}"
         assert seen["content-length"] == str(len(payload))
+        # Another site's write is refused here: the rewrite would hide it from the inner check.
+        calls = len(inner.seen)
+        refused = visitor.post("/workspace/echo", content=payload,
+                               headers={"Origin": "https://evil.example"})
+        assert refused.status_code == 403 and refused.json()["error"]["code"] == "cross_origin"
+        assert len(inner.seen) == calls
         # No Origin in, no Origin out (non-browser clients stay non-browser).
         visitor.post("/workspace/echo", content=b"x")
         assert "origin" not in inner.seen[-1]["headers"]

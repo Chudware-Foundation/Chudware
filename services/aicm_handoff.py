@@ -94,6 +94,28 @@ def _read_posix_shm(name: str) -> bytes:
         os.close(fd)
 
 
+def _open_windows_packet(path: str, flags: int) -> int:
+    """Let the daemon delete an old revision while this reader finishes."""
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    # GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, OPEN_EXISTING
+    handle = create(path, 0x80000000, 1 | 4, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return msvcrt.open_osfhandle(handle, flags)
+    except BaseException:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        raise
+
+
 def read_handoff(handle: str) -> bytes:
     """AICM payload bytes for an engine handoff URI or fallback file path."""
     if not handle:
@@ -106,7 +128,7 @@ def read_handoff(handle: str) -> bytes:
             return _read_windows_mapping(name)
         return _read_posix_shm(name)
     try:
-        with open(handle, "rb") as f:
+        with open(handle, "rb", opener=_open_windows_packet if os.name == "nt" else None) as f:
             return f.read()
     except FileNotFoundError:
         from services.agent.request_context import in_cell

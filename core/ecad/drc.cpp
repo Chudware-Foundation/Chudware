@@ -4,6 +4,8 @@
 
 #include "ecad/drc.h"
 
+#include "ecad/dfm.h"  // courtyard_overlaps
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -639,6 +641,16 @@ class NetRules {
 };
 
 }  // namespace
+
+double shape_gap(const Shape& a, const Shape& b) { return edge_distance(a, b); }
+
+double net_clearance(const json& board, const json& net_a, const json& net_b) {
+    const NetRules rules(board);
+    Shape a, b;
+    a.net = net_a;
+    b.net = net_b;
+    return rules.clearance_between(a, b);
+}
 
 std::vector<PolygonEdge> effective_polygon_edges(const std::vector<Point>& points) {
     std::map<PolygonEdge, size_t> counts;
@@ -1662,6 +1674,16 @@ json run_drc(const json& board, const json& airwires) {
             }
         }
     }
+
+    // courtyards: two parts placed on each other on the same side can be neither assembled
+    // nor routed legally
+    for (const CourtyardOverlap& o : courtyard_overlaps(board))
+        out.push_back(make_violation(
+            "courtyard_overlap", "error",
+            {{o.a_pos.first, o.a_pos.second, o.layer}, {o.b_pos.first, o.b_pos.second, o.layer}},
+            {o.id_a, o.id_b},
+            "footprints " + o.ref_a + " and " + o.ref_b + " overlap (" + o.layer +
+                " courtyards intersect): move them apart"));
 
     // unrouted (one warning per ratsnest airwire)
     for (const auto& air : airwires) {

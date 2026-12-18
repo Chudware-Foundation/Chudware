@@ -628,7 +628,7 @@ build_python_sidecar mcp.server "$APPDIR/usr/bin/chudware-mcp"
 cp "$REPO/services/agent/omp_extension.ts" "$APPDIR/usr/bin/omp_extension.ts"
 # Native SolidWorks/Parasolid reader, run by omp as Bun (core/doc/sldprt_native.cpp).
 mkdir -p "$APPDIR/usr/bin/sldprt"
-cp -R "$REPO/extern/sldprt/src" "$REPO/extern/sldprt/chudware_driver.js" "$REPO/extern/sldprt/chudware_provenance.js" "$REPO/extern/sldprt/LICENSE" \
+cp -R "$REPO/extern/sldprt/src" "$REPO/extern/sldprt/chudware_driver.js" "$REPO/extern/sldprt/chudware_provenance.js" "$REPO/extern/sldprt/chudware_nx.js" "$REPO/extern/sldprt/LICENSE" \
     "$REPO/extern/sldprt/NOTICE" "$REPO/extern/sldprt/SLDPRT_ARTIFACT.lock" "$APPDIR/usr/bin/sldprt/"
 cp "$REPO/services/agent/prompts/omp_cad_system.md" "$APPDIR/usr/bin/omp_cad_system.md"
 

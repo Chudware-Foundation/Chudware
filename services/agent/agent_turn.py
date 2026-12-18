@@ -2207,7 +2207,11 @@ def _run_turn_impl(
                 _recovery=_tool_call_recovery, _recovery_scope=_tool_recovery_scope,
             )
 
+    from services.agent.tool_categories import AGENT_DENIED_TOOLS
+
     restricted_tools = allowed_tools is not None
+    if restricted_tools:
+        allowed_tools = [tool for tool in allowed_tools if tool not in AGENT_DENIED_TOOLS]
     allow = set(allowed_tools or [])
     # What the SYSTEM PROMPT lists as allowed (only when no schema text is
     # given): the caller's own allowlist, captured before the per-turn mode
@@ -4139,7 +4143,7 @@ def _run_turn_impl(
             )
             continue
 
-        if restricted_tools and tool not in allow:
+        if tool in AGENT_DENIED_TOOLS or (restricted_tools and tool not in allow):
             # Auto-enable-on-reach. A tool the model asked for by its REAL name,
             # that lives in a pack this turn is allowed to enable, is not a
             # policy violation — it is a pack that has not been pulled in yet.

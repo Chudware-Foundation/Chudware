@@ -18,13 +18,9 @@
 name: windows-gate
 
 on:
-  push:
-    branches: [master]
-    paths-ignore:
-      - 'website/**'
-  pull_request:
-    paths-ignore:
-      - 'website/**'
+  # Run by hand at a checkpoint, on master or any branch, not on each push or pull
+  # request: with dozens of branches in flight, a run per push kept every runner busy
+  # and held releases in the queue (docs/reference/CI.md, "Checkpoints").
   workflow_dispatch:
 
 permissions:
@@ -41,7 +37,8 @@ jobs:
     name: Windows x86_64
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: windows-2025
-    timeout-minutes: 330
+    # Normal is under an hour; a hung test must not hold a runner all afternoon.
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
@@ -108,7 +105,7 @@ jobs:
       # one run reports every failure.
       - name: ctest core
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: ctest --parallel 2 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
+        run: ctest --parallel 2 --timeout 1200 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
 
       - name: ctest host GUI
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
@@ -123,7 +120,8 @@ jobs:
     name: Windows suites (Python)
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: windows-2025
-    timeout-minutes: 330
+    # Normal is under an hour; a hung test must not hold a runner all afternoon.
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
@@ -209,3 +207,8 @@ jobs:
             ForEach-Object { ($_ -split '\s+')[0] }
           python -m pip install --disable-pip-version-check pytest @packages
           python -m pytest -q services/installer/test_build_msix.py
+
+      - name: Check that build.bat finds the toolchain
+        run: |
+          python -m pytest -q scripts/test_build_bat.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

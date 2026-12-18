@@ -24,6 +24,7 @@ turns all of it off.
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import glob
 import hashlib
 import json
@@ -47,6 +48,7 @@ COPILOT_TITLE = "AI copilot (Oh My Pi)"
 
 LOCK_FILE = Path(__file__).with_name("tools.lock.json")
 STATUS_NAME = "setup-status.json"
+STACKS_NAME = "setup-stacks.txt"
 PAUSE_NAME = "setup-off"
 MARKER_NAME = ".chudware-tool.json"
 #: Left free on the disk after a tool is unpacked.
@@ -209,6 +211,7 @@ def _lock(handle: Any) -> bool:
 
 
 _owner: Any = None
+_stacks: Any = None  # the open setup-stacks.txt; faulthandler writes to it later
 
 
 def _claim_setup() -> bool:
@@ -580,7 +583,9 @@ def run(*, deadline: float | None = None,
 
 def start_background() -> threading.Thread | None:
     """Do or finish setup on a daemon thread, the copilot runtime first. Does nothing in a web
-    cell, when switched off, or in a worker other than the one that claimed setup."""
+    cell, when switched off, or in a worker other than the one that claimed setup. Call it
+    before the process starts other threads: it loads the tool registry on the calling thread."""
+    global _stacks
     from services.agent import request_context
 
     if request_context.in_cell() or switched_off() or not _claim_setup():
@@ -606,6 +611,22 @@ def start_background() -> threading.Thread | None:
                     time.sleep(2)
         except Exception:  # noqa: BLE001 - the next start tries again
             _LOG.exception("Background tool setup stopped")
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+            if _stacks is not None:
+                _stacks.close()
+
+    _write_status(state="starting")
+    # If setup has not finished in ten minutes, write every thread's stack next to the status
+    # file, so a hang on a customer's PC (or in the Store check) shows where it stopped.
+    with contextlib.suppress(OSError):
+        _stacks = open(tools_root() / STACKS_NAME, "w", encoding="utf-8")
+        faulthandler.dump_traceback_later(600, file=_stacks)
+    # Load the tool registry's native libraries here, on the caller's thread, before any other
+    # thread starts. The worker's prompt warm-up imports them too, and the Store version's
+    # first-start setup hung for good when two threads loaded them at once: Windows runs a
+    # DLL's start-up code under its loader lock.
+    import services.mcp.server  # noqa: F401
 
     thread = threading.Thread(target=work, name="chudware-tool-setup", daemon=True)
     thread.start()

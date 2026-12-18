@@ -140,6 +140,83 @@ def _material_row(mat_id: str) -> Optional[dict]:
     return None
 
 
+def _material_row_or_derived(mat_id: str) -> Optional[dict]:
+    """The detailed table row, else a row derived from the engine's CuttingDB entry.
+
+    The engine's CuttingDB (``cam_materials``) is the authority on which materials CAM
+    supports; this table only carries hand-tuned ranges for some of them. Every CuttingDB
+    id (and every registry material folding onto one) therefore answers, so feeds_speeds
+    never refuses a material that cam_add_setup accepts."""
+    row = _material_row(mat_id)
+    if row is not None:
+        return row
+    from services.mcp import core_bridge as _cb  # noqa: PLC0415
+    try:
+        cam_id = _cb.call("material_cam_id", {"name": mat_id}).get("result") or mat_id
+        rows = _cb.call("cam_materials", {}).get("materials") or []
+    except Exception:  # noqa: BLE001 - no engine: only the detailed table answers
+        return None
+    for m in rows:
+        if isinstance(m, dict) and m.get("id") == cam_id:
+            return _derive_row(m)
+    return None
+
+
+def _derive_row(m: dict) -> dict:
+    """Envelope ranges around one CuttingDB entry (the values compute_feeds uses)."""
+    sfm = float(m.get("sfm_mill") or 300.0)
+    sfm_drill = float(m.get("sfm_drill") or sfm * 0.4)
+    fz_ref = float(m.get("fz_ref") or 0.03)
+    fz_dia = float(m.get("fz_ref_dia") or 6.0)
+    so = float(m.get("stepover_frac") or 0.4)
+    sd = float(m.get("stepdown_frac") or 0.5)
+    src = f"derived from the engine CuttingDB entry '{m.get('id')}' (cam_materials)"
+
+    def fz(d: float) -> float:
+        return fz_ref * max(0.4, min(3.0, d / fz_dia))
+
+    def cl(k: float) -> dict:
+        reps = {"<=6mm": 4.0, "<=12mm": 9.0, "<=25mm": 18.0, ">25mm": 30.0}
+        return {b: [round(0.75 * k * fz(d), 4), round(1.25 * k * fz(d), 4)] for b, d in reps.items()}
+
+    def vc(k: float, base: float = sfm) -> list:
+        return [round(0.8 * k * base), round(1.2 * k * base)]
+
+    def op(vk: float, ck: float, sdr: list, sor: list) -> dict:
+        v = vc(vk)
+        return {"vc_sfm": v, "vc_mmin": [round(v[0] * 0.3048), round(v[1] * 0.3048)],
+                "chipload_by_dia": cl(ck), "stepdown_frac": sdr, "stepover_frac": sor,
+                "coolant": "", "source": src}
+
+    dv = vc(1.0, sfm_drill)
+    return {
+        "name": m.get("name") or m.get("id"),
+        "cam_id": m.get("id"),
+        "derived": True,
+        "tool_types": {
+            "endmill_flat": {
+                "roughing": op(1.0, 1.0, [0.5 * sd, sd], [0.5 * so, so]),
+                "finishing": op(1.15, 0.5, [0.05, 0.2], [0.05, 0.15]),
+                "slotting": op(0.7, 0.8, [0.25 * sd, 0.5 * sd], [0.9, 1.0]),
+            },
+            "endmill_ball": {"finishing": op(1.0, 0.5, [0.05, 0.15], [0.05, 0.1])},
+            "drill": {"drilling": {
+                "vc_sfm": dv, "vc_mmin": [round(dv[0] * 0.3048), round(dv[1] * 0.3048)],
+                "feed_per_rev_mm_by_dia": {"<=3mm": [0.02, 0.05], "<=6mm": [0.04, 0.09],
+                                           "<=12mm": [0.07, 0.14], ">12mm": [0.1, 0.2]},
+                "coolant": "", "source": src}},
+            "tap": {"drilling": {"vc_sfm": [round(0.1 * sfm_drill), round(0.25 * sfm_drill)],
+                                 "coolant": "", "source": src}},
+            "face_mill": {"roughing": {
+                "vc_sfm": vc(1.0), "vc_mmin": [round(v * 0.3048) for v in vc(1.0)],
+                "chipload_by_dia": {"<=50mm": [round(2.0 * fz_ref, 4), round(3.0 * fz_ref, 4)],
+                                    ">50mm": [round(2.5 * fz_ref, 4), round(3.5 * fz_ref, 4)]},
+                "stepdown_frac": [0.05, 0.1], "stepover_frac": [0.6, 0.8],
+                "coolant": "", "source": src}},
+        },
+    }
+
+
 def _clampd(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
@@ -248,7 +325,7 @@ def feeds_speeds(
     max_feed = float(limits.get("max_feed", _DEFAULT_MACHINE_LIMITS["max_feed"]))
     min_feed = float(limits.get("min_feed", _DEFAULT_MACHINE_LIMITS["min_feed"]))
 
-    mat_row = _material_row(material)
+    mat_row = _material_row_or_derived(material)
     if mat_row is None:
         return {
             "schema": _SCHEMA_CALC,
@@ -298,6 +375,9 @@ def feeds_speeds(
 
     # ---- chipload / feed ---------------------------------------------------
     notes = []
+    if mat_row.get("derived"):
+        notes.append(f"no hand-tuned table row for '{material}': ranges derived from the "
+                     f"engine CuttingDB entry '{mat_row.get('cam_id')}' (the values cam_generate uses)")
 
     if tool_type in ("drill",):
         # Drilling uses feed-per-rev not chipload-per-tooth.

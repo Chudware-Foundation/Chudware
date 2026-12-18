@@ -713,6 +713,15 @@ private:
     std::unordered_map<int, IntBlock> int_cache_;
     std::unordered_map<int, Handle(Geom2d_BSplineCurve)> par_cache_;
     std::set<int> in_progress_;
+    // Subtype blocks open inside one another; each level recurses, so a file may not go deep.
+    int nesting_ = 0;
+    struct Nest {
+        int& n;
+        Nest(int& depth, const Cur& c) : n(depth) {
+            if (++n > 64) { --n; c.error("subtype blocks nested too deep"); }
+        }
+        ~Nest() { --n; }
+    };
     std::unordered_map<int, TopoDS_Vertex> vtx_cache_;
     std::unordered_map<int, EdgeB> edge_cache_;
     std::set<std::pair<int, int>> pcurve_attached_;   // (edge record, face record)
@@ -933,6 +942,7 @@ SplBlock Reader::spl_block(Cur& c) {
         return hit->second;
     }
     if (!in_progress_.insert(sid).second) c.error("cyclic subtype reference");
+    const Nest nest(nesting_, c);
     SplBlock out;
     out.name = name;
     const Rec& r = c.rec();
@@ -1312,6 +1322,10 @@ SurfG Reader::surface_payload(Cur& c, const std::string& kind) {
 const SurfG& Reader::surface(int r) {
     if (auto it = surf_cache_.find(r); it != surf_cache_.end()) return it->second;
     SurfG g;
+    if (r < 0) {  // the null pointer $-1
+        g.missing = "missing reference";
+        return surf_cache_[r] = g;
+    }
     try {
         Cur c = open(r, true);
         g = surface_payload(c, rec(r).kind);
@@ -1351,6 +1365,7 @@ IntBlock Reader::int_block(Cur& c) {
         return hit->second;
     }
     if (!in_progress_.insert(sid).second) c.error("cyclic subtype reference");
+    const Nest nest(nesting_, c);
     IntBlock out;
     out.name = name;
     // int_cur common data comes first for every subtype: [save version] [approximation
@@ -1484,6 +1499,10 @@ CurveG Reader::curve_payload(Cur& c, const std::string& kind) {
 const CurveG& Reader::curve(int r) {
     if (auto it = curve_cache_.find(r); it != curve_cache_.end()) return it->second;
     CurveG g;
+    if (r < 0) {
+        g.missing = "missing reference";
+        return curve_cache_[r] = g;
+    }
     try {
         Cur c = open(r, true);
         g = curve_payload(c, rec(r).kind);
@@ -1536,6 +1555,7 @@ Handle(Geom2d_BSplineCurve) Reader::par_block(Cur& c) {
 Handle(Geom2d_Curve) Reader::pcurve(int r) {
     if (auto it = pcurve_cache_.find(r); it != pcurve_cache_.end()) return it->second;
     Handle(Geom2d_Curve) out;
+    if (r < 0) return out;
     try {
         Cur c = open(r, true);
         const auto type = c.integer();
@@ -1636,6 +1656,10 @@ bool Reader::edge_from_pcurve(int ei, EdgeB& out) {
 const EdgeB& Reader::edge(int ei) {
     if (auto it = edge_cache_.find(ei); it != edge_cache_.end()) return it->second;
     EdgeB out;
+    if (ei < 0 || !edge_[static_cast<std::size_t>(ei)]) {
+        warn("coedge without an edge; edge omitted");
+        return edge_cache_[ei] = out;
+    }
     const EdgeR& er = *edge_[ei];
     if (er.curve < 0) {
         // ACIS collapses an edge to a point at a cone apex / sphere pole; OCCT re-creates

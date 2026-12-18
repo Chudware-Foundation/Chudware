@@ -214,7 +214,14 @@ def _make_appdir(root: Path, version: str) -> Path:
     return root
 
 
+def _require_linux() -> None:
+    # The builder is a bash script that needs a Linux host's packaging tools.
+    if not sys.platform.startswith("linux"):
+        pytest.skip("builds Linux packages")
+
+
 def _build(appdir: Path, out: Path, fmt: str, *extra: str) -> Path:
+    _require_linux()
     out.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
         ["bash", str(SCRIPT), "--appdir", str(appdir), "--out", str(out), "--format", fmt, *extra],
@@ -423,6 +430,7 @@ def test_shipped_desktop_entry_drops_appimage_and_developer_lines(deb: Path) -> 
 def test_filename_sanitisation_matches_artifact_names(version: str, fmt: str, expected: str) -> None:
     """Release files are looked up by this exact name, so the script may not
     hand-format it and the two implementations may not drift apart."""
+    _require_linux()
     printed = subprocess.run(
         ["bash", str(SCRIPT), "--print-name", "--version", version, "--format", fmt],
         cwd=REPO, capture_output=True, text=True, check=True,

@@ -1,0 +1,86 @@
+"""Camera fitting and depth results must be independent of preview batch sizes."""
+from __future__ import annotations
+
+import numpy as np
+
+from services.mcp import cad_common as cc
+from services.mcp import shot_planner
+
+
+def test_hull_extrema_match_dense_projections_across_blocks():
+    rng = np.random.default_rng(171)
+    points = rng.normal(size=(9341, 3))
+    # A block strictly inside the first one can be skipped. The last contains
+    # both a tie with the first block and a genuinely new extreme.
+    points[4096:8192] *= 0.01
+    points[0] = points[-1] = (18, 6, 3)
+    points[-2] = (-4, 6, -12)
+    dirs = np.asarray(shot_planner.icosphere_dirs(42), dtype=np.float32)
+    projected = (points - points.mean(axis=0)).astype(np.float32) @ dirs.T
+    expected = points[np.unique(projected.argmax(axis=0))]
+    np.testing.assert_array_equal(shot_planner.hull_points(points, 42), expected)
+
+
+def test_raster_bands_match_dense_reference(monkeypatch):
+    # Narrow diagonal strips, both windings, an oversized offscreen triangle,
+    # a degenerate edge, identical depths and a sample exactly on a corner.
+    triangles = np.array([
+        [[1, 2, 3], [51, 34, 3], [52, 34, 3]],
+        [[1, 31, 2], [60, 2, 3], [60, 3, 3]],
+        [[-20, -3, 1], [104, 12, 1], [8, 60, 1]],
+        [[1, 2, 6], [1, 2, 6], [1, 2, 6]],
+        [[12.5, 13.5, 4], [15, 20, 4], [19, 9, 4]],
+        [[12.5, 13.5, 4], [15, 20, 4], [19, 9, 4]],
+    ], dtype=float)
+    H, W = 37, 63
+    y, x = np.mgrid[:H, :W] + 0.5
+    depth = np.full((H, W), -1e30)
+    face = np.full((H, W), -1, dtype=np.int32)
+    for j, (a, b, c) in enumerate(triangles):
+        area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+        if not area:
+            continue
+        u = ((b[0] - x) * (c[1] - y) - (c[0] - x) * (b[1] - y)) / area
+        v = ((c[0] - x) * (a[1] - y) - (a[0] - x) * (c[1] - y)) / area
+        w = 1 - u - v
+        z = u * a[2] + v * b[2] + w * c[2]
+        win = (u >= 0) & (v >= 0) & (w >= 0) & (z > depth)
+        depth[win], face[win] = z[win], j
+    monkeypatch.setattr(cc, "_RASTER_BATCH_PX", 131)
+    Z, FI = np.full_like(depth, -1e30), np.full_like(face, -1)
+    first = np.full((H, W), np.iinfo(np.int64).max, dtype=np.int64)
+    # Reverse submission order across two passes as happens with depth-clipped fans.
+    for keys in (np.array([2, 3, 5]), np.array([0, 1, 4])):
+        a, b, c = triangles[keys].transpose(1, 0, 2)
+        cc._raster_tris(a, b, c, keys, keys, Z, FI, first, None)
+    np.testing.assert_array_equal(Z, depth)
+    np.testing.assert_array_equal(FI, face)
+    assert FI[13, 12] == 4
+
+
+def test_closed_document_releases_only_its_preview_data(monkeypatch):
+    for name in ("_MESH_CACHE", "_TOPO_CACHE", "_FACE_CLOUD_CACHE"):
+        monkeypatch.setattr(cc, name, {"gone": ("old", {}), "other": ("current", {})})
+    cc.forget_touched_doc("gone")
+    for cache in (cc._MESH_CACHE, cc._TOPO_CACHE, cc._FACE_CLOUD_CACHE):
+        assert set(cache) == {"other"}
+
+
+def test_coincident_faces_with_more_than_one_batch_of_edge_samples():
+    # Each point is incident on 256 faces. The long edge exceeds the pair
+    # budget on its own. The last point of the short edge has no owner.
+    xyz = np.eye(3)
+    faces = [{"body": 1, "face_id": i + 1} for i in range(256)]
+    edges = [{"body": 1, "edge_id": 1, "pts": np.tile(xyz[:2], (513, 1))},
+             {"body": 1, "edge_id": 2, "pts": [xyz[0], [4, 4, 4]]}]
+    mesh = {"pos": xyz, "idx": np.tile([0, 1, 2], (256, 1)), "tri_face": np.arange(256),
+            "faces": faces, "edges": edges}
+    assert shot_planner._edge_faces("doc", mesh, mesh=mesh) == [list(range(256)), []]
+
+
+def test_face_attribution_agrees_for_packed_and_rpc_points():
+    wall = [(0., 0., 0.), (5., 0., 0.), (5., 5., 0.), (0., 5., 0.)]
+    outside = [(0., 0., 0.), (1., 1., 0.), (5.11, 5., 0.)]
+    matches = [{"surf": "cylinder"}, {"surf": "plane"}, {"surf": "plane", "area_or_len": 7.}]
+    for points in ([wall, wall, outside], list(map(np.asarray, [wall, wall, outside]))):
+        assert cc._cut_axis_survivors(matches, points, (0., 0., 1.)) == ({0, 1}, 7.)

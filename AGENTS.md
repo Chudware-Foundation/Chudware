@@ -61,6 +61,11 @@ scripts/testbox.py --gate                                        # full Linux ga
 - macOS is not a supported target for now: Windows and Linux are. Don't spend time on
   `macos-build` CI failures, macOS testing or macOS performance, and don't let keeping
   macOS building block a change. The macOS code paths stay in the tree untouched.
+- CI runs only `scripts/check.py` and the commit identity check on a push or pull
+  request. The Linux and Windows gates run by hand at checkpoints, before a release tag
+  or after a batch of merges, and their failures are fixed as a batch
+  ([CI map](docs/reference/CI.md#checkpoints)). Do not start a gate run for a single
+  change; test it locally.
 - Verify a change with the suite(s) for the touched area (or `scripts/testbox.py`
   change-selected mode); run the full gate only before a release or when tracking down
   breakage. See [Running tests](.github/CONTRIBUTING.md#running-tests) for isolation and the

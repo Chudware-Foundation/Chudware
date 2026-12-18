@@ -1,6 +1,7 @@
 // Topology optimization native adapter — see sim/topopt_run.h.
 #include "sim/topopt_run.h"
 
+#include "sim/engine_build_id.h"
 #include "sim/progress.h"
 #include "sim/topopt_manufacturing.h"
 #include "sim/topopt_optimizer.h"
@@ -8,7 +9,6 @@
 #include "sim/topopt_surface.h"
 #include "util/sha256.h"
 #include "util/time_local.h"
-#include "version_info.h" // CHUDWARE_HOSTD_BUILD_ID
 
 #include <algorithm>
 #include <cerrno>
@@ -1499,7 +1499,7 @@ json failure_packet(const std::string &code, const std::string &message,
 }
 
 json provenance_base(const json &study) {
-  json p = {{"engine_build_id", CHUDWARE_HOSTD_BUILD_ID},
+  json p = {{"engine_build_id", engine_build_id},
             {"polymesh_commit", CHUDWARE_POLYMESH_COMMIT},
             {"solver", "chudware/topology"},
             {"timestamp_utc", utc_stamp("%Y-%m-%dT%H:%M:%SZ")},
@@ -1875,7 +1875,7 @@ nlohmann::json fea_run_topology(const nlohmann::json &study) {
                 {"volume_phase", to_string(design_phase(settings.physics))},
                 {"job_id", study.value("job_id", json(nullptr))},
                 {"started_utc", utc_stamp("%Y-%m-%dT%H:%M:%SZ")},
-                {"engine_build_id", CHUDWARE_HOSTD_BUILD_ID}};
+                {"engine_build_id", engine_build_id}};
     artifacts["run"] =
         artifact_json(write_new_file(dir->dir / "run.json", run_info.dump(2)),
                       "json", "Run identity");

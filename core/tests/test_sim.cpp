@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "sim/fea_static.h"
+#include "util/thread_pool.h"
 #include "sim/flow_run.h"
 #include "sim/lbm.h"
 #ifdef CHUDWARE_WITH_CUDA
@@ -41,11 +42,31 @@
 #include "sim/sim_cancel.h"
 #include "util/aicm_handoff.h"
 #include "util/resource_governor.h"
+#include "environment_test_support.h"
 
 using chudware::sim::fea_static_solve;
 using chudware::sim::FeaStaticResult;
 
 namespace {
+
+struct ProbeRestore {
+    chudware::governor::HostMemoryProbe previous;
+    std::string old_governor;
+    bool had_governor = false;
+    explicit ProbeRestore(chudware::governor::HostMemoryProbe probe)
+        : previous(chudware::governor::set_host_memory_probe(probe)) {
+        if (const char* value = std::getenv("CHUDWARE_GOVERNOR")) {
+            old_governor = value;
+            had_governor = true;
+        }
+        chudware::test::setEnvironment("CHUDWARE_GOVERNOR", "1");
+    }
+    ~ProbeRestore() {
+        chudware::governor::set_host_memory_probe(previous);
+        chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR",
+                                             had_governor ? old_governor.c_str() : nullptr);
+    }
+};
 
 // ── Structured box-beam meshes (OCCT/gmsh-free) for the analytic regressions ──────
 // A box [0,Lx]x[0,Ly]x[0,Lz] split into nx*ny*nz hex cells, each -> 6 Freudenthal tets;
@@ -120,7 +141,12 @@ TEST_CASE("single tet solves and recovers finite stress") {
     std::vector<int> fixed = {0, 1, 2};                 // pin 3 of the 4 nodes
     std::vector<double> f(12, 0.0);
     f[3 * 3 + 2] = -10.0;                                // pull node 3 in -z
+    auto& pool = chudware::pool::shared();
+    const int previous = pool.max_workers();
+    pool.set_max_workers(3);
     auto r = fea_static_solve(pts, tets, 200000.0, 0.3, 250.0, fixed, f);
+    CHECK(pool.max_workers() == 3);
+    pool.set_max_workers(previous);
     CHECK(r.ok);
     CHECK(r.n_dof == 12);
     CHECK(r.max_disp_mm > 0.0);
@@ -654,6 +680,9 @@ TEST_CASE("factor cache: load-only tet10 repeat hits and matches") {
     using chudware::sim::fea_factor_cache_reset_stats;
     using chudware::sim::fea_factor_cache_stats;
 
+    ProbeRestore ample(+[]() -> chudware::governor::HostMem {
+        return {UINT64_C(16) << 30, UINT64_C(12) << 30};
+    });
     fea_factor_cache_clear();
     fea_factor_cache_reset_stats();
 
@@ -678,6 +707,7 @@ TEST_CASE("factor cache: load-only tet10 repeat hits and matches") {
     auto r1b = fea_static_solve(m.points, m.tets, 200000.0, 0.3, 250.0, fixed, f1, 10);
     REQUIRE(r1b.ok);
     CHECK(r1b.factor_cache_hit);
+    CHECK(r1b.displacement == r1.displacement);
     CHECK(r1b.max_disp_mm == doctest::Approx(r1.max_disp_mm).epsilon(1e-12));
     CHECK(r1b.max_von_mises_mpa == doctest::Approx(r1.max_von_mises_mpa).epsilon(1e-12));
     CHECK(r1b.min_fos == doctest::Approx(r1.min_fos).epsilon(1e-12));
@@ -696,6 +726,22 @@ TEST_CASE("factor cache: load-only tet10 repeat hits and matches") {
     auto st = fea_factor_cache_stats();
     CHECK(st.hits >= 2);
     CHECK(st.misses >= 2);
+    CHECK(st.resident_bytes > 0);
+
+    // Hit and then miss under pressure. Both scatters need their DOF map
+    // even though neither prepared system can remain in the cache.
+    ProbeRestore tight(+[]() -> chudware::governor::HostMem {
+        return {UINT64_C(8) << 30, UINT64_C(64) << 20};
+    });
+    for (bool hit : {true, false}) {
+        const auto limited = fea_static_solve(m.points, m.tets, 200000.0, 0.3, 250.0, fixed, f1, 10);
+        REQUIRE(limited.ok);
+        CHECK(limited.factor_cache_hit == hit);
+        CHECK(limited.max_disp_mm == doctest::Approx(r1.max_disp_mm).epsilon(1e-12));
+        CHECK(fea_factor_cache_stats().resident_bytes == 0);
+    }
+    CHECK(fea_factor_cache_stats().stores == st.stores);
+    CHECK(fea_factor_cache_stats().evictions == st.evictions + 2);
 }
 
 TEST_CASE("LBM CPU backend reports backend=cpu") {
@@ -1817,22 +1863,6 @@ TEST_CASE("LBM slab scheduling preserves every population-derived field across t
 TEST_CASE("LBM CUDA low-memory checkpoint is terminal and records actual steps") {
     using namespace chudware::sim;
     using namespace chudware::governor;
-    struct ProbeRestore {
-        HostMemoryProbe previous;
-        std::string old_governor;
-        bool had_governor = false;
-        explicit ProbeRestore(HostMemoryProbe probe) : previous(set_host_memory_probe(probe)) {
-            if (const char* value = std::getenv("CHUDWARE_GOVERNOR")) {
-                old_governor = value;
-                had_governor = true;
-            }
-            SimThreadEnv::set("CHUDWARE_GOVERNOR", "1");
-        }
-        ~ProbeRestore() {
-            set_host_memory_probe(previous);
-            SimThreadEnv::set("CHUDWARE_GOVERNOR", had_governor ? old_governor.c_str() : nullptr);
-        }
-    };
     static thread_local int memory_polls = 0;
     // One low-memory observation followed by recovery catches an illicit CPU retry.
     ProbeRestore restore(+[]() -> HostMem {
@@ -1878,6 +1908,56 @@ TEST_CASE("pipe_flow pull-collision and window reuse preserve results across thr
         REQUIRE(parallel.contains(key));
         CHECK(serial[key] == parallel[key]);
     }
+}
+
+TEST_CASE("pipe_flow: alternating slots preserve boundary flux on odd and even steps") {
+    SimThreadEnv environment;
+    for (bool turbulent : {false, true}) {
+        CAPTURE(turbulent);
+        auto p = pipe_params(0.0, 60.0, 0.37, -0.21);
+        const auto shell = turbulent
+            ? bend_tube(20.0, 15.0, 40.0, 5.0, 48, 24)
+            : stepped_duct({{0.0, 30.0, 5.0}, {30.0, 60.0, 4.0}}, 0.37, -0.21, 48);
+        if (turbulent) {
+            p["inlet"] = {{"point", {0., 0., 0.}}, {"normal", {1, 0, 0}}};
+            p["outlet"] = {{"point", {35., 55., 0.}}, {"normal", {0, -1, 0}}};
+        }
+        const int steps = turbulent ? 282 : 187;
+        const double re = turbulent ? 50000.0 : 650.0;
+        p["mean_velocity_ms"] = re * 1.0016e-3 / (998.21 * 10.0 * 1e-3);
+        p["cells_across"] = 12;
+        p["max_steps"] = steps;
+        auto run = [&](const char* cap) {
+            SimThreadEnv::set("CHUDWARE_SIM_THREADS", cap);
+            auto result = chudware::sim::run_pipe_flow({shell}, p);
+            REQUIRE_MESSAGE(result.value("ok", false), result.dump());
+            CHECK(result["steps"] == steps);
+            result.at("provenance").erase("threads");
+            return result;
+        };
+        const auto serial = run("1");
+        const auto parallel = run("4");
+        // Fixed-step reference from the two-buffer implementation. These
+        // transient values catch a reversed link even in a single-thread build.
+        const double expected = turbulent ? 20568.79864333 : 5057.84766722;
+        CHECK(serial.at("dp_pa").get<double>() == doctest::Approx(expected).epsilon(1e-6));
+        CHECK(serial == parallel);
+    }
+}
+
+TEST_CASE("pipe_flow: memory pressure stops a small admitted solve at a checkpoint") {
+    ProbeRestore restore(+[]() -> chudware::governor::HostMem {
+        return {UINT64_C(8) << 30, UINT64_C(1)};
+    });
+    auto p = pipe_params(0.0, 60.0, 0.37, -0.21);
+    p["mean_velocity_ms"] = 0.003;
+    p["cells_across"] = 10;
+    p["max_steps"] = 200;
+    const auto shell = stepped_duct({{0., 60., 5.}}, 0.37, -0.21, 48);
+    const auto r = chudware::sim::run_pipe_flow({shell}, p);
+    CHECK_FALSE(r.value("ok", false));
+    CHECK(r.at("reason") == "insufficient_memory");
+    CHECK(r.at("hint").get<std::string>().find("stopped at step") != std::string::npos);
 }
 
 TEST_CASE("native input boundary: flow STL rejects exact-terminal malformed vertices") {
