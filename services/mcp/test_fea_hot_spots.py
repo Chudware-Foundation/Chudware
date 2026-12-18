@@ -169,7 +169,7 @@ def test_advisor_uses_measured_sharp_edge_hotspot_only():
 def test_probe_selects_stored_study_and_multiple_points(monkeypatch):
     class Registrar:
         def tool(self):
-            return lambda fn: setattr(self, "fn", fn) or fn
+            return lambda fn: setattr(self, fn.__name__, fn) or fn  # one attribute per tool
     registrar = Registrar()
     fea_probe.register_fea_probe(registrar)
     monkeypatch.setattr(fea_probe, "_doc", lambda doc: doc or "d")
@@ -177,9 +177,9 @@ def test_probe_selects_stored_study_and_multiple_points(monkeypatch):
         "studies": [{"id": "study-1", "name": "one", "vtu_path": "/tmp/result.vtu"}]})
     monkeypatch.setattr(fea_probe, "probe_vtu", lambda path, point: {
         "ok": True, "vtu_path": path, "point_mm": point, "fields": {"von_mises_mpa": 5}})
-    out = json.loads(registrar.fn(study="one", points=[[0, 0, 0], [1, 0, 0]]))
+    out = json.loads(registrar.fea_probe(study="one", points=[[0, 0, 0], [1, 0, 0]]))
     assert out["study_id"] == "study-1" and len(out["samples"]) == 2
-    error = json.loads(registrar.fn(study="missing", point_mm=[0, 0, 0]))
+    error = json.loads(registrar.fea_probe(study="missing", point_mm=[0, 0, 0]))
     assert not error["ok"] and "study" in error["error"]
 
 
