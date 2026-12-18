@@ -3731,9 +3731,13 @@ static void setOpenStatus(AppState& st, std::string text, int kind) {
     s_openStatusText = std::move(text);
 }
 
+static void settleOpensAwaitingMesh(AppState& st);
+
 // Per frame, from the status bar (drawn even on the start page, where no FeatureManager pane
-// exists to tick it): advance the elapsed readout in the status line.
+// exists to tick it): report opens whose mesh load ended and advance the elapsed readout in the
+// status line.
 void featureTreeTickOpenProgress(AppState& st) {
+    settleOpensAwaitingMesh(st);
     if (s_openProgress.empty() || st.status != s_openStatusText) return;
     std::string label = openProgressLabel();
     if (label != s_openStatusText) setOpenStatus(st, std::move(label), 0);
@@ -3813,6 +3817,60 @@ static void reportOpenFailed(AppState& st, const std::string& path, const std::s
     setOpenStatus(st, msg, 2);
 }
 
+// Opens whose document is adopted and whose mesh is still parsing on the loader thread. Their
+// ticket stays in the "Loading mesh for …" phase until that load ends, so the "Opened …  N s"
+// readout covers the time to geometry on screen.
+struct OpenAwaitingMesh {
+    std::string docId;
+    int revision = -1;
+    std::string base, cacheNote;
+    uint64_t ticket = 0;
+    bool quiet = false;
+};
+static std::vector<OpenAwaitingMesh> s_openAwaitingMesh;
+
+// Load an opened document's mesh without blocking the GL thread on the parse. The load ends by
+// committing, or by being dropped (tab closed or switched away, parse failure), in which case
+// the tessellation catch-up owns the retry; either way the open itself is reported then.
+static void loadOpenedMeshAsync(AppState& st, const std::string& aicm, const std::string& base,
+                                const std::string& cacheNote, uint64_t ticket, bool quiet) {
+    st.loadDocMeshAsync(aicm);
+    // Park snapshot + path now so a mid-load switch-away/back takes the cached-async path.
+    const int idx = st.tabIndexForActiveDoc();
+    if (idx >= 0 && st.docTabs[idx].session) {
+        DocSession& session = *st.docTabs[idx].session;
+        session.cachedMirror = st.docMirror.snapshot();
+        session.cachedAicmPath = aicm;
+        session.cachedRevision = st.docMirror.revision();
+        st.docTabs[idx].meshCacheInvalidated = true;
+    }
+    setOpenMeshPhase(ticket);
+    s_openAwaitingMesh.push_back({st.docMirror.docId(), st.docMirror.revision(), base, cacheNote,
+                                  ticket, quiet});
+}
+
+static void settleOpensAwaitingMesh(AppState& st) {
+    for (size_t i = 0; i < s_openAwaitingMesh.size();) {
+        if (core::docMeshLoading(s_openAwaitingMesh[i].docId, s_openAwaitingMesh[i].revision)) {
+            ++i;
+            continue;
+        }
+        const OpenAwaitingMesh done = std::move(s_openAwaitingMesh[i]);
+        s_openAwaitingMesh.erase(s_openAwaitingMesh.begin() + (std::ptrdiff_t)i);
+        announceOpened(st, done.base, done.cacheNote, done.ticket, done.quiet);
+    }
+}
+
+// Flat 2D imports (DXF/DWG) lie exactly on a datum plane AND share its light-blue colour, so they
+// wash out against it (the geometry is drawn but invisible until the planes are hidden). Hide the
+// default datum planes and face the drawing head-on (Top view) so it just shows up.
+static void presentFlatImport(AppState& st) {
+    st.showPlane[0] = st.showPlane[1] = st.showPlane[2] = false;
+    st.planesUserToggled = true;   // stick — don't let the auto-show re-reveal them
+    st.yaw = 0.0f; st.pitch = 89.5f; st.zoom = 1.0f;   // Top: face the flat drawing
+    st.addLog("[open] flat 2D import — hid datum planes + oriented Top");
+}
+
 // Apply a JUST-OPENED document (DocMirror::open already succeeded, so the mirror holds the new
 // doc id / revision / tree). Factored out so BOTH open paths (native dialog and the
 // CHUDWARE_NO_FILE_DIALOGS path-strip fallback) take the identical route.
@@ -3823,8 +3881,12 @@ static void reportOpenFailed(AppState& st, const std::string& path, const std::s
 // — async via st.rpc to keep the GL thread live; it never bumps the revision, so the mirror stays
 // in step. A warm response with no mesh is a doc with nothing to display: no follow-up call, since
 // any activation would only repeat work the engine already did. The callback runs on the GL
-// thread (AsyncRpc::drain), so loadDocMesh / toast / resync are all safe there.
-// `ticket` (beginOpenProgress) is ended here or in the mesh callback; 0 = untracked sync open.
+// thread (AsyncRpc::drain), so toasts and mirror ingestion are safe there.
+// A user-facing open parses its mesh on the loader thread (loadOpenedMeshAsync). The quiet
+// handoff refresh keeps the blocking load: its callers close or re-select tabs right after and
+// need the mesh committed by then.
+// `ticket` (beginOpenProgress) is ended here, in the mesh callback or when the mesh load ends;
+// 0 = untracked sync open.
 static void applyOpenedDoc(AppState& st, const std::string& path, uint64_t ticket = 0,
                            bool liveDirty = false) {
     st.clearViewportForNewDoc();   // resets viewport + tree transients (clears s_docPath too)
@@ -3888,42 +3950,32 @@ static void applyOpenedDoc(AppState& st, const std::string& path, uint64_t ticke
     const std::string base = pathBaseName(path);
     const std::string cacheNote = openCacheNote(st.docMirror);
     const bool quiet = st.handoffQuietOpen;
+#ifdef __EMSCRIPTEN__
+    // Web: a sync loadDocMesh on the main/GL thread wedges under ASYNCIFY.
+    const bool blocking = false;
+#else
+    const bool blocking = quiet;
+#endif
     // FAST PATH: the doc_open response itself carried the mesh (DocMirror::open now keeps
     // tess.aicm_path + volume + feature_status/owner_map instead of discarding them). Load it
     // directly and skip the engine activation below — the forced-rebuild variant recompiled
     // whenever the open was served from the .step+'s embedded cache, i.e. every AI-handoff
     // refresh paid for the part twice. Fallback (empty aicm) keeps the historical path.
     if (!st.docMirror.lastOpenedAicm().empty()) {
-#ifdef __EMSCRIPTEN__
-        // Web: sync loadDocMesh runs on the main/GL thread and wedges under ASYNCIFY
-        // (same class as doc_tabs switch). Route through the loader pthread.
-        const std::string aicmFast = st.docMirror.lastOpenedAicm();
-        st.loadDocMeshAsync(aicmFast);
-        if (std::abs(st.docMirror.lastOpenedVolume()) < 1e-6) {
-            st.showPlane[0] = st.showPlane[1] = st.showPlane[2] = false;
-            st.planesUserToggled = true;
-            st.yaw = 0.0f; st.pitch = 89.5f; st.zoom = 1.0f;
-            st.addLog("[open] flat 2D import — hid datum planes + oriented Top");
+        const bool flat = std::abs(st.docMirror.lastOpenedVolume()) < 1e-6;
+        if (!blocking) {
+            loadOpenedMeshAsync(st, st.docMirror.lastOpenedAicm(), base, cacheNote, ticket, quiet);
+            if (flat) presentFlatImport(st);
+            return;
         }
-        announceOpened(st, base, cacheNote, ticket, quiet);
-        return;
-#else
         std::string lerr;
         if (st.loadDocMesh(st.docMirror.lastOpenedAicm(), lerr)) {
-            if (std::abs(st.docMirror.lastOpenedVolume()) < 1e-6) {
-                // Flat 2D import (DXF/DWG): same plane + colour as the datum planes washes the
-                // drawing out — hide the planes and face it Top-on (mirrors the async branch).
-                st.showPlane[0] = st.showPlane[1] = st.showPlane[2] = false;
-                st.planesUserToggled = true;
-                st.yaw = 0.0f; st.pitch = 89.5f; st.zoom = 1.0f;
-                st.addLog("[open] flat 2D import — hid datum planes + oriented Top");
-            }
+            if (flat) presentFlatImport(st);
             announceOpened(st, base, cacheNote, ticket, quiet);
             return;
         }
         st.addLog("[err] loadDocMesh(open fast path): " + lerr + " — falling back to rebuild");
         core::requireDocMesh(st.docMirror.docId(), st.docMirror.revision());
-#endif
     } else if (st.docMirror.lastOpenedWarm() && st.docMirror.lastOpenedMeshUsable()) {
         // Only an explicitly empty tessellation is an empty model.
         announceOpened(st, base, cacheNote, ticket, quiet);
@@ -3942,7 +3994,7 @@ static void applyOpenedDoc(AppState& st, const std::string& path, uint64_t ticke
     setOpenMeshPhase(ticket);
     ++st.rebuildsInFlight;
     st.rpc.call("doc_activate", {{"doc_id", openDocId}, {"origin", "system"}},
-        [&st, base, cacheNote, openDocId, openRevision, ticket, quiet](const core::RpcResult& r) {
+        [&st, base, cacheNote, openDocId, openRevision, ticket, quiet, blocking](const core::RpcResult& r) {
             --st.rebuildsInFlight;
             if (st.docMirror.docId() != openDocId) {
                 core::requireDocMesh(openDocId, openRevision);
@@ -3976,34 +4028,37 @@ static void applyOpenedDoc(AppState& st, const std::string& path, uint64_t ticke
                 announceOpened(st, base, cacheNote, ticket, quiet);
                 return;
             }
-            if (!aicm.empty()) {
-#ifdef __EMSCRIPTEN__
-                st.loadDocMeshAsync(aicm);
-#else
-                std::string lerr;
-                if (!st.loadDocMesh(aicm, lerr)) {
-                    if (!lerr.empty()) st.addLog("[err] loadDocMesh: " + lerr);
-                    core::requireDocMesh(openDocId, r.result.value("revision", openRevision));
-                }
-#endif
-            }
-            // Flat 2D imports (DXF/DWG) lie exactly on a datum plane AND share its light-blue
-            // colour, so they wash out against it (the geometry is drawn but invisible until the
-            // planes are hidden). When the imported body has ~no volume, hide the default datum
-            // planes and face the drawing head-on (Top view) so it just shows up. Solids
-            // (volume > 0) keep the planes and the default framing — no behaviour change for them.
+            // When the imported body has ~no volume it is a flat 2D import. Solids (volume > 0)
+            // keep the planes and the default framing.
             if (!aicm.empty() && r.result.contains("volume") &&
-                std::abs(r.result.value("volume", 1.0)) < 1e-6) {
-                st.showPlane[0] = st.showPlane[1] = st.showPlane[2] = false;
-                st.planesUserToggled = true;   // stick — don't let the auto-show re-reveal them
-                st.yaw = 0.0f; st.pitch = 89.5f; st.zoom = 1.0f;   // Top: face the flat drawing
-                st.addLog("[open] flat 2D import — hid datum planes + oriented Top");
-            }
+                std::abs(r.result.value("volume", 1.0)) < 1e-6)
+                presentFlatImport(st);
             // doc_open left the mirror without feature_status / owner_map (DocMirror::open
             // clears them); doc_tree is a cheap no-rebuild pull that restores both (status
             // badges + feature->face highlights) and fires the listener so the tree repaints.
-            st.docMirror.resync(st.worker);
-            announceOpened(st, base, cacheNote, ticket, quiet);
+            // Like the mesh, it is fetched without blocking except for a quiet handoff refresh.
+            if (blocking) {
+                if (!aicm.empty()) {
+                    std::string lerr;
+                    if (!st.loadDocMesh(aicm, lerr)) {
+                        if (!lerr.empty()) st.addLog("[err] loadDocMesh: " + lerr);
+                        core::requireDocMesh(openDocId, r.result.value("revision", openRevision));
+                    }
+                }
+                st.docMirror.resync(st.worker);
+                announceOpened(st, base, cacheNote, ticket, quiet);
+                return;
+            }
+            if (aicm.empty()) announceOpened(st, base, cacheNote, ticket, quiet);
+            else loadOpenedMeshAsync(st, aicm, base, cacheNote, ticket, quiet);
+            st.rpc.call("doc_tree", {{"doc_id", openDocId}},
+                [&st, openDocId](const core::RpcResult& tree) {
+                    if (!tree.ok || !tree.result.is_object() ||
+                        st.docMirror.docId() != openDocId ||
+                        tree.result.value("revision", -1) < st.docMirror.revision())
+                        return;
+                    st.docMirror.ingestTreeResponse(tree.result);
+                });
         }, core::kLongEngineCallTimeoutMs);
 }
 
@@ -4432,8 +4487,8 @@ static void drawFeatureManagerTopStrip(AppState& st) {
         st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size() &&
         st.docTabs[st.activeTab].docId == st.docMirror.docId() &&
         !st.docTabs[st.activeTab].historyCleared;
-    if (toolBtn("fm_undo", "undo", "Undo", canHistory) && canHistory) st.docUndo();
-    if (toolBtn("fm_redo", "redo", "Redo", canHistory) && canHistory) st.docRedo();
+    if (toolBtn("fm_undo", "undo", "Undo", canHistory) && canHistory) st.docUndoAsync();
+    if (toolBtn("fm_redo", "redo", "Redo", canHistory) && canHistory) st.docRedoAsync();
     ImGui::PopID();
     // Restore the layout cursor after absolute-positioned buttons (they leave it mid-row).
     ImGui::SetCursorScreenPos(ImVec2(toolRowMin.x, toolRowMin.y + bw));
