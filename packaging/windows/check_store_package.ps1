@@ -101,6 +101,17 @@ Save-Screen 'one-minute-later'
 # Starting is not enough: the engine must stay up, and the worker must have loaded Python from
 # the files it unpacked.
 $data = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\LocalCache"
+# Copy every log and crash note under the package data into $Out\<name>, keeping relative paths so
+# same-named logs (hostd*.log, worker logs) from different folders do not overwrite each other.
+function Save-Logs([string] $name) {
+  $prefix = (Resolve-Path -LiteralPath $data).Path.TrimEnd('\') + '\'
+  Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*crash*.txt' -ErrorAction SilentlyContinue |
+    ForEach-Object {
+      $target = Join-Path (Join-Path $Out $name) $_.FullName.Substring($prefix.Length)
+      New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+      Copy-Item -LiteralPath $_.FullName -Destination $target -Force -ErrorAction SilentlyContinue
+    }
+}
 foreach ($name in 'chudware', 'chudware-hostd') {
   if (-not (Get-Process -Name $name -ErrorAction SilentlyContinue)) { $failures += "$name stopped within a minute" }
 }
@@ -154,6 +165,7 @@ $measure.data_disk_mb = [math]::Round((Get-ChildItem -LiteralPath $data -Recurse
 $measure.copilot_runtime_disk_mb = [math]::Round((Get-ChildItem -LiteralPath "$env:USERPROFILE\.omp" -Recurse -File -Force -ErrorAction SilentlyContinue |
   Measure-Object -Property Length -Sum).Sum / 1MB)
 
+Save-Logs 'logs-first-start'
 # A later start: everything from the package stopped, then started again with setup done.
 Get-Process | Where-Object { (Test-PackageProcess $_) } | Stop-Process -Force
 Start-Sleep -Seconds 5
@@ -171,8 +183,12 @@ while ($hostdClock.Elapsed.TotalSeconds -lt 120) {
   Start-Sleep -Milliseconds 250
 }
 if ($null -eq $measure.later_start_hostd_s) { $failures += 'A later start ran no daemon within two minutes' }
-Start-Sleep -Seconds 20
-Copy-Item -LiteralPath $engineLog -Destination (Join-Path $Out 'hostd-later.log') -ErrorAction SilentlyContinue
+# Long enough for the worker and the starter part (both came at +134 s and +202 s on store.2).
+Start-Sleep -Seconds 180
+Save-Logs 'logs-later-start'
+Get-CimInstance Win32_Process -Filter "Name LIKE 'chudware%'" |
+  Select-Object Name, ProcessId, ParentProcessId, CreationDate, CommandLine | Format-List | Out-String -Width 400 |
+  Set-Content (Join-Path $Out 'processes-later-cim.txt')
 Get-Process | Where-Object { Test-PackageProcess $_ } |
   Select-Object Name, Id, Responding, StartTime | Format-Table -AutoSize | Out-String |
   Set-Content (Join-Path $Out 'processes-later.txt')
