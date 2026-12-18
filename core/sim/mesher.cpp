@@ -216,6 +216,64 @@ struct LoadedModel {
   SizeBand band;
 };
 
+// The thickness of the part's thin walls: the area-weighted 10th percentile of
+// the tessellation's per-vertex local thickness (an inward ray to the opposite
+// wall, pm::geom::estimate_local_thickness). Area-weighted because the
+// tessellation is densest exactly where a wall is NOT representative — fillet
+// roots and small bosses — and a percentile rather than the minimum for the
+// same reason. 0 when the indicator yields nothing usable (open shell, rejected
+// surface) or when the walls are not most of the part (see below);
+// resolve_size_band then sizes off the bounding box as before.
+double thin_wall_thickness_mm(const pm::geom::TriSurface &surface) {
+  std::vector<double> thickness;
+  try {
+    thickness = pm::geom::estimate_local_thickness(surface).thickness;
+  } catch (const std::exception &) {
+    return 0.0;
+  }
+  if (thickness.size() != surface.vertices.size())
+    return 0.0;
+  std::vector<double> vertex_area(surface.vertices.size(), 0.0);
+  for (const auto &tri : surface.triangles) {
+    const Eigen::Vector3d &a = surface.vertices[tri[0]];
+    const Eigen::Vector3d &b = surface.vertices[tri[1]];
+    const Eigen::Vector3d &c = surface.vertices[tri[2]];
+    const double third = (b - a).cross(c - a).norm() / 6.0;
+    for (const auto v : tri)
+      vertex_area[v] += third;
+  }
+  std::vector<std::pair<double, double>> samples;
+  samples.reserve(thickness.size());
+  double total = 0.0;
+  for (std::size_t v = 0; v < thickness.size(); ++v) {
+    if (!pm::geom::has_finite_thickness(thickness[v]) || !(vertex_area[v] > 0.0))
+      continue;
+    samples.emplace_back(thickness[v], vertex_area[v]);
+    total += vertex_area[v];
+  }
+  if (samples.empty() || !(total > 0.0))
+    return 0.0;
+  std::sort(samples.begin(), samples.end());
+  const auto percentile = [&](double fraction) {
+    double running = 0.0;
+    for (const auto &[value, area] : samples) {
+      running += area;
+      if (running >= fraction * total)
+        return value;
+    }
+    return samples.back().first;
+  };
+  const double wall = percentile(0.10);
+  // A part made of thin walls has most of its surface on them, so the median
+  // is a wall too. On a solid part the low tail is the indicator's noise at
+  // bends, caps and seams instead: an L-swept 12 mm rod measured 0.71 mm here
+  // (median 12 mm) and would have been meshed at 0.9 mm instead of 3 mm.
+  constexpr double kWallOfMedian = 0.4;
+  if (wall < kWallOfMedian * percentile(0.50))
+    return 0.0;
+  return wall;
+}
+
 bool load_model(const std::string &step_path, const MeshOptions &options,
                 LoadedModel &loaded, std::string &error) {
   loaded.model = pm::pipeline::Model::load(step_path);
@@ -230,7 +288,11 @@ bool load_model(const std::string &step_path, const MeshOptions &options,
   if (loaded.model.cad && loaded.model.cad->shape_handle() != nullptr) {
     const TopoDS_Shape &shape =
         *static_cast<const TopoDS_Shape *>(loaded.model.cad->shape_handle());
-    loaded.band = resolve_size_band(shape, options);
+    // An explicit size never reads the wall, so skip the ray cast for it.
+    const double wall_mm = options.target_size_mm > 0.0
+                               ? 0.0
+                               : thin_wall_thickness_mm(loaded.model.surface);
+    loaded.band = resolve_size_band(shape, options, wall_mm);
   }
   if (!loaded.band.ok) {
     error = loaded.band.error.empty()
@@ -1597,10 +1659,14 @@ double tet_quality_of(const pm::fea::NodalMesh &nodal, const Tet &tet) {
       nodal.nodes[tet[3]]);
 }
 
-double tet_abs_volume(const pm::fea::NodalMesh &nodal, const Tet &tet) {
-  return std::abs(pm::mesh::validity::tet_signed_volume(
+double tet_signed_volume_of(const pm::fea::NodalMesh &nodal, const Tet &tet) {
+  return pm::mesh::validity::tet_signed_volume(
       nodal.nodes[tet[0]], nodal.nodes[tet[1]], nodal.nodes[tet[2]],
-      nodal.nodes[tet[3]]));
+      nodal.nodes[tet[3]]);
+}
+
+double tet_abs_volume(const pm::fea::NodalMesh &nodal, const Tet &tet) {
+  return std::abs(tet_signed_volume_of(nodal, tet));
 }
 
 // A candidate laid out right-handed. The pass builds cells from scratch and
@@ -2151,6 +2217,7 @@ void collapse_slivers(const pm::geom::TriSurface *surface,
         for (const std::uint32_t e : moved) {
           Tet tet = cell_nodes(nodal.elements[e]);
           before.push_back(tet_quality_of(nodal, tet));
+          const double signed_before = tet_signed_volume_of(nodal, tet);
           for (std::uint32_t &node : tet)
             if (node == from) node = into;
           Tet sorted = tet;
@@ -2159,6 +2226,20 @@ void collapse_slivers(const pm::geom::TriSurface *surface,
               sorted[2] == sorted[3] ||
               std::find(existing.begin(), existing.end(), sorted) !=
                   existing.end()) {
+            ok = false;
+            break;
+          }
+          // A cell the collapse turns inside out is a FOLD, not a cell to
+          // relabel: re-orienting it would score a positive quality for a cell
+          // that now overlaps its neighbours. The interior branch's volume
+          // identity below catches that by itself, but a SURFACE node has
+          // only the facet-drift test, and in a wall about one element thick
+          // a collapse toward the opposite face passed it — measured on a
+          // 1.6 mm PETG prop-guard ring at h = 2.1 mm: 319 folded face pairs,
+          // which fill_quality then refused as overlapping tetrahedra. So
+          // every rewritten cell must keep the orientation it had.
+          const double signed_after = tet_signed_volume_of(nodal, tet);
+          if (!(signed_before > 0.0 ? signed_after > 0.0 : signed_after < 0.0)) {
             ok = false;
             break;
           }
@@ -4531,27 +4612,63 @@ bool fill_with_recovery(const LoadedModel &loaded, const MeshOptions &options,
   std::string chain = first_error +
                       "; deterministic 17/16 lattice retry also failed: " +
                       out.error;
+  // The coarser phase can lose a thin feature instead (the prop guard's jaw
+  // plates at 2.8 -> 2.975 mm), so shift the phase the other way too: same
+  // bound, and a finer lattice never resolves less.
+  double hint = feature_hint_size_mm(first_error);
+  if (!(hint > 0.0))
+    hint = feature_hint_size_mm(out.error);
+  if (attempt(h_first * 0.9375, feature_refine)) {
+    append_note(out.note,
+                "graded-tet lattice guard recovered on deterministic 15/16 "
+                "element-size retry");
+    return true;
+  }
+  chain += "; deterministic 15/16 lattice retry also failed: " + out.error;
+  if (!(hint > 0.0))
+    hint = feature_hint_size_mm(out.error);
+  // Every phase put coincident skins on the part: the lattice is too coarse for
+  // the walls it straddles (the 1.6 mm prop guard at 3.9-4 mm). A quarter
+  // smaller usually clears them and is coarser than the size polymesh names,
+  // so try it first, within the band floor the named-size ladder respects.
+  const auto reduced = [&](double h, const char *why) {
+    char text[192];
+    std::snprintf(text, sizeof(text), "element size reduced %.4g->%.4g mm: %s", h_first, h,
+                  why);
+    append_note(out.note, text);
+    return true;
+  };
+  const char *const kFolded = "coarser lattices folded skins together across the "
+                              "part's thin walls";
+  const double quarter = std::max(0.75 * h_first, loaded.band.min_len);
+  if (quarter < h_first * (1.0 - 1e-9) && !(hint > 0.0 && quarter <= 0.98 * hint)) {
+    if (attempt(quarter, feature_refine))
+      return reduced(quarter, kFolded);
+    chain += "; retry at three quarters of the element size also failed: " + out.error;
+    const double named = feature_hint_size_mm(out.error);
+    if (named > 0.0 && !(hint > 0.0 && hint <= named))
+      hint = named;
+  }
+  const bool step_down = !(hint > 0.0);
+  if (step_down)
+    hint = 0.75 * quarter / 0.98;
   // Thin walls (heat-sink fins) vanish from a lattice about as coarse as they
   // are. Polymesh names the size that resolves them, so use it, within the
   // study's own size band like the feature ladder above.
   constexpr int kResolveSteps = 2;
-  double hint = feature_hint_size_mm(first_error);
   for (int step = 0; step < kResolveSteps && hint > 0.0; ++step) {
     // The suggestion is half the refused size, which is also the band's floor.
     const double h = std::max(0.98 * hint, loaded.band.min_len);
     if (h > hint * 1.001)
       break;
-    if (attempt(h, feature_refine)) {
-      char text[192];
-      std::snprintf(text, sizeof(text),
-                    "element size reduced %.4g->%.4g mm: the coarser lattice "
-                    "lost part of the solid (thin walls)",
-                    h_first, h);
-      append_note(out.note, text);
-      return true;
-    }
+    if (attempt(h, feature_refine))
+      return reduced(h, step_down ? kFolded
+                                  : "the coarser lattice lost part of the solid "
+                                    "(thin walls)");
     chain += "; retry at the suggested element size also failed: " + out.error;
-    const double next = feature_hint_size_mm(out.error);
+    double next = feature_hint_size_mm(out.error);
+    if (!(next > 0.0) && step_down)
+      next = 0.75 * h / 0.98;
     if (!(next > 0.0 && next < hint))
       break;  // an error without a smaller size (overlaps) keeps the last hint
     hint = next;

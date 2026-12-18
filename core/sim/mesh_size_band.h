@@ -45,11 +45,22 @@ struct SizeBand {
     // The memory envelope moved base to a mesh-only bootstrap. Probe back
     // toward geometry_base and decide delivery on actual counts, not forecasts.
     bool memory_coarsened = false;
+    // The thin-wall thickness that sized this band (0 when it did not bind).
+    double thin_wall_mm = 0.0;
 };
 
 // fineness -> base element size off the bbox DIAGONAL, clamped by the part's smallest real
 // dimension, the volume-aware interactivity budget and the host-memory governor, then a
 // tight 2:1 min/max band. `error` set (ok=false) on degenerate geometry.
-SizeBand resolve_size_band(const TopoDS_Shape& shape, const MeshOptions& options);
+//
+// `wall_mm` is the part's measured thin-wall thickness (0 = unknown): see
+// thin_wall_thickness_mm in mesher.cpp. On a thin-walled part (a wall under
+// half the smallest bounding-box side) it sizes the automatic element for two
+// elements through the wall at the default fineness and caps the budget
+// coarsening at about one, so a ring, shell or cradle is never auto-sized off
+// its bounding box, neither into elements thicker than its wall nor into a
+// global fine size.
+SizeBand resolve_size_band(const TopoDS_Shape& shape, const MeshOptions& options,
+                           double wall_mm = 0.0);
 
 }  // namespace chudware::sim
