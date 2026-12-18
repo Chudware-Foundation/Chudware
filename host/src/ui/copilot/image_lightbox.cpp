@@ -326,9 +326,11 @@ void trimImageCache() {
     cache.evictIdle(ImGui::GetFrameCount(), now);
 }
 
-ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, int* outH) {
+ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, int* outH,
+                              bool* outLoading) {
     if (outW) *outW = 0;
     if (outH) *outH = 0;
+    if (outLoading) *outLoading = false;
     if (path.empty()) return 0;
     static const int maxTexture = [] {
         GLint value = 0;
@@ -345,7 +347,11 @@ ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, i
     auto it = cache.slots.find(key);
     if (it == cache.slots.end()) {
         while (cache.slots.size() >= 96)
-            if (!cache.evict(frame)) { ui::anim::requestFramesAt(30); return 0; }
+            if (!cache.evict(frame)) {
+                ui::anim::requestFramesAt(30);
+                if (outLoading) *outLoading = true;
+                return 0;
+            }
         it = cache.slots.emplace(key, std::make_shared<ThumbTex>()).first;
     }
     const auto& slot = it->second;
@@ -367,6 +373,7 @@ ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, i
     if (slot->pending) ui::anim::requestFramesAt(30);
     if (outW) *outW = slot->tex.w;
     if (outH) *outH = slot->tex.h;
+    if (outLoading) *outLoading = !slot->known;
     return (ImTextureID)(intptr_t)slot->tex.id;
 }
 }  // namespace copilot

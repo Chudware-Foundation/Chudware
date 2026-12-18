@@ -201,6 +201,10 @@ namespace ui {
 // Message construction sites call appendChatRawMessage after insertion. feedTurnActivity wraps
 // its one folding seam in ChatRawActivityCapture, which records every added or changed row.
 void appendChatRawMessage(AppState& st, const ChatMsg& message) noexcept;
+// Folds a transcript's content into `signature`: the result moves when a message is added or
+// removed, or when the folding seam below edits one (ChatMsg::revision). A view derived from
+// every activity row compares it instead of reading the rows again on each frame.
+uint64_t chatContentSignature(const std::vector<ChatMsg>& messages, uint64_t signature);
 class ChatRawActivityCapture {
 public:
     explicit ChatRawActivityCapture(ChatMsg& message, bool appendOnly = false) noexcept;
