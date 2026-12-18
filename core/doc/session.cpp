@@ -2091,7 +2091,7 @@ void op_add_feature(json& doc, const json& op, std::size_t idx, IdGen& gen, json
 // stray key is refused and the error names where it belongs. A `type` equal to the
 // feature's own only restates it and is harmless.
 void refuse_stray_edit_feature_keys(const json& op, const json& feature) {
-    static const std::set<std::string> kRead = {"op", "id", "name", "params", "refs"};
+    static const std::set<std::string> kRead = {"op", "id", "name", "params", "refs", "replace"};
     std::string msg;
     for (auto it = op.begin(); it != op.end(); ++it) {
         const std::string& k = it.key();
@@ -2114,9 +2114,53 @@ void refuse_stray_edit_feature_keys(const json& op, const json& feature) {
     if (msg.empty()) return;
     throw OpError("invalid_op",
                   "edit_feature: unknown op key(s) — " + msg +
-                      ". edit_feature reads only id, name, params and refs, so anything else "
+                      ". edit_feature reads only id, name, params, refs and replace, so anything else "
                       "would be ignored.",
                   {{"reason", "unknown_op_key"}});
+}
+
+// A params list replaces the whole list (patch semantics), so a sketch edit that sent
+// one constraint silently deleted every other one (live 2026-12-17: the sketch lost its
+// constraints and the part went empty). Dropping existing sketch entities or constraints
+// therefore needs `replace: true`; the error names the ids and the per-item ops.
+void refuse_silent_sketch_list_drop(const json& feature, const json& params, bool replace) {
+    if (replace || feature.value("type", std::string()) != "sketch") return;
+    if (!feature.contains("params") || !feature["params"].is_object()) return;
+    const json& current = feature["params"];
+    std::string msg;
+    for (const char* list : {"entities", "constraints"}) {
+        if (!params.contains(list) || !current.contains(list) || !current[list].is_array()) continue;
+        const json& next = params[list];
+        if (!next.is_null() && !next.is_array()) continue;  // shape errors are reported later
+        std::set<std::string> kept;
+        if (next.is_array())
+            for (const json& item : next)
+                if (item.is_object() && item.contains("id") && item["id"].is_string())
+                    kept.insert(item["id"].get<std::string>());
+        std::vector<std::string> dropped;
+        for (const json& item : current[list])
+            if (item.is_object() && item.contains("id") && item["id"].is_string() &&
+                !kept.count(item["id"].get<std::string>()))
+                dropped.push_back(item["id"].get<std::string>());
+        if (dropped.empty()) continue;
+        std::string ids;
+        for (std::size_t i = 0; i < dropped.size() && i < 12; ++i)
+            ids += (i ? ", " : "") + dropped[i];
+        if (dropped.size() > 12) ids += ", ... (" + std::to_string(dropped.size()) + " in all)";
+        const bool constraints = std::string(list) == "constraints";
+        msg += (msg.empty() ? "" : "; ") + std::string("params.") + list + " would drop " +
+               ids + ": change single items with " +
+               (constraints ? "sketch_add_constraint / sketch_set_dim / sketch_delete_constraint"
+                            : "sketch_add_entity / sketch_edit_entity / sketch_delete_entity") +
+               ", or send the complete list";
+    }
+    if (msg.empty()) return;
+    throw OpError("invalid_op",
+                  "edit_feature on sketch " + feature.value("id", std::string()) +
+                      ": a params list replaces the whole list, so this edit would delete "
+                      "existing items. " + msg +
+                      ". To rewrite the list on purpose, add \"replace\": true to the op.",
+                  {{"reason", "sketch_list_drop"}});
 }
 
 void op_edit_feature(json& doc, const json& op, IdGen& gen, json& id_map, bool reject_unknown) {
@@ -2134,10 +2178,13 @@ void op_edit_feature(json& doc, const json& op, IdGen& gen, json& id_map, bool r
                                             "` must be an object of the keys to change (null deletes a key)");
     if (op.contains("name") && !op["name"].is_string())
         throw OpError("invalid_op", "edit_feature: `name` must be a string");
+    if (op.contains("replace") && !op["replace"].is_boolean())
+        throw OpError("invalid_op", "edit_feature: `replace` must be true or false");
     if (op.contains("params") && op["params"].is_object()) {
         json p = op["params"];
         resolve_placeholders_deep(p, id_map);
         if (reject_unknown) refuse_unknown_params("edit_feature", f->value("type", json()), p);
+        refuse_silent_sketch_list_drop(*f, p, op.value("replace", false));
         if (!f->contains("params")) (*f)["params"] = json::object();
         patch((*f)["params"], p);
     }
