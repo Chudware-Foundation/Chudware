@@ -205,7 +205,8 @@ def _font(bold: bool, px: int):
     pattern = "DejaVu Sans:bold,sans-serif:bold" if bold else "DejaVu Sans Mono,monospace"
     try:
         found = subprocess.run(["fc-match", "-f", "%{file}", pattern],
-                               capture_output=True, text=True, check=True).stdout.strip()
+                               capture_output=True,
+                               encoding="utf-8", errors="replace", check=True).stdout.strip()
         if found and os.path.isfile(found):
             return ImageFont.truetype(found, px)
     except (OSError, subprocess.CalledProcessError):
@@ -342,7 +343,8 @@ def _caption_card(w: int, h: int, lines: list, out_png: str) -> str:
 
 # ------------------------------------------------------------------------------ encode
 def _run(cmd: list, timeout: float = 900.0) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    return subprocess.run(cmd, capture_output=True,
+                          encoding="utf-8", errors="replace", timeout=timeout, check=False)
 
 
 def _ffmpeg() -> str:
@@ -831,22 +833,29 @@ def _fea_frames(vtu_path: str, out_dir: str, frames: int, size: tuple, view,
     factor = (target / peak_disp) if (peak_disp > 1e-12) else 0.0
     az, el = _view_angles(view)
     cam_dir = _dir_from_angles(az, el)
+    # Only the boundary is ever seen: warp and draw the surface, which carries the
+    # point fields, and let the volume go. Warping the whole volume once per frame
+    # copied every node and cell of a fine tet10 result each time.
     surf = grid.extract_surface(algorithm="dataset_surface")
+    center, n_points, n_cells = tuple(grid.center), int(grid.n_points), int(grid.n_cells)
+    cell_order = (("tet10" if grid.get_cell(0).n_points == 10 else "tet4")
+                  if n_cells else "unknown")
+    del grid
     written = []
     for i in range(frames):
         t = 0.5 - 0.5 * math.cos(math.pi * i / max(1, frames - 1))
         pl = pv.Plotter(off_screen=True, window_size=[int(size[0]), int(size[1])])
         pl.set_background("#101114")
         pl.add_mesh(surf, style="wireframe", color="#4a4d55", line_width=1, opacity=0.55)
-        warped = (grid.warp_by_vector(disp, factor=factor * t) if disp is not None else grid)
+        warped = (surf.warp_by_vector(disp, factor=factor * t) if disp is not None else surf)
         pl.add_mesh(warped, scalars=fld, cmap="turbo", clim=[0.0, peak],
                     scalar_bar_args={"title": f"{fld} (MPa)", "color": "#e0e2e8",
                                      "n_labels": 5, "vertical": True, "position_x": 0.88,
                                      "position_y": 0.12, "height": 0.72, "width": 0.06},
                     smooth_shading=True)
         pl.camera_position = [
-            tuple(c + d * span * 2.4 for c, d in zip(grid.center, cam_dir)),
-            tuple(grid.center), (0.0, 0.0, 1.0)]
+            tuple(c + d * span * 2.4 for c, d in zip(center, cam_dir)),
+            center, (0.0, 0.0, 1.0)]
         pl.camera.zoom(1.25)
         png = os.path.join(out_dir, f"f{i:05d}.png")
         pl.screenshot(png)
@@ -855,10 +864,8 @@ def _fea_frames(vtu_path: str, out_dir: str, frames: int, size: tuple, view,
     record = {"frames": written, "field": fld, "field_source": source,
               "displacement_field": disp, "peak_field": peak, "peak_disp_mm": peak_disp,
               "warp_factor": factor, "warp_target_mm": target,
-              "n_points": int(grid.n_points), "n_cells": int(grid.n_cells),
-              "model_diag_mm": span,
-              "cell_order": ("tet10" if grid.get_cell(0).n_points == 10 else "tet4")
-              if grid.n_cells else "unknown"}
+              "n_points": n_points, "n_cells": n_cells,
+              "model_diag_mm": span, "cell_order": cell_order}
     if source == "cell_averaged":
         record["field_note"] = _CELL_AVERAGED_NOTE
     return record
@@ -1016,9 +1023,10 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                         cell data, the film shows its volume-weighted nodal average and
                         the result reports field_source='cell_averaged'.
 
-        save_path : REQUIRED path ending .gif or .mp4, inside the project/workspace root
-                    (same containment rule as every render deliverable). A relative path is
-                    project-root relative. A poster PNG is written beside it as
+        save_path : REQUIRED path ending .gif or .mp4, same rule as render_part: an
+                    absolute path, or project-root relative; inside the project/workspace
+                    root when one is configured. A refused path returns
+                    {ok:false, code:"save_path_refused"}. A poster PNG is written beside it as
                     poster_<stem>.png and returned inline.
         frames/fps/size : frame COUNT, playback rate, [width, height] px. Duration is
                     frames/fps; a GIF over `max_bytes` (25 MB default) walks fps then width
@@ -1122,8 +1130,8 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
             min_clearance_mm = 0.0 if min_clearance_mm is None else min_clearance_mm
             if not save_path:
                 raise ValueError(
-                    "render_animation needs save_path — a .gif or .mp4 path under your "
-                    "project folder (a relative path is project-root relative). A film "
+                    "render_animation needs save_path — an absolute .gif or .mp4 path (or "
+                    "one relative to the project root, when one is configured). A film "
                     "cannot be returned inline; the poster frame is what comes back in the "
                     "reply.")
             ext = os.path.splitext(str(save_path).strip())[1].lower()

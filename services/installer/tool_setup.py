@@ -24,6 +24,7 @@ turns all of it off.
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import glob
 import hashlib
 import json
@@ -43,9 +44,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
 _LOG = logging.getLogger(__name__)
+COPILOT_TITLE = "AI copilot (Oh My Pi)"
 
 LOCK_FILE = Path(__file__).with_name("tools.lock.json")
 STATUS_NAME = "setup-status.json"
+STACKS_NAME = "setup-stacks.txt"
 PAUSE_NAME = "setup-off"
 MARKER_NAME = ".chudware-tool.json"
 #: Left free on the disk after a tool is unpacked.
@@ -187,20 +190,47 @@ def _exclusive() -> Iterator[bool]:
         yield False
         return
     with handle:
-        try:
-            if os.name == "nt":
-                import msvcrt
+        yield _lock(handle)
 
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
 
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            yield False
-            return
-        yield True
+def _lock(handle: Any) -> bool:
+    """Take an exclusive, non-blocking OS lock on an open file; the OS drops it with the process."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+_owner: Any = None
+_stacks: Any = None  # the open setup-stacks.txt; faulthandler writes to it later
+
+
+def _claim_setup() -> bool:
+    """Whether this process does first-start setup. hostd starts several workers; the first
+    to ask keeps a lock for its whole life and the rest leave setup to it."""
+    global _owner
+    if _owner is not None:
+        return True
+    try:
+        root = tools_root()
+        root.mkdir(parents=True, exist_ok=True)
+        handle = open(root / ".setup-owner.lock", "a+b")
+    except OSError:
+        return False
+    if not _lock(handle):
+        handle.close()
+        return False
+    _owner = handle
+    return True
 
 
 # --------------------------------------------------------------------------- download
@@ -487,11 +517,13 @@ def _drop_stale_downloads() -> None:
 
 
 def run(*, deadline: float | None = None,
-        announce: Callable[[str], None] = lambda _text: None) -> dict[str, Any]:
+        announce: Callable[[str], None] = lambda _text: None,
+        copilot: Callable[[], dict[str, Any]] | None = None) -> dict[str, Any]:
     """Install every missing tool; returns what is ready and what failed, and never raises.
 
     ``deadline`` (``time.monotonic``) stops *starting* tools, so an installer stays bounded;
-    the app's next start carries on, resuming a partial download.
+    the app's next start carries on, resuming a partial download. ``copilot`` sets up the
+    copilot runtime once the tools are done; until it reports ready, setup is not ready.
     """
     if switched_off():
         return {"state": "off", "installed": 0, "failed": {}}
@@ -530,10 +562,19 @@ def run(*, deadline: float | None = None,
             except Exception as exc:  # noqa: BLE001 - one bad tool must not stop the rest
                 _LOG.warning("Could not set up %s: %s", tool["title"], exc)
                 failed[tool["title"]] = str(exc)
+        if copilot is not None and state != "paused":
+            announce(f"Setting up {COPILOT_TITLE}")
+            _write_status(state="installing", title=COPILOT_TITLE, number=len(pending) + 1,
+                          count=len(pending) + 1, received=0, total=0, failed=failed)
+            outcome = copilot()
+            if outcome.get("state") != "ready":
+                failed[COPILOT_TITLE] = str(outcome.get("error") or f"it is {outcome.get('state')}")
+            else:
+                finished += 1
         if state == "ready" and failed:
             state = "incomplete"
         result = {"state": state, "installed": finished, "failed": failed}
-        if pending:
+        if pending or failed:
             _write_status(**result)
         elif status().get("state") != "idle":
             _write_status(state="idle")
@@ -542,10 +583,12 @@ def run(*, deadline: float | None = None,
 
 def start_background() -> threading.Thread | None:
     """Do or finish setup on a daemon thread, the copilot runtime first. Does nothing in a web
-    cell or when switched off."""
+    cell, when switched off, or in a worker other than the one that claimed setup. Call it
+    before the process starts other threads: it loads the tool registry on the calling thread."""
+    global _stacks
     from services.agent import request_context
 
-    if request_context.in_cell() or switched_off():
+    if request_context.in_cell() or switched_off() or not _claim_setup():
         return None
 
     def work() -> None:
@@ -554,12 +597,36 @@ def start_background() -> threading.Thread | None:
         try:
             while paused():
                 time.sleep(2)
-            omp_runtime.prepare()
-            while run()["state"] == "paused":
+            # The copilot goes first so it is usable soonest. If that fails (on a first start
+            # every tool is unpacking at once), run() tries again after the tools and does
+            # not report setup ready until it is installed.
+            first = omp_runtime.prepare()
+            retry = None
+            if first.get("state") != "ready":
+                _LOG.warning("Copilot runtime setup failed; trying again after the tools: %s",
+                             first.get("error") or first)
+                retry = omp_runtime.prepare
+            while run(copilot=retry)["state"] == "paused":
                 while paused():
                     time.sleep(2)
         except Exception:  # noqa: BLE001 - the next start tries again
             _LOG.exception("Background tool setup stopped")
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+            if _stacks is not None:
+                _stacks.close()
+
+    _write_status(state="starting")
+    # If setup has not finished in ten minutes, write every thread's stack next to the status
+    # file, so a hang on a customer's PC (or in the Store check) shows where it stopped.
+    with contextlib.suppress(OSError):
+        _stacks = open(tools_root() / STACKS_NAME, "w", encoding="utf-8")
+        faulthandler.dump_traceback_later(600, file=_stacks)
+    # Load the tool registry's native libraries here, on the caller's thread, before any other
+    # thread starts. The worker's prompt warm-up imports them too, and the Store version's
+    # first-start setup hung for good when two threads loaded them at once: Windows runs a
+    # DLL's start-up code under its loader lock.
+    import services.mcp.server  # noqa: F401
 
     thread = threading.Thread(target=work, name="chudware-tool-setup", daemon=True)
     thread.start()

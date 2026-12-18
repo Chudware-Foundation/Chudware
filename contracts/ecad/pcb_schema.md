@@ -198,3 +198,25 @@ opening it corrects them, reports what it did in `warnings`, and leaves the docu
 it is saved. Parts an older version moved to the other side keep their pads on the first side's
 copper until the side is set again; `warnings` names them, and names parts whose pad direction
 could not be checked. Files by any other generator are taken as they are.
+
+## Rule areas and DRC minimums — contract revision v5
+
+No key changes. A KiCad rule area with keepouts stays a retained raw node (`kicad.extra`, or a
+footprint's `kicad_extra` for a rule area inside a footprint; KiCad stores both in board
+coordinates) and is saved unchanged. `keepout_areas` (`core/ecad/drc.h`) reads them with their
+copper layers and their five switches (tracks, vias, pads, copper pour, footprints). Chudware's
+pour leaves a rule area that forbids copper pours empty, the autorouter keeps tracks and vias out
+of one that forbids them, and the quick check reports a `keepout` error for a track, via, pad or
+filled pour inside one that forbids it. A footprint's own rule area does not apply to that
+footprint's pads, as in KiCad. Footprint placement against a rule area is not checked.
+
+Supersedes section 6 on one point: a NetClass's `track_width`, `via_diameter` and `via_drill` are
+the sizes new copper of that class gets, as in KiCad, not DRC minimums. The quick check holds
+copper to the board's DesignRules minimums (KiCad's Constraints); a NetClass `clearance` is still
+a minimum, and DesignRules `clearance` is a floor under every class's, as KiCad's minimum
+clearance is, in DRC and autorouting (zone fill already did so).
+
+The quick check follows KiCad's reading of the copper: rectangular and rounded-rectangle pads
+are their turned outline, an arc track is measured as the arc, an unplated hole no larger than
+its pad is not copper, a plated slot's annular ring is measured along each of its axes, and a
+gap short of a clearance by no more than KiCad's DRC epsilon (0.0005 mm) passes.

@@ -391,7 +391,9 @@ def workspace_copy(body: dict[str, Any]) -> dict[str, Any]:
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
-                shutil.copytree(src, dst)
+                # symlinks=True: a link inside the tree is copied as a link. Following it would
+                # pull whatever it points at, anywhere this process can read, into the workspace.
+                shutil.copytree(src, dst, symlinks=True)
             else:
                 shutil.copy2(src, dst)
         except BaseException:

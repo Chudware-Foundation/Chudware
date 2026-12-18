@@ -49,6 +49,19 @@ void install(GLFWwindow* win, HitLayout* layout);
 bool maximized(GLFWwindow* win);
 bool iconified(GLFWwindow* win);
 
+// The frame loop's event step: glfwPollEvents() when waitSeconds <= 0, otherwise
+// glfwWaitEventsTimeout(waitSeconds). On Windows it also keeps returning, after every size
+// change and on a short timer, while the OS runs its modal move/size loop (a title-bar drag
+// or an edge resize), so the loop keeps presenting frames and draining background work
+// until the button is released. Native builds only; call it from the frame loop and nowhere
+// else.
+void pumpEvents(double waitSeconds);
+
+// True while Windows is showing its own pointer for the window: over a resize edge or the
+// caption, and through a native move or resize. A frame must leave the pointer alone then,
+// or the resize arrows turn back into an arrow. Always false on other platforms.
+bool ownsPointer();
+
 // Per-frame chrome update. No-op on Windows (the WndProc drives drag/resize at the OS
 // level); on Linux/X11 it delegates each grab to the window manager so native snap and
 // maximized tear-off work. Other non-Windows backends retain the manual drag/resize fallback

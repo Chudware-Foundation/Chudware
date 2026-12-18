@@ -7,6 +7,7 @@ from services.agent import protected_assets
 from .cad_common import cb  # noqa: F401
 from .gear_guide import SPUR_GEAR_GUIDE
 import os
+import re
 from inspect import cleandoc
 
 
@@ -54,6 +55,12 @@ def _cheatsheet_names() -> list:
 _SIM_GUIDE = """\
 SIMULATION GUIDE — FEA + CFD on the live part.
 
+"Is it strong enough / will it hold / how far does it bend?" is answered by running FEA on
+the part with real fixtures, loads and material, not by a hand calculation alone: the hand
+calculation is the independent cross-check. If the user gives no load, state an assumed
+load case (what, where, how big) and run it; refine the mesh or use run_fea_adaptive
+before calling the result.
+
 Faces for fixtures and loads are named with the SAME plain-English geometry queries you
 build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","side":"bottom",
 "pick":"largest"}). Use query_geometry(...) first if unsure what faces a part has.
@@ -72,6 +79,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   Static/contact mesh fill-guard refusal: use a smaller mesh_size_mm and, if necessary,
   lower min_size_mm (MCP sizes are millimetres; CLI -h values are metres). A retry may
   still be under-resolved; examine mesh quality and perform convergence checks.
+  Memory: a fine mesh on a thin part is admitted on its own factorization size when the
+  solid-calibrated estimate refuses it; past that it falls back to the slower iterative
+  ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
+  mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
+  running out of memory") means the solve was killed at the memory limit: coarsen.
 
 run_fea_modal(fixtures, material, n_modes) — natural frequencies (Hz) of the held part.
 
@@ -90,6 +102,16 @@ run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on t
   Flux/convection loads are supported; a fixed temperature or convection anchors the
   datum, so a heat source cooled by air needs only loads=[flux, convection]. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
   writes the mesh with nodal temperature. No time axis and no external solver.
+  Mesh: mesh_fineness (0..1) OR mesh_size_mm (exact element size, mm), plus optional
+  min_size_mm, as in run_fea_static. Thin fins or a fill-guard refusal: pass a smaller
+  mesh_size_mm (about the fin thickness or less).
+  Loaded area: each flux/convection face's mesh area is checked against its CAD area
+  (mesh_quality.load_area). Past 2 % the load is rescaled so q*A and h*A match the CAD
+  faces and `warnings` names the face and its coverage. A rescale past 1.25x means the
+  mesh is wrong there: that warning leads the list as "UNRELIABLE NEAR ...", the entry
+  has reliable:false and mesh_quality.load_area_unreliable counts them; re-run with a
+  smaller mesh_size_mm before trusting temperatures near that face. Under 25 % or over
+  200 % coverage the run is refused — mesh finer.
 
 run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the REAL part mesh
   (C++ core, backward Euler). transient={"t_end_s":60, "dt_s":0.5,
@@ -539,8 +561,10 @@ Load cad_skill(name="simulate") before mechanism work. simulate_motion drives on
 synchronized angle/distance mates and re-solves the graph at each computed sample. It returns
 body world poses plus per-frame overlap/clearance findings, not continuous-path proof.
 Long trajectories may return trajectory_digest instead of trajectory; its frame rows
-summarize every sample, with worst frames and per-component motion. Use detail="full"
-when all frame poses are needed; steps are capped at 200 and overlarge replies are refused.
+summarize every sample and list every colliding frame's pairs (hits: component ids a/b with
+overlap_mm3, or distance_mm for a clearance hit; names in component_names), with worst
+frames and per-component motion. Use detail="full" when all frame poses are needed; steps
+are capped at 200 and overlarge replies are refused.
 
 EVIDENCE / COST FIRST
   * Guard ok:false before indexing trajectory: refusals/timeouts need not contain it. Never
@@ -596,8 +620,19 @@ HOW TO USE
      Counts/geometry_failures may be absent on unchecked frames. Reused pair results
      (reused=true) at unchanged relative poses count toward pairs_checked, not missing work.
      Known hits survive incomplete checks. The loop playback copy is not another check.
-     interference.first_collision_step / first_collision_value and detail describe ONLY
-     the first colliding sample. Live poses/mates/history never change: it solves a snapshot.
+     interference.first_collision_step / first_collision_values ({mate_id: value}) and
+     detail describe ONLY the first colliding sample. With several drivers read
+     driver_values and first_collision_values: frame.value, mate_id and
+     first_collision_value name only a single driver and are omitted then. The top-level
+     pose_check is {ok, failed_frames}; each frame keeps its own pose_check. tolerance is per frame, 1e-9 x max(1, L/100 mm)
+     (capped at 1e-6) for the largest coordinate L the solve touches, so it moves as parts
+     move; converged means every mate residual <= that frame's tolerance.
+     Live poses/mates/history never change: it solves a snapshot.
+     ANGLE SIGN: an angle mate's value is b's rotation relative to a about the hinge axis,
+     right-hand rule (thumb along the axis, b turns the way the fingers curl). The axis is
+     value.axis as authored; a derived pin axis points along a's +X/+Y/+Z for a pin on that
+     local axis (generally: positive dot product with (5,2,1) in a's frame). About +Y, +30
+     swings b's +X end toward -Z. Values fold into (-180, 180].
   4. To record a Motion study in the open assembly, use persist_study=true
      (result `motion_study.view`); the default is read-only. A motion_study_error
      reports a failed save. Sweep envelope, turning-radius and film
@@ -639,11 +674,18 @@ TRUE-ASSEMBLY WORKFLOW
      starting the next.
   2. new_assembly("motor_mount") once a saved base exists; add each component
      and its mates as the part becomes available, not after all parts are done.
+     An open assembly of exactly that name is resumed. Any other name is a new
+     document: "motor_mount_v2" next to an open "motor_mount" creates the new file
+     and reports the original as `earlier_version`; to revise the original instead,
+     keep its name and edit it in place (plm_timeline / plm_rollback).
   3. asm_add_component(path, fixed=True) grounds the base (first defaults fixed);
      add other saved parts as they arrive. `at` gives only a starting pose for
      the solver, never a substitute for mates on moving/fixed interfaces.
      A caller-typed relative path is selected-workspace relative, not relative
      to the assembly file or worker cwd. With no workspace, use an absolute path.
+     Several at once: asm_add_component(components=[{"path":...,"name":...,
+     "fixed":...,"at":[...],"rotate":[...],"angle":...}, ...]) inserts them in one
+     atomic call (every path checked first) and returns one row per component.
   4. asm_mate(mate_type, a, b, ...)                 constrain pairs of faces/edges:
        a/b = {"component": "k1", "query": {"of":"face","side":"top"}}
        The query is the SAME plain-word geometry query as query_geometry, resolved against
@@ -664,7 +706,11 @@ TRUE-ASSEMBLY WORKFLOW
        direction. For planar distance, normal · (point_b − point_a) = sign × value:
        sign is +1 for "aligned", −1 for "anti"; normal is the first planar reference's
        normal, or the second if the first is not planar. Example: a left-face normal −X
-       with b displaced +30 mm requires value=30 and align="anti". Inspect returned
+       with b displaced +30 mm requires value=30 and align="anti". A cylinder's axis
+       sense follows how it was modelled, not which way a boss or bore faces, so leave
+       align out of a concentric (or axis-to-axis coincident) mate: the engine takes the
+       branch nearest the current poses, so a boss seated in a hole is not turned over,
+       and reports it (align, align_chosen); asm_edit_mate align flips it. Inspect returned
        reference directions and signed-distance branch; queries and candidates are in
        source-part coordinates, while solved placements are in the assembly frame.
      SEATING PATTERNS (what a person clicks in SolidWorks):
@@ -679,9 +725,15 @@ TRUE-ASSEMBLY WORKFLOW
        pockets and horn-to-link interfaces use coincident/concentric/lock.
   5. asm_mate solves after each add (solve=True default) — or call solve_mates() explicitly.
      Read the new mate's satisfaction status, residual/tolerance, total and omitted
-     counts; rank/DOF alone does not prove satisfaction. An unresolved changed source
-     reference reports source-frame candidates as suggestions, not automatic remaps;
-     inspect and explicitly choose, never guess. Physical body_count counts solids while
+     counts; rank/DOF alone does not prove satisfaction. After a source part changes,
+     a mate face whose SID still names exactly one face on the same plane (or the same
+     cylinder axis and radius) is accepted when its area changed by at most 10% (a
+     blend or chamfer trimmed it): the mate reports reference_drift and the solve stores
+     the face's current fingerprint. A bigger change leaves the mate unresolved with
+     needs_review and the old/new area; check the face, then re-issue the ref with
+     asm_edit_mate. Any other unresolved changed source reference reports
+     source-frame candidates as suggestions, not automatic remaps; inspect and choose,
+     never guess. Physical body_count counts solids while
      logical_member_count counts compiled members.
   6. VALIDATE: describe_assembly() (world bboxes + solve status), check_interference()
      (clashes + tightest clearances; min_clearance_mm flags too-tight fits), interface_check
@@ -694,6 +746,12 @@ TRUE-ASSEMBLY WORKFLOW
      mate or explicit contact_faces=[{"component":"k1","sid":"F..."}, ...] (world face SIDs).
      Read clearance_status and clearance_tolerance_mm: within_tolerance is uncertain, not a
      definite pass or violation (the current uncertainty band is ±0.000001 mm).
+     clearance_mode="threshold" gives distance_lower_bound_mm (from bounding boxes) only
+     where it is positive; a pair whose boxes overlap but whose solids do not has
+     distance_status="not_measured" and no bound. Violations are in clearance_violations.
+     query_geometry on an assembly gives each match's component (+ component_name, body,
+     topo, and owner_feature in that component's own part when it is a native part), so
+     coaxial faces of different components are told apart by id, not coordinates.
      Additional checks include assembly_dof, mate_fit_check, fastener_check,
      tool_access_check, disassembly_check and bom_consistency_check. They do not
      replace interference or interface checks: inspect each result's scope,
@@ -733,8 +791,17 @@ GOTCHAS
     the pose; drive their values instead. Grounding followed by ungrounding is not a bypass.
   * residual_dof uses the same accepted constraint rank as mate classification, so an
     offset rigid lock chain does not gain fictitious freedom from model scale.
-    Mechanism dof additionally includes explicit angle drives. Neither number proves
+    Mechanism dof additionally includes explicit angle drives: every solved reply carries
+    dof = residual_dof + driven_dof (angle mates with an axis line) from the first mate on,
+    so residual_dof 0 is "fully placed with the drives held". Neither number proves
     convergence: check converged, residual/tolerance and unresolved mate reasons separately.
+  * converged is the mate solve alone. A component that failed to rebuild sets
+    complete=false (reason component_rebuild_failed, source_problems names it) and its
+    mates report on_failed_component; it never turns a converged solve into "did not
+    converge". add_features keeps an asm_edit_component batch whose re-pointed source
+    fails to build and names it under component_failures, so a copied assembly can be
+    re-pointed one source at a time. Inserting a component whose source fails still
+    rejects the batch.
   * A mate that fails to solve can leave a part shoved aside, and later mates keep it there: a
     concentric allows any slide, an angle or hinge with axis_point locks the part where it
     stands. Delete the failed mate, put the part back (asm_edit_component transform), then
@@ -792,7 +859,12 @@ WORKFLOW
                                             auto-fits; target="k9" selects an assembly component.
                                             target= and emphasize= are aliases: pass ONE.
                                             Plain rendering is read-risk; passing save_path or
-                                            display_quality makes the call write-risk. The
+                                            display_quality makes the call write-risk.
+                                            save_path is absolute (or project-relative);
+                                            with a project folder configured it must lie
+                                            inside it. A refused path (also on
+                                            render_animation) is {ok:false,
+                                            code:"save_path_refused"}. The
                                             file-writing inspect_native_files is write-risk.
                                             Error replies include error and code (optional
                                             hint/detail). engine="private" warns that the
@@ -816,8 +888,8 @@ WORKFLOW
                                             before geometric predicates (boolean-regenerated faces
                                             can be included). Page with offset/page_size; count is
                                             a selection cap. ambiguous_sids identifies shared SIDs.
-     set_material("aluminum" | {color,...})  store a named engineering material + matching
-                                            appearance (explicit colour dicts are visual-only).
+     set_material("aluminum" | {color,...})  store a named engineering material; its look
+                                            follows (explicit colour dicts are visual-only).
   5. run_fea_static(...) / run_cfd_flow(...) prove it (see cad_guide("simulation")).
   6. Native .step+ persistence              Agent edits persist automatically unless human
                                             edits are pending. save_part(path=...) chooses
@@ -861,6 +933,8 @@ EMBEDDED PYTHON EVAL
   A refused call returns {ok:false, error, ...}, so check ok first. Oversized
   results are at details._truncated.full_result.
   tool.X failing with "registered but not available" means call enable_tools(tools=["X"]) first.
+  tool.X(...) is async: without await it returns a coroutine and never runs, and the next
+  line fails with a TypeError such as "argument of type 'coroutine' is not iterable".
   A reply with status:"running" and a job_id has NOT been applied yet, though ok is true:
   end the cell and call wait_job(job_id) as its own tool call.
   The helper loads structured _truncated.full_result and spilled text JSON before checking ok or using fields. Recover the saved reply,
@@ -881,11 +955,20 @@ PRESENTATION & SAVE DISCIPLINE
   component last leaves it in view instead of its assembly: end with what the user asked
   for on screen, calling show_in_app(doc_id) if it is not (it does not save or take custody).
   Documents the user opens themselves remain live and keep receiving your edits.
-  Agent edits persist automatically unless human edits are pending; never ask the user
-  to save AI work. AI recovery is automatic when the backing file is unchanged; conflicts
-  are retained for agent recovery. External file rewrites refresh open documents unless
+  Agent edits persist automatically (to the part's file or the project folder) unless
+  human edits are pending; never ask the user to save AI work. With no project folder
+  and no file yet, a part stays live in the engine with crash recovery: add_features says
+  persisted:false and explains it once in persistence_note; save_part(path=...) gives it
+  a file that later edits are saved to. AI recovery is automatic when the backing file
+  is unchanged; conflicts are retained for agent recovery. External file rewrites refresh open documents unless
   human edits require conflict resolution. Use save_part for an explicit destination;
   close_part(discard=True), also close_part(save=False), discards scratch docs.
+  close_part replies ok:true only when the document closed. ok:false with
+  code "document_still_open" means you detached but a holder keeps it open (held_by:
+  other_writer, unsaved_human_edits, user_document or agent_run_or_edit_hold; list_parts
+  rows carry held_by too); its name and file path stay bound. save_part to such a file is
+  refused with path_bound_to_other_doc naming other_doc_id: edit and save that document,
+  or build a replacement with new_part(name, fresh=True) and save it under a new path.
   Sharing edits or presenting a document never requires exclusive ownership.
   An edit refused because the user has a feature form open on that document changed
   nothing: ask them to finish or close the form, or work on another document meanwhile.
@@ -901,8 +984,11 @@ PRESENTATION & SAVE DISCIPLINE
   facets: those whose corners serialize to one point, and pairs in one solid that
   serialize to the same triangle with opposite winding; mesh exports tessellate without
   edges under 10 nm (boolean residue BRepMesh cannot mesh across). validation_stages
-  separates passed facet checks from the explicitly skipped B-rep round-trip; it is not
-  mesh reimport proof. It does not weld nearby points. On a refusal, the error detail names
+  lists the checks that ran (validated:true when all passed; brep_round_trip is
+  not_applicable for a mesh); it is not mesh reimport proof. Every mesh format (STL, 3MF,
+  OBJ, PLY, GLB/glTF) first refuses a solid with a non-manifold edge (an edge shared by four
+  faces, e.g. two exactly tangent bores), naming the features that meet there; add_features
+  already warns on the feature that made it. It does not weld nearby points. On a refusal, the error detail names
   the face and coordinates: fix the model there (eval_solid_health finds sliver faces and
   self-intersecting sweeps) rather than deleting triangles or claiming an unchecked mesh
   is print-ready.
@@ -1035,6 +1121,9 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          6 blade faces collapsed to one line), the bores/holes and flat faces by
                          side, and a revision-scoped `sid` for every addressable face/edge.
                          Token cost scales with DISTINCT roles, not the raw face count.
+                         Its digest holds the counts, bbox and symmetry; detail=True adds the
+                         structured lists (feature_groups, instances with every sid, bores,
+                         planar_caps) for code that walks them.
   describe_sketch(id)    a sketch's plane placement, entity roster (line/circle/arc + dims),
                          constraint roster with driving-dimension values, closed-region count/
                          area, and the DOF (fully/under/over-defined) verdict — the sketch
@@ -1131,8 +1220,14 @@ add_features returns `changes` readback, but volume and its delta are approximat
 statistics, and no delta is reported without a revision-correct baseline. bore_faces_delta
 counts cylindrical bore faces, not physical holes. body_count counts physical solids;
 logical_member_count counts compiled entries. `changes.bbox_mm` is the whole part's size.
-Separate newly introduced warnings from old ones. `overlap_warnings` describes raw
-pre-boolean tool intersections, not measured material removal; inspect geometry/history.
+Separate newly introduced warnings from old ones. `overlap_warnings` lists only feature
+pairs whose pre-boolean tools make one feature moot (concern: boss_removed, cut_filled,
+boss_redundant, cut_redundant); ordinary boss/cut overlaps are expected and only
+check_feature_overlap lists them. `attachment_warnings` flags floating, edge-touching and
+overhanging features; a foot wider than its support on opposite sides (a cap on a shaft
+end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
+(info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
+file inside the fs_read project root instead of inline ops.
 """
 
 _INTAKE_GUIDE = """\
@@ -1198,10 +1293,14 @@ coordinate system + machine/platform) holding OPERATIONS (toolpaths), driven by 
 library and a material-aware feeds-&-speeds engine, posted to controller G-code.
 
 TYPICAL LOOP
-  1. cam_new_job("Bracket", post="grbl")            create the job (pick a post dialect).
+  1. cam_new_job("Bracket", post="grbl")            create the job (pick a post dialect). The job
+     is bound to the current part (or part_doc_id=): cam_extract and cam_simulate's gouge check
+     read THAT part even when another part becomes current later.
   2. cam_add_tool(number=1, type="endmill_flat", diameter=6, flutes=3)   build a tool library.
   3. cam_extract(kind="all")  OR  cam_extract(kind="stock"|"holes"|"pockets"|"section"|"mesh")
-     pull stock bounds, a mesh, planar regions, and drill points FROM THE CURRENT PART.
+     pull stock bounds, a mesh, planar regions, and drill points FROM THE JOB'S PART, or from
+     path= (STEP/IGES/BREP/STL or a .step+ document). A section whose outline does not close
+     is an error, never a cut-off polygon.
      For drilling from +Z, use only holes with top_accessible=true. Group them by diameter
      and bottom Z (z - depth). The points list excludes blocked and tilted holes. Review
      tool reach, holder and fixture clearance separately. Reorient for other setups.
@@ -1209,22 +1308,43 @@ TYPICAL LOOP
      heights.bottom = the entry's z (its floor). A section's regions are the part's MATERIAL,
      so pocketing one would machine the part away.
   4. cam_add_setup(name="Op1", machine="mill3", stock=<from extract>, material="aluminum").
+     material: a cam_materials() id (aluminum, steel_mild, carbon_fiber, g10, ...) or a registry
+     alias of one (6061, CFRP, FR4); anything else is refused. has_coolant=: routers, lasers,
+     plasma and waterjets have none by default, so no M8 is posted for them.
   5. cam_add_operation(setup_id, type=..., tool_number=..., geometry=<from extract>, ...).
         2.5D mill: face, contour2d, pocket2d (islands), slot, chamfer2d, bore2d, engrave, adaptive2d
         holes:     drill (cycle=drill|peck|chipbreak|tap|ream|bore|spot), thread_mill
         3D mill:   parallel3d, contour3d (waterline), scallop3d, pencil3d, pocket3d, adaptive_clear3d, radial3d, spiral_finish3d
         turning:   turn_face, turn_rough, turn_finish, turn_groove, turn_thread, turn_part, turn_drill
         cutting:   cut2d (laser/plasma/waterjet — kerf, pierce, lead in/out; see SHEET CUTTING); probe
+        4/5-axis:  rotary_wrap, rotary4, swarf, multiaxis_finish; any op on a tilted wcs (3+2);
+                   drill with geometry.axes (see MULTI-AXIS below)
      heights={clearance,retract,top,bottom} are absolute Z in PART coordinates, like the stock
      and the extracted geometry (top face Z20, 8 mm pocket: top=20, bottom=12). The setup's
      wcs={"origin":[x,y,z]} only says which part point the posted program calls zero.
      Feeds/speeds resolve automatically from the material + tool; override any of rpm/feed/
      plunge/stepover/stepdown on the op to pin it.
+     PARAMETER NAMES: cam_op_types() lists every parameter (common_params) and each type's own
+     (specific_params, e.g. bore2d diameter); any other name is refused with the valid ones
+     (plunge_feed -> plunge, helix_radius -> ramp.diameter). Key ones:
+       comp_side   outside | inside | on. outside keeps the region: its outer boundary is cut
+                   outside it and its holes inside them (left/right = outside/inside).
+       lead_in/out {type: arc|line|tangent|none, radius, length}, "none", 0/false, or a number
+                   (arc radius). Leads sit on the waste side; in holes they shrink to fit.
+       ramp        {type: helix|zigzag|plunge, angle, diameter}. pocket2d's helix diameter is
+                   clamped to fit (a 2.2 mm hole with a 2 mm tool gets a 0.1 mm helix).
+       bore2d      diameter (or geometry.holes [{x,y,dia}] from cam_extract kind="holes"):
+                   helical descent, then full circles out to the diameter.
   6. cam_generate()    build the toolpaths (per setup / op).
   7. cam_simulate()    material-removal sim: removed/remaining volume, gouge + rapid-collision
                        checks, estimated cycle time.
-  8. cam_post("fanuc") emit the NC program; cam_setup_sheet() for the operator sheet.
+  8. cam_post("fanuc") emit the NC program; cam_setup_sheet() for the operator sheet (rpm and
+                       feed per operation).
   9. Audit: cam_audit — modal parse, envelope, feeds, tool and round-trip checks; ship only ok:true.
+     It audits the current CAM job by default (doc_id is a CAM job id, never a part id).
+  cam_post, cam_simulate, cam_audit and the setup sheet share one time estimate (moves, tool
+  changes, spindle spin-up dwells). GRBL: posts T<n>, G4 P3 after spindle start, and M5 + M0 to
+  pause for a manual change between tools.
 
 FEEDS & SPEEDS ADVISOR (table-driven, aicad.calc/1 contract)
   Before cam_add_operation, call feeds_speeds() to get a recommended envelope:
@@ -1239,8 +1359,36 @@ FEEDS & SPEEDS ADVISOR (table-driven, aicad.calc/1 contract)
     tap_drill("1/4-20")  → {answer:{tap_drill_mm:5.1, ...}}
   Supported tool_types: endmill_flat, endmill_ball, drill, tap, face_mill.
   Supported operations: roughing, finishing, slotting, drilling.
-  Materials: alu_6061, steel_1018, steel_304_stainless, ti_6al4v, abs, pla,
-             nylon_pa12, cast_iron_gray, inconel_718 (+ aliases from cam_materials()).
+  Materials: every cam_materials() id and its registry aliases. Hand-tuned rows exist for
+             alu_6061, steel_1018, steel_304_stainless, ti_6al4v, abs, pla, nylon_pa12,
+             cast_iron_gray, inconel_718, carbon_fiber_cfrp, g10_fr4; other ids get ranges
+             derived from their CuttingDB entry (noted in the result).
+
+MULTI-AXIS (mill4 / mill5 setups)
+  Machine: cam_add_setup(machine_profile="trunnion_5ax"|"vmc_4th_a") or pass kinematics=
+    {type: table_table|head_table|head_head, primary:{letter,direction,point,min_deg,max_deg,
+    continuous}, secondary:{...} (omit on a 4th axis), tcp}. Rotary centres matter for joint
+    output: table axis points are program coordinates, head axis points are relative to the
+    spindle gauge point.
+  3+2: give an op params.wcs={"origin":[x,y,z],"z_dir":[i,j,k],"x_dir":[...]} whose z_dir is the
+    tool axis. Its regions/contours and heights are read IN THAT PLANE (top=0 is the plane,
+    bottom=-depth); meshes and drill points stay in part coordinates.
+  5-axis drilling: drill with geometry.points + geometry.axes (one unit axis per hole, pointing
+    out of the material); heights are measured along each hole axis from its point.
+  rotary_wrap: 2D contours on the unrolled cylinder (x along part X, y = arc length at
+    extra.wrap_radius); heights radial from that surface.
+  rotary4: mesh machined about part X; extra.strategy finish|rough (extra.stock_radius),
+    extra.pattern lines|spiral; stepover sets the angular step.
+  swarf: geometry.rails [{bottom:[...], top:[...]}] (matching points = wall rulings);
+    comp_side left|right of travel; explicit stepdown splits tall walls.
+  multiaxis_finish: ball mill over a mesh; extra.axis_mode normal|toward_point|away_from_point|
+    fixed (+ lead_deg, axis_point, axis, max_tilt_deg). Shank/holder contact tilts the axis
+    toward +Z; unreachable points are skipped and reported.
+  Post: fanuc (G43.4 TCP, G68.2/G53.1 for 3+2), haas (G234), linuxcnc/mach3/centroid/siemens
+    (joint positions + G93); cam_post(multiaxis_mode=tcp|machine|plane) overrides. The post lifts
+    Z (safe retract) before every reorientation and zeroes the rotaries before 3-axis ops.
+    cam_audit reads A/B/C, G93, G68.2 and TCP back to tool-tip positions and checks rotary travel.
+    The material-removal sim approximates tilted tools; trust the audit for limits.
 
 SHEET CUTTING (laser / plasma / waterjet, 2D/2.5D)
   1. cam_nest(sheets=[{width,height,quantity}], parts=[{id, contours:[outline, holes...], quantity}]
@@ -1268,7 +1416,8 @@ SHEET CUTTING (laser / plasma / waterjet, 2D/2.5D)
      set torch_on/torch_off/mark_on/mark_off (a newline separates blocks), power_max, head_z.
      A head dialect refuses a machine of another process.
 
-PLATFORMS: 3-axis mill, router, 4/5-axis (3+2), lathe / mill-turn, laser, plasma, waterjet.
+PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
+plasma, waterjet.
 POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach,
   grbl_laser, qtplasmac, mach3_plasma, waterjet — fully data-driven (cam_post_dialects() lists
   them); per-controller canned cycles, arc IJK/R, work offsets, tool changes, coolant, laser
@@ -1309,7 +1458,12 @@ WHAT A NEW DRAWING CONTAINS (Make Drawing in the app, make_drawing for agents)
 EDITING
   - Sections: chain cutting plane with thick ends, viewing arrows and letters on the parent,
     hatched cut faces, "SECTION A-A" caption. Details: boundary circle + letter on the parent,
-    "DETAIL B  SCALE 2:1" caption.
+    "DETAIL B  SCALE 2:1" caption. A detail keeps the circles it wholly encloses, and a
+    section's cut-plane lines name the face they cut, so both dimension associatively.
+  - set_view(view_id, x, y, scale): x/y are the centre of the view's drawn geometry for every
+    view type; a rescale without x/y keeps the centre and keeps a fitting view on the sheet.
+  - make_drawing(model_items=false) leaves out automatic dimensions and hole notes
+    (hole_callouts=true keeps the notes).
   - arrange_drawing(doc_id, projection?, scale?, size?) re-lays a sheet (switch first/third
     angle, force a standard scale, change paper) and moves dimensions and cuts with their views.
   - Dimensions, tolerances (symmetric / deviation / limit / basic), GD&T frames, datums, surface
@@ -1492,6 +1646,11 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
                     with constraint handles remapped. Missing construction defaults to false.
                     Creation AND edit_feature replacements use the same entity/constraint
                     dialect normalizer; omitted edit fields keep their current values.
+                    A params.entities or params.constraints list REPLACES the whole list, so
+                    an edit_feature list that omits existing ids is refused (sketch_list_drop,
+                    naming them): change one item with sketch_add_constraint / sketch_set_dim
+                    / sketch_delete_constraint (or the sketch_*_entity ops), send the complete
+                    list, or add "replace": true to the op to rewrite the list on purpose.
                     params.constraints defaults to [] on creation only. refs.plane accepts
                     XY/XZ/YZ/top/front/right -> plane.top/plane.front/plane.right.
                     NEW sketches and sketch_add_entity batches finish with sketch_fully_define
@@ -1560,7 +1719,10 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
             The type cannot change. An unknown id, an empty patch or a wrong field is refused.
           A leading {"op":"new_part","name":…} (or bare {"type":"new_part",…}) is also
             accepted as a convenience: it mints the document and the rest of the batch
-            builds into it, so you can create-and-build in one call. Everywhere else
+            builds into it, so you can create-and-build in one call. Like the tool, it
+            RESUMES an open part of that name (the reply says resumed_doc; created_doc
+            only when it minted one); "fresh":true forces a new document as
+            new_part(fresh=True) does. Any other key is refused. Everywhere else
             new_part is the standalone tool, not an op.
           Live list: engine doc_list_ops (sourced from core/doc/op_registry — single source).
           Call cad_guide(topic="ops") or a feature topic for worked examples and param shapes.
@@ -1647,17 +1809,17 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         model-free `structural_findings`; add_features never calls a model. Call regen_diagnose
         only when you want a proposed repair (it calls a model and returns a fix-preview card).
 
-        SKETCH MUTATIONS: any batch that includes sketch_add_entity / sketch_add_constraint /
-        sketch_set_dim / sketch_fillet / … auto-appends one readback per touched sketch under
-        `sketch_readbacks[]`: `ascii_ruled` (the ruled ASCII picture, the only copy), `summary`
-        (closure / dof / hints), `grid` + `index` (the cell<->world contract
-        apply_ascii_edits resolves cell addresses against) and `findings`. READ that readback
-        before the next sketch edit. Auto-definition results arrive in `sketch_definitions[]`
+        SKETCH MUTATIONS. Check `sketch_readbacks[]` for the summary, dof and findings
+        before editing again. A batch reports up to four sketches and names any omitted ids.
+        Use render_sketch(sketch) to see the profile in its own plane. Check the caption
+        for omitted entities or a rejected solve. Auto-definition results arrive in `sketch_definitions[]`
         (notes, dof_before/dof_after, rounded) and parametric/delete ops in `op_reports[]`.
         Relations first, then only critical dimensions (never `fix` your own profile);
         sketch_probe a driving dimension before adding it; compare authored_dimensions with
-        auto_dimensions. Before declaring a sketch done, call
-        render_sketch_ascii(sketch) + sketch_health(sketch) (or check_sketch) and require dof 0.
+        auto_dimensions. Confirm dof 0 with sketch_health(sketch) or check_sketch.
+        After building a solid, use measure_between for critical distances and measure_part for
+        volume and mass. Inspect the annotated render_part() grid. X-ray tiles show hidden geometry
+        through translucent context. Confirm a unique face match with query_geometry before edits.
         Full sketch reference (ops table, rounding rule, face-sketch frame): cad_guide('sketch').
 
         HEAVY OPS: a costly op (a global fillet/chamfer/shell/boolean on a many-edged body) is
@@ -1776,8 +1938,9 @@ PITFALLS (details in the topics above):
   - Region centroid picks choose one closed-loop region, voids included: omit centroid for
     tubes/washers (cad_guide('regions')).
   - transform targets body:"fN" (or "$N" in the same call), never b1..bN ids or refs.body.
-  - STL export reports validation_stages and names the face and coordinates of a refused
-    facet; fix the model there (cad_guide('ops_workflow')).
+  - Mesh exports report validation_stages; a non-manifold edge is refused by every mesh
+    format, naming the features that meet there; fix the model there
+    (cad_guide('ops_workflow')).
 """
 
 _OPS_SKETCH_DIVIDER = "----------------------------------------------------------------- SKETCH OPS"
@@ -1786,21 +1949,49 @@ _MATERIAL_GUIDE = """\
 MATERIAL — engineering identity + appearance for a part or one body.
 For directional plies and layup analysis see cad_guide('composites').
 
-set_material(material, body=None, doc_id=None, faces=None)  (the tool takes `material`)
+set_material(material, body=None, doc_id=None, faces=None, component=None)
   material  a registry name/designation ("6061-T6", "A36", "PETG", ...) or an explicit
             appearance {"color":[r,g,b], "metallic"?, "roughness"?} (visual only).
   body      "b1", "b2", ... (or the ordinal) for one body; omitted = the whole part, which
             also clears earlier per-body overrides.
   faces     face SIDs/selectors for a visual-only colour on those faces (needs body).
+  component on an ASSEMBLY: the component id ("k3") or name. An assembly has no material
+            of its own (set_material on one without component= is refused, listing the
+            components). A component material overrides its source part's for mass, FEA and
+            look: the way to give a plain STEP/mesh stand-in (battery, board, motor) a
+            material, e.g. set_material("LiPo", component="k3") or
+            set_material({"name":"LiPo 4S 850mAh","mass_g":107}, component="k3").
 Read the reply: material_key and engineering_material_set say whether an engineering
 identity was stored; material_registry_resolved=false with a warning means the designation
-is stored but the registry has no property row (analysis needs explicit properties), and a
-name with only a visual preset changes appearance but NOT the document material. Tell the
-user before substituting another grade.
+is stored but the registry has no property row (analysis needs explicit properties). A
+designation the registry lacks is refused with the nearest registry names: pick one only if
+it is genuinely that grade, else pass its datasheet as a custom material (below). Only look
+words (black, wood, plastic, ...) change appearance without a document material. Tell the
+user before substituting another grade. Sheet-metal rows: 5052-H32, 5083-H111, 3003-H14,
+6061-T6, 304 and 316 stainless sheet, CRS (A1008/1008), galvanized (A653 SS33), C110, C260.
 Inside add_features the op reads `key`, not `material`:
   {"op":"set_material","key":"<material_key>"} or with "id":"b2" for one body.
-measure_part weighs each body with its applied material; FEA tools take their own
-material input. The table below is typical values for early sizing, not a datasheet.
+Give every part you build a material for its function as soon as it has a solid: a new
+part only carries a placeholder 6061, reported as material_unset by add_features, save_part
+and measure_part (on an assembly: components_without_material). The material also sets the
+look by itself (aluminium bright metallic, steel darker, stainless lighter, brass gold,
+FR-4 green, carbon fibre near-black satin, TPU/rubber black, nylon off-white, PLA light,
+wood tan, glass pale glossy), so parts and assemblies render true colours in the viewport
+and render_part with no colour call. An explicit colour on a body wins and is kept when its
+material changes; set_material({"color": None}, body=...) returns it to the material look. Common hobby/engineering rows include PETG-CF, PAHT-CF (CF nylon),
+FR-4 (PCB), carbon fiber plate (quasi-isotropic sheet), TPU and LiPo (effective pack density).
+A bought-part stand-in (motor, battery, board) takes a CUSTOM material with its catalog mass:
+  set_material({"name":"LiPo 4S 850mAh", "mass_g":107, "color":[0.1,0.1,0.11]})
+The density is derived from the modelled volume, the key is self-describing (it survives
+save, reopen and assemblies), and measure_part warns if the geometry later stops weighing
+that mass. Add "E_mpa","nu","yield_mpa" (all three) for a custom material FEA may solve; a
+density-only material is refused by FEA. measure_part's mass.mass_known is false whenever a
+density is a fallback (no material, placeholder, or a key with no density): do not report
+that mass as the part's. A body or component with no material density is NOT weighed (no
+steel is assumed): mass.unweighed and warnings name it, mass.mass_complete is false, and
+mass_g covers the rest; give it a material (component= on an assembly) and measure again. measure_part weighs each body with its applied material; run_fea_* without
+material= solve with it (the result's interpreted notes name it), so pass material= only to
+compare an alternative. The table below is typical values for early sizing, not a datasheet.
 """
 
 # Topic aliases that resolve to a per-feature cheatsheet file (shared/cheatsheets/<name>.md).
@@ -1861,8 +2052,7 @@ def cad_guide_text(topic: str = "") -> str:
                  "sketch_probe"):
         topic = "sketch"
     if not topic:
-        avail = _cheatsheet_names()
-        return (
+        head = (
             "CAD GUIDE TOPICS — choose cad_guide(topic=...) for focused guidance.\n"
             "Modeling: edit_part, feature_history (insertion, reorder, rollback), model_history, "
             "add_features (complete mutation reference), spur_gear (ready-made involute teeth), assembly, asm_edit_component "
@@ -1875,8 +2065,12 @@ def cad_guide_text(topic: str = "") -> str:
             "code_compliance, design_review.\n"
             "Workflow: eval_helper, narration, deliverables, requirements, dag, interaction, sourcing, "
             "cost, spec, doc_diff, plm.\n"
-            "Feature cheatsheets: " + ", ".join(avail) + "."
         )
+        # A cheatsheet whose name is already a topic above is reached by that
+        # same name, so listing it twice only lengthens the index.
+        listed = set(re.findall(r"[a-z0-9_]+", head))
+        extra = [name for name in _cheatsheet_names() if name not in listed]
+        return head + "Feature cheatsheets: " + ", ".join(extra) + "."
     if topic == "scan_reference":
         return (
             "SCAN REFERENCE — embed the measured surface in an existing part without making "
@@ -2065,6 +2259,11 @@ def cad_guide_text(topic: str = "") -> str:
             "Read both faces of each ply in local 1,2,12 axes. Utilization >=1 reaches a "
             "maximum-stress limit. This section screen excludes delamination, buckling, "
             "stress concentrations and progressive failure. Never use isotropic CFRP as proof.\n"
+            "For solid FEA deflection of a cut carbon plate whose laminate is unknown, "
+            "material='quasi-isotropic carbon epoxy' (cfrp_quasi_iso_ud55_clt) is the in-plane "
+            "equivalent of a [0/+45/-45/90]s stack of ud_carbon_epoxy_55: E 50.3 GPa, nu 0.31, "
+            "first-ply failure 219 MPa. Bending stiffness depends on ply order; state the "
+            "assumption and confirm against the supplier.\n"
             "Optional panel uses per-edge trim and flange beyond trim. For wet_layup or "
             "infusion also give dry_g_m2 per ply and panel.resin (compatible mixed system "
             "search term). Pair peak_c with tool_limit_c and tool_cte_ppm_k with tool_delta_c "
@@ -2128,7 +2327,9 @@ def cad_guide_text(topic: str = "") -> str:
             "Find the requested native file in the selected workspace; list_parts() identifies "
             "open documents. import_part(path) attaches to the live document or binds "
             "the native file, preserving feature IDs and history. Use copy=True for an "
-            "independent document. Use the returned doc_id explicitly.\n"
+            "independent scratch copy (e.g. a variant for a study): it is never saved into "
+            "the workspace automatically, save_part(path=...) keeps it and close_part "
+            "discards it. Use the returned doc_id explicitly.\n"
             "Live turns retain opened, attached or read documents between tool calls. "
             "A doc_not_found may provide an exact import_part(path=..., resume=True) for a "
             "verified saved file; otherwise check recover_parts(all=True) before reopening "
@@ -2217,6 +2418,7 @@ def cad_guide_text(topic: str = "") -> str:
         )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
+                 "autoroute", "ecad_autoroute", "routing",
                  "ecad_set_board_specs", "ecad_set_net_class", "impedance", "stackup"):
         return (
             "ECAD / KICAD WORKFLOW\n"
@@ -2227,22 +2429,60 @@ def cad_guide_text(topic: str = "") -> str:
             "ecad_new_schematic or ecad_new_pcb. Use ecad_kicad_status() to inspect "
             "the installation and ecad_find_footprint(query='', limit=30) to find "
             "installed footprints. Respect KiCad locks and external-change conflicts.\n"
-            "describe_board, render_board_ascii, render_schematic_ascii, "
-            "apply_ascii_edits, ecad_thermal_handoff, ecad_airflow_handoff and "
+            "describe_board, ecad_thermal_handoff, ecad_airflow_handoff and "
             "ecad_vibe_check accept a KiCad file path as doc_id as well as a "
-            "bound session id; accepted ASCII edits persist to the file.\n"
+            "bound session id; accepted ASCII edits persist to the file. Check "
+            "board_readback and schematic_readback for findings. "
+            "render_part(doc_id=<board id or .kicad_pcb path>) draws the board (top, "
+            "bottom, 3D iso and all copper; view='top'|'bottom'|'iso'|'copper' for one "
+            "view; unfilled pours hatched) without KiCad; ecad_plot plots a schematic.\n"
             "board_from_schematic and ecad_make_board create the sibling KiCad "
             "board by default; if it exists, open it with ecad_open and use "
             "ecad_update_from_sch. pcb_name or pcb_path selects a separate "
             "board without overwriting an existing file.\n"
-            "ecad_run_erc and ecad_run_drc use KiCad's authoritative checks; "
-            "ecad_export, ecad_bom, ecad_plot, netlist file export and ecad_to_3d "
-            "use kicad-cli for outputs. Schematic BOMs include MPN. Resolve conflicting "
+            "ecad_run_erc and ecad_run_drc use KiCad's authoritative checks when KiCad 10 "
+            "is installed; ecad_export, ecad_bom, ecad_plot and netlist file export use "
+            "kicad-cli for outputs.\n"
+            "WITHOUT KICAD (the web app, a fresh install) the board work still completes: "
+            "ecad_run_drc / ecad_run_erc run Chudware's native checks (source:'native'; "
+            "pour violations there mean the fill is older than the copper, so run "
+            "ecad_fill_zones and check again); ecad_fill_zones pours natively, KiCad-file "
+            "zones included (a warning says so); ecad_to_3d builds the board natively "
+            "(engine:'native': outline with cutouts, drilled holes, one coloured box per "
+            "component named by ref) and opens it as a part; render_part shows it. Gerber, "
+            "drill, BOM and placement files need KiCad: ecad_export says so and the saved "
+            ".kicad_pcb goes to the fab's KiCad importer.\n"
+            "HAND ROUTES: ecad_route_pad_to_pad keeps the DRC clearance to every other net's "
+            "pads, tracks and vias, the board edge and hole spacing. It uses a straight track "
+            "when that clears (mode:'straight'), else routes around the copper in the way, "
+            "through vias where one fits (mode:'routed'; allow_vias=False stays on one layer); "
+            "via_at pins the via and is checked (mode:'manual'). When nothing clears it adds "
+            "nothing and lists `blockers` (item, ref/pad or track, net, layer, position, gap vs "
+            "required). Other nets' pours are not obstacles: refill them afterwards.\n"
+            "Schematic BOMs include MPN. Resolve conflicting "
             "MPN fields on a symbol before export and verify blank part numbers before "
             "ordering. A board without a sibling schematic gives a position list. "
             "Chudware retains circuit and bus simulation, "
             "autorouting, placement, AI design and engineering analyses. "
             "Recovery snapshots count toward the time budget for routing and simulation. "
+            "PLACEMENT: ecad_autoplace and board_from_schematic seat every part clear of the "
+            "others' courtyards as it sits (turned or flipped), keeping through-hole parts "
+            "and mounting holes on both sides; the placement report's off_board names parts the board "
+            "had no room for and fill gives the courtyard share of each side: above ~60% "
+            "enlarge the outline before routing. A footprint edit that lands a part on "
+            "another returns a 'now overlaps' warning naming both, and DRC reports "
+            "courtyard_overlap: move one apart, as an overlap can never be routed.\n"
+            "AUTOROUTE: place parts and add pours (ecad_add_zone) first, then "
+            "ecad_autoroute(clear_existing=True). Pour nets (GND) are stitched to their pour "
+            "with a short track and via instead of being routed as traces; power nets "
+            "(VIN, +5V, VBUS, ...) get power_width (0.4 mm) where it fits; *_DP/*_DN and "
+            "*_P/*_N pairs route coupled. time_budget_s (default 20) bounds a run and "
+            "timed_out reports a cut-short run. failed_detail names each failed net's reason: "
+            "pad_unreachable (try a finer pitch), blocked (move parts or the outline), "
+            "congested (spread parts, more ripup_passes), placement (a pad overlaps another "
+            "net's copper: move the part) or time_budget. Only one autoroute "
+            "runs per board: a second call is refused with code busy, so never launch "
+            "parallel variants of one board; poll get_job(job_id) instead. "
             "If status is 'running', poll get_job(job_id) until completion before "
             "editing the board or starting the operation again. "
             "ecad_simulate defaults to netlist_source='native'; select "
@@ -2577,26 +2817,42 @@ def cad_guide_text(topic: str = "") -> str:
         )
     if topic in ("bug_reports", "bug_report", "submit_bug_report"):
         return (
-            "BUG REPORTS — submit_bug_report(title, summary, context?, severity?)\n\n"
+            "BUG REPORTS — submit_bug_report(title, summary, context?, severity?, github?)\n\n"
             "Only for OUR bugs: a schema-conformant call still fails, a crash, an unknown\n"
             "method, a result that contradicts the model. Never for ordinary errors you fix by\n"
             "correcting the call. Title: the broken thing ('add_features loft rejects closed\n"
             "profiles'). Summary: what you called, what happened (exact error), what you expected.\n"
             "Recent failed tool calls are attached automatically; do not paste payloads.\n\n"
-            "The report is saved locally (path) and, when this machine has a gh login or a\n"
-            "GitHub token, filed on the Chudware issue tracker: github.url is the issue (a\n"
-            "matching open issue gets a comment, action='commented'). Tell the user the link.\n"
-            "github.ok:false with reason no_credentials, disabled, offline_mode, web_demo or\n"
-            "rate_limited (5 per session) means the report stayed local; that is fine, carry on.\n"
+            "The report is always saved locally (path). With a gh login or GitHub token on this\n"
+            "machine it can also be filed PUBLICLY on the Chudware issue tracker, but only with\n"
+            "the user's consent (agent.bug_reports_github: unset = ask once, true = always,\n"
+            "false = never; Settings > AI > Tools > Bug reports). In the in-app chat the tool\n"
+            "asks the user itself (Always / Not now / Never). Elsewhere it returns\n"
+            "github.reason='needs_consent' (with github.account, the GitHub login): ask the user,\n"
+            "then call again with the SAME title and github='always' (file and remember),\n"
+            "'once' (file just this one) or 'never' (remember: stay local). Never pick for them.\n"
+            "github.url is the issue (a matching open issue gets a comment, action='commented').\n"
+            "Never ask the user about filing before calling it (ask_user refuses such a\n"
+            "question): the tool settles it, and where filing is unavailable (web demo, no\n"
+            "GitHub login, offline) or already decided the report simply stays local. Call it\n"
+            "after your other work, so any consent question comes at the end of the turn.\n"
+            "Tell the user the link. github.ok:false with reason not_now, declined, disabled,\n"
+            "no_credentials, offline_mode, web_demo or rate_limited (5 per session) means the\n"
+            "report stayed local; that is fine, carry on.\n"
             "Same title twice in a session returns duplicate:true without filing again.\n"
             "After reporting, work around the problem; do not wait for a fix."
         )
     if topic in ("interaction", "elicitation", "ask_user", "clarify", "questions"):
         return (
             "INTERACTION / ELICITATION — the single ask_user seam (contracts/interaction.md)\n\n"
-            "Tool: ask_user(questions, scope?)\n\n"
+            "Tool: ask_user(questions, scope?, blocking?)\n\n"
             "  Pass questions as a native array of objects. JSON-encoded arrays/objects\n"
-            "  are also decoded; an ordinary string becomes one free-text question.\n\n"
+            "  are also decoded; an ordinary string becomes one free-text question. Never\n"
+            "  call it with an empty list or placeholder text: that is an error, not a form.\n"
+            "  Never call it without at least one concrete question; if there is nothing\n"
+            "  to ask, proceed.\n"
+            "  blocking=false records the questions, returns their suggested defaults at\n"
+            "  once and shows no form; mention the open questions in your final message.\n\n"
             "  DO NOT ask by default. Prefer a typed suggested default + required:false, or\n"
             "  skip the tool and record an assumption. Ask only when the answer changes the\n"
             "  build (fit-critical dim, process branch, design option, which feature to edit).\n\n"
@@ -2673,6 +2929,10 @@ def cad_guide_text(topic: str = "") -> str:
             "       prepares a user upload. No price is received until the supplier quotes.\n"
             "       part_search(quantity=25, vendors='pololu', query='2993') selects a catalog tier.\n"
             "       Check currency, price_breaks, stock and ext_price before comparing.\n"
+            "       price is per piece: a pack offer adds price_basis='pack', pack_qty,\n"
+            "       pack_price and packs (ext_price buys whole packs). price_basis='unknown'\n"
+            "       keeps listed_price only: never quote it as a unit price. price_stale=true\n"
+            "       (price_age_s over an hour) means confirm on the product page.\n"
             "       cam_cost_estimate for made-part cost seeds.\n\n"
             "VENDOR LOGIN ETIQUETTE:\n"
             "  vendors_health(sites?) runs a canary search per adapter and reports\n"
@@ -3379,8 +3639,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  (Editing later: change a length constraint via edit_feature \u2014 the path\n"
             "   re-solves and the sweep follows parametrically.)\n\n"
             "\u2500\u2500 2D SKETCH PREVIEW \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\n"
-            "  render_sketch(sketch)            multi-view PNG + health caption (2D sketches;\n"
-            "                                   falls back to a wireframe pre-extrude).\n"
+            "  render_sketch(sketch)            sketch-plane PNG with ids, scale and solver status.\n"
+            "                                   Named views show the surrounding solid.\n"
             "  sketch_preview_text(sketch)      no-vision text: plane/entities/constraints/\n"
             "                                   DOF/regions + health schedule (2D).\n"
             "  doc_sketch_contact_sheet()       whole-doc render + health table covering\n"
@@ -3591,6 +3851,8 @@ def cad_guide_text(topic: str = "") -> str:
             "     ok (the check completed), clear (the verdict: no interference),\n"
             "     interferences[{a,b,volume,overlap_volume_mm3,overlap_bbox}],\n"
             "     clearances[{a,b,distance}], contacts, parts[{name,bbox,volume}].\n"
+            "     clearance_mode='threshold' rows carry distance_lower_bound_mm only when\n"
+            "     the bound is positive; otherwise distance_status='not_measured'.\n"
             "     A pair with method=fallback_fuzzy_* has approximate=true and reports\n"
             "     fuzzy_tolerance_mm: its overlap classification/volume are approximate.\n"
             "     fallback_extrema_disjoint marks positive-distance evidence for a\n"

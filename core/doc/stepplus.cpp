@@ -25,11 +25,13 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include "util/sha256.h"
 
@@ -38,6 +40,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <bcrypt.h>
 #  include <io.h>
 #  include <fcntl.h>
 #  include "../../services/ipc/ipc_private.h"
@@ -48,6 +51,7 @@
 #  include <unistd.h>
 #endif
 
+#include <BRep_Builder.hxx>
 #include <BinTools.hxx>
 #include <BinTools_FormatVersion.hxx>
 #include <DESTEP_Parameters.hxx>
@@ -60,7 +64,9 @@
 #include <XSControl_TransferWriter.hxx>
 #include <XSControl_WorkSession.hxx>
 #include <TopAbs.hxx>
+#include <TopAbs_Orientation.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopoDS_Compound.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
 
 #include <miniz.h>
@@ -242,6 +248,37 @@ std::string provenance_mac(const json& manifest) {
     util::Sha256 oh;
     oh.update(outer.data(), outer.size()); oh.update(digest.data(), digest.size());
     return oh.finish_hex();
+}
+
+// On Windows the system provider can accelerate the large geometry payloads
+// even on CPUs without SHA instructions. Open it only for a substantial member,
+// and use the portable implementation on any provider failure.
+std::string cache_member_sha256(const std::string& bytes) {
+#if defined(_WIN32)
+    if (bytes.size() >= 16384 && bytes.size() <= std::numeric_limits<ULONG>::max()) {
+        BCRYPT_ALG_HANDLE provider = nullptr;
+        BCRYPT_HASH_HANDLE hash = nullptr;
+        std::array<uint8_t, 32> digest{};
+        const bool ok =
+            BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
+            BCryptCreateHash(provider, &hash, nullptr, 0, nullptr, 0, 0) >= 0 &&
+            BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
+                           static_cast<ULONG>(bytes.size()), 0) >= 0 &&
+            BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
+        if (hash) BCryptDestroyHash(hash);
+        if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+        if (ok) {
+            constexpr char hex[] = "0123456789abcdef";
+            std::string result(64, '0');
+            for (size_t i = 0; i < digest.size(); ++i) {
+                result[i * 2] = hex[digest[i] >> 4];
+                result[i * 2 + 1] = hex[digest[i] & 15];
+            }
+            return result;
+        }
+    }
+#endif
+    return util::sha256_hex(bytes);
 }
 
 json cache_manifest(const std::string& doc_hash) {
@@ -576,7 +613,7 @@ bool stepplus_cache_verified(const json& doc,
         for (const auto& [name, bytes] : entries) {
             if (!is_geometry_cache(name)) continue;
             if (component_only && name != "cache.json" && name != "cache.brep") continue;
-            if (manifest.at("members").at(name) != util::sha256_hex(bytes)) return false;
+            if (manifest.at("members").at(name) != cache_member_sha256(bytes)) return false;
             ++checked;
         }
         if (checked == 0 || (component_only &&
@@ -782,7 +819,7 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
                             (name.rfind("studies/", 0) == 0 && name.find("/results.") != std::string::npos);
         add(name, data, /*stored=*/stored);
         if (owns_geometry_step && is_geometry_cache(name))
-            manifest["members"][name] = util::sha256_hex(data);
+            manifest["members"][name] = cache_member_sha256(data);
     }
     if (owns_geometry_step && !manifest["members"].empty()) {
         std::string provenance;
@@ -991,8 +1028,12 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
         io_error(std::string("doc_open: bad document.json: ") + e.what());
     }
     if (owns_geometry_step && native_policy::rooted()) {
-        const std::string base =
+        // A file outside the workspace is the daemon's own recovery snapshot, whose
+        // references stay relative to the original file's folder: they must still be
+        // workspace-relative and stay inside the workspace.
+        const std::string folder =
             native_policy::path_utf8(std::filesystem::absolute(native_path).parent_path());
+        const std::string base = native_policy::inside_root(folder) ? folder : std::string();
         try {
             if (result.doc.contains("components") && result.doc["components"].is_array())
                 for (const auto& component : result.doc["components"])
@@ -1746,8 +1787,39 @@ std::vector<TopoDS_Shape> brep_cache_decode(const std::string& blob) {
     return bodies;
 }
 
+void SavedBuildMember::remember(const std::string& data) {
+    sha256 = cache_member_sha256(data);
+    bytes = data.size();
+}
+
+std::string SavedBuildMember::read_matching(const std::string& path, const char* name) const {
+    if (!bytes || sha256.empty()) return {};
+    try {
+        NativeArchiveReader reader;
+        if (!reader.open(std::filesystem::u8path(path))) return {};
+        auto& zip = reader.zip;
+        const int index = mz_zip_reader_locate_file(&zip, name, nullptr, MZ_ZIP_FLAG_CASE_SENSITIVE);
+        if (index < 0) return {};
+        const auto i = static_cast<mz_uint>(index);
+        mz_zip_archive_file_stat stat{};
+        if (!mz_zip_reader_file_stat(&zip, i, &stat) || stat.m_is_directory ||
+            stat.m_uncomp_size != bytes) return {};
+        // A stored checkpoint can skip the ZIP CRC pass. Always verify all
+        // extracted bytes against the digest held by this live session.
+        const mz_uint flags = stat.m_method == 0 && stat.m_comp_size == bytes
+                                ? MZ_ZIP_FLAG_COMPRESSED_DATA : 0;
+        std::string data(bytes, '\0');
+        if (!mz_zip_reader_extract_to_mem(&zip, i, data.data(), data.size(), flags) ||
+            cache_member_sha256(data) != sha256) return {};
+        return data;
+    } catch (const std::exception&) {
+        return {};  // An unreadable member never prevents a fresh export.
+    }
+}
+
 // --- geometry.step (contracts/stepplus.md §1) ---------------------------------------
-std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies) {
+std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies,
+                                         bool share_placed) {
     if (bodies.empty()) return std::string();
     try {
         chudware::init_exchange_translators();
@@ -1779,12 +1851,53 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
         // Rebuild the model's entity graph once, after the last transfer. Asking for it on
         // every transfer made an N-solid save O(N^2): a 3000-solid rover assembly spent
         // >95% of a 15+ minute save in Interface_Graph::Evaluate.
-        for (std::size_t i = 0; i < units.size(); ++i) {
-            const StepUnit unit = step_unit(units[i]);
-            params.WriteSurfaceCurMode = unit.pcurves;
-            if (writer.Transfer(unit.shape, STEPControl_AsIs, params, i + 1 == units.size()) !=
-                IFSelect_RetDone)
-                return std::string();
+        StepUnits step_units;
+        // An assembly places one solid many times: the same TShape under another Location.
+        // Transferred one by one, every placement repeats the solid's whole geometry (71 MB
+        // for 1000 components of three parts). As the children of one compound written as a
+        // STEP assembly, the solid is written once and each placement is a usage of it with
+        // its own transform, which is how every CAD system exchanges an assembly. OCCT keys
+        // that sharing on the TShape alone, so a solid placed both forward and reversed
+        // keeps the one-by-one form, as does a set in which nothing repeats.
+        bool shared = false;
+        if (share_placed) {
+            std::map<const void*, std::pair<TopAbs_Orientation, int>> seen;
+            bool mixed = false;
+            for (const TopoDS_Shape& unit : units) {
+                auto [it, fresh] = seen.emplace(unit.TShape().get(),
+                                                std::make_pair(unit.Orientation(), 0));
+                mixed = mixed || it->second.first != unit.Orientation();
+                shared = shared || ++it->second.second > 1;
+            }
+            shared = shared && !mixed;
+        }
+        if (shared) {
+            // One assembly per parametric-curve setting (it is a per-transfer parameter).
+            TopoDS_Compound groups[2];
+            bool used[2] = {false, false};
+            BRep_Builder builder;
+            for (TopoDS_Compound& group : groups) builder.MakeCompound(group);
+            for (const TopoDS_Shape& placed : units) {
+                const StepUnit unit = step_units.get(placed);
+                builder.Add(groups[unit.pcurves ? 1 : 0], unit.shape);
+                used[unit.pcurves ? 1 : 0] = true;
+            }
+            params.WriteAssembly = DESTEP_Parameters::WriteMode_Assembly_On;
+            for (int g = 0; g < 2; ++g) {
+                if (!used[g]) continue;
+                params.WriteSurfaceCurMode = g == 1;
+                if (writer.Transfer(groups[g], STEPControl_AsIs, params,
+                                    g == 1 || !used[1]) != IFSelect_RetDone)
+                    return std::string();
+            }
+        } else {
+            for (std::size_t i = 0; i < units.size(); ++i) {
+                const StepUnit unit = step_units.get(units[i]);
+                params.WriteSurfaceCurMode = unit.pcurves;
+                if (writer.Transfer(unit.shape, STEPControl_AsIs, params,
+                                    i + 1 == units.size()) != IFSelect_RetDone)
+                    return std::string();
+            }
         }
         std::ostringstream os(std::ios::binary);
         if (writer.WriteStream(os) != IFSelect_RetDone) return std::string();
@@ -1873,10 +1986,13 @@ std::string stepplus_cache_engine_key() {
     // Earlier sheets could be twisted or taken from an unrelated solid.
     // /33 builds exact planar patches and checks the selected boundary before
     // fitting. Older caches can include invented edges or a partial patch.
+    // /34 the fillet search is bounded by probes, not elapsed time: an older snapshot built on
+    // a loaded machine can hold a smaller radius chosen because a run-off build ran out of
+    // time, and its fillet correction.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/33";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/34";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else
@@ -2079,7 +2195,7 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
         const bool stored = is_optional_cache(name) || name == "cache.ckpt" ||
                             (is_geometry_cache(name) && data.size() > kMaxEntryExpandedBytes);
         if (!add(name, data, stored)) return abandon("io_error: cannot add entry '" + name + "'");
-        if (is_geometry_cache(name)) manifest["members"][name] = util::sha256_hex(data);
+        if (is_geometry_cache(name)) manifest["members"][name] = cache_member_sha256(data);
         out.entries.push_back(name);
     }
     if (!manifest["members"].empty()) {

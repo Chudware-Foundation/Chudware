@@ -749,18 +749,14 @@ def _doc_new_scope() -> dict:
     return {"project_dir": project} if project else {}
 
 # ---------------------------------------------------------------------------
-# Version-series resolution — "the next version" is a REVISION, not a new part.
+# Version series — the open EARLIER VERSION of a requested name.
 # ---------------------------------------------------------------------------
-# Live 2026-08-05: one holster request left NINE documents open at once —
-# ruger_lcp_iwb_holster_v3 … _v11, each 2-6 features, each a successive iteration of
-# the SAME design. new_part's resume contract is keyed on the NAME, so it only catches
-# a model that asks for the same name twice; a model that bumps a version suffix every
-# iteration sails straight past it and mints. Each mint then costs a tab, a .step+ in
-# the user's project folder, its own AI-VC delta chain (services/plm/ai_vc.py keys the
-# chain by doc_id), its own auto-registered PLM item (services/plm/vault.py
-# _explode_project_into_shadow registers every *.step+ it finds under the project as a
-# fresh item), and — because nothing closes mission docs — its own row in the next
-# launch's "Recover unsaved parts?" prompt.
+# new_part/new_assembly mint a version-bumped name ("holster_v4") as the new document
+# the caller asked for, and name the open earlier version ("holster_v3") in the reply.
+# Live 2026-08-05 one holster request left NINE tabs (_v3 … _v11) when a model bumped
+# the name every iteration; live 2026-12-17 the opposite rule silently resumed the
+# user's imported "quadcopter_3p5in" when they asked for a new "_v2" file. Pointing at
+# the earlier version lets the caller decide which one it meant.
 #
 # A trailing EXPLICIT version token is an unambiguous statement of "version N of the
 # thing I already have". A trailing bare NUMBER is not (PN-1235 is a different part from
@@ -794,34 +790,15 @@ def _version_series_base(name: Optional[str]) -> str:
     return base if base != n else ""
 
 
-def _strip_version_suffix(name: str) -> str:
-    """Return the one-document mint name, with any explicit version token removed.
-
-    One design is one document: leaving a version token in the mint name creates a
-    second tab, a second .step+ file, a second vault item, and a recovery row, so the
-    mint name is always the series base and the revision lives in PLM.
-
-    This deliberately carries the shared version regex's known false-positive class:
-    a genuine designator such as ``Intake_Manifold_V8`` is minted as
-    ``Intake_Manifold``. That tradeoff is accepted rather than forking a second
-    definition of "version token"; the tool reply reports the normalization so the
-    caller can see it. This only normalizes new document names, never a save path or
-    an existing document/file.
-    """
-    return _version_series_base(name) or (name or "").strip()
-
-
 def _docs_in_version_series(docs: list, name: str, kind: str = "part") -> list:
     """Open, non-empty `kind` docs that are an EARLIER VERSION of `name`.
 
     Membership is base-to-base, so "holster", "holster_v3", "holster-rev C",
     and "holster_revD_final5" are one series. Excluded deliberately:
       * the exact name asked for — that is the engine's own resume_if_open path, decided
-        under its mint lock, and second-guessing it here reintroduces the unlocked
-        check-then-mint race that produced three tabs for one part (run-42508173312214);
+        under its mint lock;
       * a different `kind` — a part is never a version of an assembly;
-      * EMPTY siblings — a zero-content leftover is not the design. Resuming one would
-        hand the model an empty document while its real work sat in another tab;
+      * EMPTY siblings — a zero-content leftover is not the design;
         _discard_unbuilt_orphans closes those instead.
     """
     base = _version_series_base(name)
@@ -2235,6 +2212,34 @@ def _is_recovery_path(path: str) -> bool:
     return any(resolved.is_relative_to(root.resolve()) for root in roots)
 
 
+# Scratch copies (import_part(copy=True), e.g. a variant to try an FEA setup on) never
+# get a harness-chosen file in the user's workspace: live 2026-12-17 (web demo) each one
+# left a stray .step+ in /work. Keyed by trusted owner, like every other per-doc registry.
+_SCRATCH_DOCS: set = set()
+
+
+def _scratch_key(doc_id: str) -> tuple:
+    try:
+        owner = owner_key()
+    except Exception:  # noqa: BLE001 — a missing cell envelope is checked elsewhere
+        owner = None
+    return owner, doc_id
+
+
+def mark_scratch_doc(doc_id: Optional[str]) -> None:
+    if doc_id:
+        _SCRATCH_DOCS.add(_scratch_key(doc_id))
+
+
+def forget_scratch_doc(doc_id: Optional[str]) -> None:
+    if doc_id:
+        _SCRATCH_DOCS.discard(_scratch_key(doc_id))
+
+
+def is_scratch_doc(doc_id: Optional[str]) -> bool:
+    return bool(doc_id) and _scratch_key(doc_id) in _SCRATCH_DOCS
+
+
 def _project_save(doc_id: Optional[str], name: Optional[str] = None) -> Optional[str]:
     """Refresh the doc's real native deliverable, or choose its first project path.
 
@@ -2266,6 +2271,10 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
                         detail={"doc_id": doc_id})
     current = _native_deliverable_path(entry)
     chosen_by_harness = False
+    if not current and is_scratch_doc(doc_id):
+        raise CoreError("Scratch copy: not saved into the workspace. save_part(path=...) keeps "
+                        "it; close_part discards it.", code="scratch_not_persisted",
+                        detail={"doc_id": doc_id})
     if current:
         path = Path(current)
     elif root:
@@ -2324,11 +2333,40 @@ def persist_result(doc_id: str, out: dict, name: Optional[str] = None) -> None:
         out["persisted"] = True
     except Exception as exc:  # noqa: BLE001
         out["persisted"] = False
+        if getattr(exc, "code", None) == "scratch_not_persisted":
+            out["scratch"] = True
+            return
         out["persist_error"] = {
             "code": getattr(exc, "code", None) or "save_failed",
             "message": str(exc),
             "detail": getattr(exc, "detail", None),
         }
+
+
+_NO_PROJECT_NOTED: set = set()
+
+
+def note_no_project_dir(doc_id: str, out: dict) -> None:
+    """Turn persist_result's expected no_project_save_dir outcome into one plain note.
+
+    Without a project folder or a file of its own a part is not written anywhere on each
+    edit: it stays live in the engine, crash recovery snapshots it (recover_parts), and
+    save_part writes a file. That is not an error, so it is not reported as
+    persist_error on every reply; `persisted:false` stays, and the explanation is given
+    on the first such reply for each document. Any other persistence failure is left
+    exactly as persist_result reported it."""
+    if (out.get("persist_error") or {}).get("code") != "no_project_save_dir":
+        return
+    out.pop("persist_error")
+    if doc_id in _NO_PROJECT_NOTED:
+        return
+    _NO_PROJECT_NOTED.add(doc_id)
+    out["persistence_note"] = (
+        "No project folder is configured and this part has no file yet, so edits are not "
+        "written to disk automatically (persisted:false on later replies means the same). "
+        "The part stays live in the engine and crash recovery keeps it (recover_parts); "
+        'save_part(path="<absolute path>.step+") writes it to a file, after which edits '
+        "are saved there automatically.")
 
 
 # Records are keyed by trusted owner, turn, and canonical workspace. A sequence
@@ -2536,6 +2574,10 @@ def forget_touched_doc(doc_id: str, run_id=None) -> None:
     with _TOUCHED_LOCK:
         records = _TOUCHED_DOCS.get(_touch_scope(run_id), {})
         records.pop(doc_id, None)
+    # A persistent worker may not render another document for hours.
+    # Release the closed document's geometry as soon as it is forgotten.
+    for cache in (_MESH_CACHE, _TOPO_CACHE, _FACE_CLOUD_CACHE):
+        cache.pop(doc_id, None)
 
 
 def rollback_hidden_features(tree: Any) -> list[str]:
@@ -2788,6 +2830,9 @@ def save_touched_docs(run_id=None) -> dict:
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "code", None) == "human_dirty":
                 out["skipped_human_edits"].append(item)
+            elif getattr(exc, "code", None) == "scratch_not_persisted":
+                out["skipped"].append({**item, "reason": "scratch"})
+                retire(did)
             else:
                 code = getattr(exc, "code", None) or "save_failed"
                 if code in ("document_not_found", "doc_not_found", "not_found"):
@@ -3766,6 +3811,8 @@ def _ensure_materials() -> None:
 _MATERIAL_GENERIC_WORDS = frozenset({
     "steel", "stainless", "aluminum", "aluminium", "alu", "al", "titanium", "ti",
     "brass", "plastic", "metal", "alloy", "filament",
+    # What a stand-in is, not what it is made of: "fr4 pcb", "lipo battery pack".
+    "pcb", "board", "battery", "pack", "cell", "pouch", "laminate",
 })
 
 # Designations that name EXACTLY the same alloy as a registry row but that the registry's
@@ -3796,9 +3843,6 @@ _MATERIAL_SAME_ALLOY = {
 # All property values are public-handbook nominals (ASM Metals Reference / ASTM grade
 # minimums), the same provenance class as core/data/materials/registry.json.
 _MATERIAL_NOT_MODELLED = {
-    "316": ("Stainless 316", "stainless (304)", "316 yields 290 MPa vs 304's 215 MPa",
-            "{'E_mpa': 193000, 'nu': 0.30, 'density_g_cm3': 8.0, 'yield_mpa': 290, "
-            "'ultimate_mpa': 580}"),
     "316l": ("Stainless 316L", "stainless (304)", "316L yields 170 MPa vs 304's 215 MPa",
              "{'E_mpa': 193000, 'nu': 0.30, 'density_g_cm3': 8.0, 'yield_mpa': 170, "
              "'ultimate_mpa': 485}"),
@@ -3871,6 +3915,66 @@ def _material_registry_record(name: str) -> Optional[dict]:
     return rec if isinstance(rec, dict) else None
 
 
+def _is_look_name(material: str) -> bool:
+    """True when a free-text name is appearance vocabulary (a preset or one of its aliases:
+    "black", "wood", "plastic", "plywood"), not an engineering designation."""
+    key = " ".join(str(material).strip().lower().split())
+    return key in _APPEARANCE_PRESETS or key in _APPEARANCE_ALIASES
+
+
+def _material_suggestions(material: str, n: int = 5) -> list:
+    """Registry names nearest to an unresolved designation, one per row, best first."""
+    import difflib  # noqa: PLC0415
+
+    path = os.environ.get("CHUDWARE_MATERIALS_REGISTRY") or str(
+        Path(__file__).resolve().parents[2] / "core" / "data" / "materials" / "registry.json")
+    try:
+        rows = json.loads(Path(path).read_text(encoding="utf-8")).get("materials") or {}
+    except (OSError, ValueError):
+        return []
+    by_norm: dict = {}
+    for key, rec in rows.items():
+        for alias in [rec.get("name"), *(rec.get("aliases") or [])]:
+            if isinstance(alias, str) and alias.strip():
+                by_norm.setdefault(_material_norm(alias), (key, alias))
+    want = _material_norm(material)
+    head = re.match(r"[a-z]*\d+", want.replace(" ", ""))
+    picks = difflib.get_close_matches(want, list(by_norm), n=4 * n, cutoff=0.5)
+    if head and len(head.group(0)) >= 2:
+        # Same alloy family first: "5754-H22" -> the 5xxx rows, "6082" -> 6061/6063.
+        h = head.group(0)
+        stem = h[0] if h.isdigit() and len(h) == 4 else (h[:-2] if len(h) > 2 else h)
+        def same_family(alias: str) -> bool:
+            m = re.match(r"[a-z]*\d+", alias.replace(" ", ""))
+            return bool(m) and m.group(0).startswith(stem) and len(m.group(0)) == len(h)
+
+        family = sorted((a for a in by_norm if same_family(a)), key=len)
+        picks = family[:2 * n] + picks
+    out: list = []
+    seen: set = set()
+    for norm in picks:
+        key, alias = by_norm[norm]
+        if key not in seen:
+            seen.add(key)
+            out.append(alias)
+        if len(out) == n:
+            break
+    return out
+
+
+def _unknown_material_error(material: str) -> str:
+    near = _material_suggestions(material)
+    return (
+        f"set_material: {material!r} is not in the engineering materials registry, so nothing "
+        "was stored (a look-only change would leave mass and FEA on the old material). "
+        + (f"Nearest registry names: {', '.join(repr(a) for a in near)}; use one only if it "
+           "is genuinely that grade. " if near else "")
+        + "Otherwise pass the datasheet values as a custom material: set_material({'name': "
+        f"{material!r}, 'density_g_cm3': ..., 'E_mpa': ..., 'nu': ..., 'yield_mpa': ..., "
+        "'color': [r, g, b]}) (stored as a self-describing 'custom:' key), or "
+        "{'color': [r, g, b]} to change only the look.")
+
+
 def _material_registry_density(key: Optional[str]) -> Optional[float]:
     """The registry density (g/cm3) behind a resolved material key, else None.
 
@@ -3885,6 +3989,284 @@ def _material_registry_density(key: Optional[str]) -> Optional[float]:
             or not math.isfinite(density) or density <= 0):
         return None
     return float(density)
+
+
+# Physical fields a set_material dict may carry to define a custom (user-supplied) material.
+_CUSTOM_MATERIAL_FIELDS = {
+    "density_g_cm3": "rho", "mass_g": "mass_g", "E_mpa": "E", "nu": "nu",
+    "yield_mpa": "yield", "ultimate_mpa": "uts",
+}
+_CUSTOM_MASS_ALIASES = ("mass_g", "mass", "catalog_mass_g", "weight_g")
+_APPEARANCE_FIELDS = ("color", "rgb", "metallic", "roughness")
+
+
+def _custom_material_spec(material: object) -> Optional[dict]:
+    """Parse a set_material dict that defines a CUSTOM material, else None (appearance only).
+
+    {"name": "LiPo 4S 850", "mass_g": 107 | "density_g_cm3": 1.95, "E_mpa"?, "nu"?,
+     "yield_mpa"?, "ultimate_mpa"?, "color"?, "metallic"?, "roughness"?}.
+    Raises ValueError for an unusable spec; never invents a property."""
+    if not isinstance(material, dict):
+        return None
+    raw = dict(material)
+    mass = None
+    for alias in _CUSTOM_MASS_ALIASES:
+        if alias in raw:
+            if mass is not None:
+                raise ValueError("set_material: give the catalog mass once, as mass_g")
+            mass = raw.pop(alias)
+    label = raw.pop("name", None)
+    if label is None:
+        label = raw.pop("label", None)
+    look = {k: raw.pop(k) for k in _APPEARANCE_FIELDS if k in raw}
+    props = _canonical_material_keys(raw)
+    unknown = [k for k in props if k not in _CUSTOM_MATERIAL_FIELDS]
+    physical = [k for k in props if k in _CUSTOM_MATERIAL_FIELDS]
+    if not physical and mass is None:
+        return None  # an appearance dict (extra keys stay ignored, as they always were)
+    if unknown:
+        raise ValueError(f"set_material: unknown custom-material field(s) {sorted(unknown)}; "
+                         f"use name, density_g_cm3 or mass_g, E_mpa, nu, yield_mpa, "
+                         f"ultimate_mpa and color/metallic/roughness")
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("set_material: a custom material needs a name, e.g. "
+                         "{'name': 'LiPo 4S 850mAh', 'mass_g': 107}")
+    clean = " ".join(re.sub(r"[;=:]", " ", label).split())[:64].strip()
+    if not clean:
+        raise ValueError("set_material: the custom material name is empty")
+    spec: dict = {"label": clean}
+    if mass is not None:
+        if "density_g_cm3" in props:
+            raise ValueError("set_material: give mass_g (catalog mass) or density_g_cm3, not "
+                             "both; the density follows from the mass and the modelled volume")
+        props["mass_g"] = mass
+    for field, value in props.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            raise ValueError(f"set_material: {field} must be a finite number, got {value!r}")
+        spec[field] = float(value)
+    stiff = [f for f in ("E_mpa", "nu", "yield_mpa") if f in spec]
+    if stiff and len(stiff) != 3:
+        raise ValueError("set_material: E_mpa, nu and yield_mpa go together (an isotropic solve "
+                         f"needs all three); got only {stiff}")
+    if "ultimate_mpa" in spec and not stiff:
+        raise ValueError("set_material: ultimate_mpa needs E_mpa, nu and yield_mpa")
+    spec["appearance"] = _resolve_appearance(look) if "color" in look or "rgb" in look else None
+    if look and spec["appearance"] is None:
+        raise ValueError("set_material: an appearance needs 'color': [r, g, b] (0..1)")
+    return spec
+
+
+def _custom_material_key(spec: dict, density: float) -> str:
+    """The self-describing custom key the engine resolves (core/materials/materials.cpp)."""
+    key = f"custom:{spec['label']};rho={density:.6g}"
+    for field, short in (("mass_g", "mass_g"), ("E_mpa", "E"), ("nu", "nu"),
+                         ("yield_mpa", "yield"), ("ultimate_mpa", "uts")):
+        if field in spec:
+            key += f";{short}={spec[field]:.6g}"
+    return key
+
+
+def _tree_material_placeholder(tree: object) -> bool:
+    """True when a PART tree still carries only the template material every new part starts
+    with (core/doc/session.cpp template_material: alu_6061 marked default) and no body
+    override: nobody chose a material, so its mass, look and FEA properties are a guess."""
+    if not isinstance(tree, dict) or tree.get("components") or tree.get("body_materials"):
+        return False
+    material = tree.get("material")
+    return isinstance(material, dict) and material.get("default") is True
+
+
+def _material_placeholder(doc_id: str) -> bool:
+    """_tree_material_placeholder for an open document; False when it cannot be read."""
+    try:
+        tree = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("tree")
+    except Exception as exc:  # noqa: BLE001
+        _reraise_transport(exc)
+        return False
+    return _tree_material_placeholder(tree)
+
+
+MATERIAL_UNSET_HINT = (
+    "no material set: the part still carries the placeholder 6061 every new part starts "
+    "with, so its mass, rendered look and FEA properties are not the real part's. Call "
+    "set_material(<name>) for what it is made of (e.g. '6061-T6', 'PETG', 'TPU', "
+    "'carbon fiber', 'A36'); it also sets the matching appearance")
+
+
+def _components_without_material(doc_id: str, limit: int = 50) -> list:
+    """Components of an open assembly whose source part never had a material chosen.
+
+    An assembly weighs each component with its source part's material key, which cannot
+    tell a chosen 6061 from the template placeholder, so the roll-up looked material-backed
+    for parts nobody gave a material. Reads each source the way the engine does: the open
+    document when one is bound to that path, else the saved .step+ document.json.
+    Subassemblies are walked (depth-limited). Returns [{component, path}] (deduplicated by
+    source path, at most `limit`); unreadable sources are skipped, never guessed."""
+    import zipfile  # noqa: PLC0415
+
+    try:
+        open_docs = {os.path.normcase(os.path.abspath(e["path"])): e["doc_id"]
+                     for e in (cb.call("doc_list", {}) or {}).get("docs", [])
+                     if isinstance(e, dict) and e.get("path") and e.get("doc_id")}
+        top = cb.call("doc_tree", {"doc_id": doc_id}) or {}
+    except Exception as exc:  # noqa: BLE001
+        _reraise_transport(exc)
+        return []
+
+    def source_tree(path: str) -> Optional[dict]:
+        live = open_docs.get(os.path.normcase(path))
+        if live:
+            try:
+                return (cb.call("doc_tree", {"doc_id": live}) or {}).get("tree")
+            except Exception as exc:  # noqa: BLE001
+                _reraise_transport(exc)
+                return None
+        try:
+            with zipfile.ZipFile(path) as archive:
+                document = json.loads(archive.read("document.json"))
+        except Exception:  # noqa: BLE001 — not a native file / unreadable: no verdict
+            return None
+        return document if isinstance(document, dict) else None
+
+    out: list = []
+    seen: set = set()
+
+    def walk(tree: object, base: Optional[str], depth: int) -> None:
+        if not isinstance(tree, dict) or depth > 4:
+            return
+        for comp in tree.get("components") or []:
+            if len(out) >= limit:
+                return
+            if not isinstance(comp, dict) or comp.get("suppressed"):
+                continue
+            src = comp.get("source") if isinstance(comp.get("source"), dict) else {}
+            raw = src.get("path")
+            if not isinstance(raw, str) or not raw:
+                continue
+            if not os.path.isabs(raw):
+                if not base:
+                    continue
+                raw = os.path.join(base, raw)
+            path = os.path.normcase(os.path.abspath(raw))
+            if path in seen:
+                continue
+            seen.add(path)
+            child = source_tree(path)
+            if not isinstance(child, dict):
+                continue
+            if child.get("components"):
+                walk(child, os.path.dirname(path), depth + 1)
+            elif _tree_material_placeholder(child):
+                out.append({"component": comp.get("name") or comp.get("id"),
+                            "path": os.path.abspath(raw)})
+
+    base = top.get("component_source_base")
+    walk(top.get("tree"), base if isinstance(base, str) and base else None, 0)
+    return out
+
+
+def _material_look(key: Optional[str]) -> Optional[dict]:
+    """The engine's default appearance for a material key (materials::appearance), else None."""
+    if not key:
+        return None
+    try:
+        look = cb.call("material_appearance", {"name": key}).get("result")
+    except Exception as exc:  # noqa: BLE001
+        _reraise_transport(exc)
+        return None
+    return look if isinstance(look, dict) and look.get("color") else None
+
+
+def _tree_body_material_key(tree: dict, body_key: str) -> Optional[str]:
+    """The material key a part body carries: its body_materials override, else the part's."""
+    for entry in ((tree.get("body_materials") or {}).get(body_key), tree.get("material")):
+        if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
+            return entry["key"]
+    return None
+
+
+def _auto_material_look(stored: object, key: Optional[str]) -> bool:
+    """True when a stored body appearance is the look an older set_material wrote for `key`
+    (it painted every material explicitly), not a look somebody chose."""
+    if not key:
+        return False
+    if isinstance(stored, list):
+        stored = {"color": stored}
+    if not isinstance(stored, dict) or not isinstance(stored.get("color"), list):
+        return False
+    looks = [_material_look(key)]
+    try:
+        looks.append(_resolve_appearance(key))
+    except ValueError:
+        pass
+    for look in looks:
+        if not isinstance(look, dict) or len(look.get("color") or []) != 3:
+            continue
+        same = all(abs(float(a) - float(b)) < 2e-3
+                   for a, b in zip(stored["color"], look["color"]))
+        for channel in ("metallic", "roughness"):
+            if stored.get(channel) is not None and look.get(channel) is not None:
+                same = same and abs(float(stored[channel]) - float(look[channel])) < 2e-3
+        if same:
+            return True
+    return False
+
+
+def _assembly_component(tree: dict, ref: object) -> dict:
+    """The live component of an assembly tree named by id ("k3") or name; refuses otherwise,
+    listing the components (and which have no material of their own)."""
+    comps = [c for c in (tree.get("components") or []) if isinstance(c, dict)]
+    want = str(ref).strip().lower() if ref is not None else ""
+    if want:
+        for by in ("id", "name"):
+            hits = [c for c in comps if str(c.get(by) or "").strip().lower() == want]
+            if len(hits) == 1:
+                return hits[0]
+            if len(hits) > 1:
+                raise ValueError(f"set_material: {len(hits)} components are named {ref!r}; "
+                                 f"pass the component id ({', '.join(c['id'] for c in hits)})")
+    rows = ", ".join(
+        f"{c.get('id')} ({c.get('name')}"
+        + (f", material {c['material']['key']}" if isinstance(c.get("material"), dict) else "")
+        + ")" for c in comps[:20])
+    head = (f"set_material: assembly has no component {ref!r}" if want else
+            "set_material on an assembly needs component=<id or name>: an assembly has no "
+            "material of its own")
+    raise ValueError(
+        f"{head}. A component material overrides what its source part carries for mass, "
+        "FEA and look (a plain STEP or mesh carries none); to change a part's own material, "
+        f"set it in the source part. Components: {rows or '(none)'}")
+
+
+def _assembly_appearance_id(tree: dict, component_id: str) -> str:
+    """The appearance key ("b<ordinal>") the assembly compile reads for a component: its
+    1-based position among the non-suppressed components."""
+    ordinal = 0
+    for c in tree.get("components") or []:
+        if not isinstance(c, dict) or c.get("suppressed"):
+            continue
+        ordinal += 1
+        if c.get("id") == component_id:
+            return f"b{ordinal}"
+    raise ValueError(f"set_material: component {component_id!r} is suppressed")
+
+
+def _component_volume_cm3(doc_id: str, component_id: str) -> Optional[float]:
+    """Modelled volume (cm^3) of one assembly component, from a unit-density eval_mass."""
+    mass = cb.call("eval_mass", {"doc_id": doc_id, "density_g_cm3": 1.0}) or {}
+    rows = [b for b in (mass.get("bodies") or []) if isinstance(b, dict)] or [mass]
+    total = sum(float(b.get("mass_g") or 0.0) for b in rows
+                if (b.get("component") or {}).get("id") == component_id)
+    return total or None
+
+
+def _components_without_material_warning(unset: list) -> str:
+    names = ", ".join(str(u["component"]) for u in unset[:8])
+    more = f" (+{len(unset) - 8} more)" if len(unset) > 8 else ""
+    return (f"{len(unset)} component part(s) have no material set: {names}{more}. They are "
+            "weighed, rendered and simulated as the placeholder 6061 every new part starts "
+            "with; open each source part and set_material(<name>) for what it is made of")
 
 
 def _material_registry_row(name: str) -> Optional[dict]:
@@ -4046,11 +4428,23 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
     if model == "orthotropic_plane_stress":
         raise ValueError("Directional ply data requires composite_layup or run_fea_composite with an explicit stack. "
                          "See cad_guide('composites') for loads and material conditions.")
+    if model == "laminate_incomplete":
+        raise ValueError(
+            f"Material {material!r} has constitutive_model={model!r}: the record carries no "
+            "laminate stiffness or strength, and isotropic defaults are not substituted. "
+            "Use material='quasi-isotropic carbon epoxy' (E 50.3 GPa, nu 0.31, first-ply "
+            "failure 219 MPa, derived by lamination theory from a reference carbon/epoxy "
+            "lamina; state it as an assumption), composite_layup with the real ply stack, "
+            "or material={'E_mpa':..., 'nu':..., 'yield_mpa':..., 'density_g_cm3':...} from "
+            "the plate supplier.")
     if model != "isotropic":
         raise ValueError(
             f"Material {material!r} has constitutive_model={model!r}, not a qualified "
             "isotropic FEA model. Its density may be used for mass, but missing or "
-            "directional stiffness/strength must not be replaced with isotropic defaults.")
+            "directional stiffness/strength must not be replaced with isotropic defaults. "
+            "Pass material={'E_mpa':..., 'nu':..., 'yield_mpa':..., 'density_g_cm3':...} you "
+            "chose for this part (material_get/research_material_lookup show the record's "
+            "property_basis), or use composite_layup for a laminate.")
     # F4: validate that the resolved dict has physically plausible mechanical properties.
     # A zero or missing E_mpa means the C++ will reject the study with a cryptic error;
     # catch it here with a useful message that names the offending material.
@@ -4203,7 +4597,7 @@ def _resolve_appearance(material: Union[str, dict, list, tuple]) -> dict:
 # tungsten, PEEK, concrete, ...). Illustrative only; the engineering identity is the row.
 _REGISTRY_CATEGORY_LOOKS = {
     "metal": "steel", "plastic": "plastic", "composite": "black", "ceramic": "plastic",
-    "elastomer": "rubber", "adhesive": "plastic",
+    "elastomer": "rubber", "adhesive": "plastic", "custom": "plastic",
 }
 
 
@@ -4966,19 +5360,35 @@ def _cut_axis_survivors(matches: list, clouds: list, axis) -> Optional[tuple]:
 
     a = _vnorm(axis)
     u, v = _perp_basis(a)
-    us = [_vdot(p, u) for i in lateral for p in clouds[i]]
-    vs = [_vdot(p, v) for i in lateral for p in clouds[i]]
-    if len(us) < 3:
+    # The shot planner already has packed arrays. Reduce each projection
+    # without expanding the full triangulation into Python points and floats.
+    def extent(points, direction):
+        if hasattr(points, "T"):
+            x, y, z = points.T
+            values = x * direction[0] + y * direction[1] + z * direction[2]
+            return float(values.min()), float(values.max())
+        values = [_vdot(p, direction) for p in points]
+        return min(values), max(values)
+
+    walls = [clouds[i] for i in lateral if len(clouds[i])]
+    if sum(map(len, walls)) < 3:
         return None
-    ulo, uhi, vlo, vhi = min(us), max(us), min(vs), max(vs)
+    us = [extent(points, u) for points in walls]
+    vs = [extent(points, v) for points in walls]
+    ulo, uhi = min(lo for lo, _ in us), max(hi for _, hi in us)
+    vlo, vhi = min(lo for lo, _ in vs), max(hi for _, hi in vs)
     # 2% of the footprint absorbs tessellation chord error on a curved wall.
     tol = max(1e-6, 0.02 * max(uhi - ulo, vhi - vlo, 1.0))
 
     keep = set(lateral)
     dropped = 0.0
     for i in caps:
-        inside = all(ulo - tol <= _vdot(p, u) <= uhi + tol
-                     and vlo - tol <= _vdot(p, v) <= vhi + tol for p in clouds[i])
+        if not len(clouds[i]):
+            keep.add(i)
+            continue
+        u0, u1 = extent(clouds[i], u)
+        v0, v1 = extent(clouds[i], v)
+        inside = ulo - tol <= u0 <= u1 <= uhi + tol and vlo - tol <= v0 <= v1 <= vhi + tol
         if inside:
             keep.add(i)              # the tool's own floor / counterbore shoulder
         else:
@@ -5804,7 +6214,7 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
         return cached[1]
     try:
         from services.aicm_handoff import read_handoff  # noqa: PLC0415
-        from services.sim.tessellate import read_aicm  # noqa: PLC0415
+        from services.sim.aicm_read import read_aicm  # noqa: PLC0415
     except Exception:  # noqa: BLE001
         return None
     try:
@@ -5813,19 +6223,25 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
         return None
 
     bodies = parsed.get("bodies") or []
+    vertices = sum(len(b["pos"]) for b in bodies)
+    index_type = np.int32 if vertices <= np.iinfo(np.int32).max else np.int64
     pos_parts, idx_parts, faces, edges = [], [], [], []
     vbase = 0
     tbase = 0
     last_body = 0
     for b in bodies:
         p = np.asarray(b.get("pos"), dtype=np.float64).reshape(-1, 3)
-        t = np.asarray(b.get("idx"), dtype=np.int64).reshape(-1, 3)
+        t = np.asarray(b.get("idx")).reshape(-1, 3)
         if p.size == 0 or t.size == 0:
             continue
+        if int(t.max()) >= len(p) or int(t.min()) < 0:
+            return None
         bid = int(b.get("body_id") or 0)
         last_body = max(last_body, bid)
         pos_parts.append(p)
-        idx_parts.append(t + vbase)
+        idx_parts.append(t.astype(index_type))
+        if vbase:
+            idx_parts[-1] += vbase
         for fr in (b.get("faces") or []):
             faces.append({"body": bid, "face_id": int(fr["face_id"]),
                           "first_tri": int(fr["first_tri"]) + tbase,
@@ -5844,8 +6260,8 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
     if not pos_parts:
         return None
 
-    pos = np.concatenate(pos_parts, axis=0)
-    idx = np.concatenate(idx_parts, axis=0)
+    pos = pos_parts[0] if len(pos_parts) == 1 else np.concatenate(pos_parts, axis=0)
+    idx = idx_parts[0] if len(idx_parts) == 1 else np.concatenate(idx_parts, axis=0)
     tri_face = np.full(idx.shape[0], -1, dtype=np.int32)
     for fi, fr in enumerate(faces):
         tri_face[fr["first_tri"]:fr["first_tri"] + fr["tri_count"]] = fi
@@ -6195,58 +6611,67 @@ def _mesh_depth_buffer(mesh: dict, frame: dict) -> Optional[tuple]:
     if section:
         pos, idx, tri_face = _clip_mesh_halfspace(pos, idx, tri_face, section["point"],
                                                   section["normal"])
-    S = _screen_xyz(pos, frame)
     persp = frame.get("projection") == "perspective"
-    tri_ids = np.arange(idx.shape[0])
-    if section:
-        p0, p1, p2 = pos[idx[:, 0]], pos[idx[:, 1]], pos[idx[:, 2]]
+    clip = None
+    if persp:
+        from . import cad_viewpoint as _vp  # noqa: PLC0415
+        camera = _vp.camera_space(pos, frame)
+        S = _vp.project_camera_space(camera, frame)
+        near, far = float(frame["near"]), float(frame["far"])
+        focal, cx, cy = float(frame["focal"]), float(frame["cx"]), float(frame["cy"])
+    else:
+        S = _screen_xyz(pos, frame)
+        if frame.get("clip_near") and frame.get("clip_depth") is not None:
+            clip = float(frame["clip_depth"])
+
+    # Keep only the winning depth and draw order per pixel. A mesh can contain
+    # thousands of overlapping layers even in a small preview.
+    Z = np.full((H, W), -1e30, dtype=np.float64)
+    FI = np.full((H, W), -1, dtype=np.int32)
+    first = np.full((H, W), np.iinfo(np.int64).max, dtype=np.int64)
+    batch = 1 << 16
+    for lo in range(0, idx.shape[0], batch):
+        ids = idx[lo:lo + batch]
+        face = tri_face[lo:lo + batch]
+        order = np.arange(lo, lo + len(ids), dtype=np.int64) * 8
+        if section:
+            p0, p1, p2 = (pos[ids[:, j]] for j in range(3))
+            normals = np.cross(p1 - p0, p2 - p0)
+            if persp:
+                eye = np.asarray(frame["position"], dtype=np.float64)
+                front = np.einsum("ij,ij->i", normals, eye[None, :] - p0) > 0.0
+            else:
+                front = normals @ np.asarray(frame["d"]) > 0.0
+            face = np.where(front, face, -2).astype(np.int32)
+            del p0, p1, p2, normals
         if persp:
-            eye = np.asarray(frame["position"], dtype=np.float64)
-            front = np.einsum("ij,ij->i", np.cross(p1 - p0, p2 - p0), eye[None, :] - p0) > 0.0
-        else:
-            front = np.cross(p1 - p0, p2 - p0) @ np.asarray(frame["d"]) > 0.0
-        tri_face = np.where(front, tri_face, -2).astype(np.int32)
-    clip = (float(frame["clip_depth"])
-            if not persp and frame.get("clip_near") and frame.get("clip_depth") is not None
-            else None)
-
-    order = np.arange(tri_ids.shape[0], dtype=np.int64)
-    if not persp:
-        t_idx = idx[tri_ids]
-        return (*_raster_tris(S[t_idx[:, 0]], S[t_idx[:, 1]], S[t_idx[:, 2]],
-                              tri_face[tri_ids], order * 8, W, H, clip), S)
-
-    from . import cad_viewpoint as _vp  # noqa: PLC0415
-    C = _vp.camera_space(pos, frame)
-    near, far = float(frame["near"]), float(frame["far"])
-    focal, cx, cy = float(frame["focal"]), float(frame["cx"]), float(frame["cy"])
-    t_idx = idx[tri_ids]
-    zs3 = C[t_idx, 2]
-    whole = (zs3.min(axis=1) >= near) & (zs3.max(axis=1) <= far)
-    gone = (zs3.max(axis=1) < near) | (zs3.min(axis=1) > far)
-    A, B, Cc = S[t_idx[whole, 0]], S[t_idx[whole, 1]], S[t_idx[whole, 2]]
-    face, key = tri_face[tri_ids][whole], order[whole] * 8
-    # Triangles crossing the near/far planes are clipped in camera space exactly as the engine
-    # does and fanned; the fan keeps its parent's draw order so depth ties resolve the same.
-    fan_a, fan_b, fan_c, fan_f, fan_k = [], [], [], [], []
-    for j in np.flatnonzero(~whole & ~gone).tolist():
-        poly = _vp.clip_polygon_depth([tuple(C[i]) for i in t_idx[j]], near, far)
-        if len(poly) < 3:
+            z = camera[ids, 2]
+        if not persp or np.all((z >= near) & (z <= far)):
+            _raster_tris(S[ids[:, 0]], S[ids[:, 1]], S[ids[:, 2]], face, order, Z, FI, first, clip)
             continue
-        sp = [(cx + focal * p[0] / p[2], cy - focal * p[1] / p[2], 1.0 / p[2]) for p in poly]
-        for k in range(1, len(sp) - 1):
-            fan_a.append(sp[0]); fan_b.append(sp[k]); fan_c.append(sp[k + 1])
-            fan_f.append(int(tri_face[tri_ids[j]])); fan_k.append(int(order[j]) * 8 + k)
-    if fan_a:
-        A = np.concatenate([A, np.asarray(fan_a, dtype=np.float64)])
-        B = np.concatenate([B, np.asarray(fan_b, dtype=np.float64)])
-        Cc = np.concatenate([Cc, np.asarray(fan_c, dtype=np.float64)])
-        face = np.concatenate([face, np.asarray(fan_f, dtype=face.dtype)])
-        key = np.concatenate([key, np.asarray(fan_k, dtype=np.int64)])
-    return (*_raster_tris(A, B, Cc, face, key, W, H, None), S)
+        zmin, zmax = z.min(axis=1), z.max(axis=1)
+        whole = (zmin >= near) & (zmax <= far)
+        keep = ids[whole]
+        _raster_tris(S[keep[:, 0]], S[keep[:, 1]], S[keep[:, 2]], face[whole],
+                     order[whole], Z, FI, first, None)
+        # Each clipped fan keeps its parent's position in the draw order, even
+        # though it rasterizes separately from the intact triangles.
+        fans, fan_face, fan_key = [], [], []
+        for j in np.flatnonzero(~whole & (zmax >= near) & (zmin <= far)):
+            poly = _vp.clip_polygon_depth([tuple(camera[i]) for i in ids[j]], near, far)
+            sp = [(cx + focal * x / z, cy - focal * y / z, 1.0 / z) for x, y, z in poly]
+            for k in range(1, len(sp) - 1):
+                fans.append((sp[0], sp[k], sp[k + 1]))
+                fan_face.append(face[j])
+                fan_key.append(order[j] + k)
+        if fans:
+            triangles = np.asarray(fans, dtype=np.float64)
+            _raster_tris(triangles[:, 0], triangles[:, 1], triangles[:, 2],
+                         np.asarray(fan_face), np.asarray(fan_key), Z, FI, first, None)
+    return Z, FI, S
 
 
-def _raster_tris(A, B, C, face, key, W: int, H: int, clip: Optional[float]) -> tuple:
+def _raster_tris(A, B, C, face, key, Z, FI, first, clip: Optional[float]) -> None:
     """Z-buffer screen triangles (rows of (sx, sy, depth)) into (Z, FI), vectorised.
 
     Same fill rule as the engine's span fill: pixel centres (x + 0.5, y + 0.5) whose three
@@ -6255,78 +6680,114 @@ def _raster_tris(A, B, C, face, key, W: int, H: int, clip: Optional[float]) -> t
     `key`, its draw order) keeps the pixel. Triangles are bucketed by power-of-two bounding-box
     size and evaluated in batches of at most _RASTER_BATCH_PX candidate pixels."""
     import numpy as np  # noqa: PLC0415
-    Z = np.full(H * W, -1e30, dtype=np.float64)
-    FI = np.full(H * W, -1, dtype=np.int32)
-    if A.shape[0] == 0:
-        return Z.reshape(H, W), FI.reshape(H, W)
-    xs = np.stack((A[:, 0], B[:, 0], C[:, 0]))
-    ys = np.stack((A[:, 1], B[:, 1], C[:, 1]))
-    lo_x, hi_x = xs.min(axis=0), xs.max(axis=0)
-    lo_y, hi_y = ys.min(axis=0), ys.max(axis=0)
+    if not len(A):
+        return
+    H, W = Z.shape
+    Z, FI, first = Z.ravel(), FI.ravel(), first.ravel()
+    lo_x = np.minimum(np.minimum(A[:, 0], B[:, 0]), C[:, 0])
+    hi_x = np.maximum(np.maximum(A[:, 0], B[:, 0]), C[:, 0])
+    lo_y = np.minimum(np.minimum(A[:, 1], B[:, 1]), C[:, 1])
+    hi_y = np.maximum(np.maximum(A[:, 1], B[:, 1]), C[:, 1])
     area = (B[:, 0] - A[:, 0]) * (C[:, 1] - A[:, 1]) - (C[:, 0] - A[:, 0]) * (B[:, 1] - A[:, 1])
     ok = (np.isfinite(lo_x) & np.isfinite(hi_x) & np.isfinite(lo_y) & np.isfinite(hi_y)
           & ~((hi_x < 0.0) | (lo_x > W) | (hi_y < 0.0) | (lo_y > H)) & (np.abs(area) >= 1e-9))
     sel = np.flatnonzero(ok)
-    minx = np.maximum(np.floor(lo_x[sel]), 0).astype(np.int64)
-    maxx = np.minimum(np.ceil(hi_x[sel]), W - 1).astype(np.int64)
-    miny = np.maximum(np.floor(lo_y[sel]), 0).astype(np.int64)
-    maxy = np.minimum(np.ceil(hi_y[sel]), H - 1).astype(np.int64)
+    # Pixel centres lie on the half-integer lattice. A subpixel triangle
+    # frequently covers no centre at all. Keep a small margin at exact edges.
+    half = 0.50000001
+    minx = np.maximum(np.ceil(lo_x[sel] - half), 0).astype(np.int64)
+    maxx = np.minimum(np.floor(hi_x[sel] - (1 - half)), W - 1).astype(np.int64)
+    miny = np.maximum(np.ceil(lo_y[sel] - half), 0).astype(np.int64)
+    maxy = np.minimum(np.floor(hi_y[sel] - (1 - half)), H - 1).astype(np.int64)
     keep = (maxx >= minx) & (maxy >= miny)
     sel, minx, maxx, miny, maxy = sel[keep], minx[keep], maxx[keep], miny[keep], maxy[keep]
     if sel.size == 0:
-        return Z.reshape(H, W), FI.reshape(H, W)
-    bw = np.ceil(np.log2(maxx - minx + 1)).astype(np.int64)
+        return
+    # Long, thin triangles often span an entire tile, but only cover one
+    # or two pixels per row. Shear along the edge of greatest vertical span.
+    # In x - slope*y that edge has constant abscissa, so the third vertex
+    # supplies the opposite bound. Only the candidate window changes. The
+    # original screen coordinates still decide coverage and depth.
+    width = maxx - minx + 1
+    slope = np.zeros(len(sel), dtype=np.float64)
+    left = minx.astype(np.float64)
+    tall = hi_y[sel] - lo_y[sel]
+    thin = np.flatnonzero((width > 12) & (tall > 1) &
+                          (np.abs(area[sel]) < 0.5 * width * tall) &
+                          (np.maximum(hi_x[sel], hi_y[sel]) < 1e7) &
+                          (np.minimum(lo_x[sel], lo_y[sel]) > -1e7))
+    if thin.size:
+        ix = sel[thin]
+        x = np.stack((A[ix, 0], B[ix, 0], C[ix, 0]))
+        y = np.stack((A[ix, 1], B[ix, 1], C[ix, 1]))
+        col = np.arange(len(ix))
+        lo, hi = y.argmin(axis=0), y.argmax(axis=0)
+        shear = (x[hi, col] - x[lo, col]) / tall[thin]
+        offset = x - shear * y
+        lower = offset.min(axis=0)
+        # Leave one extra pixel on either side for boundary rounding.
+        span = np.ceil(offset.max(axis=0) - lower).astype(np.int64) + 3
+        narrow = span < width[thin]
+        j = thin[narrow]
+        width[j] = span[narrow]
+        slope[j] = shear[narrow]
+        left[j] = lower[narrow] - 1
+    bw = np.ceil(np.log2(width)).astype(np.int64)
     bh = np.ceil(np.log2(maxy - miny + 1)).astype(np.int64)
     bucket = bw * 64 + bh
     by = np.argsort(bucket, kind="stable")
     starts = np.flatnonzero(np.r_[True, bucket[by][1:] != bucket[by][:-1]])
     ends = np.r_[starts[1:], by.size]
-    frag_p, frag_d, frag_k = [], [], []
     for s0, s1 in zip(starts.tolist(), ends.tolist()):
         grp = by[s0:s1]
-        gw = int((maxx[grp] - minx[grp]).max()) + 1
+        gw = int(width[grp].max())
         gh = int((maxy[grp] - miny[grp]).max()) + 1
         per = max(1, _RASTER_BATCH_PX // (gw * gh))
         ox = np.arange(gw, dtype=np.int64)[None, None, :]
-        oy = np.arange(gh, dtype=np.int64)[None, :, None]
-        for c0 in range(s0, s1, per):
-            m = by[c0:min(c0 + per, s1)]
-            t = sel[m]
-            px = minx[m][:, None, None] + ox
-            py = miny[m][:, None, None] + oy
-            fx = px.astype(np.float64) + 0.5
-            fy = py.astype(np.float64) + 0.5
-            s0x, s0y, s0z = (A[t, k][:, None, None] for k in range(3))
-            s1x, s1y, s1z = (B[t, k][:, None, None] for k in range(3))
-            s2x, s2y, s2z = (C[t, k][:, None, None] for k in range(3))
-            ar = area[t][:, None, None]
-            a0 = ((s1x - fx) * (s2y - fy) - (s2x - fx) * (s1y - fy)) / ar
-            a1 = ((s2x - fx) * (s0y - fy) - (s0x - fx) * (s2y - fy)) / ar
-            a2 = 1.0 - a0 - a1
-            inside = ((a0 >= 0) & (a1 >= 0) & (a2 >= 0)
-                      & (px <= maxx[m][:, None, None]) & (py <= maxy[m][:, None, None]))
-            dep = a0 * s0z + a1 * s1z + a2 * s2z
-            if clip is not None:
-                inside &= dep <= clip
-            if not inside.any():
-                continue
-            frag_p.append(np.broadcast_to(py * W + px, inside.shape)[inside])
-            frag_d.append(dep[inside])
-            frag_k.append(np.broadcast_to(key[t][:, None, None], inside.shape)[inside])
-    if not frag_p:
-        return Z.reshape(H, W), FI.reshape(H, W)
-    p = np.concatenate(frag_p)
-    d = np.concatenate(frag_d)
-    k = np.concatenate(frag_k)
-    np.maximum.at(Z, p, d)
-    win = d == Z[p]
-    first = np.full(H * W, np.iinfo(np.int64).max, dtype=np.int64)
-    np.minimum.at(first, p[win], k[win])
-    hit = first != np.iinfo(np.int64).max
-    face_of_key = dict(zip(key.tolist(), face.tolist()))
-    uk, inv = np.unique(first[hit], return_inverse=True)
-    FI[hit] = np.asarray([face_of_key[x] for x in uk.tolist()], dtype=np.int32)[inv]
-    return Z.reshape(H, W), FI.reshape(H, W)
+        rows = max(1, _RASTER_BATCH_PX // gw)
+        for y0 in range(0, gh, rows):
+            oy = np.arange(y0, min(y0 + rows, gh), dtype=np.int64)[None, :, None]
+            for c0 in range(s0, s1, per):
+                m = by[c0:min(c0 + per, s1)]
+                t = sel[m]
+                py = miny[m][:, None, None] + oy
+                fy = py.astype(np.float64) + 0.5
+                origin = minx[m][:, None, None]
+                if slope[m].any():
+                    x0 = left[m][:, None, None] + slope[m][:, None, None] * fy
+                    origin = np.maximum(origin, np.floor(x0).astype(np.int64))
+                px = origin + ox
+                fx = px.astype(np.float64) + 0.5
+                s0x, s0y, s0z = (A[t, k][:, None, None] for k in range(3))
+                s1x, s1y, s1z = (B[t, k][:, None, None] for k in range(3))
+                s2x, s2y, s2z = (C[t, k][:, None, None] for k in range(3))
+                ar = area[t][:, None, None]
+                a0 = ((s1x - fx) * (s2y - fy) - (s2x - fx) * (s1y - fy)) / ar
+                a1 = ((s2x - fx) * (s0y - fy) - (s0x - fx) * (s2y - fy)) / ar
+                a2 = 1.0 - a0 - a1
+                inside = ((a0 >= 0) & (a1 >= 0) & (a2 >= 0)
+                          & (px <= maxx[m][:, None, None]) & (py <= maxy[m][:, None, None]))
+                dep = a0 * s0z + a1 * s1z + a2 * s2z
+                if clip is not None:
+                    inside &= dep <= clip
+                if not inside.any():
+                    continue
+                # Scatter this batch before considering the next. Reset the key only
+                # where the depth increased, then break exact ties by the original
+                # triangle order across buckets, batches and clipped fans.
+                p = (py * W + px)[inside]
+                d = dep[inside]
+                tri = np.broadcast_to(t[:, None, None], inside.shape)[inside]
+                k = key[tri]
+                closer = d > Z[p]
+                if closer.any():
+                    first[p[closer]] = np.iinfo(np.int64).max
+                    np.maximum.at(Z, p, d)
+                win = (d == Z[p]) & (k < first[p])
+                if win.any():
+                    np.minimum.at(first, p[win], k[win])
+                    win &= k == first[p]
+                    FI[p[win]] = face[tri[win]]
 
 
 def _edge_depth_ref(Z):
@@ -6499,11 +6960,11 @@ def _apply_orientation_tint(arr, FI, mesh: dict) -> int:
 
 def _place_label(draw, font, anchor: tuple, text: str, rgb: tuple,
                  W: int, H: int, taken: list, strict: bool = False,
-                 forbidden=None) -> Optional[tuple]:
+                 forbidden=None, faces=None, occupied=None) -> Optional[tuple]:
     """Draw a leader line from `anchor` to a non-overlapping text chip and record its rect.
 
-    Candidate offsets fan out from the anchor; the first that fits the frame and clears every
-    rect in `taken` and every `forbidden` pixel wins. The chip is forced next to the anchor
+    Prefer short pointers into open space. A face tag may sit on a broad uninterrupted
+    surface, but must never cover a face boundary. The chip is forced next to the anchor
     when no candidate clears — or, with `strict`, nothing is drawn and None is returned.
     A chip too large for the frame is always omitted."""
     try:
@@ -6516,32 +6977,50 @@ def _place_label(draw, font, anchor: tuple, text: str, rgb: tuple,
     if bw + 4 > W or bh + 4 > H:
         return None
     ax, ay = anchor
-    best = None
-    for dist in (26, 46, 70, 96, 124, 168, 208, 256, 320):
-        for dx, dy in ((1, -1), (1, 1), (-1, -1), (-1, 1), (1, 0), (-1, 0), (0, -1), (0, 1)):
-            x = ax + dx * dist - (bw if dx < 0 else 0)
+    best, score = None, float("inf")
+    for dist in (18, 30, 46, 70, 96, 124, 168, 208, 256, 320):
+        if dist >= score:
+            break
+        for dx, dy in ((0, -1), (0, 1), (1, 0), (-1, 0), (1, -1), (1, 1), (-1, -1), (-1, 1)):
+            x = ax + dx * dist - (bw // 2 if dx == 0 else (bw if dx < 0 else 0))
             y = ay + dy * dist - (bh // 2 if dy == 0 else (bh if dy < 0 else 0))
-            x = max(2, min(int(x), W - bw - 2))
-            y = max(2, min(int(y), H - bh - 2))
+            if x < 2 or x + bw > W - 2 or y < 2 or y + bh > H - 2:
+                continue
             rect = (x, y, x + bw, y + bh)
-            if any(not (rect[2] < o[0] or rect[0] > o[2]
-                        or rect[3] < o[1] or rect[1] > o[3]) for o in taken):
+            if any(not (rect[2] + 3 < o[0] or rect[0] > o[2] + 3
+                        or rect[3] + 3 < o[1] or rect[1] > o[3] + 3) for o in taken):
                 continue
             # PIL rectangle endpoints are inclusive: its outline also clears the mask.
             if forbidden is not None and forbidden[y:y + bh + 1, x:x + bw + 1].any():
                 continue
-            best = rect
-            break
-        if best:
-            break
+            cost = dist * (1.414 if dx and dy else 1)
+            if faces is not None:
+                patch = faces[y-2:y+bh+3, x-2:x+bw+3]
+                if (patch != patch[0, 0]).any():
+                    continue
+                if patch[0, 0] >= 0:
+                    cost += 44
+            if cost >= score:
+                continue
+            if occupied is not None:
+                if occupied.crop((x-2, y-2, x+bw+3, y+bh+3)).getbbox():
+                    continue
+                if any(occupied.getpixel((ax + i * dx, ay + i * dy)) for i in range(dist)):
+                    continue
+            best, score = rect, cost
     if best is None:
         if strict:
             return None
         best = (max(2, min(ax + 26, W - bw - 2)), max(2, min(ay - 26, H - bh - 2)))
         best = (best[0], best[1], best[0] + bw, best[1] + bh)
-    lx = best[0] if best[0] > ax else best[2]
-    ly = (best[1] + best[3]) // 2
-    draw.line([(ax, ay), (lx, ly)], fill=rgb, width=2)
+    lx = max(best[0], min(ax, best[2]))
+    ly = max(best[1], min(ay, best[3]))
+    if occupied is not None:
+        from PIL import ImageDraw
+        used = ImageDraw.Draw(occupied)
+        used.line((ax, ay, lx, ly), fill=255, width=7)
+        used.rectangle(best, fill=255)
+    draw.line([(ax, ay), (lx, ly)], fill=rgb, width=3)
     draw.line([(ax, ay), (lx, ly)], fill=(0, 0, 0), width=1)
     draw.ellipse([ax - 3, ay - 3, ax + 3, ay + 3], fill=rgb, outline=(0, 0, 0))
     draw.rectangle(best, fill=_CALLOUT_BG, outline=rgb)
@@ -6652,6 +7131,11 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
     cands.sort()
     out: list = []
     drawn_sids: set = set()
+    from PIL import Image, ImageDraw
+    occupied = Image.new("L", (W, H))
+    reserved = ImageDraw.Draw(occupied)
+    for rect in taken:
+        reserved.rectangle(rect, fill=255)
     roles = ("target", "bc", "context", "other")
     for rank, neg_px, t, fi in cands:
         if len(out) >= limit:
@@ -6668,7 +7152,7 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
         text = str(label.get("text") or sid)
         rgb = label.get("rgb") or (_EMPHASIS_GLOW if rank == 0 else _CALLOUT_RGB)
         if _place_label(draw, font, (ax, ay), text, rgb, W, H, taken,
-                        strict=True, forbidden=forbidden) is None:
+                        strict=True, forbidden=forbidden, faces=FI, occupied=occupied) is None:
             continue
         drawn_sids.add(str(sid))
         out.append({"sid": str(sid), "text": text, "topo": int(t), "px": -neg_px,
@@ -7336,7 +7820,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                     ghost_mask = removed[1] >= 0
                     forbidden = (ghost_mask if forbidden is None else forbidden | ghost_mask)
             tag_spec = dict(face_tags, labels=sid_labels)
-            info["tags"] = _draw_face_tags(draw, _annot_font(12), tag_faces, mesh, face_by_topo,
+            info["tags"] = _draw_face_tags(draw, _annot_font(13), tag_faces, mesh, face_by_topo,
                                            topo, tag_spec, W, H, taken, forbidden)
 
         # ---- feature callouts (id + name on a leader, largest-first, capped) -----------

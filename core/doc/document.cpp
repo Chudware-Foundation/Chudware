@@ -17,6 +17,7 @@
 // error status, never a crash — the compile_document never-raises contract.
 
 #include "doc/document.h"
+#include "materials/materials.h"  // apply_material_appearance: a material's default look
 #include "doc/native_policy.h"
 #include "doc/scad.h"
 
@@ -31,14 +32,18 @@
 #include <cstring>
 #include <cmath>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <streambuf>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -62,6 +67,7 @@
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
 #include <BRepGProp.hxx>
+#include <OSD_Parallel.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>  // hole world_points: does the bore axis hit the face?
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -82,6 +88,7 @@
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>  // seam-aware open-shell test (S2)
 #include <TopTools_ListOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
+#include <NCollection_DataMap.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <Bnd_Box.hxx>
 #include <Precision.hxx>
@@ -139,6 +146,7 @@
 #include "geom/sheetmetal.h"
 #include "geom/weldment.h"
 #include "geom/surfacing.h"
+#include "util/thread_pool.h"  // in_forked_child: body volume and area integrate concurrently
 #include "geom/curves.h"
 #include "geom/thread.h"
 #include "geom/text.h"
@@ -277,7 +285,120 @@ using ImportCache = std::map<uint64_t, std::vector<TopoDS_Shape>>;
 
 // Per-solid face/edge owner maps: sid -> (topo_index -> owning feature id).
 // Folded into CompileCkpt so incremental rebuilds don't re-diff the whole history.
-using OwnerTopoMap = std::map<std::string, std::map<int, std::string>>;
+// Once attributed, a solid's table is immutable. Each subsequent checkpoint
+// references it instead of copying every face and edge in the history.
+using TopologyOwners = std::map<int, std::string>;
+using OwnerTopoMap = std::map<std::string, std::shared_ptr<const TopologyOwners>>;
+
+// Checkpoints keep sorted, immutable blocks. A new or changed feature
+// normally rewrites just one small block. Keep old boundaries so an insert
+// near the start does not shift all later blocks, and split full blocks.
+template<class T>
+struct CheckpointTable {
+    using Row = std::pair<std::string, T>;
+    using Block = std::vector<std::shared_ptr<const Row>>;
+    static constexpr bool keys_only = std::is_same_v<T, std::monostate>;
+    static constexpr std::size_t kRows = 32;
+    std::vector<std::shared_ptr<const Block>> blocks;
+
+    template<class Range, class Key, class Value>
+    void capture(const Range& entries, const CheckpointTable& previous, Key key_of, Value value_of) {
+        auto next = entries.begin();
+        const auto end = entries.end();
+        if (next == end) return;
+        blocks.reserve(previous.blocks.size() + 1);
+        auto append = [&](std::size_t count, const Block& source) {
+            auto row = source.begin();
+            const std::string* prior = blocks.empty() ? nullptr : &blocks.back()->back()->first;
+            while (count) {
+                const std::size_t n = count <= kRows ? count : std::min(kRows, count / 2);
+                auto block = std::make_shared<Block>();
+                block->reserve(n);
+                for (std::size_t i = 0; i < n; ++i, ++next) {
+                    const auto& key = key_of(*next);
+                    if (prior && *prior >= key)
+                        throw std::runtime_error("cache.ckpt: unordered or duplicate table key");
+                    const auto& value = value_of(*next);
+                    while (row != source.end() && (*row)->first < key) ++row;
+                    if (row != source.end() && (*row)->first == key && (*row)->second == value)
+                        block->push_back(*row++);
+                    else
+                        block->push_back(std::make_shared<const Row>(key, value));
+                    prior = &block->back()->first;
+                }
+                blocks.push_back(std::move(block));
+                count -= n;
+            }
+        };
+        for (const auto& old : previous.blocks) {
+            if (next == end) break;
+            auto scan = next;
+            auto unchanged = [&] {
+                for (const auto& row : *old) {
+                    if (scan == end || key_of(*scan) != row->first ||
+                        !(value_of(*scan) == row->second))
+                        return false;
+                    ++scan;
+                }
+                return true;
+            };
+            // Append into the last partial block. A full block can stand
+            // alone when all new keys follow it.
+            const bool last = old == previous.blocks.back();
+            if (unchanged() && (!last || scan == end || old->size() == kRows)) {
+                blocks.push_back(old);
+                next = scan;
+            } else {
+                if (last) {
+                    append(static_cast<std::size_t>(std::distance(next, end)), *old);
+                    return;
+                }
+                std::size_t count = 0;
+                for (auto it = next; it != end && key_of(*it) <= old->back()->first; ++it)
+                    ++count;
+                append(count, *old);
+            }
+        }
+        append(static_cast<std::size_t>(std::distance(next, end)), {});
+    }
+
+    template<class Map>
+    void capture(const Map& live, const CheckpointTable& previous) {
+        if constexpr (keys_only) {
+            capture(live, previous, [](const auto& key) -> const auto& { return key; },
+                                    [](const auto&) { return std::monostate{}; });
+        } else {
+            capture(live, previous, [](const auto& e) -> const auto& { return e.first; },
+                                    [](const auto& e) -> const auto& { return e.second; });
+        }
+    }
+
+    template<class Visit>
+    void for_each(Visit visit) const {
+        for (const auto& block : blocks)
+            for (const auto& row : *block) visit(row->first, row->second);
+    }
+
+    const T* find(const std::string& id) const {
+        auto b = std::lower_bound(blocks.begin(), blocks.end(), id,
+            [](const auto& block, const auto& key) { return block->back()->first < key; });
+        if (b == blocks.end()) return nullptr;
+        auto it = std::lower_bound((*b)->begin(), (*b)->end(), id,
+            [](const auto& row, const auto& key) { return row->first < key; });
+        return it != (*b)->end() && (*it)->first == id ? &(*it)->second : nullptr;
+    }
+
+    auto restore() const {
+        std::conditional_t<keys_only, std::set<std::string>, std::map<std::string, T>> out;
+        for_each([&](const std::string& key, const T& value) {
+            if constexpr (keys_only) out.emplace_hint(out.end(), key);
+            else out.emplace_hint(out.end(), key, value);
+        });
+        return out;
+    }
+};
+
+using CheckpointSet = CheckpointTable<std::monostate>;
 
 struct SheetBase {
     double thickness;
@@ -287,33 +408,33 @@ struct SheetBase {
 
 // ------------------------------------------------ incremental-rebuild prefix cache
 // One checkpoint = the compiler's complete loop-carried state after feature i ran.
-// Results / statuses / import_cache / owner maps are shared_ptr-backed so a checkpoint
-// capture is O(entries) pointer-sized copies of UNCHANGED slots.
+// Results and owner maps are captured by comparing entries in order, sharing
+// whole unchanged blocks. A restored prefix still owns every referenced value.
 // If compile_document grows a NEW piece of loop-carried state, it MUST be added here
 // and to the capture/restore sites below — that invariant is what keeps a restored
 // prefix bit-identical to re-executing it.
 struct CompileCkpt {
-    FeatureResultMap results;
-    std::set<std::string> consumed;
-    std::map<std::string, std::string> superseded_by;
+    CheckpointTable<FeatureResultPtr> results;
+    CheckpointSet consumed;
+    CheckpointTable<std::string> superseded_by;
     std::vector<std::string> solid_order;
-    std::map<std::string, std::string> body_kinds;
-    std::map<std::string, std::string> source_of;
-    std::map<std::string, TopoDS_Shape> tool_body_of;
-    std::map<std::string, std::string> feature_op_of;
-    std::set<std::string> seen_names;
+    CheckpointTable<std::string> body_kinds;
+    CheckpointTable<std::string> source_of;
+    CheckpointTable<TopoDS_Shape> tool_body_of;
+    CheckpointTable<std::string> feature_op_of;
+    CheckpointSet seen_names;
     std::map<std::string, SheetBase> sheet_bases;
     std::vector<::geom::BendRecord> bend_records;
     ImportCache import_cache;
     // Per-status shared_ptr so appending status N does not re-copy statuses 0..N-1
     // into every subsequent checkpoint.
     std::vector<std::shared_ptr<const FeatureStatus>> statuses;
-    std::vector<ToolRec> tool_recs;
+    std::vector<std::shared_ptr<const ToolRec>> tool_recs;
     nlohmann::json weld_members;
     nlohmann::json sheet_metal_flat;
     // Incremental owner maps — face/edge attribution per solid id.
-    OwnerTopoMap face_owners;
-    OwnerTopoMap edge_owners;
+    CheckpointTable<std::shared_ptr<const TopologyOwners>> face_owners;
+    CheckpointTable<std::shared_ptr<const TopologyOwners>> edge_owners;
     // Non-chained hash of the feature JSON that produced this checkpoint. Independent
     // reuse after a changed prefix compares against this instead of the chain seed,
     // which cascades when an earlier feature edits.
@@ -323,6 +444,11 @@ struct CompileCkpt {
     // input, so a hash match alone proves the checkpoint reusable.
     uint64_t chain_hash = 0, parent_hash = 0;
 };
+
+const CompileCkpt& previous_or_empty(const std::shared_ptr<const CompileCkpt>& previous) {
+    static const CompileCkpt empty;
+    return previous ? *previous : empty;
+}
 
 // FNV-1a over a string, chainable through `seed` (h[i+1] = fnv(feature_json, h[i])).
 // A closed sweep path has no natural start: SolidWorks sweeps from wherever the profile sits
@@ -495,7 +621,8 @@ std::vector<uint64_t> cc_chain(const json& doc, const json& features, const json
 }
 
 // Full-result key: the chain tail folded with the doc's body + face appearances (they
-// bake into the post-loop AICM colors only).
+// bake into the post-loop AICM colors only), and the physical materials whose default look
+// bakes there too (apply_doc_appearance).
 uint64_t cc_full_key(const json& doc, uint64_t chain_tail) {
     uint64_t key = cc_fnv1a(
         doc.contains("appearances") ? doc["appearances"].dump() : std::string(),
@@ -503,6 +630,9 @@ uint64_t cc_full_key(const json& doc, uint64_t chain_tail) {
                  chain_tail));
     if (doc.contains("rollback_after") && !doc["rollback_after"].is_null())
         key = cc_fnv1a(doc["rollback_after"].dump(), key);
+    for (const char* field : {"material", "body_materials"})
+        if (doc.contains(field) && !doc[field].is_null())
+            key = cc_fnv1a(std::string(field) + doc[field].dump(), key);
     return key;
 }
 
@@ -516,6 +646,7 @@ static std::atomic<uint64_t> g_cc_features_reused{0};
 static std::atomic<uint64_t> g_cc_features_executed{0};
 static std::atomic<uint64_t> g_cc_bodies_reused{0};    // tessellation+stats served from body cache
 static std::atomic<uint64_t> g_cc_bodies_tessellated{0};
+static std::atomic<uint64_t> g_cc_volume_integrals{0};  // exact volumes VolumeMemo had to measure
 
 }  // namespace (hop out: CompileCache is the chudware::doc::CompileCache the header
    // forward-declares — inside the anonymous namespace it would be a DIFFERENT,
@@ -588,7 +719,8 @@ nlohmann::json compile_cache_stats() {
             {"features_reused", g_cc_features_reused.load(std::memory_order_relaxed)},
             {"features_executed", g_cc_features_executed.load(std::memory_order_relaxed)},
             {"bodies_reused", g_cc_bodies_reused.load(std::memory_order_relaxed)},
-            {"bodies_tessellated", g_cc_bodies_tessellated.load(std::memory_order_relaxed)}};
+            {"bodies_tessellated", g_cc_bodies_tessellated.load(std::memory_order_relaxed)},
+            {"volume_integrals", g_cc_volume_integrals.load(std::memory_order_relaxed)}};
 }
 
 namespace {  // hop back into the file-local helpers
@@ -1048,6 +1180,35 @@ double heal_volume(const TopoDS_Shape& shape) {
         return 0.0;
     }
 }
+
+// Exact signed volumes measured during one compile. The same body is measured as one
+// feature's result and again as the next one's target, by the material guards, the
+// inverted-solid check and the cut warnings; the integral walks every face each time.
+class VolumeMemo {
+public:
+    double mass(const TopoDS_Shape& shape) {
+        if (const double* known = known_.Seek(shape)) return *known;
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
+        known_.Bind(shape, props.Mass());
+        return props.Mass();
+    }
+
+    // heal_volume's contract: 0.0 for a null shape or a failed integral.
+    double mass_or_zero(const TopoDS_Shape& shape) {
+        if (shape.IsNull()) return 0.0;
+        try {
+            return mass(shape);
+        } catch (const Standard_Failure&) {
+            return 0.0;
+        }
+    }
+
+private:
+    // Keyed by geometry, location and orientation; holding the shape keeps the key valid.
+    NCollection_DataMap<TopoDS_Shape, double> known_;
+};
 
 // Total surface area of a shape. Unlike the volume integral this is INDEPENDENT of
 // face orientation, which makes it the only trustworthy "did the heal rebuild
@@ -2181,9 +2342,11 @@ json normalize_feature(const json& raw) {
 constexpr std::chrono::seconds kDressValidityBudget{20};
 
 // `brep_checked`: the caller already found `shape` valid with a default BRepCheck_Analyzer,
-// which is all heal_brep_issues would re-run.
+// which is all heal_brep_issues would re-run. With `source`, the body `shape` was made from,
+// only the faces the two do not share are checked for self-intersection (geom::changed_faces).
 std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out = nullptr,
-                                     bool brep_checked = false) {
+                                     bool brep_checked = false,
+                                     const TopoDS_Shape* source = nullptr) {
     if (timed_out) *timed_out = false;
     const std::vector<std::string> issues =
         brep_checked ? std::vector<std::string>() : heal_brep_issues(shape);
@@ -2207,8 +2370,9 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out 
         if (solids.IsEmpty()) return "result contains no solid";
         const auto deadline = std::chrono::steady_clock::now() + kDressValidityBudget;
         for (int si = 1; si <= solids.Extent(); ++si) {
-            const ::geom::SelfCheckResult check =
-                ::geom::check_self_intersection(solids(si), deadline);
+            const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
+                solids(si), deadline,
+                source ? ::geom::changed_faces(solids(si), *source) : ::geom::FaceFocus());
             if (check.status == ::geom::SelfCheckStatus::incomplete) {
                 if (timed_out) *timed_out = true;
                 return "self-intersection validation incomplete (20 s budget exceeded)";
@@ -2242,12 +2406,13 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out 
 
 }  // namespace
 
-::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape) {
+::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape,
+                                                    const TopoDS_Shape& source) {
     if (!::geom::is_watertight(shape))
         return {::geom::FilletValidationStatus::rejected, "result is not a closed solid"};
     bool timed_out = false;
     // fillet_edges calls this only on a result that already passed BRepCheck_Analyzer.
-    std::string reason = dress_geometry_rejection(shape, &timed_out, true);
+    std::string reason = dress_geometry_rejection(shape, &timed_out, true, &source);
     if (timed_out)
         return {::geom::FilletValidationStatus::timed_out, std::move(reason)};
     if (!reason.empty())
@@ -2320,8 +2485,49 @@ json config_effective_features(const json& features, const json* config) {
     return out;
 }
 
+bool apply_material_appearance(const std::string& key, float color[3], float& metallic,
+                               float& roughness) {
+    if (key.empty()) return false;
+    // One registry lookup per key per process: every compile asks once per body.
+    static std::mutex mu;
+    static std::map<std::string, json> looks;
+    json look;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        auto it = looks.find(key);
+        if (it == looks.end())
+            it = looks.emplace(key, ::chudware::materials::appearance(key)).first;
+        look = it->second;
+    }
+    if (!look.is_object() || !look.contains("color") || !look["color"].is_array() ||
+        look["color"].size() != 3)
+        return false;
+    auto c01 = [](double x) { return (float)(x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x)); };
+    for (int i = 0; i < 3; ++i)
+        if (look["color"][i].is_number()) color[i] = c01(look["color"][i].get<double>());
+    if (look.contains("metallic") && look["metallic"].is_number())
+        metallic = c01(look["metallic"].get<double>());
+    if (look.contains("roughness") && look["roughness"].is_number())
+        roughness = c01(look["roughness"].get<double>());
+    return true;
+}
+
 void apply_doc_appearance(const json& doc, uint32_t body_num,
                           float color[3], float& metallic, float& roughness) {
+    if (doc.value("schema", std::string()) != "aicad.asm/1") {
+        // The body's physical material sets its default look. The template placeholder
+        // (alu_6061 marked default, nobody chose it) keeps the neutral default instead.
+        const std::string id = "b" + std::to_string(body_num);
+        const bool overridden = doc.contains("body_materials") &&
+                                doc["body_materials"].is_object() &&
+                                doc["body_materials"].contains(id);
+        const bool placeholder = !overridden && doc.contains("material") &&
+                                 doc["material"].is_object() &&
+                                 doc["material"].value("default", false);
+        if (!placeholder)
+            apply_material_appearance(doc_body_material_key(doc, body_num), color, metallic,
+                                      roughness);
+    }
     if (!doc.contains("appearances") || !doc["appearances"].is_object()) return;
     const json& ap = doc["appearances"];
     const std::string key = "b" + std::to_string(body_num);
@@ -2547,9 +2753,23 @@ void cc_index_body_cache(CompileCache& cache, const json& doc, ::geom::DisplayQu
 
 // Write mixed live and restored bodies, copying cached wire-format chunks directly.
 // Only the body ordinal/name and APRG ordinal can change when a body moves in order.
-std::vector<uint8_t> cc_write_bodies(
+::aicm::CowVec<uint8_t> cc_write_bodies(
     const std::vector<aicm::AicmBody>& bodies,
     const std::vector<std::shared_ptr<const CachedBody>>& encoded) {
+    // A datum or sketch edit often leaves every displayed body untouched. Only
+    // reuse a complete packet if it is still in its original order, including
+    // the body names and any per-body appearance chunks.
+    const auto* previous = !encoded.empty() && encoded.front() ? encoded.front()->encoded.get() : nullptr;
+    if (previous && previous->bodies_info.size() == bodies.size()) {
+        std::size_t pos = 12;
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            const auto& c = encoded[i];
+            if (!c || c->encoded.get() != previous || c->begin != pos ||
+                bodies[i].body_id != i + 1 || bodies[i].name != c->info.name) break;
+            pos = c->end;
+        }
+        if (pos == previous->aicm.size()) return previous->aicm;
+    }
     std::size_t bytes = 12;
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         const auto& b = bodies[i];
@@ -2558,11 +2778,7 @@ std::vector<uint8_t> cc_write_bodies(
             bytes += encoded[i]->end - encoded[i]->begin -
                      (encoded[i]->name_end - encoded[i]->begin - 18) + name_size;
         } else {
-            bytes += 48 + 4 + 2 + name_size + 12 + 8 + 8 +
-                     4 * (b.pos.size() + b.nrm.size() + b.idx.size()) +
-                     4 + 13 * b.faces.size() + 8 + 13 * b.edges.size() +
-                     4 * b.edge_pts.size() + 4 + 16 * b.verts.size();
-            if (!b.appearance_regions.empty()) bytes += 20 + 28 * b.appearance_regions.size();
+            bytes += aicm::body_chunk_bytes(b);
         }
     }
     std::vector<uint8_t> out;
@@ -2574,9 +2790,7 @@ std::vector<uint8_t> cc_write_bodies(
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         const auto& b = bodies[i];
         if (!encoded[i]) {
-            const auto packet = aicm::write_aicm({b});
-            chunks += cc_u32(packet, 8);
-            out.insert(out.end(), packet.begin() + 12, packet.end());
+            chunks += aicm::append_body_chunks(out, b);
             continue;
         }
         const CachedBody& c = *encoded[i];
@@ -2598,7 +2812,7 @@ std::vector<uint8_t> cc_write_bodies(
         }
     }
     for (unsigned i = 0; i < 4; ++i) out[8 + i] = static_cast<uint8_t>(chunks >> (8 * i));
-    return out;
+    return ::aicm::CowVec<uint8_t>(std::move(out));
 }
 
 // Keep the copy and unifier histories local as well as recording them for owner
@@ -2671,8 +2885,9 @@ std::vector<int> refine_fingerprint_matches(const TopoDS_Shape& shape,
                 if (matches(item.second)) found.push_back(static_cast<int>(item.first));
     } else {
         const auto& shapes = output ? topology.after : topology.before;
+        PickCache picks;
         for (int i = 1; i <= shapes.Extent(); ++i) {
-            const json candidate = make_pick_selector(shape, kind, i, std::nullopt);
+            const json candidate = make_pick_selector(shape, kind, i, std::nullopt, &picks);
             if (candidate.is_object() && matches(candidate)) found.push_back(i);
         }
     }
@@ -3601,6 +3816,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         return best;
     };
 
+    VolumeMemo volumes;
+
     // --- post-compile solid sanity (Bug N2) -------------------------------------
     // A deep feature tree could silently commit a B-rep with INVERTED shell
     // orientation: VolumeProperties returns a NEGATIVE mass, mass/CoM/inertia all
@@ -3631,11 +3848,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         TopoDS_Shape& shape = std::get<SolidResult>(*rit->second).shape;
         if (shape.IsNull()) return false;
 
-        auto signed_vol = [](const TopoDS_Shape& s) -> double {
-            GProp_GProps gp;
-            BRepGProp::VolumeProperties(s, gp);
-            return gp.Mass();
-        };
+        auto signed_vol = [&](const TopoDS_Shape& s) { return volumes.mass(s); };
         const double v0 = signed_vol(shape);
         // A finite, non-negative volume is healthy. (A zero-volume body is its own
         // problem handled by the producing branch; we only police NEGATIVE here.)
@@ -3760,20 +3973,23 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         if (match > 0) {
             const CompileCkpt& ck = *known_snap;
-            results = ck.results;  // shared_ptr map — O(entries) pointer copies
-            consumed = ck.consumed;
-            superseded_by = ck.superseded_by;
+            results.clear();
+            ck.results.for_each([&](const auto& key, const auto& value) {
+                results.put_shared(key, value);
+            });
+            consumed = ck.consumed.restore();
+            superseded_by = ck.superseded_by.restore();
             solid_order = ck.solid_order;
-            body_kinds = ck.body_kinds;
-            source_of = ck.source_of;
-            tool_body_of = ck.tool_body_of;
-            feature_op_of = ck.feature_op_of;
-            seen_names = ck.seen_names;
+            body_kinds = ck.body_kinds.restore();
+            source_of = ck.source_of.restore();
+            tool_body_of = ck.tool_body_of.restore();
+            feature_op_of = ck.feature_op_of.restore();
+            seen_names = ck.seen_names.restore();
             sheet_bases = ck.sheet_bases;
             bend_records = ck.bend_records;
             import_cache = ck.import_cache;
-            face_owners = ck.face_owners;
-            edge_owners = ck.edge_owners;
+            face_owners = ck.face_owners.restore();
+            edge_owners = ck.edge_owners.restore();
             status_ptrs = ck.statuses;
             result.statuses.clear();
             result.statuses.reserve(status_ptrs.size());
@@ -3782,7 +3998,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 fst.reused = true;
                 result.statuses.push_back(std::move(fst));
             }
-            result.tool_recs = ck.tool_recs;
+            result.tool_recs.clear();
+            result.tool_recs.reserve(ck.tool_recs.size());
+            for (const auto& tool : ck.tool_recs) result.tool_recs.push_back(*tool);
             result.weld_members = ck.weld_members;
             result.sheet_metal_flat = ck.sheet_metal_flat;
             start_at = match;
@@ -3914,39 +4132,48 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         auto owners_of = [&](const OwnerTopoMap& m) -> const std::map<int, std::string>* {
             auto it = m.find(src);
-            return it == m.end() ? nullptr : &it->second;
+            return it == m.end() ? nullptr : it->second.get();
         };
         std::map<int, std::string> fo =
             attribute(sfm, fm, owners_of(face_owners), src, sid, TopAbs_FACE, histories);
         std::map<int, std::string> eo =
             attribute(sem, em, owners_of(edge_owners), src, sid, TopAbs_EDGE, histories);
-        face_owners[sid] = std::move(fo);
-        edge_owners[sid] = std::move(eo);
+        face_owners[sid] = std::make_shared<const TopologyOwners>(std::move(fo));
+        edge_owners[sid] = std::make_shared<const TopologyOwners>(std::move(eo));
     };
 
-    // Capture is O(map size) of SHARED pointers for results/statuses —
-    // unchanged FeatureResult entries are not deep-copied into each checkpoint.
     auto capture_ckpt = [&](std::size_t after_idx) {
         if (!use_cache) return;
         auto ck = std::make_shared<CompileCkpt>();
-        ck->results = results;
-        ck->consumed = consumed;
-        ck->superseded_by = superseded_by;
+        const auto& prev = previous_or_empty(new_snaps[after_idx - 1]);
+        ck->results.capture(results, prev.results);
+        ck->consumed.capture(consumed, prev.consumed);
+        ck->superseded_by.capture(superseded_by, prev.superseded_by);
         ck->solid_order = solid_order;
-        ck->body_kinds = body_kinds;
-        ck->source_of = source_of;
-        ck->tool_body_of = tool_body_of;
-        ck->feature_op_of = feature_op_of;
-        ck->seen_names = seen_names;
+        ck->body_kinds.capture(body_kinds, prev.body_kinds);
+        ck->source_of.capture(source_of, prev.source_of);
+        ck->tool_body_of.capture(tool_body_of, prev.tool_body_of);
+        ck->feature_op_of.capture(feature_op_of, prev.feature_op_of);
+        ck->seen_names.capture(seen_names, prev.seen_names);
         ck->sheet_bases = sheet_bases;
         ck->bend_records = bend_records;
         ck->import_cache = import_cache;
         ck->statuses = status_ptrs;
-        ck->tool_recs = result.tool_recs;
+        // Transforms can move an earlier tool in place. Only share slots that
+        // still have the same identity, operation, location and orientation.
+        ck->tool_recs.reserve(result.tool_recs.size());
+        for (const auto& tr : result.tool_recs) {
+            const auto i = ck->tool_recs.size();
+            const auto* old = i < prev.tool_recs.size() ? prev.tool_recs[i].get() : nullptr;
+            if (old && old->feature_id == tr.feature_id && old->role == tr.role && old->tool == tr.tool)
+                ck->tool_recs.push_back(prev.tool_recs[i]);
+            else
+                ck->tool_recs.push_back(std::make_shared<const ToolRec>(tr));
+        }
         ck->weld_members = result.weld_members;
         ck->sheet_metal_flat = result.sheet_metal_flat;
-        ck->face_owners = face_owners;
-        ck->edge_owners = edge_owners;
+        ck->face_owners.capture(face_owners, prev.face_owners);
+        ck->edge_owners.capture(edge_owners, prev.edge_owners);
         if (after_idx > 0 && after_idx - 1 < n_features)
             ck->feature_content_hash = cc_hash_feature(features[after_idx - 1], 0);
         if (after_idx < chain.size()) {
@@ -3995,24 +4222,26 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         const bool content_ok = after.feature_content_hash != 0
             ? after.feature_content_hash == content
             : cc_hash_feature(raw, after.parent_hash) == after.chain_hash;
-        if (!content_ok || !after.statuses.back()->ok ||
-            after.statuses.back()->rolled_back || !after.results.count(id)) return false;
+        if (!content_ok || !after.statuses.back()->ok || after.statuses.back()->rolled_back)
+            return false;
+        const auto* saved_row = after.results.find(id);
+        if (!saved_row || !*saved_row) return false;
+        const FeatureResultPtr& saved = *saved_row;
         const std::string fname = raw.value("name", id);
         auto same_input = [&](const std::string& input) {
             if (input.empty() || !before) return false;
             auto old = before->results.find(input);
             auto now = results.find(input);
-            return old != before->results.end() && now != results.end() &&
-                   old->second == now->second;
+            return old && now != results.end() && *old == now->second;
         };
-        const FeatureResultPtr& saved = after.results.at(id);
-        if (!saved) return false;
+        const auto* tool = after.tool_body_of.find(id);
+        const auto* op = after.feature_op_of.find(id);
         const std::size_t tools_before = before ? before->tool_recs.size() : 0;
         auto standalone_solid = [&]() {
             return std::holds_alternative<SolidResult>(*saved) &&
-                   !after.source_of.count(id) &&
+                   !after.source_of.find(id) &&
                    after.tool_recs.size() == tools_before + 1 &&
-                   after.tool_recs.back().feature_id == id;
+                   after.tool_recs.back()->feature_id == id;
         };
         bool eligible = false;
         bool restore_solid = false;
@@ -4040,8 +4269,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             eligible = before && path != feat.end() && profile != feat.end() &&
                        same_wire(*path) &&
                        same_input(profile_sketch_id(*profile)) &&
-                       standalone_solid() && after.tool_body_of.count(id) &&
-                       after.feature_op_of.count(id);
+                       standalone_solid() && tool && op;
             auto guides = feat.find("guides");
             if (eligible && guides != feat.end() && guides->is_array())
                 for (const json& guide : *guides)
@@ -4051,8 +4279,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             auto profile = feat.find("profile");
             eligible = before && profile != feat.end() &&
                        same_input(profile_sketch_id(*profile)) &&
-                       standalone_solid() && after.tool_body_of.count(id) &&
-                       after.feature_op_of.count(id);
+                       standalone_solid() && tool && op;
             if (eligible && type == "revolve" && feat.contains("axis") && feat["axis"].is_string())
                 eligible = same_input(feat["axis"].get<std::string>());
             restore_solid = eligible;
@@ -4060,7 +4287,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             auto sections = feat.find("sections");
             eligible = before && sections != feat.end() && sections->is_array() &&
                        sections->size() >= 2 && standalone_solid() &&
-                       after.tool_body_of.count(id) && after.feature_op_of.count(id);
+                       tool && op;
             if (eligible) {
                 for (const json& section : *sections) {
                     // A face can be modified by a later cut even when its
@@ -4082,7 +4309,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         if (!eligible) return false;
         FeatureStatus reused = *after.statuses.back();
-        const bool was_duplicate = !fname.empty() && before && before->seen_names.count(fname);
+        const bool was_duplicate = !fname.empty() && before && before->seen_names.find(fname);
         const bool is_duplicate = !fname.empty() && seen_names.count(fname);
         if (was_duplicate != is_duplicate) {
             const std::string note = "duplicate feature name '" + fname + "' in this document";
@@ -4104,13 +4331,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         if (!fname.empty()) seen_names.insert(fname);
         if (restore_solid) {
             solid_order.push_back(id);
-            if (after.tool_body_of.count(id)) tool_body_of[id] = after.tool_body_of.at(id);
-            if (after.feature_op_of.count(id)) feature_op_of[id] = after.feature_op_of.at(id);
-            result.tool_recs.push_back(after.tool_recs.back());
-            auto fo = after.face_owners.find(id);
-            if (fo != after.face_owners.end()) face_owners[id] = fo->second;
-            auto eo = after.edge_owners.find(id);
-            if (eo != after.edge_owners.end()) edge_owners[id] = eo->second;
+            if (tool) tool_body_of[id] = *tool;
+            if (op) feature_op_of[id] = *op;
+            result.tool_recs.push_back(*after.tool_recs.back());
+            if (const auto* fo = after.face_owners.find(id)) face_owners[id] = *fo;
+            if (const auto* eo = after.edge_owners.find(id)) edge_owners[id] = *eo;
         }
         if (was_duplicate != is_duplicate) {
             reused.reused = false;
@@ -5084,6 +5309,22 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     } else {
                         if ((!kind.empty() && kind != "region") || selector_owner_id(s).empty())
                             throw std::runtime_error(slot + ": select a sketch region or planar face");
+                        // A sketch drawn as one closed loop has one region, and the
+                        // section is that region whatever centroid the pick carries.
+                        // Lofts before 2026-12-16 never read the centroid, and the loft
+                        // guide's template pick is {"centroid":[0,0],"hint_index":0},
+                        // so saved airfoil sections far from the origin must still build.
+                        const std::string sk = selector_owner_id(s);
+                        const SketchResult& src = require_sketch(results, sk, sk.c_str());
+                        if (src.faces.size() == 1 && !(s.is_object() && s.contains("index"))) {
+                            int loops = 0;
+                            for (TopExp_Explorer ex(src.faces.front(), TopAbs_WIRE); ex.More(); ex.Next())
+                                ++loops;
+                            if (loops == 1) {
+                                sections.push_back(src.faces.front());
+                                continue;
+                            }
+                        }
                         const auto faces = resolve_profile_faces(results, json{{"profile", s}});
                         if (faces.size() != 1)
                             throw std::runtime_error(slot + ": select one closed region in the sketch");
@@ -5116,12 +5357,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (out.IsNull())
                         throw std::runtime_error("loft " + mode + " produced an empty shape");
                     if (mode == "cut") {
-                        GProp_GProps before, after;
-                        BRepGProp::VolumeProperties(targets.shape, before);
-                        BRepGProp::VolumeProperties(out, after);
-                        if (std::abs(before.Mass() - after.Mass()) < 1e-9)
+                        const double before = volumes.mass(targets.shape);
+                        const double after = volumes.mass(out);
+                        if (std::abs(before - after) < 1e-9)
                             throw std::runtime_error("loft cut removed no material");
-                        require_cut_removed_material("loft cut", before.Mass(), after.Mass());
+                        require_cut_removed_material("loft cut", before, after);
                     }
                     consumed.insert(targets.ids.begin(), targets.ids.end());
                     source_of[id] = targets.ids.front();
@@ -5358,10 +5598,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error("primitive boolean " + pmode +
                                                  " produced an empty shape");
                     if (pmode == "cut") {
-                        GProp_GProps gb, ga;
-                        BRepGProp::VolumeProperties(target, gb);
-                        BRepGProp::VolumeProperties(out, ga);
-                        if (std::abs(ga.Mass() - gb.Mass()) < 1e-9) {
+                        const double gb = volumes.mass(target);
+                        const double ga = volumes.mass(out);
+                        if (std::abs(ga - gb) < 1e-9) {
                             // Bare "primitive cut removed no material" told the model
                             // WHAT happened and nothing about WHY. Live 2026-08-04
                             // (replay repro-holster-2) it re-aimed the same drain cut
@@ -5391,7 +5630,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                 "the tool long enough to pass through. Move the tool "
                                 "before changing its size.");
                         }
-                        require_cut_removed_material(type + " cut", gb.Mass(), ga.Mass());
+                        require_cut_removed_material(type + " cut", gb, ga);
                         warn_cut_line_contact(st, type + " cut", target, out);
                     } else {
                         // Symmetric buried-boss guard: a primitive boss merged into a body
@@ -5400,10 +5639,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // them as fact (same lesson as the extrude-boss guard below, live
                         // run run-42508173312214: a single-cause message sent the model
                         // three calls deep fixing something that was never wrong).
-                        GProp_GProps gb, ga;
-                        BRepGProp::VolumeProperties(target, gb);
-                        BRepGProp::VolumeProperties(out, ga);
-                        if (ga.Mass() <= gb.Mass() + 1e-9)
+                        const double gb = volumes.mass(target);
+                        const double ga = volumes.mass(out);
+                        if (ga <= gb + 1e-9)
                             throw std::runtime_error(
                                 type + " boss added no material — the fuse with the current "
                                 "body gained zero volume, so this primitive lies entirely "
@@ -6073,11 +6311,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     TopoDS_Shape out = ::geom::cut_unify(tgt, solid);
                     if (out.IsNull())
                         throw std::runtime_error("extrude cut produced an empty shape");
-                    GProp_GProps gb, ga;
-                    BRepGProp::VolumeProperties(tgt, gb);
-                    BRepGProp::VolumeProperties(out, ga);
-                    const double base_mass = gb.Mass();
-                    double cut_mass = ga.Mass();
+                    const double base_mass = volumes.mass(tgt);
+                    double cut_mass = volumes.mass(out);
                     // BLIND-CUT DIRECTION FALLBACK (Bug J5): a blind cut whose sketch sits
                     // ON a body face extrudes along the face's OUTWARD normal by default,
                     // so the prism leaves the body and removes nothing. When the direction
@@ -6103,11 +6338,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         if (!flipped.IsNull()) {
                             TopoDS_Shape out2 = ::geom::cut_unify(tgt, flipped);
                             if (!out2.IsNull()) {
-                                GProp_GProps ga2;
-                                BRepGProp::VolumeProperties(out2, ga2);
-                                if (std::abs(ga2.Mass() - base_mass) >= 1e-9) {
+                                const double flipped_mass = volumes.mass(out2);
+                                if (std::abs(flipped_mass - base_mass) >= 1e-9) {
                                     out = out2;
-                                    cut_mass = ga2.Mass();
+                                    cut_mass = flipped_mass;
                                     solid = flipped;  // the patternable tool follows the flip
                                 }
                             }
@@ -6147,10 +6381,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // and LIST the causes — keeping the mid-plane hint, which is still
                         // the right diagnosis for the centred-primitive case it was written
                         // for (see session.cpp's plane.top guidance).
-                        GProp_GProps gbb, gab;
-                        BRepGProp::VolumeProperties(tgt, gbb);
-                        BRepGProp::VolumeProperties(out, gab);
-                        if (gab.Mass() <= gbb.Mass() + 1e-9) {
+                        const double gbb = volumes.mass(tgt);
+                        const double gab = volumes.mass(out);
+                        if (gab <= gbb + 1e-9) {
                             // FIRST earlier feature that consumed this same sketch as its
                             // profile — the one that placed the material already there.
                             std::string prior;
@@ -6201,9 +6434,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // yet shows up in the viewport. Reject it loudly (parity with the
                         // loft/revolve/sweep zero-volume guards). (cut and boss-merge are
                         // already covered by their "removed/added no material" checks.)
-                        GProp_GProps gnew;
-                        BRepGProp::VolumeProperties(solid, gnew);
-                        if (!(std::abs(gnew.Mass()) > 1e-7))
+                        if (!(std::abs(volumes.mass(solid)) > 1e-7))
                             throw std::runtime_error(
                                 "extrude produced a zero-volume solid — the profile is "
                                 "self-intersecting or encloses no area (a 'bowtie' / "
@@ -6360,11 +6591,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (!inner.IsNull()) {
                         TopoDS_Shape hollow = ::geom::cut(tool, inner);
                         if (!hollow.IsNull()) {
-                            GProp_GProps gh, gt;
-                            BRepGProp::VolumeProperties(hollow, gh);
-                            BRepGProp::VolumeProperties(tool, gt);
+                            const double gh = volumes.mass(hollow);
+                            const double gt = volumes.mass(tool);
                             // Accept only if material was actually removed (a wall remains).
-                            if (gh.Mass() > 1e-9 && gh.Mass() < gt.Mass() - 1e-9)
+                            if (gh > 1e-9 && gh < gt - 1e-9)
                                 tool = hollow;
                         }
                     }
@@ -6388,12 +6618,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error(
                             std::string("revolve boolean ") + rmode + " produced an empty shape");
                     if (rmode == "cut") {
-                        GProp_GProps gb, ga;
-                        BRepGProp::VolumeProperties(target, gb);
-                        BRepGProp::VolumeProperties(out, ga);
-                        if (std::abs(ga.Mass() - gb.Mass()) < 1e-9)
+                        const double gb = volumes.mass(target);
+                        const double ga = volumes.mass(out);
+                        if (std::abs(ga - gb) < 1e-9)
                             throw std::runtime_error("revolve cut removed no material");
-                        require_cut_removed_material("revolve cut", gb.Mass(), ga.Mass());
+                        require_cut_removed_material("revolve cut", gb, ga);
                         warn_cut_line_contact(st, "revolve cut", target, out);
                     }
                     consumed.insert(targets.ids.begin(), targets.ids.end());
@@ -6608,9 +6837,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             on_body = on_body || where.State() == TopAbs_ON;
                         }
                         if (on_body) {
-                            GProp_GProps gt;
-                            BRepGProp::VolumeProperties(tgt, gt);
-                            out = ::geom::fuse_touching(tgt, solid, gt.Mass(), sweep_volume);
+                            out = ::geom::fuse_touching(tgt, solid, volumes.mass(tgt), sweep_volume);
                         }
                     }
                     if (out.IsNull())
@@ -6620,12 +6847,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error(
                             std::string("sweep ") + smode + " produced an empty shape");
                     if (smode == "cut") {
-                        GProp_GProps gsb, gsa;
-                        BRepGProp::VolumeProperties(tgt, gsb);
-                        BRepGProp::VolumeProperties(out, gsa);
-                        if (std::abs(gsa.Mass() - gsb.Mass()) < 1e-9)
+                        const double gsb = volumes.mass(tgt);
+                        const double gsa = volumes.mass(out);
+                        if (std::abs(gsa - gsb) < 1e-9)
                             throw std::runtime_error("sweep cut removed no material");
-                        require_cut_removed_material("sweep cut", gsb.Mass(), gsa.Mass());
+                        require_cut_removed_material("sweep cut", gsb, gsa);
                     }
                     consumed.insert(targets.ids.begin(), targets.ids.end());
                     source_of[id] = stgt;  // owner-map: result derives from the body
@@ -7335,7 +7561,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     }
                     if (!src_is_surface && !sub_tolerance &&
                         !(fillet_result && fillet_result->document_validated)) {
-                        const std::string rejection = dress_geometry_rejection(out);
+                        const std::string rejection =
+                            dress_geometry_rejection(out, nullptr, false, &body);
                         if (!rejection.empty())
                             throw std::runtime_error(
                                 type + " at " + std::to_string(blend_size) +
@@ -8962,13 +9189,12 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // MATERIAL-REMOVED GUARD (mirror hole.py): a cut that removed nothing
                 // means the positions miss the face/body or the drill went the wrong
                 // way — surface it as a clear per-feature error, not a silent no-op.
-                GProp_GProps gp_before, gp_after;
-                BRepGProp::VolumeProperties(body, gp_before);
-                BRepGProp::VolumeProperties(out, gp_after);
-                if (std::abs(gp_after.Mass() - gp_before.Mass()) < 1e-9)
+                const double gp_before = volumes.mass(body);
+                const double gp_after = volumes.mass(out);
+                if (std::abs(gp_after - gp_before) < 1e-9)
                     throw std::runtime_error(
                         "hole removed no material (positions may fall outside the face/body)");
-                require_cut_removed_material("hole", gp_before.Mass(), gp_after.Mass());
+                require_cut_removed_material("hole", gp_before, gp_after);
 
                 // BLIND-DEPTH-EXCEEDS-STOCK warning (Bug B1): a blind hole whose requested
                 // depth runs PAST the far face of the stock is silently clamped by the
@@ -9008,8 +9234,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             BRepGProp::VolumeProperties(thru_out, gp_thru);
                             // Both cuts removed the same material => the blind bore already
                             // ran clean through the stock (clamped).
-                            const double removed_blind = gp_before.Mass() - gp_after.Mass();
-                            const double removed_thru = gp_before.Mass() - gp_thru.Mass();
+                            const double removed_blind = gp_before - gp_after;
+                            const double removed_thru = gp_before - gp_thru.Mass();
                             if (removed_thru > 1e-9 &&
                                 std::abs(removed_blind - removed_thru) < 1e-6 * removed_thru) {
                                 char buf[200];
@@ -9176,13 +9402,12 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 TopoDS_Shape out = ::geom::cut(body, tool_union);
                 if (out.IsNull())
                     throw std::runtime_error("bolt_circle: boolean cut produced an empty shape");
-                GProp_GProps gp_before, gp_after;
-                BRepGProp::VolumeProperties(body, gp_before);
-                BRepGProp::VolumeProperties(out, gp_after);
-                if (std::abs(gp_after.Mass() - gp_before.Mass()) < 1e-9)
+                const double gp_before = volumes.mass(body);
+                const double gp_after = volumes.mass(out);
+                if (std::abs(gp_after - gp_before) < 1e-9)
                     throw std::runtime_error(
                         "bolt_circle removed no material (the ring may fall outside the face)");
-                require_cut_removed_material("bolt_circle", gp_before.Mass(), gp_after.Mass());
+                require_cut_removed_material("bolt_circle", gp_before, gp_after);
                 consumed.insert(body_id);
                 source_of[id] = body_id;
                 results[id] = SolidResult{out};
@@ -9254,9 +9479,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // part. An impossible shell (thickness >= the wall) and the remove-all case
                 // both make BRepOffsetAPI_MakeThickSolid return the ORIGINAL shape (a valid
                 // solid) with ok=true — the volume is the tell-tale (Bug A2/A3).
-                GProp_GProps gp_in;
-                BRepGProp::VolumeProperties(body, gp_in);
-                const double vol_in = gp_in.Mass();
+                const double vol_in = volumes.mass(body);
 
                 std::string shell_diag;
                 TopoDS_Shape out = ::geom::shell_solid(body, t, outward, remove, &shell_diag);
@@ -9286,9 +9509,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // A2/A3). The check is volume-essentially-unchanged within a tiny relative
                 // epsilon so a real, material-moving shell is never wrongly rejected.
                 {
-                    GProp_GProps gp_out;
-                    BRepGProp::VolumeProperties(out, gp_out);
-                    const double vol_out = gp_out.Mass();
+                    const double vol_out = volumes.mass(out);
                     const double eps = 1e-6 * std::max(1.0, std::abs(vol_in));
                     // Inward (default): the result must be SMALLER than the input. Outward:
                     // it must be LARGER. Both reduce to "the volume essentially changed".
@@ -9710,10 +9931,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 for (TopExp_Explorer sx(fused, TopAbs_SOLID); sx.More(); sx.Next()) ++nsolids;
                 if (nsolids > 1)
                     throw std::runtime_error(type + ": result is not connected to the sheet");
-                GProp_GProps gb, ga;
-                BRepGProp::VolumeProperties(sheet, gb);
-                BRepGProp::VolumeProperties(fused, ga);
-                if (ga.Mass() <= gb.Mass() + 1e-9)
+                const double gb = volumes.mass(sheet);
+                const double ga = volumes.mass(fused);
+                if (ga <= gb + 1e-9)
                     throw std::runtime_error(type + ": added no material (degenerate placement?)");
 
                 for (::geom::BendRecord& r : new_recs) {
@@ -11296,9 +11516,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                         "divide that body");
                     // "Barely": against the smaller of body and tool, so a small hole in a
                     // large plate is not flagged, but a tool that only grazes the body is.
-                    const double vb = heal_volume(before), va = heal_volume(after);
+                    const double vb = volumes.mass_or_zero(before);
+                    const double va = volumes.mass_or_zero(after);
                     double vt = 0.0;
-                    for (const TopoDS_Shape& t : cut_tools) vt += heal_volume(t);
+                    for (const TopoDS_Shape& t : cut_tools) vt += volumes.mass_or_zero(t);
                     if (vb > 0.0 && vt > 0.0 && vb - va < 1e-4 * std::min(vb, vt)) {
                         std::ostringstream os;
                         os.precision(4);
@@ -11325,7 +11546,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         BRepBndLib::Add(other, ob);
                         if (ob.IsVoid() || tool_box.IsOut(ob)) continue;
                         ++candidates;
-                        const double ov_tol = 1e-6 * std::max(1.0, heal_volume(other));
+                        const double ov_tol = 1e-6 * std::max(1.0, volumes.mass_or_zero(other));
                         for (const TopoDS_Shape& t : cut_tools) {
                             if (booleans >= 6) break;
                             Bnd_Box tb;
@@ -11352,6 +11573,31 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 }
             } catch (...) {
                 // A diagnostic boolean that throws leaves the feature's result untouched.
+            }
+        }
+
+        // NON-MANIFOLD EDGES from any solid feature (holes, patterns, bosses, sweeps, …; the
+        // primitive/extrude/revolve cuts already say it via warn_cut_line_contact). Two
+        // exactly tangent bores or two boxes meeting on one edge leave an edge shared by four
+        // faces: a valid B-rep that STEP keeps, but no mesh export (STL/3MF/OBJ/…) can write
+        // it as a closed surface, so say it on the feature that made it.
+        if (st.ok && results.count(id) && std::holds_alternative<SolidResult>(*results.at(id)) &&
+            st.warning.find("non-manifold") == std::string::npos) {
+            int before = 0;
+            if (auto src = source_of.find(id); src != source_of.end()) {
+                auto it = results.find(src->second);
+                if (it != results.end() && std::holds_alternative<SolidResult>(*it->second))
+                    before = count_non_manifold_edges(std::get<SolidResult>(*it->second).shape);
+            }
+            const int added =
+                count_non_manifold_edges(std::get<SolidResult>(*results.at(id)).shape) - before;
+            if (added > 0) {
+                const std::string w = type + " leaves " + std::to_string(added) +
+                    " non-manifold edge(s): material meets itself along a line with zero "
+                    "thickness (e.g. exactly tangent bores, or solids touching on one edge). "
+                    "STL/3MF/OBJ export refuses this body. Overlap or separate the touching "
+                    "geometry by ~0.05 mm.";
+                st.warning = st.warning.empty() ? w : st.warning + "; " + w;
             }
         }
 
@@ -11438,7 +11684,6 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     bool has_encoded_body = false;
     const float color[3] = {0.71f, 0.76f, 0.82f};  // default dielectric grey
     uint32_t body_num = 1;
-    const bool has_appearances = doc.contains("appearances") && doc["appearances"].is_object();
     // Per-TShape stats cache: volume/area/face-count/edge-count are geometry-only (location-
     // invariant), so instanced bodies that SHARE a TShape (e.g. the 4 wheels) compute the
     // mass props ONCE. Keyed by (TShape*, is_surface) so a surface vs solid use of the same
@@ -11462,9 +11707,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         auto fo = face_owners.find(sid);
         auto eo = edge_owners.find(sid);
         result.shape_face_owners.push_back(fo == face_owners.end() ? std::map<int, std::string>{}
-                                                                   : fo->second);
+                                                                   : *fo->second);
         result.shape_edge_owners.push_back(eo == edge_owners.end() ? std::map<int, std::string>{}
-                                                                   : eo->second);
+                                                                   : *eo->second);
     };
     for (const std::string& sid : solid_order) {
         if (consumed.count(sid)) continue;
@@ -11486,7 +11731,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             // doc["appearances"]["b<body_num>"] overrides.
             float bcolor[3] = {color[0], color[1], color[2]};
             float bmetal = 0.0f, brough = 0.5f;
-            if (has_appearances) apply_doc_appearance(doc, body_num, bcolor, bmetal, brough);
+            apply_doc_appearance(doc, body_num, bcolor, bmetal, brough);
 
             auto kit = body_kinds.find(sid);
             const std::string kind = (kit != body_kinds.end()) ? kit->second : std::string("solid");
@@ -11564,20 +11809,34 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             if (bsit != body_stats_cache.end()) {
                 std::tie(vol, area, nf, ne) = bsit->second;  // shared geometry — reuse
             } else {
-                if (!is_surface) {
-                    GProp_GProps gp;
-                    // Prefer triangulation written by tessellate_body just above:
-                    // ~3× faster than exact Gauss VolumeProperties on meshed solids.
-                    // Falls back to exact geometry
-                    // when no triangulation is attached. Relative error ≪ 0.1% —
-                    // display/stats only; mass eval still uses exact VolumeProperties.
-                    BRepGProp::VolumeProperties(shape, gp,
-                                                /*OnlyClosed=*/Standard_False,
-                                                /*SkipShared=*/Standard_False,
-                                                /*UseTriangulation=*/Standard_True);
-                    vol = gp.Mass();
-                }
-                area = ::geom::shape_area(shape);
+                // Volume and area each walk every triangle of the body (about 0.7 s apiece
+                // on a 1,600-face filleted plate); they only read the shape, so they run
+                // side by side. Same calls as before, so the figures are unchanged.
+                std::exception_ptr stat_error[2];
+                OSD_Parallel::For(0, 2, [&](int which) {
+                    try {
+                        if (which == 0) {
+                            if (is_surface) return;
+                            GProp_GProps gp;
+                            // Prefer triangulation written by tessellate_body just above:
+                            // ~3× faster than exact Gauss VolumeProperties on meshed solids.
+                            // Falls back to exact geometry
+                            // when no triangulation is attached. Relative error ≪ 0.1% —
+                            // display/stats only; mass eval still uses exact VolumeProperties.
+                            BRepGProp::VolumeProperties(shape, gp,
+                                                        /*OnlyClosed=*/Standard_False,
+                                                        /*SkipShared=*/Standard_False,
+                                                        /*UseTriangulation=*/Standard_True);
+                            vol = gp.Mass();
+                        } else {
+                            area = ::geom::shape_area(shape);
+                        }
+                    } catch (...) {
+                        stat_error[which] = std::current_exception();
+                    }
+                }, is_surface || chudware::pool::in_forked_child());
+                for (const std::exception_ptr& e : stat_error)
+                    if (e) std::rethrow_exception(e);
                 nf = ::geom::shape_face_count(shape);
                 ne = ::geom::shape_edge_count(shape);
                 body_stats_cache.emplace(bkey, std::make_tuple(vol, area, nf, ne));
@@ -11624,9 +11883,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
 
     result.body_count = static_cast<int>(with_display ? bodies.size() : result.shapes.size());
     const auto _write_t0 = std::chrono::steady_clock::now();
-    if (with_display)
-        result.aicm = has_encoded_body ? cc_write_bodies(bodies, encoded_bodies)
-                                       : aicm::write_aicm(bodies);
+    if (with_display) {
+        if (has_encoded_body) result.aicm = cc_write_bodies(bodies, encoded_bodies);
+        else result.aicm = aicm::write_aicm(bodies);
+    }
     result.tess_write_ms = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - _write_t0).count();
     result.tess_ms = std::chrono::duration<double, std::milli>(
@@ -11655,14 +11915,14 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             std::set<std::string> body_owners;
             auto fo_it = face_owners.find(sid);
             if (fo_it != face_owners.end()) {
-                for (const auto& kv : fo_it->second) {
+                for (const auto& kv : *fo_it->second) {
                     ensure(kv.second)["faces"].push_back({b.body_id, kv.first});
                     body_owners.insert(kv.second);
                 }
             }
             auto eo_it = edge_owners.find(sid);
             if (eo_it != edge_owners.end()) {
-                for (const auto& kv : eo_it->second)
+                for (const auto& kv : *eo_it->second)
                     ensure(kv.second)["edges"].push_back({b.body_id, kv.first});
             }
             for (const std::string& fid : body_owners)
@@ -11814,7 +12074,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
 // Overload over an ALREADY-compiled document — lets a caller that holds a cached CompileResult
 // (e.g. an open session) resolve a pick without recompiling the whole feature tree per click.
 nlohmann::json resolve_pick(const CompileResult& r, int body_id,
-                            const std::string& kind, int topo_id) {
+                            const std::string& kind, int topo_id, PickCache* cache) {
     if (body_id < 1 || body_id > static_cast<int>(r.shapes.size()))
         return json(nullptr);
     const TopoDS_Shape& shape = r.shapes[body_id - 1];
@@ -11842,7 +12102,7 @@ nlohmann::json resolve_pick(const CompileResult& r, int body_id,
                 }
         }
     }
-    return chudware::doc::make_pick_selector(shape, kind, topo_id, owner);
+    return chudware::doc::make_pick_selector(shape, kind, topo_id, owner, cache);
 }
 
 nlohmann::json resolve_pick(const json& doc, const json& env, int body_id,
@@ -11891,6 +12151,250 @@ namespace {
 constexpr char kCkptMagic[] = "AICCKPT1";
 constexpr std::size_t kCkptMagicLen = 8;
 constexpr int kCkptFormat = 1;
+
+// A checkpoint contains the entire feature prefix. Keeping all the decoded
+// arrays at once costs much more than the encoded file. Write the same CBOR
+// map with "snaps" last, after the pools it references, so one row at a time
+// can be encoded and restored. Older readers accept either map order.
+void ckpt_head(std::string& out, unsigned char type, std::size_t count) {
+    // CBOR uses the same encoding for unsigned indices and definite lengths
+    // apart from the major type. Most pool slots fit in one or two payload bytes.
+    if (count < 24) {
+        out.push_back(static_cast<char>(type | count));
+        return;
+    }
+    if (count <= 65535) {
+        out.push_back(static_cast<char>(type | (count <= 255 ? 24 : 25)));
+        if (count > 255) out.push_back(static_cast<char>(count >> 8));
+        out.push_back(static_cast<char>(count & 255));
+        return;
+    }
+    const auto start = out.size();
+    json::to_cbor(count, out);
+    out[start] = static_cast<char>(type | static_cast<unsigned char>(out[start]));
+}
+
+// Earlier writers sorted map keys, putting "snaps" before the string and
+// status tables. Walk over those bytes without building a second feature
+// history, then return to the array once its lookup tables are available.
+struct SkipSnapshot final : json::json_sax_t {
+    bool null() override { return true; }
+    bool boolean(bool) override { return true; }
+    bool number_integer(number_integer_t) override { return true; }
+    bool number_unsigned(number_unsigned_t) override { return true; }
+    bool number_float(number_float_t, const string_t&) override { return true; }
+    bool string(string_t&) override { return true; }
+    bool binary(binary_t&) override { return true; }
+    bool start_object(std::size_t) override { return true; }
+    bool key(string_t&) override { return true; }
+    bool end_object() override { return true; }
+    bool start_array(std::size_t) override { return true; }
+    bool end_array() override { return true; }
+    bool parse_error(std::size_t, const string_t&, const json::exception&) override { return false; }
+};
+
+// Index columns encode either a list of pool slots or a list of pairs.
+// A thousand features can repeat millions of these pairs. Build just one
+// contiguous vector per column, without a JSON allocation per pair.
+using IndexEntry = std::array<int, 2>;
+using IndexColumn = std::vector<IndexEntry>;
+constexpr const char* kCkptPairs[] = {"r", "sb", "bk", "src", "tb", "op", "fo", "eo"};
+constexpr const char* kCkptLists[] = {"c", "sn", "so", "st", "tr"};
+
+int index_width(const std::string& key) {
+    for (const char* name : kCkptPairs) if (key == name) return 2;
+    for (const char* name : kCkptLists) if (key == name) return 1;
+    return 0;
+}
+
+struct SnapshotRow {
+    json fields = json::object();
+    std::map<std::string, IndexColumn> indices;
+
+    // Compatibility path for noncanonical container encodings.
+    static SnapshotRow from_json(json fields) {
+        SnapshotRow row;
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+            const int width = index_width(it.key());
+            if (!width) continue;
+            auto& column = row.indices[it.key()];
+            auto index = [](const json& id) {
+                if (!id.is_number_integer() || (id.is_number_unsigned()
+                        ? id.get<uint64_t>() > std::numeric_limits<int>::max()
+                        : id.get<int64_t>() < -1 || id.get<int64_t>() > std::numeric_limits<int>::max()))
+                    throw std::runtime_error("cache.ckpt: invalid index");
+                return id.get<int>();
+            };
+            if (!it->is_array()) throw std::runtime_error("cache.ckpt: invalid index table");
+            column.reserve(it->size());
+            for (const auto& entry : *it) {
+                if (width == 1) column.push_back({index(entry), 0});
+                else if (entry.is_array() && entry.size() == 2)
+                    column.push_back({index(entry.at(0)), index(entry.at(1))});
+                else throw std::runtime_error("cache.ckpt: invalid index pair");
+            }
+            *it = nullptr;
+        }
+        row.fields = std::move(fields);
+        return row;
+    }
+
+    void write(std::string& out) {
+        // Emit the same keys and integer encodings as json::to_cbor.
+        for (const auto& entry : indices) fields[entry.first] = nullptr;
+        ckpt_head(out, 0xa0, fields.size());
+        auto index = [&](int n) {
+            if (n < 0) json::to_cbor(n, out);
+            else ckpt_head(out, 0, static_cast<std::size_t>(n));
+        };
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+            json::to_cbor(it.key(), out);
+            const auto found = indices.find(it.key());
+            if (found == indices.end()) {
+                json::to_cbor(*it, out);
+                continue;
+            }
+            ckpt_head(out, 0x80, found->second.size());
+            const bool pairs = index_width(it.key()) == 2;
+            for (const auto& ids : found->second) {
+                if (pairs) out.push_back(static_cast<char>(0x82));
+                index(ids[0]);
+                if (pairs) index(ids[1]);
+            }
+        }
+    }
+};
+
+// Only the fixed-width integer lists use this visitor. Unknown and structured
+// fields (including bend and import records) still use the regular decoder.
+struct IndexReader final : json::json_sax_t {
+    IndexReader(IndexColumn& dst, int columns) : rows(dst), width(columns) {}
+    IndexColumn& rows;
+    int width, depth = 0, field = 0;
+    bool start_array(std::size_t size) override {
+        if (depth == 0) {
+            rows.reserve(std::min<std::size_t>(size, kCompileCacheMaxFeatures));
+        } else if (depth != 1 || width != 2 ||
+                   (size != 2 && size != std::size_t(-1))) {
+            return false;
+        }
+        ++depth;
+        field = 0;
+        return true;
+    }
+    bool end_array() override {
+        if (depth == 2 && field != 2) return false;
+        return --depth >= 0;
+    }
+    bool number_integer(number_integer_t n) override {
+        if (depth != width || n < -1 || n > std::numeric_limits<int>::max()) return false;
+        if (width == 1) rows.push_back({static_cast<int>(n), 0});
+        else {
+            if (field == 2) return false;
+            if (!field) rows.emplace_back();
+            rows.back()[field++] = static_cast<int>(n);
+        }
+        return true;
+    }
+    bool number_unsigned(number_unsigned_t n) override {
+        return n <= std::numeric_limits<int>::max() && number_integer(static_cast<int>(n));
+    }
+    bool null() override { return false; }
+    bool boolean(bool) override { return false; }
+    bool number_float(number_float_t, const string_t&) override { return false; }
+    bool string(string_t&) override { return false; }
+    bool binary(binary_t&) override { return false; }
+    bool start_object(std::size_t) override { return false; }
+    bool key(string_t&) override { return false; }
+    bool end_object() override { return false; }
+    bool parse_error(std::size_t, const string_t&, const json::exception&) override { return false; }
+};
+
+class CkptInput final : private std::streambuf {
+public:
+    explicit CkptInput(const std::string& blob) : input_(this) {
+        // Read-only get area. The caller owns the bytes for the entire decode.
+        char* data = const_cast<char*>(blob.data());
+        setg(data, data + kCkptMagicLen, data + blob.size());
+    }
+
+    json header() {
+        // Frame the outer map and the snapshot array emitted by our writers.
+        // Let the regular decoder handle other encodings.
+        if (sgetc() < 0xa0 || sgetc() >= 0xb8) return json::from_cbor(input_);
+        json root = json::object();
+        for (int pairs = sbumpc() - 0xa0; pairs > 0; --pairs) {
+            const auto key = json::from_cbor(input_, false).get<std::string>();
+            if (root.contains(key)) throw std::runtime_error("cache.ckpt: duplicate key");
+            if (key == "snaps" && sgetc() >= 0x80 && sgetc() <= 0x99) {
+                const int length = sbumpc() - 0x80;
+                remaining_ = length;
+                if (length >= 24) {
+                    remaining_ = 0;
+                    for (int i = 0; i < length - 23; ++i) {
+                        const int byte = sbumpc();
+                        if (byte < 0) throw std::runtime_error("cache.ckpt: truncated array");
+                        remaining_ = remaining_ * 256 + byte;
+                    }
+                }
+                if (remaining_ > kCompileCacheMaxFeatures)
+                    throw std::runtime_error("cache.ckpt: too many checkpoints");
+                if (pairs > 1) {
+                    SkipSnapshot skip;
+                    rows_begin_ = gptr();
+                    for (std::size_t i = 0; i < remaining_; ++i)
+                        if (!json::sax_parse(input_, &skip, json::input_format_t::cbor, false))
+                            throw std::runtime_error("cache.ckpt: invalid checkpoint");
+                    rows_end_ = gptr();
+                }
+                root[key] = json::array();
+            } else {
+                root[key] = json::from_cbor(input_, false);
+            }
+        }
+        return root;
+    }
+
+    SnapshotRow read_row() {
+        if (sgetc() < 0xa0 || sgetc() >= 0xb8)
+            return SnapshotRow::from_json(json::from_cbor(input_, false));
+        SnapshotRow row;
+        for (int pairs = sbumpc() - 0xa0; pairs > 0; --pairs) {
+            const auto key = json::from_cbor(input_, false).get<std::string>();
+            if (row.fields.contains(key) || row.indices.count(key))
+                throw std::runtime_error("cache.ckpt: duplicate snapshot key");
+            if (const int width = index_width(key)) {
+                IndexReader reader(row.indices[key], width);
+                if (!json::sax_parse(input_, &reader, json::input_format_t::cbor, false) || reader.depth)
+                    throw std::runtime_error("cache.ckpt: invalid index table");
+            } else {
+                row.fields[key] = json::from_cbor(input_, false);
+            }
+        }
+        return row;
+    }
+
+    template<class Restore>
+    void snapshots(json& root, const Restore& restore) {
+        for (json& row : root.at("snaps")) {
+            restore(SnapshotRow::from_json(std::move(row)));
+            row = nullptr;
+        }
+        if (rows_begin_) {
+            if (sgetc() != traits_type::eof()) throw std::runtime_error("cache.ckpt: trailing data");
+            setg(eback(), rows_begin_, rows_end_);
+        }
+        for (std::size_t i = 0; i < remaining_; ++i)
+            restore(read_row());
+        if (sgetc() != traits_type::eof()) throw std::runtime_error("cache.ckpt: trailing data");
+    }
+
+private:
+    std::istream input_;
+    char* rows_begin_ = nullptr;
+    char* rows_end_ = nullptr;
+    std::size_t remaining_ = 0;
+};
 
 uint64_t ckpt_bytes_hash(const unsigned char* p, std::size_t n) {
     uint64_t h = 1469598103934665603ULL;
@@ -11978,13 +12482,18 @@ public:
             tool_recs_.push_back(json::array({std::get<0>(key), std::get<1>(key), std::get<2>(key)}));
         return it->second;
     }
-    int owners(const std::map<int, std::string>& m) {
+    int owners(const TopologyOwners& m) {
+        if (auto known = owner_slots_.find(&m); known != owner_slots_.end()) return known->second;
         uint64_t h = 1469598103934665603ULL;
         for (const auto& [k, v] : m) h = cc_fnv1a(v, cc_fnv1a(std::to_string(k), h));
         auto& bucket = owner_index_[h];
         for (int idx : bucket)
-            if (*owner_reps_[static_cast<std::size_t>(idx)] == m) return idx;
+            if (*owner_reps_[static_cast<std::size_t>(idx)] == m) {
+                owner_slots_.emplace(&m, idx);
+                return idx;
+            }
         const int idx = static_cast<int>(owner_reps_.size());
+        owner_slots_.emplace(&m, idx);
         owner_reps_.push_back(&m);
         bucket.push_back(idx);
         json enc = json::array();
@@ -12036,28 +12545,17 @@ public:
         return rows;
     }
 
-    json snap(std::size_t index, const CompileCkpt& ck) {
-        auto str_pairs = [&](const std::map<std::string, std::string>& m) {
-            json a = json::array();
-            for (const auto& [k, v] : m) a.push_back(json::array({str(k), str(v)}));
-            return a;
+    SnapshotRow snap(std::size_t index, const CompileCkpt& ck) {
+        SnapshotRow row;
+        auto table = [&](const char* key, const auto& source, auto value) {
+            auto& dst = row.indices[key];
+            dst.reserve(source.blocks.size() * source.kRows);
+            source.for_each([&](const auto& k, const auto& v) {
+                dst.push_back({str(k), value(v)});
+            });
         };
-        auto str_list = [&](const auto& seq) {
-            json a = json::array();
-            for (const std::string& s : seq) a.push_back(str(s));
-            return a;
-        };
-        auto owner_list = [&](const OwnerTopoMap& m) {
-            json a = json::array();
-            for (const auto& [sid, om] : m) a.push_back(json::array({str(sid), owners(om)}));
-            return a;
-        };
-        json res = json::array();
-        for (const auto& [id, ptr] : ck.results)
-            res.push_back(json::array({str(id), ptr ? result(ptr) : -1}));
-        json tool_bodies = json::array();
-        for (const auto& [id, s] : ck.tool_body_of)
-            tool_bodies.push_back(json::array({str(id), shape(s)}));
+        table("r", ck.results, [&](const auto& v) { return v ? result(v) : -1; });
+        table("tb", ck.tool_body_of, [&](const auto& v) { return shape(v); });
         json sheets = json::array();
         for (const auto& [id, base] : ck.sheet_bases)
             sheets.push_back(json::array({str(id), base.thickness, base.k_factor, base.default_bend_radius}));
@@ -12067,29 +12565,37 @@ public:
             for (const TopoDS_Shape& s : shapes) idx.push_back(shape(s));
             imports.push_back(json::array({h, std::move(idx)}));
         }
-        json sts = json::array();
-        for (const auto& st : ck.statuses) sts.push_back(status(st));
-        json trs = json::array();
-        for (const ToolRec& tr : ck.tool_recs) trs.push_back(tool_rec(tr));
-        return {{"i", index},
-                {"r", std::move(res)},
-                {"c", str_list(ck.consumed)},
-                {"sb", str_pairs(ck.superseded_by)},
-                {"so", str_list(ck.solid_order)},
-                {"bk", str_pairs(ck.body_kinds)},
-                {"src", str_pairs(ck.source_of)},
-                {"tb", std::move(tool_bodies)},
-                {"op", str_pairs(ck.feature_op_of)},
-                {"sn", str_list(ck.seen_names)},
-                {"sh", std::move(sheets)},
-                {"br", bends(ck.bend_records)},
-                {"ic", std::move(imports)},
-                {"st", std::move(sts)},
-                {"tr", std::move(trs)},
-                {"wm", blob(ck.weld_members)},
-                {"sm", blob(ck.sheet_metal_flat)},
-                {"fo", owner_list(ck.face_owners)},
-                {"eo", owner_list(ck.edge_owners)}};
+        auto& statuses = row.indices["st"];
+        statuses.reserve(ck.statuses.size());
+        for (const auto& st : ck.statuses) statuses.push_back({status(st), 0});
+        auto& solids = row.indices["so"];
+        solids.reserve(ck.solid_order.size());
+        for (const auto& id : ck.solid_order) solids.push_back({str(id), 0});
+        auto& tools = row.indices["tr"];
+        tools.reserve(ck.tool_recs.size());
+        for (const auto& tr : ck.tool_recs) {
+            auto [it, fresh] = tool_slots_.try_emplace(tr.get(), 0);
+            if (fresh) it->second = tool_rec(*tr);
+            tools.push_back({it->second, 0});
+        }
+        auto string_id = [&](const auto& value) { return str(value); };
+        auto no_value = [](const auto&) { return 0; };
+        auto owner_id = [&](const auto& value) { return owners(*value); };
+        table("c", ck.consumed, no_value);
+        table("sb", ck.superseded_by, string_id);
+        table("bk", ck.body_kinds, string_id);
+        table("src", ck.source_of, string_id);
+        table("op", ck.feature_op_of, string_id);
+        table("sn", ck.seen_names, no_value);
+        row.fields = {{"i", index},
+                      {"sh", std::move(sheets)},
+                      {"br", bends(ck.bend_records)},
+                      {"ic", std::move(imports)},
+                      {"wm", blob(ck.weld_members)},
+                      {"sm", blob(ck.sheet_metal_flat)}};
+        table("fo", ck.face_owners, owner_id);
+        table("eo", ck.edge_owners, owner_id);
+        return row;
     }
 
     json full(const CompileResult& r, uint64_t full_key) {
@@ -12122,29 +12628,53 @@ public:
                 {"aicm_hash", ckpt_bytes_hash(r.aicm.data(), r.aicm.size())}};
     }
 
-    std::string finish(json root) {
+    std::string finish(json root, std::string snapshots, std::size_t budget) {
         // One set, then one reference per table entry (BinTools::Write's own layout,
         // repeated): never wraps the live shapes in a compound, which would freeze them.
-        BinTools_ShapeSet set;
-        set.SetWithTriangles(Standard_False);
-        set.SetWithNormals(Standard_False);
-        set.SetFormatNb(BinTools_FormatVersion_VERSION_3);
-        for (const TopoDS_Shape& s : shapes_) set.Add(s);
-        std::ostringstream os(std::ios::binary);
-        set.Write(os);
-        for (const TopoDS_Shape& s : shapes_) set.Write(s, os);
-        const std::string brep = os.str();
+        std::string brep;
+        {
+            BinTools_ShapeSet set;
+            set.SetWithTriangles(Standard_False);
+            set.SetWithNormals(Standard_False);
+            set.SetFormatNb(BinTools_FormatVersion_VERSION_3);
+            for (const TopoDS_Shape& s : shapes_) set.Add(s);
+            std::ostringstream os(std::ios::binary);
+            set.Write(os);
+            for (const TopoDS_Shape& s : shapes_) set.Write(s, os);
+            if (!os) throw std::runtime_error("cache.ckpt: shape serialization failed");
+            if (static_cast<std::size_t>(os.tellp()) > budget - snapshots.size()) return {};
+            brep = os.str();
+        }
         root["nshapes"] = shapes_.size();
-        root["brep"] = json::binary(std::vector<std::uint8_t>(brep.begin(), brep.end()));
+        root["brep"] = nullptr;  // Emit the byte string directly in key order.
         root["strings"] = strings_;
         root["blobs"] = std::move(blobs_);
         root["statuses"] = std::move(statuses_);
         root["tool_recs"] = std::move(tool_recs_);
         root["owners"] = std::move(owner_pool_);
         root["results"] = std::move(results_);
-        std::string out(kCkptMagic, kCkptMagicLen);
-        json::to_cbor(root, out);
-        return out;
+        std::string header(kCkptMagic, kCkptMagicLen);
+        header.reserve(kCkptMagicLen + brep.size());
+        ckpt_head(header, 0xa0, root.size() + 1);
+        for (auto it = root.begin(); it != root.end(); ++it) {
+            json::to_cbor(it.key(), header);
+            if (it.key() == "brep") {
+                ckpt_head(header, 0x40, brep.size());
+                header.append(brep);
+            } else {
+                json::to_cbor(it.value(), header);
+            }
+        }
+        json::to_cbor("snaps", header);
+        if (header.size() > budget - snapshots.size()) return {};
+        // Reuse the larger allocation. Reserving an approximate final size
+        // before appending can transiently allocate two extra histories.
+        if (header.size() > snapshots.size()) {
+            header.append(snapshots);
+            return header;
+        }
+        snapshots.insert(0, header);
+        return snapshots;
     }
 
 private:
@@ -12157,9 +12687,11 @@ private:
     std::unordered_map<const FeatureStatus*, int> status_index_;
     json statuses_ = json::array();
     std::map<std::tuple<int, int, int>, int> tool_index_;
+    std::unordered_map<const ToolRec*, int> tool_slots_;
     json tool_recs_ = json::array();
     std::unordered_map<uint64_t, std::vector<int>> owner_index_;
-    std::vector<const std::map<int, std::string>*> owner_reps_;
+    std::unordered_map<const TopologyOwners*, int> owner_slots_;
+    std::vector<const TopologyOwners*> owner_reps_;
     json owner_pool_ = json::array();
     std::unordered_map<const FeatureResult*, int> result_index_;
     json results_ = json::array();
@@ -12189,24 +12721,25 @@ public:
         for (const json& j : root.at("blobs")) blobs_.push_back(j);
         for (const json& j : root.at("statuses"))
             statuses_.push_back(std::make_shared<const FeatureStatus>(ckpt_status_from(j)));
-        for (const json& j : root.at("tool_recs"))
-            tool_recs_.push_back(ToolRec{str(j.at(0)), str(j.at(1)), shape(j.at(2))});
         // Old pattern diagnostic tools included their seed. Preserve the saved
         // geometry and checkpoints, but mark those records as unusable for overlap
         // diagnostics rather than reporting the seed's self-intersection as real.
+        std::set<std::string> patterns;
         if (!root.value("pattern_copy_tools", false)) {
-            std::set<std::string> patterns;
             for (const auto& st : statuses_)
                 if (st->type == "linear_pattern" || st->type == "circular_pattern")
                     patterns.insert(st->id);
-            for (ToolRec& tr : tool_recs_)
-                if (patterns.count(tr.feature_id) && (tr.role == "add" || tr.role == "cut"))
-                    tr.role = "legacy_pattern_" + tr.role;
+        }
+        for (const json& j : root.at("tool_recs")) {
+            ToolRec tr{str(j.at(0)), str(j.at(1)), shape(j.at(2))};
+            if (patterns.count(tr.feature_id) && (tr.role == "add" || tr.role == "cut"))
+                tr.role = "legacy_pattern_" + tr.role;
+            tool_recs_.push_back(std::make_shared<const ToolRec>(std::move(tr)));
         }
         for (const json& j : root.at("owners")) {
             std::map<int, std::string> m;
             for (const json& kv : j) m.emplace(kv.at(0).get<int>(), str(kv.at(1)));
-            owners_.push_back(std::move(m));
+            owners_.push_back(std::make_shared<const TopologyOwners>(std::move(m)));
         }
         results_.resize(root.at("results").size());
     }
@@ -12218,10 +12751,9 @@ public:
     }
     const std::string& str(const json& j) const { return strings_.at(j.get<std::size_t>()); }
     const json& blob(const json& j) const { return blobs_.at(j.get<std::size_t>()); }
-    const ToolRec& tool_rec(const json& j) const { return tool_recs_.at(j.get<std::size_t>()); }
+    const auto& tool_rec(const json& j) const { return tool_recs_.at(j.get<std::size_t>()); }
 
-    FeatureResultPtr result(const json& j) {
-        const long long i = j.get<long long>();
+    FeatureResultPtr result(int i) {
         if (i < 0) return nullptr;
         FeatureResultPtr& slot = results_.at(static_cast<std::size_t>(i));
         if (slot) return slot;
@@ -12287,26 +12819,29 @@ public:
         return records;
     }
 
-    std::shared_ptr<const CompileCkpt> snap(const json& e, uint64_t chain_hash,
-                                            uint64_t parent_hash) {
+    std::shared_ptr<const CompileCkpt> snap(const SnapshotRow& row, uint64_t chain_hash,
+                                            uint64_t parent_hash, const CompileCkpt& prev) {
         auto ck = std::make_shared<CompileCkpt>();
         ck->chain_hash = chain_hash;
         ck->parent_hash = parent_hash;
-        auto pairs_into = [&](const json& a, std::map<std::string, std::string>& m) {
-            for (const json& kv : a) m.emplace(str(kv.at(0)), str(kv.at(1)));
-        };
-        auto owners_into = [&](const json& a, OwnerTopoMap& m) {
-            for (const json& kv : a) m.emplace(str(kv.at(0)), owners_.at(kv.at(1).get<std::size_t>()));
-        };
-        for (const json& kv : e.at("r")) ck->results.put_shared(str(kv.at(0)), result(kv.at(1)));
-        for (const json& s : e.at("c")) ck->consumed.insert(str(s));
-        pairs_into(e.at("sb"), ck->superseded_by);
-        for (const json& s : e.at("so")) ck->solid_order.push_back(str(s));
-        pairs_into(e.at("bk"), ck->body_kinds);
-        pairs_into(e.at("src"), ck->source_of);
-        for (const json& kv : e.at("tb")) ck->tool_body_of.emplace(str(kv.at(0)), shape(kv.at(1)));
-        pairs_into(e.at("op"), ck->feature_op_of);
-        for (const json& s : e.at("sn")) ck->seen_names.insert(str(s));
+        const auto& e = row.fields;
+        const auto& columns = row.indices;
+        auto key = [&](const IndexEntry& kv) -> const auto& { return strings_.at(kv[0]); };
+        auto value = [&](const IndexEntry& kv) -> const auto& { return strings_.at(kv[1]); };
+        auto owners = [&](const IndexEntry& kv) -> const auto& { return owners_.at(kv[1]); };
+        auto no_value = [](const IndexEntry&) { return std::monostate{}; };
+        ck->results.capture(columns.at("r"), prev.results, key,
+                            [&](const IndexEntry& kv) { return result(kv[1]); });
+        ck->consumed.capture(columns.at("c"), prev.consumed, key, no_value);
+        ck->superseded_by.capture(columns.at("sb"), prev.superseded_by, key, value);
+        ck->solid_order.reserve(columns.at("so").size());
+        for (const auto& s : columns.at("so")) ck->solid_order.push_back(key(s));
+        ck->body_kinds.capture(columns.at("bk"), prev.body_kinds, key, value);
+        ck->source_of.capture(columns.at("src"), prev.source_of, key, value);
+        ck->tool_body_of.capture(columns.at("tb"), prev.tool_body_of, key,
+                                 [&](const IndexEntry& kv) { return shape(kv[1]); });
+        ck->feature_op_of.capture(columns.at("op"), prev.feature_op_of, key, value);
+        ck->seen_names.capture(columns.at("sn"), prev.seen_names, key, no_value);
         for (const json& sh : e.at("sh"))
             ck->sheet_bases.emplace(str(sh.at(0)), SheetBase{sh.at(1).get<double>(),
                 sh.at(2).get<double>(), sh.at(3).get<double>()});
@@ -12316,12 +12851,14 @@ public:
             for (const json& s : kv.at(1)) shapes.push_back(shape(s));
             ck->import_cache.emplace(kv.at(0).get<uint64_t>(), std::move(shapes));
         }
-        for (const json& s : e.at("st")) ck->statuses.push_back(statuses_.at(s.get<std::size_t>()));
-        for (const json& t : e.at("tr")) ck->tool_recs.push_back(tool_rec(t));
+        ck->statuses.reserve(columns.at("st").size());
+        for (const auto& s : columns.at("st")) ck->statuses.push_back(statuses_.at(s[0]));
+        ck->tool_recs.reserve(columns.at("tr").size());
+        for (const auto& t : columns.at("tr")) ck->tool_recs.push_back(tool_recs_.at(t[0]));
         ck->weld_members = blob(e.at("wm"));
         ck->sheet_metal_flat = blob(e.at("sm"));
-        owners_into(e.at("fo"), ck->face_owners);
-        owners_into(e.at("eo"), ck->edge_owners);
+        ck->face_owners.capture(columns.at("fo"), prev.face_owners, key, owners);
+        ck->edge_owners.capture(columns.at("eo"), prev.edge_owners, key, owners);
         return ck;
     }
 
@@ -12337,7 +12874,7 @@ public:
                                               b.at(4).get<int>(), b.at(5).get<int>()});
         r->owner_map = e.at("owner_map");
         for (const json& s : e.at("shapes")) r->shapes.push_back(shape(s));
-        for (const json& t : e.at("tool_recs")) r->tool_recs.push_back(tool_rec(t));
+        for (const json& t : e.at("tool_recs")) r->tool_recs.push_back(*tool_rec(t));
         r->weld_members = blob(e.at("wm"));
         r->sheet_metal_flat = blob(e.at("sm"));
         r->sheet_metal_bends = bends(e.at("br"));
@@ -12364,8 +12901,8 @@ private:
     std::vector<std::string> strings_;
     std::vector<json> blobs_;
     std::vector<std::shared_ptr<const FeatureStatus>> statuses_;
-    std::vector<ToolRec> tool_recs_;
-    std::vector<std::map<int, std::string>> owners_;
+    std::vector<std::shared_ptr<const ToolRec>> tool_recs_;
+    std::vector<std::shared_ptr<const TopologyOwners>> owners_;
     std::vector<FeatureResultPtr> results_;
 };
 
@@ -12434,10 +12971,10 @@ FeatureInput compile_feature_input(const json& doc, const json& env, const Compi
                 std::string id = wanted;
                 if (id.empty())
                     for (auto it = ck.solid_order.rbegin(); it != ck.solid_order.rend(); ++it)
-                        if (!ck.consumed.count(*it)) { id = *it; break; }
-                const auto found = id.empty() ? ck.results.end() : ck.results.find(id);
-                if (found != ck.results.end() && std::holds_alternative<SolidResult>(*found->second)) {
-                    const TopoDS_Shape& shape = std::get<SolidResult>(*found->second).shape;
+                        if (!ck.consumed.find(*it)) { id = *it; break; }
+                const auto* found = id.empty() ? nullptr : ck.results.find(id);
+                if (found && *found && std::holds_alternative<SolidResult>(**found)) {
+                    const TopoDS_Shape& shape = std::get<SolidResult>(**found).shape;
                     if (!shape.IsNull()) {
                         out.body = shape;
                         out.body_id = id;
@@ -12548,12 +13085,18 @@ std::string compile_cache_encode(const CompileCache& cache, const json& doc, con
                      {"quality", ::geom::display_quality_name(quality)},
                      {"chain", std::vector<uint64_t>(cache.chain.begin(),
                                                      cache.chain.begin() + static_cast<std::ptrdiff_t>(m + 1))}};
-        json snaps = json::array();
-        for (std::size_t i : keep) snaps.push_back(w.snap(i, *cache.snaps[i]));
-        root["snaps"] = std::move(snaps);
-        root["full"] = full ? w.full(*cache.last_result, cache.full_key) : json(nullptr);
-        std::string out = w.finish(std::move(root));
-        if (out.size() <= budget_bytes) {
+        std::string snaps;
+        ckpt_head(snaps, 0x80, keep.size());
+        for (std::size_t i : keep) {
+            w.snap(i, *cache.snaps[i]).write(snaps);
+            if (snaps.size() > budget_bytes) break;
+        }
+        std::string out;
+        if (snaps.size() <= budget_bytes) {
+            root["full"] = full ? w.full(*cache.last_result, cache.full_key) : json(nullptr);
+            out = w.finish(std::move(root), std::move(snaps), budget_bytes);
+        }
+        if (!out.empty() && out.size() <= budget_bytes) {
             report["written"] = true;
             report["bytes"] = out.size();
             report["checkpoints_written"] = keep.size();
@@ -12590,7 +13133,8 @@ std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob, cons
             report["reason"] = "decode_error";
             return nullptr;
         }
-        const json root = json::from_cbor(blob.begin() + kCkptMagicLen, blob.end());
+        CkptInput input(blob);
+        json root = input.header();
         if (root.at("format").get<int>() != kCkptFormat) {
             report["reason"] = "decode_error";
             return nullptr;
@@ -12635,12 +13179,14 @@ std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob, cons
         auto cache = std::make_shared<CompileCache>();
         cache->snaps.resize(m + 1);
         std::size_t restored = 0;
-        for (const json& e : root.at("snaps")) {
-            const std::size_t i = e.at("i").get<std::size_t>();
-            if (i == 0 || i > m) continue;
-            cache->snaps[i] = rd.snap(e, chain[i], chain[i - 1]);
+        input.snapshots(root, [&](const SnapshotRow& row) {
+            const std::size_t i = row.fields.at("i").get<std::size_t>();
+            if (i == 0 || i > m) return;
+            if (cache->snaps[i]) throw std::runtime_error("cache.ckpt: duplicate checkpoint");
+            cache->snaps[i] = rd.snap(row, chain[i], chain[i - 1],
+                                      previous_or_empty(cache->snaps[i - 1]));
             ++restored;
-        }
+        });
         cache->chain = std::move(chain);
         report["matched_features"] = m;
         report["features"] = n;
@@ -12691,7 +13237,6 @@ void tessellate_solved_bodies(const json& doc, CompileResult& r, ::geom::Display
     if (tessellate) ::geom::tess_timing_reset();
     std::vector<aicm::AicmBody> bodies;
     const float color[3] = {0.71f, 0.76f, 0.82f};  // default dielectric grey (as compile)
-    const bool has_appearances = doc.contains("appearances") && doc["appearances"].is_object();
     r.volume = 0.0;
     for (std::size_t i = 0; i < r.shapes.size(); ++i) {
         const TopoDS_Shape& shape = r.shapes[i];
@@ -12701,7 +13246,7 @@ void tessellate_solved_bodies(const json& doc, CompileResult& r, ::geom::Display
         if (tessellate) {
             float bcolor[3] = {color[0], color[1], color[2]};
             float bmetal = 0.0f, brough = 0.5f;
-            if (has_appearances) apply_doc_appearance(doc, body_num, bcolor, bmetal, brough);
+            apply_doc_appearance(doc, body_num, bcolor, bmetal, brough);
             const ::geom::DisplayDeflections defl = ::geom::display_deflections(quality, shape);
             aicm::AicmBody b = ::geom::tessellate_body(shape, body_num, bi.name, bcolor,
                                                        defl.lin, defl.ang, bmetal, brough);

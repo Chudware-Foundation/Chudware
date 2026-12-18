@@ -43,7 +43,10 @@ def dependency_packages(seeds: list[Path], embedded: Path, fetched: Path | None 
             if dependency.is_relative_to(embedded) or dependency in visited:
                 continue
             visited.add(dependency)
-            owner = subprocess.run(["rpm", "-qf", "--qf", "%{NAME}-%{EVR}.%{ARCH}\n", str(dependency)],
+            # Name and architecture only: the runtime stage installs the current release of
+            # each package, so a Fedora update published between the build stages (glibc
+            # 2.43-9 in one cached layer, 2.43-10 in another) cannot make the lists conflict.
+            owner = subprocess.run(["rpm", "-qf", "--qf", "%{NAME}.%{ARCH}\n", str(dependency)],
                                    text=True, capture_output=True)
             if owner.returncode == 0:
                 packages.update(owner.stdout.splitlines())

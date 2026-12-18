@@ -50,7 +50,8 @@ namespace geom { struct FilletValidationResult; }
 namespace chudware::doc {
 
 // Shared solid policy for document fillets and the isolated shape-build worker.
-::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape);
+::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape,
+                                                    const TopoDS_Shape& source);
 
 // One feature's compile outcome, in tree order. `ok==false` carries a non-empty
 // `error` (mirrors compiler.py's per-feature status dicts).
@@ -107,7 +108,8 @@ struct ToolRec {
 // The result of compiling a whole document.
 struct CompileResult {
     std::vector<FeatureStatus> statuses;  // one per feature, in tree order
-    std::vector<uint8_t> aicm;            // serialized SURVIVING solid bodies (write_aicm)
+    // The session, incremental cache and in-process readers share one serialized mesh.
+    ::aicm::CowVec<uint8_t> aicm;
     int body_count = 0;                   // surviving solids after the whole tree
     double volume = 0.0;                  // total solid volume of surviving bodies (mm^3)
     // B-rep-exact solid volume / bbox / face + solid counts of `shapes`, memoized by the
@@ -205,7 +207,7 @@ std::shared_ptr<CompileCache> make_compile_cache();
 // they do across incremental compiles. Caller holds the source session's lock.
 std::shared_ptr<CompileCache> copy_compile_cache(const CompileCache& source);
 // Global compile-cache counters for the profiler: compiles, full_hits, features_reused,
-// features_executed, bodies_reused and bodies_tessellated, since engine start.
+// features_executed, bodies_reused, bodies_tessellated and volume_integrals, since engine start.
 nlohmann::json compile_cache_stats();
 
 // --- persisted build state (the `.step+` `cache.ckpt` entry; contracts/stepplus.md §4) ---
@@ -316,8 +318,16 @@ CompileResult compile_document(const nlohmann::json& doc, const nlohmann::json& 
 // (values clamped to 0..1). No appearances entry => the defaults are left untouched. This is what
 // bakes a set_appearance op into the rendered/exported geometry; shared by the compile AICM build
 // and the apply-ops tess metadata so both report the same colour.
+// Before that explicit entry, a PART body takes its physical material's default look
+// (apply_material_appearance on doc_body_material_key) unless the material is still the
+// untouched template placeholder; an explicit appearance always wins over the material's.
 void apply_doc_appearance(const nlohmann::json& doc, uint32_t body_num,
                           float color[3], float& metallic, float& roughness);
+
+// Overwrite color/metallic/roughness with the default look of registry material `key`
+// (materials::appearance). Returns false, leaving them untouched, when the key has none.
+bool apply_material_appearance(const std::string& key, float color[3], float& metallic,
+                               float& roughness);
 
 // Physical material registry key of part body `body_num` (1-based): the
 // doc["body_materials"]["b<body_num>"] override, else the document material, else "".
@@ -366,8 +376,9 @@ nlohmann::json resolve_pick(const nlohmann::json& doc, const nlohmann::json& env
                             int body_id, const std::string& kind, int topo_id);
 // Overload over an already-compiled document (an open session's cached CompileResult) so a pick
 // resolves without recompiling the whole feature tree on every click.
+struct PickCache;
 nlohmann::json resolve_pick(const CompileResult& r, int body_id, const std::string& kind,
-                            int topo_id);
+                            int topo_id, PickCache* cache = nullptr);
 
 // The unique edge topo_ids bordering a face — for "fillet a whole face" (host expands a face pick
 // into its edges). Empty on a bad id.

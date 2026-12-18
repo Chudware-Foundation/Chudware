@@ -54,7 +54,7 @@ constexpr auto kMaxBackoff = std::chrono::hours(6);
 // Every release publishes one signed manifest per target as a GitHub release
 // asset; `latest` resolves to the newest non-prerelease release.
 constexpr std::string_view kReleaseManifestBase =
-    "https://github.com/Hunter-124/Chudware/releases/latest/download/";
+    "https://github.com/Chudware-Foundation/Chudware/releases/latest/download/";
 
 struct SemVer {
     std::uint64_t major = 0, minor = 0, patch = 0;
@@ -980,6 +980,11 @@ void Updater::configure(std::string currentVersion, std::filesystem::path dataDi
             // applyStagedBeforeWindow owns malformed metadata rejection.
         }
     }
+}
+
+bool Updater::hasStagedUpdate() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->configured && std::filesystem::is_regular_file(impl_->stagedMetadata());
 }
 
 ApplyResult Updater::applyStagedBeforeWindow() {

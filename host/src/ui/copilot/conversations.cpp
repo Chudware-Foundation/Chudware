@@ -965,6 +965,9 @@ static nlohmann::json rawMessageToJson(const ChatMsg& m) {
     };
 }
 
+// Immutable message fragments are encoded once by the ordered writer, then concatenated.
+static std::map<std::string, chat_persistence::SessionSnapshot> s_sessionSnapshots;
+
 static std::unordered_map<const ChatMsg*, std::pair<std::string, size_t>> s_chatRawOwners;
 // Every s_chatRawOwners key a conversation may hold, so rebinding one never scans them all.
 static std::unordered_map<std::string, std::vector<const ChatMsg*>> s_chatRawBound;
@@ -1242,10 +1245,18 @@ static void seedChatRawSnapshots(const std::string& conversationId,
         snapshots.clear();
         auto& rowCache = s_chatRawRows[conversationId];
         rowCache.clear();
+        // One immutable copy per restored message serves both the archive's change detection
+        // and the session file's snapshot, so the first save compares against it instead of
+        // taking a second full copy of every loaded transcript.
+        auto& session = s_sessionSnapshots[conversationId];
+        session = {};
+        session.messages.reserve(messages.size());
         const double now = chatNowEpoch();
         for (size_t i = 0; i < messages.size(); ++i) {
             const auto& message = messages[i];
-            snapshots.push_back(std::make_shared<const ChatMsg>(message));
+            auto snapshot = std::make_shared<chat_persistence::MessageSnapshot>(message);
+            session.messages.push_back(snapshot);
+            snapshots.emplace_back(snapshot, &snapshot->source);
             // The timeline rows came from disk too: without their stamps the first persist
             // appended every row of every chat to the archive again, on every launch.
             auto& rows = rowCache[{message.ts, i}];
@@ -1253,6 +1264,19 @@ static void seedChatRawSnapshots(const std::string& conversationId,
                 rows.push_back({activityStamp(row), now, row.detail.size()});
         }
     } catch (...) {}
+}
+
+uint64_t chatContentSignature(const std::vector<ChatMsg>& messages, uint64_t signature) {
+    auto mix = [&signature](uint64_t value) { signature = (signature ^ value) * 1099511628211ULL; };
+    mix(messages.size());
+    for (const ChatMsg& m : messages) {
+        uint64_t stamp = 0;
+        std::memcpy(&stamp, &m.ts, sizeof(stamp));
+        mix(m.revision);
+        mix(stamp);
+        mix(m.activity.size());
+    }
+    return signature;
 }
 
 ChatRawActivityCapture::ChatRawActivityCapture(ChatMsg& message, bool appendOnly) noexcept
@@ -1451,8 +1475,6 @@ static nlohmann::json serializeChatMessage(const ChatMsg& m) {
 // Defined near the lifecycle functions below.
 static bool conversationIsFresh(const AppState& st, int idx);
 
-// Immutable message fragments are encoded once by the ordered writer, then concatenated.
-static std::map<std::string, chat_persistence::SessionSnapshot> s_sessionSnapshots;
 // Bumped by each dirty save; a conversation is settled once fully compared at this generation.
 static uint64_t s_chatDirtyGen = 1;
 // The last partial save left conversations uncompared; later ticks finish them.
@@ -2122,6 +2144,42 @@ static bool adoptOmpSessionJsonl(AppState& st, const std::filesystem::path& file
 // into the live st.chat view. Forward-declared here for loadChatHistory's restore path.
 static void restoreActiveConversation(AppState& st);
 
+// Newest message time in a session (0 when none carries one).
+static double sessionLastActivity(const std::vector<ChatMsg>& msgs) {
+    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it)
+        if (it->ts > 0) return it->ts;
+    return 0.0;
+}
+
+// The non-archived session with the newest activity, preferring those stored under
+// *projectKey*; 0 when nothing qualifies.
+static int mostRecentConversation(const AppState& st, const std::string& projectKey) {
+    int best = -1, bestInProject = -1;
+    double bestTs = -1.0, bestInProjectTs = -1.0;
+    for (int i = 0; i < (int)st.conversations.size(); ++i) {
+        const Conversation& c = st.conversations[i];
+        if (c.archived) continue;
+        const double ts = sessionLastActivity(c.msgs);
+        if (ts >= bestTs) { best = i; bestTs = ts; }
+        if (!projectKey.empty() && convProjectKey(c) == projectKey && ts >= bestInProjectTs) {
+            bestInProject = i;
+            bestInProjectTs = ts;
+        }
+    }
+    if (bestInProject >= 0) return bestInProject;
+    return best >= 0 ? best : 0;
+}
+
+// True when the transcript's last turn ended on an app/runtime failure at least half an hour
+// ago. A fresh failure stays open so the user can read it and resend.
+static bool endedInStaleAppError(const std::vector<ChatMsg>& chat) {
+    if (chat.empty()) return false;
+    const ChatMsg& last = chat.back();
+    if (last.fromUser || last.running || last.errKind != ERR_SYSTEM) return false;
+    const double ts = sessionLastActivity(chat);
+    return ts <= 0.0 || chatNowEpoch() - ts >= 30.0 * 60.0;
+}
+
 
 // Load the WHOLE session store once (startup / first copilot frame). Transcripts live as
 // one file per session under <Documents>/Chudware/Sessions (index.json = envelope). On first
@@ -2328,11 +2386,18 @@ void loadChatHistory(AppState& st) {
     if (st.conversations.empty()) {
         ensureConversations(st);  // seeds a numbered session linked to the current document
     } else {
-        st.activeConv = 0;
+        st.activeConv = -1;
         if (!activeId.empty())
             for (int i = 0; i < (int)st.conversations.size(); ++i)
                 if (st.conversations[i].id == activeId) { st.activeConv = i; break; }
+        // No remembered session (a resumed web workspace starts from the shared store with no
+        // pointer): open the most recently active one, never simply the first in the order —
+        // that was the workspace's oldest chat, so every resume reopened a stale failure.
+        if (st.activeConv < 0) st.activeConv = mostRecentConversation(st, projectKey);
         restoreActiveConversation(st);
+        // A session whose last turn failed in the app some time ago is history, not work in
+        // progress: start on a fresh chat (the failed one stays in Sessions).
+        if (endedInStaleAppError(st.chat)) newConversation(st);
     }
     // The restored selection was on screen under whatever root was current LAST time; the next
     // followProjectActiveConversation reconciles it against the root selected now (and again
@@ -2497,6 +2562,9 @@ static void wasmApplySharedChatPending(AppState& st) {
             order.push_back(id);
             if (!atomicWriteFileDurable(chatSessionFilePath(id), ls.dump(1))) return;
         }
+        // A resumed workspace's local store is empty: the shared store's pointer is the only
+        // record of which session was open.
+        if (localActive.empty()) localActive = server.value("active", std::string());
         nlohmann::json index = {{"version", 2}, {"active", localActive}, {"order", order}};
         if (localSeq > 0) index["session_seq"] = localSeq;
         if (!atomicWriteFileDurable(chatSessionsIndexPath(), index.dump(1))) return;

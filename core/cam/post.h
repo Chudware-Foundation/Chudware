@@ -72,6 +72,10 @@ struct PostConfig {
     std::string tool_change = "M6";     // "" = none (single-tool controllers)
     bool tool_word_before_change = true;// T then M6 (true) vs M6 T (false)
     std::string tool_change_extra;      // e.g. retract macro lines
+    // Controllers without a changer (tool_change ""): still emit the T word so the
+    // program names its tool, and stop with M5 + M0 before each later tool so the
+    // operator swaps it.
+    bool manual_tool_change = false;
     bool length_offset = true;          // emit G43 H on tool change
     std::string length_offset_code = "G43";
 
@@ -136,6 +140,17 @@ struct PostConfig {
     std::string thread_cycle = "G76";
     bool turn_arc_ik = true;
 
+    // 4/5-axis (rotary words are the machine kinematics' axis letters)
+    std::string multiaxis;               // "" none | "tcp" | "machine": default output
+    std::string tcp_on = "G43.4";        // tool-centre-point control on (+ H<tool>)
+    std::string tcp_off = "G49";
+    std::string tilt_plane_on;           // 3+2 work plane: "<code> X Y Z I J K" (ZXZ Euler)
+    std::string tilt_plane_orient;       // turns the rotaries to the plane (Fanuc G53.1)
+    std::string tilt_plane_off = "G69";
+    std::string inverse_time = "G93";    // feed = 1/minutes while rotaries move (machine mode)
+    std::string safe_retract;            // lines ('\n') that lift Z clear before rotaries turn
+    NumFmt rot{3, true, true, false};
+
     json to_json() const;
     static PostConfig from_json(const json&);
 };
@@ -153,6 +168,11 @@ struct PostOptions {
     std::string program_name = "Chudware";
     int program_number = 1000;
     bool separate_files_per_setup = false;
+    // 4/5-axis output: "" = the dialect's default; "tcp" (tool tip + angles, the
+    // controller's TCP mode), "machine" (joint positions from the kinematics, inverse-
+    // time feed) or "plane" (3+2 work-plane cycle where the dialect has one)
+    std::string multiaxis_mode;
+    double multiaxis_tolerance = 0.01; // machine mode: max tip deviation between joints (mm)
     json overrides = json::object();   // PostConfig field overrides
 };
 
@@ -162,7 +182,7 @@ struct PostResult {
     std::string gcode;                 // the NC program text
     int line_count = 0;
     int tool_changes = 0;
-    double est_time_s = 0;             // summed from toolpath stats
+    double est_time_s = 0;             // program_time_s: paths + tool changes + spindle dwells
     std::vector<std::string> warnings;
     json to_json() const;
 };
@@ -185,6 +205,10 @@ struct SheetResult {
     std::string text;
     json to_json() const;
 };
+// Spindle spin-up dwell the dialect posts on `machine` (0 when it does not wait or the
+// machine has no spindle), for program_time_s.
+double post_spindle_dwell_s(const PostConfig& c, const Machine& machine);
+
 SheetResult setup_sheet(const Job&, const std::vector<std::vector<Toolpath>>& per_setup,
                         const std::string& dialect_id);
 

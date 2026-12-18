@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,16 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def build_reference_evidence(path: Path) -> Evidence:
+    """build_evidence of a private copy of a suite fixture. Opening a .step+ whose build
+    cache another engine build wrote refreshes that cache in the file, and a reference
+    fixture has to keep its declared bytes."""
+    with tempfile.TemporaryDirectory(prefix="av-reference-", ignore_cleanup_errors=True) as tmp:
+        copy = Path(tmp) / path.name
+        shutil.copyfile(path, copy)
+        return build_evidence(copy)
 
 
 @dataclass

@@ -39,22 +39,27 @@
 // would collapse the term to nothing after a big STEP/VTU read. Because the limit
 // is a kill line it is applied AFTER the small-job floor: no knob may raise a
 // budget above it. The sibling subtraction, being an estimate of a moving target,
-// does keep the floor — the term is max(claimable, min(floor, limit)) — so one
-// sibling's transient GB cannot refuse every study inside a roomy scope, while a
-// cgroup limit genuinely below the floor still binds. With no cgroup v2 limit
-// anywhere on the path the term is infinite and nothing changes. A refusal on
-// this term names the limit AND how much of it the siblings hold.
+// does keep the floor, up to 60% of the limit — the term is
+// max(claimable, min(floor, 0.6 x limit)) — so one sibling's transient GB cannot
+// refuse every study inside a roomy scope, while the rescue never hands one job the
+// memory the daemon, worker and agent runtime sharing the limit live in. With no
+// cgroup v2 limit anywhere on the path the term is infinite and nothing changes. A
+// refusal on this term names the limit AND how much of it the siblings hold.
+// CHUDWARE_MEMORY_LIMIT_BYTES is the same limit handed down by a launcher that can
+// read the cgroup to a process that cannot (the hosted cell's sandbox); with only
+// that number the siblings are taken to hold 40% of it. low_memory_now() also trips
+// when less than an eighth of the limit is left.
 //
 // Env knobs (all optional; shared naming with benchmarks/simsuite/resguard.py):
 //   CHUDWARE_GOVERNOR=0     disable every check (admit everything, full threads)
 //   CHUDWARE_MEM_FRAC       fraction of total RAM one study may claim   (default 0.5)
 //   CHUDWARE_MEM_CAP_GB     absolute ceiling applied on top of the fraction
 //   CHUDWARE_HEADROOM_GB    RAM always left to the OS/GUI               (default 4)
-//   CHUDWARE_CPU_FRAC       fraction of logical cores for heavy ops     (default 0.75)
+//   CHUDWARE_CPU_FRAC       fraction of available CPUs for heavy ops   (default 0.75)
 //   CHUDWARE_SIM_THREADS   absolute solver thread cap (also set by the Python resguard)
 //   CHUDWARE_CGROUP_ROOT    replaces /sys/fs/cgroup AND the /proc/self/cgroup lookup;
 //                           the named directory IS the cgroup (leaf == root). Tests
-//                           fake memory.max/high/stat with it; also lets you replay a
+//                           fake cpu.max and memory controls with it; lets you replay a
 //                           container's own accounting by hand
 #pragma once
 
@@ -137,12 +142,19 @@ bool admit_fea(uint64_t n_elements, int nodes_per_element, int dof_per_node,
                const char* what, std::string& why);
 
 // Emergency signal for long-running loops: available RAM has dropped under
-// half the OS headroom. Callers should stop gracefully at their next
+// half the OS headroom (at least 1 GiB, with the default stop threshold
+// capped at a quarter of host RAM). On Linux an enclosing cgroup with too
+// little space for anonymous and shared pages also trips the check, with
+// the threshold capped at 1/4 of its limit. Stop gracefully at the next
 // checkpoint. Always false when the governor is disabled.
 bool low_memory_now();
 
+// Process CPU capacity, including affinity and finite Linux cgroup v2 quotas.
+// A fractional quota can use a final partial worker. Always >= 1.
+unsigned available_cpus();
+
 // Solver thread budget: CHUDWARE_SIM_THREADS if set, else CHUDWARE_CPU_FRAC of
-// logical cores (default 0.75), always >= 1. Does NOT apply memory pressure —
+// available CPUs (default 0.75), always >= 1. Does NOT apply memory pressure —
 // prefer plan_for() when the op has a known byte estimate.
 int solver_threads();
 

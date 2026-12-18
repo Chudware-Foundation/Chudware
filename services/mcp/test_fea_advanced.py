@@ -162,7 +162,7 @@ def _fake_ccx_run(monkeypatch, tmp_path, outcome: str):
         created.append(path)
         return str(path)
 
-    def fake_run(cmd, *, cwd, capture_output, text, timeout):
+    def fake_run(cmd, *, cwd, timeout, **_kwargs):
         if outcome == "timeout":
             raise fa.subprocess.TimeoutExpired(cmd, timeout)
         if outcome == "launch":

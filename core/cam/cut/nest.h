@@ -105,7 +105,7 @@ std::vector<NestPart> parts_from_contours(const std::vector<Path2>& contours,
 
 NestResult nest(const std::vector<NestPart>&, const std::vector<NestSheet>&, const NestOptions&);
 
-// JSON request/response for the cam_nest RPC (contracts/cam.md §9). Throws
+// JSON request/response for the cam_nest RPC (contracts/cam.md §10). Throws
 // std::invalid_argument for malformed requests.
 json nest_request(const json& params);
 

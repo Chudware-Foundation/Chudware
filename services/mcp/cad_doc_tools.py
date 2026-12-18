@@ -17,10 +17,17 @@ import time
 import zipfile
 from pathlib import Path
 from uuid import uuid4
+from services import file_lock
 from .tool_registry import context_doc_unless, result_contract
 
 from .cad_common import (
     _CUR,
+    forget_scratch_doc,
+    is_scratch_doc,
+    MATERIAL_UNSET_HINT,
+    _components_without_material,
+    _components_without_material_warning,
+    _tree_material_placeholder,
     open_drawings,
     _DOC_ALIASES,
     _PROCESS_DOCS,
@@ -43,21 +50,30 @@ from .cad_common import (
     _publish_current,
     _note_session_saved,
     persist_result,
+    note_no_project_dir,
     forget_touched_doc,
     _resolve_alias,
     _resumable_docs,
     _resolve_appearance,
+    _custom_material_key,
+    _custom_material_spec,
+    _is_look_name,
+    _unknown_material_error,
     _material_candidates,
     _material_norm,
     _material_not_modelled,
+    _assembly_appearance_id,
+    _assembly_component,
+    _auto_material_look,
+    _component_volume_cm3,
+    _material_look,
+    _tree_body_material_key,
     _sanitize_output_path,
     _sid_match,
     durable_job_snapshot,
     _solve_sync_or_handoff,
     _start_job,
-    _strip_version_suffix,
     _unpublish,
-    _version_series_base,
     _write_diff,
     is_geom_query,
     claim_process_doc,
@@ -3365,6 +3381,10 @@ def _doc_op_vocab() -> frozenset:
 
 def _slug(word: Any) -> str:
     return str(word or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+# The keys a leading {"op":"new_part"} in add_features understands.
+_NEW_PART_OP_KEYS = frozenset({"op", "type", "name", "part", "fresh"})
 
 
 def _is_new_part_op(op: Any) -> bool:
@@ -7493,6 +7513,21 @@ def _native_file_error(exc: Exception, action: str) -> str:
                    "code": str(getattr(exc, "code", ""))[:256], "error_detail_omitted": True})
 
 
+def _material_save_warnings(doc_id: str) -> list:
+    """material_unset warnings for a saved part or assembly (never blocks the save)."""
+    try:
+        tree = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("tree")
+    except cb.CoreError as exc:
+        if exc.code == "engine_connection_lost":
+            raise
+        return []
+    if isinstance(tree, dict) and tree.get("components"):
+        unset = _components_without_material(doc_id)
+        return ([f"material_unset: {_components_without_material_warning(unset)}"]
+                if unset else [])
+    return [f"material_unset: {MATERIAL_UNSET_HINT}"] if _tree_material_placeholder(tree) else []
+
+
 def _native_plan_object(pairs: list[tuple[str, Any]]) -> dict:
     """Reject duplicate JSON keys, especially silently overwritten path-map entries."""
     obj = {}
@@ -7564,7 +7599,7 @@ def _native_read_file(path: str, sections: Optional[list[str]],
             assert target is not None
             path = str(target)
         path = _native_file_path(path, "path", native=True)
-        with zipfile.ZipFile(path) as archive:
+        with file_lock.open_shared(path) as stream, zipfile.ZipFile(stream) as archive:
             try:
                 document = json.loads(archive.read("document.json"))
             except KeyError:
@@ -7802,6 +7837,69 @@ _FEATURE_DATA_MAX_CHARS = 600
 _FEATURE_DATA_ALWAYS = ("fillet",)
 #: overlap_warnings.pairs kept in an add_features reply (pairs_total reports the rest).
 _OVERLAP_PAIRS_MAX = 20
+#: What each eval_feature_overlap `concern` means, for the add_features reply.
+_OVERLAP_CONCERNS = {
+    "boss_removed": "a later cut removes the whole boss",
+    "cut_filled": "a later boss fills the whole cut",
+    "boss_redundant": "one boss lies wholly inside the other, so it adds nothing",
+    "cut_redundant": "one cut lies wholly inside the other, so it removes nothing more",
+}
+
+
+def _overlap_feedback(ov: dict, terminal_id: str) -> dict:
+    """`overlap_warnings` for an add_features reply: only overlaps that make a feature moot.
+
+    Fused bosses and cuts overlap their tools by design, so ordinary pairs are not reported
+    here (check_feature_overlap lists them all). A pair is kept when the engine marks a
+    `concern`: one tool lies wholly inside the other. `dead_features` means "owns no
+    surviving face", and a later feature in the same batch legitimately takes ownership
+    from upstream ones (box -> chamfer), so only the batch's last feature can be reported
+    dead here."""
+    pairs = [p for p in (ov.get("pairs") or []) if isinstance(p, dict) and p.get("concern")]
+    dead = [fid for fid in (ov.get("dead_features") or []) if fid == terminal_id]
+    if not pairs and not dead:
+        return {}
+    shown = pairs[:_OVERLAP_PAIRS_MAX]
+    parts = []
+    if pairs:
+        first = pairs[0]
+        parts.append(f"{len(pairs)} feature pair(s) where one tool lies wholly inside the other"
+                     + (f" (showing {len(shown)})" if len(shown) < len(pairs) else "")
+                     + f"; e.g. {first.get('a_name')} / {first.get('b_name')}: "
+                     + _OVERLAP_CONCERNS.get(first["concern"], first["concern"]))
+    if dead:
+        parts.append(f"{dead[0]} owns no surviving face in the final part")
+    return {"overlap_warnings": {
+        "summary": "; ".join(parts) + ".",
+        "pairs": [{k: p.get(k) for k in ("a", "b", "a_name", "b_name", "concern", "volume_mm3")}
+                  for p in shown],
+        **({"pairs_total": len(pairs)} if len(pairs) > len(shown) else {}),
+        "dead_features": dead,
+        "note": "Volumes are intersections of the pre-boolean tools. check_feature_overlap() "
+                "lists every overlapping pair.",
+    }}
+
+
+def _attachment_feedback(att: dict) -> dict:
+    """`attachment_warnings` for an add_features reply: the flagged features, plus the ids
+    the check could not judge (its summary points at `not_checked`)."""
+    bad = att.get("features") or []
+    not_checked = att.get("not_checked") or []
+    if att.get("ok") is not False or not bad:
+        return {}
+    warn = {"summary": att.get("summary"),
+            "features": [{k: e.get(k) for k in ("feature_id", "verdict", "detail", "location")}
+                         for e in bad]}
+    if not_checked:
+        warn["not_checked"] = not_checked
+        reasons = att.get("not_checked_reasons")
+        if isinstance(reasons, dict) and reasons:
+            warn["not_checked_reasons"] = reasons
+    fix = ("its at/axis placement or size" if bad[0].get("type") in _PRIMITIVE_TYPES
+           else "its sketch plane/profile")
+    warn["next"] = (f'render_part(target="{bad[0]["feature_id"]}") — perspective close-up '
+                    f"of the flagged feature; fix {fix}, then re-check")
+    return {"attachment_warnings": warn}
 
 
 def _compact_feature_rows(rows: list) -> None:
@@ -8127,6 +8225,45 @@ def _prepare_add_features_ops(ops: list, doc_id: str, auto_define: bool,
     return ops, index_map
 
 
+_OPS_FILE_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _read_ops_file(raw_path: str) -> list:
+    """The ops list of an add_features(ops_file=) JSON file, read under fs_read's jail."""
+    from services.mcp.fs_tools import _canonical_target  # noqa: PLC0415
+
+    path, blocked = _canonical_target(str(raw_path), read=True)
+    if blocked:
+        raise ValueError(f"add_features(ops_file={raw_path!r}) refused: {blocked.get('reason')}"
+                         f" ({blocked.get('hint') or 'see fs_read'}). Pass ops inline instead.")
+    if not path.is_file():
+        raise ValueError(f"add_features(ops_file={raw_path!r}): not a file")
+    if path.stat().st_size > _OPS_FILE_MAX_BYTES:
+        raise ValueError(f"add_features(ops_file={raw_path!r}): larger than 2 MB; split the "
+                         "batch")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"add_features(ops_file={raw_path!r}) is not readable JSON: {exc}") \
+            from None
+    if isinstance(data, dict) and isinstance(data.get("ops"), list):
+        data = data["ops"]
+    if not isinstance(data, list):
+        raise ValueError(f"add_features(ops_file={raw_path!r}) must hold a JSON list of ops or "
+                         '{"ops": [...]}')
+    return data
+
+
+_DUPLICATE_NAME_NOTE = re.compile(r"(?:^|;\s*)duplicate feature name '[^']*' in this document")
+
+
+def _without_name_notes(warning) -> str:
+    """A feature warning without the engine's duplicate-name note. A reused name is a tree
+    readability note (it stays in features[] and changes.new_warnings), not a geometry
+    warning to lead changes.summary with."""
+    return _DUPLICATE_NAME_NOTE.sub("", str(warning or "")).strip("; ").strip()
+
+
 def _model_history_feedback(response: dict) -> Optional[dict]:
     """Compact native history diagnostics already returned with a feature batch."""
     rebuild = response.get("rebuild") or {}
@@ -8136,27 +8273,43 @@ def _model_history_feedback(response: dict) -> Optional[dict]:
         return None
     findings = report.get("findings")
     findings = findings if isinstance(findings, list) else []
-    lines = []
-    for finding in findings[:8]:
+    # Info-level findings (repeated literal sizes) are design-intent suggestions, not
+    # problems: count them and leave the lines to check_model_history. The engine can
+    # report two groups that print the same (two shared sizes on one feature pair), so
+    # each line is shown once.
+    lines: list = []
+    info = 0
+    for finding in findings:
         if not isinstance(finding, dict):
             continue
         severity = finding.get("severity") or "advisory"
+        if severity == "info":
+            info += 1
+            continue
         code = finding.get("code") or "model_history"
         ids = finding.get("feature_ids") or []
         target = f" [{', '.join(str(fid) for fid in ids)}]" if ids else ""
         line = f"{severity} {code}{target}: {finding.get('message') or ''}"
         if finding.get("suggestion"):
             line += f" — {finding['suggestion']}"
-        lines.append(line)
-    return {
+        if line not in lines:
+            lines.append(line)
+    if not lines and not info and report.get("complete") is not False:
+        return None
+    out = {
         "summary": report.get("summary"),
         "complete": report.get("complete"),
-        "findings": lines,
+        "findings": lines[:8],
         "finding_count": len(findings),
-        "omitted_findings": max(0, len(findings) - 8),
-        "limitations": report.get("limitations") or [],
-        "next": "check_model_history() returns all findings and eligible fixes.",
     }
+    if len(lines) > 8:
+        out["omitted_findings"] = len(lines) - 8
+    if info:
+        out["info_findings"] = info
+    if lines:
+        out["limitations"] = report.get("limitations") or []
+    out["next"] = "check_model_history() returns all findings and eligible fixes."
+    return out
 
 
 def _mcp_call_budget_s() -> Optional[float]:
@@ -8361,8 +8514,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             base = base.rsplit(".", 1)[0]
         return base.strip().casefold()
 
-    def _resumed_reply(entry: dict, name: str, *, by_stem: str = "",
-                       version_of: str = "") -> dict:
+    def _resumed_reply(entry: dict, name: str, *, by_stem: str = "") -> dict:
         """The new_part reply for a document RESUMED instead of minted.
 
         `entry` is either the engine's doc_new(resume_if_open=True) reply or a doc_list
@@ -8371,7 +8523,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         silently is what produced twelve "boss added no material (it is buried inside the
         body)" failures, so the count always travels."""
         did = entry["doc_id"]
-        # Path-stem/version resumes may only have read doc_list, and a cached
+        # Path-stem resumes may only have read doc_list, and a cached
         # volume can skip every later engine call. Claim the selected doc now.
         cb.lease_document(did)
         cb.note_doc_identity(did, entry.get("name"), entry)
@@ -8397,24 +8549,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 f'resumed the open part imported from "{src}" (doc_id={did}), '
                 f'whose file stem is "{name}", instead of minting a duplicate '
                 f"document" + carries)
-        elif version_of:
-            # The user's own report: nine `_v3…_v11` tabs for one holster, offered back
-            # as "parts potentially lost" on the next launch. A bumped version suffix is
-            # a REVISION of the design, and this product keeps revisions in history, not
-            # in extra documents — so say what happened and where the old state went.
-            actual = out["name"]
-            out["resumed_by"] = "version_series"
-            out["version_series"] = version_of
-            out["requested_name"] = name
-            out["note"] = (
-                f'"{name}" is the next VERSION of the open part "{actual}" '
-                f'(doc_id={did}), not a separate part — resumed it so the design stays '
-                f"ONE document, ONE file and ONE version history. Edit it IN PLACE; the "
-                f"state before this call is already checkpointed (plm_timeline lists the "
-                f"history, plm_rollback returns to an earlier point). Keep calling this "
-                f'part "{actual}" — do NOT bump the name again. Only call '
-                f"new_part(fresh=True) if you genuinely need a second variant to exist "
-                f"ALONGSIDE this one." + carries)
         else:
             others = [str(o) for o in (entry.get("duplicate_doc_ids") or [])]
             if others:
@@ -8541,17 +8675,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             `doc_id=` to a modeling tool to work in a specific one. The decision is made
             INSIDE doc_new (resume_if_open), under the engine's mint lock — two callers
             racing on the same name get one document, not two.
-          * NO name match, but the name is the NEXT VERSION of an open part — "bracket_v4"
-            when "bracket" or "bracket_v3" is open and built -> resume THAT part; the reply
-            carries `resumed_by="version_series"`. A version bump is a REVISION of one
-            design, and revisions live in this product's version history (plm_timeline /
-            plm_rollback), never in extra documents: keep using the name the reply hands
-            back and edit the part in place. (Live 2026-08-05: one bracket request left
-            NINE tabs — bracket_v3 through _v11 — nine .step+ files in the
-            user's project folder, nine separate PLM items, and nine rows in the next
-            launch's "Recover unsaved parts?" prompt.) An explicit token is required:
-            "_v4"/"-rev2"/" gen3" are versions; a trailing bare number is not, because
-            "PN-1235" is a different part from "PN-1234".
+          * Any OTHER name is a NEW document under exactly that name. "bracket_v4"
+            while "bracket" is open creates "bracket_v4" — asking for a new name is
+            asking for a new file. The reply's `earlier_version` names the open part of
+            the same design ("bracket", "bracket_v3"; an explicit "_v4"/"-rev2"/" gen3"
+            token, not a bare trailing number) so a revision you meant to make in place
+            can go there instead: revise one design IN PLACE (plm_timeline /
+            plm_rollback hold its history) rather than bumping the name each round, or
+            every round leaves another tab, .step+ file and PLM item behind.
           * NO name match, but exactly ONE open part whose FILE STEM is `name`
             (import_part("Projects/Testing/mudbucket.step+") often leaves the doc named
             after the file) -> resume that one; the reply carries `resumed_by="path_stem"`.
@@ -8560,7 +8691,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
           * A resume also closes any EMPTY same-name-series leftovers (`discarded_orphans`)
             — the zero-geometry documents a worker killed on the run timeout left behind.
           * `fresh=True` is the ONLY way to force a second document with a taken name, and
-            it neither resumes nor discards anything.
+            it neither resumes nor discards anything. Open documents keep distinct names
+            (the name is how later calls resume a part), so while the old one is open the
+            new document is numbered ("ring_mc2"): the reply's `name` is the real name and
+            `requested_name` the one asked for. A file name is free: save_part(path=...).
+            The same applies to {"op":"new_part","name":...,"fresh":true} in add_features.
 
         A resumed part that already carries geometry says so in `feature_count` and `note`:
         build ON what is there. Ignoring that and placing the next body at the origin is what
@@ -8575,44 +8710,22 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         writes it to a file when you need one.
         """
         try:
-            # A document under the EXACT requested name is already open. That case is the
-            # engine's own resume_if_open path (below), and the engine keys it on the name
-            # VERBATIM — so the mint payload must stay verbatim too. Stripping the version
-            # token here would hand doc_new a name nothing is open under, and the "resume"
-            # would mint a tenth document: precisely the duplication this whole path exists
-            # to stop. A document already CALLED "..._v10" is existing state, not a new name
-            # being coined; renaming it is plm's business, not new_part's.
-            exact_open = False
+            # The name is minted VERBATIM: the engine's resume_if_open keys on it as given,
+            # and a different name than any open document is a request for a new one.
+            earlier = None
             if not fresh:
                 # The PATH-STEM resume still needs the doc list: the engine keys documents
                 # by name, not by the file they were imported from. It never mints, so two
                 # racing callers both land on the same imported document.
                 docs = _resumable_docs()
-                exact_open = bool(_docs_named(docs, name))
-                if not exact_open:
+                if not _docs_named(docs, name):
                     folded = (name or "").strip().casefold()
                     stemmed = [e for e in docs if folded and _doc_path_stem(e) == folded]
                     # Exactly one is an identification; several is a guess, and the wrong
                     # part edited is worse than one extra document.
                     if len(stemmed) == 1:
                         return _dumps(_resumed_reply(stemmed[0], name, by_stem="path_stem"))
-                    # "holster_v4" while "holster_v3" is open and built: the model is on
-                    # its next iteration, not its next part. Resume the most-built member
-                    # of the series so the design stays one document with one history.
-                    # Checked AFTER the stem match — a file the user actually opened is a
-                    # stronger identification than a name pattern.
-                    series = _docs_in_version_series(docs, name)
-                    best = _pick_best_doc(series)
-                    if best is not None:
-                        out = _resumed_reply(
-                            best, name, version_of=_version_series_base(name))
-                        dropped = _discard_unbuilt_orphans(name, best["doc_id"])
-                        if dropped:
-                            out["discarded_orphans"] = dropped
-                            out["note"] += (
-                                f"; closed {len(dropped)} empty leftover document(s) of "
-                                f"the same series ({', '.join(dropped)})")
-                        return _dumps(out)
+                    earlier = _pick_best_doc(_docs_in_version_series(docs, name))
             # The NAME check is NOT made here. It used to be — an unlocked doc_list
             # "is it open?" followed by a separate doc_new mint, with nothing holding
             # across the two. When the user retried a request whose first worker was still
@@ -8621,8 +8734,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # three tabs (live 2026-07-29, run-42508173312214 — lexus_f_keychain, ...2,
             # ...3). resume_if_open makes the engine do check-and-mint under its mint lock,
             # so a concurrent loser resumes the winner's document instead of minting.
-            mint_name = name if exact_open else _strip_version_suffix(name)
-            r = cb.call("doc_new", {"kind": "part", "name": mint_name,
+            r = cb.call("doc_new", {"kind": "part", "name": name,
                                     "resume_if_open": not fresh, **_doc_new_scope()})
             did = r.get("doc_id")
             if r.get("reused"):
@@ -8641,18 +8753,24 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # doc_new UNIQUIFIES a colliding name. Returning the requested name would be a
             # lie the caller then repeats in every later name-based lookup, so report what
             # the document is actually called.
-            actual = r.get("name") or mint_name
+            actual = r.get("name") or name
             out = {"ok": True, "doc_id": did, "name": actual,
                    "revision": r.get("revision", 0)}
-            if mint_name != name:
-                out["requested_name"] = name
+            if earlier is not None:
+                built = earlier.get("feature_count")
+                out["earlier_version"] = {"doc_id": earlier["doc_id"],
+                                          "name": earlier.get("name"),
+                                          "feature_count": built}
                 out["note"] = (
-                    f'dropped the version token from "{name}" because revisions are '
-                    f'tracked in PLM (plm_checkpoint / plm_timeline); this document was '
-                    f'minted as "{actual}", so keep calling it "{actual}" from now on')
-            if fresh and actual != name and actual != mint_name:
+                    f'created "{actual}" as a NEW, EMPTY part alongside the open '
+                    f'"{earlier.get("name")}" (doc_id={earlier["doc_id"]}, {built} '
+                    f"feature(s)). If you meant to revise that design rather than start a "
+                    f'new file, close this one and edit "{earlier.get("name")}" in place '
+                    f"(plm_timeline keeps its history).")
+            if fresh and actual != name:
+                out["requested_name"] = name
                 collision_note = (
-                    f'a document named "{mint_name}" was already open, so the engine '
+                    f'a document named "{name}" was already open, so the engine '
                     f'numbered this fresh document "{actual}"; to iterate on the existing '
                     f'design instead of making a numbered sibling, use plm_checkpoint / '
                     f'plm_timeline')
@@ -8820,7 +8938,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
     @context_doc_unless(when=_opens_new_part)
     def add_features(ops: Optional[list] = None, doc_id: Optional[str] = None,
                      background: bool = False, auto_define: bool = True,
-                     expect_revision: Optional[int] = None,
+                     expect_revision: Optional[int] = None, ops_file: Optional[str] = None,
                      **extra: Annotated[Any, Field(default=None)]) -> str:
         """Apply an atomic list of document ops to build or edit a part.
 
@@ -8877,6 +8995,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         not a completed result. Use get_job or wait_job and inspect its nested result.
         background=True requests immediate handoff; open docs are autosaved beforehand.
 
+        ops_file: read the ops list from a JSON file instead of passing ops inline: either
+        the list itself or {"ops": [...]}, at most 2 MB. The path goes through the same
+        project-root jail as fs_read (CHUDWARE_FS_ROOT; relative paths are root-relative), so
+        without a project folder it is refused and ops must be passed inline.
+
         RETRYING SAFELY: expect_revision=<revision> applies the batch only if the document
         is still at that revision (read it from get_part/list_parts or the previous reply's
         `revision`). A call that timed out or was cancelled mid-run may still have landed;
@@ -8913,6 +9036,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 extra.pop("extra", None)
             if extra.get("kwargs", _MISSING) is None:
                 extra.pop("kwargs", None)
+            if ops_file is not None:
+                if ops is not None:
+                    raise ValueError("add_features: pass ops= or ops_file=, not both")
+                ops = _read_ops_file(ops_file)
+                interpreted.append(f"read {len(ops)} op(s) from ops_file {ops_file}")
             # Accept the argument shapes models actually write (a bare feature spec, an
             # aliased batch, a JSON string, a lone document name) and rewrite them into the
             # canonical ops list. Canonical input is returned untouched with no notes.
@@ -8934,10 +9062,16 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # the bare "No current part" that follows) burns a turn for nothing, so honour
             # the intent: mint the document here and apply the remaining ops to it.
             created: Optional[str] = None
-            mint_requested_name: Optional[str] = None
-            mint_actual_name: Optional[str] = None
+            minted = False  # created_doc is reported only for a document this call minted
             while ops and _is_new_part_op(ops[0]):
                 head = ops.pop(0)
+                unknown = sorted(set(head) - _NEW_PART_OP_KEYS)
+                if unknown or not isinstance(head.get("fresh", False), bool):
+                    raise ValueError(
+                        f"add_features: the leading new_part op takes only name and fresh "
+                        f"(true = a NEW document even when one of that name is open, as "
+                        f"new_part(fresh=True)); got {unknown or ['fresh=' + repr(head.get('fresh'))]}. "
+                        "Nothing was created or changed.")
                 if head.get("op") is None:
                     interpreted.append(
                         'read bare {"type":"new_part",…} as the leading {"op":"new_part"} '
@@ -8958,57 +9092,43 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 # while the other 7 stayed behind. One requested part, two tabs. The
                 # atomic-mint fix landed on the tool; this is its batch-op twin.
                 head_name = head.get("name") or head.get("part") or "part"
-                # …and its version-series twin: a batch head that bumps the version
-                # ("holster_v4" while "holster_v3" is open and built) is the next
-                # REVISION of one design, not a second part. Same rule as the tool, so a
-                # model cannot dodge it by opening a batch with the create instead.
-                head_docs = _resumable_docs()
-                series = _pick_best_doc(_docs_in_version_series(head_docs, head_name))
-                if series is not None:
-                    created = series["doc_id"]
-                    _CUR["doc_id"] = created
-                    claim_process_doc(created)
-                    interpreted.append(
-                        f'"{head_name}" is the next VERSION of the open part '
-                        f'"{series.get("name")}" (doc_id={created}, '
-                        f'{series.get("feature_count")} feature(s)) — built this batch '
-                        f"into it so the design stays ONE document with ONE version "
-                        f"history; keep using that name")
-                    continue
-                # Verbatim when a part of that exact name is already open — that is the
-                # engine's resume_if_open match, and it keys on the name as given (see the
-                # same guard in the new_part tool).
-                head_mint_name = (head_name if _docs_named(head_docs, head_name)
-                                  else _strip_version_suffix(head_name))
-                r = cb.call("doc_new", {"kind": "part", "resume_if_open": True,
-                                        "name": head_mint_name, **_doc_new_scope()})
+                fresh = head.get("fresh", False)
+                # A different name is a new document, as for the tool; point out an
+                # open earlier version of the same design in case a revision was meant.
+                earlier = (None if fresh else _pick_best_doc(
+                    _docs_in_version_series(_resumable_docs(), head_name)))
+                r = cb.call("doc_new", {"kind": "part", "resume_if_open": not fresh,
+                                        "name": head_name, **_doc_new_scope()})
                 created = r.get("doc_id")
+                minted = not r.get("reused")
                 _CUR["doc_id"] = created
                 claim_process_doc(created)
+                if fresh and (r.get("name") or head_name) != head_name:
+                    interpreted.append(
+                        f'fresh=true created a NEW part; a document named "{head_name}" is '
+                        f'still open, so the engine named this one "{r.get("name")}" '
+                        f"(doc_id={created}). save_part(path=...) can still write any file name")
                 if r.get("reused"):
                     # A resumed part can already contain geometry; do not seed a fake zero.
                     interpreted.append(
                         f'resumed the open part "{r.get("name") or head_name}" '
                         f'(doc_id={created}, {r.get("feature_count")} feature(s)) for this '
                         f"batch instead of minting a duplicate document")
-                else:
-                    if head_mint_name != head_name:
-                        mint_requested_name = head_name
-                        mint_actual_name = r.get("name") or head_mint_name
+                elif earlier is not None:
+                    interpreted.append(
+                        f'created "{r.get("name") or head_name}" as a NEW part alongside the '
+                        f'open "{earlier.get("name")}" (doc_id={earlier["doc_id"]}, '
+                        f'{earlier.get("feature_count")} feature(s)); to revise that design '
+                        f"instead, build in it (doc_id=) and close this one")
             if created and not doc_id:
                 doc_id = created
             d = _doc(doc_id)
             if created and not ops:
-                out = {"ok": True, "doc_id": d, "created_doc": created,
-                       "note": "created the part; send its build ops in the next call"}
-                if mint_requested_name is not None:
-                    out["requested_name"] = mint_requested_name
-                    out["note"] = (
-                        f'dropped the version token from "{mint_requested_name}" because '
-                        f'revisions are tracked in PLM (plm_checkpoint / plm_timeline); '
-                        f'this document was minted as "{mint_actual_name}", so keep '
-                        f'calling it "{mint_actual_name}" from now on; send its build ops '
-                        f"in the next call")
+                out = {"ok": True, "doc_id": d,
+                       **({"created_doc": created} if minted else {"resumed_doc": created}),
+                       "note": ("created the part" if minted else "resumed the open part")
+                       + "; send its build ops in the next call"}
+                _attach_notes(out, *_split_notes(interpreted))
                 return _dumps(out)
             if expect_revision is not None:
                 if type(expect_revision) is not int or expect_revision < 0:
@@ -9111,8 +9231,19 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         feature.update(meta)
                     feats.append(feature)
                 bodies = (r.get("tess") or {}).get("bodies", [])
+                # An assembly's component rows report whether each SOURCE rebuilt. A source
+                # that fails on a component this batch did not insert (a re-point, or one
+                # already broken) is not this batch's failure: reverting the batch for it
+                # left a copied assembly that could never be re-pointed. Those edits stay
+                # and each failing component is named; a newly inserted one still rejects.
+                inserted = {v for v in (r.get("id_map") or {}).values() if isinstance(v, str)}
+                kept_ids = {c.get("id") for c in tree.get("components") or []
+                            if isinstance(c, dict)} - inserted
+                component_failures = [
+                    {"component": f["id"], "error": f.get("error")} for f in feats
+                    if f["id"] in kept_ids and not f.get("ok")]
                 ok = (r.get("ok") is not False and "rejected_tree" not in r
-                      and (all(s.get("ok") for s in fs) if fs else True))
+                      and all(s.get("ok") for s in fs if s.get("id") not in kept_ids))
 
                 if ok:
                     stray = _stray_near_picks(ops, r.get("id_map") or {},
@@ -9191,14 +9322,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     # The batch failed, so the rewrite is now a SUSPECT: say what we read
                     # the ops as before the model re-sends the same spelling.
                     _attach_notes(fail_result, interpreted, assumptions)
-                    if mint_requested_name is not None:
-                        fail_result["requested_name"] = mint_requested_name
-                        fail_result["note"] = (
-                            f'dropped the version token from "{mint_requested_name}" '
-                            f'because revisions are tracked in PLM '
-                            f'(plm_checkpoint / plm_timeline); this document was minted '
-                            f'as "{mint_actual_name}", so keep calling it '
-                            f'"{mint_actual_name}" from now on')
                     # Rebuild failure: attach ONLY the model-free structural findings
                     # (pure analysis of the rejected tree; no provider/helper call).
                     # A proposed repair is opt-in via regen_diagnose, which calls a model.
@@ -9244,11 +9367,21 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     out["bbox_basis"] = "brep_exact"
                 if r.get("equation_errors"):
                     out["equation_errors"] = r["equation_errors"]
+                if component_failures:
+                    out["component_failures"] = component_failures
+                    failed_text = (
+                        f"{len(component_failures)} component(s) did not rebuild from their "
+                        "source and are missing from the assembly: " + "; ".join(
+                            f"{c['component']}: {str(c.get('error') or '')[:160]}"
+                            for c in component_failures[:6]))
+                    out["warning"] = (f"{out['warning']} | {failed_text}"
+                                      if out.get("warning") else failed_text)
                 if isinstance(r.get("warnings"), list) and r["warnings"]:
                     out["engine_warnings"] = r["warnings"]
                 if r.get("auto_rollback"):
                     out["auto_rollback"] = r["auto_rollback"]
-                    out["warning"] = r.get("warning")
+                    out["warning"] = (f"{r.get('warning')} | {out['warning']}"
+                                      if out.get("warning") else r.get("warning"))
                 invalid_text = _invalid_body_warning(exact_after)
                 if invalid_text:
                     out["body_valid"] = False
@@ -9273,13 +9406,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 if history_feedback is not None:
                     out["model_history"] = history_feedback
                 _attach_notes(out, interpreted, assumptions)
-                if mint_requested_name is not None:
-                    out["requested_name"] = mint_requested_name
-                    out["note"] = (
-                        f'dropped the version token from "{mint_requested_name}" because '
-                        f'revisions are tracked in PLM (plm_checkpoint / plm_timeline); '
-                        f'this document was minted as "{mint_actual_name}", so keep '
-                        f'calling it "{mint_actual_name}" from now on')
                 # Only compare a pre-edit snapshot from the immediately preceding revision.
                 # All writers increment the revision; unrelated writes invalidate the baseline.
                 rev_before = before.get("revision") if before else None
@@ -9331,6 +9457,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         bbox_after, after_hist, physical_count = None, {}, None
                     out["body_count"] = physical_count
                     out["body_count_basis"] = "physical_solids"
+                    if physical_count and _tree_material_placeholder(tree):
+                        out["material_unset"] = MATERIAL_UNSET_HINT
                     cut_ids = (_cut_batch_feature_ids(ops, r.get("id_map") or {})
                                if baseline_current else None)
                     if cut_ids:
@@ -9359,7 +9487,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         out["changes"] = _write_diff(
                             before_hist if baseline_current else {}, after_hist,
                             before_vol, vol_after,
-                            warnings=[f["warning"] for f in warning_changes.get("new_warnings", [])],
+                            warnings=[w for w in (_without_name_notes(f["warning"])
+                                                  for f in warning_changes.get("new_warnings", []))
+                                      if w],
                             bbox=bbox_after, exact=use_exact,
                             edit_context=_non_body_edit_context(ops, tree, r.get("id_map") or {}))
                         out["changes"].update(warning_changes)
@@ -9387,38 +9517,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         try:
                             ov = cb.call("eval_feature_overlap",
                                          {"doc_id": d, "features": added_ids})
-                            pairs = ov.get("pairs") or []
-                            # `dead_features` means "owns no surviving face", not "failed to
-                            # build".  A later feature in THIS transaction legitimately takes
-                            # ownership from every upstream feature: box→chamfer and
-                            # sketch→cut→chamfer are normal examples.  Only the terminal added
-                            # feature can still be an honest batch-local dead/no-op warning;
-                            # `pairs` describe intersections of feature tools.
-                            dead_all = list(ov.get("dead_features") or [])
-                            terminal_added_id = added_ids[-1]
-                            dead = [fid for fid in dead_all if fid == terminal_added_id]
-                            if pairs or dead or ov.get("complete") is False:
-                                summary = ov.get("summary")
-                                if isinstance(summary, str) and len(dead) != len(dead_all):
-                                    old = (f"; {len(dead_all)} feature(s) without surviving "
-                                           "owned faces")
-                                    new = (f"; {len(dead)} feature(s) without surviving owned faces"
-                                           if dead else "")
-                                    summary = summary.replace(old, new, 1)
-                                out["overlap_warnings"] = {
-                                    "summary": summary,
-                                    "pairs": pairs[:_OVERLAP_PAIRS_MAX],
-                                    **({"pairs_total": len(pairs)}
-                                       if len(pairs) > _OVERLAP_PAIRS_MAX else {}),
-                                    "dead_features": dead,
-                                    "basis": ov.get("basis") or "unknown",
-                                    "note": ov.get("note") or (
-                                        "The engine did not identify the overlap volume basis; "
-                                        "do not treat these values as measured material removal."),
-                                    "complete": ov.get("complete"),
-                                    "unavailable_features": ov.get("unavailable_features") or [],
-                                    "failed_pairs": ov.get("failed_pairs") or [],
-                                }
+                            out.update(_overlap_feedback(ov, added_ids[-1]))
                         except Exception as exc:  # noqa: BLE001
                             if getattr(exc, "code", None) == "engine_connection_lost":
                                 raise
@@ -9428,17 +9527,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         try:
                             att = cb.call("eval_feature_attachment",
                                           {"doc_id": d, "features": added_ids, "budget_s": 3.0})
-                            bad = att.get("features") or []
-                            if att.get("ok") is False and bad:
-                                out["attachment_warnings"] = {
-                                    "summary": att.get("summary"),
-                                    "features": [{k: e.get(k) for k in
-                                                  ("feature_id", "verdict", "detail", "location")}
-                                                 for e in bad],
-                                    "next": (f'render_part(target="{bad[0]["feature_id"]}") — '
-                                             "perspective close-up of the flagged feature; fix "
-                                             "its sketch plane/profile, then re-check"),
-                                }
+                            out.update(_attachment_feedback(att))
                         except Exception as exc:  # noqa: BLE001
                             if getattr(exc, "code", None) == "engine_connection_lost":
                                 raise
@@ -9451,9 +9540,16 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 # disk tracks the latest revision (no-op unless the workspace is configured).
                 if ok:
                     persist_result(d, out)
+                    note_no_project_dir(d, out)
                 # Attach preflight advisory items and log override event.
                 if _pf_result:
                     adv_items = _pf_result.get("advisory_items") or []
+                    if ok:
+                        # The applied batch's features[] carry the real rebuild warnings;
+                        # the dry run's prediction of them only repeats those lines.
+                        adv_items = [a for a in adv_items
+                                     if not (isinstance(a, dict)
+                                             and a.get("check") == "rebuild_predict")]
                     if adv_items:
                         out["preflight_advisory"] = adv_items
                     pf_verdict = _pf_result.get("verdict", "skipped")
@@ -9464,10 +9560,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             log_preflight_override(d, "add_features", _pf_result)
                         except Exception:  # noqa: BLE001
                             pass
-                # Auto-readback for 2D sketch mutations (compact ASCII + NL summary).
+                # Keep exact sketch diagnostics on edits. Images are requested at
+                # inspection milestones, with grid addressing reserved for legacy clients.
                 # Best-effort: never fails the batch if the live sketch load is unavailable.
                 if ok:
                     try:
+                        from services.agent.tool_categories import LEGACY_ASCII_VIEWS
                         from services.mcp.ascii2d import (  # noqa: PLC0415
                             sketch_ids_from_ops, live_sketch_readback, sketch_define_additions,
                         )
@@ -9487,7 +9585,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             if isinstance(fid, str) and fid not in sids:
                                 sids.append(fid)
                         readback_cap = 4
-                        readbacks = [live_sketch_readback(d, sid) for sid in sids[:readback_cap]]
+                        readbacks = [live_sketch_readback(d, sid, include_ascii=LEGACY_ASCII_VIEWS)
+                                     for sid in sids[:readback_cap]]
                         if sids[readback_cap:]:
                             # Never a silent cap: name the sketches that got no readback.
                             out["sketch_readbacks_omitted"] = len(sids) - readback_cap
@@ -9495,18 +9594,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         good = [rb for rb in readbacks if rb.get("ok")]
                         if readbacks:
                             out["sketch_readbacks"] = readbacks
-                            # Say each thing ONCE. Live 2026-07-30: this block also
-                            # set out["ascii_readback"] = readbacks[0] (a full 7.6k
-                            # clone of the object already in sketch_readbacks),
-                            # out["ascii"] + out["ascii_block"] (two more copies of
-                            # the same drawing) and out["sketch_summary"] (a second
-                            # copy of the 3k summary) — 13k of a 25.9k reply was
-                            # duplicate bytes. The readback lives at exactly one
-                            # path now, and the hint names it.
-                            hint = ("sketch_readbacks[i] carries the ruled ASCII picture "
-                                    "(ascii_ruled), the constraint summary, grid/index for "
-                                    "cell-addressed edits, and findings. "
-                                    + (str(good[0].get("hint") or "") if good else ""))
+                            hint = ("Check sketch_readbacks for constraints and findings. "
+                                    "Use render_sketch for a profile and render_part() "
+                                    "for annotated views of the resulting solid.")
+                            if LEGACY_ASCII_VIEWS and good:
+                                hint = str(good[0].get("hint") or hint)
                             failed_ids = [rb.get("sketch_id") for rb in readbacks
                                           if not rb.get("ok")]
                             if failed_ids:
@@ -9580,17 +9672,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             if background:
                 jid = _start_job("add_features", _apply, doc_id=d)
                 out = {"ok": True, "doc_id": d, "job_id": jid, "status": "running",
-                       "created_doc": created,
+                       **({"created_doc": created} if minted else
+                          {"resumed_doc": created} if created else {}),
                        "note": f"applying {len(ops)} op(s) in the background — "
                                f"poll get_job('{jid}')."}
-                if mint_requested_name is not None:
-                    out["requested_name"] = mint_requested_name
-                    out["note"] = (
-                        f'dropped the version token from "{mint_requested_name}" because '
-                        f'revisions are tracked in PLM (plm_checkpoint / plm_timeline); '
-                        f'this document was minted as "{mint_actual_name}", so keep '
-                        f'calling it "{mint_actual_name}" from now on; applying '
-                        f"{len(ops)} op(s) in the background — poll get_job('{jid}').")
                 return _dumps(out)
             # Run on a worker thread with auto-handoff: a fast batch returns inline exactly as
             # before; a heavy one that overruns the budget keeps running and returns a job_id so
@@ -9600,19 +9685,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 _attach_notes(raw, interpreted, assumptions)
                 return _dumps(raw)
             if created and isinstance(raw, dict):
-                raw["created_doc"] = created
-            if (mint_requested_name is not None and isinstance(raw, dict)
-                    and "requested_name" not in raw):
-                raw["requested_name"] = mint_requested_name
-                normalized_note = (
-                    f'dropped the version token from "{mint_requested_name}" because '
-                    f'revisions are tracked in PLM (plm_checkpoint / plm_timeline); '
-                    f'this document was minted as "{mint_actual_name}", so keep '
-                    f'calling it "{mint_actual_name}" from now on')
-                if raw.get("note"):
-                    raw["note"] = normalized_note + "; " + str(raw["note"])
-                else:
-                    raw["note"] = normalized_note
+                raw["created_doc" if minted else "resumed_doc"] = created
             # _solve_sync_or_handoff CATCHES an engine throw and hands it back as
             # {"ok":false,"error":…}, so the outer `except` never sees a rejected batch. Echo
             # the rewrites here too: a validation rejection is exactly when the model needs to
@@ -9793,20 +9866,46 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
     def set_material(material: Union[str, dict, list],
                      body: Optional[Union[str, int]] = None,
                      doc_id: Optional[str] = None,
-                     faces: Optional[list[Union[str, dict]]] = None) -> str:
-        """Set physical material identity and rendered appearance for a part or body.
+                     faces: Optional[list[Union[str, dict]]] = None,
+                     component: Optional[str] = None) -> str:
+        """Set physical material identity (and with it the default look) for a part, body or
+        assembly component.
 
         A material NAME resolves through the engineering material registry. With body=,
         its key is saved in body_materials for only that body; the document material
         remains the default for other bodies. Without body=, the whole part receives
-        the material and previous body overrides are cleared. An explicit appearance
-        dict or RGB list changes visuals only, preserving physical material identity.
+        the material and previous body overrides are cleared. Every registry material
+        brings its own default appearance (aluminium bright metallic, steel darker, brass
+        gold, FR-4 green, carbon fibre near-black satin, PLA/PETG/ABS/TPU/nylon/rubber,
+        glass, wood, ...): the viewport and render_part show it with no colour call. An
+        explicit appearance (dict/RGB, or a look word) set on a body is kept when its
+        material changes; {"color": None} on the body returns it to the material's look.
 
-        material: registry name/designation (A36, 4140, 6061-T6, PETG, ...) or an explicit
-                  appearance {"color":[r,g,b], "metallic"?:0..1, "roughness"?:0..1}.
+        material: registry name/designation (A36, 4140, 6061-T6, PETG, PETG-CF, PAHT-CF,
+                  FR-4, carbon fiber plate, LiPo, ...), an explicit appearance
+                  {"color":[r,g,b], "metallic"?:0..1, "roughness"?:0..1}, or a CUSTOM
+                  material {"name": "...", "mass_g": <catalog g> | "density_g_cm3": <g/cm3>,
+                  "E_mpa"?, "nu"?, "yield_mpa"?, "ultimate_mpa"?, "color"?, ...} for a
+                  purchased-part stand-in or a datasheet the registry lacks. mass_g sets the
+                  density from the modelled volume (of `body`, else the whole part) so mass
+                  roll-ups carry the catalog mass; measure_part warns if the geometry later
+                  drifts from it. E_mpa, nu and yield_mpa together make it solvable by FEA;
+                  without them FEA refuses it. Without a color the look follows the name
+                  ("carbon fibre plate" reads as carbon fibre) or stays as it was.
+                  A designation the registry lacks (e.g. "5754-H22") is refused with the
+                  nearest registry names; only look words ("black", "wood", "plastic")
+                  change the appearance alone.
         body: "b1", "b2", ... or ordinal; default all bodies.
+        component: on an ASSEMBLY, the component id ("k3") or name whose material this
+                  sets. An assembly has no material of its own, so set_material on one
+                  needs component= (body= is read as the component too). It overrides what
+                  the source part carries for mass, FEA and look — the way to give a plain
+                  STEP/mesh stand-in (a bought battery, a board) its material. A custom
+                  material with mass_g weighs that component's modelled volume.
         measure_part (and the Mass Properties panel) weigh each body with its applied
-        material; FEA calls still take their own material input for the solve.
+        material, and run_fea_* without material= solve with it. Set one on every part you
+        build: a new part only carries a placeholder 6061, which add_features, save_part
+        and measure_part report as material_unset until a material is chosen.
         A name returns density_known (and density_g_cm3 when true). density_known=false
         with a warning means only a look was applied (e.g. "plastic"): mass does not
         reflect that name, so give measure_part density_g_cm3= or name a registry grade.
@@ -9824,6 +9923,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         """
         try:
             d = _doc(doc_id)
+            tree = (cb.call("doc_tree", {"doc_id": d}) or {}).get("tree") or {}
+            is_assembly = (tree.get("schema") == "aicad.asm/1"
+                           or isinstance(tree.get("components"), list))
+            if is_assembly and faces is not None:
+                raise ValueError("set_material: face finishes belong in the source part, not "
+                                 "an assembly")
             if faces is not None:
                 if body is None or not isinstance(faces, list) or not faces:
                     raise ValueError("set_material: faces requires a body and nonempty explicit list")
@@ -9831,10 +9936,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     raise ValueError("set_material: faces accepts explicit appearance dict/RGB only, not a material name")
             clear_faces = (faces is not None and isinstance(material, dict)
                            and "color" in material and material["color"] is None)
-            ap = {"color": None} if clear_faces else _resolve_appearance(material)
+            custom = None if faces is not None else _custom_material_spec(material)
             material_key = None
             registry_material = False
             unsupported_identity = None
+            look_only = False
             if isinstance(material, str) and material.strip():
                 for candidate in _material_candidates(material):
                     resolved = cb.call("material_resolve_key", {"name": candidate})
@@ -9852,31 +9958,99 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     # engineering identity instead of silently retaining default 6061.
                     material_key = _material_norm(material).replace(" ", "_")
                     unsupported_identity = material_key
-            # Resolve the live body inventory before accepting a selected-body identity.
-            info = cb.call("asm_world_bodies", {"doc_id": d})
-            bodies = info.get("bodies", [])
-            if body is None:
-                n = len(bodies) or 1
-                targets = [f"b{i + 1}" for i in range(n)]
-            elif isinstance(body, int):
-                targets = [f"b{body}"]
+                if not material_key and not _is_look_name(material):
+                    # Never a silent look-only change for a designation the registry lacks
+                    # (live: "5052-H32" painted aluminium and stored no material).
+                    raise ValueError(_unknown_material_error(material))
+                look_only = not material_key
+            # Explicit looks: an appearance dict/RGB, a look word, a custom colour. A material
+            # name brings the engine's own default look for it (doc_ops §40) instead.
+            if custom is not None:
+                ap = custom["appearance"]
+            elif clear_faces:
+                ap = {"color": None}
+            elif isinstance(material, (dict, list)) or look_only:
+                ap = _resolve_appearance(material)
             else:
-                targets = [str(body)]
-            if body is not None and not clear_faces and targets[0] not in {
-                    f"b{i + 1}" for i in range(len(bodies))}:
-                raise ValueError(f"set_material: body {targets[0]!r} is not present in this part")
+                ap = None
+            if is_assembly:
+                comp = _assembly_component(tree, component if component is not None else body)
+                targets = [comp["id"]]
+            else:
+                if component is not None:
+                    raise ValueError("set_material: component= is for an assembly; this is a "
+                                     "part — use body= for one of its bodies")
+                # Resolve the live body inventory before accepting a selected-body identity.
+                info = cb.call("asm_world_bodies", {"doc_id": d})
+                bodies = info.get("bodies", [])
+                if body is None:
+                    n = len(bodies) or 1
+                    targets = [f"b{i + 1}" for i in range(n)]
+                elif isinstance(body, int):
+                    targets = [f"b{body}"]
+                else:
+                    targets = [str(body)]
+                if body is not None and not clear_faces and targets[0] not in {
+                        f"b{i + 1}" for i in range(len(bodies))}:
+                    raise ValueError(f"set_material: body {targets[0]!r} is not present in this part")
+            custom_density = None
+            if custom is not None:
+                custom_density = custom.get("density_g_cm3")
+                if "mass_g" in custom:
+                    params = {"doc_id": d, "density_g_cm3": 1.0}
+                    if is_assembly:
+                        volume_cm3 = _component_volume_cm3(d, comp["id"])
+                    else:
+                        if body is not None:
+                            params["body"] = int(targets[0][1:])
+                        volume_cm3 = cb.call("eval_mass", params).get("mass_g")
+                    if not isinstance(volume_cm3, (int, float)) or volume_cm3 <= 0:
+                        raise ValueError("set_material: mass_g needs a solid with volume; build "
+                                         "the part first or give density_g_cm3")
+                    custom_density = custom["mass_g"] / volume_cm3
+                if not 0 < custom_density <= 25:
+                    raise ValueError(
+                        f"set_material: {custom_density:.4g} g/cm^3 is not a physical density "
+                        "(0..25)" + (" — the catalog mass over this modelled volume; model the "
+                                     "part's real envelope or check mass_g is in grams"
+                                     if "mass_g" in custom else ""))
+                resolved = cb.call("material_resolve_key", {
+                    "name": _custom_material_key(custom, custom_density)}).get("result")
+                if not resolved:
+                    raise ValueError("set_material: the engine refused this custom material "
+                                     "(check nu is in (-1, 0.5) and the values are positive)")
+                material_key = str(resolved)
             ops = []
+            kept_explicit: list = []
             if material_key:
                 identity = {"op": "set_material", "key": material_key}
                 if unsupported_identity:
                     # No registry row: the engine stores such a key verbatim only when told it
                     # is an identity record, and rejects unknown keys otherwise.
                     identity["identity_only"] = True
-                if body is not None:
+                if is_assembly:
+                    identity["id"] = targets[0]
+                elif body is not None:
                     identity["id"] = targets[0]
                 ops.append(identity)
-            ops.extend({"op": "set_appearance", "id": key, **ap,
-                        **({"faces": faces} if faces is not None else {})} for key in targets)
+                if ap is None and not is_assembly:
+                    # A look an older set_material wrote for the previous material is not a
+                    # user choice: clear it so the new material's look shows. A different
+                    # stored look is the user's and stays.
+                    for key in targets:
+                        stored = (tree.get("appearances") or {}).get(key)
+                        if stored is None:
+                            continue
+                        if _auto_material_look(stored, _tree_body_material_key(tree, key)):
+                            ops.append({"op": "set_appearance", "id": key, "color": None})
+                        else:
+                            kept_explicit.append(key)
+            if ap is not None:
+                appearance_ids = ([_assembly_appearance_id(tree, targets[0])] if is_assembly
+                                  else targets)
+                ops.extend({"op": "set_appearance", "id": key, **ap,
+                            **({"faces": faces} if faces is not None else {})}
+                           for key in appearance_ids)
             r = cb.call("doc_apply_ops", {"doc_id": d, "ops": ops})
             failure = _engine_reply_failure(r)
             if failure:
@@ -9887,8 +10061,31 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                    "engineering_material_set": bool(material_key),
                    "material_registry_resolved": registry_material,
                    "revision": r.get("revision")}
+            if is_assembly:
+                out.pop("bodies")
+                out["component"] = targets[0]
+            if ap is not None:
+                out["appearance_source"] = "explicit"
+            elif material_key:
+                look = _material_look(material_key)
+                out["appearance"] = look
+                out["appearance_source"] = "material" if look else "unchanged"
+                if kept_explicit:
+                    out["appearance_kept_explicit"] = kept_explicit
+                    out["note"] = (f"bodies {kept_explicit} keep their explicit appearance; "
+                                   "set_material({'color': None}, body=...) returns one to "
+                                   "the material's look")
             if faces is not None:
                 out["faces"] = faces
+            if custom is not None:
+                out["custom_material"] = True
+                out["density_known"] = True
+                out["density_g_cm3"] = round(custom_density, 6)
+                if "mass_g" in custom:
+                    out["target_mass_g"] = custom["mass_g"]
+                if "E_mpa" not in custom:
+                    out["note"] = ("custom material carries density only: mass and look are "
+                                   "set; FEA needs E_mpa, nu and yield_mpa")
             if isinstance(material, str) and material.strip():
                 # Whether measure_part can weigh this identity from the registry. False means
                 # mass would come from an unrelated prior/default density, never this name.
@@ -9902,13 +10099,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 out["warning"] = (
                     f"stored engineering material identity {unsupported_identity!r}, but the "
                     "registry has no solve-property row for it; analysis needs an explicit "
-                    "material property dict, and measure_part mass needs density_g_cm3=")
+                    "material property dict, and measure_part leaves its mass unweighed "
+                    "(pass density_g_cm3=)")
             elif isinstance(material, str) and not material_key:
                 out["warning"] = (
                     f"{material!r} has a visual preset but no engineering registry identity; "
                     "appearance changed, document material metadata did not. measure_part "
-                    "mass will NOT reflect this material (it keeps the previous/default "
-                    "density): name a registry grade or pass density_g_cm3= to measure_part")
+                    "mass will NOT reflect this material (it keeps the previous material): "
+                    "name a registry grade or pass density_g_cm3= to measure_part")
             elif isinstance(material, str) and not out.get("density_known"):
                 out["warning"] = (
                     f"registry row {material_key!r} carries no density; measure_part mass "
@@ -9916,7 +10114,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             return _dumps(out)
         except Exception as e:  # noqa: BLE001
             return _err(e)
-
 
 
     if os.environ.get("CHUDWARE_UNDO_AGENTS") == "1":
@@ -9986,8 +10183,16 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def list_parts(limit: int = 100, cursor: int = 0) -> str:
+    def list_parts(limit: int = 100, cursor: int = 0, detail: bool = False) -> str:
         """List open documents in pages; cursor is a zero-based offset and limit is 1..500.
+
+        Each row has doc_id, name, kind, feature_count, dirty, path and revision,
+        plus flags that are set (empty, presented, other_writer, …); detail=True
+        returns the engine's full rows (save revisions, file stamps, writers).
+        held_by lists other_writer and/or unsaved_human_edits; such a document survives
+        close_part(discard=True) (document_still_open) and keeps its file path bound.
+        path is null and saved_revision -1 until save_part (or an open from a file) binds
+        a file; such a part exists only in the engine.
 
         `drawings` lists every open drawing (dwg-cpp… ids, including those a .step+ restored
         when it opened) with its source_doc_id and source_state: "closed" means its part
@@ -9998,10 +10203,18 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             result = cb.call("doc_list", {})
             docs = result.get("docs") or []
             page = docs[cursor:cursor + limit]
+            for row in page:
+                if isinstance(row, dict):
+                    row["held_by"] = _doc_holders(row)
             cb.lease_documents(page)
             # The caller now sees what each id names: refresh the doc-identity guard.
             cb.note_doc_identities(page)
-            out = {**result, "docs": page, "total": len(docs), "cursor": cursor,
+            if not detail:
+                from services.mcp.workspace_tools import compact_doc_row
+                shown = [compact_doc_row(row) for row in page]
+            else:
+                shown = page
+            out = {**result, "docs": shown, "total": len(docs), "cursor": cursor,
                    "limit": limit, "next_cursor": (
                        cursor + len(page) if cursor + len(page) < len(docs) else None)}
             drawings = open_drawings()
@@ -10069,24 +10282,52 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         return _dumps({"ok": True, "closed": True, "doc_id": drawing_id, "kind": "drawing",
                        **({"discarded": True} if discard else {})})
 
+    def _doc_holders(row: dict) -> list:
+        """The holders hostd's doc_list row reveals: other_writer (another client attached
+        read-write, e.g. the app tab in edit mode or another agent) and unsaved_human_edits.
+        hostd does not list another agent's running turn or an edit hold."""
+        return ([h for h, on in (("other_writer", row.get("other_writer")),
+                                 ("unsaved_human_edits", row.get("human_dirty"))) if on])
+
+    def _still_open_holders(row: Optional[dict]) -> dict:
+        """held_by for a document a close left open. Holders doc_list cannot show read as
+        user_document (a user's part stays open under any viewer) or agent_run_or_edit_hold."""
+        if not isinstance(row, dict):
+            return {"held_by": ["unknown"]}
+        held = _doc_holders(row) or [
+            "user_document" if row.get("origin_kind") == "gui" else "agent_run_or_edit_hold"]
+        return {"held_by": held, "origin_kind": row.get("origin_kind")}
+
     @mcp.tool()
     def close_part(doc_id: Optional[str] = None, discard: bool = False) -> str:
         """Close a part document and free it. Clears the current part if it was current.
 
         Agent changes are saved automatically when possible. A document with outstanding
         human edits is not automatically saved or destroyed. discard=True releases this
-        exact document; other clients keep it, and dirty work may be retained for recovery.
+        exact document (an assembly, a scratch document or a copy alike) and frees its name:
+        your own agent run and the app's read-only view of it do not keep it open. Another
+        agent or a human editing it does; dirty work may be retained for recovery.
+
+        ok:true means the document closed (closed:true). When another holder keeps it open
+        the reply is ok:false, code:"document_still_open", detached:true, closed:false with
+        held_by (other_writer = another client has it read-write, unsaved_human_edits,
+        user_document = the user's part, which a viewer keeps open, or
+        agent_run_or_edit_hold): your client let go, but its name and
+        path stay bound. Build a replacement with new_part(name, fresh=True) and save it to
+        a new path, or keep editing that doc_id.
 
         Closing a part also closes its drawings (dwg-cpp… ids) that have nothing unsaved,
         so a reopened copy's drawings are the only ones left; a drawing with unsaved edits
         stays open, frozen, and is listed under kept_drawings. doc_id may also name one
         drawing (a dwg-cpp… id) to close just it; discard=True closes it even with
-        unsaved edits.
+        unsaved edits. A scratch copy (import_part(copy=True)) is always discarded.
         """
         try:
             if isinstance(doc_id, str) and doc_id.strip().lower().startswith("dwg"):
                 return _close_drawing(doc_id.strip(), discard)
             d = _doc(doc_id)
+            if is_scratch_doc(d):
+                discard = True  # a scratch copy has nothing to keep: release it whole
             if not discard:
                 rows = (cb.call("doc_list", {}) or {}).get("docs", [])
                 entry = next((e for e in rows if isinstance(e, dict)
@@ -10121,21 +10362,31 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # the unsaved-changes refusal above returns before reaching this point.
             _PROCESS_DOCS.discard(d)
             forget_touched_doc(d)
+            forget_scratch_doc(d)
             if r.get("detached"):
                 _unpublish(d)
                 if _CUR["doc_id"] == d:
                     _CUR["doc_id"] = None
                 still = open_drawings(d)
-                return _dumps({"ok": True, "detached": True, "closed": False, "doc_id": d,
+                # Not closed is not success: this client let go, but the document, its name
+                # and its file binding live on. ok:false + a code an agent can branch on.
+                row = next((e for e in (cb.call("doc_list", {}) or {}).get("docs", [])
+                            if isinstance(e, dict) and e.get("doc_id") == d), None)
+                return _dumps({"ok": False, "code": "document_still_open",
+                               "detached": True, "closed": False, "doc_id": d,
                                **({"discarded": r.get("discarded", False)} if discard else {}),
                                **({"drawings": [w.get("doc_id") for w in still]}
                                   if still else {}),
-                               "note": (r.get("note") or "") + (
-                                   " NOT closed: the app or an active run still holds this "
-                                   "document, so its name and path stay bound. new_part(<same "
-                                   "name>) will RESUME it with its old features, and save_part "
-                                   "to its path from another doc is refused. Use a new name or "
-                                   "fresh=True.")})
+                               **_still_open_holders(row),
+                               "error": (r.get("note") or "document remains open").strip(),
+                               "hint": (
+                                   "This client detached, but the document stays open (see "
+                                   "held_by), so its name and path stay bound: new_part(<same "
+                                   "name>) would RESUME it with its old features, and "
+                                   "save_part to its path from another doc is refused "
+                                   "(path_bound_to_other_doc). Build the replacement with "
+                                   "new_part(<name>, fresh=True) and save it under a new "
+                                   "path, or edit this doc_id in place.")})
             _unpublish(d)  # drop its mirror tab in the app
             if _CUR["doc_id"] == d:
                 _CUR["doc_id"] = None
@@ -10278,6 +10529,20 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         except Exception as exc:  # noqa: BLE001
             return _native_file_error(exc, "relocate")
 
+    def _path_bound_refusal(d: str, path: str, other: Optional[str], open_docs: list) -> dict:
+        """save_part's reply when `path` is the file another open document is bound to."""
+        name = next((e.get("name") for e in open_docs if e.get("doc_id") == other), None)
+        who = f"{other} ({name!r})" if name else str(other or "another open document")
+        return {
+            "ok": False, "code": "path_bound_to_other_doc", "doc_id": d, "path": path,
+            "other_doc_id": other, "other_doc_name": name,
+            "error": (f"Save refused: {os.path.basename(path)} is bound to open document "
+                      f"{who}, which was opened from or saved to it. Nothing was written."),
+            "hint": (f"Edit {other} in place and save_part(doc_id={other!r}), or free the "
+                     f"path with close_part(doc_id={other!r}, discard=True) and save again. "
+                     "If that close returns document_still_open, another holder keeps "
+                     f"{other} open: save this document under a new path instead.")}
+
     @mcp.tool()
     def save_part(path: Optional[str] = None, doc_id: Optional[str] = None,
                   allow_empty: bool = False) -> str:
@@ -10322,6 +10587,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         Saving with an active rollback bar succeeds but reports `rollback.after`,
         `rollback.hidden_features`, and a loud warning listing the unbuilt suffix.
         Restore the full history before presenting it as complete.
+        A part still on the placeholder material (or an assembly with such component parts)
+        saves with a `material_unset: ...` warning: set_material on those parts.
 
         Agent edits are automatically persisted to their native file or project destination.
         The system reports persistence errors and does not silently save unsaved human edits.
@@ -10331,6 +10598,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         A file the user has open in a tab is refused too (`path_open_in_user_tab`, naming the
         open doc_id): edit that document in place so the user sees the change live, then save
         it — never rebuild it in a second document and save that over its file.
+        A path another open document is bound to (it was opened from or saved there) is
+        refused with `path_bound_to_other_doc`, naming that other_doc_id: edit and save that
+        document in place, or close_part(other_doc_id, discard=True) and retry; if that close
+        reports document_still_open, another holder keeps it, so save under a new path.
         """
         try:
             d = _doc(doc_id)
@@ -10399,8 +10670,17 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         f"in place (add_features / asm_* with doc_id={holder.get('doc_id')}) so "
                         "the user sees them live, then save_part(doc_id="
                         f"{holder.get('doc_id')}); or save this document under a new name.")})
-            r = cb.call("doc_save", {"doc_id": d, "path": out,
-                                      "if_no_human_dirty": True})
+            try:
+                r = cb.call("doc_save", {"doc_id": d, "path": out,
+                                          "if_no_human_dirty": True})
+            except cb.CoreError as exc:
+                if exc.code != "path_bound_to_other_doc":
+                    raise
+                r = {"ok": False, "code": exc.code,
+                     "other_doc_id": (exc.detail or {}).get("other_doc_id")
+                     if isinstance(exc.detail, dict) else None}
+            if r.get("ok") is False and r.get("code") == "path_bound_to_other_doc":
+                return _dumps(_path_bound_refusal(d, out, r.get("other_doc_id"), open_docs))
             if r.get("ok") is False:
                 return _dumps({**r, "ok": False, "doc_id": d, "path": out})
             written = r.get("path", out)
@@ -10429,6 +10709,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 res["rollback"] = r["rollback"]
                 res["warning"] = r["warning"]
                 warnings = [r["warning"], *warnings]
+            warnings.extend(_material_save_warnings(d))
             if warnings:
                 res["warnings"] = warnings
             return _dumps(res)

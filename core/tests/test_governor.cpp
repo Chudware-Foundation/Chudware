@@ -72,6 +72,44 @@ struct FakeCgroup {
 constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 }  // namespace
 
+TEST_CASE("small hosts have room for small jobs before the default pressure stop") {
+    struct Environment {
+        const char* name;
+        std::string old;
+        bool present;
+        explicit Environment(const char* key)
+            : name(key), old(std::getenv(key) ? std::getenv(key) : ""),
+              present(std::getenv(key) != nullptr) {
+            chudware::test::setOrUnsetEnvironment(name, nullptr);
+        }
+        ~Environment() {
+            chudware::test::setOrUnsetEnvironment(name, present ? old.c_str() : nullptr);
+        }
+    } enabled("CHUDWARE_GOVERNOR"), room("CHUDWARE_HEADROOM_GB"),
+      root("CHUDWARE_CGROUP_ROOT");
+    const FakeCgroup none("pressure_uncapped");
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", none.dir.string().c_str());
+    struct Restore {
+        HostMemoryProbe prev;
+        ~Restore() { set_host_memory_probe(prev); }
+    } restore{set_host_memory_probe(+[] { return HostMem{2 * kGiB, kGiB}; })};
+    CHECK_FALSE(low_memory_now());
+    const Plan tiny = plan_for(1u << 20, "small");
+    CHECK(tiny.admitted);
+    CHECK(tiny.reserve_bytes == 0);  // known free RAM is below the OS reserve
+    set_host_memory_probe(+[] { return HostMem{2 * kGiB, kGiB / 4}; });
+    CHECK(low_memory_now());
+    set_host_memory_probe(+[] { return HostMem{32 * kGiB, kGiB}; });
+    CHECK(low_memory_now());
+    set_host_memory_probe(+[] { return HostMem{2 * kGiB, kGiB}; });
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_HEADROOM_GB", "4");
+    CHECK(low_memory_now());
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_HEADROOM_GB", "1e100");
+    CHECK(low_memory_now());
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR", "0");
+    CHECK_FALSE(low_memory_now());
+}
+
 TEST_CASE("host_mem is sane") {
     const auto t0 = std::chrono::steady_clock::now();
     const HostMem m = host_mem();
@@ -161,6 +199,38 @@ TEST_CASE("solver_threads positive and honors the env cap") {
     std::printf("[governor] solver_threads default>=1 env=3 wall=%.3f ms\n",
                 wall_ms(t0));
 }
+
+#if defined(__linux__)
+TEST_CASE("automatic worker budgets respect cgroup CPU quotas and affinity") {
+    using chudware::test::setOrUnsetEnvironment;
+    const FakeCgroup group("cpu");
+    setOrUnsetEnvironment("CHUDWARE_SIM_THREADS", nullptr);
+    setOrUnsetEnvironment("CHUDWARE_CPU_FRAC", "1");
+    setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", group.dir.string().c_str());
+    const auto capacity = available_cpus();
+    CHECK(capacity >= 1);
+    for (const char* text : {"max 100000\n", "1000 0\n", "bad\n"}) {
+        group.put("cpu.max", text);
+        CHECK(available_cpus() == capacity);
+    }
+    group.put("cpu.max", "150000 100000\n");
+    CHECK(available_cpus() == std::min(2u, capacity));
+    group.put("cpu.max", "25000 100000\n");
+    CHECK(solver_threads() == 1);
+    CHECK(plan_for(0).workers == 1);
+    setOrUnsetEnvironment("CHUDWARE_SIM_THREADS", "3");
+    CHECK(solver_threads() == 3);
+    group.put("memory.high", "0\n");
+    const auto exhausted = plan_for(1);
+    CHECK_FALSE(exhausted.admitted);
+    CHECK(exhausted.reserve_bytes == 0);
+    CHECK(exhausted.workers == 1);
+    CHECK(plan_for(0).workers == 3);
+    setOrUnsetEnvironment("CHUDWARE_SIM_THREADS", nullptr);
+    setOrUnsetEnvironment("CHUDWARE_CPU_FRAC", nullptr);
+    setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", nullptr);
+}
+#endif
 
 TEST_CASE("plan_for ample memory returns ~all allotted cores") {
     const auto t0 = std::chrono::steady_clock::now();
@@ -315,11 +385,31 @@ TEST_CASE("cgroup budget term counts anon usage, not page cache") {
 
     // (d) Siblings really do own almost the whole limit: the subtraction is an
     // estimate of a moving target, so it may not push the budget under the
-    // small-job floor — but it may not lift it above the kill line either.
+    // small-job floor — but the floor may not hand one job more than 60% of the
+    // kill line, which the siblings live in.
     const FakeCgroup squeezed("squeezed");
     squeezed.put("memory.max", "4294967296\n");  // 4 GiB
     squeezed.put("memory.stat", "anon 4187593113\nfile 0\nshmem 0\n");
-    CHECK(squeezed.budget() == std::min(base, std::min(floor_b, 4 * kGiB)));
+    const uint64_t squeezed_rescue =
+        std::min(floor_b, static_cast<uint64_t>(4.0 * static_cast<double>(kGiB) * 0.6));
+    CHECK(squeezed.budget() == std::min(base, squeezed_rescue));
+
+#if defined(__linux__)
+    // The emergency check includes our own allocations, and only the
+    // non-reclaimable counters. A mostly cached scope can keep running.
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", capped.dir.string().c_str());
+    CHECK_FALSE(low_memory_now());
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", squeezed.dir.string().c_str());
+    CHECK(low_memory_now());
+    const FakeCgroup limited("live_tiny");
+    limited.put("memory.high", "268435456\n");
+    limited.put("memory.stat", "anon 134217728\nfile 134217728\nshmem 0\n");
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", limited.dir.string().c_str());
+    CHECK_FALSE(low_memory_now());
+    limited.put("memory.stat", "anon 134217728\nfile 134217728\nshmem 83886080\n");
+    CHECK(low_memory_now());
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", nullptr);
+#endif
 
     // (e) A limit below the floor is the one case with no rescue: a 256 MiB
     // container gets a 256 MiB budget, because crossing it is a SIGKILL.
@@ -347,6 +437,43 @@ TEST_CASE("cgroup budget term counts anon usage, not page cache") {
     chudware::test::setOrUnsetEnvironment("CHUDWARE_MEM_FRAC", nullptr);
     chudware::test::setOrUnsetEnvironment("CHUDWARE_HEADROOM_GB", nullptr);
 #endif
+}
+
+// The hosted cell's sandbox cannot read its cgroup; the launcher hands the
+// container's limit down as CHUDWARE_MEMORY_LIMIT_BYTES. A 3.5 GB container must
+// budget a job 60% of it (the daemon, worker and agent runtime live in the rest),
+// never the 3 GB small-job floor of the 32 GB host it runs on.
+TEST_CASE("inherited memory limit binds the budget where the cgroup is unreadable") {
+    const auto previous_probe = set_host_memory_probe(
+        +[] { return HostMem{32 * kGiB, 24 * kGiB}; });
+    struct Restore {
+        HostMemoryProbe previous;
+        ~Restore() {
+            set_host_memory_probe(previous);
+            chudware::test::setOrUnsetEnvironment("CHUDWARE_MEMORY_LIMIT_BYTES", nullptr);
+        }
+    } restore{previous_probe};
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR", nullptr);
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEM_CAP_GB", nullptr);
+    const FakeCgroup none("inherited_only");  // no control files: nothing readable
+    const uint64_t open_budget = none.budget();
+
+    const uint64_t limit = 3500ull * 1024 * 1024;
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEMORY_LIMIT_BYTES",
+                                          std::to_string(limit).c_str());
+    const uint64_t got = none.budget();
+    CHECK(got == static_cast<uint64_t>(static_cast<double>(limit) * 0.6));
+    CHECK(got < open_budget);
+
+    std::string why;
+    CHECK_FALSE(admit(limit, "container study", why));
+    CHECK(why.find("cgroup memory limit") != std::string::npos);
+
+    // Garbage and zero are ignored rather than collapsing the budget.
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEMORY_LIMIT_BYTES", "max");
+    CHECK(none.budget() == open_budget);
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEMORY_LIMIT_BYTES", "0");
+    CHECK(none.budget() == open_budget);
 }
 
 TEST_CASE("thin-slice count forecasts remeasure beyond one octave") {

@@ -26,6 +26,7 @@
 #include "child_supervisor.h"
 #include "conn_outbox.h"
 #include "doc_registry.h"
+#include "turn_streams.h"
 #include "worker_bridge.h"
 #include "engine_watchdog.h"
 
@@ -33,7 +34,10 @@ namespace hostd {
 
 struct ClientConn {
     int id = 0;
-    std::string kind;  // gui | mcp | agent | test (from hello)
+    // gui | mcp | agent | test. Set once, by the first hello, under Server::clientsMtx_; other
+    // threads read it under that lock or use isGui.
+    std::string kind;
+    std::atomic<bool> isGui{false};
     std::string writerGroup;  // optional shared writer identity from hello
     // Optional multi-user identity from hello params.user {id, display}.
     // Empty when the client did not send a user (local single-seat default).
@@ -43,6 +47,7 @@ struct ClientConn {
     // OS-authenticated PID of a desktop `gui` hello (IpcConn::peerPid), else -1. A soft
     // stale-binary drain admits further `gui` connections from that live process.
     std::atomic<long> guiPeerPid{-1};
+    std::atomic<bool> oversizedEventLogged{false};
     bool gateway = false;
     bool helloDone = false;
     std::atomic<bool> controlOnly{false};
@@ -161,7 +166,7 @@ private:
     // admitted during a drain); empty = none.
     void clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine);
     nlohmann::json dispatch(ClientConn& c, const std::string& method,
-                            const nlohmann::json& params, bool& isError);
+                            nlohmann::json params, bool& isError);
     // Admit control, a previously-owned desktop agent worker, or another connection
     // of an already-connected GUI process on a soft stale drain. Other clients
     // receive a structured refusal before EOF.
@@ -195,9 +200,12 @@ private:
     void watchdogLoop();
     // Preserve authored abandoned work before closing, except on explicit
     // discard. Recheck attachment generation atomically before removal.
+    // explicitDiscard: a discard that releaseForDiscard released. Read-only views do not
+    // hold the document, and dirty work is retired to recovery even in a cell (whose idle
+    // reap otherwise leaves dirty documents open).
     bool gcCloseDoc(const std::string& docId, const char* reason = "gc",
                     int clientId = 0, const std::string& clientKind = "daemon",
-                    const char* method = "gc");
+                    const char* method = "gc", bool explicitDiscard = false);
     void sendEventTo(int clientId, const std::string& line);
     void sendEventToAll(const std::string& line);
     // Live agent-event streaming (transparency): push one emitted run event to a client as a
@@ -237,17 +245,16 @@ private:
                       const std::string& actor = {}, bool operatorListener = false);
     void rememberCellHandles(const ClientConn& c, const nlohmann::json& params,
                              const nlohmann::json& result);
-    // Desktop agent_admin_turn calls in flight, by run_id. A turn streams only to its
-    // requester; supersedeOrphanedTurns stops a conversation's turns whose requester is gone.
-    // `requester` stays valid while its entry exists: the entry is erased on the requester's
-    // own dispatch thread before that call returns.
-    struct LiveTurn {
-        std::string sessionId;
-        ClientConn* requester = nullptr;
-        nlohmann::json credentials;  // byok_* fields the worker's cancel matches against
-    };
-    std::mutex liveTurnsMtx_;
-    std::map<std::string, LiveTurn> liveTurns_;
+    // Online agent turns in flight (and briefly after), by run_id. A turn belongs to hostd, not
+    // to the connection that started it: its events are buffered so another connection can
+    // re-attach (agent_turn_attach) and get the rest and the final reply; a turn nobody is
+    // attached to for the grace period is stopped (sweepTurnStreams). supersedeOrphanedTurns
+    // stops a conversation's detached turns at once when its next turn starts.
+    TurnStreams turnStreams_{TurnStreams::limitsFromEnv()};
+    long long lastTurnSweepMs_ = 0;  // accept loop only
+    bool clientAlive(int clientId);
+    void sweepTurnStreams();
+    nlohmann::json attachTurn(ClientConn& c, const nlohmann::json& params, bool& isError);
     void supersedeOrphanedTurns(const std::string& sessionId);
 
     chudware_ipc::IpcListener listener_;
@@ -279,6 +286,9 @@ private:
     bool cellAdmissionClosed_ = false, cellExitWhenQuiescent_ = false, cellExiting_ = false;
     std::uint64_t cellGeneration_ = 0;
     std::atomic<int> controlRepliesPending_{0};
+    // Client threads inside their disconnect tail. They detach themselves there, so ~Server
+    // cannot join them and waits for this to reach zero instead.
+    std::atomic<int> clientTails_{0};
     std::mutex cellCensusMtx_;
     long long lastCellProbeMs_ = 0;  // accept loop only
     std::string cellId_;
@@ -298,6 +308,11 @@ private:
     mutable std::mutex inflightMtx_;
     std::map<int, InflightCall> inflight_;   // clientId -> current engine call (absent = idle)
     std::thread watchdog_;
+    // Applies the engine's idle-cache budget every kCacheTrimPeriodMs. Inserts and
+    // document closes already do, but memory pressure (another process's solve) can
+    // arrive while the daemon sits idle with caches full.
+    std::thread cacheJanitor_;
+    void cacheJanitorLoop();
     // 90s for bounded non-modeling calls (engine_watchdog.h). Modeling/rebuild calls use
     // the separate long ceiling because their cost scales with document size.
     // 0 = disabled. Env override: CHUDWARE_HOSTD_ENGINE_WATCHDOG_S.

@@ -1,5 +1,7 @@
 #include "server.h"
 
+#include <set>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -28,6 +30,7 @@
 
 #include "../../services/worker/cpp_core.h"
 #include "../../services/ipc/ipc_private.h"
+#include "../../services/ipc/line_buffer.h"
 #include "../util/sha256.h"
 #include "file_watch.h"
 #include "hostd_log.h"
@@ -166,6 +169,30 @@ void Server::cacheRefreshThunk(const char* docId, const char* responseJson, void
     } catch (const std::exception& e) {
         log().line("cache refresh publication failed: %s", e.what());
     }
+}
+
+// True when a request line nests arrays/objects deeper than any real request does. The
+// parser copes with any depth, but copying and serializing the result recurse per level, so
+// a few megabytes of "[[[[..." from any client would overflow the stack and take the
+// daemon, and every other client's session, down with it.
+static bool nestedTooDeep(const std::string& line) {
+    constexpr int kMaxDepth = 256;
+    int depth = 0;
+    bool inString = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char ch = line[i];
+        if (inString) {
+            if (ch == '\\') ++i;
+            else if (ch == '"') inString = false;
+        } else if (ch == '"') {
+            inString = true;
+        } else if (ch == '[' || ch == '{') {
+            if (++depth > kMaxDepth) return true;
+        } else if (ch == ']' || ch == '}') {
+            --depth;
+        }
+    }
+    return false;
 }
 
 static long selfPid() {
@@ -462,7 +489,12 @@ void Server::retireActorGeneration(const std::string& actor, long long revokedTh
                 {"data", {{"kind", "run_stopped"}, {"run_id", run}, {"reason", "revoked"},
                           {"actor_key", actor}}}}.dump());
         if (conn->id != controlClient) {
-            registry_.onDisconnect(conn->id, conn->kind);
+            std::string kind;
+            {
+                std::lock_guard<std::mutex> lock(clientsMtx_);
+                kind = conn->kind;
+            }
+            registry_.onDisconnect(conn->id, kind);
             conn->outbox.flush(kFinalEventWait);
             conn->conn.shutdown();
         }
@@ -539,41 +571,70 @@ bool Server::cellAdmit(ClientConn& c, const std::string& method, json& params, j
             p = normalized;
             return true;
         };
-    std::function<bool(json&, bool, unsigned)> paths = [&](json& value, bool path, unsigned depth) {
+    // The first refused field, for an error that names what to change.
+    std::string refusedField, refusedValue, refusedWhy;
+    const auto refuse = [&](const std::string& field, const std::string& raw, const char* why) {
+        refusedField = field;
+        refusedValue = raw.find('\0') == std::string::npos ? raw : std::string("<contains NUL>");
+        refusedWhy = why;
+        return false;
+    };
+    const auto actorPath = [&](const std::filesystem::path& p) {
+        return !c.gateway && p.is_absolute() &&
+               (p == "/actor" || p.string().rfind("/actor/", 0) == 0);
+    };
+    std::function<bool(json&, bool, unsigned, const std::string&)> paths =
+        [&](json& value, bool path, unsigned depth, const std::string& where) {
         if (value.is_object()) {
             for (auto& field : value.items()) {
                 const bool isPath = std::find(pathKeys.begin(), pathKeys.end(), field.key()) != pathKeys.end();
-                if (!paths(field.value(), isPath, depth + 1)) return false;
+                const std::string child = where.empty() ? field.key() : where + "." + field.key();
+                if (!paths(field.value(), isPath, depth + 1, child)) return false;
             }
         } else if (value.is_array()) {
-            for (auto& item : value) if (!paths(item, path, depth + 1)) return false;
+            std::size_t index = 0;
+            for (auto& item : value)
+                if (!paths(item, path, depth + 1, where + "[" + std::to_string(index++) + "]"))
+                    return false;
         } else if (path && value.is_string() && !value.get_ref<const std::string&>().empty()) {
             const auto& raw = value.get_ref<const std::string&>();
-            if (raw.find('\0') != std::string::npos) return false;
+            if (raw.find('\0') != std::string::npos) return refuse(where, raw, "contains a NUL byte");
             std::filesystem::path p(raw);
-            if (depth > 1) {
+            // Document content (doc_apply_ops) persists its references, so a private /actor
+            // path is never one of them.
+            if (depth > 1 && (method == "doc_apply_ops" || !actorPath(p))) {
                 // Paths embedded in document content are persisted references,
                 // not file-operation arguments. Preserve their relative spelling;
                 // the engine resolves them and enforces symlink confinement.
-                if (p.is_absolute()) return false;
+                if (p.is_absolute())
+                    return refuse(where, raw, "is an absolute path nested in the request; spell "
+                                              "it relative to the workspace root /work");
                 for (const auto& component : p)
-                    if (component == "..") return false;
+                    if (component == "..")
+                        return refuse(where, raw, "climbs out with '..'; use a path inside the "
+                                                  "workspace");
                 return true;
             }
-            if (!c.gateway && p.is_absolute() &&
-                (p == "/actor" || p.string().rfind("/actor/", 0) == 0))
-                p = own / p.lexically_relative("/actor");
+            // An actor's own private state (/actor/...: its temporary files, render cache) is
+            // never a workspace reference, so a nested one (a study's exported step_path) is
+            // confined and rewritten exactly like a top-level argument, and only ever into
+            // the actor's own directory.
+            const bool actor = actorPath(p);
+            if (actor) p = own / p.lexically_relative("/actor");
             if (!p.is_absolute()) p = std::filesystem::path(cellWork_) / p;
-            if (!resolveFilePath(p, 0)) return false;
+            if (!resolveFilePath(p, 0) || (actor && depth > 1 && !under(p, own)))
+                return refuse(where, raw, actor ? "leaves this actor's private /actor directory"
+                                                : "is outside the workspace /work (use a "
+                                                  "workspace-relative path)");
             value = p.string();
         }
         return true;
     };
-    if (!paths(params, false, 0)) {
+    if (!paths(params, false, 0, std::string())) {
         error = json{{"code", "cell_refused"},
-                     {"message", "cell_refused: a path in this request is outside the workspace, "
-                                 "or an absolute path nested in document content (use a "
-                                 "workspace-relative one)"}};
+                     {"field", refusedField},
+                     {"message", "cell_refused: " + method + " argument '" + refusedField +
+                                     "' = \"" + refusedValue + "\" " + refusedWhy + "."}};
         return false;
     }
     json context = cellContext(c);
@@ -656,7 +717,12 @@ static void sendConnectionEvent(ClientConn& c, const std::string& line) {
     // Queued for the connection's writer, never written here: this runs on another
     // client's dispatch thread (often before its reply, with its document's mutation
     // guard held) and on the accept loop, so it must not wait on this client's reader.
-    if (c.outbox.event(line) == ConnOutbox::Queued::overflow)
+    // Simulation progress (sim.progress) only reports the solver's current phase; a later
+    // event supersedes it, so a backlogged client may lose some instead of its connection.
+    // (A key-order-agnostic textual check: gateway-bound lines are re-serialised sorted.)
+    const bool progress = line.find("\"event\":\"agent.event\"") != std::string::npos &&
+                          line.find("\"type\":\"sim.progress\"") != std::string::npos;
+    if (c.outbox.event(line, progress) == ConnOutbox::Queued::overflow)
         dropForResync(c, "backlog limit");
 }
 
@@ -668,6 +734,35 @@ void Server::sendEventToAll(const std::string& line) {
         for (auto& [id, c] : clients_) live.push_back(c);
     }
     for (auto& c : live) sendConnectionEvent(*c, line);
+}
+
+// The web gateway reads hostd lines with a fixed cap (CHUDWARE_WEB_WS_MAX_MESSAGE_BYTES,
+// 4 MiB by default) and drops the whole browser connection on a longer one. hostd keeps
+// every gateway-bound line under the same cap; set CHUDWARE_HOSTD_GATEWAY_FRAME_BYTES when
+// the gateway's cap is changed.
+static std::size_t gatewayFrameLimit() {
+    static const std::size_t limit = [] {
+        if (const char* s = std::getenv("CHUDWARE_HOSTD_GATEWAY_FRAME_BYTES"); s && *s)
+            return (std::size_t)std::max(4096LL, std::atoll(s));
+        return (std::size_t)4 << 20;
+    }();
+    return limit;
+}
+
+// A gateway-bound event too large to forward: its identity and small scalar fields, so an
+// agent's tool row or a document event still lands, marked `truncated`.
+static json oversizedEventStub(const json& event, std::size_t bytes) {
+    json data = json::object();
+    if (const auto it = event.find("data"); it != event.end() && it->is_object()) {
+        for (const auto& [key, value] : it->items()) {
+            if (value.is_number() || value.is_boolean() ||
+                (value.is_string() && value.get_ref<const std::string&>().size() <= 256))
+                data[key] = value;
+        }
+    }
+    data["truncated"] = true;
+    data["original_bytes"] = bytes;
+    return json{{"event", event.value("event", std::string("agent.event"))}, {"data", std::move(data)}};
 }
 
 void Server::sendEventTo(int clientId, const std::string& line) {
@@ -688,7 +783,24 @@ void Server::sendEventTo(int clientId, const std::string& line) {
         auto event = json::parse(line, nullptr, false);
         if (!event.is_object()) return;
         workspaceRelativePaths(event, cellWork_);
-        sendConnectionEvent(*c, event.dump());
+        std::string out;
+        try {
+            out = event.dump();
+        } catch (const std::exception&) {
+            return;  // invalid UTF-8: the gateway would refuse it too
+        }
+        if (out.size() >= gatewayFrameLimit()) {
+            // The gateway closes a browser's engine socket (and with it this connection
+            // and any turn on it) on a line over its frame cap. Send what the client needs
+            // to keep its view consistent instead; the full payload stays in the journal.
+            const std::size_t bytes = out.size();
+            out = oversizedEventStub(event, bytes).dump();
+            if (!c->oversizedEventLogged.exchange(true))
+                log().line("client #%d: replaced a %zu-byte '%s' event over the gateway frame "
+                           "limit with a summary", c->id, bytes,
+                           event.value("event", std::string()).c_str());
+        }
+        sendConnectionEvent(*c, std::move(out));
     } else sendConnectionEvent(*c, line);
 }
 
@@ -704,8 +816,8 @@ struct StreamCtx { hostd::Server* srv; int clientId; bool renewWatchdog = false;
 // browser's primary and per-turn event sockets) and the connection that streamed the call.
 // The actor's sandboxed workers also hold hello'd connections, but those are plain
 // request/response clients that read only while awaiting a reply. Streaming a chatty turn at
-// one fills its socket, hostd's write times out after CHUDWARE_HOSTD_WRITE_TIMEOUT_S (10 s,
-// or its event backlog reaches the limit) and the connection is dropped "for re-sync",
+// one fills its socket until its event backlog reaches the limit (or a write makes no
+// progress for CHUDWARE_HOSTD_WRITE_TIMEOUT_S) and the connection is dropped "for re-sync",
 // which the worker's next call then meets as a broken pipe. Caller holds cellMtx_.
 static bool receivesCellAgentEvents(const ClientConn& conn, const std::string& actor, int requester) {
     return conn.helloDone && conn.actorKey == actor && (conn.gateway || conn.id == requester);
@@ -777,6 +889,7 @@ Server::~Server() {
     stopping_ = true;
     // The watchdog thread polls stopping_ every 500ms; join it before tearing down.
     if (watchdog_.joinable()) watchdog_.join();
+    if (cacheJanitor_.joinable()) cacheJanitor_.join();
     // If detachSocketForFlockRelease already ran, path is empty and close is a no-op
     // on the fd; otherwise fall back to the historical unlink-on-close behavior.
     listener_.close(/*unlink_path=*/true);
@@ -801,6 +914,9 @@ Server::~Server() {
     // close() after the join reclaims the fd.
     for (auto& c : live) c->conn.shutdown();
     for (auto& t : threads) t.join();
+    // A loop that left before the collection above detached itself and may still be in its
+    // disconnect tail, which uses this object.
+    while (clientTails_.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     for (auto& c : live) c->conn.close();
 }
 
@@ -1043,7 +1159,7 @@ int Server::pinningClients(int idleWindowSecs) {
     for (const auto& c : live) {
         if (c->controlOnly) continue;
         // The app being open is itself the reason this process exists.
-        if (c->kind == "gui") { ++n; continue; }
+        if (c->isGui) { ++n; continue; }
         if (now - c->lastRpcMs.load() <= windowMs) { ++n; continue; }
         {
             std::lock_guard<std::mutex> lk(inflightMtx_);
@@ -1120,7 +1236,8 @@ void Server::acceptClient(chudware_ipc::IpcConn conn, bool gateway, const std::s
     if (cell_ && gateway && cellAdmissionClosed_) {
         lock.unlock();
         if (firstLine.empty() && !conn.readLine(firstLine, 1000)) return;
-        const json request = json::parse(firstLine, nullptr, false);
+        const json request = nestedTooDeep(firstLine) ? json(json::value_t::discarded)
+                                                      : json::parse(firstLine, nullptr, false);
         const bool control = request.is_object() && request.contains("method") &&
             request["method"] == "hello" && request.contains("params") &&
             request["params"].is_object() && request["params"].contains("client") &&
@@ -1172,8 +1289,10 @@ void Server::run(int lingerSecs) {
     // independently, so disabling the interactive one must not silently disable the long one.
     if (engineWatchdogMs_ > 0 || engineWatchdogLongMs() > 0)
         watchdog_ = std::thread([this] { watchdogLoop(); });
+    cacheJanitor_ = std::thread([this] { cacheJanitorLoop(); });
     while (!stopping_) {
         acceptClient(listener_.accept(cell_ ? 50 : 500), cell_);
+        sweepTurnStreams();
         if (cell_) {
             acceptClient(operatorListener_->accept(0), true, {}, true);
             std::vector<std::pair<std::string, std::shared_ptr<chudware_ipc::IpcListener>>> listeners;
@@ -1263,11 +1382,12 @@ void Server::run(int lingerSecs) {
 }
 
 bool Server::gcCloseDoc(const std::string& docId, const char* reason, int clientId,
-                        const std::string& clientKind, const char* method) {
+                        const std::string& clientKind, const char* method,
+                        bool explicitDiscard) {
     if (status_.engineState.load() != 1) return false;
     for (int attempt = 0; attempt < 3; ++attempt) {
         std::uint64_t token = 0;
-        if (!registry_.reapToken(docId, token)) return false;
+        if (!registry_.reapToken(docId, token, explicitDiscard)) return false;
         json docs;
         std::string err;
         if (!core::cpp_core().call("doc_list", json::object(), docs, err) ||
@@ -1277,14 +1397,17 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
         for (const auto& d : docs["docs"])
             if (d.is_object() && d.value("doc_id", std::string()) == docId) { row = d; break; }
         if (!row.is_object()) {
-            if (!registry_.closeAbandoned(docId, token, reason, [] { return true; })) return false;
+            if (!registry_.closeAbandoned(docId, token, reason, [] { return true; },
+                                          explicitDiscard))
+                return false;
             log().line("doc removal: doc=%s client=%d kind=%s method=%s reason=%s dirty=unknown preservation=absent",
                        docId.c_str(), clientId, clientKind.c_str(), method, reason);
             return true;
         }
         const bool internal = registry_.isInternal(docId);
         const bool dirty = row.value("dirty", false) || registry_.humanDirty(docId);
-        if (cell_ && !internal && (dirty || row.value("busy", false))) return false;
+        if (row.value("busy", false) && cell_ && !internal) return false;
+        if (cell_ && !internal && dirty && !explicitDiscard) return false;
         const std::string path = row.contains("path") && row["path"].is_string()
                                    ? row["path"].get<std::string>() : std::string();
         long revision = row.value("revision", -1L);
@@ -1318,7 +1441,7 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
             if (!ok && result.is_object() && result.value("code", "") == "stale_revision")
                 changed = true;
             return ok;
-        });
+        }, explicitDiscard);
         if (closed) {
             if (autosave_) autosave_->onDocClosed(docId);
             log().line("doc removal: doc=%s client=%d kind=%s method=%s reason=%s dirty=%s preservation=%s",
@@ -1344,12 +1467,13 @@ struct InflightTally {
 
 // Large CAD operations leave substantial freed OCCT/JSON allocations in glibc
 // arenas. Return free pages after the reply's temporary objects are destroyed;
-// allocated geometry, history and caches are untouched. Limit this to calls
-// that can build or release document geometry.
+// allocated geometry, history and caches are untouched. Limit this to
+// geometry changes and large frames (including bulk queries and exports).
 struct DocumentArenaTrim {
+    static constexpr std::size_t largeFrame = 4u * 1024u * 1024u;
     bool active;
-    explicit DocumentArenaTrim(const std::string& method)
-        : active(method == "doc_apply_ops" || method == "doc_open" ||
+    DocumentArenaTrim(const std::string& method, std::size_t requestBytes)
+        : active(requestBytes >= largeFrame || method == "doc_apply_ops" || method == "doc_open" ||
                  method == "doc_rebuild" || method == "doc_undo" ||
                  method == "doc_redo" || method == "doc_revert" ||
                  method == "doc_save" || method == "doc_close") {}
@@ -1387,7 +1511,10 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                 log().line("client #%d: dropped abandoned queued request", c->id);
                 break;
             }
-            json msg = json::parse(line, nullptr, false);
+            const auto requestBytes = line.size();
+            json msg = nestedTooDeep(line) ? json(json::value_t::discarded)
+                                           : json::parse(line, nullptr, false);
+            chudware_ipc::clearLineBuffer(line);
             if (msg.is_discarded()) continue;
             // The envelope is client-supplied too: msg.value("id", -1) throws on a string id
             // exactly like a bad param does, and we need the id to answer with an error at all.
@@ -1397,7 +1524,7 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
             const std::string method = msg.contains("method") && msg["method"].is_string()
                                            ? msg["method"].get<std::string>()
                                            : std::string();
-            DocumentArenaTrim arenaTrim(method);
+            DocumentArenaTrim arenaTrim(method, requestBytes);
             const bool operatorRequest = c->controlOnly ||
                 (cell_ && c->gateway && method == "hello" && msg.contains("params") &&
                  msg["params"].is_object() && msg["params"].contains("client") &&
@@ -1412,9 +1539,9 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                 // makes the first `params.value(...)` in a handler throw type_error.306.
                 // Coerce anything that is not an object so a zero-argument request can never
                 // be rejected for it (client-side normalization also exists in AsyncRpc).
-                const json rawParams = msg.value("params", json::object());
-                payload = dispatch(*c, method,
-                                   rawParams.is_object() ? rawParams : json::object(), isError);
+                auto params = msg.find("params");
+                payload = dispatch(*c, method, params != msg.end() && params->is_object()
+                                                   ? std::move(*params) : json::object(), isError);
             } catch (const std::exception& e) {
                 // Canonical case: a field of the wrong JSON type ({"force":1} instead of
                 // {"force":true}) throws nlohmann::json::type_error out of one of dispatch()'s
@@ -1455,6 +1582,17 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                            {"error", {{"code", "encoding_error"}, {"message", e.what()}}}}
                           .dump();
             }
+            if (cell_ && c->gateway && out.size() >= gatewayFrameLimit()) {
+                // Over the gateway's frame cap the browser connection would be closed.
+                log().line("client #%d: response to '%s' is %zu bytes, over the gateway frame "
+                           "limit", c->id, method.c_str(), out.size());
+                out = json{{"id", id},
+                           {"error", {{"code", "reply_too_large"},
+                                      {"message", "The engine's answer (" + std::to_string(out.size()) +
+                                                      " bytes) is too large for the web connection."}}}}
+                          .dump();
+            }
+            if (out.size() >= DocumentArenaTrim::largeFrame) arenaTrim.active = true;
             if (!c->outbox.reply(std::move(out))) break;
             if (c->retireAfterReply) break;
         }
@@ -1469,6 +1607,11 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
     // it would leak this client's slot and the clients_ count — and a stuck count is itself one
     // of the things that stops the daemon ever idle-exiting. It must not throw out of the thread
     // either, hence the guard around it.
+    struct Tail {
+        std::atomic<int>& n;
+        explicit Tail(std::atomic<int>& count) : n(count) { ++n; }
+        ~Tail() { --n; }
+    } tail(clientTails_);
     c->outbox.stop();
     try {
         {
@@ -1495,9 +1638,8 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
     }
 }
 
-json Server::dispatch(ClientConn& c, const std::string& method, const json& rawParams,
+json Server::dispatch(ClientConn& c, const std::string& method, json params,
                       bool& isError) {
-    json params = rawParams;
     const bool internalWatcher = c.id == -1 && method == "doc_reload";
     if (!internalWatcher) {
         params.erase("_watch_path");
@@ -1519,7 +1661,11 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
         if (cell_) {
             json result = cellHello(c, params, isError);
             if (isError) return result;
-            c.kind = c.controlOnly ? "control" : c.gateway ? "gui" : "agent";
+            if (c.kind.empty()) {
+                std::lock_guard<std::mutex> lk(clientsMtx_);
+                c.kind = c.controlOnly ? "control" : c.gateway ? "gui" : "agent";
+            }
+            c.isGui = c.kind == "gui";
             if (c.kind == "agent")
                 registry_.joinAgentRun(c.id, params.value("agent_run_scope", std::string()),
                                        c.actorKey);
@@ -1532,7 +1678,13 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             if (c.operatorControl) { hello["operator"] = true; hello["cell_id"] = cellId_; }
             return hello;
         }
-        c.kind = params.value("client", "unknown");
+        if (c.kind.empty()) {  // a later hello cannot change what this connection is
+            std::string kind = params.value("client", "unknown").substr(0, 32);
+            if (kind.empty()) kind = "unknown";
+            std::lock_guard<std::mutex> lk(clientsMtx_);
+            c.kind = std::move(kind);
+        }
+        c.isGui = c.kind == "gui";
         if (c.kind == "control") c.controlOnly = true;
         c.pid = params.value("pid", 0L);
         c.writerGroup = params.value("writer_group", std::string());
@@ -1858,7 +2010,7 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             isError = true;
             return json{{"code", "invalid_params"}, {"message", "doc_id required"}};
         }
-        const bool blocked = registry_.closeBlockedBy(docId, c.id);
+        bool blocked = registry_.closeBlockedBy(docId, c.id);
         // Discarding means the unsaved changes go, even when another client (an agent's
         // MCP connection) keeps the document open: detaching alone left them live, and the
         // next open of that file showed them again. A file-backed document reverts to its
@@ -1884,12 +2036,18 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
                            : reload.is_object() ? reload.value("message", reload.dump()).c_str()
                                                 : "no result");
         }
+        // An agent discarding its own scratch or AI part is not kept open by the app's
+        // read-only mirror tab or by the agent's own turn: the mirror hears doc.closed.
+        // A writer, an edit hold, another turn or a user's document still keeps it open.
+        bool released = false;
+        if (method == "doc_discard" && blocked && !reverted)
+            blocked = !(released = registry_.releaseForDiscard(docId, c.id));
         json det;
         bool de = false;
         registry_.handleMethod(c.id, c.kind, "detach_doc", params, det, de);
         const bool closed = !blocked && gcCloseDoc(docId,
                             method == "doc_discard" ? "discarded" : "closed",
-                            c.id, c.kind, method.c_str());
+                            c.id, c.kind, method.c_str(), released);
         json out{{"ok", true}, {"detached", !closed}};
         if (method == "doc_discard") {
             out["discarded"] = closed || reverted;
@@ -1984,6 +2142,8 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             return json{{"ok", true}, {"withdrawn", false}, {"reason", "no active agent run"}};
         return json{{"ok", true}, {"cancelled", false}, {"reason", "no active agent run"}};
     }
+
+    if (method == "agent_turn_attach") return attachTurn(c, params, isError);
 
     if (method == "omp_apply_compaction_policy") {
         const auto invalid = [] {
@@ -2087,7 +2247,7 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
     }
 
     // Registry policy gate: read-only attaches, edit holds and agent undo.
-    json p = params;
+    json& p = params;
     p.erase("_watch_path");
     p.erase("_watch_stamp");
     std::string attachWarning;
@@ -2189,24 +2349,34 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             json wresult;
             std::string werr;
             WorkerBridge::EventFn workerEvent;
+            // An online turn's events go through its TurnStreams entry (begun below, before
+            // dispatch): sequence-stamped, buffered for a re-attaching connection, and sent to
+            // the connections attached to it. Other streaming methods go to the requester only.
+            const std::string streamRun =
+                method == "agent_admin_turn" && p.contains("run_id") && p["run_id"].is_string()
+                    ? p["run_id"].get<std::string>() : std::string();
             if (streamThis) {
                 const int requester = c.id;
                 const std::string owner = cell_ ? p.at("_cell_ctx").value("actor_key", c.actorKey) : std::string();
-                workerEvent = [this, requester, owner](const json& data) {
-                    const std::string encoded = data.dump();
-                    if (!cell_ || owner.empty()) {
-                        sendAgentEvent(requester, encoded.c_str());
-                        return;
-                    }
-                    std::vector<int> recipients;
-                    {
-                        std::lock_guard<std::mutex> lock(clientsMtx_);
-                        std::lock_guard<std::mutex> identityLock(cellMtx_);
-                        for (const auto& [id, conn] : clients_)
-                            if (receivesCellAgentEvents(*conn, owner, requester)) recipients.push_back(id);
-                    }
-                    const std::string line = json{{"event", "agent.event"}, {"data", data}}.dump();
-                    for (int id : recipients) sendEventTo(id, line);
+                workerEvent = [this, requester, owner, streamRun](const json& data) {
+                    const auto deliver = [&](const std::string& encoded, const std::set<int>& attached) {
+                        if (!cell_ || owner.empty()) {
+                            if (attached.empty()) sendAgentEvent(requester, encoded.c_str());
+                            for (int id : attached) sendAgentEvent(id, encoded.c_str());
+                            return;
+                        }
+                        std::set<int> recipients = attached;
+                        {
+                            std::lock_guard<std::mutex> lock(clientsMtx_);
+                            std::lock_guard<std::mutex> identityLock(cellMtx_);
+                            for (const auto& [id, conn] : clients_)
+                                if (receivesCellAgentEvents(*conn, owner, requester)) recipients.insert(id);
+                        }
+                        const std::string line = "{\"event\":\"agent.event\",\"data\":" + encoded + "}";
+                        for (int id : recipients) sendEventTo(id, line);
+                    };
+                    if (streamRun.empty()) deliver(data.dump(), {});
+                    else turnStreams_.publish(streamRun, data, deliver);
                 };
             }
             // An online turn's budget is the caller's optional `timeout` (seconds). The
@@ -2237,38 +2407,37 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
                 std::lock_guard<std::mutex> lock(cellMtx_);
                 runOwners_[p.value("run_id", std::string())] = p.at("_cell_ctx").at("actor_key").get<std::string>();
             }
-            // A desktop turn streams only to its requester. Once that connection is gone (the
-            // GUI crashed or quit mid-run) the run keeps its conversation's worker slot while
-            // nobody can see its events or answer its ask_user, and the reopened chat's next
-            // turn queued behind it with no end (2026-11-04: "thinking" forever after a crash).
-            // Its journal already holds the finished work, so the new turn stops it and
-            // resumes from there.
-            const bool trackTurn = !cell_ && method == "agent_admin_turn";
+            // The turn belongs to hostd from here on. If the requester's connection drops (GUI
+            // crash or quit, a write stall, a gateway recycle) the worker keeps running it, so
+            // another connection may re-attach and receive the rest (agent_turn_attach). A
+            // conversation's next turn stops its detached runs at once; sweepTurnStreams stops
+            // any run left detached for the grace period, so nothing runs (and bills) unseen.
             const auto stringParam = [&p](const char* key) {
                 const auto it = p.find(key);
                 return it != p.end() && it->is_string() ? it->get<std::string>() : std::string();
             };
-            const std::string turnRun = trackTurn ? stringParam("run_id") : std::string();
-            const std::string turnSession = trackTurn ? stringParam("session_id") : std::string();
-            if (!turnSession.empty()) supersedeOrphanedTurns(turnSession);
-            struct LiveTurnGuard {
-                Server& server;
-                std::string run;
-                ~LiveTurnGuard() {
-                    if (run.empty()) return;
-                    std::lock_guard<std::mutex> lock(server.liveTurnsMtx_);
-                    server.liveTurns_.erase(run);
-                }
-            } liveTurnGuard{*this, std::string()};
-            if (!turnRun.empty() && !turnSession.empty()) {
+            const std::string turnSession = streamRun.empty() ? std::string() : stringParam("session_id");
+            if (!cell_ && !turnSession.empty()) supersedeOrphanedTurns(turnSession);
+            if (!streamRun.empty()) {
                 json credentials = json::object();
                 for (const char* key : {"byok_key", "byok_provider", "byok_tenant"})
                     if (const auto it = p.find(key); it != p.end()) credentials[key] = *it;
-                std::lock_guard<std::mutex> lock(liveTurnsMtx_);
-                if (liveTurns_.try_emplace(turnRun, LiveTurn{turnSession, &c, std::move(credentials)})
-                        .second)
-                    liveTurnGuard.run = turnRun;
+                turnStreams_.begin(streamRun, turnSession,
+                                   cell_ ? p.at("_cell_ctx").value("actor_key", c.actorKey) : std::string(),
+                                   c.id, std::move(credentials),
+                                   cell_ ? p.at("_cell_ctx") : json::object(), monoMs());
             }
+            // Every exit below records the reply for connections that re-attach.
+            struct TurnFinish {
+                TurnStreams& streams;
+                const std::string& run;
+                json reply;
+                bool isError = true;
+                ~TurnFinish() {
+                    if (!run.empty()) streams.finish(run, std::move(reply), isError, monoMs());
+                }
+            } turnFinish{turnStreams_, streamRun,
+                         json{{"code", "worker_error"}, {"message", "agent turn ended without a reply"}}};
             const bool workerOk =
                 WorkerBridge::dispatch(method, workerParams, wresult, werr,
                                        workerTimeoutMs, workerEvent,
@@ -2278,6 +2447,8 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
                 // Worker success: return result verbatim except any legacy
                 // batched event copy; matching progress already streamed live.
                 if (streamThis && wresult.is_object()) wresult.erase("events");
+                turnFinish.isError = false;
+                if (!streamRun.empty()) turnFinish.reply = wresult;
                 return wresult;
             }
             isError = true;
@@ -2288,10 +2459,13 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
                 if (!wresult.contains("message"))
                     wresult["message"] = !werr.empty() ? werr : std::string("worker error");
                 if (!wresult.contains("code")) wresult["code"] = "worker_error";
+                if (!streamRun.empty()) turnFinish.reply = wresult;
                 return wresult;
             }
-            return json{{"code", "worker_error"},
-                        {"message", !werr.empty() ? werr : std::string("worker bridge failed")}};
+            json failure{{"code", "worker_error"},
+                         {"message", !werr.empty() ? werr : std::string("worker bridge failed")}};
+            if (!streamRun.empty()) turnFinish.reply = failure;
+            return failure;
         }
         isError = true;
         // Normalize: clients (CoreError mapping) rely on a "message" field. Keep
@@ -2350,24 +2524,89 @@ void Server::endInflight(int clientId) {
     inflight_.erase(clientId);
 }
 
-void Server::supersedeOrphanedTurns(const std::string& sessionId) {
-    std::vector<std::pair<std::string, json>> orphans;
+bool Server::clientAlive(int clientId) {
+    std::shared_ptr<ClientConn> conn;
     {
-        std::lock_guard<std::mutex> lock(liveTurnsMtx_);
-        for (const auto& [run, turn] : liveTurns_)
-            if (turn.sessionId == sessionId && turn.requester->conn.peerDisconnected())
-                orphans.emplace_back(run, turn.credentials);
+        std::lock_guard<std::mutex> lock(clientsMtx_);
+        const auto it = clients_.find(clientId);
+        if (it == clients_.end()) return false;
+        conn = it->second;
     }
-    for (auto& [run, control] : orphans) {
-        control["run_id"] = run;
+    return !conn->conn.peerDisconnected();
+}
+
+// Stop a detached turn over its worker's control lane, off the calling thread: a control
+// request can take seconds against a busy worker and must not hold the accept loop.
+static void stopDetachedTurn(TurnStreams::Orphan orphan, const char* why) {
+    std::thread([orphan = std::move(orphan), why] {
+        json control = orphan.control.is_object() ? orphan.control : json::object();
+        control["run_id"] = orphan.run;
         bool matched = false;
         json result;
         std::string err;
-        const bool ok = WorkerBridge::controlActiveRun("cancel", control, matched, result, err);
-        log().line("agent: stopping run %s of session %s, its requester disconnected (%s)",
-                   run.c_str(), sessionId.c_str(),
+        const bool ok = WorkerBridge::controlActiveRun("cancel", control, matched, result, err,
+                                                       orphan.ctx);
+        log().line("agent: stopping run %s of session %s, %s (%s)", orphan.run.c_str(),
+                   orphan.session.c_str(), why,
                    ok ? "cancel sent" : err.empty() ? "no active worker run" : err.c_str());
+    }).detach();
+}
+
+void Server::supersedeOrphanedTurns(const std::string& sessionId) {
+    for (auto& orphan : turnStreams_.detached(sessionId, [this](int id) { return clientAlive(id); }))
+        stopDetachedTurn(std::move(orphan), "its conversation started a new turn with nobody attached");
+}
+
+void Server::sweepTurnStreams() {
+    const long long now = monoMs();
+    if (now - lastTurnSweepMs_ < 1000) return;
+    lastTurnSweepMs_ = now;
+    for (auto& orphan : turnStreams_.sweep(now, [this](int id) { return clientAlive(id); }))
+        stopDetachedTurn(std::move(orphan), "nobody re-attached within the grace period");
+}
+
+// agent_turn_attach {run_id, after_seq?}: subscribe this connection to an online turn that
+// another (now gone) connection started, replay the events after `after_seq`, stream the rest
+// and answer with the turn's own reply when it ends. In a cell only the owning actor attaches.
+json Server::attachTurn(ClientConn& c, const json& params, bool& isError) {
+    const auto runIt = params.find("run_id");
+    const std::string run = runIt != params.end() && runIt->is_string() ? runIt->get<std::string>()
+                                                                        : std::string();
+    std::uint64_t afterSeq = 0;
+    if (const auto it = params.find("after_seq"); it != params.end() && it->is_number_unsigned())
+        afterSeq = it->get<std::uint64_t>();
+    if (run.empty()) {
+        isError = true;
+        return json{{"code", "bad_request"}, {"message", "agent_turn_attach requires run_id"}};
     }
+    bool truncated = false;
+    const auto attached = turnStreams_.attach(
+        run, cell_ ? c.actorKey : std::string(), c.id, afterSeq,
+        [&](const std::string& encoded) {
+            sendEventTo(c.id, "{\"event\":\"agent.event\",\"data\":" + encoded + "}");
+        },
+        truncated, monoMs());
+    if (attached != TurnStreams::Attach::ok) {
+        isError = true;
+        if (attached == TurnStreams::Attach::foreign)
+            return json{{"code", "not_found"}, {"message", "not_found"}};
+        return json{{"code", "unknown_run"},
+                    {"message", "This agent run is no longer known to the engine (it ended long "
+                                "ago or the engine restarted)."}};
+    }
+    if (truncated)
+        log().line("client #%d: re-attached to run %s; older events were already dropped",
+                   c.id, run.c_str());
+    json reply;
+    bool replyIsError = false;
+    if (!turnStreams_.wait(run, c.id,
+                           [&] { return stopping_.load() || c.conn.peerDisconnected(); },
+                           reply, replyIsError)) {
+        isError = true;
+        return json{{"code", "abandoned"}, {"message", "client disconnected"}};
+    }
+    isError = replyIsError;
+    return reply;
 }
 
 int Server::engineInflightCount() const {
@@ -2378,6 +2617,22 @@ int Server::engineInflightCount() const {
 
 // Background watchdog bounds engine calls that cannot be interrupted in-process.
 // Agent turns end on their caller's optional budget, Stop, or worker death, not this tier.
+void Server::cacheJanitorLoop() {
+    constexpr long long kCacheTrimPeriodMs = 15000;
+    long long last = monoMs();
+    while (!stopping_.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (stopping_.load() || monoMs() - last < kCacheTrimPeriodMs) continue;
+        last = monoMs();
+        // Never load the engine just to trim it; an engine that predates the method
+        // answers unknown-method, which is harmless.
+        if (!core::cpp_core().available()) continue;
+        json result;
+        std::string err;
+        core::cpp_core().call("engine_trim_idle_caches", json::object(), result, err);
+    }
+}
+
 void Server::watchdogLoop() {
     const long long longCeilingMs = engineWatchdogLongMs();
     while (!stopping_.load()) {

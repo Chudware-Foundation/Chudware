@@ -1,6 +1,7 @@
 // core/cam/audit.cpp — deterministic G-code modal parser + aicad.cam_audit/1 checks.
 #define _USE_MATH_DEFINES
 #include "cam/audit.h"
+#include "cam/kinematics.h"
 
 #include <algorithm>
 #include <cctype>
@@ -13,6 +14,7 @@
 
 #include "cam/feeds.h"
 #include "cam/post.h"
+#include "cam/toolpath.h"
 
 namespace chudware {
 namespace cam {
@@ -32,6 +34,12 @@ struct ModalState {
     int spindle = 0;         // 0=off, 3=CW, 4=CCW
     Vec3 pos{0, 0, 0};
     bool have_pos = false;
+    // 4/5-axis
+    double a1 = 0, a2 = 0;   // rotary positions (kinematics primary/secondary)
+    bool tcp = false;        // G43.4 / G234 tool-centre-point control
+    bool tilt = false;       // G68.2 work plane active
+    Frame work_plane;        // its frame in program coordinates
+    Vec3 tip{0, 0, 0};       // last tool tip in program coordinates
 };
 
 struct Bounds {
@@ -107,22 +115,17 @@ std::vector<Word> tokenize(const std::string& line) {
     return words;
 }
 
-// Shared rate math with stock_sim::move_time_s (feed-limited; accel ignored here
-// so audit matches the plan's "same constants" rule for G0/G1-G3/G4/M6).
-double segment_time_s(bool rapid, const Vec3& from, const Vec3& to, double feed,
-                      const Machine& m) {
-    double rapid_xy = m.rapid_xy > 0 ? m.rapid_xy : 5000;
-    double rapid_z = m.rapid_z > 0 ? m.rapid_z : 3000;
-    if (rapid) {
-        double dxy = std::hypot(to.x - from.x, to.y - from.y);
-        double dz = std::fabs(to.z - from.z);
-        return 60.0 * std::max(dxy / rapid_xy, dz / rapid_z);
-    }
-    double len = std::sqrt((to.x - from.x) * (to.x - from.x) +
-                           (to.y - from.y) * (to.y - from.y) +
-                           (to.z - from.z) * (to.z - from.z));
-    double feed_mm_min = feed > 0 ? feed : 600;
-    return 60.0 * len / feed_mm_min;
+// One parsed motion block timed by the shared model (move_time_s), arcs by their
+// true sweep, so supplied G-code is timed the way cam_post times its own output.
+double segment_time_s(int motion, const Vec3& from, const Vec3& to, const Vec3& center,
+                      double feed, const Machine& m) {
+    Move mv;
+    mv.kind = motion == 0 ? MoveKind::Rapid : (motion == 2 || motion == 3) ? MoveKind::Arc : MoveKind::Cut;
+    mv.to = to;
+    mv.center = center;
+    mv.ccw = motion == 3;
+    mv.feed = feed;
+    return move_time_s(mv, from, m);
 }
 
 void stock_box(const Stock& st, Vec3& lo, Vec3& hi) {
@@ -243,6 +246,7 @@ json audit_program(const Job& job,
     const MaterialData* mat = CuttingDB::builtin().find(material_id);
     if (!mat) mat = CuttingDB::builtin().find("aluminum");
 
+    const Kinematics kin = effective_kinematics(profile);
     std::istringstream iss(gcode);
     std::string raw;
     while (std::getline(iss, raw)) {
@@ -262,6 +266,8 @@ json audit_program(const Job& job,
         int t_word = -1;
         bool has_feed_word = false;
         bool has_rpm_word = false;
+        bool plane_line = false, machine_line = false, has_rot = false;
+        double K = 0;
 
         for (const Word& w : words) {
             int gi = static_cast<int>(std::lround(w.value));
@@ -281,8 +287,17 @@ json audit_program(const Job& job,
                     errors.push_back("G20 inch mode is not supported (jobs are mm)");
                 } else if (g == 21) {
                     st.units = 21;
-                } else if (g == 94 || g == 95) {
+                } else if (g == 93 || g == 94 || g == 95) {
                     st.feed_mode = g;
+                } else if (g == 68 || g == 69) {
+                    if (g == 68) plane_line = true;
+                    else st.tilt = false;
+                } else if (g == 234 || (g == 43 && frac > 0.35 && frac < 0.45)) {
+                    st.tcp = true;
+                } else if (g == 49) {
+                    st.tcp = false;
+                } else if ((g == 53 && frac < 0.05) || g == 28) {
+                    machine_line = true;  // machine coordinates / reference return
                 } else if (g == 90) {
                     st.distance = 90;
                 } else if (g == 91) {
@@ -365,6 +380,13 @@ json audit_program(const Job& job,
             if (w.letter == 'I') { I = w.value; has_I = true; continue; }
             if (w.letter == 'J') { J = w.value; has_J = true; continue; }
             if (w.letter == 'R') { R = w.value; has_R = true; continue; }
+            if (w.letter == 'K') { K = w.value; continue; }
+            if (has_rotary(kin) && w.letter == kin.primary.letter[0]) {
+                st.a1 = w.value; has_rot = true; continue;
+            }
+            if (has_rotary(kin) && !kin.secondary.letter.empty() && w.letter == kin.secondary.letter[0]) {
+                st.a2 = w.value; has_rot = true; continue;
+            }
             if (w.letter == 'P') {
                 if (has_dwell || st.motion == 4) {
                     dwell = w.value;
@@ -375,7 +397,32 @@ json audit_program(const Job& job,
                 continue;
             }
             // Other letters (N, H, D, L, Q, A, B, C, …) ignored.
-            (void)has_I; (void)has_J; (void)has_R; (void)R; (void)I; (void)J;
+        }
+        if (plane_line) {
+            // G68.2 X Y Z I J K: the work plane origin and its ZXZ Euler angles
+            st.work_plane = frame_from_euler_zxz({X, Y, Z}, I, J, K);
+            st.tilt = true;
+            continue;
+        }
+        if (machine_line) {
+            // a lift in machine coordinates: the next position is unknown until programmed
+            st.have_pos = false;
+            continue;
+        }
+        if (has_rot) {
+            auto check = [&](const RotaryAxis& ax, double v) {
+                if (ax.continuous || (v >= ax.min_deg - 1e-6 && v <= ax.max_deg + 1e-6)) return;
+                char buf[128];
+                std::snprintf(buf, sizeof(buf), "rotary %s%.3f outside its travel [%.1f, %.1f]",
+                              ax.letter.c_str(), v, ax.min_deg, ax.max_deg);
+                errors.push_back(buf);
+            };
+            check(kin.primary, st.a1);
+            if (!kin.secondary.letter.empty()) check(kin.secondary, st.a2);
+        }
+        if (has_feed_word && st.feed_mode == 93) {
+            if (st.feed <= 0) errors.push_back("inverse-time feed F must be > 0");
+            has_feed_word = false;  // 1/min, not a mm/min feed
         }
         if (has_feed_word) {
             if (st.feed <= 0) {
@@ -388,7 +435,7 @@ json audit_program(const Job& job,
                 errors.push_back(buf);
             }
         }
-        if ((has_feed_word || has_rpm_word) && st.feed > 0 &&
+        if ((has_feed_word || has_rpm_word) && st.feed > 0 && st.feed_mode != 93 &&
             (st.feed_mode == 94 || st.rpm > 0)) {
             double feed_mm_min = st.feed * (st.feed_mode == 95 ? st.rpm : 1.0);
             saw_effective_feed = true;
@@ -409,14 +456,17 @@ json audit_program(const Job& job,
                 errors.push_back(buf);
             }
         }
-        if (m6) {
+        // A tool change is a change of the selected tool, whether the dialect posts M6
+        // or (GRBL and other changer-less controllers) only the T word.
+        if ((m6 || t_word >= 0) && st.tool >= 0 && st.tool != last_tool) {
             ++tool_changes;
-            if (st.tool != last_tool) last_tool = st.tool;
+            last_tool = st.tool;
             est_time += profile.tool_change_s;
         }
 
         // Chipload warning when both F and S are known and a tool is selected.
-        if (saw_feed && saw_rpm && st.feed > 0 && st.rpm > 0 && st.tool > 0 && mat) {
+        if (saw_feed && saw_rpm && st.feed > 0 && st.rpm > 0 && st.tool > 0 && mat &&
+            st.feed_mode != 93) {
             const Tool* tl = job.tools.find(st.tool);
             if (tl && tl->flutes > 0) {
                 double feed_mm_min = st.feed * (st.feed_mode == 95 ? st.rpm : 1.0);
@@ -463,6 +513,22 @@ json audit_program(const Job& job,
         }
 
         Vec3 from = st.have_pos ? st.pos : target;
+        // Where the tool tip is in program coordinates: through the tilted work plane,
+        // or back through the rotaries when the program gives joint positions.
+        const Vec3 machine_target = target;
+        Vec3 tip = target;
+        if (st.tilt) {
+            tip = st.work_plane.to_world(target);
+        } else if (has_rotary(kin) && !st.tcp && (std::fabs(st.a1) > 1e-9 || std::fabs(st.a2) > 1e-9)) {
+            const Tool* lt = job.tools.find(st.tool);
+            Joints j;
+            j.xyz = target;
+            j.a1 = st.a1;
+            j.a2 = st.a2;
+            Vec3 axis;
+            forward_kinematics(kin, j, false, lt ? lt->overall_length : 0, tip, axis);
+        }
+        const Vec3 from_tip = st.have_pos ? st.tip : tip;
         bool rapid = (st.motion == 0);
         bool cut = (st.motion == 1 || st.motion == 2 || st.motion == 3);
 
@@ -478,32 +544,55 @@ json audit_program(const Job& job,
         if (cut && !head && !probe && (st.spindle == 0 || st.rpm <= 0))
             errors.push_back("G1/G2/G3 cutting move while spindle is off or S is zero");
         if (st.have_pos) {
-            double feed_mm_min = st.feed * (st.feed_mode == 95 ? st.rpm : 1.0);
-            est_time += segment_time_s(rapid, from, target, feed_mm_min, profile);
+            if (!rapid && st.feed_mode == 93 && st.feed > 0) {
+                est_time += 60.0 / st.feed;  // inverse time: the move takes 1/F minutes
+            } else if (st.tcp || st.tilt) {
+                // Tool-tip coordinates: the arc words are in the work plane, so time the chord.
+                double feed_mm_min = st.feed * (st.feed_mode == 95 ? st.rpm : 1.0);
+                est_time += segment_time_s(rapid ? 0 : 1, from_tip, tip, from_tip, feed_mm_min, profile);
+            } else {
+                double feed_mm_min = st.feed * (st.feed_mode == 95 ? st.rpm : 1.0);
+                Vec3 center = from;
+                if (st.motion == 2 || st.motion == 3) {
+                    if (has_I || has_J) {
+                        center = {from.x + I, from.y + J, from.z};
+                    } else if (has_R) {
+                        // R form: centre on the chord bisector, minor arc for R > 0.
+                        const double dx = target.x - from.x, dy = target.y - from.y;
+                        const double d = std::hypot(dx, dy);
+                        const double h = std::sqrt(std::max(0.0, R * R - 0.25 * d * d));
+                        const double side = ((st.motion == 3) == (R > 0)) ? 1.0 : -1.0;
+                        if (d > 1e-12)
+                            center = {from.x + 0.5 * dx - side * h * dy / d, from.y + 0.5 * dy + side * h * dx / d, from.z};
+                    }
+                }
+                est_time += segment_time_s(rapid ? 0 : st.motion, from, target, center, feed_mm_min, profile);
+            }
         }
+        target = tip;  // the part-side checks below see the tool tip
 
         // Envelope checks on target.
         all_bounds.add(target);
         if (cut) cut_bounds.add(target);
 
         // Within machine travel (from origin-ish envelope).
-        if (std::fabs(target.x) - 1e-6 > travel.x ||
-            std::fabs(target.y) - 1e-6 > travel.y ||
-            target.z - 1e-6 > travel.z + std::max(0.0, stock_top) ||
-            target.z + 1e-6 < -travel.z) {
+        if (std::fabs(machine_target.x) - 1e-6 > travel.x ||
+            std::fabs(machine_target.y) - 1e-6 > travel.y ||
+            machine_target.z - 1e-6 > travel.z + std::max(0.0, stock_top) ||
+            machine_target.z + 1e-6 < -travel.z) {
             // Soft: also allow stock-expanded envelope. Only error if outside both.
             bool outside_stock_travel =
-                target.x + 1e-6 < stock_lo.x - travel.x ||
-                target.x - 1e-6 > stock_hi.x + travel.x ||
-                target.y + 1e-6 < stock_lo.y - travel.y ||
-                target.y - 1e-6 > stock_hi.y + travel.y ||
-                target.z + 1e-6 < stock_lo.z - travel.z ||
-                target.z - 1e-6 > stock_hi.z + travel.z;
+                machine_target.x + 1e-6 < stock_lo.x - travel.x ||
+                machine_target.x - 1e-6 > stock_hi.x + travel.x ||
+                machine_target.y + 1e-6 < stock_lo.y - travel.y ||
+                machine_target.y - 1e-6 > stock_hi.y + travel.y ||
+                machine_target.z + 1e-6 < stock_lo.z - travel.z ||
+                machine_target.z - 1e-6 > stock_hi.z + travel.z;
             if (outside_stock_travel) {
                 char buf[160];
                 std::snprintf(buf, sizeof(buf),
                               "position (%.3f,%.3f,%.3f) outside machine envelope",
-                              target.x, target.y, target.z);
+                              machine_target.x, machine_target.y, machine_target.z);
                 errors.push_back(buf);
             }
         }
@@ -530,7 +619,8 @@ json audit_program(const Job& job,
             }
         }
 
-        st.pos = target;
+        st.pos = machine_target;
+        st.tip = tip;
         st.have_pos = true;
     }
 
@@ -544,7 +634,8 @@ json audit_program(const Job& job,
         if (!any) continue;
         for (const Setup& su : job.setups)
             for (const Operation& op : su.operations)
-                if (op.id == tp.op_id) program_box(su, &op, lo, hi);
+                if (op.id == tp.op_id)  // a tilted plane posts in the setup frame
+                    program_box(su, op.wcs && !axis_is_vertical(op.wcs->z_dir) ? nullptr : &op, lo, hi);
         if (!tp_any) { tp_lo = lo; tp_hi = hi; tp_any = true; }
         else {
             tp_lo = {std::min(tp_lo.x, lo.x), std::min(tp_lo.y, lo.y), std::min(tp_lo.z, lo.z)};
@@ -580,6 +671,9 @@ json audit_program(const Job& job,
     uniq(errors);
     uniq(warnings);
 
+    // Programs that never name a tool (no T word) still used the job's toolpath tools.
+    if (tools_used.empty())
+        for (const Toolpath& tp : toolpaths) tools_used.insert(tp.tool_number);
     json tools_arr = json::array();
     for (int t : tools_used) tools_arr.push_back(t);
 

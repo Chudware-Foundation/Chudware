@@ -6,6 +6,24 @@
   // (with the Cloudflare Access JWT) to the front door; the JWT never exists
   // in the browser, so a cross-origin call to app.chudware.com could not auth.
   const API = '';
+  // Transfer links open in the demo itself: the admin page is served on the website
+  // origin (chudware.com), the demo on its app. subdomain.
+  const DEMO_ORIGIN = location.hostname.startsWith('app.') || location.hostname === 'localhost'
+    || location.hostname === '127.0.0.1' ? location.origin
+    : location.protocol + '//app.' + location.host;
+  function linkButton(sid) {
+    return button('Transfer link', async () => {
+      const body = await post('/admin/api/workspace/link', { sid });
+      $('link-out').textContent = 'Valid 24 h, opens this workspace in any browser: '
+        + DEMO_ORIGIN + '/#claim=' + body.token;
+    });
+  }
+  function cellButtons(...buttons) {
+    const span = document.createElement('span');
+    span.className = 'row-actions';
+    for (const b of buttons) if (b) span.appendChild(b);
+    return span;
+  }
   const fmtBytes = (n) => {
     if (n === null || n === undefined) return '-';
     const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -116,15 +134,16 @@
       d.sessions.map((s) => [s.sid, s.state, s.ip_tag,
         s.activated_at ? ago(s.activated_at, now) : '-', s.idle_in_seconds === null ? '-' : s.idle_in_seconds + 's',
         fmtBytes(s.workspace_bytes), s.ai_requests + ' / ' + s.ai_tokens, s.claude_usd,
-        s.state === 'active' || s.state === 'queued' || s.state === 'starting'
-          ? button('Sleep now', async () => { await post('/admin/api/session/end', { sid: s.sid }); refresh(); }) : '']));
+        cellButtons(s.state === 'active' || s.state === 'queued' || s.state === 'starting'
+          ? button('Sleep now', async () => { await post('/admin/api/session/end', { sid: s.sid }); refresh(); }) : null,
+          linkButton(s.sid))]));
     table($('workspaces'), ['Workspace', 'Last seen', 'Slept because', 'Size', 'AI req/tok', 'Claude $', ''],
       d.workspaces.map((w) => [w.sid, fmtTime(w.last_seen), w.reason || '-', fmtBytes(w.workspace_bytes),
         w.ai_requests + ' / ' + w.ai_tokens, w.claude_usd,
-        button('Delete files', async () => {
+        cellButtons(linkButton(w.full_sid), button('Delete files', async () => {
           if (!confirm('Delete this workspace and all its files? This cannot be undone.')) return;
           await post('/admin/api/workspace/delete', { sid: w.full_sid }); refresh();
-        })]));
+        }))]));
 
     const sec = Object.entries(d.traffic.events)
       .filter(([k]) => k.includes('refused') || k.startsWith('slept:') || k.includes('admin_') || k.includes('websocket'));

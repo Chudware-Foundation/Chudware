@@ -17,7 +17,7 @@
 namespace chudware::sim {
 
 SizeBand resolve_size_band(const TopoDS_Shape &shape,
-                           const MeshOptions &options) {
+                           const MeshOptions &options, double wall_mm) {
   SizeBand band;
   band.fineness = std::clamp(options.fineness, 0.0, 1.0);
 
@@ -183,14 +183,22 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
   // Predicted element count at target size h, and the exponent to invert it with:
   // whichever term dominates decides whether the size scales as the cube root or the
   // square root of the overshoot.
+  // Thin-walled parts (band.thin_wall_mm, set below) are counted by volume:
+  // N * h^3 / V measured 15-20 on a 3-4 mm walled cradle and 26-41 on 1.6-2.8 mm
+  // walled rings between h = 0.8 and 3 mm, where the bbox surface term above
+  // over-predicts 7-20x.
+  constexpr double kThinWallPackingFactor = 25.0;
   auto predict_elements = [&](double h) {
     if (!(h > 1e-9)) return 0.0;
+    if (band.thin_wall_mm > 0.0)
+      return kThinWallPackingFactor * solid_volume / (h * h * h);
     const double vol_term = kTetPackingFactor * volume_estimate / (h * h * h);
     const double surf_term = kTetSurfaceFactor * area_estimate / (h * h);
     return std::max(vol_term, surf_term);
   };
   auto raise_size = [&](double h, double estimate, double budget) {
     if (!(estimate > 0.0) || !(budget > 0.0)) return h;
+    if (band.thin_wall_mm > 0.0) return h * std::cbrt(estimate / budget);
     const double vol_term = kTetPackingFactor * volume_estimate / (h * h * h);
     const double surf_term = kTetSurfaceFactor * area_estimate / (h * h);
     const double over = estimate / budget;
@@ -264,6 +272,63 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
   const double quality_floor =
       (std::isfinite(minimum_side) && minimum_side < 1e29) ? minimum_side / 4.0
                                                            : 0.0;
+  // ── Thin walls size the element, not the bounding box ───────────────────────
+  // A ring, shell, enclosure or cradle is a set of walls much thinner than its
+  // bounding box, so the fineness base (diagonal / divisor), the floor above
+  // (smallest bbox side / 4) and the bbox element prediction are all blind to
+  // it, in both directions:
+  //   * a PETG drone prop guard (100 mm ring, 1.6-2.8 mm walls, bbox ~100 x 100
+  //     x 30 mm): fineness 0.5 asked for 4.36 mm, the interactivity budget
+  //     raised it to the 7.52 mm floor, and the fill came back with 0.22
+  //     elements across the wall or was refused (mesh/BRep volume error 0.351);
+  //   * a ~30 mm camera cradle (3 mm pad, 4 mm cheeks): the bbox prediction
+  //     said 238k elements at 1.32 mm, so it was coarsened to 3.48 mm, one
+  //     element through the pad, where 1.5 mm is 33.8k elements meshed in
+  //     1.4 s; a live cradle of the same build went the other way, to a global
+  //     0.69 mm (~220k tet10) the governor then had to refuse.
+  // So on a part whose measured wall is under half its smallest bbox side
+  // (walls, not a plate: on a plate the wall IS the thin bbox side and the bbox
+  // floor already keeps four elements through it), the wall sets the size: the
+  // automatic element puts 1 + 2 * fineness elements through the wall (two at
+  // the default fineness) unless the diagonal already asks for finer, the
+  // budget prediction is a volume count measured on such parts, and no budget
+  // may coarsen past kWallSizeCoarse * wall (about one quadratic element
+  // through the wall, the coarsest size the graded fill still resolves: 2.1 mm
+  // on the 1.6 mm ring).
+  // `wall_mm` is an area-weighted low percentile of the tessellation's local
+  // thickness (mesher.cpp thin_wall_thickness_mm), so a small boss or fillet
+  // root does not set the size of the whole part.
+  constexpr double kWallSizeCoarse = 1.25;
+  double coarsen_cap = quality_floor;
+  if (!explicit_size && std::isfinite(wall_mm) && wall_mm > 0.0 &&
+      solid_volume > 1e-9 && quality_floor > 0.0 && wall_mm < 2.0 * quality_floor) {
+    const double across = 1.0 + 2.0 * band.fineness;
+    double wall_size = wall_mm / across;
+    if (options.max_size_mm > 0.0)
+      wall_size = std::min(wall_size, options.max_size_mm);
+    if (options.min_size_mm > 0.0)
+      wall_size = std::max(wall_size, options.min_size_mm);
+    coarsen_cap = std::max(wall_size, kWallSizeCoarse * wall_mm);
+    band.thin_wall_mm = wall_mm;
+    char text[320];
+    if (wall_size < base) {
+      std::snprintf(text, sizeof(text),
+                    "thin walls: %.3g mm measured wall, element size %.3g->%.3g mm "
+                    "for about %.2g element(s) through it (the bounding box alone "
+                    "is blind to the wall)",
+                    wall_mm, base, wall_size, wall_mm / wall_size);
+      base = wall_size;
+    } else {
+      // A wall the fineness base already resolves keeps that base: the wall
+      // only ever refines it (the hole-array bracket's 12 mm plate under a
+      // 52 mm boss stays at 3.93 mm), and still sets the count and the cap.
+      std::snprintf(text, sizeof(text),
+                    "thin walls: %.3g mm measured wall, which the %.3g mm element "
+                    "already crosses about %.2g times",
+                    wall_mm, base, wall_mm / base);
+    }
+    append_note(text);
+  }
   // The size the GEOMETRY and the study's own controls asked for, before either
   // element-count budget touched it. mesh_loaded_model re-meshes here when a
   // coarsened fill comes back fragmented, so this is a load-bearing field, not
@@ -298,8 +363,8 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
       if (estimate > static_cast<double>(element_budget)) {
         const double raised =
             raise_size(base, estimate, static_cast<double>(element_budget));
-        const double applied = quality_floor > 0.0
-                                   ? std::max(base, std::min(raised, quality_floor))
+        const double applied = coarsen_cap > 0.0
+                                   ? std::max(base, std::min(raised, coarsen_cap))
                                    : raised;
         char text[640];
         if (applied > base * (1.0 + 1e-9)) {
@@ -325,7 +390,16 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
                           estimate / 1000.0, element_budget / 1000, base,
                           applied);
           append_note(text);
-          if (applied < raised * (1.0 - 1e-9)) {
+          if (applied < raised * (1.0 - 1e-9) && band.thin_wall_mm > 0.0) {
+            char capped[448];
+            std::snprintf(
+                capped, sizeof(capped),
+                "coarsening capped at %.2f mm to keep about one element across "
+                "the part's %.3g mm walls; the %s budget alone asked for %.2f mm",
+                applied, band.thin_wall_mm,
+                memory_bound ? "memory-governor" : "interactivity", raised);
+            append_note(capped);
+          } else if (applied < raised * (1.0 - 1e-9)) {
             char capped[448];
             std::snprintf(
                 capped, sizeof(capped),
@@ -342,6 +416,18 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
           }
           base = applied;
           band.memory_coarsened = memory_bound;
+        } else if (band.thin_wall_mm > 0.0) {
+          std::snprintf(
+              text, sizeof(text),
+              "element budget exceeded but NOT coarsened: an estimated %.0fk %s "
+              "elements at %.2f mm is past the %ldk budget, but the part's walls "
+              "are only %.3g mm, and an element much thicker than its wall "
+              "yields a refused or unusable mesh rather than a cheaper one; the "
+              "bounding-box estimate is not this part's cost, and solve "
+              "admission uses the actual element count",
+              estimate / 1000.0, element_name, base, element_budget / 1000,
+              band.thin_wall_mm);
+          append_note(text);
         } else {
           std::snprintf(
               text, sizeof(text),

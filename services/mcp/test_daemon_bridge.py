@@ -280,10 +280,11 @@ def test_in_process_exit_waits_for_active_call_and_closes_admission(monkeypatch)
 def test_bounded_exit_drain_reports_a_drain_still_running(monkeypatch):
     from services.mcp import core_bridge
 
-    release = threading.Event()
+    entered, release = threading.Event(), threading.Event()
 
     class Drain:
         def __call__(self):
+            entered.set()
             release.wait(5)
             return 0
 
@@ -296,6 +297,10 @@ def test_bounded_exit_drain_reports_a_drain_still_running(monkeypatch):
     monkeypatch.setattr(core_bridge, "_dll", Engine())
     try:
         assert not core_bridge.drain_in_process_tasks_within(0.2)
+        # A starved drain thread may not have closed admission yet. Wait for it, or
+        # it closes the module's real engine after monkeypatch has restored it,
+        # and every later in-process call in this worker reports "shutting down".
+        assert entered.wait(5)
     finally:
         release.set()
     monkeypatch.setattr(core_bridge, "_dll", None)
@@ -665,6 +670,48 @@ def _draining_peer(path: str, answer_hello: bool) -> threading.Thread:
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     return thread
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows named pipe")
+def test_pipe_connect_waits_out_a_busy_pipe_and_fails_fast_on_a_missing_one():
+    """Between hostd accepting a client and creating the next instance, opening the
+    pipe fails with ERROR_PIPE_BUSY (EINVAL from open()). That must not read as "hostd
+    not running": attach-only connects failed on it, and spawning connects forked a
+    second daemon."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateNamedPipeW.restype = wintypes.HANDLE
+    kernel.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR] + [wintypes.DWORD] * 6 + [wintypes.LPVOID]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    path = rf"\\.\pipe\chudware-test-busy-{uuid.uuid4().hex}"
+
+    def instance():
+        # Duplex byte pipe, blocking, two instances allowed, default (owner) security.
+        handle = kernel.CreateNamedPipeW(path, 0x3, 0x0, 2, 4096, 4096, 0, None)
+        assert handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
+        return handle
+
+    handles = [instance()]
+    first = daemon_bridge._PipeIO(path)  # takes the only instance: the pipe is now busy
+    timer = threading.Timer(0.3, lambda: handles.append(instance()))
+    timer.start()
+    try:
+        started = time.monotonic()
+        second = daemon_bridge._PipeIO(path)
+        assert 0.2 < time.monotonic() - started < daemon_bridge._PipeIO.BUSY_WAIT_S
+        second.close()
+    finally:
+        timer.join()
+        first.close()
+        for handle in handles:
+            kernel.CloseHandle(handle)
+
+    started = time.monotonic()
+    with pytest.raises(FileNotFoundError):
+        daemon_bridge._PipeIO(path)
+    assert time.monotonic() - started < 0.5
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX stand-in peer")

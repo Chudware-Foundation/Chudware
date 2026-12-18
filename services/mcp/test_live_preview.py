@@ -63,10 +63,10 @@ def scratch_daemon(monkeypatch, scratch_hostd_state):
 
 
 def _gui_client() -> DaemonClient:
-    """A subscriber that identifies as the GUI (hello re-send sets the kind)."""
+    """A subscriber that identifies as the GUI in its hello."""
     c = DaemonClient()
+    c.client_kind = "gui"
     c.connect()
-    c.call("hello", {"client": "gui", "pid": os.getpid(), "proto": 1})
     c.call("subscribe", {"doc_ids": "*"})
     return c
 

@@ -264,6 +264,14 @@ mkdir -p "$STATE/home" "$STATE/work"
 )
 ```
 
+`CHUDWARE_SHOT=docstall` (`host/src/ui/docstall_scenario.h`) measures document open and
+undo/redo the same way: it saves a plate with a hole grid, reopens the file through the user's
+open path, drives Ctrl+Z / Ctrl+Y singly and in a rapid burst, then opens a second file while
+the first is still loading and closes a tab mid-load. Each part has its own phase, and it
+checks the tree, revision and on-screen mesh after every step. `mesh_parse_wait` is GL-thread
+time blocked on a synchronous mesh parse and `mesh_commit` the GPU upload of a parsed mesh;
+a blocking engine call from the key handler shows up in `input`.
+
 For automated tests, use the isolated suites described in
 [Running tests](../../.github/CONTRIBUTING.md#running-tests).
 
@@ -288,9 +296,9 @@ backend without swapping; neither warm-up geometry nor luminance reaches the UI.
 
 ### Frame pacing and redraw rules
 
-The loop renders on demand. It idles in `glfwWaitEventsTimeout` (50 ms floor, 250 ms while
-iconified/hidden) unless something declares work; presented FPS therefore varies with
-activity by design. Judge performance by work-time ms, not by FPS.
+The loop renders on demand. It idles in `glfwWaitEventsTimeout` (50 ms floor; 250 ms while
+iconified/hidden, or while Model or Drawing sits unfocused with no input and no work running)
+unless something declares work; presented FPS therefore varies with activity by design. Judge performance by work-time ms, not by FPS.
 
 - Interactive tweens call `ui::anim::requestFrames()` while moving. Decorative motion (brand
   marks, spinners, shimmer, pulses, fades) calls `ui::anim::requestFramesAt(30)`, which bounds
@@ -301,9 +309,13 @@ activity by design. Judge performance by work-time ms, not by FPS.
 - Worker threads (engine connection/bootstrap, AsyncRpc completion, mesh loader, SimClient,
   CEF, background file and image loaders) call the thread-safe `ui::anim::wakeLoop()` when
   results land; nothing polls for them.
-- The busy gate uses `AsyncRpc::interactionBusy()`. Background/metadata polls are classified in
-  `host/src/core/async_rpc.cpp`; add a new periodic poll's method there, or it holds the loop at
-  vsync while in flight. `callPrimary` keeps primary-connection identity (attach/subscribe/
+- The busy gate uses `AsyncRpc::interactionBusy()`. Document-free catalog and status polls
+  are named in `services/ipc/background_query.h`, filed under the hostd worker that answers
+  them: they never count as interaction, and each worker's queries have their own FIFO and
+  connection, so a slow provider call holds back neither the loop nor another worker's
+  queries. Document-scoped metadata reads that must not hold the loop either are listed in
+  `host/src/core/async_rpc.cpp`. Add a new periodic poll's method to one of the two, or it
+  holds the loop at vsync while in flight. `callPrimary` keeps primary-connection identity (attach/subscribe/
   detach) on the FIFO; `callCoalesced` replaces a queued same-key call in place (debounce is
   capped at twice its value so it cannot stall the queue).
 - GL-thread code never makes a blocking engine call per frame, per drag step or per event; use
@@ -319,9 +331,14 @@ activity by design. Judge performance by work-time ms, not by FPS.
   Managed-worker launch waits for that choice so its backend pin cannot diverge, then
   spawn/hello and fallback core loading run asynchronously too. Bootstrap RPC completions
   remain on the GUI callback drain; initial connection and startup never block a frame.
-  When daemon mode wins, a missing managed worker does not dlopen a redundant private
-  OCCT core: the shared engine already serves C++ RPCs, and the dynamic-loader lock can
-  otherwise block unrelated GUI thread creation.
+  The installed-payload check (`core/payload_gate.h`) runs on its own thread after the
+  first frame, once the connection has settled or two seconds later; code that runs or
+  loads a payload file without verifying that file itself calls
+  `payload_gate::require()` first, and so does every exit path.
+  When daemon mode wins, the GUI starts no managed worker and does not dlopen a redundant
+  private OCCT core: hostd's workers serve every worker-routed call, the shared engine
+  serves C++ RPCs, and the dynamic-loader lock can otherwise block unrelated GUI thread
+  creation.
   Core availability release/acquire-publishes immutable metadata after loading. Runtime
   repair is disabled/rejected while worker boot is pending, so it cannot stop or replace
   a child still being started. Readiness-dependent shot actions run once at or after their
@@ -456,6 +473,15 @@ source geometry changes; a tab switch must not restore an older mesh or tree.
 `AppState::loadDocMesh`/`loadDocMeshAsync` feed the renderer, ID pass and overlays → a click
 reads back an ID → a `render::PickHit` joins `AppState::selection` → PropertyManager and
 feature ops consume it. Background tabs keep their parsed mesh on `DocSession::cachedDocMesh`.
+
+User actions use `loadDocMeshAsync`: the AICM parse runs on the loader thread and only the GPU
+upload happens on the GL thread, in `drainMeshLoads`. The newest request wins, and a result is
+committed only while the mirror still holds the document and revision it was requested for;
+a dropped one is retried by the tessellation catch-up. `loadDocMesh` blocks the frame loop for
+the whole parse (frame-stats section `mesh_parse_wait`); keep it for code that reads the mesh
+on the next line. File open, and undo/redo from the keyboard and the FeatureManager toolbar
+(`AppState::docUndoAsync`/`docRedoAsync`), also keep the engine call off the GL thread;
+`docUndo`/`docRedo` are the blocking forms for the sketch editor and scripted scenarios.
 
 - **Picking is ID-based** (topology IDs from libchudware's tessellation), never a raycast
   against triangles. Anything pickable needs an ID-pass representation.

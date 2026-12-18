@@ -25,6 +25,13 @@ pypdf = pytest.importorskip("pypdf")
 from services.mcp.office_tools import extract_office, register_office_tools  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _project_root(tmp_path, monkeypatch):
+    """Outputs are jailed to the project root, like fs_write."""
+    monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
+    yield
+
+
 def _mcp() -> FastMCP:
     m = FastMCP("test-office")
     register_office_tools(m)
@@ -325,3 +332,47 @@ def test_preview_engine_classifies_convertible_html():
     from services.deliverables.engines import classify_ext
 
     assert classify_ext("html") == "text"
+
+
+def test_office_tools_do_not_bypass_the_file_policy(tmp_path, monkeypatch):
+    """They are reachable with fs_* and shell switched off, so they share fs_*'s rules."""
+    mcp = _mcp()
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.setenv("CHUDWARE_FS_ROOT", str(root))
+    outside = tmp_path / "config.json"
+    outside.write_text('{"api_key": "secret"}', encoding="utf-8")
+    (root / "link.csv").symlink_to(outside)
+    keys = tmp_path / ".ssh"
+    keys.mkdir()
+    (keys / "notes.pdf").write_bytes(Path(_tiny_pdf(tmp_path)).read_bytes())
+
+    # A plain-text reader cannot leave the root, directly or through a symlink.
+    for name in ("office_read_csv", "office_extract"):
+        for path in (str(outside.with_suffix(".csv")), str(root / "link.csv")):
+            if path.endswith("config.csv"):
+                Path(path).write_text("a,b\n", encoding="utf-8")
+            got = _call(mcp, name, {"path": path})
+            assert got["reason"] == "outside_workspace_root", (name, path, got)
+
+    # No tool writes outside it: in place, or to an explicit destination.
+    target = tmp_path / "authorized_keys"
+    got = _call(mcp, "office_edit_csv", {"path": str(target), "rows": [["ssh-ed25519 AAAA x"]]})
+    assert got["reason"] == "outside_workspace_root" and not target.exists()
+    (root / "ok.csv").write_text("a\n", encoding="utf-8")
+    got = _call(mcp, "office_edit_csv", {"path": str(root / "ok.csv"), "rows": [["x"]],
+                                         "out_path": str(target)})
+    assert got["reason"] == "outside_workspace_root" and not target.exists()
+    got = _call(mcp, "office_edit_pdf", {"path": _tiny_pdf(tmp_path), "ops": [],
+                                         "out_path": str(tmp_path / "out.pdf")})
+    assert got["reason"] == "outside_workspace_root"
+
+    # A document outside the project still opens, unless it sits in a credential location.
+    assert _call(mcp, "office_read_pdf", {"path": _tiny_pdf(tmp_path)})["ok"]
+    got = _call(mcp, "office_read_pdf", {"path": str(keys / "notes.pdf")})
+    assert got["reason"] == "blocked_sensitive_path"
+
+    # Ordinary work inside the project is unaffected.
+    assert _call(mcp, "office_edit_csv", {"path": "new.csv", "rows": [["1", "2"]],
+                                          "header": ["a", "b"]})["ok"]
+    assert _call(mcp, "office_read_csv", {"path": "new.csv"})["rows"] == [["1", "2"]]

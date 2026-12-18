@@ -68,7 +68,8 @@ def lane(monkeypatch):
 
 @pytest.fixture
 def short_dir():
-    path = Path(tempfile.mkdtemp(prefix="cw-", dir="/tmp")).resolve()
+    # /tmp keeps Unix socket paths short; Windows has no /tmp and no such limit here.
+    path = Path(tempfile.mkdtemp(prefix="cw-", dir=None if os.name == "nt" else "/tmp")).resolve()
     yield path
     shutil.rmtree(path, ignore_errors=True)
 
@@ -76,6 +77,8 @@ def short_dir():
 # --- availability -----------------------------------------------------------------------
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the lane is a Unix socket mounted into a POSIX "
+                    "tenant cell; hostd refuses --cell on Windows")
 def test_lane_exists_only_in_a_cell_of_a_demo_container_with_a_mounted_socket(short_dir, monkeypatch):
     path = short_dir / "provider.sock"
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -252,6 +255,17 @@ def test_a_claude_row_carries_its_api_family_and_per_million_token_cost():
     assert claude["input"] == ["text", "image"]
     assert claude["cost"] == {"input": 2.0, "output": 10.0, "cacheRead": 0.1, "cacheWrite": 2.5}
     assert "api" not in free and free["cost"] == {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+
+
+def test_a_claude_row_offers_the_adaptive_effort_ladder_to_the_picker():
+    from services.agent import worker_rpc
+
+    claude, free, _ = demo_lane.parse_models(MIXED_LISTING)
+    assert claude["thinking"]["efforts"] == ["low", "medium", "high", "xhigh", "max"]
+    assert "thinking" not in free
+    # omp_models_list sanitizes lane rows the same way as OMP catalog rows.
+    listed = worker_rpc._sanitize_model(claude)
+    assert listed is not None and listed["reasoningEfforts"] == ["low", "medium", "high", "xhigh", "max"]
 
 
 def test_omp_config_routes_claude_rows_through_the_anthropic_provider_and_free_rows_through_openrouter():
@@ -441,3 +455,16 @@ def test_a_claude_shaped_refusal_without_a_message_still_reads_as_a_sentence(cod
 @pytest.mark.parametrize("code", ["demo_ai_rate_limited", "ai_unavailable", "model_not_allowed"])
 def test_other_claude_refusals_are_not_quota_refusals(code):
     assert demo_lane.quota_message(_claude_error(code)) is None
+
+
+def test_quota_code_names_the_front_doors_refusal():
+    assert demo_lane.quota_code(_claude_error("demo_quota_exhausted")) == "demo_quota_exhausted"
+    assert demo_lane.quota_code("429 rate limited") is None
+    assert demo_lane.quota_code(None) is None
+
+
+def test_a_sub_agents_spent_allowance_also_stops_the_retry():
+    inner = {"type": "auto_retry_start", "errorMessage": _claude_error("demo_quota_exhausted", "Done.")}
+    frame = {"type": "subagent_event", "payload": {"id": "child-1", "event": inner}}
+    assert demo_lane.frame_quota_message(frame) == "Done."
+    assert demo_lane.frame_quota_message({"type": "subagent_event", "payload": "x"}) is None

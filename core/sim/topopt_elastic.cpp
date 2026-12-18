@@ -2,6 +2,7 @@
 #include "sim/topopt_elastic.h"
 
 #include "sim/solver_threads.h"
+#include "sim/supernodal_llt.h"
 #include "util/resource_governor.h"
 
 #include <Eigen/SparseCholesky>
@@ -37,6 +38,12 @@ constexpr double kMaxBackwardError = 1e-9;
 void check_cancel(const std::atomic<bool> *cancel) {
   if (cancel && cancel->load(std::memory_order_relaxed))
     throw EvaluationCancelled();
+}
+
+void check_factor_memory() {
+  if (governor::low_memory_now())
+    fail("memory_low", "structural solve stopped before factorization "
+                       "because host memory is critically low");
 }
 
 std::string fmt(double v) {
@@ -132,15 +139,17 @@ struct SpdFactor::Impl {
   using Ldlt = Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>, Eigen::Lower,
                                      Eigen::AMDOrdering<int>>;
 #ifdef CHUDWARE_WITH_CHOLMOD
-  std::unique_ptr<Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>>>
-      chol;
+  using Cholesky = Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>>;
+#else
+  using Cholesky = SupernodalLLT;
 #endif
+  std::unique_ptr<Cholesky> chol;
   std::unique_ptr<Ldlt> ldlt;
-  bool use_chol = false;
   bool ok = false;
   long numeric = 0;
 
   void analyze_ldlt(const Eigen::SparseMatrix<double> &A) {
+    chol.reset();
     ldlt = std::make_unique<Ldlt>();
     ldlt->analyzePattern(A);
     if (ldlt->info() != Eigen::Success)
@@ -152,39 +161,43 @@ SpdFactor::SpdFactor() : impl_(std::make_unique<Impl>()) {}
 SpdFactor::~SpdFactor() = default;
 
 void SpdFactor::analyze(const Eigen::SparseMatrix<double> &A) {
-  cap_solver_threads_for_host();
   impl_->ok = false;
-  impl_->use_chol = false;
-#ifdef CHUDWARE_WITH_CHOLMOD
-  impl_->chol = std::make_unique<
-      Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>>>();
-  impl_->chol->analyzePattern(A);
-  if (impl_->chol->info() == Eigen::Success) {
-    impl_->use_chol = true;
-    return;
-  }
+  impl_->ldlt.reset();
   impl_->chol.reset();
+  check_factor_memory();
+#ifdef CHUDWARE_WITH_CHOLMOD
+  cap_solver_threads_for_host();
+  impl_->chol = std::make_unique<Impl::Cholesky>();
+  impl_->chol->analyzePattern(A);
+  if (impl_->chol->info() == Eigen::Success)
+    return;
+#else
+  if (A.rows() >= kSupernodalMinDofs) {
+    impl_->chol = std::make_unique<Impl::Cholesky>();
+    if (impl_->chol->analyze(A))
+      return;
+  }
 #endif
   impl_->analyze_ldlt(A);
 }
 
 void SpdFactor::factorize(const Eigen::SparseMatrix<double> &A) {
   impl_->ok = false;
-#ifdef CHUDWARE_WITH_CHOLMOD
-  if (impl_->use_chol) {
-    impl_->chol->factorize(A);
+  check_factor_memory();
+  if (impl_->chol) {
     ++impl_->numeric;
-    if (impl_->chol->info() == Eigen::Success) {
-      impl_->ok = true;
+#ifdef CHUDWARE_WITH_CHOLMOD
+    impl_->chol->factorize(A);
+    impl_->ok = impl_->chol->info() == Eigen::Success;
+#else
+    impl_->ok = impl_->chol->factorize(A, governed_solver_threads());
+#endif
+    if (impl_->ok)
       return;
-    }
-    // One explicit fallback: the pure-Eigen LDLT decides positive
-    // definiteness by its pivots.
-    impl_->chol.reset();
-    impl_->use_chol = false;
+    // Release the failed factor before allocating its replacement. The
+    // scalar path checks every diagonal pivot for positive definiteness.
     impl_->analyze_ldlt(A);
   }
-#endif
   if (!impl_->ldlt)
     fail("singular_system", "factorize called before analyze");
   impl_->ldlt->factorize(A);
@@ -202,14 +215,21 @@ void SpdFactor::solve(const Eigen::Ref<const Eigen::MatrixXd> &b,
                       Eigen::MatrixXd &x) const {
   if (!impl_->ok)
     fail("singular_system", "solve without a valid factorization");
+  if (impl_->chol) {
 #ifdef CHUDWARE_WITH_CHOLMOD
-  if (impl_->use_chol) {
     x = impl_->chol->solve(b);
     if (impl_->chol->info() != Eigen::Success)
       fail("singular_system", "CHOLMOD solve failed");
+#else
+    if (b.rows() != impl_->chol->size())
+      fail("singular_system", "factor and right-hand side sizes differ");
+    x = b;
+    for (Eigen::Index j = 0; j < x.cols(); ++j)
+      if (!impl_->chol->solve_in_place(x.col(j).data()))
+        fail("singular_system", "supernodal solve failed");
+#endif
     return;
   }
-#endif
   x = impl_->ldlt->solve(b);
   if (impl_->ldlt->info() != Eigen::Success)
     fail("singular_system", "LDLT solve failed");
@@ -218,7 +238,13 @@ void SpdFactor::solve(const Eigen::Ref<const Eigen::MatrixXd> &b,
 bool SpdFactor::factorized() const { return impl_->ok; }
 
 const char *SpdFactor::label() const {
-  return impl_->use_chol ? "CholmodSupernodalLLT" : "SimplicialLDLT(AMD)";
+  if (!impl_->chol)
+    return "SimplicialLDLT(AMD)";
+#ifdef CHUDWARE_WITH_CHOLMOD
+  return "CholmodSupernodalLLT";
+#else
+  return "SupernodalLLT";
+#endif
 }
 
 long SpdFactor::numeric_factorizations() const { return impl_->numeric; }

@@ -1,10 +1,13 @@
 // hostd → independent, lazily-spawned services worker stdio lanes.
 #include "worker_bridge.h"
+#include "../../services/ipc/line_buffer.h"
+#include "../../services/ipc/rpc_frame.h"
 
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
@@ -311,6 +314,11 @@ bool WorkerBridge::isAgentMethod(const std::string& method) {
     };
     for (const char* name : generalSubagentMethods)
         if (method == name) return false;
+    // A cell's opaque run/session handles live in the actor's on-disk registry
+    // (services/agent/request_context.py, handles.sqlite), with no agent-lane state. Minting
+    // them on the agent lane refused every new turn with worker_lane_busy for as long as any
+    // turn, including an abandoned one still being stopped, held the actor's agent worker.
+    if (method == "agent_handles_new") return false;
     for (const char* prefix : agentPrefixes)
         if (method.compare(0, std::strlen(prefix), prefix) == 0)
             return true;
@@ -1076,6 +1084,39 @@ bool sendControlRequest(const std::string& transport, const std::string& endpoin
     result = *it;
     return true;
 }
+
+// The kernel's OOM-kill count for this daemon's cgroup and everything under it (cgroup
+// v2 memory.events is hierarchical), or -1 when it cannot be read. A worker that vanishes
+// while this rose was killed for memory, which the turn's error then says.
+long long cgroupOomKills() {
+#ifdef __linux__
+    std::string relative = "/";
+    if (std::FILE* f = std::fopen("/proc/self/cgroup", "r")) {
+        char line[4096];
+        while (std::fgets(line, sizeof(line), f)) {
+            if (std::strncmp(line, "0::", 3) != 0) continue;
+            relative.assign(line + 3);
+            while (!relative.empty() && (relative.back() == '\n' || relative.back() == '\r'))
+                relative.pop_back();
+            break;
+        }
+        std::fclose(f);
+    }
+    if (relative.empty() || relative.find("..") != std::string::npos) relative = "/";
+    for (const std::string& dir : {"/sys/fs/cgroup" + relative, std::string("/sys/fs/cgroup")}) {
+        std::FILE* f = std::fopen((dir + "/memory.events").c_str(), "r");
+        if (!f) continue;
+        char key[64];
+        long long value = 0;
+        long long kills = -1;
+        while (std::fscanf(f, "%63s %lld", key, &value) == 2)
+            if (std::strcmp(key, "oom_kill") == 0) kills = value;
+        std::fclose(f);
+        if (kills >= 0) return kills;
+    }
+#endif
+    return -1;
+}
 }  // namespace
 
 void WorkerBridge::setDaemonIdentity(const std::string& hostdBin, const std::string& instanceKey) {
@@ -1443,7 +1484,7 @@ void WorkerBridge::stopChildLocked() {
         ::close(childStdoutRd_);
         childStdoutRd_ = -1;
     }
-    readBuf_.clear();
+    chudware_ipc::clearLineBuffer(readBuf_);
     running_ = false;
 #endif
 }
@@ -1498,7 +1539,7 @@ void WorkerBridge::reap() {
         livePid_.store(-1, std::memory_order_release);
     }
 #endif
-    readBuf_.clear();
+    chudware_ipc::clearLineBuffer(readBuf_);
     running_ = false;
     clearControlState();
 }
@@ -2004,7 +2045,7 @@ bool WorkerBridge::spawn(std::string& err) {
     childStdoutRd_ = outPipe[0];
     childStdinWr_ = inPipe[1];
     #endif
-    readBuf_.clear();
+    chudware_ipc::clearLineBuffer(readBuf_);
     pendingActivityId_ = -1;
     discardingLine_ = false;
     running_ = true;
@@ -2052,32 +2093,20 @@ bool WorkerBridge::readLine(std::string& line, int timeoutMs, bool* malformed, s
     #endif
     for (;;) {
         size_t nl = readBuf_.find('\n', scanFrom);
-        if (discardingLine_) {
-            if (nl == std::string::npos) readBuf_.clear();
-            else {
-                readBuf_.erase(0, nl + 1);
+        if (nl != std::string::npos) {
+            chudware_ipc::takeLine(readBuf_, nl, line);
+            if (discardingLine_ || nl > maxBytes) {
                 discardingLine_ = false;
-                line.clear();
+                chudware_ipc::clearLineBuffer(line);
                 if (malformed) *malformed = true;
-                return true;  // malformed frame consumed, next reply stays framed
             }
-        } else if ((nl != std::string::npos && nl > maxBytes) ||
-                   (nl == std::string::npos && readBuf_.size() > maxBytes)) {
-            if (nl != std::string::npos) {
-                readBuf_.erase(0, nl + 1);
-                line.clear();
-                if (malformed) *malformed = true;
-                return true;
-            }
-            readBuf_.clear();
+            return true;  // Any bytes after the newline start the next reply.
+        }
+        if (discardingLine_ || readBuf_.size() > maxBytes) {
+            chudware_ipc::clearLineBuffer(readBuf_);
             discardingLine_ = true;
         }
         scanFrom = readBuf_.size();
-        if (nl != std::string::npos) {
-            line = readBuf_.substr(0, nl);
-            readBuf_.erase(0, nl + 1);
-            return true;
-        }
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                            std::chrono::steady_clock::now() - start)
                            .count();
@@ -2315,10 +2344,8 @@ bool WorkerBridge::callOnce(const std::string& method, const json& params, json&
     }
 
     const int id = nextId_++;
-    json req = {{"id", id}, {"method", method}, {"params", params}};
-    if (!identity_.empty()) req["ctx"] = ctx;
-    const std::string line = req.dump() + "\n";
-    if (!writeLine(line)) {
+    if (!writeLine(chudware_ipc::encodeRequest(id, method, params, identity_.empty() ? nullptr : &ctx)
+                   + "\n")) {
         err = "write failed";
         return false;
     }
@@ -2376,15 +2403,15 @@ bool WorkerBridge::callOnce(const std::string& method, const json& params, json&
         // for the timed-out probe or replace a live lane because of its deadline.
         pendingActivityId_ = -1;
         if (j.value("ok", false)) {
-            result = j.value("result", json::object());
+            result = j.contains("result") ? std::move(j["result"]) : json::object();
             return true;
         }
         // ok:false — structured envelope preferred (protocol-2).
         {
             const auto it = j.find("error");
             if (it != j.end() && it->is_object()) {
-                result = *it;
                 err = it->value("message", std::string("rpc error"));
+                result = std::move(*it);
                 return false;
             }
             err = (it != j.end() && it->is_string()) ? it->get<std::string>()
@@ -2506,6 +2533,7 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
             clearActiveRun();
             return true;
         }
+        const long long oomKillsBefore = longAgentTurn ? cgroupOomKills() : -1;
         const bool ok =
             callOnce(method, params, result, attemptErr, timeoutMs, onEvent, ctx);
         clearActiveRun();
@@ -2526,11 +2554,24 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
                                : attempt == 0 ? "respawning once" : "giving up");
         reap();
         if (!replayable) {
-            err = "worker lost during agent turn";
-            result = json{{"code", "worker_lost_mid_turn"},
+            const long long oomKillsAfter = oomKillsBefore >= 0 ? cgroupOomKills() : -1;
+            const bool outOfMemory = oomKillsAfter > oomKillsBefore;
+            if (outOfMemory)
+                log().line("worker_bridge: the system's OOM killer ran during %s (%lld kill%s)",
+                           method.c_str(), oomKillsAfter - oomKillsBefore,
+                           oomKillsAfter - oomKillsBefore == 1 ? "" : "s");
+            err = outOfMemory ? "worker killed for memory during agent turn"
+                              : "worker lost during agent turn";
+            result = json{{"code", outOfMemory ? "worker_out_of_memory" : "worker_lost_mid_turn"},
                           {"message",
-                           "The agent worker stopped mid-turn; the turn was not restarted. "
-                           "Send \"continue\" to resume the conversation."}};
+                           outOfMemory
+                               ? "The agent worker was killed by the system for running out "
+                                 "of memory mid-turn, most likely by a mesh or solve too large "
+                                 "for this machine. The turn was not restarted. Send "
+                                 "\"continue\" to resume the conversation, and use a coarser "
+                                 "mesh (a larger element size)."
+                               : "The agent worker stopped mid-turn; the turn was not "
+                                 "restarted. Send \"continue\" to resume the conversation."}};
             return false;
         }
         err = std::move(attemptErr);

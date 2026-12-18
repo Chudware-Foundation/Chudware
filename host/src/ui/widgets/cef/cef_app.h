@@ -57,6 +57,12 @@ void note_view_drawn();
 // GUI installs anim::wakeLoop; standalone CEF helper leaves this unset.
 void setWakeCallback(void (*wake)());
 
+// Called once at the top of initialize(), before Chromium starts its helper processes from
+// the installed payload. The GUI installs the payload check here (it returns only once the
+// payload has verified); the standalone CEF helper, which never initializes a browser,
+// leaves this unset.
+void setStartGate(void (*gate)());
+
 // Live off-screen browser bookkeeping, bumped by OnAfterCreated / OnBeforeClose.
 void note_browser_opened();
 void note_browser_closed();

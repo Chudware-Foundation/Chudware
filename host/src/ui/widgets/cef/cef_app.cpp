@@ -39,6 +39,7 @@ std::atomic<long long> g_pump_due{-1};
 // Installed by the GUI backend. The subprocess helper shares this file but must
 // not link ImGui/GLFW or the GUI animation implementation.
 std::atomic<void (*)()> g_wake_loop{nullptr};
+void (*g_start_gate)() = nullptr;   // set before any thread can call initialize()
 
 // Live OSR browser count, maintained across asynchronous create/close callbacks.
 std::atomic<int> g_live_browsers{0};
@@ -285,6 +286,7 @@ int execute_subprocess(int argc, char** argv) {
 bool initialize(bool persistent_global) {
     if (g_initialized) return true;
     if (g_init_attempted) return false;   // prior fail — do not re-enter CefInitialize
+    if (g_start_gate) g_start_gate();
     g_init_attempted = true;
     g_headless_daemon = persistent_global;
 
@@ -365,6 +367,8 @@ bool init_failed() { return g_init_attempted && !g_initialized; }
 void setWakeCallback(void (*wake)()) {
     g_wake_loop.store(wake, std::memory_order_release);
 }
+
+void setStartGate(void (*gate)()) { g_start_gate = gate; }
 
 void note_browser_creating() { g_creating.fetch_add(1, std::memory_order_relaxed); }
 

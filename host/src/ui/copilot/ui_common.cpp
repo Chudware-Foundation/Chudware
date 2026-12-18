@@ -105,12 +105,10 @@ void drawCodeBox(const char* id, const std::string& code, ImFont* mono, float ma
 }
 
 
-// Dim, wrapped prose (reasoning / notes). growToFit=false (default): fixed-height scrolling box
-// at maxH, as always. growToFit=true: a LIVE streaming thinking/thought box — auto-sizes to the
-// wrapped text height as it arrives (SetNextWindowSizeConstraints + AutoResizeY) instead of
-// scrolling inside a small fixed box, so the card visibly fills out mid-stream; once content
-// would exceed maxH (the generous cap, e.g. copilotProseStreamCapH()) it clamps there and falls
-// back to the same scrolling presentation as the static case.
+// Dim, wrapped prose (reasoning / notes). The box sizes to the wrapped text, clamped at maxH,
+// past which it scrolls. growToFit=true marks a LIVE streaming thinking/thought box (callers
+// pass the generous copilotProseStreamCapH() cap): the card visibly fills out mid-stream and,
+// once clamped, keeps the newest text in view (below).
 //
 // At that clamp the box STOPS growing but the text keeps arriving, so a scroll-at-zero box
 // freezes on the model's FIRST paragraph and hides everything it is currently thinking —
@@ -123,14 +121,12 @@ void drawProseBox(const char* id, const std::string& text, float maxH, bool grow
     const auto& p = ui::palette;
     ImGui::PushStyleColor(ImGuiCol_ChildBg,
         ImVec4(p.proseBg[0], p.proseBg[1], p.proseBg[2], p.proseBg[3]));
-    ImGuiChildFlags flags = ImGuiChildFlags_Border;
-    ImVec2 size(0, maxH);
-    if (growToFit) {
-        flags |= ImGuiChildFlags_AutoResizeY;
-        size.y = 0;   // ignored when AutoResizeY is set; height comes from the constraint below
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, maxH));
-    }
-    ImGui::BeginChild(id, size, flags);
+    // Every box sizes to its wrapped text up to maxH: a fixed-height box cut a short thought's
+    // last line at the border (or left dead space under it); only text taller than the cap
+    // scrolls, and then the scrollbar says there is more.
+    ImGuiChildFlags flags = ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, maxH));
+    ImGui::BeginChild(id, ImVec2(0, 0), flags);
     ImGui::PushStyleColor(ImGuiCol_Text,
         ImVec4(p.proseText[0], p.proseText[1], p.proseText[2], 1));
     ImGui::TextWrapped("%s", text.c_str());

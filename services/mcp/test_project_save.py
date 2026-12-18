@@ -237,13 +237,21 @@ def test_add_features_does_not_save_human_dirty_work(engine, monkeypatch, tmp_pa
 
 def test_add_features_unset_env_has_no_saved_path(engine, monkeypatch):
     monkeypatch.delenv("CHUDWARE_PROJECT_SAVE_DIR", raising=False)
+    monkeypatch.setattr(C, "_NO_PROJECT_NOTED", set())
     _new_part("fixture_part")
     r = json.loads(_tool("add_features")(doc_id=None, ops=[
         {"op": "add_feature", "feature": {"type": "box", "name": "Block",
                                           "params": {"length": 40}}}]))
     assert r["ok"] is True, r
     assert "saved_path" not in r
-    assert r["persist_error"]["code"] == "no_project_save_dir"
+    # Issue #5: an expected outcome, explained once per document, not a per-reply error.
+    assert r["persisted"] is False and "persist_error" not in r, r
+    assert "crash recovery" in r["persistence_note"] and "save_part" in r["persistence_note"]
+    again = json.loads(_tool("add_features")(doc_id=None, ops=[
+        {"op": "add_feature", "feature": {"type": "box", "name": "Block2",
+                                          "params": {"length": 40}}}]))
+    assert again["persisted"] is False, again
+    assert "persist_error" not in again and "persistence_note" not in again, again
     project_saves = [p for p in engine.saves if "autosave" not in p]
     assert project_saves == []
 
@@ -831,6 +839,53 @@ def test_bound_path_refusal_is_reported_even_if_file_exists(engine, monkeypatch,
     assert destination.read_text() == "other document"
 
 
+def test_save_part_names_the_document_holding_its_path(engine, monkeypatch, tmp_path):
+    """Issue #2: the refusal named only a code; it now names the holder and how to free it."""
+    engine.names[_DOC] = "part"
+    engine.names["doc-other"] = "ring_mc"
+    original_call = engine.call
+
+    def refuse(method, params=None):
+        if method == "doc_save":
+            raise C.cb.CoreError("bound", code="path_bound_to_other_doc",
+                                 detail={"other_doc_id": "doc-other"})
+        return original_call(method, params)
+
+    monkeypatch.setattr(C.cb, "call", refuse)
+    out = json.loads(_tool("save_part")(doc_id=_DOC, path=str(tmp_path / "ring.step+")))
+    assert out["ok"] is False and out["code"] == "path_bound_to_other_doc", out
+    assert out["other_doc_id"] == "doc-other" and out["other_doc_name"] == "ring_mc"
+    assert "doc-other" in out["error"] and "close_part(doc_id='doc-other'" in out["hint"]
+
+
+@pytest.mark.parametrize("discard", [False, True])
+def test_close_that_leaves_the_document_open_is_not_ok(engine, monkeypatch, discard):
+    """Issue #2: a detach that left the document open replied ok:true. It now says
+    document_still_open and who holds it, so an agent does not reuse its name or path."""
+    engine.names[_DOC] = "part"
+    original_call = engine.call
+
+    def held(method, params=None):
+        if method in ("doc_close", "doc_discard"):
+            return {"detached": True, "discarded": False,
+                    "note": "document remains open for another client"}
+        result = original_call(method, params)
+        if method == "doc_list":
+            result["docs"][0].update(revision=1, saved_revision=1, dirty=False,
+                                     other_writer=True)
+        return result
+
+    monkeypatch.setattr(C.cb, "call", held)
+    monkeypatch.setattr(C.cb, "active_daemon_mode", lambda: True)
+    closed = json.loads(_tool("close_part")(doc_id=_DOC, discard=discard))
+    assert closed["ok"] is False and closed["code"] == "document_still_open", closed
+    assert closed["closed"] is False and closed["detached"] is True
+    assert closed["held_by"] == ["other_writer"]
+    assert "fresh=True" in closed["hint"]
+    listed = json.loads(_tool("list_parts")())
+    assert listed["docs"][0]["held_by"] == ["other_writer"]
+
+
 def test_close_accepts_hostd_confirmed_automatic_save(engine, monkeypatch, tmp_path):
     destination = tmp_path / "part.step+"
     destination.write_text("saved")
@@ -872,3 +927,35 @@ def test_flat_export_does_not_mark_editable_document_saved(engine, monkeypatch, 
     assert closed["ok"] is False
     assert closed["code"] == "unsaved_changes"
     assert closed["persist_error"]["message"] == "disk full"
+
+
+def test_scratch_copy_never_lands_in_the_workspace(engine, monkeypatch, tmp_path):
+    """Live 2026-12-17 (web demo): detached copies made to try FEA variants each left a
+    stray .step+ in /work, and close_part would not let them go."""
+    monkeypatch.delenv("CHUDWARE_PROJECT_SAVE_DIR", raising=False)
+    _new_part("variant")  # stands in for import_part(copy=True): open, no file behind it
+    C.mark_scratch_doc(_DOC)
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    try:
+        engine.saves.clear()
+        r = json.loads(_tool("add_features")(doc_id=_DOC, ops=[
+            {"op": "add_feature", "feature": {"type": "box", "name": "Block",
+                                              "params": {"length": 40, "width": 30,
+                                                         "height": 20}}}]))
+        assert r["ok"] is True, r
+        assert r["persisted"] is False and r["scratch"] is True and "persist_error" not in r
+        assert engine.saves == [] and not list(tmp_path.glob("*.step+"))
+        flushed = C.save_touched_docs()
+        assert engine.saves == []
+        assert not flushed["errors"] and not flushed["saved"], flushed
+        # Kept on purpose: an explicit save binds a path, and later edits refresh it.
+        kept = tmp_path / "keep" / "variant.step+"
+        kept.parent.mkdir()
+        engine.paths[_DOC] = str(kept)
+        r = json.loads(_tool("add_features")(doc_id=_DOC, ops=[
+            {"op": "add_feature", "feature": {"type": "box", "name": "Block2",
+                                              "params": {"length": 4, "width": 3,
+                                                         "height": 2}}}]))
+        assert r["persisted"] is True and r["saved_path"] == str(kept)
+    finally:
+        C.forget_scratch_doc(_DOC)

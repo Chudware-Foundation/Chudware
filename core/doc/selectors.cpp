@@ -15,6 +15,7 @@
 //   "ellipse", the Python's axis branch handles only GeomAbs_Line and GeomAbs_Circle,
 //   so an ellipse edge gets surf=="ellipse" but axis==nullopt. We match that exactly.
 #include "doc/selectors.h"
+#include "doc/picks.h"
 #include "geom/face_normal.h"
 
 #include <algorithm>
@@ -498,8 +499,12 @@ nlohmann::json make_selector(const TopoInfo& info) {
 // --------------------------------------------------------------------------- make_pick_selector
 
 nlohmann::json make_pick_selector(const TopoDS_Shape& shape, const std::string& kind,
-                                  int topo_id, std::optional<std::string> owner) {
-    if (shape.IsNull()) return nlohmann::json(nullptr);
+                                  int topo_id, std::optional<std::string> owner, PickCache* cache) {
+    if (shape.IsNull() || topo_id < 1) return nlohmann::json(nullptr);
+    if (cache && !cache->root.IsEqual(shape)) {
+        *cache = PickCache{};
+        cache->root = shape;
+    }
     // The host's pick topo_id is the tessellator's edge/vertex id = the 1-based index into
     // TopExp::MapShapes (the UNIQUE sub-shape map). describe_edges/_vertices enumerate via
     // TopExp_Explorer, which visits a SHARED edge/vertex once PER incident face — a box yields
@@ -510,27 +515,38 @@ nlohmann::json make_pick_selector(const TopoDS_Shape& shape, const std::string& 
     // descriptor from the unique sub-shape at the SAME MapShapes index the tessellator used.
     // Faces keep their TopExp_Explorer order, but only the requested face is described.
     TopoInfo info;
-    if (kind == "edge") {
-        TopTools_IndexedMapOfShape m;
-        TopExp::MapShapes(shape, TopAbs_EDGE, m);
-        if (topo_id < 1 || topo_id > m.Extent()) return nlohmann::json(nullptr);
-        info = edge_info(TopoDS::Edge(m.FindKey(topo_id)), topo_id - 1);
-    } else if (kind == "vertex") {
-        TopTools_IndexedMapOfShape m;
-        TopExp::MapShapes(shape, TopAbs_VERTEX, m);
-        if (topo_id < 1 || topo_id > m.Extent()) return nlohmann::json(nullptr);
-        gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(m.FindKey(topo_id)));
-        info.kind = "vertex";
-        info.index = topo_id - 1;
-        info.centroid = Eigen::Vector3d(p.X(), p.Y(), p.Z());
-        info.hint_index = topo_id - 1;
+    if (kind == "edge" || kind == "vertex") {
+        const bool edge = kind == "edge";
+        auto* index = cache ? &(edge ? cache->edges : cache->vertices) : nullptr;
+        TopoDS_Shape picked;
+        if (index && !index->empty()) {
+            if (static_cast<size_t>(topo_id) > index->size()) return nullptr;
+            picked = (*index)[topo_id - 1];
+        } else {
+            TopTools_IndexedMapOfShape m;
+            TopExp::MapShapes(shape, edge ? TopAbs_EDGE : TopAbs_VERTEX, m);
+            if (topo_id > m.Extent()) return nullptr;
+            picked = m.FindKey(topo_id);
+            if (index && m.Extent() <= 8192) {
+                index->reserve(m.Extent());
+                for (int i = 1; i <= m.Extent(); ++i) index->push_back(m.FindKey(i));
+            }
+        }
+        if (edge) {
+            info = edge_info(TopoDS::Edge(picked), topo_id - 1);
+        } else {
+            gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(picked));
+            info.kind = "vertex";
+            info.index = topo_id - 1;
+            info.centroid = Eigen::Vector3d(p.X(), p.Y(), p.Z());
+        }
     } else if (kind == "face") {
-        if (topo_id < 1) return nlohmann::json(nullptr);
         TopExp_Explorer exp(shape, TopAbs_FACE);
         for (int idx = 1; exp.More() && idx < topo_id; ++idx) exp.Next();
         if (!exp.More()) return nlohmann::json(nullptr);
         std::optional<Eigen::Vector3d> body_center;
-        info = face_info(TopoDS::Face(exp.Current()), topo_id - 1, shape, body_center);
+        info = face_info(TopoDS::Face(exp.Current()), topo_id - 1, shape,
+                         cache ? cache->center : body_center);
     } else {
         return nlohmann::json(nullptr);
     }

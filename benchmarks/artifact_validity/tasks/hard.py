@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from benchmarks.artifact_validity import geometry_checks as gc
-from benchmarks.artifact_validity.evidence import Evidence, build_evidence, gate, sha256_file
+from benchmarks.artifact_validity.evidence import (
+    Evidence, build_evidence, build_reference_evidence, gate, sha256_file)
 from benchmarks.artifact_validity.tasks.schema import CheckResult, Status, Task, check
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
@@ -1094,7 +1095,7 @@ def _h5_reference() -> dict:
     if digest != H5_FIXTURE_SHA256:
         raise RuntimeError(f"fixture {path.name} sha256 {digest} != declared "
                            f"{H5_FIXTURE_SHA256}; regenerate and re-declare it")
-    ref = build_evidence(path)
+    ref = build_reference_evidence(path)
     if ref.doc_id is None or not ref.features:
         raise RuntimeError(f"fixture {path.name} did not open: "
                            f"{ref.engine_error or ref.open_error or ref.probe_errors}")

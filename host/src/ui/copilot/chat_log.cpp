@@ -5,11 +5,13 @@
 
 #include "copilot_internal.h"
 #include "agent_text.h"
+#include "agent_overview.h"         // the docked Tasks list the plan card defers its checklist to
 #include "image_lightbox.h"       // attachmentImagePreview / openImageLightbox
 #include "inline_image_refs.h"
 #include "util/time_local.h"
 #include "ui/copilot/context_chips.h"  // context-picker chips on the sent bubble
 #include "ui/ai/ai_prefs.h"
+#include "ui/copilot/provider_stop.h"
 
 #include <unordered_map>
 #include <array>
@@ -730,7 +732,7 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
     for (const auto& a : m.activity)
         if (a.rowKind == 18) { planInTimeline = true; break; }
     if (!planInTimeline && m.planState.present) {
-        drawPlanSection(m, fonts);
+        drawPlanSection(m, fonts, gChatLogHasTaskDock && agentOverviewShowsTodos(st, m.planState));
     } else if (!planInTimeline && m.plan.present) {
         // Lazy normalize so a PlanInfo-only turn still lights the section.
         m.planState = planStateFromPlanInfo(m.plan);
@@ -822,9 +824,12 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
             if (a.streaming || a.status == "running") rowInProgress = true;
         }
         if (!hasLiveContent && !m.text.empty()) hasLiveContent = true;
+        // Only a batch that renders a form can keep the user waited on: an ask with no
+        // questions draws nothing, and "Waiting for your answers" over no form is a dead end.
         const bool waitingOnUser =
-            std::any_of(m.asks.begin(), m.asks.end(),
-                        [](const AskBatch& b) { return b.status == AskStatus::Pending; });
+            std::any_of(m.asks.begin(), m.asks.end(), [](const AskBatch& b) {
+                return b.status == AskStatus::Pending && askBatchAnswerable(b);
+            });
         const double now = chatNowEpoch();
         const bool quiet = hasLiveContent && !rowInProgress && m.lastEventTs > 0.0 &&
                            now - m.lastEventTs >= kQuietWaitS;
@@ -962,13 +967,31 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
         // is the selectable body. Generic "I stopped before fully finishing (unknown reason)"
         // only survives when both stop fields are truly absent.
         std::string body;
-        if (!stopReason.empty() || !errorDetail.empty()) {
-            body = "stopped: ";
-            body += stopReason.empty() ? "unknown" : stopReason;
+        // An app-side failure reads as ONE clear message: the humanized headline, else the
+        // turn's own sentence, else the first line of the stop detail. The raw stop fields
+        // (often a traceback) live behind "Error details" only, never pasted into the card.
+        std::string stopFull;
+        if (!stopReason.empty()) stopFull = "stopped: " + stopReason;
+        if (!errorDetail.empty()) stopFull += (stopFull.empty() ? "" : "\n") + errorDetail;
+        // A provider's refusal (spent allowance, rate limit, overload, sign-in, credits) reads
+        // as its one sentence with a way forward; the raw body stays behind "Error details".
+        const ui::ProviderStop providerStop =
+            ui::classifyProviderStop(!m.errorFull.empty() ? m.errorFull : errorDetail);
+        const bool systemErr = m.errKind == ERR_SYSTEM;
+        if (providerStop) {
+            body.clear();
+        } else if (systemErr) {
+            body = stripMdMarks(bodyText);
+            if (body.empty() && m.errorHuman.empty() && !stopFull.empty()) {
+                const std::string& src = errorDetail.empty() ? stopFull : errorDetail;
+                body = src.substr(0, std::min(src.find('\n'), (size_t)200));
+            }
+        } else if (!stopReason.empty() || !errorDetail.empty()) {
+            if (!stopReason.empty()) body = "stopped: " + stopReason;
             // Skip the detail when it IS the headline verbatim — core emits
             // error_human == error_detail for failures that are already human-readable.
             if (!errorDetail.empty() && errorDetail != m.errorHuman) {
-                body += "\n";
+                if (!body.empty()) body += "\n";
                 body += errorDetail;
             }
             // Keep original prose when it adds guidance beyond the terse stop fields.
@@ -992,8 +1015,8 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
         } else {
             body = stripMdMarks(bodyText);
         }
-        if (!phaseErr.empty()) {
-            body += "\n\n";
+        if (!phaseErr.empty() && !providerStop) {
+            if (!body.empty()) body += "\n\n";
             body += phaseErr;
         }
 
@@ -1006,10 +1029,12 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
         std::string shown = body.substr(0, cut);
         const bool clipped = cut < body.size();
         if (clipped) shown += "\xe2\x80\xa6";
-        const std::string& fullErr = !m.errorFull.empty() ? m.errorFull : body;
+        const std::string& fullErr = !m.errorFull.empty() ? m.errorFull
+                                   : (systemErr && !stopFull.empty()) ? stopFull : body;
         const bool haveFull = !fullErr.empty() && (clipped || fullErr != shown);
 
-        if (!shown.empty() || !m.errorHuman.empty()) {
+        const std::string& headline = providerStop ? providerStop.sentence : m.errorHuman;
+        if (!shown.empty() || !headline.empty()) {
             ImGui::Dummy(ImVec2(0, ui::metrics::cpChatRowGap()));
             GlassBubble gb = beginGlassBubble(ImGui::GetContentRegionAvail().x, ui::GlassLevel::Thin,
                                               ui::metrics::cpChatBubbleRadius() * 0.7f);
@@ -1019,7 +1044,8 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
                               ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize |
                                   ImGuiChildFlags_AlwaysUseWindowPadding);
             // Error tone retuned for the frost so the reason stays readable over any model.
-            const float* ec = (m.errKind == ERR_SYSTEM) ? pal.errSystem : pal.errCad;
+            // A provider refusal is not an app fault: the calm (amber) tone, not the red one.
+            const float* ec = (m.errKind == ERR_SYSTEM && !providerStop) ? pal.errSystem : pal.errCad;
             const ImVec4 errCol = semanticOnGlass(ec, chatSurf());
             if (metaInCard && !metaDrawn) {
                 drawMsgMetaRow(fonts, modelLabel.empty() ? nullptr : modelLabel.c_str(),
@@ -1030,13 +1056,17 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
             // Headline: the short actionable sentence the harness derived from this same
             // failure ("Provider not signed in. Open Settings > AI > Accounts."). The stop
             // fields below are supporting detail, not the lede.
-            if (!m.errorHuman.empty()) {
+            if (!headline.empty()) {
                 ImGui::PushFont(fonts.medium);
                 ImGui::PushStyleColor(ImGuiCol_Text, errCol);
-                ImGui::TextWrapped("%s", m.errorHuman.c_str());
+                ImGui::TextWrapped("%s", headline.c_str());
                 ImGui::PopStyleColor();
                 ImGui::PopFont();
                 ImGui::Dummy(ImVec2(0, ui::metrics::cpMenuLabelGap()));
+            }
+            // The one-click way forward: open the composer's model picker.
+            if (providerStop.pickModel) {
+                if (ui::kit::secondaryButton("Pick a model##provider_stop")) requestModelPicker();
             }
             // Headline-only card (humanized line, no stop fields) skips the body widget.
             ImGuiID textId = 0;
@@ -1060,7 +1090,8 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
             ImGui::EndChild();
             ImGui::PopStyleVar();   // ##errcard WindowPadding
             // Same soft-card treatment as the partial outcome, in the error role.
-            ImRect cardRect = endTintBubble(gb, pal.statusErr, 0.08f, 0.45f);
+            ImRect cardRect = endTintBubble(gb, providerStop ? pal.statusWarn : pal.statusErr,
+                                            0.08f, 0.45f);
             const std::string sel = chatInputSelection(textId);
             chatCopyContext(cardRect, "##err_copy", [&] { return fullErr; }, {}, sel);
         }
@@ -1103,10 +1134,21 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
 // docked Copilot and the AI workspace (copilot.h), so a blank session reads the same in both.
 // Without it the composer's grey placeholder is the only affordance and the log reads as a
 // broken blank panel. Forwards to the app-wide kit painter.
+//
+// The log sticks to its bottom, so an empty state taller than the log used to scroll its own
+// icon off the top. It is centred in the room the log has (measured from the last frame), and
+// drops its icon when even the text alone barely fits.
 void chatDrawEmptyState() {
-    ui::kit::emptyState("ai_panel", "Start a new session",
-                        "Ask about this model, or describe what to build \xe2\x80\x94 the agent "
-                        "plans, models and verifies it.");
+    static float s_fullH = 0.0f;   // last measured height with the icon
+    const float room = ImGui::GetContentRegionAvail().y;
+    const bool withIcon = s_fullH <= 0.0f || room >= s_fullH;
+    if (withIcon && s_fullH > 0.0f)
+        ImGui::Dummy(ImVec2(0.0f, std::floor((room - s_fullH) * 0.4f)));
+    const float y0 = ImGui::GetCursorPosY();
+    ui::kit::emptyState(withIcon ? "ai_panel" : nullptr, "Start a new session",
+                        "Ask about this model, or describe what to build. The agent plans, "
+                        "models and verifies it.");
+    if (withIcon) s_fullH = ImGui::GetCursorPosY() - y0;
 }
 
 namespace {
@@ -1431,11 +1473,16 @@ void chatDrawJumpToLatest(const char* regionId) {
         return;
     }
     // This is a normal parent item AFTER EndChild, entirely outside the log's hit-test rectangle.
-    // A full-width action also stays reachable in the minimum-width Copilot column.
+    // A compact centred pill, not a full-width bar: it is a navigation aid, and a column-wide
+    // button read as the panel's primary action. It never grows past the column.
     ImGui::PushID(regionId ? regionId : "chat");
+    const float avail = std::max(ImGui::GetContentRegionAvail().x, ui::metrics::stroke(1.0f));
+    const float want = ImGui::CalcTextSize("Jump to latest").x +
+                       ImGui::GetStyle().FramePadding.x * 2.0f + ui::metrics::px(16.0f);
+    const float w = std::min(avail, want);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - w) * 0.5f);
     if (ui::kit::secondaryButton("Jump to latest###chat_jump_latest", true, nullptr,
-                                ImVec2(std::max(ImGui::GetContentRegionAvail().x,
-                                               ui::metrics::stroke(1.0f)), height)))
+                                ImVec2(w, height)))
         chatLogJumpToBottom(regionId);
     ImGui::PopID();
 }

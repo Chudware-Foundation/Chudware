@@ -299,6 +299,9 @@ std::string configPath();
 bool updateConfigJson(const std::function<void(nlohmann::json&)>& patch);
 // Snapshot of the latest config file overlaid with pending and in-flight GUI changes.
 nlohmann::json readConfigJson();
+// Counts updateConfigJson calls. A value derived from readConfigJson is read again when this
+// moves, instead of on every frame.
+unsigned configWriteGeneration();
 // Durability barrier for shutdown and RPC/process launches that read config.json.
 // Returns success, immediately when there is no pending/in-flight write.
 bool flushConfigWrites();
@@ -440,6 +443,8 @@ struct DocSession {
     int                               cachedRevision = -1;
     core::DocMirrorSnapshot           cachedMirror;
     std::shared_ptr<render::DocMesh>  cachedDocMesh;
+    uint64_t                         cachedMeshBytes = 0;
+    std::chrono::steady_clock::time_point cachedMeshUse{};
     // Coalesce authoritative catch-up requests for a response superseded while this tab was parked.
     bool                              opsCatchupPending = false;
     bool                              opsCatchupNeeded = false;
@@ -482,6 +487,9 @@ struct JobState {
     // Active agent run_id (from run_started event or result). Used by
     // requestStopRun → agent_cancel so Stop aborts the in-flight provider call.
     std::string runId;
+    // Highest turn_seq hostd stamped on this run's events. A re-attach (agent_turn_attach)
+    // asks for the events after it and duplicates at or below it are dropped.
+    std::uint64_t lastTurnSeq = 0;
     std::string provider;            // launched provider; browser controls never use the current picker
     bool errorIsCad = false;          // error came from CAD code that didn't build (expected,
                                       // the loop self-corrects) — NOT an app/runtime failure
@@ -889,8 +897,10 @@ void drawProseBox(const char* id, const std::string& text, float maxH, bool grow
 // the per-pair overlap volumes (red) and clearance gaps (dim) below it.
 void drawFitReadout(const FitReport& fit, bool detailed);
 
-// Multi-shape Plan / Objectives section (tiles + todos tree + subagents).
-void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts);
+// Multi-shape Plan / Objectives section (tiles + todos tree + subagents). `checklistDocked`:
+// the panel's docked Tasks list (ui::drawAgentOverview) is showing this plan's checklist, so the
+// card keeps its header and progress line and leaves the step list to the dock.
+void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts, bool checklistDocked = false);
 
 // Manufacture operator surface owns only presentation/request state. Authoritative
 // device/run/approval state lives in ui::MfgMirror and the hostd manufacturing lane.
@@ -1205,9 +1215,14 @@ struct AppState {
     // completion lambdas (live preview, AI assist, sketch overview/regions, evaluate). Destroying the
     // session while such a call is queued would make the later GL-thread drain deref a freed object,
     // so closeDocTab parks the closing session here instead of letting it die; sweepRetiredSessions()
-    // releases them once the async queue is fully drained (rpc not busy). Bounded: the common
-    // no-pending-call case clears it the very next frame.
-    std::vector<std::shared_ptr<DocSession>> retiredSessions;
+    // releases each once every call queued before its close has been drained
+    // (rpc.settledThrough), so background polls that keep the queue busy cannot pin a closed
+    // document's state. The common no-pending-call case clears it the very next frame.
+    struct RetiredSession {
+        uint64_t rpcSeq = 0;  // rpc.issuedSeq() when the tab closed
+        std::shared_ptr<DocSession> session;
+    };
+    std::vector<RetiredSession> retiredSessions;
     void sweepRetiredSessions();
     // Human mutations are keyed by stable document identity, including parked drawings.
     std::unordered_map<std::string, unsigned> pendingHumanMutations;
@@ -2179,16 +2194,22 @@ struct AppState {
     // Build the "Face 12 of Body1" status label for a pick (empty string for an invalid hit).
     std::string pickLabel(const render::PickHit& h) const;
 
-    // W1-B (item 4): the single undo/redo entry point. Both the FeatureManager toolbar buttons and
-    // the global Ctrl+Z / Ctrl+Y keys route through here, so behavior stays identical. Performs the
-    // DocMirror mutation, refreshes the viewport mesh + owner map on success, logs, and posts a
-    // brief confirmation toast ("Undo: ok" / "Undo: nothing to undo"). Returns the response so the
+    // W1-B (item 4): blocking undo/redo for callers that need the result before they continue (the
+    // sketch editor re-solves right after; scripted scenarios assert on it). Performs the DocMirror
+    // mutation, refreshes the viewport mesh + owner map on success, logs, and posts a brief
+    // confirmation toast ("Undo: ok" / "Undo: nothing to undo"). Returns the response so the
     // caller can branch further if it wants. No-op (returns a no_doc response) when no doc is open,
     // when the active tab is Drawing/ECAD (DocMirror still holds the previous part/asm), or when
     // the live mirror has not yet rebound to the active tab after a switch. `sketchSession` is the
     // active sketch editor's session id (0 = none): the engine then rebuilds only up to its sketch.
     core::OpsResponse docUndo(uint64_t sketchSession = 0);
     core::OpsResponse docRedo(uint64_t sketchSession = 0);
+    // Undo/redo for the FeatureManager toolbar buttons and the global Ctrl+Z / Ctrl+Y keys. Same
+    // refusals, log lines and toasts as docUndo/docRedo, but the engine rebuild and the mesh parse
+    // run off the GL thread: the frame loop keeps presenting and the result is applied when it
+    // arrives. Repeated requests apply in the order they were made (the RPC lane is FIFO).
+    void docUndoAsync();
+    void docRedoAsync();
 };
 
 // Select one active project folder for PLM, Explorer, and the built-in agent.

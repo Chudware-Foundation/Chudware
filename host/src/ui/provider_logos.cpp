@@ -9,6 +9,10 @@
 
 #include "ui_theme.h"
 #include "anim.h"
+#include "widgets/kit.h"   // inkCenteredText: badge letter centred on its ink
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 #include <cctype>
 #include <filesystem>
@@ -188,6 +192,7 @@ const std::unordered_map<std::string, std::string>& domainTable() {
 struct LogoTex {
     unsigned int tex = 0;
     int w = 0, h = 0;
+    ImVec2 uv0{0.0f, 0.0f}, uv1{1.0f, 1.0f};  // shifted so the mark's ink sits on the centre
     bool fetching = false;
     double nextFileCheck = 0.0;
 };
@@ -251,6 +256,9 @@ const char* providerBrandMark(const std::string& providerId) {
 
 void drawProviderLogo(ImDrawList* dl, ImVec2 pos, float side, const std::string& providerId) {
     if (!dl) return;
+    // Whole pixels for the badge too, so the snapped letter sits on the same grid as its tile.
+    pos = ImVec2(std::floor(pos.x + 0.5f), std::floor(pos.y + 0.5f));
+    side = std::floor(side + 0.5f);
     // Real favicon (when enabled + fetched): register the id for the next tick and, if its
     // texture is ready, draw it rounded on a white backing. Otherwise fall through to the badge.
     if (logoEnabled()) {
@@ -261,7 +269,8 @@ void drawProviderLogo(ImDrawList* dl, ImVec2 pos, float side, const std::string&
             const float rounding = side * 0.28f;
             dl->AddRectFilled(pos, mx, IM_COL32(255, 255, 255, 235), rounding);
             dl->AddImageRounded((ImTextureID)(intptr_t)it->second.tex, pos, mx,
-                                ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, 255), rounding);
+                                it->second.uv0, it->second.uv1, IM_COL32(255, 255, 255, 255),
+                                rounding);
             return;
         }
     }
@@ -311,9 +320,13 @@ void drawProviderLogo(ImDrawList* dl, ImVec2 pos, float side, const std::string&
     dl->AddRectFilled(pos, mx, fill, rounding);
     dl->AddRect(pos, mx, ring, rounding, 0, 1.0f);
     const char* mark = providerBrandMark(providerId);
-    const ImVec2 ts = ImGui::CalcTextSize(mark);
     const ImU32 ink = IM_COL32(255, 255, 255, 235);
-    dl->AddText(ImVec2(pos.x + (side - ts.x) * 0.5f, pos.y + (side - ts.y) * 0.5f), ink, mark);
+    // Centre the letter's INK on the badge: the line box carries descender room and side
+    // bearings, which left "A" low and to the left. The size follows the badge, not the
+    // surrounding text, so the letter keeps its proportion at every scale.
+    const float size = std::min(ImGui::GetFontSize(), side * 0.72f);
+    ui::kit::inkCenteredText(dl, ImGui::GetFont(), size,
+                             ImVec2(pos.x + side * 0.5f, pos.y + side * 0.5f), ink, mark);
 }
 bool providerLogosEnabled() { return logoEnabled(); }
 
@@ -327,6 +340,34 @@ void setProviderLogosEnabled(bool on) {
             if (kv.second.tex) { GLuint t = kv.second.tex; glDeleteTextures(1, &t); }
         g_logoTex.clear();
     }
+}
+
+// Favicons often place their mark a little off the tile's centre (Anthropic's "A" sits low and
+// to the left), which reads as a misaligned badge. Find the mark's ink — the pixels that differ
+// from the tile's own corner colour — and shift the UVs so its bounds centre on the badge. The
+// clamped edge texels extend the tile's background into the shifted-in margin.
+static void logoInkCentreUv(const unsigned char* px, int w, int h, ImVec2& uv0, ImVec2& uv1) {
+    uv0 = ImVec2(0.0f, 0.0f);
+    uv1 = ImVec2(1.0f, 1.0f);
+    const unsigned char* bg = px;  // top-left corner = the tile (or transparent backdrop)
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const unsigned char* p = px + 4 * (y * w + x);
+            const int d = std::abs(p[0] * p[3] - bg[0] * bg[3]) + std::abs(p[1] * p[3] - bg[1] * bg[3]) +
+                          std::abs(p[2] * p[3] - bg[2] * bg[3]) + 255 * std::abs(p[3] - bg[3]);
+            if (d < 64 * 255) continue;
+            x0 = std::min(x0, x); x1 = std::max(x1, x);
+            y0 = std::min(y0, y); y1 = std::max(y1, y);
+        }
+    if (x1 < x0 || y1 < y0) return;
+    // A mark that already fills the tile edge to edge is the tile itself: nothing to centre.
+    if (x0 == 0 && y0 == 0 && x1 == w - 1 && y1 == h - 1) return;
+    const float limit = 0.12f;  // never slide a logo far enough to crop it
+    const float du = std::clamp(((x0 + x1 + 1) * 0.5f - w * 0.5f) / w, -limit, limit);
+    const float dv = std::clamp(((y0 + y1 + 1) * 0.5f - h * 0.5f) / h, -limit, limit);
+    uv0 = ImVec2(du, dv);
+    uv1 = ImVec2(1.0f + du, 1.0f + dv);
 }
 
 void providerLogosTick(AppState& st) {
@@ -353,13 +394,18 @@ void providerLogosTick(AppState& st) {
                 GLuint tex = 0;
                 glGenTextures(1, &tex);
                 glBindTexture(GL_TEXTURE_2D, tex);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                // Mipmapped: a 64-256 px favicon drawn at 16-40 px otherwise samples a few
+                // texels per pixel, which shifts and thins the mark depending on where the
+                // badge lands.
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                glGenerateMipmap(GL_TEXTURE_2D);
                 glBindTexture(GL_TEXTURE_2D, 0);
                 lt.tex = tex; lt.w = w; lt.h = h;
+                logoInkCentreUv(px, w, h, lt.uv0, lt.uv1);
             }
             if (px) stbi_image_free(px);
             if (!lt.tex) {

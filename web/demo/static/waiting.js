@@ -9,19 +9,33 @@
     idle: 'Your workspace went to sleep after 15 minutes without activity. Your files are saved.',
     ended: 'Your workspace was put to sleep. Your files are saved.',
     admin_ended: 'The operator put your workspace to sleep. Your files are saved.',
-    quota_exceeded: 'Your workspace is over its 1 GiB storage cap, so it was put to sleep. '
-      + 'Resume it and delete or download files, or delete the saved workspace below.',
+    quota_exceeded: 'Your workspace kept growing far past its storage cap, so it was put to sleep. '
+      + 'Your files are saved. Resume it: it stays open so you can download or delete files '
+      + 'and get back under the cap.',
     queue_timeout: 'You were removed from the line because this page stopped checking in.',
     start_failed: 'Your workspace could not be started. Please try again.',
     container_exited: 'Your workspace stopped unexpectedly. Your saved files are still there; resume below.',
     shutdown: 'The demo restarted. Your saved files are still there; resume below.',
     workspace_deleted: 'Your saved workspace was deleted.',
+    taken_over: 'Your session was closed because the demo was started in another browser on your '
+      + 'network. Your files are saved.',
+  };
+  // The same notes for a visitor who never got a workspace (left the line, start failed).
+  const EXPIRED_NOTES = {
+    ended: 'You left the line.',
+    taken_over: 'You were taken out of the line because the demo was started in another browser '
+      + 'on your network.',
   };
   const REFUSALS = {
     queue_full: 'The line is full right now. Please try again in a few minutes.',
-    ip_limit: 'Another demo session from your network is already active or waiting.',
     rate_limited: 'You have joined too often. Please wait a few minutes.',
     session_ending: 'Your previous session is still closing. Try again in a few seconds.',
+    cross_origin: 'This page must be opened directly at its own address.',
+  };
+  // ip_limit is not a plain message: it opens the #conflict panel with a take-over button.
+  const HOLD_NOTES = {
+    capacity: 'The server is busy right now. Your place is kept.',
+    storage: 'The server is out of room for new workspaces right now. Your place is kept.',
   };
 
   let state = 'none';
@@ -40,6 +54,7 @@
 
   function show(name) {
     for (const id of ['intro', 'queue', 'starting', 'sleeping']) $(id).hidden = id !== name;
+    if (name !== 'intro' && name !== 'sleeping') { showError(''); $('conflict').hidden = true; }
   }
   const fmtBytes = (n) => {
     if (!n && n !== 0) return '';
@@ -73,14 +88,14 @@
       queuedAt = 0;
       if (queueTimer) { clearTimeout(queueTimer); queueTimer = 0; }
     }
-    $('max-sessions').textContent = String(s.max_sessions || 3);
+    if (s.max_sessions) $('max-sessions').textContent = String(s.max_sessions);
     $('load').textContent = s.state === 'queued' || s.state === 'starting'
       ? s.active_sessions + ' of ' + s.max_sessions + ' sessions running, ' + s.queue_length + ' waiting'
       : '';
     // Live availability only; the page text already describes the models and limits.
     const ai = [s.claude_available && 'Claude models', s.free_ai_available && 'free models'].filter(Boolean);
     $('ai').textContent = ai.length ? 'Right now: ' + ai.join(' and ') + ' available.'
-      : 'Right now: AI is not enabled on this server.';
+      : 'Right now: no AI models are available. Modeling still works.';
     if (s.state === 'queued') {
       if (!queuedAt) {
         queuedAt = performance.now();
@@ -93,7 +108,8 @@
       }
       show('queue');
       $('position').textContent = String(s.position);
-      $('capacity').hidden = s.note !== 'capacity';
+      $('capacity').textContent = HOLD_NOTES[s.note] || '';
+      $('capacity').hidden = !HOLD_NOTES[s.note];
       eta = s.eta_seconds;
       etaSince = performance.now();
       renderEta();
@@ -106,7 +122,8 @@
     } else {
       show('intro');
       const note = $('notice');
-      note.textContent = s.state === 'expired' ? (NOTES[s.note] || 'Your session has ended.') : '';
+      note.textContent = s.state === 'expired'
+        ? (EXPIRED_NOTES[s.note] || NOTES[s.note] || 'Your session has ended.') : '';
       note.hidden = s.state !== 'expired';
       $('join').disabled = false;
     }
@@ -137,6 +154,10 @@
           if (s.state !== 'queued' && s.state !== 'starting') return;
         } catch (err) {
           failures += 1;
+          if (!lastStatus) {      // never reached the server: still offer the button
+            show('intro');
+            if (failures >= 3) showError('Cannot reach the demo server right now. Still trying.');
+          }
           await sleep(Math.min(15000, 1000 * failures));
         }
       }
@@ -145,60 +166,137 @@
     }
   }
 
-  async function join() {
-    $('join').disabled = true;
+  async function join(takeover) {
+    const buttons = ['join', 'resume', 'takeover'].map($);
+    for (const b of buttons) b.disabled = true;
     showError('');
+    $('conflict').hidden = true;
     try {
-      const response = await fetch('/demo/join', { method: 'POST', credentials: 'same-origin' });
-      const body = await response.json();
-      if (!response.ok) {
+      for (let attempt = 0; ; attempt += 1) {
+        const response = await fetch('/demo/join' + (takeover ? '?takeover=1' : ''),
+                                     { method: 'POST', credentials: 'same-origin' });
+        const body = await response.json();
+        if (response.ok) {
+          render(body);
+          if (body.state === 'none') showError('Your browser must accept cookies for this demo to work.');
+          else follow();
+          return;
+        }
         const code = body && body.error && body.error.code;
+        // A session that is still closing frees its slot within seconds: retry quietly.
+        if (code === 'session_ending' && attempt < 5) {
+          await sleep(1000 * (Number(response.headers.get('Retry-After')) || 3));
+          continue;
+        }
+        if (code === 'ip_limit') {
+          $('conflict').hidden = false;
+          $('takeover').focus();
+          return;
+        }
         showError(REFUSALS[code] || 'Could not join the line. Please try again.');
-        $('join').disabled = false;
         return;
       }
-      render(body);
-      if (body.state === 'none') {
-        showError('Your browser must accept cookies for this demo to work.');
-        return;
-      }
-      follow();
     } catch (err) {
       showError('Could not reach the server. Please try again.');
-      $('join').disabled = false;
+    } finally {
+      for (const b of buttons) b.disabled = false;
     }
   }
 
   async function leave() {
     $('leave').disabled = true;
     try {
-      await fetch('/demo/end', { method: 'POST', credentials: 'same-origin' });
+      const r = await fetch('/demo/end', { method: 'POST', credentials: 'same-origin' });
+      if (r.ok) render(await r.json());
+    } catch (err) {
+      showError('Could not reach the server. Please try again.');
     } finally {
       $('leave').disabled = false;
+    }
+  }
+
+  async function makeLink() {
+    showError('');
+    $('make-link').disabled = true;
+    try {
+      const r = await fetch('/demo/workspace/link', { method: 'POST', credentials: 'same-origin' });
+      if (!r.ok) throw new Error('link ' + r.status);
+      const body = await r.json();
+      // In the fragment: never sent to the server, so never in a log.
+      $('link').value = location.origin + '/#claim=' + body.token;
+      $('link-box').hidden = false;
+      $('link').select();
+    } catch (err) {
+      showError('Could not make a link. Please try again.');
+    } finally {
+      $('make-link').disabled = false;
+    }
+  }
+
+  async function copyLink() {
+    $('link').select();
+    try {
+      await navigator.clipboard.writeText($('link').value);
+      $('copy-link').textContent = 'Copied';
+    } catch (err) {
+      $('copy-link').textContent = 'Select and copy';
+    }
+  }
+
+  // Arriving through a transfer link: adopt that workspace in this browser.
+  async function claim(token) {
+    history.replaceState(null, '', location.pathname);
+    try {
+      const r = await fetch('/demo/workspace/claim', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+      });
+      if (!r.ok) {
+        show('intro');
+        showError('That workspace link has expired or is not valid. Ask for a new one in the '
+          + 'browser that has the workspace.');
+        return false;
+      }
+      return true;
+    } catch (err) {
+      show('intro');
+      showError('Could not reach the server. Please open the link again.');
+      return false;
     }
   }
 
   async function deleteWorkspace() {
     if (!confirm('Delete your saved workspace and all its files? This cannot be undone.')) return;
     $('delete-workspace').disabled = true;
+    showError('');
     try {
       const r = await fetch('/demo/workspace/delete', { method: 'POST', credentials: 'same-origin' });
       if (!r.ok) throw new Error('delete ' + r.status);
-      const s = await r.json();
-      render(s);
+      render(await r.json());
     } catch (err) {
-      const el = $('sleeping-error');
-      el.textContent = 'Could not delete the workspace. Please try again.';
-      el.hidden = false;
+      showError('Could not delete the workspace. Please try again.');
     } finally {
       $('delete-workspace').disabled = false;
     }
   }
 
-  $('join').addEventListener('click', join);
-  $('resume').addEventListener('click', join);
+  $('join').addEventListener('click', () => join(false));
+  $('resume').addEventListener('click', () => join(false));
+  $('takeover').addEventListener('click', () => join(true));
   $('delete-workspace').addEventListener('click', deleteWorkspace);
+  $('make-link').addEventListener('click', makeLink);
+  $('copy-link').addEventListener('click', copyLink);
   $('leave').addEventListener('click', leave);
   setInterval(renderEta, 1000);
-  follow();
+  const claimToken = location.hash.startsWith('#claim=') ? location.hash.slice(7) : '';
+  // A link somebody else sent would otherwise quietly swap this browser onto their workspace,
+  // where they can read whatever is saved next. Ask first.
+  if (claimToken && confirm('Open the workspace from this link in this browser?\n\n'
+      + 'It replaces any workspace this browser already has. Only continue if the link is '
+      + 'your own.')) {
+    claim(claimToken).then((ok) => { if (ok) follow(); });
+  } else {
+    if (claimToken) history.replaceState(null, '', location.pathname);
+    follow();
+  }
 })();

@@ -3,8 +3,8 @@
 Browser containers and native installers have independent publication paths.
 The browser path is [`.github/workflows/self-host.yml`](../../.github/workflows/self-host.yml);
 the native path is [`.github/workflows/release.yml`](../../.github/workflows/release.yml).
-The public MIT source is at https://github.com/Hunter-124/Chudware.
-The browser image is public at `ghcr.io/hunter-124/chudware-web`; the default
+The public MIT source is at https://github.com/Chudware-Foundation/Chudware.
+The browser image is public at `ghcr.io/chudware-foundation/chudware-web`; the default
 quickstart downloads its `edge` channel. Existing native releases are
 prereleases/runtime assets, not a public stable desktop installer.
 
@@ -69,7 +69,7 @@ the saved model. A separate `packages: write` job loads that exact tested image;
 PR jobs have read-only repository permission and never log in to GHCR.
 No additional private checkout or private-repository token is needed.
 
-The public destination is `ghcr.io/hunter-124/chudware-web` (Linux x86-64).
+The public destination is `ghcr.io/chudware-foundation/chudware-web` (Linux x86-64).
 Trusted runs in the canonical repository on `master` or a `v*` tag publish
 `sha-<full-commit>`. These tags are
 immutable by workflow policy. Later runs reuse the published manifest for that
@@ -196,14 +196,20 @@ is the single source of those names. Each platform job:
    release version, and the signed payload manifest matches the extracted bytes.
 
 `chudware-hostd` verifies the same payload manifest at startup, so a modified
-installation is detected even outside the updater.
+installation is detected even outside the updater. The GUI verifies it as well, on its
+own thread once the window is up and the daemon connection has settled (two seconds
+after the first frame at the latest), so the hashing no longer sits in front of the
+window. Until that check has passed the GUI starts no worker of its own, loads no
+in-process engine, starts no bundled browser and applies no staged update; command-line
+modes still verify before they do anything. A failed check ends the process with exit
+code 78, on Windows after a dialog that says the installation is damaged.
 
 ## Update manifests
 
 The updater fetches
 
 ```text
-https://github.com/Hunter-124/Chudware/releases/latest/download/update-<platform>-<arch>.json
+https://github.com/Chudware-Foundation/Chudware/releases/latest/download/update-<platform>-<arch>.json
 ```
 
 where `<platform>` is `linux`, `windows` or `macos` and `<arch>` is `x86_64` or
@@ -223,8 +229,8 @@ Each manifest is written by `packaging/github_release_manifest.py`:
   "sha256": "<64 lowercase hex characters>",
   "size": 412345678,
   "signature": "<base64 Ed25519 signature>",
-  "notes_url": "https://github.com/Hunter-124/Chudware/releases/tag/v0.3.0",
-  "url": "https://github.com/Hunter-124/Chudware/releases/download/v0.3.0/Chudware-0.3.0-linux-x86_64.AppImage"
+  "notes_url": "https://github.com/Chudware-Foundation/Chudware/releases/tag/v0.3.0",
+  "url": "https://github.com/Chudware-Foundation/Chudware/releases/download/v0.3.0/Chudware-0.3.0-linux-x86_64.AppImage"
 }
 ```
 

@@ -48,8 +48,11 @@ the recv()-shaped semantics ``_read_msg`` needs. A ctypes CreateFileW path
 (for overlapped/timeout control) is deliberately NOT used: call() has no client
 timeout by design (solves run minutes), so blocking reads are the contract, and
 the simple route has no handle-lifetime or GIL-during-Overlapped pitfalls.
-Escalate to ctypes only if a real Windows box shows edge semantics (e.g.
-ERROR_PIPE_BUSY storms) that open() cannot express.
+The one edge open() cannot express is ERROR_PIPE_BUSY: between hostd accepting a
+client and creating the next instance, open() fails with EINVAL (the CRT's mapping
+of error 231). ``_PipeIO`` waits that out with WaitNamedPipeW, as the native client
+does (services/ipc/ipc_transport_win.cpp), so a busy pipe is never mistaken for a
+missing daemon.
 """
 from __future__ import annotations
 
@@ -164,9 +167,26 @@ class _PipeIO:
     DaemonClient's wire I/O is transport-agnostic (see module docstring for why
     plain open() is the chosen transport)."""
 
+    BUSY_WAIT_S = 2.0
+
     def __init__(self, path: str) -> None:
+        import ctypes
+        import errno
         import msvcrt
-        self._f = open(path, "r+b", buffering=0)
+        deadline = time.monotonic() + self.BUSY_WAIT_S
+        while True:
+            try:
+                self._f = open(path, "r+b", buffering=0)
+                break
+            except OSError as e:
+                # EINVAL is ERROR_PIPE_BUSY: hostd is listening but has not created the
+                # next instance yet. WaitNamedPipeW returns at once when the pipe does
+                # not exist, so a dead daemon still fails fast.
+                remaining_ms = int((deadline - time.monotonic()) * 1000)
+                if e.errno != errno.EINVAL or remaining_ms <= 0:
+                    raise
+                if not ctypes.windll.kernel32.WaitNamedPipeW(ctypes.c_wchar_p(path), remaining_ms):
+                    raise
         self._handle = msvcrt.get_osfhandle(self._f.fileno())
         self._state = threading.Lock()
         self._busy = 0
@@ -366,7 +386,9 @@ def socket_path(hostd_bin: Optional[Path]) -> Optional[str]:
             return f"{run_user}/chudware/hostd-{key}.sock"
     except OSError:
         pass
-    return f"/tmp/chudware-{os.getuid()}/hostd-{key}.sock"
+    from services.paths import owned_tmp_dir
+    fallback = owned_tmp_dir()
+    return f"{fallback}/hostd-{key}.sock" if fallback else None
 
 
 def _pid_alive(pid: int) -> bool:
@@ -412,7 +434,8 @@ def _disk_build_id(hostd: Optional[Path]) -> str:
         hit = _DISK_BUILD_ID_CACHE.get(key)
         if hit and hit[0] == mtime:
             return hit[1]
-        out = subprocess.run([key, "--version"], capture_output=True, text=True,
+        out = subprocess.run([key, "--version"], capture_output=True,
+                             encoding="utf-8", errors="replace",
                              timeout=10).stdout.strip()
         bid = out.split()[-1] if out else ""
         _DISK_BUILD_ID_CACHE[key] = (mtime, bid)
@@ -554,6 +577,9 @@ class DaemonClient:
     # "chudware-hostd failed to start" errors the HERC rover agents hit.
     SPAWN_BIND_GRACE_S = 25.0 if sys.platform == "win32" else 5.0
     CONNECT_BUDGET_S = 30.0 if sys.platform == "win32" else 15.0
+    # The kind this connection's hello declares. hostd fixes a connection's kind at its
+    # first hello, so a test that stands in for another client sets it before connect().
+    client_kind = "mcp"
 
     def __init__(self, *, writer_group: str = "", agent_run_scope: str = "") -> None:
         self.writer_group = writer_group
@@ -622,9 +648,8 @@ class DaemonClient:
                 try:
                     if sys.platform == "win32":
                         # FileNotFoundError = no server instance yet (spawn/retry);
-                        # ERROR_PIPE_BUSY surfaces as OSError and is retried the same
-                        # way — the daemon creates the next instance right after each
-                        # accept, so busy is a sub-millisecond window.
+                        # _PipeIO waits out ERROR_PIPE_BUSY itself, so a busy pipe
+                        # neither fails an attach-only connect nor forks a second hostd.
                         s = _PipeIO(self._sock_path)
                     else:
                         s = socket.socket(socket.AF_UNIX)
@@ -722,7 +747,7 @@ class DaemonClient:
         so a transport failure after that event is the same refusal, not a lost daemon.
         """
         try:
-            params = {"client": "mcp", "pid": os.getpid(), "proto": 1}
+            params = {"client": self.client_kind, "pid": os.getpid(), "proto": 1}
             ctx = current_context()
             if ctx.get("cell"):
                 params["user"] = {"id": ctx["actor_key"]}
@@ -1269,7 +1294,8 @@ def _kill_process(pid: int) -> None:
 def _hostd_cli(hostd: Path, *args: str, timeout: float) -> tuple[int, str, str]:
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
-        p = subprocess.run([str(hostd), *args], capture_output=True, text=True,
+        p = subprocess.run([str(hostd), *args], capture_output=True,
+                           encoding="utf-8", errors="replace",
                            timeout=timeout, creationflags=flags)
     except subprocess.TimeoutExpired:
         return -1, "", f"`chudware-hostd {' '.join(args)}` timed out after {timeout:.0f}s"

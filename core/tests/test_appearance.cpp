@@ -43,8 +43,10 @@
 #include "doc/stepplus.h"
 #include "doc/document.h"
 #include "doc/assembly.h"
+#include "materials/materials.h"
 #include "aicm_loader.h"  // host loader (host/src/render on the include path)
 #include "geom/aicm.h"
+#include "geom/dress.h"
 #include "environment_test_support.h"
 
 using json = nlohmann::json;
@@ -860,6 +862,60 @@ double exact_doc_volume(const std::string& id) {
 
 }  // namespace
 
+TEST_CASE("repeat save uses only matching build members of the current part") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    AppearanceFiles files(id);
+    const auto path = files.dir / "repeat.step+";
+    doc_save(id, path.string());
+    const auto initial = zip_members(path);
+    const auto recovery = files.dir / "recovery.step+";
+    doc_save(id, recovery.string(), true);
+    const auto recovered = zip_members(recovery);
+    for (const auto name : {"geometry.step", "cache.brep", "cache.ckpt"}) {
+        const auto& bytes = initial.at(name);
+        REQUIRE_FALSE(bytes.empty());
+        CHECK(recovered.at(name) == bytes);
+        SavedBuildMember key;
+        key.remember(bytes);
+        CHECK(key.read_matching(path.string(), name) == bytes);
+        CHECK(key.read_matching((files.dir / "absent.step+").string(), name).empty());
+        CHECK(key.read_matching(path.string(), "missing").empty());
+        ++key.bytes;
+        CHECK(key.read_matching(path.string(), name).empty());
+        std::string different = bytes;
+        different.back() ^= 1;
+        key.remember(different);
+        CHECK(key.read_matching(path.string(), name).empty());
+    }
+
+    doc_save(id, path.string());
+    const auto repeated = zip_members(path);
+    for (const auto name : {"geometry.step", "cache.brep", "cache.ckpt"})
+        CHECK(repeated.at(name) == initial.at(name));
+    const auto fid = doc_tree(id).at("tree").at("features").at(0).at("id");
+    const auto edited = doc_apply_ops(id, -1, json::array({
+        {{"op", "edit_feature"}, {"id", fid}, {"params", {{"height", 19.0}}}}}), false);
+    REQUIRE(edited.at("volume").get<double>() == Approx(40.0 * 24.0 * 19.0));
+    doc_save(id, path.string());
+    const auto updated = zip_members(path);
+    for (const auto name : {"geometry.step", "cache.brep", "cache.ckpt"}) {
+        REQUIRE_FALSE(updated.at(name).empty());
+        CHECK(updated.at(name) != initial.at(name));
+    }
+    doc_save(id, path.string());
+    CHECK(zip_members(path).at("geometry.step") == updated.at("geometry.step"));
+    CHECK(doc_close(id));
+    const auto reopened = doc_open(path.string());
+    CHECK(reopened.at("warm") == true);
+    CHECK(reopened.at("volume").get<double>() == Approx(40.0 * 24.0 * 19.0));
+    const auto reopened_id = reopened.at("doc_id").get<std::string>();
+    const auto resaved = doc_save(reopened_id, path.string());
+    CHECK(resaved.at("cache").at("checkpoints").value("reused_from_open", false));
+    CHECK(zip_members(path).at("cache.ckpt") == updated.at("cache.ckpt"));
+    CHECK(doc_close(reopened_id));
+}
+
 TEST_CASE("fillet correction is one undoable literal edit with matching saved geometry") {
     using namespace chudware::doc;
     const std::string id = make_box_doc();
@@ -938,6 +994,31 @@ TEST_CASE("fillet correction is one undoable literal edit with matching saved ge
     CHECK(exact_doc_volume(reopened.at("doc_id").get<std::string>()) ==
           Approx(rounded_box_volume(24, effective)).epsilon(1e-4));
     REQUIRE(doc_close(reopened.at("doc_id")));
+}
+
+// A fillet search that the wall-clock safety stop interrupts must fail the feature. Before,
+// a busy machine returned a smaller radius that was written into the authored dimension and
+// the saved build, as if the request did not fit.
+TEST_CASE("a fillet correction stopped by its safety limit fails instead of rewriting the radius") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    const json before = doc_tree(id);
+    geom::set_fillet_safety_limit(std::chrono::milliseconds(1));
+    const json stopped = add_vertical_fillet(id, {{"value", 100.0}, {"expr", nullptr}});
+    geom::set_fillet_safety_limit(std::chrono::milliseconds(0));
+    INFO(stopped.dump());
+    REQUIRE(stopped.contains("rejected_tree"));
+    const auto& status = stopped.at("rebuild").at("feature_status").back();
+    CHECK_FALSE(status.at("ok").get<bool>());
+    CHECK(status.at("error").get<std::string>().find("fillet search stopped") != std::string::npos);
+    CHECK(doc_tree(id) == before);
+    CHECK(exact_doc_volume(id) == Approx(40.0 * 24.0 * 12.0));
+
+    // The same request on the default limit is the ordinary correction.
+    const json corrected = add_vertical_fillet(id, {{"value", 100.0}, {"expr", nullptr}});
+    REQUIRE_FALSE(corrected.contains("rejected_tree"));
+    const std::string fid = corrected.at("id_map").at("$0");
+    CHECK(fillet_status(corrected, fid).at("adjustment") == "upper");
 }
 
 TEST_CASE("fillet expression keeps its input while effective state follows geometry and equations") {
@@ -1663,6 +1744,135 @@ TEST_CASE("compile cache: edits behind the rollback bar keep downstream meshes w
     CHECK(compile_cache_stats().at("bodies_reused").get<long long>() -
               before.at("bodies_reused").get<long long>() == 3);
     CHECK(compile_cache_body_count(*cache) == 3);
+}
+
+TEST_CASE("persisted build state: long histories stream and restore in either CBOR map order") {
+    using namespace chudware::doc;
+    const auto quality = ::geom::DisplayQuality::Fine;
+    const auto engine = stepplus_cache_engine_key();
+    const json env = json::object();
+    json tree;
+    tree["features"] = json::array({
+        {{"id", "base"}, {"type", "box"}, {"name", "Block"}, {"length", 10.0},
+         {"width", 4.0}, {"height", 3.0}, {"mode", "new"}}});
+    for (int i = 1; i <= 256; ++i) {
+        const auto id = "p" + std::to_string(i);
+        tree["features"].push_back({{"id", id}, {"type", "point"}, {"name", id},
+                                    {"method", "coordinate"}, {"x", i}, {"y", 0}, {"z", 0}});
+    }
+    auto cache = make_compile_cache();
+    const auto initial = compile_document(tree, env, cache.get(), quality);
+    REQUIRE(initial.ok);
+    json report;
+    auto blob = compile_cache_encode(*cache, tree, env, quality, engine, "hash",
+                                     std::size_t(1) << 30, report);
+    REQUIRE(blob.size() > 8);
+    REQUIRE(report.at("checkpoints_written") == 257);
+    // A stock CBOR reader must see the same single document. Re-encoding
+    // in sorted key order recreates the layout used by older builds.
+    json decoded = json::from_cbor(blob.begin() + 8, blob.end());
+    REQUIRE(decoded.at("snaps").size() == 257);
+    std::string legacy = blob.substr(0, 8);
+    json::to_cbor(decoded, legacy);
+    CHECK(legacy.size() == blob.size());
+    // Readers also accept indefinite-length CBOR maps.
+    REQUIRE((static_cast<unsigned char>(legacy[8]) & 0xe0) == 0xa0);
+    auto indefinite = legacy;
+    indefinite[8] = static_cast<char>(0xbf);
+    indefinite.push_back(static_cast<char>(0xff));
+    const std::string mesh(initial.aicm.begin(), initial.aicm.end());
+    for (const auto* bytes : {&blob, &legacy, &indefinite}) {
+        auto restored = compile_cache_decode(*bytes, tree, env, quality, engine, &mesh, report);
+        REQUIRE(restored);
+        CHECK(report.at("checkpoints") == 257);
+        CHECK(report.at("full_result") == true);
+        auto edit = tree;
+        edit["features"].back()["x"] = -1;
+        const auto updated = compile_document(edit, env, restored.get(), quality);
+        REQUIRE(updated.ok);
+        CHECK(updated.features_executed == 1);
+        CHECK(updated.aicm == initial.aicm);
+        CHECK(updated.owner_map == initial.owner_map);
+    }
+    for (const auto& broken : {blob.substr(0, blob.size() - 1), blob + "x",
+                              legacy.substr(0, legacy.size() / 2), legacy + "x"}) {
+        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &mesh, report));
+        CHECK(report.at("reason") == "decode_error");
+    }
+    auto& results = decoded.at("snaps").back().at("r");
+    REQUIRE_FALSE(results.empty());
+    const auto saved = results.front();
+    for (const auto& invalid : {json::array({0}), json::array({0, 0, 0}),
+                                json::array({0, "bad"}), json::array({-1, 0}),
+                                json::array({uint64_t{1} << 32, 0})}) {
+        results.front() = invalid;
+        auto broken = blob.substr(0, 8);
+        json::to_cbor(decoded, broken);
+        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &mesh, report));
+        CHECK(report.at("reason") == "decode_error");
+        broken[8] = static_cast<char>(0xbf);
+        broken.push_back(static_cast<char>(0xff));
+        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &mesh, report));
+        CHECK(report.at("reason") == "decode_error");
+    }
+    results.front() = saved;
+    // Even an otherwise reusable block must not mask a duplicate at its edge.
+    auto& names = decoded.at("snaps").back().at("sn");
+    REQUIRE(names.size() == 257);
+    names[32] = names[31];
+    auto duplicate = blob.substr(0, 8);
+    json::to_cbor(decoded, duplicate);
+    CHECK_FALSE(compile_cache_decode(duplicate, tree, env, quality, engine, &mesh, report));
+    CHECK(report.at("reason") == "decode_error");
+}
+
+TEST_CASE("checkpoint tools and duplicate names follow the restored prefix across moves") {
+    using namespace chudware::doc;
+    const auto quality = ::geom::DisplayQuality::Fine;
+    const auto engine = stepplus_cache_engine_key();
+    const json env = json::object();
+    json tree;
+    tree["features"] = json::array({
+        {{"id", "base"}, {"type", "box"}, {"name", "Block"}, {"length", 10.0},
+         {"width", 4.0}, {"height", 3.0}, {"mode", "new"}},
+        {{"id", "move"}, {"type", "transform"}, {"name", "Shift"}, {"body", "base"},
+         {"translate", {20.0, 0.0, 0.0}}},
+        {{"id", "pt"}, {"type", "point"}, {"name", "Datum"},
+         {"method", "coordinate"}, {"x", 0}, {"y", 0}, {"z", 0}}});
+    auto cache = make_compile_cache();
+    const auto initial = compile_document(tree, env, cache.get(), quality);
+    REQUIRE(initial.ok);
+    auto center = [](const TopoDS_Shape& shape) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        return props.CentreOfMass().X();
+    };
+    REQUIRE(initial.shapes.size() == 1);
+    const double moved = center(initial.shapes.front());
+    SUBCASE("from file") {
+        json report;
+        const auto bytes = compile_cache_encode(*cache, tree, env, quality, engine, "hash",
+                                                std::size_t(1) << 30, report);
+        const std::string mesh(initial.aicm.begin(), initial.aicm.end());
+        cache = compile_cache_decode(bytes, tree, env, quality, engine, &mesh, report);
+        REQUIRE(cache);
+        CHECK(report.at("checkpoints") == 3);
+    }
+    SUBCASE("in memory") {}
+    auto& features = tree["features"];
+    features[2]["name"] = "Block";
+    const auto renamed = compile_document(tree, env, cache.get(), quality);
+    REQUIRE(renamed.ok);
+    CHECK(renamed.features_executed == 1);
+    REQUIRE(renamed.tool_recs.size() == 1);
+    CHECK(center(renamed.tool_recs.front().tool) == Approx(moved));
+    CHECK(renamed.statuses.back().warning.find("duplicate feature name") != std::string::npos);
+    features[1]["translate"][0] = 7.0;
+    const auto earlier = compile_document(tree, env, cache.get(), quality);
+    REQUIRE(earlier.ok);
+    REQUIRE(earlier.tool_recs.size() == 1);
+    CHECK(center(earlier.tool_recs.front().tool) == Approx(moved - 13.0));
+    CHECK(center(renamed.tool_recs.front().tool) == Approx(moved));
 }
 
 TEST_CASE("persisted build state: over-budget checkpoints drop oldest first, then report") {
@@ -2673,4 +2883,214 @@ TEST_CASE("drawing activity clears only for its successfully saved exact revisio
     dirty = 0; REQUIRE(dirty_drawing_count(dirty)); CHECK(dirty == before);
     REQUIRE(drawing_close(drawing));
     REQUIRE(doc_close(source));
+}
+
+// ---- material-derived default appearance (doc_ops §40) ---------------------------------------
+
+namespace {
+void check_look(const float color[3], float metallic, float roughness, const json& look) {
+    REQUIRE(look.is_object());
+    for (int k = 0; k < 3; ++k) CHECK(color[k] == Approx(look["color"][k].get<double>()));
+    CHECK(metallic == Approx(look["metallic"].get<double>()));
+    CHECK(roughness == Approx(look["roughness"].get<double>()));
+}
+void check_body_look(const aicm::AicmBody& body, const json& look) {
+    check_look(body.color, body.metallic, body.roughness, look);
+}
+double luminance(const json& look) {
+    return 0.2126 * look["color"][0].get<double>() + 0.7152 * look["color"][1].get<double>() +
+           0.0722 * look["color"][2].get<double>();
+}
+}  // namespace
+
+TEST_CASE("material appearance: every registry material resolves a sensible default look") {
+    namespace mat = chudware::materials;
+    REQUIRE(mat::available());
+    // Every row has a look; none falls back to the neutral default.
+    const json all = mat::all_materials();
+    REQUIRE(all.size() > 50);
+    for (auto it = all.begin(); it != all.end(); ++it) {
+        INFO("material " << it.key());
+        const json look = mat::appearance(it.key());
+        REQUIRE(look.is_object());
+        REQUIRE(look["color"].size() == 3);
+        CHECK(look["metallic"].get<double>() >= 0.0);
+        CHECK(look["roughness"].get<double>() <= 1.0);
+    }
+    auto family = [&](const char* name) {
+        INFO("name " << name);
+        const json look = mat::appearance(name);
+        REQUIRE(look.is_object());
+        return look;
+    };
+    auto metal = [](const json& l) { return l["metallic"].get<double>(); };
+    auto rgb = [](const json& l, int k) { return l["color"][k].get<double>(); };
+    // Metals: aluminium bright, steel darker, stainless between, brass/copper warm, all metallic.
+    const json al = family("6061-T6"), st = family("A36"), ss = family("304"),
+               brass = family("C360"), cu = family("C110"), ti = family("Ti-6Al-4V");
+    for (const json& l : {al, st, ss, brass, cu, ti}) CHECK(metal(l) >= 0.8);
+    CHECK(luminance(al) > luminance(ss));
+    CHECK(luminance(ss) > luminance(st));
+    CHECK(rgb(brass, 0) > rgb(brass, 2) + 0.3);  // gold
+    CHECK(rgb(cu, 0) > rgb(cu, 1));              // copper red-orange
+    CHECK(ti["family"] == "titanium");
+    // FR-4 green, carbon fibre near-black satin, LiPo pouch dark, rubber black matte.
+    const json fr4 = family("FR-4"), cf = family("carbon fiber plate"), lipo = family("LiPo"),
+               rubber = family("natural rubber");
+    CHECK(rgb(fr4, 1) > rgb(fr4, 0) + 0.2);
+    CHECK(luminance(cf) < 0.1);
+    CHECK(cf["roughness"].get<double>() < 0.5);
+    CHECK(luminance(family("carbon_fiber_ud")) < 0.1);
+    CHECK(luminance(lipo) < 0.2);
+    CHECK(luminance(rubber) < 0.2);
+    CHECK(rubber["roughness"].get<double>() >= 0.8);
+    // Plastics are dielectric and plausible: nylon off-white, PLA light, ABS dark, TPU black.
+    for (const char* p : {"PLA", "PETG", "ABS", "ASA", "TPU", "nylon", "PEEK", "HDPE"})
+        CHECK(metal(family(p)) == Approx(0.0));
+    CHECK(luminance(family("nylon")) > 0.8);
+    CHECK(luminance(family("PLA")) > 0.8);
+    CHECK(luminance(family("ABS")) < 0.3);
+    CHECK(luminance(family("TPU")) < 0.2);
+    CHECK(family("PETG")["family"] == "petg");
+    // Glass and clear polymers glossy and pale; wood tan.
+    CHECK(family("glass_soda_lime")["family"] == "glass");
+    CHECK(family("glass_soda_lime")["roughness"].get<double>() < 0.1);
+    CHECK(family("polycarbonate")["family"] == "clear_polymer");
+    CHECK(rgb(family("finnish_birch_plywood_9mm_7ply"), 0) > 0.6);
+    // A custom material's label names its family; an unknown label keeps the default look.
+    CHECK(mat::appearance("custom:carbon fibre plate;rho=1.6")["family"] == "carbon_fiber");
+    CHECK(mat::appearance("custom:Mystery widget;rho=1.2").is_null());
+    CHECK(mat::appearance("no such material").is_null());
+    // Subject before ingredient: carbon STEEL is steel, stainless steel is stainless.
+    CHECK(family("steel_1045")["family"] == "steel");
+    CHECK(mat::appearance("custom:carbon steel bracket;rho=7.85")["family"] == "steel");
+    CHECK(mat::appearance("custom:stainless steel shim;rho=7.9")["family"] == "stainless");
+}
+
+TEST_CASE("material appearance: set_material bakes its look; explicit appearance wins; placeholder stays neutral") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    // A new part carries only the template placeholder: neutral default look.
+    {
+        const auto bodies = doc_tessellate_bodies(id);
+        REQUIRE(bodies.size() == 1);
+        CHECK(bodies[0].color[0] == Approx(0.62f));
+    }
+    // The live demo case: a carbon fibre plate rendered steel-blue. Its material now paints it.
+    json resp = doc_apply_ops(id, -1, json::array({{{"op", "set_material"},
+                                                     {"key", "carbon fiber plate"}}}), false);
+    const json cf = chudware::materials::appearance("carbon fiber plate");
+    {
+        const json& b = resp.at("tess").at("bodies").at(0);  // host body list / viewport
+        float c[3] = {b["color"][0].get<float>(), b["color"][1].get<float>(),
+                      b["color"][2].get<float>()};
+        check_look(c, b["metallic"].get<float>(), b["roughness"].get<float>(), cf);
+        const auto bodies = doc_tessellate_bodies(id);  // render_part path
+        REQUIRE(bodies.size() == 1);
+        check_body_look(bodies[0], cf);
+        CHECK_FALSE(resp.at("tree").contains("appearances"));  // derived, not stored
+    }
+    // A custom material whose label names a family looks like it too.
+    doc_apply_ops(id, -1, json::array({{{"op", "set_material"},
+                                        {"key", "custom:FR4 pcb stand-in;rho=1.85"}}}), false);
+    check_body_look(doc_tessellate_bodies(id).at(0), chudware::materials::appearance("FR-4"));
+    // An explicit appearance beats the material and survives a later material change.
+    set_appearance(id, json{{"color", json::array({0.9, 0.1, 0.1})}});
+    doc_apply_ops(id, -1, json::array({{{"op", "set_material"}, {"key", "brass_c360"}}}), false);
+    {
+        const auto bodies = doc_tessellate_bodies(id);
+        CHECK(bodies[0].color[0] == Approx(0.9f));
+        CHECK(bodies[0].color[1] == Approx(0.1f));
+    }
+    // Clearing it returns the body to its material's look.
+    set_appearance(id, json{{"color", nullptr}});
+    check_body_look(doc_tessellate_bodies(id).at(0), chudware::materials::appearance("C360"));
+    // A per-body override paints only that body.
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Second"}, {"params", {
+            {"length", 10}, {"width", 10}, {"height", 10}, {"at", {60, 0, 0}}, {"mode", "new"}}}}}},
+        {{"op", "set_material"}, {"key", "FR-4"}, {"id", "b2"}},
+    }), false);
+    const auto two = doc_tessellate_bodies(id);
+    REQUIRE(two.size() == 2);
+    check_body_look(two[0], chudware::materials::appearance("C360"));
+    check_body_look(two[1], chudware::materials::appearance("FR-4"));
+    // The saved file reopens with the same looks.
+    AppearanceFiles files(id);
+    const auto path = files.dir / "materials.step+";
+    doc_save(id, path.string());
+    const std::string reopened = doc_open(path.string()).at("doc_id");
+    const auto again = doc_tessellate_bodies(reopened);
+    REQUIRE(again.size() == 2);
+    check_body_look(again[1], chudware::materials::appearance("FR-4"));
+}
+
+TEST_CASE("assembly material: a component material weighs and paints a plain STEP stand-in") {
+    using namespace chudware::doc;
+    // Live demo: a LiPo modelled as a STEP stand-in carried no material, so the drone rollup
+    // weighed it as 7.85 g/cm^3 steel, and set_material on the assembly answered ok but changed
+    // nothing. Now: the stand-in is unweighed until it has a material, the assembly refuses a
+    // material of its own, and a component material resolves the registry density and look.
+    const std::string part = make_box_doc();  // 40 x 24 x 12 mm = 11.52 cm^3
+    AppearanceFiles files(part);
+    const auto step = files.dir / "lipo.step";
+    doc_export_step(part, step.string());
+    doc_apply_ops(part, -1, json::array({{{"op", "set_material"}, {"key", "FR-4"}}}), false);
+    const auto pcb = files.dir / "pcb.step+";
+    doc_save(part, pcb.string());
+    const std::string asmid = doc_new("assembly", "Drone").at("doc_id");
+    doc_apply_ops(asmid, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", pcb.string()}}}, {"fixed", true}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", step.string()}}}, {"fixed", true},
+         {"transform", {1, 0, 0, 50, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}},
+    }), false);
+    const double v_cm3 = 40.0 * 24.0 * 12.0 * 1e-3;
+
+    // Legacy default (the GUI): the stand-in still reads as steel, flagged `default`.
+    json legacy = doc_eval_mass(asmid, 0);
+    CHECK(legacy.at("mass_g").get<double>() == Approx(v_cm3 * (1.89 + 7.85)).epsilon(1e-6));
+    // measure_part's mode: no invented density — the stand-in is unweighed and named.
+    json m = doc_eval_mass(asmid, 0, std::nullopt, false);
+    CHECK(m.at("mass_g").get<double>() == Approx(v_cm3 * 1.89).epsilon(1e-6));
+    CHECK(m.at("volume_mm3").get<double>() == Approx(2 * v_cm3 * 1000.0).epsilon(1e-6));
+    CHECK(m.at("mass_complete") == false);
+    REQUIRE(m.at("unweighed").size() == 1);
+    CHECK(m["unweighed"][0]["component"]["name"] == "lipo");
+    CHECK(m["bodies"][1]["weighed"] == false);
+    CHECK(m["bodies"][1]["mass_g"].is_null());
+    CHECK(m["bodies"][1]["material"]["source"] == "none");
+    CHECK(m["bodies"][0]["material"]["key"] == "FR-4");
+
+    // An assembly has no material of its own: refused, naming the components.
+    CHECK_THROWS_WITH_AS(doc_apply_ops(asmid, -1, json::array({{{"op", "set_material"},
+                                                                {"key", "LiPo"}}}), false),
+                         doctest::Contains("needs id:<component id>"), OpError);
+    CHECK_THROWS_WITH_AS(doc_apply_ops(asmid, -1, json::array({{{"op", "set_material"},
+                                                                {"key", "LiPo"}, {"id", "k9"}}}),
+                                       false),
+                         doctest::Contains("no component 'k9'"), OpError);
+    // A component material resolves the alias to the registry density and paints the stand-in.
+    json r = doc_apply_ops(asmid, -1, json::array({{{"op", "set_material"},
+                                                     {"key", "lipo battery"}, {"id", "k2"}}}), false);
+    CHECK(r.at("tree").at("components").at(1).at("material").at("key") == "lipo battery");
+    m = doc_eval_mass(asmid, 0, std::nullopt, false);
+    CHECK_FALSE(m.contains("unweighed"));
+    CHECK(m.at("mass_g").get<double>() == Approx(v_cm3 * (1.89 + 1.95)).epsilon(1e-6));
+    CHECK(m["bodies"][1]["material"]["key"] == "lipo battery");
+    CHECK(m["bodies"][1]["material"]["source"] == "component_material");
+    const auto bodies = doc_tessellate_bodies(asmid);
+    REQUIRE(bodies.size() == 2);
+    const json fr4 = chudware::materials::appearance("FR-4");
+    const json lipo = chudware::materials::appearance("LiPo");
+    REQUIRE_FALSE(bodies[0].appearance_regions.empty());
+    REQUIRE_FALSE(bodies[1].appearance_regions.empty());
+    for (const auto& region : bodies[0].appearance_regions)
+        check_look(region.color, region.metallic, region.roughness, fr4);
+    for (const auto& region : bodies[1].appearance_regions)
+        check_look(region.color, region.metallic, region.roughness, lipo);
+    // Clearing the component material returns it to unweighed.
+    doc_apply_ops(asmid, -1, json::array({{{"op", "set_material"}, {"key", nullptr},
+                                           {"id", "k2"}}}), false);
+    m = doc_eval_mass(asmid, 0, std::nullopt, false);
+    CHECK(m.at("mass_complete") == false);
 }

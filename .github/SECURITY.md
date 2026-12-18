@@ -3,8 +3,8 @@
 ## Reporting a vulnerability
 
 Please report security issues privately through GitHub private vulnerability reporting:
-open <https://github.com/Hunter-124/Chudware/security> and choose **Report a vulnerability**
-(direct link: <https://github.com/Hunter-124/Chudware/security/advisories/new>).
+open <https://github.com/Chudware-Foundation/Chudware/security> and choose **Report a vulnerability**
+(direct link: <https://github.com/Chudware-Foundation/Chudware/security/advisories/new>).
 
 Do not open a public issue, pull request, or discussion for a suspected vulnerability.
 

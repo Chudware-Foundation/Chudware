@@ -86,10 +86,15 @@ std::shared_ptr<const AssemblyLiveSources> AssemblySourceScope::current() {
 }
 
 std::size_t idle_component_cache_budget() {
+    // Three caches draw on this (component loads, parsed sources, assembly meshes),
+    // so together they keep at most 384 MiB of idle components: a sixteenth of the
+    // memory budget each, from 32 to 128 MiB. A share of the budget alone let them
+    // hold 2-3 GB on a 32 GB machine; under memory pressure they keep nothing idle.
     constexpr std::uint64_t kMiB = 1024 * 1024;
+    if (governor::low_memory_now()) return 0;
     const std::uint64_t host = governor::budget_bytes();
-    if (host == std::numeric_limits<std::uint64_t>::max()) return 256 * kMiB;
-    return static_cast<std::size_t>(std::max<std::uint64_t>(64 * kMiB, host / 16));
+    if (host == std::numeric_limits<std::uint64_t>::max()) return 128 * kMiB;
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(host / 16, 32 * kMiB, 128 * kMiB));
 }
 
 static std::shared_ptr<const AssemblyLiveSource> current_assembly_source(const std::string& path) {
@@ -1436,6 +1441,140 @@ std::optional<int> same_sid_mate_ref(const json& selector,
     return std::nullopt;
 }
 
+// The largest relative area change a same-SID planar or cylindrical face may show
+// and still be accepted as the referenced face. A blend or chamfer on an adjacent
+// edge trims the face boundary by a few percent; anything larger needs review.
+constexpr double kMateDriftFraction = 0.10;
+
+// A same-SID face whose fingerprint drifted. The SID hashes only the 0.1 mm centroid
+// bin, surface type, radius and bore/boss sense, so on its own it does not prove
+// correspondence. Accept the drift only when that SID names exactly one distinct
+// current face, the geometry the mate reads from it is unchanged (the plane, or the
+// cylinder axis line and radius), and its area moved by at most kMateDriftFraction.
+// A same-SID face that fails these tests sets `review`; it is never remapped.
+// Anything else (a missing or shared SID, edges, other surfaces) returns nullopt
+// with `review` empty and keeps the exact rules above.
+std::optional<int> drifted_sid_mate_ref(const json& selector,
+                                        const std::vector<TopoInfo>& infos,
+                                        const std::vector<TopoDS_Shape>& shapes,
+                                        std::string& review, json& drift) {
+    const auto sid = selector.find("sid");
+    if (selector.value("kind", std::string()) != "face" || sid == selector.end() ||
+        !sid->is_string() || sid->get_ref<const std::string&>().empty())
+        return std::nullopt;
+    std::optional<int> match;
+    for (std::size_t i = 0; i < infos.size(); ++i) {
+        if (selector_sid(infos[i]) != sid->get_ref<const std::string&>()) continue;
+        if (match) {
+            if (i < shapes.size() && static_cast<std::size_t>(*match) < shapes.size() &&
+                shapes[i].IsSame(shapes[*match])) continue;
+            return std::nullopt;
+        }
+        match = static_cast<int>(i);
+    }
+    if (!match) return std::nullopt;
+    const TopoInfo& info = infos[*match];
+    const std::string surf = info.surf.value_or(std::string());
+    if ((surf != "plane" && surf != "cylinder") ||
+        selector.value("surf", std::string()) != surf || !info.measure)
+        return std::nullopt;
+    auto stored_vec = [&](const char* key) -> std::optional<Eigen::Vector3d> {
+        const auto it = selector.find(key);
+        if (it == selector.end() || !it->is_array() || it->size() != 3 ||
+            !(*it)[0].is_number() || !(*it)[1].is_number() || !(*it)[2].is_number())
+            return std::nullopt;
+        return Eigen::Vector3d((*it)[0].get<double>(), (*it)[1].get<double>(),
+                               (*it)[2].get<double>());
+    };
+    const auto centroid = stored_vec("centroid");
+    const auto saved = selector.find("area_or_len");
+    if (!centroid || saved == selector.end() || !saved->is_number()) return std::nullopt;
+    const std::string label = "SID '" + sid->get<std::string>() + "' still names one " + surf +
+                              " face, but its ";
+    // Stored vectors are rounded to 1e-6 per coordinate.
+    constexpr double kPosTol = 2e-6;
+    auto same_dir = [](const Eigen::Vector3d& a, const Eigen::Vector3d& b, bool signed_dir) {
+        if (a.norm() < 1e-12 || b.norm() < 1e-12) return false;
+        const double dot = a.normalized().dot(b.normalized());
+        return (signed_dir ? dot : std::abs(dot)) > 1.0 - 1e-8;
+    };
+    if (surf == "plane") {
+        const auto normal = stored_vec("normal");
+        if (!normal || !info.rep_dir) return std::nullopt;
+        if (!same_dir(*normal, *info.rep_dir, true)) {
+            review = label + "normal turned";
+            return std::nullopt;
+        }
+        const double offset = normal->normalized().dot(info.centroid - *centroid);
+        if (std::abs(offset) > kPosTol) {
+            review = label + "plane moved " + std::to_string(offset) + " mm along its normal";
+            return std::nullopt;
+        }
+    } else {
+        const auto axis = stored_vec("axis");
+        const auto point = stored_vec("axis_point");
+        const auto radius = selector.find("radius");
+        if (!axis || !point || radius == selector.end() || !radius->is_number() ||
+            !info.axis || !info.axis_point || !info.radius) return std::nullopt;
+        if (std::abs(radius->get<double>() - *info.radius) > kPosTol) {
+            review = label + "radius changed " + std::to_string(radius->get<double>()) +
+                     " -> " + std::to_string(*info.radius) + " mm";
+            return std::nullopt;
+        }
+        const Eigen::Vector3d d = axis->normalized();
+        const Eigen::Vector3d off = *info.axis_point - *point;
+        if (!same_dir(*axis, *info.axis, false) || (off - d * off.dot(d)).norm() > kPosTol) {
+            review = label + "axis line moved";
+            return std::nullopt;
+        }
+    }
+    const double before = saved->get<double>();
+    const double now = *info.measure;
+    const double relative = std::abs(now - before) / std::max(std::abs(before), 1e-9);
+    if (relative > kMateDriftFraction) {
+        char text[160];
+        std::snprintf(text, sizeof(text), "area changed %.6g -> %.6g mm2 (%+.1f%%), more than "
+                      "the %.0f%% a nearby blend or chamfer explains", before, now,
+                      100.0 * (now - before) / std::max(std::abs(before), 1e-9),
+                      100.0 * kMateDriftFraction);
+        review = label + text;
+        return std::nullopt;
+    }
+    drift = {{"sid", *sid}, {"surf", surf},
+             {"area_or_len", {{"stored", before}, {"current", now}}},
+             {"relative_change", relative},
+             {"centroid_shift_mm", (info.centroid - *centroid).norm()}};
+    return match;
+}
+
+// `selector` with its geometric fingerprint replaced by the current face's, so the
+// next resolve matches it exactly. The source-history signature is renewed with it.
+json refreshed_mate_selector(const json& selector, const TopoInfo& info,
+                             const LoadedComponent& lc) {
+    json out = selector;
+    json current = make_selector(info);
+    for (auto it = current.begin(); it != current.end(); ++it) {
+        if (it.key() == "owner_feature" && it->is_null()) continue;
+        out[it.key()] = it.value();
+    }
+    for (const char* key : {"major_radius", "minor_radius", "torus_axis", "torus_center"})
+        if (!current.contains(key)) out.erase(key);
+    if (out.contains("_mate_source_state")) {
+        const json* source = lc.source_document.get();
+        if (source && source->value("schema", std::string()) == "aicad.part/1" &&
+            source->contains("features") && (*source)["features"].is_array()) {
+            json features = json::array();
+            for (const auto& feature : (*source)["features"])
+                features.push_back(mate_signature(feature));
+            out["_mate_source_state"] = {{"context", mate_context_signature(*source)},
+                                         {"features", std::move(features)}};
+        } else {
+            out.erase("_mate_source_state");
+        }
+    }
+    return out;
+}
+
 // An incremental rebuild may retain the very same OCCT subshape even when an
 // unrelated earlier feature changed. Compare against the verified prior source
 // snapshot rather than inferring identity from a nearest geometric score.
@@ -1506,8 +1645,11 @@ std::string mate_ref_candidates(const json& selector, const LoadedComponent& lc)
 
 // Resolve a selector against a component's LOCAL geometry into a MateGeom (port of
 // assembly.py::_selector_to_mategeom). Returns false (out-param unset) on a dangle.
+// A ref accepted on drift sets `drift` (see drifted_sid_mate_ref) and `refreshed`.
+// A same-SID face changed past a drift fails with a reason starting "needs review: ".
 bool selector_to_mategeom(const json& selector, const LoadedComponent& lc,
-                          chudware::mate::MateGeom& out, std::string& failure) {
+                          chudware::mate::MateGeom& out, std::string& failure,
+                          json* drift = nullptr, json* refreshed = nullptr) {
     auto fail = [&](const std::string& why) {
         failure = why;
         return false;
@@ -1523,8 +1665,19 @@ bool selector_to_mategeom(const json& selector, const LoadedComponent& lc,
     if (!matched || !mate_source_provenance(selector, lc)) {
         std::string sid_failure;
         const auto exact = same_sid_mate_ref(selector, *infos, *shapes, sid_failure);
+        std::string review;
+        json drifted;
+        std::optional<int> drift_match;
+        if (!exact && !matched)
+            drift_match = drifted_sid_mate_ref(selector, *infos, *shapes, review, drifted);
         if (exact) {
             matched = exact;
+        } else if (drift_match) {
+            matched = drift_match;
+            if (drift) *drift = std::move(drifted);
+            if (refreshed) *refreshed = refreshed_mate_selector(selector, (*infos)[*drift_match], lc);
+        } else if (!review.empty()) {
+            return fail("needs review: " + review);
         } else if (!matched || !mate_preserved_subshape(selector, lc, (*shapes)[*matched])) {
             if (!matched) {
                 std::string fingerprint_failure;
@@ -1934,32 +2087,35 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
                 if (needed != mate_components.end())
                     mate_paths[p].insert(needed->second.begin(), needed->second.end());
             }
-            const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
             std::vector<std::shared_ptr<const LoadedComponent>> pins(paths.size());
             std::vector<std::exception_ptr> errors(paths.size());
-            const std::size_t n_workers = std::min<std::size_t>(paths.size(), hw);
+            const std::size_t n_workers = std::min<std::size_t>(paths.size(), governor::solver_threads());
             std::atomic<std::size_t> next{0};
-            std::vector<std::thread> pool;
-            pool.reserve(n_workers);
             const bool recomputing_cache = native_policy::recomputing_cache;
             const auto source_snapshots = AssemblySourceScope::current();
-            for (std::size_t w = 0; w < n_workers; ++w)
-                pool.emplace_back([&]() {
-                    AssemblySourceScope source_scope(source_snapshots);
-                    std::optional<native_policy::CacheRecomputeScope> verification_scope;
-                    if (recomputing_cache) verification_scope.emplace();
-                    for (std::size_t i = next.fetch_add(1); i < paths.size();
-                         i = next.fetch_add(1)) {
-                        try {
-                            auto component = load_component(paths[i], base_dir);
-                            const auto needed = mate_paths.find(paths[i]);
-                            if (needed != mate_paths.end())
-                                for (const auto& kind : needed->second)
-                                    ensure_component_topology(*component, kind);
-                            pins[i] = std::move(component);
-                        } catch (...) { errors[i] = std::current_exception(); }
-                    }
-                });
+            auto load_paths = [&] {
+                AssemblySourceScope source_scope(source_snapshots);
+                std::optional<native_policy::CacheRecomputeScope> verification_scope;
+                if (recomputing_cache) verification_scope.emplace();
+                for (std::size_t i = next.fetch_add(1); i < paths.size(); i = next.fetch_add(1)) {
+                    try {
+                        auto component = load_component(paths[i], base_dir);
+                        const auto needed = mate_paths.find(paths[i]);
+                        if (needed != mate_paths.end())
+                            for (const auto& kind : needed->second)
+                                ensure_component_topology(*component, kind);
+                        pins[i] = std::move(component);
+                    } catch (...) { errors[i] = std::current_exception(); }
+                }
+            };
+            std::vector<std::thread> pool;
+            try {
+                for (std::size_t w = 1; w < n_workers; ++w) pool.emplace_back(load_paths);
+            } catch (...) {
+                // A thread or memory limit can stop a partial launch. The caller
+                // drains the same queue, then joins every worker that did start.
+            }
+            load_paths();
             for (std::thread& t : pool) t.join();
             for (std::size_t i = 0; i < paths.size(); ++i) {
                 if (pins[i]) prefetched.emplace(paths[i], std::move(pins[i]));
@@ -2007,6 +2163,8 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
     std::map<std::string, std::vector<std::string>> dangling;  // mate_id -> refs[i] strings
     // mate_id -> (ref index, named reason) for each dangling ref
     std::map<std::string, std::vector<std::pair<int, std::string>>> dangling_why;
+    std::map<std::string, json> mate_drift;  // mate_id -> reference_drift rows
+    std::set<std::string> needs_review;
     for (const json& mate : mates) {
         if (mate.value("suppressed", false)) continue;
         const std::string mid = mate.value("id", std::string());
@@ -2026,12 +2184,28 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
             }
             chudware::mate::MateGeom geom;
             std::string failure;
-            if (!selector_to_mategeom(sel_obj, *lit->second, geom, failure)) {
+            json drift, refreshed;
+            if (!selector_to_mategeom(sel_obj, *lit->second, geom, failure, &drift, &refreshed)) {
                 dangling[mid].push_back("refs[" + std::to_string(i) + "]");
+                static const std::string kReview = "needs review: ";
+                if (failure.compare(0, kReview.size(), kReview) == 0) {
+                    needs_review.insert(mid);
+                    dangling_why[mid].emplace_back(
+                        i, "refs[" + std::to_string(i) + "] on component '" + cid +
+                               "' " + failure + ". Check it is still the intended face, "
+                               "then re-issue the ref with asm_edit_mate.");
+                    continue;
+                }
                 dangling_why[mid].emplace_back(i, dangling_ref_reason(ref, i, true) +
                                                    " Failed check: " + failure + "." +
                                                    mate_ref_candidates(sel_obj, *lit->second));
                 continue;
+            }
+            if (drift.is_object()) {
+                drift["ref"] = i;
+                drift["component"] = cid;
+                mate_drift[mid].push_back(std::move(drift));
+                res.refreshed_selectors[mid][i] = std::move(refreshed);
             }
             resolved_geometry[{mid, i}] = geom;
             res.mate_geometry[mid].push_back(AsmMateRefGeom{i, cid, geom});
@@ -2075,6 +2249,19 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
         body.transform = xform;
         body.appearance_regions = lit->second->appearance_regions;
         body.body_material_keys = lit->second->body_material_keys;
+        // A component material (set_material id:<component>, doc_ops §40) replaces whatever its
+        // source carries for every body: the stand-in for a plain STEP / mesh that has none,
+        // or a deliberate assembly-level identity. Its default look comes with it.
+        const std::string override_key =
+            comp.contains("material") && comp["material"].is_object() &&
+                    comp["material"].contains("key") && comp["material"]["key"].is_string()
+                ? comp["material"]["key"].get<std::string>() : std::string();
+        if (!override_key.empty()) {
+            std::fill(body.body_material_keys.begin(), body.body_material_keys.end(), override_key);
+            for (auto& appearance : body.appearance_regions)
+                apply_material_appearance(override_key, appearance.color, appearance.metallic,
+                                          appearance.roughness);
+        }
         body.mesh_key = lit->second->content_key;
         body.body_mesh_keys = lit->second->body_mesh_keys;
         for (auto& appearance : body.appearance_regions)
@@ -2109,6 +2296,9 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
         st.reason = m.reason;
         auto rit = mate_residual.find(m.mate_id);
         if (rit != mate_residual.end()) st.residual = rit->second;
+        if (auto drift = mate_drift.find(m.mate_id); drift != mate_drift.end())
+            st.reference_drift = drift->second;
+        st.needs_review = needs_review.count(m.mate_id) > 0;
         auto dit = dangling.find(m.mate_id);
         if (dit != dangling.end()) {
             // Prefer source-frame candidate diagnostics over the solver's generic reason.
@@ -2123,16 +2313,37 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
 
     res.dof = solve_res.dof;
     res.over_defined = solve_res.over_defined;
-    res.converged = solve_res.converged &&
+    std::set<std::string> failed_components;
+    for (const AsmComponentStatus& cs : res.component_status)
+        if (!cs.ok) failed_components.insert(cs.id);
+    if (!failed_components.empty())
+        for (AsmMateStatus& st : res.mate_status) {
+            if (st.status != "unresolved") continue;
+            for (const json& mate : mates) {
+                if (!mate.is_object() || mate.value("id", std::string()) != st.id ||
+                    !mate.contains("refs") || !mate["refs"].is_array())
+                    continue;
+                for (const json& ref : mate["refs"])
+                    if (ref.is_object() &&
+                        failed_components.count(ref.value("component", std::string())))
+                        st.on_failed_component = true;
+            }
+        }
+    // The mate solver's own `converged` also fails on an unresolved mate; judge those
+    // here, so one unresolved only through a failed component does not count.
+    res.converged = solve_res.solved &&
+        std::none_of(res.mate_status.begin(), res.mate_status.end(),
+                     [](const AsmMateStatus& st) {
+                         return st.status == "conflicting" || st.status == "unsatisfied" ||
+                                (st.status == "unresolved" && !st.on_failed_component);
+                     });
+    res.complete =
         std::all_of(res.component_status.begin(), res.component_status.end(),
                     [](const AsmComponentStatus& st) { return st.ok; }) &&
         std::all_of(res.feature_status.begin(), res.feature_status.end(),
                     [](const FeatureStatus& st) { return st.ok; }) &&
         std::none_of(res.mate_status.begin(), res.mate_status.end(),
-                     [](const AsmMateStatus& st) {
-                         return st.status == "unresolved" || st.status == "conflicting" ||
-                                st.status == "unsatisfied";
-                     });
+                     [](const AsmMateStatus& st) { return st.status == "unresolved"; });
     res.max_residual = solve_res.residuals.empty() ? solve_res.max_residual
                                                    : solve_res.residuals.front().max_abs;
     res.tolerance = solve_res.tolerance;
@@ -2188,13 +2399,18 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
         fp.push_back(row->second);
     };
     auto append_components = [&](const json& assembly, const std::string& directory) {
+        // Resolving a moved relative source may probe several folders. Share
+        // that result only within this assembly and this source directory.
+        std::map<std::string, std::string> resolved;
         if (assembly.contains("components") && assembly["components"].is_array())
         for (const json& c : assembly["components"]) {
             if (c.value("suppressed", false)) continue;
             const std::string path = c.contains("source") && c["source"].is_object()
                                          ? c["source"].value("path", std::string())
                                          : std::string();
-            append_path(path.empty() ? path : resolve_source_path(path, directory));
+            auto [it, fresh] = resolved.try_emplace(path);
+            if (fresh && !path.empty()) it->second = resolve_source_path(path, directory);
+            append_path(it->second);
         }
         for (const auto& path : external_import_paths(assembly))
             append_path(resolve_source_path(path, {}));
@@ -2211,21 +2427,21 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
     struct Identity { bool read = false; json doc_hash; bool live_unsaved = false; };
     std::map<std::string, Identity> identities;
     for (size_t i = 0; i < fp.size(); ++i) {
-        if (fp[i].at("path") == "") continue;
-        // Rows are generated above from already validated, resolved paths, not
-        // document-authored references. Reconstruct their OS path without passing
-        // an absolute internal path back through the rooted reference policy.
-        const auto file = (root / std::filesystem::u8path(fp[i].at("path").get<std::string>()))
-                              .lexically_normal();
-        const auto path = native_policy::path_utf8(file);
-        const std::string low = lower(path);
-        if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) continue;
-        auto [known, fresh] = identities.try_emplace(path);
+        const auto& stored = fp[i].at("path").get_ref<const std::string&>();
+        if (stored.empty()) continue;
+        auto [known, fresh] = identities.try_emplace(stored);
         if (!fresh) {
             if (known->second.read) fp[i]["doc_hash"] = known->second.doc_hash;
             if (known->second.live_unsaved) fp[i]["live_unsaved"] = true;
             continue;
         }
+        // Rows are generated above from already validated, resolved paths, not
+        // document-authored references. Reconstruct their OS path without passing
+        // an absolute internal path back through the rooted reference policy.
+        const auto file = (root / std::filesystem::u8path(stored)).lexically_normal();
+        const auto path = native_policy::path_utf8(file);
+        const std::string low = lower(path);
+        if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) continue;
         std::error_code ec;
         const auto canonical = std::filesystem::weakly_canonical(file, ec);
         const std::string identity = ec ? path : native_policy::path_utf8(canonical);

@@ -206,3 +206,27 @@ Save As to a different target is permitted. PCB recovery metadata also retains
 and optional `doc_id` for project library context; a matching hit includes its
 definition. Inline `ecad_update_from_sch` accepts `board_doc_id` for project library
 context. Recovery metadata's optional `recovery_dir` is described above.
+
+`ecad_autoroute` routes a copy of the board outside the ECAD lock, so other
+documents stay editable meanwhile. A second call on a board that is still being
+routed fails with `busy`; a board edited during the route fails with
+`stale_revision`. `opts.time_budget_s` (default 60) bounds the run, and
+`opts.power_width` (default 0.4 mm) widens power nets where the track fits. The
+report adds `failed_detail` (`[{net, airwires, code, reason}]`, code one of
+`pad_unreachable`, `blocked`, `congested`, `placement`, `time_budget`),
+`pour_stitches`, `power_nets`, `elapsed_s` and `timed_out`.
+
+## 7. Working without KiCad — contract revision v3
+
+Additive; no earlier method changes shape incompatibly. KiCad stays the cross-check where it
+is installed; where it is not (the web app, a fresh install), the board work completes natively.
+
+| method | params → result |
+|---|---|
+| `ecad_fill_zones` | Unchanged shape. A board with KiCad zones is filled by KiCad when `kicad-cli` is found, else by the native filler, with a warning saying so. `fill_summary.filler` is `"kicad"` or `"native"`. |
+| `ecad_to_3d` | `opts.engine`: `"auto"` (default: KiCad's STEP when KiCad is found and the board is saved, else native), `"native"` or `"kicad"` (an error without KiCad). The result adds `engine` and `warnings`; a native build adds `bodies:[{name, kind:"board"\|"component"}]` (board first, then components by reference) and `thickness`, and the part's bodies are coloured. Without a saved board, `path`/`opts.path` is required (`needs_path`). |
+| `ecad_route_connection` | `{doc_id \| board, request:{net, from:{footprint, pad}, to:{footprint, pad}, layer, to_layer?, width, allow_vias?, via_at?}}` → `{ok, mode:"straight"\|"routed"\|"manual"\|"none", segments:[{layer, p1, p2}], vias:[{at, diameter, drill}], blockers:[{item, kind, description, net, layer, at, gap, required}], width, message}`. Pure: plans one clearance-respecting pad-to-pad route against other nets' pads, tracks and vias, the board edge and hole spacing (pours excluded); the caller applies it as `pcb_add_track` / `pcb_add_via` ops. |
+
+MCP `ecad_run_drc` and `ecad_run_erc` fall back to the native checks of the compile field
+when `ecad_kicad_check` reports `kicad_unavailable`, and report `source:"native"` (KiCad results
+report `source:"kicad-cli"`). KiCad-only exports name the native alternative in their error.

@@ -78,7 +78,7 @@ RUN python3 web/deploy/container/stage.py wasm-notices /src/host/build-wasm /out
 FROM ${FEDORA_IMAGE} AS runtime-base
 RUN dnf -y install --setopt=install_weak_deps=False \
         python3 python3.13 bubblewrap ca-certificates tar gzip \
-        ngspice mesa-libGL mesa-libEGL mesa-dri-drivers libX11 libXrender libXext \
+        ngspice ffmpeg-free mesa-libGL mesa-libEGL mesa-dri-drivers libX11 libXrender libXext \
     && dnf clean all
 
 FROM runtime-base AS python-runtime

@@ -467,8 +467,11 @@ nlohmann::json doc_weld_cut_list(const std::string& doc_id);
 // returns the {is_surface, area_mm2, ...} report. Throws OpError on no bodies / a bad body_id.
 // density_g_cm3 nullopt = each body's applied material (body override, document material,
 // assembly component material), 7.85 steel only where none resolves; a value overrides all.
+// weigh_unknown=false leaves a body without a density unweighed instead (mass_complete:false,
+// `unweighed` lists it) — what measure_part asks for, so no rollup invents steel.
 nlohmann::json doc_eval_mass(const std::string& doc_id, int body_id,
-                             std::optional<double> density_g_cm3 = std::nullopt);
+                             std::optional<double> density_g_cm3 = std::nullopt,
+                             bool weigh_unknown = true);
 
 // Evaluate — least-squares CYLINDER AXIS of the body's surface near a world point: the
 // mating primitive for merging independently sourced CAD, where the imported body has no
@@ -721,7 +724,8 @@ nlohmann::json doc_export_estimate(const std::string& doc_id, double lin_deflect
 // `body_select` may carry `keep_bodies` / `exclude_bodies` (arrays of 1-based body
 // ordinals or body-name strings); they are copied verbatim onto the import feature's
 // params, where the compiler's sub-selection filter reads them. Editing those params
-// later (edit_feature) re-filters on the next recompute.
+// later (edit_feature) re-filters on the next recompute. A `with_exact: false` key omits the
+// `exact` B-rep statistics from the reply, as on doc_apply_ops.
 nlohmann::json doc_import_file(const std::string& path, const std::string& into,
                                bool as_solid, const std::string& fmt,
                                const nlohmann::json& body_select = nlohmann::json::object());
@@ -774,12 +778,14 @@ nlohmann::json doc_save(const std::string& doc_id, const std::string& path,
 // `display_quality` ("draft"|"standard"|"fine"; empty = engine default) opens the session
 // at that display tier, so a cache saved at the caller's tier hits instead of being
 // re-tiered (a full re-solve) right after the open. The response echoes "display_quality".
+// `with_exact` false omits the `exact` B-rep statistics from the reply, as on doc_apply_ops.
 nlohmann::json doc_open(const std::string& path, bool as_solid = false,
                         bool detach_path = false, bool recovered = false,
                         bool reuse_open = false,
                         const std::string& recovery_original_path = {},
                         const nlohmann::json& recovery_base_stamp = nullptr,
-                        const std::string& display_quality = {});
+                        const std::string& display_quality = {},
+                        bool with_exact = true);
 // Replace the bound document in place from disk, advancing its revision. Optional
 // revision guards protect a snapshot followed by system-initiated reload.
 nlohmann::json doc_reload(const std::string& doc_id, long expected_revision = -1,

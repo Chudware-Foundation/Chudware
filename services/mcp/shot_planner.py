@@ -222,18 +222,31 @@ def hull_points(pos, n_dirs: int = _HULL_DIRS):
     if P.shape[0] <= n_dirs:
         return P
     # The icosphere holds every direction's antipode, so maxima alone cover both extremes.
-    D = np.asarray(icosphere_dirs(n_dirs), dtype=np.float32).T
-    Q = (P - P.mean(axis=0)).astype(np.float32)
-    best = np.full(D.shape[1], -np.inf, dtype=np.float32)
-    arg = np.zeros(D.shape[1], dtype=np.int64)
-    cols = np.arange(D.shape[1])
-    for lo in range(0, Q.shape[0], 4096):
-        proj = Q[lo:lo + 4096] @ D
-        k = proj.argmax(axis=0)
-        v = proj[k, cols]
-        better = v > best
-        best[better] = v[better]
-        arg[better] = k[better] + lo
+    dirs = np.asarray(icosphere_dirs(n_dirs), dtype=np.float32)
+    positive, negative = np.maximum(dirs, 0), np.minimum(dirs, 0)
+    center = P.mean(axis=0)
+    best = np.full(len(dirs), -np.inf, dtype=np.float32)
+    arg = np.zeros(len(dirs), dtype=np.int64)
+    # Neighbouring mesh vertices usually occupy a small part of the model.
+    # A block can win only directions where its enclosing box can beat the
+    # current extreme. Pad both three-term dot products for float32 rounding.
+    eps = 12 * np.finfo(np.float32).eps
+    for lo in range(0, len(P), 4096):
+        points = (P[lo:lo + 4096] - center).astype(np.float32)
+        lower, upper = points.min(axis=0), points.max(axis=0)
+        bound = positive @ upper + negative @ lower
+        pad = eps * max(abs(lower.min()), abs(upper.max()))
+        candidates = np.flatnonzero(bound + pad >= best)
+        # Contiguous reductions and small products keep scratch bounded even
+        # when every bounding box spans the entire part (e.g. shuffled STL).
+        for start in range(0, len(candidates), 32):
+            ids = candidates[start:start + 32]
+            proj = dirs[ids] @ points.T
+            k = proj.argmax(axis=1)
+            v = proj[np.arange(len(ids)), k]
+            better = v > best[ids]  # keep the first vertex on an exact tie
+            best[ids[better]] = v[better]
+            arg[ids[better]] = k[better] + lo
     return P[np.unique(arg)]
 
 
@@ -442,11 +455,6 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
                                    int(fr["face_id"])), -1)
                      for fr in mesh["faces"]] or [-1], dtype=np.int64)
     tri_face = mesh["tri_face"]
-    ok = tri_face >= 0
-    vid = mesh["idx"][ok].reshape(-1)
-    fid = mf[np.repeat(tri_face[ok], 3)]
-    keep = fid >= 0
-    vid, fid = vid[keep], fid[keep]
 
     out: list = [[] for _ in edges]
     owner_edge: list = []        # engine edge index of each polyline that has one
@@ -467,7 +475,9 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
     # same equivalence as comparing np.round(p, 4)): lexsort the mesh vertices and the edge
     # points together, then number the runs.
     n_verts = len(mesh["pos"])
-    grid = np.rint(np.concatenate([mesh["pos"], *polylines]) * 1e4)
+    grid = np.concatenate([mesh["pos"], *polylines])
+    grid *= 1e4
+    np.rint(grid, out=grid)
     order = np.lexsort((grid[:, 2], grid[:, 1], grid[:, 0]))
     sorted_grid = grid[order]
     run_start = np.empty(len(order), dtype=bool)
@@ -475,31 +485,73 @@ def _edge_faces(doc_id: str, metrics: dict, *, mesh=None) -> Optional[list]:
     np.any(sorted_grid[1:] != sorted_grid[:-1], axis=1, out=run_start[1:])
     point = np.empty(len(order), dtype=np.int64)
     point[order] = np.cumsum(run_start) - 1
+    del grid, order, sorted_grid, run_start
     vert_point, edge_point = point[:n_verts], point[n_verts:]
 
-    # (position, face) incidences, only at positions some edge polyline visits.
+    # Filter on edge positions before expanding face IDs. A finely
+    # tessellated surface can have millions of irrelevant interior vertices.
     visited = np.zeros(int(point.max()) + 1, dtype=bool)
     visited[edge_point] = True
-    at_point = vert_point[vid]
-    chosen = visited[at_point]
-    incidence = np.unique(at_point[chosen] * n_faces + fid[chosen])
+    blocks = []
+    chunk = 1 << 16
+    for lo in range(0, len(tri_face), chunk):
+        owner = tri_face[lo:lo + chunk]
+        valid = owner >= 0
+        if not valid.any():
+            continue
+        mapped = np.full(owner.shape, -1, dtype=np.int64)
+        mapped[valid] = mf[owner[valid]]
+        at_point = vert_point[mesh["idx"][lo:lo + chunk]]
+        chosen = visited[at_point] & (mapped[:, None] >= 0)
+        if chosen.any():
+            faces_here = np.broadcast_to(mapped[:, None], chosen.shape)
+            blocks.append(np.unique(at_point[chosen] * n_faces + faces_here[chosen]))
+    if not blocks:
+        return out
+    incidence = blocks[0] if len(blocks) == 1 else np.unique(np.concatenate(blocks))
+    del blocks, visited
     inc_point, inc_face = incidence // n_faces, incidence % n_faces
 
     # Every polyline point expands to the faces owning its position; an edge touches a face
     # iff all of the edge's points do, i.e. the face is counted once per point.
     first = np.searchsorted(inc_point, edge_point, side="left")
     count = np.searchsorted(inc_point, edge_point, side="right") - first
-    total = int(count.sum())
-    polyline_of_point = np.repeat(np.arange(len(polylines), dtype=np.int64), sizes)
-    slot = np.repeat(first - (np.cumsum(count) - count), count) + np.arange(total)
-    pairs, seen = np.unique(np.repeat(polyline_of_point, count) * n_faces + inc_face[slot],
-                            return_counts=True)
-    touching = pairs[seen == sizes[pairs // n_faces]]
-    by_polyline: dict = {}
-    for k in touching.tolist():
-        by_polyline.setdefault(k // n_faces, []).append(k % n_faces)
-    for j, ei in enumerate(owner_edge):
-        out[ei] = by_polyline.get(j, [])
+    # Coincident bodies can make the expanded incidence table much larger
+    # than the mesh. Batch whole polylines so each point is still counted once.
+    starts = np.r_[0, np.cumsum(sizes)]
+    work = np.r_[0, np.cumsum(count)][starts]
+    limit = 1 << 18
+    j = 0
+    while j < len(sizes):
+        end = int(np.searchsorted(work, work[j] + limit, side="right")) - 1
+        if end == j:
+            # Even this one polyline exceeds the batch limit. Intersect
+            # its sorted face sets directly without expanding all the pairs.
+            pts = slice(starts[j], starts[j + 1])
+            common = None
+            for a, n in zip(first[pts], count[pts]):
+                group = inc_face[a:a + n]
+                if common is None:
+                    common = group
+                elif not np.array_equal(common, group):
+                    common = np.intersect1d(common, group, assume_unique=True)
+                if not len(common):
+                    break
+            out[owner_edge[j]] = common.tolist()
+            j += 1
+            continue
+        pts = slice(starts[j], starts[end])
+        n = count[pts]
+        poly = np.repeat(np.arange(j, end, dtype=np.int64), sizes[j:end])
+        slot = np.repeat(first[pts] - (np.cumsum(n) - n), n) + np.arange(work[end] - work[j])
+        pairs, seen = np.unique(np.repeat(poly, n) * n_faces + inc_face[slot], return_counts=True)
+        touching = pairs[seen == sizes[pairs // n_faces]]
+        by_polyline: dict = {}
+        for k in touching.tolist():
+            by_polyline.setdefault(k // n_faces, []).append(k % n_faces)
+        for k in range(j, end):
+            out[owner_edge[k]] = by_polyline.get(k, [])
+        j = end
     return out
 
 
@@ -743,6 +795,10 @@ def _choose_model(mode: str) -> tuple:
     if model is None:
         if mode == "model":
             raise ValueError(f"plan_shots(mode='model'): {note}")
+        # No release ships trained weights (the A/B kept the hand ranking), so their absence
+        # is the normal state, not news for every caption. A refused file still says why.
+        if not _um.DEFAULT_WEIGHTS.exists():
+            note = ""
         return None, "hand", note
     return model, model.name, ""
 
@@ -1058,7 +1114,7 @@ def _readability_tiers(metrics: dict, candidates: list, roles: dict, subject,
 
 def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int = 4,
                mode: str = "auto", pinned: Optional[list] = None,
-               part_bbox: Optional[dict] = None) -> dict:
+               part_bbox: Optional[dict] = None, sections: bool = True) -> dict:
     """Plan the k most useful complementary shots of the part (or of `target`).
 
     target: None (whole part), a resolved {"matches", "label", "bbox"[, "kind"]} dict, or any
@@ -1069,6 +1125,8 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
     pinned: views forced into the set first ({"dir", "label", "section"?, "camera"?,
     "fit_points"?, ...}; extra keys ride through to the plan's view). part_bbox: the caller's
     doc_bbox answer for this revision (doc_bbox is ~0.25 s on a dense part), else it is asked.
+    sections=False keeps every candidate an uncut exterior view (clean product shots); pinned
+    views still keep their own section.
 
     When the target is internal, or no uncut view sees more than half of it, section cuts
     through the target join the candidates. Returns {"views": [{camera, dir, label, section,
@@ -1095,12 +1153,12 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
     cands = pins + candidate_cameras(part_bb, target_bbox=tgt["bbox"] if tgt else None,
                                      target_normals=normals, target_points=pts,
                                      part_points=whole, internal=internal)
-    if internal and tgt:
+    if internal and tgt and sections:
         cands += _diagonal_section_candidates(part_bb, tgt["bbox"], normals, pts)
     metrics = view_metrics(doc_id, cands)
     roles = _roles(metrics, matches, roles)
-    sectioned = internal
-    if tgt and not internal and roles["target"]:
+    sectioned = internal and sections
+    if tgt and not internal and roles["target"] and sections:
         seen = max((_uf.target_visible_fraction(metrics, v, roles) or 0.0)
                    for v in range(len(cands)))
         whole_axes, _ = _symmetry(metrics)
@@ -1140,7 +1198,7 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
             doc_id, metrics, cands, roles, part_bb, subject, matches)
         cands.extend(transparent)
         metrics["views"].extend(transparent_views)
-    if not tgt:
+    if not tgt and sections:
         extra = _whole_hidden_cuts(metrics, part_bb, whole)
         if extra:
             _extend(doc_id, metrics, extra)
@@ -1295,7 +1353,9 @@ def prime_face_clouds(doc_id: str) -> None:
         fr = mesh["faces"][fi]
         tris = mesh["idx"][fr["first_tri"]:fr["first_tri"] + fr["tri_count"]]
         if len(tris):
-            memo[sid] = [tuple(p) for p in mesh["pos"][np.unique(tris)].tolist()]
+            # The memo lives for the revision. Keep the coordinates packed
+            # instead of allocating a tuple and three Python floats per node.
+            memo[sid] = mesh["pos"][np.unique(tris)]
 
 
 def _face_owners(doc_id: str) -> dict:
@@ -1390,6 +1450,17 @@ def _overlay_problems(ann: Optional[dict], *, annotate: bool, section: bool,
     return out
 
 
+def _doc_kind_word(doc_id: str) -> str:
+    """"assembly" for an assembly document, else "part" (the caption's subject)."""
+    try:
+        for entry in (cc.cb.call("doc_list", {}) or {}).get("docs", []):
+            if isinstance(entry, dict) and entry.get("doc_id") == doc_id:
+                return "assembly" if entry.get("kind") == "assembly" else "part"
+    except Exception:  # noqa: BLE001 — a caption word never fails the render
+        pass
+    return "part"
+
+
 def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                      highlight=None, emphasis_mode: Optional[str] = "emphasis",
                      annotate: bool = True, background=None,
@@ -1412,6 +1483,8 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
     direction, section or not, target visible %, best-seen faces and their features; union
     coverage; faces no tile sees, by SID; the tag legend; the ranking model), info["tiles"]
     the per-tile records, info["palette"] the emphasis palette, info["unseen"] the SIDs."""
+    from collections import Counter
+
     W, H = int(tile[0]), int(tile[1])
     views = list(plan.get("views") or [])
     if not views:
@@ -1446,7 +1519,8 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                 reserved=_reserved_rects(W, H), tint=bool(annotate))
         if decorate is not None:
             decorate(png, frame, v)
-        _stamp_tile(png, letter, frame)
+        if annotate:  # annotate=False is a clean shot: no tile letter or axis triad
+            _stamp_tile(png, letter, frame)
         tiles.append(png)
         summ = v.get("summary") or {}
         records.append({"letter": letter, "label": v.get("label"), "dir": list(v["dir"]),
@@ -1459,13 +1533,14 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                         "overlay_problems": _overlay_problems(
                             ann, annotate=bool(annotate), section=bool(sec),
                             emphasis=emphasis is not None or highlight is not None)})
-    out = cc.render_output_path(
-        stem or f"{(cc._handoff_doc_name(doc_id) or '').strip() or doc_id}-shots", ".png")
+    part_name = (cc._handoff_doc_name(doc_id) or "").strip()
+    out = cc.render_output_path(stem or f"{part_name or doc_id}-shots", ".png")
     _compose(tiles, out)
 
     topo = cc._doc_topo_maps(doc_id)
     owners = _face_owners(doc_id)
     face_sid_topo = topo["face_sid"]
+    sid_counts = Counter(str(m["sid"]) for m in topo["face"] if m.get("sid"))
     if all(r["seen_topos"] is not None for r in records):
         seen = {int(t) for r in records for t in r["seen_topos"]}
         unseen = [str(m.get("sid") or f"face#{i + 1}") for i, m in enumerate(topo["face"])
@@ -1476,17 +1551,22 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
         unseen_basis = "measured by the planner"
 
     def _owned(sid: str) -> str:
+        if sid_counts[sid] > 1:
+            return f"{sid} (shared)"
         own = owners.get(face_sid_topo.get(sid))
         return f"{sid} ({own})" if own else sid
 
     letters = [r["letter"] for r in records]
-    what = f"{label!r}" if tgt else "the whole part"
+    what = f"{label!r}" if tgt else f"the whole {_doc_kind_word(doc_id)}"
+    if part_name:
+        what += f" in {part_name[:80]!r}"
     bb = plan.get("part_bbox") or {}
     size = bb.get("size") or ()
     parts = [f"SHOT GRID of {what}: {len(records)} planner-chosen perspective view"
-             f"{'s' if len(records) != 1 else ''}, tiles {W}x{H} lettered "
-             f"{letters[0]}-{letters[-1]} left-to-right, top-to-bottom, each with a world "
-             f"X/Y/Z triad bottom-left."]
+             f"{'s' if len(records) != 1 else ''}, tiles {W}x{H} "
+             + (f"lettered {letters[0]}-{letters[-1]} left-to-right, top-to-bottom, each with "
+                "a world X/Y/Z triad bottom-left." if annotate else
+                f"{letters[0]}-{letters[-1]} in reading order, unlabelled (annotate=False).")]
     broken = [f"tile {r['letter']}: {'; '.join(r['overlay_problems'])}" for r in records
               if r["overlay_problems"]]
     if broken:
@@ -1498,7 +1578,9 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                      f"{float(size[2]):.4g} mm.")
     model = str(plan.get("model") or "hand")
     note = str(plan.get("model_note") or "")
-    parts.append(f"Views ranked by {model}" + (f" ({note})" if note else "")
+    # Keep the local weights path in diagnostics, out of the model's caption.
+    reason = "" if note.startswith("no trained utility weights at ") else note
+    parts.append(f"Views ranked by {model}" + (f" ({reason})" if reason else "")
                  + f" over {plan.get('candidates_scored') or 0} measured candidates.")
     cov = plan.get("coverage") or {}
     if cov.get("all") is not None:
@@ -1512,6 +1594,8 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
             bits.append(f"SECTION through {_vec_text(r['section']['point'])} normal "
                         f"{_vec_text(r['section']['normal'])}: cut face hatched, removed half "
                         f"ghosted")
+        elif ((r["annotation"] or {}).get("emphasis") or {}).get("xray"):
+            bits.append("X-RAY through the translucent outer body")
         else:
             bits.append("exterior view")
         if r["target_visible"] is not None:
@@ -1523,9 +1607,11 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
             bits.append("tagged: " + ", ".join(tags))
         parts.append(f"{r['letter']}: " + "; ".join(bits) + ".")
     if unseen:
+        counts = Counter(unseen)
+        missing = [s if n == 1 else f"{s} ({n} faces)" for s, n in counts.items()]
         parts.append(f"Faces NO tile sees ({len(unseen)}, {unseen_basis}): "
-                     + ", ".join(unseen[:16]) + (f" +{len(unseen) - 16} more" if
-                                                 len(unseen) > 16 else "")
+                     + ", ".join(missing[:16]) + (f" +{len(missing) - 16} more IDs" if
+                                                  len(missing) > 16 else "")
                      + " — inspect_section or render_part(target=<sid>) to see them.")
     else:
         parts.append(f"Every face is visible in at least one tile ({unseen_basis}).")
@@ -1542,12 +1628,18 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
         mesh = cc._doc_mesh(doc_id)
         face_by_topo = cc._mesh_topo_index(mesh)[0] if mesh is not None else {}
         for sid in tagged:
+            if sid_counts[sid] > 1:
+                legend.append(f"{tag_text[sid]} — shared by {sid_counts[sid]} faces")
+                continue
             t = face_sid_topo.get(sid)
             m = topo["face"][t - 1] if t else {}
             legend.append(_legend_line(tag_text[sid], m, _face_dims(mesh, face_by_topo, t, m),
                                        owners.get(t, "")))
         parts.append("Tags (the SIDs query_geometry / add_features refs accept): "
                      + " | ".join(legend) + ".")
+    if any(n > 1 for n in sid_counts.values()):
+        parts.append("Some face IDs repeat. Use query_geometry with feature and position "
+                     "to confirm a unique match before editing.")
     info = {"tiles": records, "caption": " ".join(parts), "palette": palette,
             "legend": legend, "unseen": unseen, "model": model, "model_note": note,
             "annotations": [r["annotation"] for r in records],

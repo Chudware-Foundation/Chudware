@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuses commit messages that credit an AI tool (Co-Authored-By: Claude, "Generated with").
+. scripts/hooks/find-python.sh
+exec "$PY" scripts/git_identity.py check-msg "$1"

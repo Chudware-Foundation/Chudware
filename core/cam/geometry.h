@@ -80,10 +80,18 @@ std::vector<Path2> raster_fill(const std::vector<Region>&, double spacing,
                                double angle_deg, bool bidirectional = true);
 
 // ── lead geometry ────────────────────────────────────────────────────────────
-// Build a lead-in path that arrives tangent at `p0` heading in `dir` (unit), on the
-// `comp_side`. Returns the points from the lead start to (but not including) p0.
-Path2 lead_in_path(const Vec2& p0, const Vec2& dir, const Lead&, CompSide, bool climb);
-Path2 lead_out_path(const Vec2& p1, const Vec2& dir, const Lead&, CompSide, bool climb);
+// Build a lead-in path that arrives tangent at `p0` heading in `dir`, on the side away
+// from the material (`away_left`: that side is left of the travel direction). Returns
+// the points from the lead start to (but not including) p0.
+Path2 lead_in_path(const Vec2& p0, const Vec2& dir, const Lead&, bool away_left);
+Path2 lead_out_path(const Vec2& p1, const Vec2& dir, const Lead&, bool away_left);
+// Whether the off-material side of a closed loop is left of its travel direction.
+bool away_is_left(const Path2& loop, bool material_inside);
+// Shrink a lead so it fits inside a void loop (no change when the material is inside).
+Lead fit_lead(const Lead&, const Path2& loop, bool material_inside);
+// Orient a closed loop so the cutter climbs (or cuts conventionally) against the
+// material on the given side; spindle_dir < 0 (M4) reverses the sense.
+Path2 orient_for_cut(const Path2& loop, bool material_inside, bool climb, int spindle_dir);
 
 // ── arc fitting (for post output / smoother paths) ───────────────────────────
 struct ArcSeg {

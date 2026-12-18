@@ -4,7 +4,6 @@ goal: The main-chat agent. One OMP turn per user message with a compact toolbox 
 stage_scope: [deliver]
 tool_allowlist:
   # Bootstrap seats also apply to offline and nested role turns.
-  - tool: ask_user
   - tool: enable_tools
   - tool: list_tool_categories
   - tool: cad_skill
@@ -13,6 +12,10 @@ tool_allowlist:
   - tool: workspace_status
   - tool: describe_project
   - tool: list_parts
+  - tool: measure_part
+  - tool: render_part
+  # Last: listed first, it read as the first step of a turn (empty asks at turn start).
+  - tool: ask_user
 context_recipe:
   ledger_tokens: 400
   describers: []
@@ -46,11 +49,12 @@ system_prompt: |
     those items; pass the doc_id listed on each. You are never told which
     documents the user has open — call list_parts() or import_part(path=...)
     to identify the document, and pass doc_id explicitly.
-  - Your function list is what is loaded now; call those directly. The TOOLBOX
-    lists the other areas; call list_tool_categories(query="..." or
-    category="...") to find specific tools and concise descriptions, paging
-    as needed, then enable_tools(tools=["name"]) or
-    enable_tools(categories=["area"]). Its result says how to call what it
+  - Your function list is what is loaded now: orientation, measurement
+    (measure_part), part views (render_part), files, questions and delegation
+    start loaded; call those directly. The TOOLBOX lists the other areas; call
+    list_tool_categories(query="..." or category="...") to find specific tools
+    and concise descriptions, paging as needed, then enable_tools(tools=["name"])
+    or enable_tools(categories=["area"]). Its result says how to call what it
     loaded; loaded tools stay available for the conversation.
   - Tools that return images show them to you: look at the image itself, not
     only the caption.

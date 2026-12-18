@@ -1,10 +1,9 @@
-// core/tests/test_materials.cpp — unified material registry (OCCT-free). Mirrors
-// engine_oracle/materials/test_materials_registry.py (alias resolution, the FEA
-// legacy-shape seam, the CAM fold-in seam) plus a GOLDEN parity replay of
-// tests/data/materials.json (generated from the live oracle by
-// core/tests/data/gen_r4e6_fixtures.py). The registry read is pointed at the
-// source-tree engine_oracle/materials/registry.json (CHUDWARE_TEST_REGISTRY) — the
-// SAME file the Python oracle reads — so parity is over the identical seed.
+// core/tests/test_materials.cpp — unified material registry (OCCT-free): alias
+// resolution, the FEA legacy-shape seam, the CAM fold-in seam, plus a GOLDEN replay of
+// tests/data/materials.json. The golden was generated from the retired Python oracle;
+// its generator went with it, so a deliberate registry change updates the affected
+// expected results in that file by hand. The registry read is pointed at the
+// source-tree core/data/materials/registry.json (CHUDWARE_TEST_REGISTRY).
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
@@ -41,6 +40,34 @@ TEST_CASE("registry loads and resolves aliases (case/whitespace-insensitive)") {
     CHECK(get("unobtanium-9000").is_null());
     CHECK(density("pla").is_number());
     CHECK(density("unobtanium-9000").is_null());
+}
+
+TEST_CASE("custom keys are self-describing user materials") {
+    const std::string key = resolve_key(" Custom:LiPo 4S 850 ; rho=1.95 ; mass_g=107 ");
+    CHECK(key == "custom:lipo 4s 850;rho=1.95;mass_g=107");
+    CHECK(resolve_key(key) == key);
+    const json rec = get(key);
+    REQUIRE(rec.is_object());
+    CHECK(rec["key"] == key);
+    CHECK(rec["mechanical"]["density_g_cm3"] == 1.95);
+    CHECK(rec["constitutive_model"] == "custom_density_only");
+    CHECK(rec["provenance"]["source_type"] == "user");
+    CHECK(rec["target_mass_g"] == 107);
+    CHECK(density(key) == 1.95);
+
+    const json solid = get("custom:g10 plate;rho=1.89;E=18000;nu=0.13;yield=250;uts=300");
+    REQUIRE(solid.is_object());
+    CHECK_FALSE(solid.contains("constitutive_model"));
+    CHECK(solid["mechanical"]["E_mpa"] == 18000);
+    CHECK(solid["mechanical"]["ultimate_mpa"] == 300);
+
+    for (const char* bad : {"custom:", "custom:x", "custom:x;rho=0", "custom:x;rho=30",
+                            "custom:x;rho=abc", "custom:x;rho=1;E=1000",
+                            "custom:x;rho=1;E=1000;nu=0.6;yield=5", "custom:x;rho=1;foo=2",
+                            "custom:x;rho=1;rho=2", "custom:x;rho=1;uts=5"}) {
+        CHECK_MESSAGE(resolve_key(bad).empty(), bad);
+        CHECK_MESSAGE(get(bad).is_null(), bad);
+    }
 }
 
 TEST_CASE("FEA seam: legacy _MATERIALS / _MATERIAL_ALIASES shapes") {

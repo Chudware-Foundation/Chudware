@@ -49,6 +49,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from services import child_memory
 from services.installer.tool_setup import tools_root
 
 OnLine = Optional[Callable[[str], None]]
@@ -197,7 +198,8 @@ class WslRunner(FoamRunner):
                 "/opt/openfoam*/etc/bashrc /opt/OpenFOAM-*/etc/bashrc; do "
                 "[ -f \"$g\" ] && { echo \"$g\"; break; }; done")
         try:
-            r = subprocess.run(self._wsl_argv(find), capture_output=True, text=True, timeout=30)
+            r = subprocess.run(self._wsl_argv(find), capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=30)
         except Exception:
             return False
         bashrc = (r.stdout or "").strip().splitlines()
@@ -207,7 +209,8 @@ class WslRunner(FoamRunner):
         # confirm simpleFoam resolves once sourced, capture version
         probe = self._sourced("which simpleFoam >/dev/null 2>&1 && echo $WM_PROJECT_VERSION")
         try:
-            r = subprocess.run(self._wsl_argv(probe), capture_output=True, text=True, timeout=30)
+            r = subprocess.run(self._wsl_argv(probe), capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=30)
         except Exception:
             return False
         out = (r.stdout or "").strip().splitlines()
@@ -221,7 +224,7 @@ class WslRunner(FoamRunner):
         try:
             quoted = shlex.quote(win_path)
             r = subprocess.run(self._wsl_argv(f"wslpath -u {quoted}"),
-                               capture_output=True, text=True, timeout=20)
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=20)
             p = (r.stdout or "").strip()
             if p:
                 return p
@@ -243,7 +246,7 @@ class WslRunner(FoamRunner):
             proc = subprocess.Popen(
                 self._wsl_argv(self._sourced(cmd)),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1,
+                encoding="utf-8", errors="replace", bufsize=1,
             )
         except OSError as exc:
             raise FoamError(app, -1, str(exc)) from exc
@@ -313,7 +316,8 @@ class LinuxRunner(FoamRunner):
         pre = f"source {shlex.quote(bashrc)} >/dev/null 2>&1; " if bashrc else ""
         cmd = pre + "command -v simpleFoam >/dev/null 2>&1 && echo ${WM_PROJECT_VERSION:-unknown}"
         try:
-            r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=30)
+            r = subprocess.run(["bash", "-c", cmd], capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=30)
         except Exception:
             return None
         out = (r.stdout or "").strip().splitlines()
@@ -359,9 +363,9 @@ class LinuxRunner(FoamRunner):
             body = f"source {shlex.quote(self._bashrc)} >/dev/null 2>&1; {body}"
         try:
             proc = subprocess.Popen(
-                ["bash", "-c", body],
+                child_memory.disposable_argv(["bash", "-c", body]),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1, start_new_session=True,
+                encoding="utf-8", errors="replace", bufsize=1, start_new_session=True,
             )
         except OSError as exc:
             raise FoamError(app, -1, str(exc)) from exc
@@ -466,7 +470,7 @@ class NativeRunner(FoamRunner):
             proc = subprocess.Popen(
                 argv, cwd=case_dir, env=self._child_env(),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1,
+                encoding="utf-8", errors="replace", bufsize=1,
             )
         except OSError as exc:
             raise FoamError(app, -1, str(exc)) from exc

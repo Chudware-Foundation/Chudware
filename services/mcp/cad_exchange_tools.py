@@ -12,6 +12,7 @@ from services.agent.request_context import root_value
 
 from .cad_common import (
     CoreError,
+    mark_scratch_doc,
     open_drawings,
     _CUR,
     _autosave,
@@ -533,8 +534,12 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         list_world_bodies against the expected envelope) and export again.
         Empty geometry is refused before writing unless allow_empty=True. Use native step+
         to deliberately preserve an empty editable document.
-        STL reports passed source-solid facet checks separately from the explicitly
-        skipped B-rep round-trip in ``validation_stages``; it is not a reimport test.
+        Mesh formats (stl/3mf/obj/ply/gltf/glb) have no B-rep to re-read: their
+        ``validation_stages`` list the checks that ran (every source solid manifold; for STL
+        also the serialized facets closed and consistently oriented) and ``validated`` is
+        true when all of them passed. A solid with a non-manifold edge (an edge shared by
+        four faces, e.g. two exactly tangent bores) is refused by every mesh format, and
+        the error names the features that meet there. ``bytes`` is the file size (integer).
         """
         try:
             d = _doc(doc_id)
@@ -647,6 +652,8 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                       "validation_skipped", "units", "components"):
                 if k in r:
                     res[k] = r[k]
+            if isinstance(res.get("bytes"), float) and res["bytes"].is_integer():
+                res["bytes"] = int(res["bytes"])  # a file size (older engines sent a double)
             # Non-blocking placement provenance: a transform-placed component nobody
             # re-checked is exactly how a merged wheel ships off-frame.
             warnings = placement_warnings(d)
@@ -773,7 +780,9 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         directory. Without a configured workspace, supply an absolute path.
 
         Native files attach to the live document bound to that path, or open it bound
-        if none exists. Use `copy=True` for an independent, detached document.
+        if none exists. Use `copy=True` for an independent scratch copy (to try a variant or a
+        study setup): it is never saved into the workspace automatically, save_part(path=...)
+        keeps it, and close_part discards it.
         `resume` remains accepted for existing callers and has no effect.
         `into=<doc_id>` adds geometry to that document instead of opening one.
         Agent edits persist automatically unless human edits are pending; never ask the
@@ -937,6 +946,8 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                                          "reuse_open": not copy})
                 new_id = r.get("doc_id")
                 if new_id:
+                    if copy:
+                        mark_scratch_doc(new_id)
                     _CUR["doc_id"] = new_id
                     _publish_current(new_id)
                 # Drawings saved inside the .step+ open as their own dwg-cpp… sessions

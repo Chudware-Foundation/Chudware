@@ -1,6 +1,8 @@
 // Scripted screenshot/test scenarios — implementation. Mechanically extracted from
 // app.cpp's run_gui frame loop (behavior-preserving; see scenarios.h).
 #include "scenarios.h"
+#include "docstall_scenario.h"
+#include "memsoak_scenario.h"
 
 #include "gl_compat.h"
 #include "ui/feature_tree.h"
@@ -3085,6 +3087,9 @@ void compactUiTick(AppState& st) {
         ChatMsg user; user.fromUser = true; user.text = "Keep the mounting holes and dimensions.";
         st.chat.push_back(std::move(user));
         ChatMsg answer; answer.text = "The mounting holes are preserved.";
+        // A Claude run in a 200k window (the hosted demo's cap): the meter marks automatic
+        // compaction at 90% of it, 180k.
+        answer.model = "claude-sonnet-5-5";
         st.chat.push_back(std::move(answer));
         st.designStarted = true;
         st.settings.contextWindow = 200000;
@@ -8413,7 +8418,7 @@ void uxQualityTick(AppState& st) {
                 {"equation_rejection", 4000}, {"equation_curve", 4050}, {"study_identity", 4100},
                 {"sketch3d_cancel", 4200}, {"sketch3d_foreign", 4250},
                 {"sketch_regions", 4270},
-                {"study_lifecycle", 4300}, {"feature_rejection", 4400},
+                {"study_lifecycle", 4300}, {"sketch_fitted", 4370}, {"feature_rejection", 4400},
                 {"feature_rollback", 4450}, {"flatten_rejection", 4500}, {"assembly_failed_component", 4600},
                 {"copy_failed_history", 4700}, {"copy_resync_race", 4800},
                 {"obsolete_rejection", 4900}, {"ecad_queued_origin", 5000},
@@ -11839,6 +11844,108 @@ void uxQualityTick(AppState& st) {
                       {"field", modes ? *modes : nlohmann::json()}})) return;
         uxRegressionDone("study_lifecycle", 4400); return;
     }
+    case 4370: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("fitted_new_part", st.docMirror.newPart(st.worker, error), {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        // Four closed profiles. Each curved edge can be picked well away
+        // from the closing segment and from the spline control polygon.
+        const auto entities = nlohmann::json::array({
+            {{"id","e1"}, {"type","ellipse_arc"}, {"center",{-15,5}}, {"rx",10}, {"ry",8},
+             {"rot",0}, {"a0",0}, {"a1",180}},
+            {{"id","e2"}, {"type","line"}, {"p1",{-25,5}}, {"p2",{-5,5}}},
+            {{"id","e3"}, {"type","parabola"}, {"vertex",{15,5}}, {"focus",{15,8.125}},
+             {"t0",-10}, {"t1",10}},
+            {{"id","e4"}, {"type","line"}, {"p1",{5,13}}, {"p2",{25,13}}},
+            {{"id","e5"}, {"type","conic"}, {"p0",{-25,-14}}, {"p1",{-5,-14}},
+             {"apex",{-15,2}}, {"rho",0.5}},
+            {{"id","e6"}, {"type","line"}, {"p1",{-5,-14}}, {"p2",{-25,-14}}},
+            {{"id","e7"}, {"type","style_spline"}, {"points",{{5,-14},{5,-2},{25,-2},{25,-14}}}},
+            {{"id","e8"}, {"type","line"}, {"p1",{25,-14}}, {"p2",{5,-14}}},
+            // An open arc whose end is dragged below.
+            {{"id","e9"}, {"type","ellipse_arc"}, {"center",{0,22}}, {"rx",8}, {"ry",4},
+             {"rot",0}, {"a0",0}, {"a1",90}}
+        });
+        const auto made = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Fitted curves"},
+                {"params", {{"entities", entities}, {"constraints", nlohmann::json::array()}}},
+                {"refs", {{"plane", "plane.top"}}}}}}
+        }));
+        s.feature = made.id_map.is_object() ? made.id_map.value("$0", std::string()) : "";
+        if (!made.aicm_path.empty()) st.loadDocMesh(made.aicm_path, error);
+        if (!uxCheck("fitted_open_sketch", made.ok && !s.feature.empty() &&
+                     st.sketchMode->enterForFeature(st, s.feature), {{"error", made.error_message}})) return;
+        uxNext(4371, 12); return;
+    }
+    case 4371:
+        // Background metadata (models, prompt baseline) does not affect the sketch.
+        if (ui::cameraAnimating() || st.rpc.interactionBusy() || st.rebuildsInFlight) return;
+        shoot("sketch_fitted_curves");
+        uxNext(4372, 1); return;
+    case 4372: case 4373: case 4374: case 4375: {
+        const float midpoints[][3] = {{-15,13,0}, {15,5,0}, {-15,-6,0}, {15,-5,0}};
+        const int i = s.step - 4372;
+        ImVec2 screen;
+        if (!sceneShotPoint(st, midpoints[i], screen)) {
+            uxCheck("fitted_curve_in_view", false, {{"curve", i}}); return;
+        }
+        if (!s.input.click(screen)) return;
+        const bool copied = st.sketchMode->sketchCopySelection(st);
+        const auto selected = copied ? st.clipboard.payload.at("entities") : nlohmann::json::array();
+        const auto id = "e" + std::to_string(2 * i + 1);
+        if (!uxCheck("fitted_pick_" + id, copied && selected.size() == 1 && selected[0].at("id") == id,
+                     {{"x", screen.x}, {"y", screen.y}, {"selected", selected}})) return;
+        if (!uxCheck("fitted_copy_anchor_" + id,
+                     std::abs(st.clipboard.copyOriginU - (i % 2 ? 5 : -25)) < 1e-3 &&
+                     std::abs(st.clipboard.copyOriginV - (i < 2 ? 5 : -14)) < 1e-3,
+                     {{"u", st.clipboard.copyOriginU}, {"v", st.clipboard.copyOriginV}})) return;
+        st.sketchMode->clearEntitySelection();
+        uxNext(s.step + 1, 1); return;
+    }
+    case 4376: {
+        // Drag the open arc's end along the ellipse. Only its end angle may change.
+        const float a = 135.0f * 3.14159265f / 180.0f;
+        const float from[3] = {0, 26, 0}, to[3] = {8 * std::cos(a), 22 + 4 * std::sin(a), 0};
+        ImVec2 p0, p1;
+        if (!sceneShotPoint(st, from, p0) || !sceneShotPoint(st, to, p1)) {
+            uxCheck("fitted_drag_in_view", false, {}); return;
+        }
+        // Hold at the target until its drag sample has landed (a held cursor
+        // queues nothing new), then release; the release commits that sample.
+        constexpr int moves = 12;
+        auto& io = ImGui::GetIO();
+        const int k = s.input.phase;
+        const float t = std::clamp(float(k - 1) / moves, 0.0f, 1.0f);
+        io.AddMousePosEvent(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t);
+        if (k == 1) io.AddMouseButtonEvent(0, true);
+        if (k == moves + 4 && st.rpc.interactionBusy()) return;
+        if (k == moves + 4) io.AddMouseButtonEvent(0, false);
+        if (++s.input.phase < moves + 8) return;
+        s.input.phase = 0;
+        uxNext(4377, 12); return;
+    }
+    case 4377: {
+        if (st.rpc.interactionBusy() || st.rebuildsInFlight) return;
+        nlohmann::json arc;
+        for (const auto& f : st.docMirror.tree().value("features", nlohmann::json::array()))
+            if (f.value("id", std::string()) == s.feature)
+                for (const auto& e : f.at("params").at("entities"))
+                    if (e.value("id", std::string()) == "e9") arc = e;
+        const bool moved = arc.is_object() &&
+            std::abs(arc.at("center")[0].get<double>()) < 1e-6 &&
+            std::abs(arc.at("center")[1].get<double>() - 22) < 1e-6 &&
+            std::abs(arc.at("rx").get<double>() - 8) < 1e-6 &&
+            std::abs(arc.at("ry").get<double>() - 4) < 1e-6 &&
+            std::abs(arc.at("a0").get<double>()) < 1e-6 &&
+            std::abs(arc.at("a1").get<double>() - 135) < 5;
+        if (!uxCheck("fitted_end_drag_keeps_shape", moved, {{"arc", arc}})) return;
+        shoot("sketch_fitted_end_drag");
+        uxNext(4378, 1); return;
+    }
+    case 4378:
+        uxRegressionDone("sketch_fitted", 0); return;
     case 4400: {
         if (!uxSheetFixture(st, SheetFixture::SuppressedBend)) return;
         const auto refused = st.docMirror.applyOps(st.worker, nlohmann::json::array({
@@ -17125,6 +17232,19 @@ void pipeDrawFail(const char* code, const std::string& detail) {
     std::fflush(stdout);
 }
 
+
+// Window width for the copilot_ui / copilot_showcase tours: CHUDWARE_WIN_SIZE=WxH keeps its
+// width, so the same tour can be captured at a narrow (~800 px) or a wide window; the height
+// stays tall enough for the question forms.
+int copilotShotWindowWidth() {
+    int shotW = static_cast<int>(ui::metrics::px(1280.0f));
+    if (const char* ws = std::getenv("CHUDWARE_WIN_SIZE")) {
+        int w = 0, h = 0;
+        if (std::sscanf(ws, "%dx%d", &w, &h) == 2 && w >= 640) shotW = w;
+    }
+    return shotW;
+}
+
 void pipeDrawTick(AppState& st) {
     auto& P = g_pd;
     if (!P.init) {
@@ -17731,7 +17851,7 @@ void copilotUiTick(AppState& st) {
     }
     if (!P.want || P.done) return;
     ui::audit::observedItems();
-    if (pipingNow() - P.started > 180) {
+    if (pipingNow() - P.started > 360) {
         cpuiCheck("timeout", false, {{"step", P.step}, {"items", ui::audit::observedItems()},
                                      {"windows", ui::audit::observedWindows()}}); return;
     }
@@ -17761,7 +17881,7 @@ void copilotUiTick(AppState& st) {
     auto& batch = st.chat.empty() || st.chat[0].asks.empty() ? empty : st.chat[0].asks[0];
     switch (P.step) {
     case 0: {
-        glfwSetWindowSize(st.win, static_cast<int>(ui::metrics::px(1280.0f)),
+        glfwSetWindowSize(st.win, copilotShotWindowWidth(),
                           static_cast<int>(ui::metrics::px(1100.0f)));
         st.chat.clear();
         st.designStarted = true;
@@ -17982,7 +18102,97 @@ void copilotUiTick(AppState& st) {
                 st.chat.empty() && ui::composerText(st).empty() && st.pendingInlineImagePaths.empty(),
                 {{"previous", P.originalConv}, {"active", st.activeConvId()}})) return;
         next(46); break;
-    case 46:
+    // ---- composer model picker / effort menu: one click opens, Esc closes, a click back
+    // into the box focuses it and keeps the keystrokes (live web demo, 2026-12-16).
+    case 46: {
+        // Demo-lane shaped rows (Claude first, then free models); synthetic, no network.
+        std::vector<ui::BridgeModelMeta> models;
+        auto add = [&](const char* provider, const char* id, const char* name) {
+            ui::BridgeModelMeta m;
+            m.provider = provider; m.id = id; m.name = name;
+            m.reasoningEffortsKnown = true;
+            m.reasoningEfforts = {"low", "medium", "high", "xhigh", "max"};
+            m.visionKnown = true; m.vision = true;
+            models.push_back(std::move(m));
+        };
+        add("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5");
+        add("anthropic", "claude-opus-5-5", "Claude Opus 5.5");
+        add("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5");
+        add("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra");
+        add("openrouter", "google/gemma-4-31b-it:free", "Gemma 4 31B");
+        ui::setModelSettingsScenarioCatalog(st, std::move(models));
+        st.signedInBridgeProviders = {"anthropic", "nvidia", "openrouter"};
+        st.settings.composerFollowRoles = false;
+        st.settings.ompProvider = "anthropic";
+        std::snprintf(st.settings.model, sizeof(st.settings.model), "%s", "claude-sonnet-5-5");
+        ui::composerSetText(st, std::string());
+        next(47, 10); break;
+    }
+    case 47:
+        if (cpuiClick("##model")) next(48, 6); break;
+    case 48:
+        if (!cpuiCheck("model_picker_opens_on_one_click", shotItem("##modelsearch") != nullptr,
+                       nlohmann::json::object())) return;
+        if (!cpuiCheck("model_picker_lists_catalog_rows", shotItem("Claude Opus 5.5", false) != nullptr,
+                       ui::audit::observedItems())) return;
+        cpuiAudit("12_model_picker"); next(49); break;
+    case 49:
+        if (P.input.key(ImGuiKey_Escape)) next(50, 6); break;
+    case 50:
+        if (!cpuiCheck("escape_closes_model_picker", shotItem("##modelsearch", false) == nullptr,
+                       nlohmann::json::object())) return;
+        next(51); break;
+    case 51: {
+        // Picker just closed: ONE click into the composer box focuses it and keeps keystrokes.
+        if (P.input.phase > 0) { if (P.input.click(P.input.point)) next(52, 2); break; }
+        const nlohmann::json* prompt = nullptr;
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("label", "").find("##aiprompt") == 0 && item.value("visible", false)) { prompt = &item; break; }
+        if (!prompt) return;
+        if (P.input.click(shotPoint(*prompt))) next(52, 2);
+        break;
+    }
+    case 52:
+        io.AddInputCharactersUTF8("hello"); next(53); break;
+    case 53:
+        if (!cpuiCheck("first_click_after_picker_focuses_composer", ui::composerText(st) == "hello",
+                       {{"text", ui::composerText(st)}})) return;
+        next(54); break;
+    case 54:
+        if (cpuiClick("##model")) next(55, 6); break;
+    case 55:
+        if (!cpuiCheck("model_picker_reopens_on_one_click", shotItem("##modelsearch") != nullptr,
+                       nlohmann::json::object())) return;
+        next(550); break;
+    case 550:
+        // Outside the picker (the drop-up covers the box itself in a short window).
+        if (cpuiClick("##hdr_chat")) next(551, 6); break;
+    case 551:
+        if (!cpuiCheck("outside_click_closes_model_picker", shotItem("##modelsearch", false) == nullptr,
+                       nlohmann::json::object())) return;
+        next(56); break;
+    case 56: {
+        const nlohmann::json* model = shotItem("##model");
+        if (!model && P.input.phase == 0) return;
+        const std::string window = model ? (*model)["window"].get<std::string>() : std::string();
+        if (P.input.phase > 0) { if (P.input.click(P.input.point)) next(57, 6); break; }
+        const nlohmann::json* effort = shotItem("Medium", true, window.c_str());
+        if (!effort) effort = shotItem("Default", true, window.c_str());
+        if (!cpuiCheck("effort_control_present", effort != nullptr, ui::audit::observedItems())) return;
+        if (P.input.click(shotPoint(*effort))) next(57, 6);
+        break;
+    }
+    case 57:
+        if (!cpuiCheck("effort_menu_opens_on_one_click", shotItem("Extra high") != nullptr,
+                       nlohmann::json::object())) return;
+        cpuiAudit("13_effort_menu"); next(58); break;
+    case 58:
+        if (P.input.key(ImGuiKey_Escape)) next(59, 6); break;
+    case 59:
+        if (!cpuiCheck("escape_closes_effort_menu", shotItem("Extra high", false) == nullptr,
+                       nlohmann::json::object())) return;
+        next(60); break;
+    case 60:
         P.report["ok"] = true; P.done = true; P.capture = P.dir + "/final.png"; break;
     }
 }
@@ -18547,7 +18757,7 @@ void copilotShowcaseTick(AppState& st) {
     switch (P.step) {
     case 0: {
         P.waiting = "assets and synthetic transcript";
-        glfwSetWindowSize(st.win, static_cast<int>(ui::metrics::px(1280.0f)),
+        glfwSetWindowSize(st.win, copilotShotWindowWidth(),
                           static_cast<int>(ui::metrics::px(1100.0f)));
         const bool assetsWritten = cscWriteAssets();   // fills P.files before the evidence is built
         if (!cscCheck("assets_written", assetsWritten, {{"dir", P.assets}, {"files", P.files}})) return;
@@ -18948,7 +19158,128 @@ void copilotShowcaseTick(AppState& st) {
         if (!cscCheck("session_rows_narrow_stack_without_overlap", cscSessionsGeometry(rows), rows)) return;
         if (!cscCheck("image_marker_title_clean_narrow", cscSessionTitlesClean(st, titles), titles)) return;
         cscAudit("15_sessions_narrow");
-        next(28);
+        next(60);
+        break;
+    }
+    case 60: {
+        // HUD status lane: a running editing turn shows the engine's busy pill and the
+        // "AI editing" badge together. Long labels so a narrow window has to elide or wrap them
+        // instead of running them into each other or under the view toolbar.
+        P.waiting = "HUD status lane";
+        // Back at the tour's own window width, so the lane has the viewport strip to work in.
+        ui::resetOverlayColumns();
+        glfwSetWindowSize(st.win, copilotShotWindowWidth(),
+                          static_cast<int>(ui::metrics::px(1100.0f)));
+        auto run = st.activeRun();
+        run->isCompaction = false;
+        run->convId = st.activeConvId();
+        run->running = true;
+        st.agentV2Running = true;
+        st.livePhase = "Building the mounting flange and the servo ear clearance cut";
+        st.agentV2Status = "Exporting the drawing, the STEP model and the bill of materials";
+        next(61, 16, 1.0);
+        break;
+    }
+    case 61:
+        cscAudit("16_hud_status");
+        next(62);
+        break;
+    case 62:
+        st.activeRun()->running = false;
+        st.agentV2Running = false;
+        st.livePhase.clear();
+        st.agentV2Status.clear();
+        next(63, 4, 0.3);
+        break;
+    case 63: {
+        // A spent provider allowance as the public demo reported it (2026-12-17): the stream's
+        // error status carries the raw 429 body with no stop_reason, the harness stops OMP's
+        // retry, and the turn result carries the same body.
+        P.waiting = "provider refusal card";
+        st.showSessionsPicker = false;
+        const double now = chatNowEpoch();
+        const std::string raw =
+            "429 {\"type\":\"error\",\"error\":{\"type\":\"demo_quota_exhausted\",\"message\":"
+            "\"This demo session's Claude allowance is used up; pick a free model to keep going.\"}}";
+        ChatMsg user;
+        user.fromUser = true;
+        user.ts = now - 8.0;
+        user.text = "Add a 2 mm chamfer to the top edges.";
+        st.chat.push_back(std::move(user));
+        ChatMsg live;
+        live.running = true;
+        live.ts = now - 6.0;
+        live.model = "claude-sonnet-5-5";
+        st.chat.push_back(std::move(live));
+        auto run = st.activeRun();
+        run->kind = JOB_CHAT;
+        run->isCompaction = false;
+        run->convId = st.activeConvId();
+        run->docKey = st.chatDocKey;
+        run->stopRequested = false;
+        run->stopReason.clear();
+        run->converged = false;
+        run->errorIsCad = false;
+        run->error = raw;
+        run->errorDetail = raw;
+        run->errorHuman.clear();
+        {
+            std::lock_guard<std::mutex> lk(run->evMtx);
+            run->events.push_back({"orch_sub_run", "", std::make_shared<const nlohmann::json>(
+                nlohmann::json{{"id", "retry-1"}, {"purpose", "Retry stopped"}, {"status", "done"}})});
+            run->events.push_back({"orch_status", "", std::make_shared<const nlohmann::json>(
+                nlohmann::json{{"phase", "error"}, {"error", raw}})});
+        }
+        st.agentV2Running = true;
+        run->running = false;
+        run->ready = true;
+        ui::chatLogJumpToBottom("copilot.panel");
+        next(64, 12, 1.0);
+        break;
+    }
+    case 64: {
+        P.waiting = "provider refusal settled";
+        const ChatMsg& m = st.chat.back();
+        if (m.running) return;
+        const std::string sentence =
+            "This demo session's Claude allowance is used up. Pick a free model to keep going.";
+        if (!cscCheck("provider_refusal_reads_as_its_sentence",
+                      m.errorHuman == sentence && m.errKind == ERR_SYSTEM &&
+                      m.text.find("error in the app") == std::string::npos,
+                      {{"human", m.errorHuman}, {"text", m.text}, {"kind", m.errKind}}))
+            return;
+        if (!cscCheck("provider_refusal_is_a_warning_not_a_system_error",
+                      st.statusKind == 1 && st.status == "AI allowance used up",
+                      {{"status", st.status}, {"kind", st.statusKind}}))
+            return;
+        // The raw body lives behind "Error details" only (the card itself is checked in the shot).
+        if (!cscCheck("provider_refusal_keeps_the_raw_body_for_details",
+                      m.errorFull.find("demo_quota_exhausted") != std::string::npos,
+                      {{"full", m.errorFull}}))
+            return;
+        cscAudit("17_provider_refusal");
+        next(65);
+        break;
+    }
+    case 65:
+        P.waiting = "Pick a model opens the picker";
+        if (cscClick("Pick a model")) next(66, 8, 1.0);
+        break;
+    case 66: {
+        // No other popup is open at this point of the tour; the shot shows it is the picker.
+        const bool open = ImGui::GetCurrentContext()->OpenPopupStack.Size > 0;
+        if (!cscCheck("pick_a_model_opens_the_model_picker", open)) return;
+        cscAudit("17b_model_picker");
+        next(67);
+        break;
+    }
+    case 67: {
+        ImGui::ClosePopupsExceptModals();
+        st.chat.pop_back();
+        st.chat.pop_back();
+        st.status = "Ready.";
+        st.statusKind = 0;
+        next(28, 4, 0.3);
         break;
     }
     case 28:
@@ -20768,7 +21099,36 @@ void modelSettingsTick(AppState& st) {
                    shotItem("No live agent session. Session controls are unavailable.", false, "##ai_compaction") &&
                    shotItem("Policy saved for future sessions; no live application reported.", false, "##ai_compaction"),
                    {{"strategy", strategy}, {"items", ui::audit::observedItems()}})) return;
-        p.capture = "scratch/model_settings_shots/08_compaction_pending.png"; next(38); break;
+        p.capture = "scratch/model_settings_shots/08_compaction_pending.png"; next(371); break;
+    }
+    case 371:
+        // The auto-compaction threshold sits under the method, on the same tab.
+        if (clickNative("##comp_threshold", "##ai_compaction", "Compact at")) next(372);
+        break;
+    case 372:
+        if (click("500K tokens", "##Combo")) next(373, 20);
+        break;
+    case 373:
+        if (click("Add", "##ai_compaction")) next(374, 20);
+        break;
+    case 374: {
+        const auto config = readConfigJson();
+        const auto compaction = config.value("agent", nlohmann::json::object())
+                                      .value("compaction", nlohmann::json::object());
+        const auto overrides = compaction.value("model_thresholds", nlohmann::json::object());
+        bool line = false;
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("window", std::string()).find("##ai_compaction") != std::string::npos &&
+                item.value("label", std::string()).find(" compacts at ") != std::string::npos)
+                line = true;
+        if (!check("compaction_threshold_saved",
+                   compaction.value("threshold_tokens", 0) == 500000 && overrides.size() == 1 &&
+                   overrides.begin().value() == 400000 && line &&
+                   shotItem("Per-model overrides", false, "##ai_compaction") &&
+                   shotItem("Threshold saved for future sessions; no live application reported.",
+                            false, "##ai_compaction"),
+                   {{"compaction", compaction}, {"items", ui::audit::observedItems()}})) return;
+        p.capture = "scratch/model_settings_shots/09_compaction_threshold.png"; next(38); break;
     }
     case 38:
         // Back to the Models tab for the narrow-width checks.
@@ -23320,6 +23680,8 @@ void ScenarioRunner::tick(AppState& st) {
     pipingShotTick(st);
     pipeDrawTick(st);
     thicknessShotTick(st);
+    ui::memSoakTick(st);
+    ui::docStallTick(st);
     modelHistoryTick(st);
     meshReferenceShotTick(st);
 
@@ -24824,7 +25186,11 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     // waiting for any async worker call to drain so the modal + preview are settled.
     if (apWant) {
         ++st.frame;
-        if (!apCapture.empty() && !st.rpc.busy()) {
+        // A background poll that keeps timing out (an isolated profile with no provider runtime)
+        // holds the RPC lane busy indefinitely: after ~10 s of waiting, capture anyway.
+        static int s_apWaitFrames = 0;
+        s_apWaitFrames = apCapture.empty() ? 0 : s_apWaitFrames + 1;
+        if (!apCapture.empty() && (!st.rpc.busy() || s_apWaitFrames > 600)) {
             std::error_code ec; std::filesystem::create_directories(apSavePath, ec);
             writeBackbufferPng(apCapture.c_str(), dw, dh, screenshotPath);
             std::printf("appearance screenshot -> %s (%dx%d)\n", apCapture.c_str(), dw, dh);
@@ -24958,6 +25324,13 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool thicknessBreak = false;
     if (thicknessShotEndFrame(st, dw, dh, screenshotPath, thicknessBreak))
         return thicknessBreak ? FrameAction::Break : FrameAction::Continue;
+
+    bool memSoakBreak = false;
+    if (ui::memSoakEndFrame(st, memSoakBreak))
+        return memSoakBreak ? FrameAction::Break : FrameAction::Continue;
+    bool docStallBreak = false;
+    if (ui::docStallEndFrame(st, docStallBreak))
+        return docStallBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool modelHistoryBreak = false;
     if (modelHistoryEndFrame(st, dw, dh, screenshotPath, modelHistoryBreak))

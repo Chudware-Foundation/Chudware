@@ -7,11 +7,11 @@
 // an inactive row is a metadata write that takes effect when that config is activated. This is the
 // editing front-end for the read-only Configurations panel (config_panel.{h,cpp}).
 //
-// Backed by the same engine config_* RPCs the ConfigurationManager uses, via DocMirror::configList
-// (read-only cache of names/active/detail) and DocMirror::callConfig (config_set_override /
-// config_set_suppression / config_add / config_delete / config_activate ingest the ops-response so
-// the viewport + FeatureManager refresh on the active config). The config_list cache is re-pulled on
-// a doc/revision change or after any edit. Columns are derived from (a) every (feature_id.param)
+// Backed by the same engine config_* RPCs the ConfigurationManager uses: config_list is read on
+// the async lane (cache of names/active/detail) and DocMirror::callConfig (config_set_override /
+// config_set_suppression / config_add / config_delete / config_activate) ingests the ops-response
+// so the viewport + FeatureManager refresh on the active config. The config_list cache is read
+// again on a doc/revision change or after any edit. Columns are derived from (a) every (feature_id.param)
 // any config currently overrides, plus (b) user-added columns chosen from the active model's
 // feature dims (the same dim fields the PropertyManager forms expose) or per-feature suppression.
 #pragma once
@@ -54,10 +54,16 @@ private:
         std::string menuLabel;            // "Extrude1 / Depth" style picker label
     };
 
-    // (Re)pull config_list into the cache for the active doc. Guarded; toasts + leaves the old cache
-    // on failure. Records the doc id + revision the cache reflects so staleness is auto-detected.
-    // Also (re)seeds columns_ with every param ANY config overrides (preserving user-added columns).
+    // Ask for config_list for the active doc without blocking the frame: one call at a time, and
+    // the reply fills the cache only if the doc is still at the revision it was asked for. A failed
+    // read logs, leaves the old cache and is asked for again after a pause.
     void refresh(AppState& st);
+    // Fill names_/active_/detail_ from a config_list result, and (re)seed columns_ with every
+    // param ANY config overrides (preserving user-added columns).
+    void applyList(AppState& st, const nlohmann::json& res);
+    // Drop the cache after a change made here: the next draw reads again at once, and the
+    // reply to a read sent before the change is ignored.
+    void invalidate() { cacheValid_ = false; retryAt_ = 0.0; ++fetchGen_; }
 
     // Wrapper around DocMirror::callConfig: ingests the ops-response (viewport mesh reload from
     // aicm_path) and invalidates the cache. Returns true on success; toasts + returns false on error.
@@ -77,15 +83,16 @@ private:
     bool        cacheValid_ = false;
     std::string cacheDocId_;          // doc id the cache reflects
     int         cacheRevision_ = -1;  // revision the cache reflects (re-pull when it advances)
+    bool        fetchInFlight_ = false;  // a config_list call is out
+    double      retryAt_ = 0.0;       // ImGui time before which a failed read is not repeated
+    int         fetchGen_ = 0;        // bumped by invalidate()
+    std::string lastError_;           // message of the last failed read ("" after a good one)
     std::vector<std::string> names_;  // configuration names (list order = rows)
     std::string active_;              // active configuration name
     nlohmann::json detail_;           // [{name, param_overrides, suppressions}]
 
-    // ---- column set (persisted in panel state across refreshes) ----
+    // ---- column set (persisted in panel state across refreshes; dropped with the document) ----
     std::vector<Column> columns_;
-    // True once refresh has merged in the overridden-param columns for the current doc; reset when
-    // the doc id changes so a fresh doc starts from its own override set.
-    std::string columnsForDocId_;
 
     // ---- "Add column" popup state ----
     bool addOpen_ = false;            // the add-column popup is requested open this frame

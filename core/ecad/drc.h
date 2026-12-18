@@ -1,8 +1,8 @@
 // Design Rule Check (DRC) + ratsnest over a board document (aicad.pcb/1).
 //
 // run_drc() returns a deterministic, sorted list of violation dicts; ratsnest()
-// returns the still-needed airwires. Geometry uses thick segments, circles, boxes,
-// and filled-zone polygons internally, with net-aware clearance and the violation
+// returns the still-needed airwires. Geometry uses thick segments, circles, rounded
+// convex polygons (rectangular pads) and filled-zone polygons internally, with net-aware clearance and the violation
 // record shape {rule, severity, locs, items, message}.
 // OCCT-free; pure JSON/geometry.
 #pragma once
@@ -17,18 +17,45 @@
 namespace chudware::ecad {
 
 // A normalized copper item for clearance math (drc.py::_Shape).
+// A "poly" is a convex polygon grown by `margin`: a rectangular pad has margin 0, a
+// rounded-rectangle pad is its inner rectangle grown by the corner radius, both turned
+// with the pad.
 struct Shape {
-    std::string kind;                 // "seg" | "circle" | "box"
+    std::string kind;                 // "seg" | "circle" | "poly"
     nlohmann::json net;               // net name (string) or null
     std::set<std::string> layers;     // copper layers occupied
     std::string item_id;
     std::pair<double, double> p1{0, 0};   // seg endpoints
     std::pair<double, double> p2{0, 0};
-    double margin = 0.0;              // half-width (seg) / radius (circle)
-    std::pair<double, double> center{0, 0};  // circle / box centre
-    std::pair<double, double> half{0, 0};    // box half-extents
+    double margin = 0.0;              // half-width (seg) / radius (circle) / rounding (poly)
+    std::vector<std::pair<double, double>> poly;  // poly corners, in order
+    std::pair<double, double> center{0, 0};  // circle centre; poly bounding-box centre
+    std::pair<double, double> half{0, 0};    // poly bounding-box half-extents, margin included
     std::pair<double, double> loc{0, 0};     // representative location for the violation
+    // A piece of an arc track is the chord grown by the arc's sagitta, which errs a little on
+    // the safe side; the arc it stands for lets a check measure it more finely.
+    std::pair<double, double> arc_center{0, 0};
+    double arc_radius = 0.0, arc_from = 0.0, arc_to = 0.0, arc_half_width = 0.0;  // radians
+    bool copper = true;  // false for an unplated hole without a ring: an obstacle, not copper
 };
+
+// Distance from a point to the copper of `shape`; 0 inside it.
+double point_shape_distance(const Shape& shape, const std::pair<double, double>& point);
+
+// A KiCad rule area with keepouts, read from the board's retained KiCad nodes (board level
+// and inside footprints; KiCad stores both in board coordinates). One entry per outline.
+// A true switch means that kind of item is not allowed inside.
+struct Keepout {
+    std::string uuid;
+    std::string footprint;            // owning footprint id; empty for a board rule area
+    std::set<std::string> layers;     // copper layers it applies to
+    std::vector<std::pair<double, double>> polygon;
+    bool tracks = false, vias = false, pads = false, pour = false, footprints = false;
+};
+std::vector<Keepout> keepout_areas(const nlohmann::json& board);
+bool point_in_keepout(const std::pair<double, double>& point, const Keepout& area);
+// Distance from a point to the area; 0 inside it.
+double point_keepout_distance(const std::pair<double, double>& point, const Keepout& area);
 
 // All clearance-bearing pad/track/via shapes, with arcs emitted as conservative
 // capsule chains, sorted by item_id.
@@ -40,6 +67,14 @@ std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>> out
 
 // net helpers
 bool same_net(const nlohmann::json& a, const nlohmann::json& b);
+
+// Signed edge-to-edge gap between two copper shapes (negative = overlap), as DRC measures it.
+double shape_gap(const Shape& a, const Shape& b);
+
+// Clearance DRC requires between copper of `net_a` and `net_b`: the larger of the two nets'
+// class clearances, else the board's global clearance.
+double net_clearance(const nlohmann::json& board, const nlohmann::json& net_a,
+                     const nlohmann::json& net_b);
 
 // Keyhole bridges occur twice and are not copper boundaries.
 using ZonePoint = std::pair<double, double>;

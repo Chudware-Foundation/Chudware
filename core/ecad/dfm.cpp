@@ -671,6 +671,9 @@ void check_acid_trap(const json& board, const json& rules, json& out) {
                 json neta = ta.contains("net") ? ta["net"] : json(nullptr);
                 json netb = tb.contains("net") ? tb["net"] : json(nullptr);
                 if (!same_net(neta, netb)) continue;
+                // Tracks on two layers meeting at a via leave no wedge of bare board between them.
+                if (ta.value("layer", std::string("F.Cu")) != tb.value("layer", std::string("F.Cu")))
+                    continue;
 
                 auto dir_from = [&](const json& t) -> Point {
                     Point kp1 = key(t["p1"]);
@@ -694,6 +697,9 @@ void check_acid_trap(const json& board, const json& rules, json& out) {
                     continue;
                 double dot = std::max(-1.0, std::min(1.0, da.first * db.first + da.second * db.second));
                 double angle_deg = std::acos(dot) * 180.0 / kPi;
+                // Within the guard of 0 deg one track lies along the other (a piece left
+                // over an edit, or a stub doubled back): the copper overlaps, no wedge opens.
+                if (angle_deg < guard) continue;
                 if (angle_deg < fire_below - kEps) {
                     std::string layer = ta.value("layer", std::string("F.Cu"));
                     out.push_back(make_v(
@@ -710,79 +716,13 @@ void check_acid_trap(const json& board, const json& rules, json& out) {
 // ── Rule: courtyard_overlap ──────────────────────────────────────────────────
 void check_courtyard_overlap(const json& board, const json& rules, json& out) {
     (void)rules;
-    if (!board.contains("footprints") || !board["footprints"].is_array()) return;
-    const json& fps = board["footprints"];
-    if (fps.size() < 2) return;
-
-    struct CyData {
-        const json* fp;
-        std::string layer;
-        std::vector<std::pair<Point, Point>> segs;
-        std::vector<Point> poly;
-    };
-    std::vector<CyData> cy_data;
-    for (const auto& fp : fps) {
-        std::string layer = fp.value("side", std::string("top")) == "top" ? "F.CrtYd" : "B.CrtYd";
-        auto segs = courtyard_segments(fp, layer);
-        if (segs.empty()) continue;
-        CyData cd;
-        cd.fp = &fp;
-        cd.layer = layer;
-        cd.segs = std::move(segs);
-        cd.poly = courtyard_polygon(fp, layer);
-        cy_data.push_back(std::move(cd));
-    }
-
-    for (size_t i = 0; i < cy_data.size(); ++i) {
-        for (size_t j = i + 1; j < cy_data.size(); ++j) {
-            const CyData& ca = cy_data[i];
-            const CyData& cb = cy_data[j];
-            if (ca.layer != cb.layer) continue;
-            bool overlap = false;
-            for (const auto& sa : ca.segs) {
-                for (const auto& sb : cb.segs) {
-                    if (segs_intersect(sa.first, sa.second, sb.first, sb.second)) {
-                        overlap = true;
-                        break;
-                    }
-                }
-                if (overlap) break;
-            }
-            if (!overlap && !ca.poly.empty() && !cb.poly.empty()) {
-                if (point_in_polygon(ca.poly[0].first, ca.poly[0].second, cb.poly))
-                    overlap = true;
-                else if (point_in_polygon(cb.poly[0].first, cb.poly[0].second, ca.poly))
-                    overlap = true;
-            }
-            if (overlap) {
-                const json& fp_a = *ca.fp;
-                const json& fp_b = *cb.fp;
-                double ax = 0, ay = 0, bx = 0, by = 0;
-                if (fp_a.contains("pos") && fp_a["pos"].is_array()) {
-                    ax = getf(fp_a["pos"][0]);
-                    ay = getf(fp_a["pos"][1]);
-                }
-                if (fp_b.contains("pos") && fp_b["pos"].is_array()) {
-                    bx = getf(fp_b["pos"][0]);
-                    by = getf(fp_b["pos"][1]);
-                }
-                std::string layer = ca.layer;
-                std::string id_a = fp_a.value("id", std::string());
-                std::string id_b = fp_b.value("id", std::string());
-                // ref defaults to id when absent.
-                std::string ref_a = fp_a.contains("ref") && fp_a["ref"].is_string()
-                                        ? fp_a["ref"].get<std::string>()
-                                        : id_a;
-                std::string ref_b = fp_b.contains("ref") && fp_b["ref"].is_string()
-                                        ? fp_b["ref"].get<std::string>()
-                                        : id_b;
-                out.push_back(make_v(
-                    "courtyard_overlap", "error", {{ax, ay, layer}, {bx, by, layer}},
-                    {id_a, id_b},
-                    "courtyard overlap: footprints " + repr_str(ref_a) + " and " +
-                        repr_str(ref_b) + " courtyards intersect"));
-            }
-        }
+    for (const CourtyardOverlap& o : courtyard_overlaps(board)) {
+        out.push_back(make_v(
+            "courtyard_overlap", "error", {{o.a_pos.first, o.a_pos.second, o.layer},
+                                           {o.b_pos.first, o.b_pos.second, o.layer}},
+            {o.id_a, o.id_b},
+            "courtyard overlap: footprints " + repr_str(o.ref_a) + " and " + repr_str(o.ref_b) +
+                " courtyards intersect"));
     }
 }
 
@@ -893,6 +833,81 @@ void check_drill_min(const json& board, const json& rules, json& out) {
 }
 
 }  // namespace
+
+std::vector<CourtyardOverlap> courtyard_overlaps(const json& board,
+                                                 const std::set<std::string>* only) {
+    std::vector<CourtyardOverlap> found;
+    if (!board.contains("footprints") || !board["footprints"].is_array()) return found;
+    const json& fps = board["footprints"];
+    if (fps.size() < 2) return found;
+
+    struct CyData {
+        const json* fp;
+        std::string id, layer;
+        std::vector<std::pair<Point, Point>> segs;
+        std::vector<Point> poly;
+        double x0, y0, x1, y1;  // bounding box of the courtyard
+    };
+    std::vector<CyData> cy_data;
+    for (const auto& fp : fps) {
+        std::string layer = fp.value("side", std::string("top")) == "top" ? "F.CrtYd" : "B.CrtYd";
+        auto segs = courtyard_segments(fp, layer);
+        if (segs.empty()) continue;
+        CyData cd;
+        cd.fp = &fp;
+        cd.id = fp.value("id", std::string());
+        cd.layer = layer;
+        cd.x0 = cd.y0 = std::numeric_limits<double>::infinity();
+        cd.x1 = cd.y1 = -cd.x0;
+        for (const auto& [p, q] : segs)
+            for (const Point& r : {p, q}) {
+                cd.x0 = std::min(cd.x0, r.first);
+                cd.y0 = std::min(cd.y0, r.second);
+                cd.x1 = std::max(cd.x1, r.first);
+                cd.y1 = std::max(cd.y1, r.second);
+            }
+        cd.segs = std::move(segs);
+        cd.poly = courtyard_polygon(fp, layer);
+        cy_data.push_back(std::move(cd));
+    }
+    auto pos_of = [](const json& fp) {
+        if (fp.contains("pos") && fp["pos"].is_array())
+            return Point{getf(fp["pos"][0]), getf(fp["pos"][1])};
+        return Point{0.0, 0.0};
+    };
+    auto ref_of = [](const json& fp, const std::string& id) {
+        return fp.contains("ref") && fp["ref"].is_string() ? fp["ref"].get<std::string>() : id;
+    };
+    for (size_t i = 0; i < cy_data.size(); ++i) {
+        for (size_t j = i + 1; j < cy_data.size(); ++j) {
+            const CyData& ca = cy_data[i];
+            const CyData& cb = cy_data[j];
+            if (ca.layer != cb.layer) continue;
+            if (only && !only->count(ca.id) && !only->count(cb.id)) continue;
+            if (ca.x1 < cb.x0 || cb.x1 < ca.x0 || ca.y1 < cb.y0 || cb.y1 < ca.y0) continue;
+            bool overlap = false;
+            for (const auto& sa : ca.segs) {
+                for (const auto& sb : cb.segs) {
+                    if (segs_intersect(sa.first, sa.second, sb.first, sb.second)) {
+                        overlap = true;
+                        break;
+                    }
+                }
+                if (overlap) break;
+            }
+            if (!overlap && !ca.poly.empty() && !cb.poly.empty()) {
+                if (point_in_polygon(ca.poly[0].first, ca.poly[0].second, cb.poly))
+                    overlap = true;
+                else if (point_in_polygon(cb.poly[0].first, cb.poly[0].second, ca.poly))
+                    overlap = true;
+            }
+            if (!overlap) continue;
+            found.push_back({ca.id, cb.id, ref_of(*ca.fp, ca.id), ref_of(*cb.fp, cb.id), ca.layer,
+                             pos_of(*ca.fp), pos_of(*cb.fp)});
+        }
+    }
+    return found;
+}
 
 json run_dfm(const json& board, const json& rules) {
     json out = json::array();

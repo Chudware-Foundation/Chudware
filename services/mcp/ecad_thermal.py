@@ -816,11 +816,9 @@ def thermal_handoff_impl(
         explicit_tr["t_init_c"] = env["t_amb_c"]
 
     if not out_path:
-        import tempfile
+        from services.paths import scratch_file
 
-        out_path = os.path.join(
-            tempfile.gettempdir(), f"chudware_board_fea_{os.getpid()}.step"
-        )
+        out_path = scratch_file("board_fea.step")
 
     try:
         from services.ecad.threed import (

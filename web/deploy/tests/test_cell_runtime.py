@@ -280,6 +280,8 @@ def test_worker_bootstrap_isolated_argv_and_environment(monkeypatch):
     monkeypatch.setenv("CHUDWARE_ACTOR_SANDBOX", "1")
     monkeypatch.setenv("CHUDWARE_ACTOR_HEX", "a" * 32)
     monkeypatch.setenv("XDG_DATA_HOME", "/actor/data")
+    monkeypatch.setenv("TMPDIR", "/actor/tmp")
+    monkeypatch.setenv("CHUDWARE_MEMORY_LIMIT_BYTES", "4294967296")
     monkeypatch.setenv("OPERATOR_ENV_SENTINEL", "not-tenant-data")
     monkeypatch.setenv("PYTHONPATH", "/unapproved")
     monkeypatch.setenv("LD_PRELOAD", "/unapproved.so")
@@ -289,7 +291,17 @@ def test_worker_bootstrap_isolated_argv_and_environment(monkeypatch):
     assert environment["PYTHONPATH"] == "/opt/chudware"
     assert environment["XDG_DATA_HOME"] == "/actor/data"
     assert environment["CHUDWARE_ACTOR_SANDBOX"] == "1"
+    # Scratch files the daemon is handed back live in the actor directory it maps (a
+    # render's out_path in /tmp was refused as outside the workspace), and tools size
+    # their solves by the container's memory limit.
+    assert environment["TMPDIR"] == "/actor/tmp"
+    assert environment["CHUDWARE_MEMORY_LIMIT_BYTES"] == "4294967296"
     assert "OPERATOR_ENV_SENTINEL" not in environment and "LD_PRELOAD" not in environment
+    for bad in ("/tmp", "/work/tmp", "/actor/../state", ""):
+        monkeypatch.setenv("TMPDIR", bad)
+        with pytest.raises(ValueError):
+            worker.worker_argv(["--module", "worker"])
+    monkeypatch.setenv("TMPDIR", "/actor/tmp")
     monkeypatch.delenv("CHUDWARE_CELL")
     with pytest.raises(ValueError):
         worker.worker_argv(["--module", "worker"])
@@ -311,6 +323,7 @@ def test_unit_resource_and_fixed_argv_policy():
 def test_worker_environment_carries_no_operator_credentials_or_endpoints(monkeypatch):
     worker = load("chudware-worker")
     monkeypatch.setenv("CHUDWARE_CELL", "1")
+    monkeypatch.setenv("TMPDIR", "/actor/tmp")
     for name, value in (("OPENAI_API_KEY", "operator-key-must-not-enter-cell"),
                         ("ANTHROPIC_API_KEY", "operator-key-must-not-enter-cell"),
                         ("ANTHROPIC_BASE_URL", "http://169.254.169.254"),
@@ -504,6 +517,22 @@ def test_launcher_binds_the_lane_and_flags_demo_only_for_a_demo_container(launch
     binds = [(args[i + 1], args[i + 2]) for i, value in enumerate(args) if value == "--ro-bind"]
     assert any(target == runtime.DEMO_SOCKET for _, target in binds)
     assert setenv_values(args)["CHUDWARE_WEB_DEMO"] == "1"
+
+
+def test_launcher_passes_only_the_private_engine_choice(launcher_world, monkeypatch):
+    # A simulation job (services/sim/jobs.py) asks for its own in-process engine; the
+    # sandbox dropped the setting and every FEA job in a cell failed at once.
+    monkeypatch.setattr(launcher_world, "demo_requested", lambda: False)
+    monkeypatch.delenv("CHUDWARE_ENGINE_DAEMON", raising=False)
+    args, _ = launcher_world.actor_argv("a" * 32, "rw", ["/bin/true"])
+    assert "CHUDWARE_ENGINE_DAEMON" not in setenv_values(args)
+    assert setenv_values(args)["TMPDIR"] == "/actor/tmp"
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "0")
+    args, _ = launcher_world.actor_argv("a" * 32, "rw", ["/bin/true"])
+    assert setenv_values(args)["CHUDWARE_ENGINE_DAEMON"] == "0"
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "1")
+    args, _ = launcher_world.actor_argv("a" * 32, "rw", ["/bin/true"])
+    assert "CHUDWARE_ENGINE_DAEMON" not in setenv_values(args)
 
 
 def test_launcher_forwards_the_extension_bridge_only_from_inside_an_actor(launcher_world, monkeypatch):

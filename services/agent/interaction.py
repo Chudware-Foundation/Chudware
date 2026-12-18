@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sys
 import time
 import uuid
@@ -661,6 +662,22 @@ TOP_LEVEL_QUESTION_ALIASES: tuple[str, ...] = (
 )
 
 
+#: Prompts that hold no question: a model filling the argument in to satisfy the
+#: schema (live 2026-12-17: ``questions="placeholder"`` became a form with nothing
+#: to answer). Compared case-insensitively without punctuation.
+PLACEHOLDER_PROMPTS: frozenset[str] = frozenset({
+    "placeholder", "tbd", "todo", "test", "question", "questions", "none", "null",
+    "n a", "na", "example", "sample", "foo", "bar", "lorem ipsum",
+    "your question", "question here", "ask", "prompt",
+})
+
+
+def is_placeholder_prompt(prompt: Any) -> bool:
+    """True for a prompt that carries no question (``placeholder``, ``...``, ``TBD``)."""
+    text = re.sub(r"[^a-z0-9]+", " ", str(prompt or "").lower()).strip()
+    return not re.search(r"[a-z]", text) or text in PLACEHOLDER_PROMPTS
+
+
 def normalize_questions(raw: Any) -> list[dict]:
     """Coerce model-authored question payloads into contract-§2 question dicts.
 
@@ -805,7 +822,7 @@ def normalize_questions(raw: Any) -> list[dict]:
             s = q.get("suggested")
             q["suggested"] = [] if s in (None, "") else [s]
 
-        if not q["prompt"]:
+        if not q["prompt"] or is_placeholder_prompt(q["prompt"]):
             continue
         out.append(q)
     return out
@@ -825,7 +842,8 @@ def ask_user_bad_arguments_error() -> dict:
         "ok": False,
         "status": "bad_arguments",
         "error": (
-            "ask_user got no question text. Call it exactly like this: "
+            "ask_user got no question text (an empty list or placeholder text is "
+            "not a question). Call it exactly like this: "
             'ask_user(questions=[{"id": "q1", "prompt": "Which material?", '
             '"suggested": "AL_6061_T6"}]). A plain string also works: '
             'ask_user(questions="Which material?"). Batch every unknown into '
@@ -838,6 +856,37 @@ def ask_user_bad_arguments_error() -> dict:
                      "prompt": "What material?", "suggested": "PLA",
                      "options": ["PLA", "PETG", "aluminium 6061"]}],
     }
+
+
+_BUG_REPORT = re.compile(r"bug[\s_-]?reports?|submit_bug_report")
+_FILING = re.compile(r"github|\bfil(e|ed|es|ing)\b|public|submit|upload|send|post")
+_GITHUB_ISSUE = re.compile(r"github.{0,40}\b(issue|bug)s?\b|\b(issue|bug)s?\b.{0,40}github")
+
+
+def bug_report_filing_refusal(questions: Iterable[dict[str, Any]]) -> dict | None:
+    """Refuse a batch that asks the user whether or where to file bug reports.
+
+    Live 2026-12-17 (web demo): the agent stopped on "Should I file them with
+    submit_bug_report, and publicly on GitHub?" for 24 minutes, where filing on
+    GitHub is not even possible. submit_bug_report settles that itself: it saves
+    locally when filing is unavailable or already decided, and asks the user only
+    when filing is possible and undecided.
+    """
+    for q in questions:
+        text = str(q.get("prompt") or "").lower()
+        if (_BUG_REPORT.search(text) and _FILING.search(text)) or _GITHUB_ISSUE.search(text):
+            return {
+                "ok": False,
+                "status": "bad_arguments",
+                "error": (
+                    "Do not ask the user about filing bug reports. Call submit_bug_report "
+                    "directly, after your other work: it always saves the report locally, "
+                    "files it on GitHub only where that is possible and allowed, and asks "
+                    "the user itself only when the choice is still open. Remove that "
+                    "question; ask only what the work itself needs, or nothing."
+                ),
+            }
+    return None
 
 
 def make_batch(questions: Iterable, **kw) -> QuestionBatch:

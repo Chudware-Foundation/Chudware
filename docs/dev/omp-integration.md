@@ -54,11 +54,17 @@ the worker state without pausing it (for example, `py-spy dump --pid <worker-pid
 --nonblocking`, without `--locals`). A surviving turn may be waiting for an unanswered
 question even after its GUI was closed. Do not terminate that session to apply this fix.
 
-A desktop turn streams only to the connection that started it. Once that connection is
-gone (GUI crash or quit), nobody can see the run's events or answer its `ask_user`, so
-the conversation's next `agent_admin_turn` cancels that orphaned run over the worker
-control lane before it queues, then resumes from the journal, which already holds the
-orphan's finished work. A run whose requester is still connected is never superseded.
+A turn belongs to hostd, not to the connection that started it (`core/hostd/turn_streams.h`).
+hostd numbers the turn's events (`turn_seq`) and keeps the recent ones and, for a while, its
+reply. When the GUI's connection drops mid-turn (a hostd write stall, a gateway bridge recycle,
+an IPC hiccup) the job shows "Reconnecting to the engine…" and re-attaches on a new connection
+(`agent_turn_attach {run_id, after_seq}`): it gets the events it missed, the live ones and the
+turn's own reply. Never report a turn failed while it still runs: a GUI that cannot re-attach
+within 90 s cancels the run, and hostd cancels any turn left with no attached connection for
+`CHUDWARE_HOSTD_TURN_ORPHAN_GRACE_S` (120 s). Nobody can answer a detached run's `ask_user`, so
+the conversation's next `agent_admin_turn` also cancels its detached runs at once before it
+queues, then resumes from the journal, which already holds their finished work. A run with a
+live attached connection is never superseded.
 
 For user-requested recovery of an already-stalled legacy chat, back up its journal and
 target only the stale run's persisted `run_id` with `agent_cancel`; never stop the shared
@@ -119,11 +125,16 @@ independently and filters them by their owning conversation's project.
 Cold resume repairs missing image blobs from the desktop legacy store only when
 the original bytes match their SHA-256 references. Import through OMP's session
 manager and its directory resolver, never the journal directory; do not re-encode
-images, replace existing blobs, or rewrite history. Missing or corrupt images
-required by the restored context produce a recoverable `session_asset_error`.
-Missing compacted or off-branch images are reported without blocking an
-otherwise valid continuation. BYOK and cell runtimes must not consult the desktop
-legacy store. Adding blobs does not reload images already missing in a live
+images, replace existing blobs, or rewrite history. A corrupt or unsafe file in
+the store for an image the restored context needs produces a recoverable
+`session_asset_error`. An image the context needs that is simply gone does not
+end the chat: the resume reports it (`context_unavailable`, a notice in the
+chat), OMP keeps its reference unresolved, and the CAD extension's `context`
+hook sends the model "[An image was here; it is no longer available.]" in its
+place. Missing compacted or off-branch images are reported the same way. BYOK
+and cell runtimes must not consult the desktop legacy store. Their agent dir is
+temporary, so its `blobs` directory links to the credential scope's own
+`<Sessions>/<scope>/.blobs`, which keeps a chat's images across a worker restart. Adding blobs does not reload images already missing in a live
 runtime; never restart that runtime automatically.
 
 Use OMP's public raw loader, in-memory migration and standalone context builder
@@ -143,7 +154,7 @@ Pickers retain last-confirmed availability during transient refresh failures and
 explicit sign-out or disabled credentials revoke it. A disk-cached catalog alone never
 authorizes a model, and online selections preserve OMP's exact provider/model identity.
 
-Compaction uses the selected method exactly: Automatic follows the runtime's effective order with the experimental `snapcompact` removed (an order of only `snapcompact` becomes `soft`), so snapcompact never runs unless selected; Off disables it; explicit Snapcompact, Shake and Summary select `snapcompact`, `shake` and `soft` respectively as singleton orders. No silent fallback or substitution is allowed. If an exact manual operation cannot be supported, report that rather than changing the selected policy. Memory selections are off, local, hindsight, mnemopi and sharpshooter; the historical `mnemo` value migrates explicitly to `mnemopi`, without backend fallback.
+Compaction uses the selected method exactly: Automatic follows the runtime's effective order with the experimental `snapcompact` removed (an order of only `snapcompact` becomes `soft`), so snapcompact never runs unless selected; Off disables it; explicit Snapcompact, Shake and Summary select `snapcompact`, `shake` and `soft` respectively as singleton orders. No silent fallback or substitution is allowed. If an exact manual operation cannot be supported, report that rather than changing the selected policy. Automatic compaction starts at the threshold of Settings → AI → Compaction (`agent.compaction.threshold_tokens` and per-model `agent.compaction.model_thresholds`; `services/agent/compaction_threshold.py`). The defaults are 400k for every Anthropic model, 500k for other models with a window of at least 1M tokens and 250k otherwise, never above 90% of the window. They reach OMP with the rest of `compaction_settings` as a fixed global `compaction.thresholdTokens` plus a `compaction.modelThresholds` record of fixed `f<N>` triggers (`anthropic/*` and per-model entries computed from the windows `omp_models_list` records in `cache/model_windows.json`), so OMP resolves the threshold of whichever model a session or sub-agent runs; only session-stable inputs (config and the recorded catalog) feed them, never the turn's model. A fixed trigger above a model's standard window makes OMP present its extended window (which may be priced higher above a long-context threshold, e.g. Haiku 5.5 above 100k); a trigger at or above the actual window compacts at the window minus OMP's reserve. The shared catalog process runs with `extendedContext: true` so the catalog reports each model's largest window, which is also what the composer's context meter shows, with a tick and tooltip at the compaction point. The GUI mirrors the rule in `host/src/ui/compaction_threshold.h`. Memory selections are off, local, hindsight, mnemopi and sharpshooter; the historical `mnemo` value migrates explicitly to `mnemopi`, without backend fallback.
 
 OMP runtime settings that Chudware does not own are never copied into `config.json`.
 Settings → AI shows rows of OMP's own settings panel under Chudware's tabs (Models, Context,
@@ -197,7 +208,26 @@ An off/no-replacement response is reported as skipped.
 
 ## CAD tools and events
 
+Main chat starts with `measure_part` for mass and volume and `render_part`
+for visual review. Check critical distances with `measure_between` first,
+then inspect one planned four-view image. Use `target` for a feature or face
+and add `view="auto"` for one close-up. The sketch tools include
+`render_sketch(sketch)` for the local profile and `sketch_health` for solver
+diagnostics. Explicit solid views such as `views=["top", "iso"]` show the part
+around a sketch. A rejected solve shows the authored seed and says so.
+
+For older text-only models, set `CHUDWARE_LEGACY_ASCII=1` before starting
+the app and its worker to expose the legacy grid tools and cell edits in
+agent discovery and include ruled grids in mutation readbacks. Unset it to
+restore the default. The worker reads this setting once. Let active runs
+settle and the daemon exit before reopening. External MCP clients can still
+call the legacy tools explicitly with either setting.
+
 `omp_tools.py` projects the live `services/mcp` registry and enforces existing authorization, guardrails and result envelopes. `omp_extension.ts` is a trusted per-session extension; each root or child factory binds its own agent identity and reaches the same Python registry through `omp_bridge.py` and its private authenticated control transport. Tools are discoverable, including the CAD toolbox/discovery and enablement helpers; callbacks carry trusted agent context, not identity supplied in tool arguments. Preserve structured results, images and spill references, and consult the actual registry schemas/result contracts instead of inventing tools or fields. `omp_events.py` maps runtime frames to the feed, including real settlement and errors. `omp_questions.py` handles user-question batches.
+
+### Context budget
+
+`tools/agent_context_audit.py <journal.jsonl> --steps --pass-tool save_part` splits a conversation's context into system prompt and tool schemas, thinking, the assistant's own output, tool-result text per tool, images and reminders, using the exact per-request `usage` OMP records. On Anthropic requests the extension's `before_provider_request` hook rewrites OMP's `context_management`: `clear_thinking` keeps only the turn in progress (OMP sends `keep: "all"`; the API counts a whole tool loop as one turn, so a running loop keeps its reasoning), and `clear_tool_uses` clears the oldest tool results once a request passes 100k input tokens, at least 25k at a time, keeping the newest 12 and never `cad_guide`, `cad_skill` or `todo`. The edits run on the provider side: the journal and the GUI keep every result. Do not rewrite earlier messages in the `context` hook to save tokens: with thinking block binding, any client-side change to an earlier message drops the thinking of every later assistant message. A repeated identical `cad_guide`/`cad_skill` call (direct, not from eval) returns a one-line pointer to the earlier copy; the next identical call returns the full text again. `list_parts`, `workspace_status`, `describe_part` and `check_sketch` answer compactly unless called with `detail=True`.
 
 The Copilot transcript mirrors OMP's own activity views from frames the runtime already
 streams, never from a Chudware board or prompt injection: IRC traffic between task

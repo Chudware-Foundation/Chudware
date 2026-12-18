@@ -34,6 +34,11 @@ tools return a provenance-stamped answer envelope you quote verbatim.
 2. `research_fetch_page(<best result url>, tier="standard")` → read `content`.
 3. Quote the exact number + `source_url` in your reasoning; convert units in code.
 
+Prices: `research_web_search("<brand> <model> price")`, then
+`research_fetch_page(<vendor product page>, tier="pricing")` and quote the listed price and
+vendor. `part_search` covers catalogued standard parts; `bom_price` only prices electronics
+MPNs with distributor credentials. A price you could not fetch is "unknown", never a guess.
+
 ## Failure & offline
 
 Failures return `{ ok:false, reason, hint }` — never a crash. `reason` ∈

@@ -1,4 +1,5 @@
 // Chudware worker job launcher (extracted from gui_app.cpp).
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -53,13 +54,11 @@ bool opaqueHandle(const nlohmann::json& value) {
 bool mintCellAgentHandles(WorkerClient& worker, const std::shared_ptr<JobState>& job,
                           AgentJobRpcRoute& route, std::string& err) {
     if (!route.cell) return true;
-    nlohmann::json request = nlohmann::json::object(), reply;
-    const auto session = route.params.find("session_id");
-    if (session != route.params.end()) request["session_id"] = *session;
-    if (!worker.call("agent_handles_new", request, reply, err, 30000) ||
-        !applyCellAgentHandles(route, reply, err)) return false;
-    bindCellAgentSessionHandle(job->convId, route.params["session_id"].get<std::string>(),
-                              jsonString(route.params, "provider"));
+    const CellHandleCall call = [&worker](const nlohmann::json& request, nlohmann::json& reply,
+                                          std::string& callErr) {
+        return worker.call("agent_handles_new", request, reply, callErr, 30000);
+    };
+    if (!issueCellAgentHandles(call, route, job->convId, err)) return false;
     const auto pendingCancel = publishCellAgentRunHandle(
         *job, route.params["run_id"].get<std::string>());
     if (!pendingCancel.empty()) {
@@ -106,6 +105,82 @@ bool positiveTurnBudget(const nlohmann::json& value) {
     return std::isfinite(seconds) && seconds > 0;
 }
 
+// No reply envelope at all: the connection to hostd was lost, not the turn. hostd keeps
+// running it, so the job re-attaches instead of reporting a failure. The turn's own budget
+// running out on the client ("engine call timed out") is not a loss: that turn is stopped.
+bool turnTransportLost(bool ok, const nlohmann::json& result, const std::string& err) {
+    return !ok && (!result.is_object() || result.empty()) &&
+           err.rfind("engine call timed out", 0) != 0;
+}
+
+void pushTurnStatus(JobState& job, const char* phase, const char* text) {
+    AgentEvent event;
+    event.kind = "orch_status";
+    event.notes = text;
+    std::string runId;
+    {
+        std::lock_guard<std::mutex> lock(job.mtx);
+        runId = job.runId;
+    }
+    event.data = std::make_shared<const nlohmann::json>(
+        nlohmann::json{{"kind", "status"}, {"phase", phase}, {"text", text}, {"run_id", runId}});
+    std::lock_guard<std::mutex> lock(job.evMtx);
+    job.events.push_back(std::move(event));
+}
+
+// How long a job keeps trying to re-attach before it gives up on the turn (and stops it).
+// hostd stops a turn nobody is attached to after its own, longer grace.
+constexpr int kReattachBudgetMs = 90000;
+
+// Re-attach to this job's turn after its connection dropped: replay the events after the last
+// one shown, stream the rest and take the turn's own reply. False when the engine stays
+// unreachable for the budget or no longer knows the run; the caller then stops the turn.
+bool reattachAgentTurn(WorkerClient& w, const std::shared_ptr<JobState>& job,
+                       const WorkerClient::EventFn& onEvent, nlohmann::json& result,
+                       std::string& err) {
+    std::string runId;
+    {
+        std::lock_guard<std::mutex> lock(job->mtx);
+        runId = job->runId;
+    }
+    if (runId.empty()) return false;
+    pushTurnStatus(*job, "reconnecting", "Reconnecting to the engine\xe2\x80\xa6");
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(kReattachBudgetMs);
+    int backoffMs = 250;
+    for (;;) {
+        if (job->stopRequested.load()) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(backoffMs));
+        backoffMs = std::min(backoffMs * 2, 5000);
+        std::uint64_t after = 0;
+        {
+            std::lock_guard<std::mutex> lock(job->mtx);
+            after = job->lastTurnSeq;
+        }
+        nlohmann::json reply;
+        std::string attachErr;
+        const bool ok = w.call("agent_turn_attach", {{"run_id", runId}, {"after_seq", after}},
+                               reply, attachErr, kWaitForResponseMs, onEvent);
+        if (!turnTransportLost(ok, reply, attachErr)) {
+            const std::string code = jsonString(reply, "code");
+            const std::string message = jsonString(reply, "message");
+            // The engine restarted, the run ended long ago, or this hostd predates re-attach.
+            if (code == "unknown_run" || code == "not_found" ||
+                message.find("unknown method") != std::string::npos ||
+                attachErr.find("unknown method") != std::string::npos) {
+                err = message.empty() ? attachErr : message;
+                return false;
+            }
+            pushTurnStatus(*job, "reconnected", "Reconnected to the engine");
+            result = std::move(reply);
+            err = std::move(attachErr);
+            return ok || result.is_object();
+        }
+        err = attachErr;
+        if (job->stopRequested.load() || std::chrono::steady_clock::now() >= deadline) return false;
+    }
+}
+
 // A client-side wait expiring is not a provider failure: name it for what it is.
 std::string transportStopReason(const std::string& err) {
     return err.rfind("engine call timed out", 0) == 0 ? "client_timeout" : "runtime_error";
@@ -147,13 +222,75 @@ bool applyCellAgentHandles(AgentJobRpcRoute& route, const nlohmann::json& reply,
     if (!reply.is_object() || !reply.contains("ok") || reply["ok"] != true ||
         !reply.contains("run_id") || !opaqueHandle(reply["run_id"]) ||
         !reply.contains("session_id") || !opaqueHandle(reply["session_id"])) {
-        err = "Cell did not issue agent handles";
+        // Surface the cell's own refusal (reason, else code) rather than hiding it.
+        std::string reason = jsonString(reply, "reason");
+        if (reason.empty()) reason = jsonString(reply, "code");
+        err = reason.empty() ? "Cell did not issue agent handles"
+                             : "Cell did not issue agent handles: " + reason;
         return false;
     }
     route.params["run_id"] = reply["run_id"];
     route.params["session_id"] = reply["session_id"];
     route.params["options"]["session_id"] = reply["session_id"];
     return true;
+}
+
+bool issueCellAgentHandles(const CellHandleCall& call, AgentJobRpcRoute& route,
+                           const std::string& convId, std::string& err) {
+    nlohmann::json request = nlohmann::json::object(), reply;
+    const auto session = route.params.find("session_id");
+    if (session != route.params.end()) request["session_id"] = *session;
+    if (!call(request, reply, err)) return false;
+    if (request.contains("session_id") && jsonString(reply, "code") == "not_found") {
+        // The chat outlived the cell's session state (e.g. an idle-stopped demo container
+        // resumed on the same /work and /data): continue in a fresh session instead of
+        // refusing every later turn, and hand it the visible conversation. The binding
+        // (and its provider) is replaced only once the new session is issued.
+        route.params.erase("session_id");
+        route.params["options"].erase("session_id");
+        reply = nlohmann::json();
+        if (!call(nlohmann::json::object(), reply, err)) return false;
+        if (!route.resumeSeed.empty() && route.params.contains("request") &&
+            route.params["request"].is_string())
+            route.params["request"] =
+                route.params["request"].get<std::string>() + "\n\n" + route.resumeSeed;
+    }
+    if (!applyCellAgentHandles(route, reply, err)) return false;
+    bindCellAgentSessionHandle(convId, route.params["session_id"].get<std::string>(),
+                               jsonString(route.params, "provider"));
+    return true;
+}
+
+namespace {
+constexpr size_t kResumeSeedMaxChars = 12000;
+constexpr size_t kResumeSeedMessageMaxChars = 2000;
+}  // namespace
+
+std::string cellResumeSeed(const std::vector<ChatMsg>& chat) {
+    std::vector<const ChatMsg*> turns;
+    for (const ChatMsg& m : chat)
+        if (!m.running && !m.compactionRun && m.errKind == ERR_NONE && !m.text.empty())
+            turns.push_back(&m);
+    if (!turns.empty() && turns.back()->fromUser) turns.pop_back();
+    std::vector<std::string> lines;
+    size_t total = 0;
+    for (auto it = turns.rbegin(); it != turns.rend(); ++it) {
+        std::string text = (*it)->text;
+        if (text.size() > kResumeSeedMessageMaxChars)
+            text = text.substr(0, kResumeSeedMessageMaxChars) + " [...]";
+        std::string line = ((*it)->fromUser ? "User: " : "Assistant: ") + text;
+        if (total + line.size() > kResumeSeedMaxChars) break;
+        total += line.size();
+        lines.push_back(std::move(line));
+    }
+    if (lines.empty()) return {};
+    std::string seed =
+        "RESUMED CONVERSATION\n"
+        "- The previous agent session for this chat is no longer available, so this turn "
+        "starts a new one. The visible conversation so far, oldest first, is below for "
+        "context; ids it quotes may be stale.";
+    for (auto it = lines.rbegin(); it != lines.rend(); ++it) seed += "\n\n" + *it;
+    return seed;
 }
 std::string requestCellAgentStop(JobState& job) {
     std::lock_guard<std::mutex> lock(job.mtx);
@@ -192,9 +329,11 @@ AgentJobRpcRoute buildAgentJobRpcRoute(const std::string& request, const std::st
     route.params = {{"request", request}, {"doc_id", docId}, {"options", options}};
     if (extra.is_object()) {
         for (auto it = extra.begin(); it != extra.end(); ++it) {
-            if (it.key() != "options" && !route.params.contains(it.key()))
+            if (it.key() != "options" && it.key() != "resume_seed" &&
+                !route.params.contains(it.key()))
                 route.params[it.key()] = it.value();
         }
+        if (cell) route.resumeSeed = jsonString(extra, "resume_seed");
     }
 
     // agent_admin_turn consumes these values at the top level. Keep the options object too:
@@ -318,6 +457,14 @@ void consumeAgentJobEvent(const std::shared_ptr<JobState>& job, const nlohmann::
         // before dispatch; never guess, bind, or accept another run's event.
         if (actorBroadcast && (runId.empty() || runId != job->runId)) return;
         if (job->runId.empty() && !runId.empty()) job->runId = std::move(runId);
+        // hostd numbers a turn's events. After a re-attach the replay can overlap what this
+        // job already showed, and a cell broadcast can repeat a turn socket's copy.
+        const auto seq = data.find("turn_seq");
+        if (seq != data.end() && seq->is_number_unsigned()) {
+            const auto n = seq->get<std::uint64_t>();
+            if (n <= job->lastTurnSeq) return;
+            job->lastTurnSeq = n;
+        }
     }
     AgentEvent event;
     const std::string kind = jstr(data, "kind");
@@ -467,6 +614,7 @@ void launchAgentRunV2(WorkerClient& w, std::shared_ptr<JobState> job,
         job->partName.clear();
         job->finalRevision = 0;
         job->runId.clear();
+        job->lastTurnSeq = 0;
         job->convId = convId;
         job->docKey = docKey;
         job->runDocId = docId;
@@ -500,8 +648,19 @@ void launchAgentRunV2(WorkerClient& w, std::shared_ptr<JobState> job,
         WorkerClient::EventFn onEvent = [&job, cell = route.cell](const nlohmann::json& data) {
             consumeAgentJobEvent(job, data, /*mission=*/false, cell);
         };
-        const bool ok =
+        bool ok =
             w.call(route.method, route.params, result, err, agentJobWaitMs(route), onEvent);
+        if (turnTransportLost(ok, result, err)) {
+            nlohmann::json attached;
+            std::string attachErr;
+            if (reattachAgentTurn(w, job, onEvent, attached, attachErr)) {
+                ok = true;
+                result = std::move(attached);
+                err = std::move(attachErr);
+            } else if (!attachErr.empty()) {
+                err += " (reconnect failed: " + attachErr + ")";
+            }
+        }
         if (ok) result = normalizeAgentAdminTurnResult(result, /*mission=*/false);
         // Transport loss (timeout/closed) orphans the daemon-side run: hostd keeps
         // executing — and billing — with no client attached. A user resubmit then
@@ -558,6 +717,11 @@ void launchAgentRunV2(WorkerClient& w, std::shared_ptr<JobState> job,
                 if (detail.empty()) detail = result.value("error_detail", std::string());
                 if (detail.empty()) detail = result.value("error", std::string());
                 if (detail.empty()) detail = err.empty() ? (route.method + " failed") : err;
+                // The worker names a front-door refusal's code (demo_quota_exhausted, …) beside
+                // its sentence; keep it in OMP's "(type=<code>)" form so the chat recognises it.
+                const std::string errorType = result.value("error_type", std::string());
+                if (!errorType.empty() && detail.find(errorType) == std::string::npos)
+                    detail += " (type=" + errorType + ")";
                 job->error = detail;
                 job->errorDetail = detail;
                 job->errorIsCad = false;
@@ -677,6 +841,7 @@ void launchMissionRun(WorkerClient& w, std::shared_ptr<JobState> job,
         job->partName.clear();
         job->finalRevision = 0;
         job->runId.clear();
+        job->lastTurnSeq = 0;
         job->convId = convId;
         job->docKey = docKey;
         job->runDocId = docId;
@@ -709,8 +874,19 @@ void launchMissionRun(WorkerClient& w, std::shared_ptr<JobState> job,
         WorkerClient::EventFn onEvent = [&job, cell = route.cell](const nlohmann::json& data) {
             consumeAgentJobEvent(job, data, /*mission=*/true, cell);
         };
-        const bool ok =
+        bool ok =
             w.call(route.method, route.params, result, err, agentJobWaitMs(route), onEvent);
+        if (turnTransportLost(ok, result, err)) {
+            nlohmann::json attached;
+            std::string attachErr;
+            if (reattachAgentTurn(w, job, onEvent, attached, attachErr)) {
+                ok = true;
+                result = std::move(attached);
+                err = std::move(attachErr);
+            } else if (!attachErr.empty()) {
+                err += " (reconnect failed: " + attachErr + ")";
+            }
+        }
         if (ok) result = normalizeAgentAdminTurnResult(result, /*mission=*/true);
         std::lock_guard<std::mutex> lk(job->mtx);
         if (!ok) {
@@ -730,6 +906,11 @@ void launchMissionRun(WorkerClient& w, std::shared_ptr<JobState> job,
                 std::string detail = result.value("error_detail", std::string());
                 if (detail.empty()) detail = result.value("error", std::string());
                 if (detail.empty()) detail = err.empty() ? (route.method + " failed") : err;
+                // The worker names a front-door refusal's code (demo_quota_exhausted, …) beside
+                // its sentence; keep it in OMP's "(type=<code>)" form so the chat recognises it.
+                const std::string errorType = result.value("error_type", std::string());
+                if (!errorType.empty() && detail.find(errorType) == std::string::npos)
+                    detail += " (type=" + errorType + ")";
                 job->error = detail;
                 job->errorDetail = detail;
                 job->errorIsCad = false;

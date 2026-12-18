@@ -7,11 +7,14 @@ from typing import Union
 import json
 import math
 import os
+import threading
+import time
 
 from .cad_common import coerce_json_or_repr, require_list, require_mapping
 from .ecad_common import (
     OpError,
     _ECAD,
+    _ECAD_BUDGET_LOCAL,
     _apply,
     _attach_board_ascii_readback,
     _budget_timeout_err,
@@ -35,6 +38,12 @@ from .ecad_common import (
     ecad_session,
     netlist_mod,
 )
+
+
+# Boards with an autoroute in flight, so a second one on the same board is refused instead
+# of queueing behind it (it would redo the same work on a board about to change).
+_AUTOROUTE_LOCK = threading.Lock()
+_AUTOROUTE_RUNNING: dict[str, dict] = {}
 
 
 def _resolve_out_path(path: str) -> str:
@@ -218,7 +227,15 @@ def _prefab_check(session) -> dict:
                             + (found[0].get("description") or found[0].get("type", "?")
                                if found else "see ecad_run_drc"))
     except OpError as e:
-        blocking.append(f"DRC did not run: {e.message}")
+        if e.code != "kicad_unavailable":
+            blocking.append(f"DRC did not run: {e.message}")
+        else:  # Chudware's own DRC stands in for KiCad's
+            native = [v for v in (_compile_of(session).get("drc") or [])
+                      if isinstance(v, dict) and v.get("severity") == "error"]
+            counts["drc_errors"] = len(native)
+            if native:
+                blocking.append(f"DRC has {len(native)} error(s), e.g. "
+                                + str(native[0].get("message") or native[0].get("rule", "?")))
     unchecked: list = []
     try:
         dfm = _dfm_findings(session)
@@ -292,10 +309,15 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def ecad_run_drc(doc_id: str = "") -> str:
-        """Run KiCad's authoritative design-rule check on the active board.
+        """Run the design-rule check on the active board.
 
-        Returns structured violations with KiCad item UUIDs, coordinates and counts,
-        including unconnected items and schematic parity where applicable.
+        With KiCad 10 installed this is KiCad's own DRC (``source: "kicad-cli"``): structured
+        violations with KiCad item UUIDs, coordinates and counts, including unconnected items
+        and schematic parity where applicable. Without KiCad (the web app, a fresh install)
+        Chudware's native DRC runs instead (``source: "native"``): copper clearance per net
+        class, pour clearance against the CURRENT zone fill, track width, via and drill sizes,
+        annular ring, hole-to-hole, board-edge clearance and unrouted nets. Pour violations
+        there mean the fill is older than the copper: run ecad_fill_zones() and check again.
         """
         try:
             session = _get_pcb(doc_id or None)
@@ -305,6 +327,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         try:
             result = _rpc("ecad_kicad_check", {"doc_id": session.doc_id})
         except OpError as e:
+            if e.code == "kicad_unavailable":
+                return _native_drc(session)
             return _err(e.message, code=e.code, detail=e.detail,
                         hint="KiCad DRC did not complete; check the KiCad installation and board. "
                              "Without KiCad 10, ecad_status(detail='full') runs Chudware's own checks on it.")
@@ -324,6 +348,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                    + (" worst: " + " | ".join(worst) if worst else " Clean board."))
         return _dumps({
             **result, "ok": True, "doc_id": session.doc_id, "revision": session.revision,
+            "source": "kicad-cli",
             "drc_passed": bool(result.get("ok")),
             "errors": errors, "warnings": warnings,
             "verdict": verdict, "violations": violations, "violation_lines": lines,
@@ -337,6 +362,41 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         })
 
 
+
+    def _native_drc(session) -> str:
+        """Chudware's own DRC, for when KiCad's is not installed."""
+        compiled = _compile_of(session)
+        violations = [v for v in (compiled.get("drc") or []) if isinstance(v, dict)]
+        summary = _erc_summary(violations)
+        errors, warnings = summary["errors"], summary["warnings"]
+        lines = _erc_lines(violations)
+        worst = lines[:5]
+        verdict = (f"Native DRC: {errors} error(s), {warnings} warning(s)."
+                   + (" worst: " + " | ".join(worst) if worst else " Clean board."))
+        stale_pour = any(v.get("rule") == "zone_clearance" and v.get("severity") == "error"
+                         for v in violations)
+        next_actions = []
+        if stale_pour:
+            next_actions.append("ecad_fill_zones()  # pour violations: the fill predates the "
+                                "copper; refill, then ecad_run_drc() again")
+        if errors or warnings:
+            next_actions.append("Address the worst DRC offenders above (widen tracks / increase "
+                                "spacing / move parts), then re-run ecad_run_drc().")
+        else:
+            next_actions.append("ecad_to_3d()  # board passes DRC; Gerbers need KiCad, or open "
+                                "the saved .kicad_pcb in KiCad or a fab importer")
+        return _dumps({
+            "ok": True, "doc_id": session.doc_id, "revision": session.revision,
+            "source": "native",
+            "drc_passed": errors == 0,
+            "errors": errors, "warnings": warnings,
+            "counts": {"error": errors, "warning": warnings},
+            "verdict": verdict, "violations": violations, "violation_lines": lines,
+            "by_rule": summary["groups"],
+            "hint": verdict + (" KiCad 10 is not installed, so this is Chudware's native DRC; "
+                               "install KiCad to cross-check with KiCad's own."),
+            "next_actions": next_actions,
+        })
 
     # ---------------------------------------------------------------- host-board rule pack
 
@@ -499,14 +559,32 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                        ripup_passes: int = 2,
                        min_clearance: float = 0.0,
                        doc_id: str = "",
-                       clear_existing: bool = False) -> str:
-        """Auto-route the active board's ratsnest with a basic 2-layer grid (Lee/A*) router.
+                       clear_existing: bool = False,
+                       time_budget_s: float = 20.0,
+                       power_width: float = 0.4) -> str:
+        """Auto-route the active board's ratsnest with a grid (Lee/A*) router.
 
         Connects the unrouted airwires with orthogonal tracks + through-vias, respecting clearance.
-        Honest about limits: failed nets are reported by name and need manual routing or more space.
+        Each net is grown as a tree; nets that fail are retried with negotiated-congestion rip-up
+        and reroute. Honest about limits: failed nets are reported by name in ``failed_nets``,
+        and ``failed_detail`` says why each failed (``pad_unreachable`` at this pitch,
+        ``blocked`` by parts/outline, ``congested`` by other nets, ``placement`` when a pad
+        overlaps another net's copper, or ``time_budget``).
 
         ``pitch`` (mm) overrides the grid resolution (default 0.25); finer threads tighter gaps
         but is slower. Run ecad_update_from_sch first so there is a ratsnest to route.
+
+        Pours: a net with a copper zone (e.g. GND) is not routed as traces. Its pads are
+        stitched to the pour with a short track, plus a via where the pour is on the other
+        layer. Add the pours (ecad_add_zone) BEFORE autorouting. Power and ground nets (GND,
+        VIN, +5V, VBUS, ...) whose own net class sets no width are routed at ``power_width`` mm
+        (default 0.4), falling back to the class width where the wide track does not fit.
+        USB-style pairs (``*_P/*_N``, ``*+/*-``, ``*_DP/*_DN``, ``*_DP/*_DM``) route coupled.
+
+        ``time_budget_s`` (default 20) bounds the routing; when it runs out the call returns what
+        was routed with ``timed_out: true``. Only one autoroute runs per board at a time: a
+        second call while one is running is refused with code ``busy`` (poll its ``job_id`` with
+        get_job). Do not start several variants in parallel; they would only queue.
 
         ``clear_existing=True`` removes every unlocked track and via first and routes from
         scratch. Use it after moving parts: the old tracks stay where they were and block the
@@ -526,8 +604,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
         Returns per-pair skew/coupling stats in ``diff_pair_stats`` when pairs are routed.
 
-        AUTO-READBACK: response includes compact layer ASCII + net_delta (tracks/vias/crossings).
-        READ it before the next board edit. Call render_board_ascii before declaring done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         try:
             session = _get_pcb(doc_id or None)
@@ -538,6 +616,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         if pitch and pitch > 0:
             opts["pitch"] = float(pitch)
         opts["ripup_passes"] = max(0, int(ripup_passes))
+        opts["time_budget_s"] = min(600.0, max(1.0, float(time_budget_s or 20.0)))
+        if power_width is not None and float(power_width) >= 0:
+            opts["power_width"] = float(power_width)
         if min_clearance and float(min_clearance) > 0:
             opts["min_clearance"] = float(min_clearance)
         # diff_pairs: None/'auto'/'' -> let the router auto-detect; a list -> pass through
@@ -556,19 +637,45 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                        for kind in ("track", "via")
                        for item in session.doc.get(f"{kind}s") or [] if not item.get("locked")]
 
+        key = session.doc_id
+        mine = {"started": time.monotonic(), "budget_s": opts["time_budget_s"]}
+        with _AUTOROUTE_LOCK:
+            running = _AUTOROUTE_RUNNING.get(key)
+            if running is None:
+                _AUTOROUTE_RUNNING[key] = mine
+        if running is not None:
+            age = time.monotonic() - running["started"]
+            job = running.get("job_id")
+            return _err(
+                f"an autoroute is already running on this board (started {age:.0f} s ago, "
+                f"time budget {running['budget_s']:.0f} s)",
+                code="busy", board_changed=False, job_id=job,
+                hint="Wait for it to finish instead of starting another: a second run on the "
+                     "same board redoes the same work, and its result would be stale.",
+                next_actions=[f"get_job('{job}')" if job else "ecad_status()  # once it ends"])
+
         def _route():
-            if removal:
-                try:
-                    # A background snapshot may outlive the caller. Never clear
-                    # tracks from a later edit while waiting for the save.
-                    ecad_session.apply_ops(session, revision, removal)
-                except OpError as e:
-                    raise OpError(e.code, f"could not clear the old routing: {e.message}",
-                                  e.detail) from e
-            return ecad_session.mutate_rpc(session, "ecad_autoroute", {"opts": opts})
+            try:
+                if removal:
+                    try:
+                        # A background snapshot may outlive the caller. Never clear
+                        # tracks from a later edit while waiting for the save.
+                        ecad_session.apply_ops(session, revision, removal)
+                    except OpError as e:
+                        raise OpError(e.code, f"could not clear the old routing: {e.message}",
+                                      e.detail) from e
+                return ecad_session.mutate_rpc(session, "ecad_autoroute", {"opts": opts})
+            finally:
+                with _AUTOROUTE_LOCK:
+                    if _AUTOROUTE_RUNNING.get(key) is mine:
+                        del _AUTOROUTE_RUNNING[key]
 
         status, resp = _run_with_budget(_route, autosave=True)
         if status == "timeout":
+            pending = getattr(_ECAD_BUDGET_LOCAL, "pending", None)
+            with _AUTOROUTE_LOCK:
+                if pending:
+                    mine["job_id"] = pending[1]
             return _budget_timeout_err(
                 "autoroute",
                 simplify="Give the router less to do: route fewer nets, use a coarser pitch "
@@ -576,6 +683,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 next_actions=["ecad_autoroute(pitch=0.3)  # coarser grid is much faster",
                               "ecad_status()"])
         if status == "error":
+            with _AUTOROUTE_LOCK:  # the worker may never have started
+                if _AUTOROUTE_RUNNING.get(key) is mine:
+                    del _AUTOROUTE_RUNNING[key]
             e = resp  # on 'error', _run_with_budget returns the raised exception
             if isinstance(e, OpError):
                 return _err(f"autoroute failed: {e.message}", hint=e.message,
@@ -589,6 +699,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         warnings = list(resp.get("warnings", []))
         ripup_iters = report.get("ripup_iterations", 0)
         dp_stats = report.get("diff_pairs", [])
+        failed_detail = report.get("failed_detail", [])
+        timed_out = bool(report.get("timed_out"))
 
         # Build a human-readable summary of diff-pair results.
         dp_reading_lines: list[str] = []
@@ -615,14 +727,25 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 + (f"; {len(dp_stats)} diff pair(s)" if dp_stats else "") + ".")
         next_actions: list[str] = []
         if failed:
+            codes = {d.get("code") for d in failed_detail}
             next_actions.append(
-                f"{len(failed)} net(s) failed ({', '.join(map(str, failed[:6]))}) — "
-                "route them by hand pad-by-pad, or give the router more space "
-                "(move parts apart / finer pitch).")
+                f"{len(failed)} net(s) failed ({', '.join(map(str, failed[:6]))}); "
+                "failed_detail gives the reason for each.")
+            if "time_budget" in codes or timed_out:
+                next_actions.append("ecad_autoroute(time_budget_s=60)  # it ran out of time")
+            if "pad_unreachable" in codes:
+                next_actions.append("ecad_autoroute(pitch=0.1)  # a finer grid reaches "
+                                    "fine-pitch pads")
+            if "placement" in codes:
+                next_actions.append("move the parts failed_detail names apart (a pad overlaps "
+                                    "another net's copper), then "
+                                    "ecad_autoroute(clear_existing=True)")
+            if codes & {"blocked", "congested"}:
+                next_actions.append("move the parts around the failed nets apart (ecad_autoplace "
+                                    "or by hand), then ecad_autoroute(clear_existing=True)")
             next_actions.append(
                 "ecad_route_pad_to_pad('U1', '1', 'R1', '2')  # hand-route one failed "
                 "connection; the net is detected from the pads")
-            next_actions.append("ecad_autoroute(pitch=0.15)  # retry with a finer grid")
         else:
             next_actions.append("ecad_fill_zones()  # pour copper, then ecad_run_drc()")
         if dp_stats and any(not dp.get("routed", True) for dp in dp_stats):
@@ -637,13 +760,19 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "vias": report.get("vias", 0), "length_mm": report.get("length_mm", 0.0),
             "grid": report.get("grid", {}),
             "ripup_iterations": ripup_iters,
+            "failed_detail": failed_detail,
+            "pour_stitches": report.get("pour_stitches", 0),
+            "power_nets": report.get("power_nets", {}),
+            "elapsed_s": report.get("elapsed_s"),
+            "timed_out": timed_out,
             "diff_pair_stats": dp_stats,
             "diff_pair_reading": "; ".join(dp_reading_lines) if dp_reading_lines else None,
             "warnings": warnings,
             "hint": head + (" All nets routed." if not failed else
-                            f" {len(failed)} net(s) failed — manual routing or more space needed.")
+                            f" {len(failed)} net(s) failed — see failed_detail for why.")
+                  + (" The time budget ran out (timed_out)." if timed_out else "")
                   + (" " + "; ".join(dp_reading_lines) if dp_reading_lines else "")
-                  + " READ the ascii_readback before the next board edit.",
+                  + " Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
         _attach_board_ascii_readback(payload, doc_id=session.doc_id)
@@ -752,7 +881,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                       f"could not route differential pair {pair[0]}/{pair[1]}"),
             "hint": reading,
             "next_actions": (["ecad_run_drc()  # verify pair clearance",
-                              "render_board_ascii()  # inspect the routed pair"]
+                              "describe_board()  # inspect the routed pair"]
                              if routed else
                              ["ecad_status()  # verify exact net names and unrouted airwires",
                               f"ecad_route_diff_pair({pair[0]!r}, {pair[1]!r}, "
@@ -770,7 +899,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                               layer: str = "F.Cu", to_layer: str = "",
                               width: float = 0.0,
                               via_at: Optional[Union[list, str]] = None,
-                              doc_id: str = "") -> str:
+                              doc_id: str = "", allow_vias: bool = True) -> str:
         """Route ONE copper trace between two pads by hand — the surgical complement to
         ecad_autoroute, and the tool autoroute's "failed net" report is telling you to use.
 
@@ -787,13 +916,23 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         default 0.25 mm. Omit ``width`` to inherit the solved impedance-controlled width — the
         response reports the width actually used and where it came from (``width_source``).
 
-        LAYER CHANGE: pass ``to_layer`` to finish on a different copper layer. A through via is
-        inserted at ``via_at`` ([x, y]) or, by default, the midpoint of the two pads, and the
-        trace becomes pad -> via on ``layer`` plus via -> pad on ``to_layer``.
+        OBSTACLE-AWARE: the trace keeps the DRC clearance (net-class aware) to every OTHER
+        net's pads, tracks and vias, the board-edge clearance, and hole-to-hole spacing for
+        any via. A straight track is used when it already clears (``mode: "straight"``);
+        otherwise the path is found around the copper in the way, changing layers through
+        vias where one fits (``mode: "routed"``; ``allow_vias=False`` keeps it on one layer).
+        Other nets' pours are not obstacles: they refill around new copper (ecad_fill_zones).
+        If no clear path exists NOTHING is added and the error names the blocking copper
+        (``blockers``: item id, ref/pad or track, net, layer, location, gap vs required).
+
+        LAYER CHANGE: pass ``to_layer`` to finish on a different copper layer; the via is
+        placed where it fits. ``via_at`` ([x, y]) pins the via instead: the path pad -> via on
+        ``layer`` -> pad on ``to_layer`` is then checked and refused if it breaks clearance
+        (``mode: "manual"``). Vias are through vias.
 
         The segments go into the board's own ``tracks`` list (the same pcb_add_track ops
-        autoroute emits), so ecad_run_drc sees them: a hand trace that violates clearance WILL
-        be reported. Response carries per-segment layer/width/endpoints and the total length_mm.
+        autoroute emits), so ecad_run_drc sees them. Response carries per-segment
+        layer/width/endpoints, the vias and the total length_mm.
         """
         try:
             session = _get_pcb(doc_id or None)
@@ -892,22 +1031,58 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             width_source = "board_default"
 
         via_pt = None
-        if start_layer != end_layer:
-            raw_via = via_at
-            if isinstance(raw_via, str) and raw_via.strip():
-                raw_via = coerce_json_or_repr(raw_via)
-            if raw_via is None:
-                via_pt = [(xy_a[0] + xy_b[0]) / 2.0, (xy_a[1] + xy_b[1]) / 2.0]
-            elif isinstance(raw_via, (list, tuple)) and len(raw_via) == 2:
+        raw_via = via_at
+        if isinstance(raw_via, str) and raw_via.strip():
+            raw_via = coerce_json_or_repr(raw_via)
+        if raw_via is not None:
+            if isinstance(raw_via, (list, tuple)) and len(raw_via) == 2:
                 try:
                     via_pt = [float(raw_via[0]), float(raw_via[1])]
                 except (TypeError, ValueError):
                     via_pt = None
             if via_pt is None:
                 return _err(f"via_at must be [x, y] in mm, got {via_at!r}",
-                            hint="Omit via_at to drop the layer-change via at the midpoint of "
-                                 "the two pads.",
+                            hint="Omit via_at to let the router place any via it needs.",
                             board_changed=False)
+
+        # Find (or check) a path that keeps clearance to every other net's copper, the board
+        # edge and drilled holes. Pours of other nets are not obstacles: they refill around it.
+        request = {
+            "net": net, "layer": start_layer,
+            "to_layer": str(to_layer or "").strip(),
+            "from": {"footprint": fp_a.get("id"), "pad": pad_a.get("id")},
+            "to": {"footprint": fp_b.get("id"), "pad": pad_b.get("id")},
+            "width": explicit_w if explicit_w > 0.0 else (solved_w or 0.25),
+            "allow_vias": bool(allow_vias),
+        }
+        if via_pt is not None:
+            request["via_at"] = via_pt
+        try:
+            plan = _rpc("ecad_route_connection", {"doc_id": session.doc_id, "request": request})
+        except OpError as e:
+            return _err(f"manual route failed: {e.message}", hint=e.message,
+                        next_actions=["ecad_status()"], code=e.code, detail=e.detail,
+                        board_changed=False)
+        if not plan.get("ok"):
+            blockers = plan.get("blockers") or []
+            first = blockers[0] if blockers else {}
+            moves = []
+            if first.get("kind") in ("track", "via"):
+                moves.append(f"ecad_delete('{first.get('item')}')  # if that copper can move")
+            if via_pt is not None:
+                moves.append(f"ecad_route_pad_to_pad('{from_ref}', '{from_pad}', '{to_ref}', "
+                             f"'{to_pad}', layer='{start_layer}')  # let the router find a path")
+            elif not allow_vias and len(cu) > 1:
+                moves.append(f"ecad_route_pad_to_pad('{from_ref}', '{from_pad}', '{to_ref}', "
+                             f"'{to_pad}', layer='{start_layer}', allow_vias=True)")
+            moves += ["ecad_autoroute()  # route every remaining net together",
+                      f"render_part('{session.doc_id}')  # look at what is in the way"]
+            return _err(f"REFUSED: {plan.get('message') or 'no clearance-respecting path'}",
+                        hint="Nothing was added. The track would break clearance to the copper "
+                             "listed in blockers (or the board edge); move or delete that copper, "
+                             "pick another layer, or leave this connection to ecad_autoroute.",
+                        next_actions=moves, blockers=blockers, net=net,
+                        board_changed=False)
 
         def _track_op(p1, p2, lyr):
             op = {"op": "pcb_add_track", "net": net, "layer": lyr, "kind": "segment",
@@ -917,13 +1092,20 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 op["width"] = explicit_w
             return op
 
-        if via_pt is None:
-            ops = [_track_op(xy_a, xy_b, start_layer)]
-        else:
-            ops = [_track_op(xy_a, via_pt, start_layer),
-                   {"op": "pcb_add_via", "net": net, "at": via_pt,
-                    "layers": [start_layer, end_layer], "type": "through"},
-                   _track_op(via_pt, xy_b, end_layer)]
+        ops = []
+        vias_planned = list(plan.get("vias") or [])
+        # Segments arrive in path order; a via sits where the layer changes.
+        previous_layer = None
+        for seg in plan.get("segments") or []:
+            if previous_layer is not None and seg["layer"] != previous_layer and vias_planned:
+                ops.append({"op": "pcb_add_via", "net": net, "at": vias_planned.pop(0)["at"],
+                            "layers": [cu[0], cu[-1]], "type": "through"})
+            ops.append(_track_op(seg["p1"], seg["p2"], seg["layer"]))
+            previous_layer = seg["layer"]
+        for via in vias_planned:  # back-to-back layer hops leave no track between vias
+            ops.append({"op": "pcb_add_via", "net": net, "at": via["at"],
+                        "layers": [cu[0], cu[-1]], "type": "through"})
+        mode = plan.get("mode", "straight")
 
         before_tracks = {t.get("id") for t in doc.get("tracks", []) or []}
         before_vias = {v.get("id") for v in doc.get("vias", []) or []}
@@ -957,11 +1139,17 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         if isinstance(remaining, list):
             remaining = len(remaining)
 
-        head = (f"routed {a_name} -> {b_name} on net {net}: {len(segments)} segment(s), "
-                f"{total_len} mm at {used_w} mm wide ({width_source})"
-                + (f", 1 via at [{via_pt[0]:.3f}, {via_pt[1]:.3f}] "
-                   f"({start_layer}->{end_layer})" if new_vias else
-                   f" on {start_layer}") + ".")
+        layers_used = sorted({s["layer"] for s in segments})
+        how = {"straight": "a straight track clears every other net",
+               "routed": "routed around other nets' copper",
+               "manual": "your via_at path, checked clear"}.get(mode, mode)
+        head = (f"routed {a_name} -> {b_name} on net {net} ({how}): {len(segments)} "
+                f"segment(s), {total_len} mm at {used_w} mm wide ({width_source})"
+                + (f", {len(new_vias)} via(s) at "
+                   + ", ".join(f"[{float(v['at'][0]):.3f}, {float(v['at'][1]):.3f}]"
+                               for v in new_vias)
+                   + f" on {'/'.join(layers_used)}" if new_vias else
+                   f" on {'/'.join(layers_used) or start_layer}") + ".")
         payload = {
             "ok": True, "doc_id": session.doc_id, "revision": session.revision,
             "net": net, "net_class": _net_class_of(doc, net),
@@ -978,6 +1166,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                       "drill": v.get("drill"), "diameter": v.get("diameter")}
                      for v in new_vias],
             "ratsnest_remaining": remaining,
+            "mode": mode,
             "warnings": [],
             "hint": head + " This trace is a normal board track — ecad_run_drc() checks its "
                            "clearance and width like any routed copper.",
@@ -1009,8 +1198,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         A ``priority`` that ties with an overlapping pour is raised; ``warnings`` names each pour
         whose priority changed.
 
-        AUTO-READBACK: compact layer ASCII + findings after the zone is added. READ it before
-        fill/DRC. Call render_board_ascii before declaring the board done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         try:
             session = _get_pcb(doc_id or None)
@@ -1062,7 +1251,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "warnings": list(resp.get("warnings", [])),
             "hint": (f"Added a {net} copper pour on {layer} ({len(polygon)} vertices). "
                      "Fill it (ecad_fill_zones) to compute the actual copper, then ecad_run_drc. "
-                     "READ the ascii_readback before the next board edit."),
+                     "Check connectivity and layout findings before the next edit."),
             "next_actions": ["ecad_fill_zones()  # compute the poured copper",
                              "ecad_run_drc()  # confirm clearance to other-net copper"],
         }
@@ -1232,6 +1421,32 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 "kind": kind, "doc_id": session.doc_id, "path": destination, "opts": export_opts,
             })
         except OpError as e:
+            if e.code == "kicad_unavailable":
+                native = {
+                    "step": ("ecad_to_3d() builds the board, its drill holes and component "
+                             "bodies natively and writes the STEP without KiCad.",
+                             ["ecad_to_3d()"]),
+                    "render": ("render_part(doc_id) draws the board natively: top, bottom, "
+                               "3D iso and all-copper views.",
+                               [f"render_part('{session.doc_id}')"]),
+                    "svg": ("render_part(doc_id, save_path=...) writes a native PNG of the "
+                            "board layers instead.",
+                            [f"render_part('{session.doc_id}', view='top')"]),
+                    "pdf": ("render_part(doc_id, save_path=...) writes a native PNG of the "
+                            "board layers instead.",
+                            [f"render_part('{session.doc_id}', view='top')"]),
+                }.get(kind)
+                if native:
+                    return _err(f"export {kind} needs KiCad 10, which is not installed here",
+                                code=e.code, hint=native[0], next_actions=native[1])
+                return _err(f"export {kind} needs KiCad 10, which is not installed here",
+                            code=e.code,
+                            hint="Chudware writes fabrication files through KiCad's own "
+                                 "plotter. The board itself is complete without it: "
+                                 "ecad_fill_zones and ecad_run_drc run natively, and the saved "
+                                 ".kicad_pcb opens in KiCad or any fab's KiCad importer to "
+                                 "plot Gerbers, drill, BOM and placement files.",
+                            next_actions=["ecad_run_drc()", "ecad_kicad_status()"])
             return _err(f"export {kind} failed: {e.message}", code=e.code, detail=e.detail,
                         hint="Check the KiCad installation and the board's fabrication setup.")
         except OSError as e:
@@ -1260,13 +1475,18 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def ecad_to_3d(path: str = "", doc_id: str = "") -> str:
-        """Export a KiCad STEP with component models and a board-physics sidecar.
+    def ecad_to_3d(path: str = "", doc_id: str = "", engine: str = "auto") -> str:
+        """Bring the board into the CAD app: write a STEP, open it as a new part, and write a
+        board-physics sidecar (component power and thermal metadata).
 
-        KiCad's STEP export is imported into a new CAD part. The sidecar retains
-        component power and thermal metadata, but does not claim unverified STEP
-        solid labels or proxy geometry. By default the STEP is written beside the
-        bound KiCad board.
+        engine "auto" (default): KiCad's STEP export with the real component 3D models when
+        KiCad 10 is installed and the board is saved; otherwise the NATIVE build. "native":
+        always Chudware's own build — the Edge.Cuts outline (arcs, cutouts) extruded to the
+        stackup thickness with every pad and via hole drilled, plus one coloured box body per
+        component (its fab outline / courtyard at a package-typical height; ``bodies`` lists
+        them by reference). "kicad": KiCad only, an error without it. The response says which
+        ran (``engine``). By default the STEP is written beside the saved board, else in the
+        project's output folder. Render the result with render_part(part_doc_id).
         """
         try:
             session = _get_pcb(doc_id or None)
@@ -1275,19 +1495,30 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                         hint="3D export needs an open board.",
                         next_actions=["ecad_new_pcb('myboard')"])
         doc = session.doc
+        engine = str(engine or "auto").strip().lower()
+        if engine not in ("auto", "native", "kicad"):
+            return _err(f"unknown engine {engine!r}",
+                        hint="Use engine='auto' (KiCad when installed, else native), 'native' "
+                             "or 'kicad'.",
+                        next_actions=["ecad_to_3d()"])
         out_path = _resolve_out_path(path) if path else ""
+        if not out_path and not session.path:
+            name = "".join(ch if ch.isalnum() or ch in "-_" else "_"
+                           for ch in str(doc.get("name") or "board"))
+            out_path = os.path.join(str(_default_out_dir(name)), f"{name}.step")
 
         def _build():
             from services.ecad.threed import boardphys_for_kicad_step
 
             if out_path:
                 os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-            result = _rpc("ecad_to_3d", {
-                "doc_id": session.doc_id, "opts": {"path": out_path} if out_path else {},
-            })
+            opts = {"engine": engine}
+            if out_path:
+                opts["path"] = out_path
+            result = _rpc("ecad_to_3d", {"doc_id": session.doc_id, "opts": opts})
             step_path = result.get("step_path")
             if not step_path:
-                raise OpError("engine_error", "KiCad STEP export returned no output path")
+                raise OpError("engine_error", "STEP export returned no output path")
             exists = os.path.isfile(step_path)
             warnings = list(result.get("warnings") or [])
             sidecar_path = None
@@ -1330,18 +1561,30 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                     warnings.append(f"boardphys sidecar write failed: {e}")
                     sidecar_path = None
             _ECAD["out_dir"] = os.path.dirname(step_path)
+            used = result.get("engine", "kicad")
+            part_id = result.get("part_doc_id")
+            if not exists:
+                hint = f"No STEP was written at {step_path}."
+            elif used == "native":
+                hint = (f"Built the board natively ({len(result.get('bodies') or [])} bodies: the "
+                        f"drilled board and one envelope per component) and wrote {step_path}; "
+                        f"it is open as part {part_id}.")
+            else:
+                hint = (f"KiCad exported the board and available component models to "
+                        f"{step_path}; it is open as part {part_id}.")
             return {
-                "ok": exists, "doc_id": session.doc_id, "kind": "step",
-                "part_doc_id": result.get("part_doc_id"),
+                "ok": exists, "doc_id": session.doc_id, "kind": "step", "engine": used,
+                "part_doc_id": part_id, "bodies": result.get("bodies"),
                 "step_path": step_path, "exists": exists,
                 "bytes": os.path.getsize(step_path) if exists else 0,
                 "boardphys_path": sidecar_path,
                 "boardphys_bytes": os.path.getsize(sidecar_path) if sidecar_path else 0,
                 "power": (boardphys or {}).get("totals"),
                 "warnings": warnings,
-                "hint": (f"KiCad exported the board and available component models to {step_path}."
-                         if exists else f"KiCad did not write a STEP at {step_path}."),
-                "next_actions": ["Use the imported part to design the enclosure."],
+                "hint": hint,
+                "next_actions": ([f"render_part('{part_id}')  # look at the 3D board"]
+                                 if part_id else [])
+                                + ["Use the imported part to design the enclosure."],
             }
 
         status, result = _run_with_budget(_build, autosave=True)
@@ -1353,7 +1596,12 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         if status == "error":
             if isinstance(result, OpError):
                 return _err(f"3D export failed: {result.message}", code=result.code,
-                            detail=result.detail, hint="Check KiCad and the board outline.")
+                            detail=result.detail,
+                            hint=("engine='kicad' needs KiCad 10; engine='auto' or 'native' "
+                                  "builds the board without it."
+                                  if result.code == "kicad_unavailable" else
+                                  "Check the board's closed Edge.Cuts outline."),
+                            next_actions=["ecad_to_3d(engine='native')"])
             return _err(f"3D export failed: {type(result).__name__}: {result}",
                         hint="Check the output path and the board's closed Edge.Cuts outline.")
         return _dumps(result)
@@ -2025,8 +2273,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         Typical agent path: ecad_design / capture schematic -> ecad_simulate (gate) ->
         board_from_schematic -> ecad_run_drc / ecad_run_dfm / ecad_run_pdn / thermal checks.
 
-        AUTO-READBACK: compact board ASCII + net_delta + findings. READ it before further
-        place/route. Call render_board_ascii before declaring the board done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         from services.mcp import board_flow as _bf
 
@@ -2212,7 +2460,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "summary": head,
             "hint": head + (" All multi-pad nets routed." if not failed else
                             " Some nets need manual routing or more space.")
-                    + " READ the ascii_readback before the next board edit.",
+                    + " Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
         if board_id:
@@ -2229,8 +2477,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         pads, connectors on the edge, passives near their highest-weight neighbour. Deterministic
         (seed=0). Run after ecad_update_from_sch (or board_from_schematic already did this).
 
-        AUTO-READBACK: compact layer ASCII + courtyard/net findings. READ before routing.
-        Call render_board_ascii before declaring the board done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         from services.mcp import board_flow as _bf
 
@@ -2262,6 +2510,11 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         ]
         if n_err:
             next_actions.insert(0, f"ecad_run_drc()  # {n_err} residual error(s)")
+        from services.ecad import place as place_mod  # STAYS: no C++ counterpart
+
+        if place_mod.too_dense(rep):
+            next_actions.insert(0, "the board is too small for its parts: enlarge the outline "
+                                   "(ecad_make_board or pcb_set_outline), then ecad_autoplace()")
         payload = {
             "ok": True,
             "doc_id": session.doc_id,
@@ -2273,6 +2526,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 "ratsnest_len_mm": rn,
                 "moved": moved,
                 "overlaps": rep.get("overlaps", 0),
+                "off_board": rep.get("off_board", []),
+                "fill": rep.get("fill", {}),
                 "n_footprints": n_fp,
                 "seed": rep.get("seed", 0),
             },
@@ -2281,7 +2536,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "warnings": list(result.get("warnings") or []),
             "summary": head,
             "hint": head + " Next: ecad_autoroute then ecad_optimize_traces. "
-                    "READ the ascii_readback before the next board edit.",
+                    "Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
         _attach_board_ascii_readback(payload, doc_id=session.doc_id)
@@ -2299,8 +2554,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         DRC-guarded: each change that introduces a clearance error is reverted. Residual
         violations after the pass are listed honestly. Safe to re-run (idempotent).
 
-        AUTO-READBACK: compact layer ASCII + net_delta after polish. READ before fill/DRC.
-        Call render_board_ascii before declaring the board done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         from services.mcp import board_flow as _bf
 
@@ -2382,7 +2637,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "summary": head,
             "hint": head + (" Traces polished." if n_err == 0 else
                             " Residual DRC named — see residual_drc.")
-                    + " READ the ascii_readback before the next board edit.",
+                    + " Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
         _attach_board_ascii_readback(payload, doc_id=session.doc_id)

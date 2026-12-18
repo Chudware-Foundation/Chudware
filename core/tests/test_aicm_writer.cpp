@@ -298,6 +298,163 @@ TEST_CASE("appearance regions round-trip without changing topology or body fallb
     CHECK(chunk_named(bytes, "BODY") == chunk_named(aicm::write_aicm({body}), "BODY"));
 }
 
+// One AICM stream from pre-encoded chunks (the header counts top-level chunks only).
+std::vector<uint8_t> stream_of(const std::vector<std::vector<uint8_t>>& chunks) {
+    std::vector<uint8_t> bytes{'A', 'I', 'C', 'M', 1, 0, 0, 0, 0, 0, 0, 0};
+    set_le(bytes, 8, chunks.size(), 4);
+    for (const auto& chunk : chunks) bytes.insert(bytes.end(), chunk.begin(), chunk.end());
+    return bytes;
+}
+
+TEST_CASE("an instance is the prototype placed by its transform") {
+    const auto mesh = region_body();
+    // Quarter turn about Z, then a translation.
+    const double m[12] = {0, -1, 0, 10, 1, 0, 0, 20, 0, 0, 1, 30};
+    const double identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    const float red[3] = {0.9f, 0.1f, 0.2f}, blue[3] = {0.1f, 0.2f, 0.9f};
+    const auto bytes = stream_of({
+        aicm::prototype_chunk(5, mesh),
+        aicm::instance_chunk(11, "A", red, 0.25f, 0.75f, 5, identity),
+        aicm::instance_chunk(12, "B", blue, 1.0f, 0.5f, 5, m),
+        aicm::appearance_chunk(12, mesh.appearance_regions),
+    });
+    render::DocMesh doc;
+    std::string err;
+    REQUIRE_MESSAGE(render::parseAicm(bytes.data(), bytes.size(), doc, err), err);
+    REQUIRE(doc.bodies.size() == 2);  // the prototype is not a body
+
+    // Placed at identity, an instance is byte-for-byte the body the flat writer emits.
+    auto flat_body = mesh;
+    flat_body.body_id = 11;
+    flat_body.name = "A";
+    std::copy(red, red + 3, flat_body.color);
+    flat_body.metallic = 0.25f;
+    flat_body.roughness = 0.75f;
+    flat_body.appearance_regions.clear();
+    const auto flat_bytes = aicm::write_aicm({flat_body});
+    render::DocMesh flat;
+    REQUIRE(render::parseAicm(flat_bytes.data(), flat_bytes.size(), flat, err));
+    const auto& a = doc.bodies[0];
+    const auto& f = flat.bodies[0];
+    CHECK(a.body_id == 11);
+    CHECK(a.name == "A");
+    CHECK(a.pos == f.pos);
+    CHECK(a.nrm == f.nrm);
+    CHECK(a.idx == f.idx);
+    CHECK(a.edge_pts == f.edge_pts);
+    CHECK(a.faces.size() == f.faces.size());
+    CHECK(a.edges.size() == f.edges.size());
+    CHECK(a.brep_verts.size() == f.brep_verts.size());
+    CHECK(a.color[0] == red[0]);
+    CHECK(a.metallic == 0.25f);
+    CHECK(a.roughness == 0.75f);
+    CHECK(a.appearance_regions.empty());
+    CHECK(a.faceIds == f.faceIds);
+    CHECK(a.edgeLines == f.edgeLines);
+
+    const auto& b = doc.bodies[1];
+    CHECK(b.body_id == 12);
+    CHECK(b.name == "B");
+    CHECK(b.color[2] == blue[2]);
+    CHECK(b.appearance_regions.size() == mesh.appearance_regions.size());
+    REQUIRE(b.pos.size() == f.pos.size());
+    for (size_t i = 0; i + 2 < b.pos.size(); i += 3) {
+        CHECK(b.pos[i] == doctest::Approx(-f.pos[i + 1] + 10));
+        CHECK(b.pos[i + 1] == doctest::Approx(f.pos[i] + 20));
+        CHECK(b.pos[i + 2] == doctest::Approx(f.pos[i + 2] + 30));
+        CHECK(b.nrm[i] == doctest::Approx(-f.nrm[i + 1]));
+        CHECK(b.nrm[i + 1] == doctest::Approx(f.nrm[i]));
+        CHECK(b.nrm[i + 2] == doctest::Approx(f.nrm[i + 2]));
+    }
+    REQUIRE(b.brep_verts.size() == f.brep_verts.size());
+    for (size_t i = 0; i < b.brep_verts.size(); ++i) {
+        CHECK(b.brep_verts[i].vertex_id == f.brep_verts[i].vertex_id);
+        CHECK(b.brep_verts[i].xyz[0] == doctest::Approx(-f.brep_verts[i].xyz[1] + 10));
+    }
+    CHECK(b.idx == f.idx);  // winding and face ranges are the prototype's
+    // Picking ids are derived per instance from its own body id.
+    CHECK(a.faceIds != b.faceIds);
+}
+
+TEST_CASE("instanced and ordinary bodies mix in chunk order") {
+    const auto mesh = tiny_body();
+    const double identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    const float grey[3] = {0.5f, 0.5f, 0.5f};
+    auto plain = tiny_body();
+    plain.body_id = 2;
+    const auto plain_bytes = aicm::write_aicm({plain});
+    std::vector<std::vector<uint8_t>> chunks{
+        aicm::prototype_chunk(1, mesh), aicm::instance_chunk(1, "first", grey, 0, 0.5f, 1, identity)};
+    for (const char* name : {"BODY", "FACE", "EDGE", "VERT"})
+        chunks.push_back(chunk_named(plain_bytes, name));
+    chunks.push_back(aicm::instance_chunk(3, "third", grey, 0, 0.5f, 1, identity));
+    const auto bytes = stream_of(chunks);
+    render::DocMesh doc;
+    std::string err;
+    REQUIRE_MESSAGE(render::parseAicm(bytes.data(), bytes.size(), doc, err), err);
+    REQUIRE(doc.bodies.size() == 3);
+    CHECK(doc.bodies[0].body_id == 1);
+    CHECK(doc.bodies[1].body_id == 2);
+    CHECK(doc.bodies[2].body_id == 3);
+    CHECK(doc.bodies[1].faces.size() == plain.faces.size());
+}
+
+TEST_CASE("malformed instanced streams are refused") {
+    const auto mesh = tiny_body();
+    const double identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    const float grey[3] = {0.5f, 0.5f, 0.5f};
+    const auto proto = aicm::prototype_chunk(1, mesh);
+    const auto inst = aicm::instance_chunk(1, "x", grey, 0, 0.5f, 1, identity);
+    render::DocMesh doc;
+    std::string err;
+    auto refused = [&](const std::vector<uint8_t>& bytes) {
+        const bool ok = render::parseAicm(bytes.data(), bytes.size(), doc, err);
+        return !ok && !err.empty() && doc.empty();
+    };
+    REQUIRE(render::parseAicm(stream_of({proto, inst}).data(), stream_of({proto, inst}).size(),
+                              doc, err));
+
+    CHECK(refused(stream_of({inst})));                  // no prototype yet
+    CHECK(refused(stream_of({inst, proto})));           // prototype after its instance
+    CHECK(refused(stream_of({proto, proto, inst})));    // duplicate prototype id
+    CHECK(refused(stream_of({proto, aicm::instance_chunk(1, "x", grey, 0, 0.5f, 2, identity)})));
+
+    double bad[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    bad[3] = std::numeric_limits<double>::infinity();
+    CHECK(refused(stream_of({proto, aicm::instance_chunk(1, "x", grey, 0, 0.5f, 1, bad)})));
+
+    auto short_inst = inst;                              // truncated transform
+    short_inst.resize(short_inst.size() - 8);
+    set_le(short_inst, 4, short_inst.size() - 12, 8);
+    CHECK(refused(stream_of({proto, short_inst})));
+
+    auto long_inst = inst;                               // trailing bytes
+    long_inst.push_back(0);
+    set_le(long_inst, 4, long_inst.size() - 12, 8);
+    CHECK(refused(stream_of({proto, long_inst})));
+
+    // A prototype must nest exactly BODY, FACE, EDGE, VERT.
+    auto nested_prot = proto;                            // its BODY replaced by a PROT
+    std::memcpy(nested_prot.data() + 16, "PROT", 4);
+    CHECK(refused(stream_of({nested_prot, inst})));
+    auto short_prot = proto;                             // payload ends inside the mesh
+    short_prot.resize(short_prot.size() - 4);
+    set_le(short_prot, 4, short_prot.size() - 12, 8);
+    CHECK(refused(stream_of({short_prot, inst})));
+    auto padded_prot = proto;                            // bytes after the VERT chunk
+    padded_prot.resize(padded_prot.size() + 4);
+    set_le(padded_prot, 4, padded_prot.size() - 12, 8);
+    CHECK(refused(stream_of({padded_prot, inst})));
+
+    // FACE/EDGE/VERT cannot bind to an instance.
+    std::vector<uint8_t> face(proto.begin() + 16, proto.end());
+    const auto face_at = static_cast<size_t>(12 + read_le(face, 4, 8));
+    const auto face_len = static_cast<size_t>(12 + read_le(face, face_at + 4, 8));
+    std::vector<uint8_t> face_chunk(face.begin() + face_at, face.begin() + face_at + face_len);
+    REQUIRE(std::memcmp(face_chunk.data(), "FACE", 4) == 0);
+    CHECK(refused(stream_of({proto, inst, face_chunk})));
+}
+
 TEST_CASE("appearance chunks bind by body ID independent of chunk order") {
     auto body = region_body();
     body.appearance_regions.erase(body.appearance_regions.begin()); // partial coverage is valid
@@ -386,6 +543,328 @@ TEST_CASE("appearance material channels reject nonfinite and out-of-range values
     }
 }
 
+TEST_CASE("AICM packet sizes and little-endian words include overlays and partial triples") {
+    auto b = region_body();
+    b.name.assign(65540, 'a');
+    std::vector<uint8_t> appended{1, 2, 3};
+    CHECK(aicm::append_body_chunks(appended, b) == 5);
+    CHECK(appended.size() == 3 + aicm::body_chunk_bytes(b));
+    const auto encoded = aicm::write_aicm({b});
+    REQUIRE(encoded.size() == 12 + aicm::body_chunk_bytes(b));
+    CHECK(std::equal(encoded.begin() + 12, encoded.end(), appended.begin() + 3));
+    CHECK(read_le(encoded, 28, 2) == 65535);
+    const uint32_t bits = 0x7fc00021u;
+    float nan;
+    std::memcpy(&nan, &bits, sizeof(nan));
+    const auto scalar = aicm::scalar_chunk(1, "x", {-0.f, 1.f, nan}, -1.f, 1.f);
+    CHECK(read_le(scalar, 31, 4) == 0x80000000u);
+    CHECK(read_le(scalar, 35, 4) == 0x3f800000u);
+    CHECK(read_le(scalar, 39, 4) == bits);
+    const auto disp = aicm::disp_chunk(1, 1.f, {1.f, 2.f, 3.f, 4.f});
+    CHECK(disp.size() == 36);
+    CHECK(read_le(disp, 20, 4) == 1);
+    const std::vector<std::vector<float>> colors{{1.f}, {}};
+    const auto lines = aicm::lines_chunk("a", {{1.f, 2.f, 3.f, 4.f}, {}}, &colors);
+    CHECK(lines.size() == 48);
+    const auto all = aicm::write_aicm({b}, {scalar, disp, lines});
+    CHECK(read_le(all, 8, 4) == 8);
+    CHECK(chunk_named(all, "SCLR") == scalar);
+    CHECK(chunk_named(all, "DISP") == disp);
+    CHECK(chunk_named(all, "LINS") == lines);
+}
+
+TEST_CASE("moving mesh data into an analysis reuses private storage and preserves readers") {
+    aicm::CowVec<float> positions{1.f, 2.f, 3.f};
+    const auto* data = positions.data();
+    auto unique = std::move(positions).take();
+    CHECK(unique.data() == data);
+    aicm::CowVec<float> normals{0.f, 0.f, 1.f};
+    const auto reader = normals.shared();
+    auto copy = std::move(normals).take();
+    REQUIRE(copy == *reader);
+    copy[2] = -1.f;
+    CHECK(reader->at(2) == 1.f);
+}
+
+TEST_CASE("a compiled packet stays shared until mutation and readers pin the original") {
+    using namespace chudware::aicm_handoff;
+    const std::string key = "test_aicm_shared_packet";
+    struct Cleanup {
+        const std::string& key;
+        Mapping read;
+        ~Cleanup() { unmap(read); release(key); }
+    } guard{key, {}};
+    aicm::CowVec<uint8_t> packet(named_mesh("Original"));
+    auto expected = packet.shared();
+    const auto uri = publish_shared(key, expected);
+    REQUIRE_FALSE(uri.empty());
+    std::string error;
+    REQUIRE(map(uri, guard.read, error));
+    CHECK(guard.read.data == expected->data());
+    CHECK(guard.read.size == expected->size());
+    const auto republished = publish_shared(key, packet.shared());
+    if (is_shm_uri(uri)) CHECK(republished == uri);
+    else CHECK(mapped_body_name(republished) == "Original");
+    packet[0] = 0;
+    CHECK(packet.data() != expected->data());
+    expected.reset();
+    CHECK(guard.read.data[0] == 'A');
+    packet = named_mesh("Replacement");
+    CHECK(mapped_body_name(publish_shared(key, packet.shared())) == "Replacement");
+    release(key);
+    CHECK(guard.read.data[0] == 'A');
+    CHECK(publish_shared(key, nullptr).empty());
+}
+
+#if defined(__linux__)
+TEST_CASE("private mesh reuse verifies the whole file and the selected root") {
+    using namespace chudware::aicm_handoff;
+    namespace fs = std::filesystem;
+    std::string pattern = (fs::temp_directory_path() / "chudware-aicm-XXXXXX").string();
+    REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+    const fs::path root = pattern;
+    const std::string key = "test_aicm_private";
+    struct Cleanup {
+        fs::path root;
+        std::string key;
+        ~Cleanup() {
+            release(key);
+            std::string err;
+            set_publication_root("", err);
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } cleanup{root, key};
+    std::string err;
+    REQUIRE_MESSAGE(set_publication_root(root.string(), err), err);
+    const auto bytes = std::make_shared<const std::vector<uint8_t>>(40000, 7);
+    const auto first = publish_shared(key, bytes);
+    REQUIRE(fs::is_regular_file(first));
+    CHECK(publish_shared(key, bytes) == first);
+    {
+        std::fstream file(first, std::ios::binary | std::ios::in | std::ios::out);
+        file.seekp(-1, std::ios::end);
+        file.put(1);
+        REQUIRE(file.good());
+    }
+    const auto repaired = publish_shared(key, bytes);
+    CHECK(repaired != first);
+    CHECK_FALSE(fs::exists(first));
+    REQUIRE(fs::file_size(repaired) == bytes->size());
+    CHECK(publish_shared(key, bytes) == repaired);
+    REQUIRE(fs::remove(repaired));
+    const auto restored = publish_shared(key, bytes);
+    REQUIRE(fs::is_regular_file(restored));
+    REQUIRE_MESSAGE(set_publication_root((root / "other").string(), err), err);
+    Mapping outside;
+    CHECK_FALSE(map(restored, outside, err));
+    const auto moved = publish_shared(key, bytes);
+    CHECK(fs::path(moved).parent_path() == root / "other");
+    CHECK_FALSE(fs::exists(restored));
+    release(key);
+    CHECK_FALSE(fs::exists(moved));
+}
+#endif
+
+TEST_CASE("equal mesh revisions share storage until the last document closes") {
+    using namespace chudware::aicm_handoff;
+    struct Cleanup {
+        ~Cleanup() {
+            release_doc("shared_A");
+            release_doc("shared_B");
+        }
+    } cleanup;
+    uint64_t budget = UINT64_MAX;
+    SUBCASE("desktop default") {}
+    SUBCASE("file fallback") { budget = 0; }
+    const auto send = [budget](const char* id, int revision, const char* name) {
+        auto packet = std::make_shared<const std::vector<uint8_t>>(named_mesh(name));
+        return publish_shared(key_for(id, revision), std::move(packet), budget);
+    };
+    const auto uri = send("shared_A", 1, "Shared");
+    REQUIRE_FALSE(uri.empty());
+    if (!budget) CHECK_FALSE(is_shm_uri(uri));
+    CHECK(send("shared_A", 2, "Shared") == uri);
+    CHECK(send("shared_B", 1, "Shared") == uri);
+    // Replace the first publisher in place, then age out that revision.
+    const auto changed = send("shared_A", 1, "Edited");
+    REQUIRE(changed != uri);
+    CHECK(mapped_body_name(changed) == "Edited");
+    CHECK(mapped_body_name(uri) == "Shared");
+    release_older_than("shared_A", 2);
+    release_doc("shared_A");
+    CHECK(mapped_body_name(uri) == "Shared");
+    release_doc("shared_B");
+    Mapping unused;
+    std::string err;
+    CHECK_FALSE(map(uri, unused, err));
+    CHECK_FALSE(map(changed, unused, err));
+}
+
+TEST_CASE("mesh sharing requires a full match and accounts for distinct mappings") {
+    using namespace chudware::aicm_handoff;
+    struct Cleanup {
+        ~Cleanup() { release_doc("large_assembly"); }
+    } cleanup;
+    std::vector<uint8_t> packet(64000, 7);
+    const auto limit = packet.size() + 8;
+    const auto send = [&](int rev, uint8_t middle) {
+        packet[32000] = middle;
+        return publish_shared(key_for("large_assembly", rev),
+                              std::make_shared<const std::vector<uint8_t>>(packet), limit);
+    };
+    const auto a = send(1, 4);
+    REQUIRE_FALSE(a.empty());
+    CHECK(send(2, 4) == a);
+    const auto b = send(3, 5);  // same size, prefix and suffix
+    REQUIRE_FALSE(b.empty());
+    CHECK(a != b);
+    if (is_shm_uri(a)) CHECK_FALSE(is_shm_uri(b));
+    Mapping reader;
+    std::string err;
+    REQUIRE(map(a, reader, err));
+    REQUIRE(reader.size == packet.size());
+    CHECK(reader.data[32000] == 4);
+    REQUIRE(map(b, reader, err));
+    REQUIRE(reader.size == packet.size());
+    CHECK(reader.data[32000] == 5);
+    release_older_than("large_assembly", 3);
+    const auto c = send(4, 6);
+    if (is_shm_uri(a)) CHECK(is_shm_uri(c));
+}
+
+TEST_CASE("an assembly can publish ranges borrowed from a live reader") {
+    using namespace chudware::aicm_handoff;
+    struct Cleanup {
+        ~Cleanup() { release_doc("range_test"); }
+    } cleanup;
+    uint64_t budget = 8 * 1024 * 1024;
+    SUBCASE("shared memory when available") {}
+    SUBCASE("file fallback") { budget = 0; }
+
+    const auto first_key = key_for("range_test", 1);
+    const auto next_key = key_for("range_test", 2);
+    std::vector<uint8_t> packet(2 * 1024 * 1024, 5);
+    packet.front() = 10;
+    packet.back() = 7;
+    const auto uri = publish_shared(first_key,
+        std::make_shared<const std::vector<uint8_t>>(packet), budget);
+    REQUIRE_FALSE(uri.empty());
+    if (!budget) CHECK_FALSE(is_shm_uri(uri));
+    std::string error;
+    Mapping prior;
+    REQUIRE_MESSAGE(map(uri, prior, error), error);
+    REQUIRE(prior.size == packet.size());
+    const auto offset = prior.size / 2;
+    const uint8_t replacement = 99;
+    const std::vector<ByteRange> parts{
+        {prior.data, 12}, {nullptr, 0}, {prior.data + 12, offset - 12},
+        {&replacement, 1}, {prior.data + offset + 1, prior.size - offset - 1}};
+    auto split = parts;
+    split[3].data = prior.data + offset;
+    CHECK(publish_ranges(next_key, split, budget) == uri);
+    release(first_key);
+    const auto next = publish_ranges(next_key, parts, budget);
+    REQUIRE_FALSE(next.empty());
+    CHECK(next != uri);
+    CHECK(prior.data[offset] == 5);
+    packet[offset] = replacement;
+    Mapping changed;
+    REQUIRE_MESSAGE(map(next, changed, error), error);
+    REQUIRE(changed.size == packet.size());
+    CHECK(std::memcmp(changed.data, packet.data(), packet.size()) == 0);
+    CHECK(publish_shared(first_key, std::make_shared<const std::vector<uint8_t>>(packet), budget) == next);
+    CHECK(publish_ranges(next_key, {}, budget).empty());
+    CHECK(publish_ranges(next_key, {{nullptr, 1}}, budget).empty());
+    const auto too_many = std::numeric_limits<std::size_t>::max() - 8;
+    CHECK(publish_ranges(next_key, {{prior.data, too_many}, {prior.data, 1}}, budget).empty());
+    release_doc("range_test");
+    CHECK(std::memcmp(changed.data, packet.data(), packet.size()) == 0);
+    CHECK(prior.data[offset] == 5);
+    unmap(prior);
+    unmap(changed);
+    for (const auto& path : {uri, next})
+        if (!is_shm_uri(path)) CHECK_FALSE(std::filesystem::exists(std::filesystem::u8path(path)));
+}
+
+TEST_CASE("a truncated file cannot supply chunks to a later assembly display") {
+    using namespace chudware::aicm_handoff;
+    const auto key = key_for("short_packet", 1);
+    struct Cleanup {
+        std::string key;
+        ~Cleanup() { release(key); }
+    } cleanup{key};
+    std::vector<uint8_t> packet(2 * 1024 * 1024, 11);
+    SUBCASE("large file") {}
+    SUBCASE("small file") { packet.resize(1024); }
+    const std::vector<ByteRange> ranges{{packet.data(), 12}, {packet.data() + 12, packet.size() - 12}};
+    const auto uri = publish_ranges(key, ranges, 0);
+    REQUIRE_FALSE(uri.empty());
+    REQUIRE_FALSE(is_shm_uri(uri));
+    const auto file = std::filesystem::u8path(uri);
+    std::filesystem::resize_file(file, 12);
+    std::string error;
+    Mapping reader;
+    CHECK_FALSE(map(uri, reader, error));
+    CHECK(reader.data == nullptr);
+    const auto repaired = publish_ranges(key, ranges, 0);
+    REQUIRE_FALSE(repaired.empty());
+    REQUIRE(repaired != uri);
+    CHECK_FALSE(std::filesystem::exists(file));
+    REQUIRE_MESSAGE(map(repaired, reader, error), error);
+    REQUIRE(reader.size == packet.size());
+    CHECK(std::memcmp(reader.data, packet.data(), packet.size()) == 0);
+}
+
+TEST_CASE("reactivating a spilled mesh checks its own file after a different packet was published") {
+    using namespace chudware::aicm_handoff;
+    struct Cleanup {
+        ~Cleanup() { release_doc("spilled"); }
+    } cleanup;
+    const auto key = key_for("spilled", 1);
+    auto bytes = std::make_shared<const std::vector<uint8_t>>(40000, 7);
+    const auto uri = publish_shared(key, bytes, 0);
+    REQUIRE_FALSE(uri.empty());
+    REQUIRE_FALSE(is_shm_uri(uri));
+
+    // A different packet with the same size and end samples evicts the hint.
+    std::vector<uint8_t> changed(*bytes);
+    changed[20000] = 9;
+    const auto other = publish_shared(key_for("spilled", 2),
+        std::make_shared<const std::vector<uint8_t>>(changed), 0);
+    REQUIRE_FALSE(other.empty());
+    CHECK(other != uri);
+    CHECK(publish_shared(key, bytes, 0) == uri);
+    const auto path = std::filesystem::u8path(uri);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        REQUIRE(out.write(reinterpret_cast<const char*>(changed.data()), changed.size()).good());
+    }
+    const auto repaired = publish_shared(key, bytes, 0);
+    REQUIRE_FALSE(repaired.empty());
+    CHECK(repaired != uri);
+    CHECK_FALSE(std::filesystem::exists(path));
+    bytes.reset();
+    Mapping reader;
+    std::string err;
+    REQUIRE_MESSAGE(map(repaired, reader, err), err);
+    REQUIRE(reader.size == changed.size());
+    CHECK(reader.data[20000] == 7);
+}
+
+TEST_CASE("transient packets remain readable after their producer drops its heap buffer") {
+    using namespace chudware::aicm_handoff;
+    const std::string key = "test_aicm_transient";
+    auto packet = std::make_shared<const std::vector<uint8_t>>(named_mesh("Overlay"));
+    std::weak_ptr<const std::vector<uint8_t>> producer = packet;
+    const auto uri = publish_shared(key, std::move(packet));
+    REQUIRE_FALSE(uri.empty());
+    CHECK(producer.expired());
+    CHECK(mapped_body_name(uri) == "Overlay");
+    release(key);
+    CHECK(producer.expired());
+}
+
 TEST_CASE("mapped mesh survives replacement and release of its publication") {
     using namespace chudware::aicm_handoff;
     const std::string key = "test_aicm_retained_reader";
@@ -402,8 +881,17 @@ TEST_CASE("mapped mesh survives replacement and release of its publication") {
         ~Cleanup() { release(key); }
     } cleanup{key};
     std::string error;
-    REQUIRE(map(publish(key, original), old_reader.mapping, error));
-    REQUIRE(map(publish(key, replacement), new_reader.mapping, error));
+    SUBCASE("producer retains the packet") {
+        REQUIRE(map(publish(key, original), old_reader.mapping, error));
+        REQUIRE(map(publish(key, replacement), new_reader.mapping, error));
+    }
+    SUBCASE("readers use the backing objects after producer buffers expire") {
+        auto send = [&](const std::vector<uint8_t>& packet) {
+            return publish_shared(key, std::make_shared<const std::vector<uint8_t>>(packet));
+        };
+        REQUIRE_MESSAGE(map(send(original), old_reader.mapping, error), error);
+        REQUIRE_MESSAGE(map(send(replacement), new_reader.mapping, error), error);
+    }
     release(key);
     render::DocMesh old_mesh, new_mesh;
     REQUIRE(render::parseAicm(old_reader.mapping.data, old_reader.mapping.size, old_mesh, error));
@@ -412,6 +900,74 @@ TEST_CASE("mapped mesh survives replacement and release of its publication") {
     REQUIRE(new_mesh.bodies.size() == 1);
     CHECK(old_mesh.bodies[0].name == "Tiny");
     CHECK(new_mesh.bodies[0].name == "Replacement");
+}
+
+TEST_CASE("mesh readers release pinned storage on scope exit and reuse") {
+    using namespace chudware::aicm_handoff;
+    const auto key = key_for("test_mapping_lifetime", 1);
+    std::weak_ptr<const std::vector<uint8_t>> retained;
+    {
+        Mapping reader;
+        std::string error;
+        auto bytes = std::make_shared<const std::vector<uint8_t>>(aicm::write_aicm({tiny_body()}));
+        retained = bytes;
+        REQUIRE(map(publish_shared(key, bytes), reader, error));
+        release(key);
+        bytes.reset();
+        CHECK_FALSE(retained.expired());
+        SUBCASE("failed remap") {
+            CHECK_FALSE(map("", reader, error));
+            CHECK(retained.expired());
+            CHECK(reader.data == nullptr);
+            CHECK(reader.size == 0);
+        }
+        SUBCASE("automatic release") {}
+    }
+    CHECK(retained.expired());
+}
+
+TEST_CASE("older simulation overlays remain readable when the mapping budget fills") {
+    using namespace chudware::aicm_handoff;
+    struct Cleanup {
+        ~Cleanup() { release_all(); }
+    } cleanup;
+    const auto packet = named_mesh("First");
+    const auto limit = packet.size() + 8;
+    const auto first = publish_study(packet, limit);
+    REQUIRE_FALSE(first.empty());
+    CHECK(publish_study(packet, limit) == first);
+    const auto second = publish_study(named_mesh("Later"), limit);
+    REQUIRE_FALSE(second.empty());
+    CHECK_FALSE(is_shm_uri(second));
+    CHECK(publish_study(named_mesh("Later"), limit) == second);
+    CHECK(mapped_body_name(first) == "First");
+    CHECK(mapped_body_name(second) == "Later");
+    {
+        const auto damaged = named_mesh("Other");
+        std::ofstream out(std::filesystem::u8path(second), std::ios::binary | std::ios::trunc);
+        REQUIRE(out.write(reinterpret_cast<const char*>(damaged.data()), damaged.size()).good());
+    }
+    const auto repaired = publish_study(named_mesh("Later"), limit);
+    REQUIRE_FALSE(repaired.empty());
+    CHECK(repaired != second);
+    CHECK(mapped_body_name(repaired) == "Later");
+    CHECK(publish_study(named_mesh("Later"), limit) == repaired);
+    release_all();
+    CHECK_FALSE(std::filesystem::exists(std::filesystem::u8path(second)));
+    const auto third = publish_study(packet, limit);
+    if (is_shm_uri(first)) CHECK(is_shm_uri(third));
+    CHECK(mapped_body_name(third) == "First");
+
+    if (is_shm_uri(third)) {
+        std::string last;
+        for (int i = 1; i <= 32; ++i) {
+            last = publish_study(named_mesh(("Mode" + std::to_string(i)).c_str()), 1024 * 1024);
+            REQUIRE_FALSE(last.empty());
+        }
+        CHECK_FALSE(is_shm_uri(last));
+        CHECK(mapped_body_name(last) == "Mode32");
+        CHECK(mapped_body_name(third) == "First");
+    }
 }
 
 TEST_CASE("processes publishing one key keep isolated objects across replacement and exit") {
@@ -456,9 +1012,8 @@ TEST_CASE("processes publishing one key keep isolated objects across replacement
     CHECK(child_uri != parent_uri);
     CHECK(mapped_body_name(child_uri) == "Child");
 
-    // A reader holds the child's object while the child republishes the key. The held view
-    // keeps the bytes it mapped; the new URI resolves to the replacement (on Windows the held
-    // mapping makes the name pre-existing, so the replacement must take the file fallback).
+    // A reader holds the child's object while the child republishes the key.
+    // The held view keeps the original bytes and the new URI names a fresh object.
     struct Held {
         Mapping mapping;
         ~Held() { unmap(mapping); }
@@ -467,6 +1022,7 @@ TEST_CASE("processes publishing one key keep isolated objects across replacement
     REQUIRE(map(child_uri, held.mapping, err));
     open_gate(gates / "republish");
     const std::string replacement_uri = read_tagged(publisher.stream, "uri");
+    CHECK(replacement_uri != child_uri);
     CHECK(read_tagged(publisher.stream, "parent") == "Parent");
     CHECK(mapped_body_name(replacement_uri) == "ChildV2");
     render::DocMesh held_mesh;
@@ -475,8 +1031,7 @@ TEST_CASE("processes publishing one key keep isolated objects across replacement
     CHECK(held_mesh.bodies[0].name == "Child");
     unmap(held.mapping);
 
-    // Unheld again, the key goes back to a shared object; a fallback file the previous
-    // publication needed is removed rather than left behind in the temp dir.
+    // Republish with no active readers and verify cleanup at exit.
     open_gate(gates / "republish-unheld");
     const std::string unheld_uri = read_tagged(publisher.stream, "uri");
     CHECK(is_shm_uri(unheld_uri));

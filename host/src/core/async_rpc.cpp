@@ -6,22 +6,19 @@
 #include <string_view>
 
 #include "../worker_client.h"
-#include "../../../services/ipc/background_query.h"
 
 namespace {
-bool blocksInteraction(std::string_view method, const nlohmann::json& params) {
+bool blocksInteraction(const std::string& method) {
     // Exact background methods only. Never infer safety from a "get"/"list" prefix:
-    // all other document reads and every unknown method stay blocking.
-    (void)params;
+    // all other document reads and every unknown method stay blocking. The catalog and
+    // status names in background_query.h never block: one of them waiting on a cold worker
+    // or a provider kept the GUI drawing at the display rate for the first minute after
+    // every launch.
+    if (chudware_ipc::backgroundLane(method) != chudware_ipc::BackgroundLane::None)
+        return false;
     static constexpr std::string_view metadata[] = {
-        "fw_projects", "agent_list_models", "subscription_accounts",
-        "subscription_status", "subscription_usage", "omp_auth_state",
-        "omp_models_list", "omp_test_connection", "omp_runtime_status", "omp_config_get", "ai_prompt_baseline", "skills_list",
-        "ai_roles_get",
-        "em_status", "sim_caps", "fw_status",
-        "topology_capabilities", "omp_provider_list", "plm_timeline",
-        "bench_status", "bench_categories", "doc_mesh_ref_list", "doc_mesh_ref_mesh",
-        "ecad_tree", "ecad_kicad_status"
+        "plm_timeline", "bench_status", "bench_categories", "doc_mesh_ref_list",
+        "doc_mesh_ref_mesh", "ecad_tree", "ecad_kicad_status"
     };
     for (const auto name : metadata)
         if (method == name) return false;
@@ -30,6 +27,24 @@ bool blocksInteraction(std::string_view method, const nlohmann::json& params) {
 }  // namespace
 
 namespace core {
+
+namespace {
+// The call whose callback (or streamed event) is running on this thread right now. A call queued
+// from inside it continues that call's lineage: its root is the outer call's root.
+struct LineageScope {
+    static thread_local const AsyncRpc* owner;
+    static thread_local uint64_t root;
+    LineageScope(const AsyncRpc* rpc, uint64_t r) : prevOwner(owner), prevRoot(root) {
+        owner = rpc;
+        root = r;
+    }
+    ~LineageScope() { owner = prevOwner; root = prevRoot; }
+    const AsyncRpc* prevOwner;
+    uint64_t prevRoot;
+};
+thread_local const AsyncRpc* LineageScope::owner = nullptr;
+thread_local uint64_t LineageScope::root = 0;
+}  // namespace
 
 void AsyncRpc::call(std::string method, nlohmann::json params, Done done, int timeoutMs) {
     call(std::move(method), std::move(params), std::move(done), Event{}, timeoutMs);
@@ -93,7 +108,7 @@ bool AsyncRpc::drainUntilIdle(int maxWaitMs) {
 
 void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Event onEvent,
                         int timeoutMs, std::string coalesceKey, bool primary, int debounceMs) {
-    const bool blocking = blocksInteraction(method, params);
+    const bool blocking = blocksInteraction(method);
     auto p = std::make_unique<Pending>();
     p->blocksInteraction = blocking;
     p->primary = primary;
@@ -119,12 +134,17 @@ void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Ev
     const bool background = false;  // the browser build keeps one dispatch thread
 #endif
     p->background = background;
+    // BackgroundLane::General is 1: the background FIFOs are indexed from zero.
+    const int lane = background ? static_cast<int>(chudware_ipc::backgroundLane(p->method)) - 1 : -1;
     p->timeoutMs = timeoutMs;
     p->done = std::move(done);
     p->onEvent = std::move(onEvent);
     {
         std::lock_guard<std::mutex> lk(mtx_);
         if (quit_) return;  // shutting down — drop silently (callbacks must not run after)
+        p->seq = ++issued_;
+        p->root = LineageScope::owner == this && LineageScope::root ? LineageScope::root : p->seq;
+        outstanding_[p->seq] = p->root;
         if (!p->coalesceKey.empty()) {
             for (auto& queued : queue_) {
                 if (queued->method == p->method && queued->coalesceKey == p->coalesceKey) {
@@ -134,29 +154,31 @@ void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Ev
                             std::chrono::milliseconds(debounceMs) * 2);
                     if (queued->blocksInteraction != p->blocksInteraction)
                         interactionPending_.fetch_add(p->blocksInteraction ? 1 : -1);
+                    outstanding_.erase(queued->seq);  // its callback is dropped, never drained
                     queued = std::move(p);
                     cv_.notify_all();
                     return;
                 }
             }
         }
-        (background ? bgQueue_ : queue_).push_back(std::move(p));
+        (background ? bgQueues_[lane] : queue_).push_back(std::move(p));
         pending_.fetch_add(1);
         if (!background) documentPending_.fetch_add(1);
         if (blocking) interactionPending_.fetch_add(1);
         // GL-thread-only by contract, so the lazy start can't race another call().
-        bool& started = background ? bgThreadStarted_ : threadStarted_;
+        bool& started = background ? bgThreadStarted_[lane] : threadStarted_;
         if (!started) {
             started = true;
-            (background ? bgThread_ : thread_) =
-                std::thread([this, background]() { threadMain(background); });
+            (background ? bgThreads_[lane] : thread_) =
+                std::thread([this, lane]() { threadMain(lane); });
         }
     }
     cv_.notify_all();  // both lanes wait on cv_
 }
 
-void AsyncRpc::threadMain(bool background) {
-    auto& queue = background ? bgQueue_ : queue_;
+void AsyncRpc::threadMain(int lane) {
+    const bool background = lane >= 0;
+    auto& queue = background ? bgQueues_[lane] : queue_;
     for (;;) {
         std::unique_ptr<Pending> p;
         {
@@ -186,7 +208,7 @@ void AsyncRpc::threadMain(bool background) {
                 {
                     std::lock_guard<std::mutex> lk(mtx_);
                     if (quit_) return;
-                    eventQ_.emplace_back(raw->onEvent, data);
+                    eventQ_.push_back({raw->onEvent, data, raw->root});
                 }
                 notifyReady();
             };
@@ -213,8 +235,15 @@ void AsyncRpc::threadMain(bool background) {
     }
 }
 
+bool AsyncRpc::settledThrough(uint64_t seq) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (const auto& [callSeq, root] : outstanding_)
+        if (root <= seq) return false;
+    return true;
+}
+
 void AsyncRpc::drain() {
-    std::vector<std::pair<Event, nlohmann::json>> events;
+    std::vector<QueuedEvent> events;
     std::vector<std::unique_ptr<Pending>> done;
     {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -225,8 +254,9 @@ void AsyncRpc::drain() {
     // Events first: they were emitted before their call's terminal result, and the swap above
     // is atomic with doneQ_, so an event can never arrive in a later drain than its Done.
     for (auto& e : events) {
+        const LineageScope lineage(this, e.root);
         try {
-            if (e.first) e.first(e.second);
+            if (e.handler) e.handler(e.data);
         } catch (const std::exception& ex) {
             std::fprintf(stderr, "[async_rpc] event callback threw: %s\n", ex.what());
         } catch (...) {
@@ -236,6 +266,7 @@ void AsyncRpc::drain() {
     for (auto& p : done) {
         // A callback that throws (e.g. a json parse on an unexpected payload shape) must
         // not escape into the GL loop — uncaught it would std::terminate the whole app.
+        const LineageScope lineage(this, p->root);
         try {
             if (p->done) p->done(p->res);
         } catch (const std::exception& e) {
@@ -249,6 +280,8 @@ void AsyncRpc::drain() {
         if (!p->background) documentPending_.fetch_sub(1);
         if (p->blocksInteraction) interactionPending_.fetch_sub(1);
     }
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (const auto& p : done) outstanding_.erase(p->seq);
 }
 
 void AsyncRpc::shutdown() {
@@ -256,7 +289,7 @@ void AsyncRpc::shutdown() {
         std::lock_guard<std::mutex> lk(mtx_);
         quit_ = true;
         queue_.clear();   // queued calls never run
-        bgQueue_.clear();
+        for (auto& queue : bgQueues_) queue.clear();
         doneQ_.clear();   // undrained callbacks never run
         eventQ_.clear();  // undelivered events never run
     }
@@ -264,10 +297,13 @@ void AsyncRpc::shutdown() {
     // Unblock a round-trip the dispatch threads may be parked in (readLine poll loop).
     worker_.abortPending();
     if (thread_.joinable()) thread_.join();
-    if (bgThread_.joinable()) bgThread_.join();
+    for (auto& thread : bgThreads_)
+        if (thread.joinable()) thread.join();
     pending_.store(0);
     documentPending_.store(0);
     interactionPending_.store(0);
+    std::lock_guard<std::mutex> lk(mtx_);
+    outstanding_.clear();
 }
 
 }  // namespace core

@@ -4,6 +4,7 @@
 #ifndef _WIN32
 
 #include "ipc_transport.h"
+#include "line_buffer.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -15,6 +16,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -147,14 +149,13 @@ bool IpcConn::readLine(std::string& line, int timeoutMs) {
         size_t nl = readBuf_.find('\n', scanFrom);
         if ((nl != std::string::npos && nl > kMaxLine) ||
             (nl == std::string::npos && readBuf_.size() > kMaxLine)) {
-            readBuf_.clear();
+            clearLineBuffer(readBuf_);
             eof_.store(true, std::memory_order_release);
             return false;
         }
         scanFrom = readBuf_.size();
         if (nl != std::string::npos) {
-            line = readBuf_.substr(0, nl);
-            readBuf_.erase(0, nl + 1);
+            takeLine(readBuf_, nl, line);
             return true;
         }
         if (eof_) return false;
@@ -204,23 +205,28 @@ bool IpcConn::writeLine(const std::string& line) {
 #else
     constexpr int sendFlags = 0;
 #endif
-    std::string out = line;
-    out.push_back('\n');
+    // Send the existing frame and delimiter in one call without allocating
+    // another full frame. A partial write can leave just the delimiter.
+    char newline = '\n';
     size_t off = 0;
-    while (off < out.size()) {
-        ssize_t n = ::send(fd_, out.data() + off, out.size() - off, sendFlags);
+    while (off <= line.size()) {
+        iovec parts[] = {{const_cast<char*>(line.data() + off), line.size() - off},
+                         {&newline, 1}};
+        msghdr message{};
+        message.msg_iov = parts;
+        message.msg_iovlen = 2;
+        ssize_t n = ::sendmsg(fd_, &message, sendFlags);
         if (n > 0) {
             off += (size_t)n;
-        } else if (errno == EINTR) {
+        } else if (n < 0 && errno == EINTR) {
             continue;
         } else {
-            // A slow/wedged peer whose recv buffer is full makes write() block;
+            // A wedged peer whose recv buffer stays full makes write() block;
             // accepted daemon sockets carry SO_SNDTIMEO so that surfaces here as
             // EAGAIN/EWOULDBLOCK instead of an unbounded hang. Either way the
             // stream is now desynced (a partial line may have gone out), so the
             // connection is dead: flag EOF (the owning client loop tears it down)
-            // and fail. This is the backstop that stops one stuck GUI from
-            // stalling event fanout to every other client — see Server fanout.
+            // and fail.
             eof_.store(true, std::memory_order_release);
             return false;
         }
@@ -333,16 +339,19 @@ IpcConn IpcListener::accept(int timeoutMs) {
     if (pr <= 0) return IpcConn();
     int c = cloexecAccept(fd_);
     if (c < 0) return IpcConn();
-    // Bound every write to this client. Without it, a client whose recv buffer
-    // fills (a busy/wedged GUI under a heavy multi-agent event stream) makes the
-    // daemon's write() block forever — and event fanout runs on the acting
-    // client's dispatch thread and on the accept loop (tick flush), so ONE stuck
-    // consumer could stall the whole daemon. On timeout the write fails
-    // (EAGAIN) and the connection is dropped. Configurable; 0 disables.
+    // Bound every write to this client. hostd writes each connection from its own outbox
+    // writer thread (core/hostd/conn_outbox.h), so a slow reader only delays itself, its
+    // unread events are capped by CHUDWARE_HOSTD_EVENT_BACKLOG_MB, and shutdown() wakes a
+    // blocked write. This bound is only the backstop for a peer that has stopped reading
+    // entirely: on timeout the write fails (EAGAIN) and the connection is dropped. It must
+    // not fire on a reader that is merely slow for a while. A browser's turn socket goes
+    // through the web gateway and the browser's main thread, which can stall for well over
+    // 10 s (the old default) during a long turn; dropping it there disconnected the turn's
+    // request and the GUI reported a live turn as failed. Configurable; 0 disables.
     static const int sndTimeoutS = [] {
         if (const char* s = std::getenv("CHUDWARE_HOSTD_WRITE_TIMEOUT_S"); s && *s)
             return std::max(0, std::atoi(s));
-        return 10;  // headroom for a merely-busy GUI; a dropped client reconnects
+        return 300;
     }();
     if (sndTimeoutS > 0) {
         struct timeval tv{sndTimeoutS, 0};

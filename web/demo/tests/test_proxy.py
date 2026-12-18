@@ -7,7 +7,7 @@ import time
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from demo.proxy import safe_target
+from demo.proxy import allow_cf_beacon, safe_target
 
 from .support import LOW, FakeClock, FakeInner, front_door
 
@@ -71,6 +71,12 @@ def test_post_origin_is_rewritten_so_the_inner_same_origin_check_passes(tmp_path
         seen = inner.seen[-1]["headers"]
         assert seen["origin"] == f"http://127.0.0.1:{inner.port}" and seen["host"] == f"127.0.0.1:{inner.port}"
         assert seen["content-length"] == str(len(payload))
+        # Another site's write is refused here: the rewrite would hide it from the inner check.
+        calls = len(inner.seen)
+        refused = visitor.post("/workspace/echo", content=payload,
+                               headers={"Origin": "https://evil.example"})
+        assert refused.status_code == 403 and refused.json()["error"]["code"] == "cross_origin"
+        assert len(inner.seen) == calls
         # No Origin in, no Origin out (non-browser clients stay non-browser).
         visitor.post("/workspace/echo", content=b"x")
         assert "origin" not in inner.seen[-1]["headers"]
@@ -171,7 +177,7 @@ def test_safe_target_unit():
     assert safe_target(b"/app/x", b"a=\r\nb") is None
 
 
-def test_proxied_traffic_is_activity_but_healthz_and_status_polls_are_not(tmp_path, inner):
+def test_proxied_traffic_is_activity_but_healthz_status_polls_and_listing_are_not(tmp_path, inner):
     clock = FakeClock()
     with admitted(tmp_path, inner, clock=clock) as fd:
         visitor = join_and_activate(fd)
@@ -180,8 +186,10 @@ def test_proxied_traffic_is_activity_but_healthz_and_status_polls_are_not(tmp_pa
         clock.advance(600)
         visitor.get("/healthz")
         visitor.get("/demo/status")
+        # The app's file explorer re-lists open folders by itself every few seconds.
+        visitor.get("/workspace/list?dir=projects")
         assert entry.last_activity == started
-        visitor.get("/workspace/list")
+        visitor.get("/workspace/read?path=a.step")
         assert entry.last_activity == started + 600
         clock.advance(800)                                   # 800 s idle: still inside the 900 s limit
         time.sleep(0.2)
@@ -260,3 +268,19 @@ def test_a_dead_container_is_a_502_not_a_crash(tmp_path, inner):
         inner.stop()
         response = visitor.get("/workspace/list")
         assert response.status_code == 502 and response.json()["error"]["code"] == "session_unreachable"
+
+
+def test_proxied_csp_admits_the_cloudflare_beacon_and_nothing_else(tmp_path, inner):
+    inner.csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss:; object-src 'none'"
+    with admitted(tmp_path, inner) as fd:
+        visitor = join_and_activate(fd)
+        csp = visitor.get("/app/").headers["content-security-policy"]
+        assert csp == ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval' "
+                       "https://static.cloudflareinsights.com/beacon.min.js/; "
+                       "connect-src 'self' wss: https://cloudflareinsights.com; object-src 'none'")
+
+
+def test_allow_cf_beacon_never_widens_a_none_directive():
+    assert allow_cf_beacon("script-src 'none'; connect-src 'none'") == "script-src 'none'; connect-src 'none'"
+    once = allow_cf_beacon("script-src 'self'")
+    assert allow_cf_beacon(once) == once == "script-src 'self' https://static.cloudflareinsights.com/beacon.min.js/"

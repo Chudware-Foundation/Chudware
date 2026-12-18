@@ -187,7 +187,9 @@
       "expr",
       "governor",
       "hostd_cell_ownership",
+      "hostd_child_supervisor_windows",
       "hostd_conn_outbox",
+      "hostd_turn_streams",
       "hostd_worker_bridge_windows",
       "ipc_transport_windows",
       "managed_tools",
@@ -197,11 +199,17 @@
       "prof_phases",
       "prof_tree",
       "sha256",
-      "thread_pool"
+      "subprocess",
+      "thread_pool",
+      "unicode_paths",
+      "utf8_manifest"
     ],
     "infra": []
   },
   "core_targets": {
+    "hostd_child_supervisor_windows": [
+      "test_hostd_child_supervisor_win"
+    ],
     "hostd_worker_bridge_windows": [
       "test_hostd_worker_bridge_win"
     ],
@@ -210,6 +218,11 @@
     ],
     "probe": [
       "chudware_probe"
+    ],
+    "utf8_manifest": [
+      "chudware-hostd",
+      "chudware-shape-build-worker",
+      "polymesh"
     ]
   },
   "host": {
@@ -245,6 +258,7 @@
       "test_model_registry",
       "test_omp_descriptors",
       "test_omp_session_actions",
+      "test_provider_stop",
       "test_stream_rows",
       "test_switch_hold",
       "test_tool_phrase",
@@ -266,6 +280,7 @@
       "test_security",
       "test_updater",
       "test_updater_https",
+      "test_utf8_manifest",
       "test_webview2_browser",
       "test_worker_control",
       "test_worker_long_run"
@@ -273,9 +288,12 @@
     "gui": [
       "test_clipboard_image",
       "test_command_capability",
+      "test_idle_wait",
       "test_property_manager",
+      "test_restored_layout",
       "test_spell_check",
-      "test_text_wrap"
+      "test_text_wrap",
+      "test_win_chrome"
     ]
   },
   "host_targets": {
@@ -287,6 +305,12 @@
     ],
     "test_updater_https": [
       "test_updater"
+    ],
+    "test_utf8_manifest": [
+      "Chudware",
+      "chudware-update-helper",
+      "chudware-uninstall-helper",
+      "chudware_cef_helper"
     ]
   },
   "pytest": {
@@ -395,6 +419,7 @@
       "services/mcp/test_simhandoff.py",
       "services/piping",
       "services/sim",
+      "services/test_child_memory.py",
       "services/test_compiled_sim_jobs.py"
     ],
     "topopt": [
@@ -430,6 +455,7 @@
       "services/mcp/test_ascii2d.py",
       "services/mcp/test_board_flow.py",
       "services/mcp/test_ecad_hardening.py",
+      "services/mcp/test_ecad_native_board.py",
       "services/mcp/test_ecad_packs.py",
       "services/mcp/test_ecad_part_id_dialect.py",
       "services/mcp/test_ecad_pcb_tools.py",
@@ -475,6 +501,8 @@
       "services/mcp/test_inspect_tools.py",
       "services/mcp/test_render_artifacts.py",
       "services/mcp/test_shot_planner.py",
+      "services/mcp/test_render_resources.py",
+      "services/mcp/test_tool_memory_plateau.py",
       "services/viewpoint"
     ],
     "agent": [
@@ -515,7 +543,9 @@
       "services/mcp/test_show_in_app.py",
       "services/net",
       "services/test_aicm_handoff.py",
+      "services/test_blas_threads.py",
       "services/test_paths_alias.py",
+      "services/test_tool_output_encoding.py",
       "services/test_worker_activity.py",
       "services/test_worker_stream.py",
       "web"

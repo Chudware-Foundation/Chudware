@@ -22,8 +22,10 @@
 #include <set>
 #include <iterator>
 #include <limits>
+#include <stdexcept>
 #include <list>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -64,6 +66,7 @@
 #include <gp_Pln.hxx>
 #include <gp_Pnt2d.hxx>
 
+#include "sim/engine_build_id.h"
 #include "sim/fea_contact.h"
 #include "sim/fea_buckling.h"
 #include "sim/fea_prepare.h"
@@ -78,7 +81,6 @@
 #include "sim/vtu_writer.h"
 #include "util/resource_governor.h"
 #include "geom/face_normal.h"  // surface_outward_sign — frame handedness + orientation
-#include "version_info.h"  // CMake-configured CHUDWARE_HOSTD_BUILD_ID (engine build id)
 
 using nlohmann::json;
 
@@ -359,7 +361,7 @@ std::string utc_now_iso8601() {
 // Which engine, which mesher, which commit, when — the reproducibility half of a
 // result. `solver` is the canonical route name ("chudware/fea_static", …).
 json provenance_json(const char* solver) {
-    json out{{"engine_build_id", CHUDWARE_HOSTD_BUILD_ID},
+    json out{{"engine_build_id", engine_build_id},
              {"polymesh_commit", CHUDWARE_POLYMESH_COMMIT},
              {"solver", solver},
              {"mesher", "polyhedral-fea/graded-tet"},
@@ -508,6 +510,25 @@ bool finite_vec3_json(const json& value) {
             !std::isfinite(value[i].get<double>()))
             return false;
     return true;
+}
+
+// Sum of the CAD face areas (mm^2) a faceset names through doc_face_points'
+// cad_area_mm2, or 0 when any face lacks one (an inline mesh, a hand-built faceset).
+double faceset_cad_area(const json& fs) {
+    auto one = [](const json& f) {
+        if (!f.is_object() || !f.contains("cad_area_mm2") || !f["cad_area_mm2"].is_number())
+            return 0.0;
+        const double a = f["cad_area_mm2"].get<double>();
+        return std::isfinite(a) && a > 0.0 ? a : 0.0;
+    };
+    if (!fs.is_object() || !fs.contains("facesets")) return one(fs);
+    double total = 0.0;
+    for (const auto& child : fs["facesets"]) {
+        const double a = one(child);
+        if (!(a > 0.0)) return 0.0;
+        total += a;
+    }
+    return total;
 }
 
 bool validate_faceset_input(const json& fs, std::string& error) {
@@ -1369,6 +1390,101 @@ bool faceset_facet_matches(const FacesetFacetGroups& groups,
                            const std::vector<double>& points,
                            const int* element, const int* face, int corners);
 
+// Face ownership depends only on corner IDs. Filter by the selected IDs
+// before counting, so a small pick does not build a tree for the whole mesh.
+// Matching owners see the same filter even when their corner order differs.
+// A byte per element retains the original integration and diagnostic order.
+template <bool WholeFace, class Nodes>
+std::vector<uint8_t> selected_exterior_faces(size_t node_count, const std::vector<int>& elements,
+                                            int stride, const Nodes& selected) {
+    const bool hex = stride == 8;
+    const int corners = hex ? 8 : 4, per_face = hex ? 4 : 3, faces = hex ? 6 : 4;
+    const size_t count = elements.size() / stride;
+    std::vector<uint8_t> active(node_count, 0);
+    for (int node : selected)
+        if ((size_t)node < node_count) active[node] = 1;
+    if (!WholeFace && stride == 10) {
+        // A midside-only pick is valid. Mark its element's corners as
+        // candidates even if another owner has different midside IDs.
+        // Bit 1 is separate so that these marks do not propagate.
+        for (size_t e = 0; e < count; ++e) {
+            const int* el = &elements[e * stride];
+            for (int j = 4; j < 10; ++j) {
+                if ((size_t)el[j] >= node_count || !(active[el[j]] & 1)) continue;
+                for (int i = 0; i < 4; ++i)
+                    if ((size_t)el[i] < node_count) active[el[i]] |= 2;
+                break;
+            }
+        }
+    }
+    unsigned required[6] = {};
+    for (int f = 0; f < faces; ++f) {
+        const int* tab = hex ? kHexFaces[f] : kTetFaces[f].corner;
+        for (int j = 0; j < per_face; ++j) required[f] |= 1u << tab[j];
+    }
+    size_t candidates = 0;
+    std::vector<uint8_t> mask(count, 0);
+    for (size_t e = 0; e < count; ++e) {
+        const int* el = &elements[e * stride];
+        unsigned hits = 0;
+        for (int j = 0; j < corners; ++j) {
+            if ((size_t)el[j] >= node_count)
+                throw std::out_of_range("boundary element corner outside the mesh");
+            if (active[el[j]]) hits |= 1u << j;
+        }
+        if (!hits) continue;
+        for (int f = 0; f < faces; ++f) {
+            const unsigned common = hits & required[f];
+            if (WholeFace ? common == required[f] : common != 0) {
+                mask[e] |= uint8_t(1u << f);
+                ++candidates;
+            }
+        }
+    }
+
+    // The first owner's element and face identify the exact corner key. The
+    // table is at most 2/3 full, even on a mesh of completely separate cells.
+    // Retain the first owner of shared faces so all later owners also cancel.
+    if (!candidates) return mask;
+    const auto key_at = [&](size_t e, int f) {
+        const int* el = &elements[e * stride];
+        const int* tab = hex ? kHexFaces[f] : kTetFaces[f].corner;
+        std::array<int, 4> key{el[tab[0]], el[tab[1]], el[tab[2]], hex ? el[tab[3]] : -1};
+        std::sort(key.begin(), key.end());
+        return key;
+    };
+    const auto count_owners = [&](auto empty) {
+        using Slot = decltype(empty);
+        std::vector<Slot> owner(candidates + candidates / 2 + 1, empty);
+        for (size_t e = 0; e < count; ++e) {
+            if (!mask[e]) continue;
+            for (int f = 0; f < faces; ++f) {
+                if (!(mask[e] & (1u << f))) continue;
+                const auto key = key_at(e, f);
+                size_t h = 0;
+                for (int id : key) h = (h ^ uint32_t(id)) * 0x9e3779b1u;
+                size_t bucket = h % owner.size();
+                while (owner[bucket] != empty) {
+                    const size_t slot = owner[bucket];
+                    if (key_at(slot / 8, int(slot % 8)) == key) {
+                        mask[slot / 8] &= uint8_t(~(1u << (slot % 8)));
+                        mask[e] &= uint8_t(~(1u << f));
+                        break;
+                    }
+                    if (++bucket == owner.size()) bucket = 0;
+                }
+                if (owner[bucket] == empty) owner[bucket] = static_cast<Slot>(8 * e + f);
+            }
+        }
+    };
+    // Three low bits encode the local face. Use wider slots only when needed.
+    if (count <= std::numeric_limits<uint32_t>::max() / 8)
+        count_owners(std::numeric_limits<uint32_t>::max());
+    else
+        count_owners(std::numeric_limits<size_t>::max());
+    return mask;
+}
+
 // Visit every exterior element face whose CORNER nodes are ALL in `node_set`, in
 // element/face order, as one BoundaryFacet (fea_prepare.h) carrying the consistent
 // boundary integrals of that face:
@@ -1405,35 +1521,18 @@ double visit_selected_boundary_faces(const std::vector<double>& points,
     const int fk = hexEl ? 4 : 3;  // corners per face
     const size_t stride = static_cast<size_t>(nodes_per_elem);
     const size_t m = tets.size() / stride;
-    auto face_key = [&](const int* el, const int* fc) {
-        std::array<int, 4> key{-1, -1, -1, -1};
-        for (int i = 0; i < fk; ++i) key[i] = el[fc[i]];
-        std::sort(key.begin(), key.begin() + fk);
-        return key;
-    };
-    std::map<std::array<int, 4>, int> face_owners;
-    for (size_t e = 0; e < m; ++e) {
-        const int* el = &tets[e * stride];
-        for (int f = 0; f < n_faces; ++f) {
-            const int* fc = hexEl ? kHexFaces[f] : kTetFaces[f].corner;
-            ++face_owners[face_key(el, fc)];
-        }
-    }
+    const auto exterior =
+        selected_exterior_faces<true>(points.size() / 3, tets, nodes_per_elem, node_set);
     double total_area = 0.0;
     BoundaryFacet facet;
     for (size_t e = 0; e < m; ++e) {
+        if (!exterior[e]) continue;
         const int* el = &tets[e * stride];
         for (int f = 0; f < n_faces; ++f) {
+            if (!(exterior[e] & (1u << f))) continue;
             const int* fc = hexEl ? kHexFaces[f] : kTetFaces[f].corner;
-            const auto own = face_owners.find(face_key(el, fc));
-            if (own == face_owners.end() || own->second != 1) continue;
             int cn[4];
-            bool all_in = true;
-            for (int i = 0; i < fk; ++i) {
-                cn[i] = el[fc[i]];
-                if (!node_set.count(cn[i])) { all_in = false; break; }
-            }
-            if (!all_in) continue;
+            for (int i = 0; i < fk; ++i) cn[i] = el[fc[i]];
             if (!groups.empty() &&
                 !faceset_facet_matches(groups, points, el, fc, fk)) continue;
             facet.element = static_cast<int>(e);
@@ -1441,6 +1540,9 @@ double visit_selected_boundary_faces(const std::vector<double>& points,
             if (tet10) {
                 double curved_area = 0.0;
                 const FaceTab& ft = kTetFaces[f];
+                for (int mid : ft.mid)
+                    if ((size_t)el[mid] >= points.size() / 3)
+                        throw std::out_of_range("boundary element midpoint outside the mesh");
                 if (!tri6_face_weights(points, el, ft, facet.weights, facet.normal_weights,
                                        curved_area)) {
                     double centroid[3] = {0.0, 0.0, 0.0};
@@ -1882,98 +1984,120 @@ std::unique_ptr<ContactGapProbe> make_cad_gap_probe(const std::string& geometry_
 
 }  // namespace detail
 
+// Face sample grid. Indexing may over-select candidates. The distance check
+// decides membership, and walking the mesh once gives sorted unique IDs.
+namespace {
+template <class Eligible, class Within>
+std::vector<int> nodes_near_samples(const std::vector<double>& points,
+                                    const std::vector<double>& sample, double reach,
+                                    const Eligible& eligible, const Within& within) {
+    const size_t n = points.size() / 3, k = sample.size() / 3;
+    if (!n || !k) return {};
+    // For a handful of samples a scan beats 27 hash probes per node.
+    constexpr size_t kDirect = 8;
+    // Multiplication by a power of two preserves cell boundaries. Rounding
+    // the reciprocal of 0.1, for example, can otherwise put accepted points
+    // in cells 1 and 3. Leave room for rounding in the distance test too.
+    constexpr double padding = 1.0 + 8 * std::numeric_limits<double>::epsilon();
+    int exponent = 0;
+    const double width = std::max(reach, 1e-9) * padding;
+    std::frexp(width, &exponent);
+    const double scale = std::isfinite(width) ? std::ldexp(1.0, -exponent) : 0.0;
+    const auto cell = [scale](double x) -> uint64_t {
+        const double v = std::floor(x * scale);
+        // Very small tolerances can put a coordinate outside int64. Merge
+        // distant cells at the limit, then do all hash arithmetic unsigned.
+        constexpr int64_t lo = std::numeric_limits<int64_t>::min();
+        constexpr int64_t hi = std::numeric_limits<int64_t>::max();
+        if (!(v > double(lo))) return uint64_t(lo);
+        if (v >= double(hi)) return uint64_t(hi);
+        return uint64_t(int64_t(v));
+    };
+    const auto key = [](uint64_t x, uint64_t y, uint64_t z) {
+        return (x * 73856093u) ^ (y * 19349663u) ^ (z * 83492791u);
+    };
+    std::unordered_map<uint64_t, std::vector<size_t>> grid;
+    if (k > kDirect) {
+        grid.reserve(k);
+        for (size_t s = 0; s < k; ++s) {
+            const double* q = &sample[3 * s];
+            grid[key(cell(q[0]), cell(q[1]), cell(q[2]))].push_back(s);
+        }
+    }
+    const auto hit = [&](const double* p) {
+        if (k <= kDirect) {
+            for (size_t s = 0; s < k; ++s)
+                if (within(p, &sample[3 * s])) return true;
+            return false;
+        }
+        const uint64_t x = cell(p[0]), y = cell(p[1]), z = cell(p[2]);
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dz = -1; dz <= 1; ++dz) {
+                    const auto it = grid.find(key(x + dx, y + dy, z + dz));
+                    if (it == grid.end()) continue;
+                    for (size_t s : it->second)
+                        if (within(p, &sample[3 * s])) return true;
+                }
+        return false;
+    };
+    std::vector<int> ids;
+    for (size_t i = 0; i < n; ++i) {
+        const double* p = &points[i * 3];
+        if (eligible(p) && hit(p)) ids.push_back(static_cast<int>(i));
+    }
+    return ids;
+}
+}  // namespace
+
 std::vector<int> nodes_in_faceset(const std::vector<double>& points,
                                   const std::vector<double>& sample, double tol_mm,
                                   const double* face_normal, double perp_tol_mm) {
-    // face_normal (optional, may be nullptr): unit normal of the face plane.
-    // When provided, the proximity check is SPLIT into:
-    //   (1) perp component: |dot(node-sample, normal)| <= perp_tol_mm — tight to exclude
-    //       nodes on adjacent parallel faces (e.g. the opposite face of a thin plate).
-    //   (2) in-plane distance: sqrt(3D_dist² - perp²) <= tol_mm — large, covering the
-    //       whole face surface regardless of how far sample points are spaced.
-    // When face_normal is nullptr (old mode), falls back to pure Euclidean tol for backward
-    // compatibility with manually-constructed studies that omit the normal field.
-    // This is the Z1/Z2 fix: a 100×100mm fixture face on a 5mm plate uses tol=70mm (full
-    // face coverage) + perp_tol=1.5mm (only nodes exactly on the face), so the fixture
-    // correctly grabs all 100×100 bottom-face nodes but NOT the 5mm-away top-face nodes.
-    //
-    // Spatial-hash acceleration: samples are binned into a deterministic 3D grid of cell
-    // size = tol_mm. Each node only probes its 27-neighbour sample cells. Membership
-    // decisions are identical to the O(n*k) scan (same distance tests, same node order).
-    std::vector<int> out;
-    const size_t n = points.size() / 3;
-    const size_t k = sample.size() / 3;
-    if (k == 0 || n == 0) return out;
-    const double tol = tol_mm;
-    const bool use_normal = (face_normal != nullptr) && (perp_tol_mm > 0.0);
-    const double nx = use_normal ? face_normal[0] : 0.0;
-    const double ny = use_normal ? face_normal[1] : 0.0;
-    const double nz = use_normal ? face_normal[2] : 0.0;
-    // P5 fast reject (planar mode): every sample lies ON the face plane, so a node's
-    // perpendicular distance is the same against ANY sample up to coplanarity roundoff.
-    // One O(1) plane test per node culls off-plane nodes before the sample scan —
-    // the surviving on-plane nodes still run the ORIGINAL per-sample loop, so membership
-    // decisions are unchanged (the 1e-9 mm slack dwarfs fp noise but admits nothing new).
-    const double plane_d0 =
-        use_normal ? (sample[0] * nx + sample[1] * ny + sample[2] * nz) : 0.0;
+    const bool planar = face_normal && perp_tol_mm > 0.0;
+    if (!planar) {
+        // Legacy Euclidean distance, including its rounding at the threshold.
+        return nodes_near_samples(points, sample, tol_mm, [](const double*) { return true; },
+                                 [&](const double* p, const double* q) {
+            const double x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2];
+            return std::sqrt(x * x + y * y + z * z) <= tol_mm;
+        });
+    }
 
-    // Build sample spatial hash. Cell size = tol so any sample within tol of a node is in
-    // the node's cell or a neighbour. Deterministic: samples inserted in order 0..k-1;
-    // each cell's vector preserves insertion order.
-    const double cell = std::max(tol, 1e-9);
-    const double inv_cell = 1.0 / cell;
-    auto cell_key = [inv_cell](double x, double y, double z) -> int64_t {
-        const int64_t ix = static_cast<int64_t>(std::floor(x * inv_cell));
-        const int64_t iy = static_cast<int64_t>(std::floor(y * inv_cell));
-        const int64_t iz = static_cast<int64_t>(std::floor(z * inv_cell));
-        return (ix * 73856093LL) ^ (iy * 19349663LL) ^ (iz * 83492791LL);
+    // Reject nodes outside the perpendicular reach of every sample before
+    // probing buckets. Use relative coordinates for parts far from the origin.
+    const auto projection = [&](double x, double y, double z) {
+        return x * face_normal[0] + y * face_normal[1] + z * face_normal[2];
     };
-    std::unordered_map<int64_t, std::vector<size_t>> grid;
-    grid.reserve(k * 2);
-    for (size_t s = 0; s < k; ++s) {
-        grid[cell_key(sample[s * 3 + 0], sample[s * 3 + 1], sample[s * 3 + 2])].push_back(s);
+    const auto offset = [&](const double* p) {
+        return projection(p[0] - sample[0], p[1] - sample[1], p[2] - sample[2]);
+    };
+    const double reach = std::hypot(tol_mm, perp_tol_mm);
+    double lo = 0.0, hi = 0.0, extent = 0.0;
+    for (size_t j = 3; j + 2 < sample.size(); j += 3) {
+        for (int c = 0; c < 3; ++c)
+            extent = std::max(extent, std::abs(sample[j + c] - sample[c]));
+        const double d = offset(&sample[j]);
+        lo = std::min(lo, d);
+        hi = std::max(hi, d);
     }
-
-    for (size_t i = 0; i < n; ++i) {
-        const double px = points[i * 3 + 0];
-        const double py = points[i * 3 + 1];
-        const double pz = points[i * 3 + 2];
-        if (use_normal &&
-            std::fabs(px * nx + py * ny + pz * nz - plane_d0) > perp_tol_mm + 1e-9)
-            continue;
-        bool hit = false;
-        const int64_t ix0 = static_cast<int64_t>(std::floor(px * inv_cell));
-        const int64_t iy0 = static_cast<int64_t>(std::floor(py * inv_cell));
-        const int64_t iz0 = static_cast<int64_t>(std::floor(pz * inv_cell));
-        for (int dx = -1; dx <= 1 && !hit; ++dx) {
-            for (int dy = -1; dy <= 1 && !hit; ++dy) {
-                for (int dz = -1; dz <= 1 && !hit; ++dz) {
-                    const int64_t key = ((ix0 + dx) * 73856093LL) ^
-                                        ((iy0 + dy) * 19349663LL) ^
-                                        ((iz0 + dz) * 83492791LL);
-                    auto it = grid.find(key);
-                    if (it == grid.end()) continue;
-                    for (size_t s : it->second) {
-                        const double ddx = px - sample[s * 3 + 0];
-                        const double ddy = py - sample[s * 3 + 1];
-                        const double ddz = pz - sample[s * 3 + 2];
-                        if (use_normal) {
-                            const double d_perp = std::fabs(ddx * nx + ddy * ny + ddz * nz);
-                            if (d_perp > perp_tol_mm) continue;
-                            const double d3sq = ddx * ddx + ddy * ddy + ddz * ddz;
-                            const double d_plane = std::sqrt(std::max(0.0, d3sq - d_perp * d_perp));
-                            if (d_plane <= tol) { hit = true; break; }
-                        } else {
-                            const double dist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
-                            if (dist <= tol) { hit = true; break; }
-                        }
-                    }
-                }
-            }
-        }
-        if (hit) out.push_back(static_cast<int>(i));
-    }
-    return out;
+    // The two dot products can lose precision on a long, oblique plane.
+    // Widen only this coarse test, never the final pairwise comparison.
+    const double margin = perp_tol_mm + 1e-9 +
+                          32 * std::numeric_limits<double>::epsilon() * (extent + reach);
+    const auto in_band = [&](const double* p) {
+        const double d = offset(p);
+        return d >= lo - margin && d <= hi + margin;
+    };
+    const auto matches = [&](const double* p, const double* q) {
+        const double x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2];
+        const double perp = std::fabs(projection(x, y, z));
+        if (perp > perp_tol_mm) return false;
+        const double r2 = x * x + y * y + z * z;
+        return std::sqrt(std::max(0.0, r2 - perp * perp)) <= tol_mm;
+    };
+    // A planar selection can be farther than tol_mm from its closest sample
+    // in 3D. Both components must fit inside one grid-cell width.
+    return nodes_near_samples(points, sample, reach, in_band, matches);
 }
 
 // Parse faceset["surface"] (see fea_run.h). Returns true iff a usable descriptor exists.
@@ -2118,16 +2242,12 @@ bool faceset_surface_normal(const FacesetSurface& s, const double* p,
 std::vector<int> nodes_in_faceset_surface(const std::vector<double>& points,
                                           const std::vector<double>& sample, double tol_mm,
                                           const FacesetSurface& surface, double perp_tol_mm) {
-    // Curved analogue of the planar split-tolerance mode: analytic distance-to-surface
-    // is the tight ON-face test; 3D proximity to the sample cloud delimits the trimmed
-    // extent. Spatial hash over samples — same membership as the O(n*k) scan.
-    std::vector<int> out;
-    const size_t n = points.size() / 3;
-    const size_t k = sample.size() / 3;
-    if (k == 0 || n == 0 || surface.kind == FacesetSurface::kNone) return out;
+    if (surface.kind == FacesetSurface::kNone) return {};
     if (surface.kind == FacesetSurface::kCylinder && surface.axial_min < surface.axial_max) {
         // Test the sector in 3D, including a sector crossing the parameter seam.
         // Do not extend it into the next face just to cover a gap between samples.
+        std::vector<int> out;
+        const size_t n = points.size() / 3;
         for (size_t i = 0; i < n; ++i) {
             const double* p = &points[3 * i];
             double v[3], h = 0.0;
@@ -2149,51 +2269,16 @@ std::vector<int> nodes_in_faceset_surface(const std::vector<double>& points,
         }
         return out;
     }
-    const double cell = std::max(tol_mm, 1e-9);
-    const double inv_cell = 1.0 / cell;
-    auto cell_key = [inv_cell](double x, double y, double z) -> int64_t {
-        const int64_t ix = static_cast<int64_t>(std::floor(x * inv_cell));
-        const int64_t iy = static_cast<int64_t>(std::floor(y * inv_cell));
-        const int64_t iz = static_cast<int64_t>(std::floor(z * inv_cell));
-        return (ix * 73856093LL) ^ (iy * 19349663LL) ^ (iz * 83492791LL);
-    };
-    std::unordered_map<int64_t, std::vector<size_t>> grid;
-    grid.reserve(k * 2);
-    for (size_t s = 0; s < k; ++s)
-        grid[cell_key(sample[s * 3 + 0], sample[s * 3 + 1], sample[s * 3 + 2])].push_back(s);
     const double tol2 = tol_mm * tol_mm;
-    for (size_t i = 0; i < n; ++i) {
-        const double* p = &points[i * 3];
-        if (faceset_surface_distance(surface, p) > perp_tol_mm) continue;
-        bool hit = false;
-        const int64_t ix0 = static_cast<int64_t>(std::floor(p[0] * inv_cell));
-        const int64_t iy0 = static_cast<int64_t>(std::floor(p[1] * inv_cell));
-        const int64_t iz0 = static_cast<int64_t>(std::floor(p[2] * inv_cell));
-        for (int dx = -1; dx <= 1 && !hit; ++dx) {
-            for (int dy = -1; dy <= 1 && !hit; ++dy) {
-                for (int dz = -1; dz <= 1 && !hit; ++dz) {
-                    const int64_t key = ((ix0 + dx) * 73856093LL) ^
-                                        ((iy0 + dy) * 19349663LL) ^
-                                        ((iz0 + dz) * 83492791LL);
-                    auto it = grid.find(key);
-                    if (it == grid.end()) continue;
-                    for (size_t s : it->second) {
-                        const double ddx = p[0] - sample[s * 3 + 0];
-                        const double ddy = p[1] - sample[s * 3 + 1];
-                        const double ddz = p[2] - sample[s * 3 + 2];
-                        if (ddx * ddx + ddy * ddy + ddz * ddz <= tol2) {
-                            hit = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if (hit) out.push_back(static_cast<int>(i));
-    }
-    return out;
+    const auto on_surface = [&](const double* p) {
+        return faceset_surface_distance(surface, p) <= perp_tol_mm;
+    };
+    return nodes_near_samples(points, sample, tol_mm, on_surface,
+                              [&](const double* p, const double* q) {
+        const double x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2];
+        return x * x + y * y + z * z <= tol2;
+    });
 }
-
 
 // Resolve a faceset object to mesh node indices with the best available geometry test,
 // in priority order: analytic surface (curved faces, C2) > face plane normal (planar,
@@ -2201,8 +2286,8 @@ std::vector<int> nodes_in_faceset_surface(const std::vector<double>& points,
 // resolution in this file so the three paths can never drift apart.
 //
 // Per-mesh faceset cache: multi-load studies re-resolve the same faceset against the
-// same points vector many times. Key = FNV of faceset dump + points data pointer +
-// points size. Empty-fixture HARD FAILURE is preserved by callers.
+// same points vector many times. Hash the actual coordinates (including edits
+// in place) once per compound, then extend the hash with each face descriptor.
 namespace {
 uint64_t faceset_fnv1a(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
     const auto* b = static_cast<const unsigned char*>(p);
@@ -2308,25 +2393,40 @@ std::string selector_label(const nlohmann::json& fs, const char* arg,
             return fs[key].get<std::string>() + " (" + positional + ")";
     return positional;
 }
-}  // namespace
+struct FacesetLookup {
+    uint64_t point_hash;
+    uint64_t byte_limit;
+    explicit FacesetLookup(const std::vector<double>& points)
+        : point_hash(faceset_fnv1a(points.data(), points.size() * sizeof(double))),
+          byte_limit(chudware::governor::low_memory_now() ? 0 :
+                     std::min<uint64_t>(32u << 20, chudware::governor::budget_bytes() / 64)) {}
+};
 
-std::vector<int> faceset_membership(const nlohmann::json& fs,
-                                    const std::vector<double>& points) {
-    uint64_t key =
-        faceset_fnv1a(points.data(), points.size() * sizeof(double));
+std::vector<int> cached_membership(const json& fs, const std::vector<double>& points,
+                                   const FacesetLookup& lookup) {
     const std::string fsdump = fs.dump();
-    key = faceset_fnv1a(fsdump.data(), fsdump.size(), key);
-
+    const uint64_t key = faceset_fnv1a(fsdump.data(), fsdump.size(), lookup.point_hash);
+    // Keep both limits. A broad selection can contain every node on a mesh.
     static std::mutex cache_mtx;
-    static std::unordered_map<uint64_t, std::vector<int>> cache;
-    static std::list<uint64_t> lru;
-    constexpr size_t kCap = 64;
+    static std::list<std::pair<uint64_t, std::vector<int>>> lru;
+    static uint64_t bytes = 0;
+    const auto trim = [&](uint64_t incoming = 0) {
+        while (!lru.empty() && (!lookup.byte_limit || bytes + incoming > lookup.byte_limit ||
+                               lru.size() > 64)) {
+            bytes -= lru.back().second.capacity() * sizeof(int);
+            lru.pop_back();
+        }
+    };
+    const auto find = [&]() {
+        return std::find_if(lru.begin(), lru.end(),
+                            [&](const auto& row) { return row.first == key; });
+    };
     {
         std::lock_guard<std::mutex> lk(cache_mtx);
-        auto it = cache.find(key);
-        if (it != cache.end()) {
-            lru.remove(key);
-            lru.push_front(key);
+        trim();
+        auto it = find();
+        if (it != lru.end()) {
+            lru.splice(lru.begin(), lru, it);
             return it->second;
         }
     }
@@ -2334,7 +2434,7 @@ std::vector<int> faceset_membership(const nlohmann::json& fs,
     std::vector<int> ids;
     if (fs.contains("facesets")) {
         for (const auto& child : fs["facesets"]) {
-            auto child_ids = faceset_membership(child, points);
+            auto child_ids = cached_membership(child, points, lookup);
             ids.insert(ids.end(), child_ids.begin(), child_ids.end());
         }
         std::sort(ids.begin(), ids.end());
@@ -2365,26 +2465,32 @@ std::vector<int> faceset_membership(const nlohmann::json& fs,
             }
         }
     }
-    {
+    if (lookup.byte_limit && ids.size() <= lookup.byte_limit / sizeof(int)) {
         std::lock_guard<std::mutex> lk(cache_mtx);
-        cache[key] = ids;
-        lru.remove(key);
-        lru.push_front(key);
-        while (lru.size() > kCap) {
-            cache.erase(lru.back());
-            lru.pop_back();
+        if (find() == lru.end()) {
+            trim(ids.size() * sizeof(int));
+            lru.emplace_front(key, ids);
+            bytes += lru.front().second.capacity() * sizeof(int);
+            trim();
         }
     }
     return ids;
+}
+}  // namespace
+
+std::vector<int> faceset_membership(const nlohmann::json& fs,
+                                    const std::vector<double>& points) {
+    return cached_membership(fs, points, FacesetLookup(points));
 }
 
 namespace {
 FacesetFacetGroups compound_faceset_groups(const json& fs,
                                           const std::vector<double>& points) {
     FacesetFacetGroups groups;
+    const FacesetLookup lookup(points);
     auto append = [&](const json& child) {
         FacesetFacetGroup group;
-        group.nodes = faceset_membership(child, points);
+        group.nodes = cached_membership(child, points, lookup);
         if (!faceset_surface(child, group.surface)) faceset_plane(child, group.plane);
         if (group.plane.valid && child.contains("plane_edges"))
             group.trim = planar_trim(child["plane_edges"], group.plane.normal);
@@ -2470,43 +2576,44 @@ std::vector<int> boundary_faceset_membership(
     const nlohmann::json& fs, const std::vector<double>& points,
     const std::vector<int>& tets, int nodes_per_elem,
     const FacesetFacetGroups& prepared_groups = {}) {
-    std::vector<int> ids = faceset_membership(fs, points);
+    FacesetFacetGroups local;
+    if (prepared_groups.empty()) local = compound_faceset_groups(fs, points);
+    const auto& targets = prepared_groups.empty() ? local : prepared_groups;
+    std::vector<int> ids;
+    if (targets.empty()) {
+        ids = faceset_membership(fs, points);
+    } else {
+        // Use the already resolved children. The union determines candidate
+        // facets, but each target still applies its own complete geometric test.
+        std::vector<uint8_t> covered(points.size() / 3, 0);
+        for (const auto& target : targets)
+            for (int node : target.nodes) covered[node] = 1;
+        for (size_t i = 0; i < covered.size(); ++i)
+            if (covered[i]) ids.push_back(static_cast<int>(i));
+    }
     if (ids.empty() || tets.empty()) return ids;
     const bool hex = nodes_per_elem == 8;
     if (!hex && nodes_per_elem != 4 && nodes_per_elem != 10) return ids;
     const int nfaces = hex ? 6 : 4;
     const int corners_per_face = hex ? 4 : 3;
     const size_t stride = static_cast<size_t>(nodes_per_elem);
-    std::map<std::array<int, 4>, int> owners;
-    auto key_for = [&](const int* element, const int* face) {
-        std::array<int, 4> key{-1, -1, -1, -1};
-        for (int i = 0; i < corners_per_face; ++i) key[i] = element[face[i]];
-        std::sort(key.begin(), key.begin() + corners_per_face);
-        return key;
-    };
-    for (size_t e = 0; e < tets.size() / stride; ++e) {
-        const int* element = &tets[e * stride];
-        for (int face = 0; face < nfaces; ++face) {
-            const int* table = hex ? kHexFaces[face] : kTetFaces[face].corner;
-            ++owners[key_for(element, table)];
-        }
-    }
-    FacesetFacetGroups targets = prepared_groups.empty() ? compound_faceset_groups(fs, points)
-                                                         : prepared_groups;
+    const auto exterior =
+        selected_exterior_faces<false>(points.size() / 3, tets, nodes_per_elem, ids);
     if (targets.empty()) {
-        targets.emplace_back();
-        targets[0].nodes = ids;
-        if (!faceset_surface(fs, targets[0].surface)) faceset_plane(fs, targets[0].plane);
+        local.emplace_back();
+        local[0].nodes = ids;
+        if (!faceset_surface(fs, local[0].surface)) faceset_plane(fs, local[0].plane);
     }
     // Per selected face: the nodes of facets that lie on it, and those the generous reach
     // alone would take. The second set serves only a face no facet lies on, so a mesh that
     // missed the surface still resolves.
     std::vector<std::unordered_set<int>> on(targets.size()), nearby(targets.size());
     for (size_t e = 0; e < tets.size() / stride; ++e) {
+        if (!exterior[e]) continue;
         const int* element = &tets[e * stride];
         for (int face = 0; face < nfaces; ++face) {
+            if (!(exterior[e] & (1u << face))) continue;
             const int* table = hex ? kHexFaces[face] : kTetFaces[face].corner;
-            if (owners[key_for(element, table)] != 1) continue;
             for (size_t t = 0; t < targets.size(); ++t) {
                 const auto& target = targets[t];
                 auto selected = [&](int node) {
@@ -4369,18 +4476,162 @@ static nlohmann::json fea_run_static_impl(
     // Governor admission: refuse a solve that would blow past the host's memory
     // budget with a clear, actionable error instead of OOM-crashing the process
     // (the GUI/MCP already render {"ok":false,"error"} gracefully).
-    // Direct modes retain the calibrated direct-factor RSS model unchanged.
+    // Direct modes are admitted on the calibrated direct-factor RSS model, or, when that
+    // solid-calibrated model refuses, on this mesh's own symbolic factorization (thin
+    // walls fill far less than a solid of the same element count). When the
+    // direct factorization does not fit, the study falls back to ICCG, whose storage
+    // grows linearly with the mesh rather than with its fill; it is refused only when
+    // even that bound is over budget, naming a mesh size that would fit.
     // ICCG is admitted inside the kernel, before pattern allocation and again on
     // measured free-DOF/nnz storage, not against a direct fill extrapolation.
+    std::optional<chudware::sim::FeaIterativeSolverScope> iterative_fallback;
+    std::string fallback_failure_advice;  // appended when the ICCG fallback fails
     {
         std::string why;
         const size_t n_elems_est = tets.size() / static_cast<size_t>(nodes_per_elem);
-        if (!fea_static_uses_iccg() && !chudware::governor::admit_fea(n_elems_est, nodes_per_elem, 3,
-                                           "static FEA solve", why)) {
-            if (mesh_quality.governor.is_object())
+        bool direct_fits = fea_static_uses_iccg() ||
+                           chudware::governor::admit_fea(n_elems_est, nodes_per_elem, 3,
+                                                         "static FEA solve", why);
+        // The direct solve's best estimate: the element-count model, replaced by this
+        // mesh's own factorization size once that has been analyzed.
+        uint64_t direct_estimate =
+            chudware::governor::fea_peak_bytes(n_elems_est, nodes_per_elem, 3);
+        if (!direct_fits) {
+            // The element-count model carries a solid's 3-D fill. Before refusing or
+            // switching solver, size the factor this mesh's graph actually fills: a thin
+            // plate of the same element count needs a fraction of it.
+            // Bond ties and contact candidates couple nodes no element does; they are
+            // part of the graph the solver factors and can double its fill.
+            std::vector<std::array<int, 2>> coupled;
+            coupled.reserve(bond_springs.size() + contact_set.springs.size());
+            for (const auto& s : bond_springs) coupled.push_back({s.a, s.b});
+            if (contact_enabled)
+                for (const auto& s : contact_set.springs) coupled.push_back({s.a, s.b});
+            const uint64_t storage = fea_direct_storage_bytes(tets, nodes_per_elem,
+                                                              points.size() / 3, coupled);
+            if (storage > 0) {
+                const uint64_t resident = chudware::governor::process_rss_bytes();
+                const uint64_t peak =
+                    storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
+                if (!mesh_quality.governor.is_object()) mesh_quality.governor = json::object();
+                mesh_quality.governor["symbolic_estimate_gb"] =
+                    static_cast<double>(peak) / 1073741824.0;
+                direct_estimate = std::min(direct_estimate, peak);
+                std::string symbolic_why;
+                if (chudware::governor::admit(peak, "static FEA solve (direct, symbolic)",
+                                              symbolic_why)) {
+                    direct_fits = true;
+                    mesh_quality.governor["admitted_on"] = "symbolic_factor";
+                    notes.push_back(
+                        "memory: admitted on this mesh's symbolic factorization (" +
+                        std::to_string(static_cast<long long>(peak / 1048576ull)) +
+                        " MiB) rather than the solid-calibrated element-count estimate (" +
+                        std::to_string(static_cast<long long>(
+                            chudware::governor::fea_peak_bytes(n_elems_est, nodes_per_elem, 3) /
+                            1048576ull)) +
+                        " MiB)");
+                } else {
+                    char buf[160];
+                    std::snprintf(buf, sizeof buf,
+                                  " Sized on this mesh's own factorization, the direct solve "
+                                  "still needs an estimated %.1f GB.",
+                                  static_cast<double>(peak) / 1073741824.0);
+                    why += buf;
+                }
+            }
+        }
+        if (!direct_fits) {
+            if (!mesh_quality.governor.is_object()) mesh_quality.governor = json::object();
+            auto refuse = [&](const std::string& error) {
                 mesh_quality.governor["reason"] = "memory_admission";
-            return json{{"ok", false}, {"error", why},
-                        {"provenance", {{"governor", mesh_quality.governor}}}};
+                return json{{"ok", false}, {"error", error},
+                            {"provenance", {{"governor", mesh_quality.governor}}}};
+            };
+            if (plastic_enabled)
+                return refuse(why + " The iterative solver that would fit cannot carry "
+                                    "plasticity, so this elastic-plastic study needs the "
+                                    "direct factorization.");
+            const uint64_t n_nodes_est = points.size() / 3;
+            // This mesh's own adjacency; a thin wall's nodes have fewer neighbours
+            // than a solid's (the 2 mm bracket: 25.6 per tet10 node, not 32).
+            uint64_t node_pairs = fea_node_pairs(tets, nodes_per_elem, n_nodes_est);
+            if (node_pairs == 0)  // malformed or unallocatable: a solid's adjacency
+                node_pairs = n_nodes_est * (nodes_per_elem == 10 ? 16 : 13);
+            const uint64_t storage =
+                fea_iccg_storage_bytes(n_nodes_est, n_elems_est, node_pairs);
+            const uint64_t resident = chudware::governor::process_rss_bytes();
+            const uint64_t iterative_peak =
+                storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
+            mesh_quality.governor["iterative_estimate_gb"] =
+                static_cast<double>(iterative_peak) / 1073741824.0;
+            std::string iterative_why;
+            if (!chudware::governor::admit(iterative_peak, "static FEA solve (ICCG)",
+                                           iterative_why)) {
+                const double budget =
+                    static_cast<double>(chudware::governor::budget_bytes());
+                const double room = budget - static_cast<double>(resident);
+                double size_mm = study.value("target_size_mm", 0.0);
+                if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
+                std::string advice;
+                if (room > 0.0 && size_mm > 0.0) {
+                    // The finer of the two sizes that fit: ICCG's storage goes with
+                    // the node count, the direct factor with the calibrated element
+                    // limit. Counts go as size^-3 on solids but only size^-2 on thin
+                    // walls, whose thickness keeps its layers; size^-2 fits both.
+                    double coarser =
+                        1.1 * size_mm * std::sqrt(static_cast<double>(storage) / room);
+                    const uint64_t direct_limit = chudware::governor::fea_element_limit(
+                        chudware::governor::budget_bytes(), nodes_per_elem, 3);
+                    if (direct_limit > 0)
+                        coarser = std::min(
+                            coarser, 1.1 * size_mm *
+                                         std::sqrt(static_cast<double>(n_elems_est) /
+                                                   static_cast<double>(direct_limit)));
+                    char buf[160];
+                    std::snprintf(buf, sizeof buf,
+                                  " A mesh size of about %.2g mm (now %.2g mm) should fit.",
+                                  coarser, size_mm);
+                    advice = buf;
+                    mesh_quality.governor["suggested_mesh_size_mm"] = coarser;
+                }
+                return refuse(why + " Neither does the iterative solver (ICCG): " +
+                              iterative_why + "." + advice);
+            }
+            iterative_fallback.emplace();
+            mesh_quality.governor["solver_fallback"] = "iccg";
+            {
+                // ICCG cannot promise convergence; if it fails, say why it was used
+                // and which mesh the direct solver would take instead (counts taken
+                // as size^-2, which also holds for thin walls).
+                fallback_failure_advice =
+                    " ICCG was used because the direct factorization needs more memory "
+                    "than the budget allows.";
+                double size_mm = study.value("target_size_mm", 0.0);
+                if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
+                const uint64_t direct_limit = chudware::governor::fea_element_limit(
+                    chudware::governor::budget_bytes(), nodes_per_elem, 3);
+                if (direct_limit > 0 && size_mm > 0.0) {
+                    const double coarser =
+                        1.1 * size_mm * std::sqrt(static_cast<double>(n_elems_est) /
+                                                  static_cast<double>(direct_limit));
+                    char buf[160];
+                    std::snprintf(buf, sizeof buf,
+                                  " A mesh size of about %.2g mm (now %.2g mm) fits the "
+                                  "direct solver.", coarser, size_mm);
+                    fallback_failure_advice += buf;
+                }
+            }
+            notes.push_back("solver: ICCG instead of the direct factorization, which "
+                            "needs an estimated " +
+                            std::to_string(static_cast<long long>(std::llround(
+                                static_cast<double>(direct_estimate) / 1048576.0))) +
+                            " MiB against a " +
+                            std::to_string(static_cast<long long>(
+                                chudware::governor::budget_bytes() / 1048576ull)) +
+                            " MiB memory budget; ICCG's storage bound is " +
+                            std::to_string(static_cast<long long>(iterative_peak /
+                                                                  1048576ull)) +
+                            " MiB");
         }
     }
 
@@ -4661,6 +4912,7 @@ static nlohmann::json fea_run_static_impl(
     }
     if (!r.ok) {
         std::string msg = r.error;
+        if (iterative_fallback) msg += fallback_failure_advice;
         if (!bond_springs.empty() && msg.find("singular") != std::string::npos)
             msg += " — the assembly mesh has disconnected part clusters and " +
                    std::to_string(bond_springs.size()) +
@@ -6276,8 +6528,26 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         size_t n_nodes;
         double q_wm2;
         bool scheduled;
+        double area_scale;
     };
     std::vector<FluxFaceLog> flux_log;
+    std::vector<double> convection_scale;
+    // Loaded-area check (#78). A flux or film acts on the mesh boundary the face selection
+    // covers, and that boundary can be smaller than the CAD faces (a fill that thins fins,
+    // facets the selection misses): the same h then removes less heat and the part reads
+    // hot. When the faceset carries its CAD area (doc_face_points cad_area_mm2), compare
+    // and rescale the load so q*A and h*A match the CAD faces, and refuse a mesh that
+    // covers too little of the face for a rescale to stand in for the geometry.
+    constexpr double kAreaTolerance = 0.02;
+    constexpr double kAreaCoverageMin = 0.25;
+    constexpr double kAreaCoverageMax = 2.0;
+    // Beyond a 1.25x rescale the mesh no longer has the face's shape (#78's mirror-plane
+    // fin came out at 48.8%): the total still matches, but the local field near that face
+    // does not, so the warning says so instead of reading as a routine correction.
+    constexpr double kAreaRescaleReliableMax = 1.25;
+    json area_checks = json::array();
+    json load_warnings = json::array();
+    json unreliable_warnings = json::array();
     const bool transient =
         study.contains("transient") && study["transient"].is_object();
     bool flux_excitation = false;
@@ -6337,6 +6607,66 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                             {"error", "fea_thermal: load " + std::to_string(i) +
                                           " requires a string type"}};
             const std::string type = load.value("type", std::string());
+            double area_scale = 1.0;
+            if (type == "flux" || type == "convection") {
+                const double cad_area = faceset_cad_area(faces);
+                if (cad_area > 0.0) {
+                    const double mesh_area = chudware::sim::thermal_boundary_area(
+                        points, tets, nodes_per_elem, ids, exterior_face_ids);
+                    const std::string label =
+                        "load " + std::to_string(i) +
+                        (faces.contains("selector") && faces["selector"].is_string()
+                             ? " (" + faces["selector"].get<std::string>() + ")"
+                             : std::string());
+                    if (!std::isfinite(mesh_area) || !(mesh_area > 0.0))
+                        return json{{"ok", false},
+                                    {"error", "fea_thermal: " + label +
+                                                  " has no valid exterior mesh area"}};
+                    const double coverage = mesh_area / cad_area;
+                    char pct[64];
+                    std::snprintf(pct, sizeof(pct), "%.1f%%", 100.0 * coverage);
+                    if (coverage < kAreaCoverageMin || coverage > kAreaCoverageMax)
+                        return json{
+                            {"ok", false},
+                            {"error",
+                             "fea_thermal: the mesh boundary under " + label + " is " +
+                                 pct + " of its CAD face area (" +
+                                 std::to_string(mesh_area) + " of " +
+                                 std::to_string(cad_area) +
+                                 " mm^2), so this mesh cannot represent the loaded face. "
+                                 "Use a smaller mesh_size_mm (or a higher mesh_fineness) so "
+                                 "the face is meshed, or check the face query"}};
+                    bool reliable = true;
+                    if (std::abs(coverage - 1.0) > kAreaTolerance) {
+                        area_scale = 1.0 / coverage;
+                        char scale[32];
+                        std::snprintf(scale, sizeof(scale), "%.3f", area_scale);
+                        const std::string what = type == "flux" ? "the flux" : "h";
+                        reliable = area_scale <= kAreaRescaleReliableMax &&
+                                   area_scale >= 1.0 / kAreaRescaleReliableMax;
+                        if (reliable)
+                            load_warnings.push_back(
+                                label + ": the mesh covers " + pct +
+                                " of the CAD face area, so " + what + " was scaled x" +
+                                scale + " to apply the CAD total (mesh_quality.load_area); "
+                                "a smaller mesh_size_mm meshes the face more faithfully");
+                        else
+                            unreliable_warnings.push_back(
+                                "UNRELIABLE NEAR " + label + ": the mesh covers only " + pct +
+                                " of the CAD face area, so the mesh is wrong there. " + what +
+                                " was scaled x" + scale + " to keep the CAD total, but "
+                                "temperatures near that face are unreliable. Re-run with a "
+                                "smaller mesh_size_mm (mesh_quality.load_area)");
+                    }
+                    area_checks.push_back({{"load", i},
+                                           {"type", type},
+                                           {"cad_area_mm2", round_nd(cad_area, 4)},
+                                           {"mesh_area_mm2", round_nd(mesh_area, 4)},
+                                           {"coverage", round_nd(coverage, 4)},
+                                           {"load_scale", round_nd(area_scale, 6)},
+                                           {"reliable", reliable}});
+                }
+            }
             if (type == "flux") {
                 if (!load.contains("magnitude") ||
                     !load["magnitude"].is_number())
@@ -6353,7 +6683,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 chudware::sim::ThermalFluxLoad fl;
                 fl.exterior_face_ids = std::move(exterior_face_ids);
                 fl.nodes = ids;
-                fl.q = q_wm2 / 1.0e6;
+                fl.q = q_wm2 * area_scale / 1.0e6;
                 std::string serr;
                 if (!parse_thermal_schedule(load.value("schedule", json()),
                                             fl.schedule, serr))
@@ -6365,7 +6695,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 flux_excitation =
                     flux_excitation || !transient || schedule_active;
                 flux_log.push_back(
-                    {ids.size(), q_wm2, load.contains("schedule")});
+                    {ids.size(), q_wm2, load.contains("schedule"), area_scale});
                 flux_loads.push_back(std::move(fl));
                 if (!transient && load.contains("schedule"))
                     notes.push_back(
@@ -6388,10 +6718,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                                           "be finite"}};
                 chudware::sim::ThermalConvection cv;
                 cv.nodes = std::move(ids);
-                cv.h = h / 1.0e6;
+                cv.h = h * area_scale / 1.0e6;
                 cv.t_amb = ambient;
                 cv.exterior_face_ids = std::move(exterior_face_ids);
                 convections.push_back(std::move(cv));
+                convection_scale.push_back(area_scale);
             } else {
                 return json{{"ok", false},
                             {"error", "fea_thermal: unsupported load type '" + type +
@@ -6408,6 +6739,22 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                               "an active non-zero heat flux"}};
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_thermal: cancelled"}};
+    // mesh_quality.load_area carries every loaded-area comparison; a rescaled load is
+    // also a top-level warning, because the reply's numbers depend on it.
+    auto attach_area_checks = [&](json& out) {
+        if (!area_checks.empty()) out["mesh_quality"]["load_area"] = area_checks;
+        if (!load_warnings.empty() || !unreliable_warnings.empty()) {
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            // Faces the mesh cannot represent lead the list, ahead of any other warning.
+            json merged = unreliable_warnings;
+            for (const auto& w : out["warnings"]) merged.push_back(w);
+            for (const auto& w : load_warnings) merged.push_back(w);
+            out["warnings"] = std::move(merged);
+            if (!unreliable_warnings.empty())
+                out["mesh_quality"]["load_area_unreliable"] = unreliable_warnings.size();
+        }
+    };
     // ── Transient branch; the steady branch follows below. ─────────────────────────────
     if (transient) {
         const json& tr = study["transient"];
@@ -6508,10 +6855,14 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         json flux_summary = json::array();
         for (const auto& fl : flux_log)
             flux_summary.push_back({{"type", "flux"}, {"q_w_m2", fl.q_wm2},
-                                    {"n_nodes", fl.n_nodes}, {"scheduled", fl.scheduled}});
-        for (const auto& cv : convections)
-            flux_summary.push_back({{"type", "convection"}, {"h_w_m2k", cv.h * 1.0e6},
-                                    {"t_amb_c", cv.t_amb}, {"n_nodes", cv.nodes.size()}});
+                                    {"n_nodes", fl.n_nodes}, {"scheduled", fl.scheduled},
+                                    {"area_scale", fl.area_scale}});
+        for (size_t c = 0; c < convections.size(); ++c)
+            flux_summary.push_back({{"type", "convection"},
+                                    {"h_w_m2k", convections[c].h * 1.0e6 / convection_scale[c]},
+                                    {"t_amb_c", convections[c].t_amb},
+                                    {"n_nodes", convections[c].nodes.size()},
+                                    {"area_scale", convection_scale[c]}});
         json out = {{"ok", true},
                     {"transient", true},
                     {"frames", frames},
@@ -6535,6 +6886,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         out["mesh_quality"] = detail::mesh_quality_json(
             mesh_quality, static_cast<std::size_t>(r.n_nodes),
             static_cast<std::size_t>(r.n_elems), nodes_per_elem);
+        attach_area_checks(out);
         out["provenance"] = detail::provenance_json("chudware/fea_thermal");
         {
             // The .vtu carries the FINAL temperature field (the "temperature" key
@@ -6585,12 +6937,14 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     // ── Per-face flux summary (advisory): report the applied flux/convection per BC. ─────
     json flux_summary = json::array();
     for (const auto& fl : flux_log)
-        flux_summary.push_back({{"type", "flux"}, {"q_w_m2", fl.q_wm2}, {"n_nodes", fl.n_nodes}});
-    for (const auto& cv : convections)
+        flux_summary.push_back({{"type", "flux"}, {"q_w_m2", fl.q_wm2}, {"n_nodes", fl.n_nodes},
+                                {"area_scale", fl.area_scale}});
+    for (size_t c = 0; c < convections.size(); ++c)
         flux_summary.push_back({{"type", "convection"},
-                                {"h_w_m2k", cv.h * 1.0e6},
-                                {"t_amb_c", cv.t_amb},
-                                {"n_nodes", cv.nodes.size()}});
+                                {"h_w_m2k", convections[c].h * 1.0e6 / convection_scale[c]},
+                                {"t_amb_c", convections[c].t_amb},
+                                {"n_nodes", convections[c].nodes.size()},
+                                {"area_scale", convection_scale[c]}});
 
     json out = {{"ok", true},
                 {"temperature", r.temperature},
@@ -6610,6 +6964,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
+    attach_area_checks(out);
     out["provenance"] = detail::provenance_json("chudware/fea_thermal");
     out["provenance"]["solver"] = "engine";
     {
@@ -6642,23 +6997,32 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
 // fixed kCap of 8 can still OOM a low-end box.
 namespace {
 size_t mesh_out_bytes(const MeshOut &mesh) {
-  size_t bytes =
-      mesh.points.size() * sizeof(double) + mesh.tets.size() * sizeof(int) +
-      mesh.aspect_hist.size() * sizeof(int) + mesh.mesh_type_used.size() +
-      mesh.note.size() + mesh.error.size() + 256;
+  // Count the allocated buffers. Meshing can remove many elements without
+  // shrinking the underlying vectors.
+  size_t bytes = sizeof(mesh) + mesh.points.capacity() * sizeof(double) +
+      mesh.tets.capacity() * sizeof(int) + mesh.aspect_hist.capacity() * sizeof(int) +
+      mesh.governor_probes.capacity() * sizeof(MeshGovernorProbe) +
+      mesh.governor_skipped_probes.capacity() * sizeof(MeshGovernorSkippedProbe) +
+      mesh.bodies.capacity() * sizeof(MeshOut::Body) +
+      mesh.mesh_type_used.capacity() + mesh.size_band_reason.capacity() +
+      mesh.governor_reason.capacity() + mesh.note.capacity() + mesh.error.capacity();
+  for (const auto &body : mesh.bodies)
+    bytes += body.source_ordinals.capacity() * sizeof(int);
+  for (const auto &probe : mesh.governor_skipped_probes)
+    bytes += probe.reason.capacity();
   if (mesh.advisor)
-    bytes += sizeof(MeshAdvisor) + mesh.advisor->mesher.size() +
-             mesh.advisor->model_revision.size() + mesh.advisor->note.size();
+    bytes += mesh.advisor->mesher.capacity() + mesh.advisor->model_revision.capacity() +
+             mesh.advisor->note.capacity();
   return bytes;
 }
 uint64_t mesh_cache_budget_bytes() {
+  if (chudware::governor::low_memory_now())
+    return 0;
   const uint64_t host = chudware::governor::budget_bytes();
   if (host == UINT64_MAX)
     return 512ull * 1024ull * 1024ull; // 512 MiB when governor off
-  // Cap mesh-cache residency at 12.5% of the study budget, floored at 64 MiB so
-  // a small machine still keeps a couple of warm meshes.
-  const uint64_t frac = host / 8;
-  return std::max<uint64_t>(64ull * 1024ull * 1024ull, frac);
+  // A fixed minimum can consume most of a small container's memory allowance.
+  return host / 8;
 }
 } // namespace
 
@@ -6736,7 +7100,8 @@ MeshCacheStats mesh_cache_stats() {
 void mesh_cache_reset_stats() {
   auto &c = mesh_cache_counters();
   std::lock_guard<std::mutex> lk(c.mtx);
-  c.s = MeshCacheStats{};
+  // Resetting counters does not release the live meshes.
+  c.s.hits = c.s.misses = c.s.generations = 0;
 }
 
 void mesh_cache_note_generation() {
@@ -6761,79 +7126,79 @@ std::shared_ptr<const MeshOut> mesh_step_cached(const std::string &step_path,
     invalid.error = option_error;
     return std::make_shared<const MeshOut>(std::move(invalid));
   }
-  // Hash the STEP bytes (one block read — not the old istreambuf char-at-a-time
-  // slurp). On any read failure, skip the cache and mesh directly.
-  std::string bytes;
-  {
+  // Keep the content key independent of the file name. Hash in blocks and
+  // drop the buffer before entering the mesher, even on a failed read.
+  const auto content = [&]() -> std::optional<uint64_t> {
     std::ifstream f(std::filesystem::u8path(step_path), std::ios::binary | std::ios::ate);
-    if (f) {
-      const std::streamsize n = f.tellg();
-      if (n > 0) {
-        bytes.resize(static_cast<size_t>(n));
-        f.seekg(0);
-        if (!f.read(&bytes[0], n))
-          bytes.clear();
-      }
+    if (!f) return {};
+    std::streamsize left = f.tellg();
+    if (left <= 0 || !f.seekg(0)) return {};
+    std::vector<char> block(static_cast<size_t>(std::min<std::streamsize>(left, 128 * 1024)));
+    uint64_t hash = fnv1a(nullptr, 0);
+    while (left > 0) {
+      const auto n = std::min<std::streamsize>(left, block.size());
+      if (!f.read(block.data(), n)) return {};
+      hash = fnv1a(block.data(), static_cast<size_t>(n), hash);
+      left -= n;
     }
-  }
-  if (bytes.empty())
-    return std::make_shared<const MeshOut>(mesh_step(step_path, options));
-  uint64_t key = fnv1a(bytes.data(), bytes.size());
-  key = mesh_opts_key(options, key);
+    return hash;
+  }();
+  if (!content) return std::make_shared<const MeshOut>(mesh_step(step_path, options));
+  const uint64_t key = mesh_opts_key(options, *content);
 
+  struct Entry {
+    uint64_t key, bytes;
+    std::shared_ptr<const MeshOut> mesh;
+  };
   static std::mutex mtx;
-  static std::unordered_map<uint64_t, std::shared_ptr<const MeshOut>> cache;
-  static std::list<uint64_t> lru; // most-recent at front
+  static std::list<Entry> lru; // most recent first
   static uint64_t resident = 0;
-  constexpr size_t kCap = 16; // soft entry cap; byte budget is the hard bound
-  {
-    std::lock_guard<std::mutex> lk(mtx);
-    auto it = cache.find(key);
-    if (it != cache.end()) { // HIT: identical geometry + options — no copy
-      lru.remove(key);
-      lru.push_front(key);
-      {
-        auto &c = mesh_cache_counters();
-        std::lock_guard<std::mutex> ck(c.mtx);
-        ++c.s.hits;
-        c.s.resident_bytes = resident;
-        c.s.budget_bytes = mesh_cache_budget_bytes();
-      }
-      return it->second;
+  static constexpr size_t kCap = 16;
+  auto lookup = [&]() -> std::shared_ptr<const MeshOut> {
+    for (auto it = lru.begin(); it != lru.end(); ++it) {
+      if (it->key != key) continue;
+      lru.splice(lru.begin(), lru, it);
+      return it->mesh;
     }
-  }
-  // MISS: mesh OUTSIDE the lock (mesh_step self-serializes), then store.
-  {
-    auto &c = mesh_cache_counters();
-    std::lock_guard<std::mutex> ck(c.mtx);
-    ++c.s.misses;
-  }
-  auto m = std::make_shared<const MeshOut>(mesh_step(step_path, options));
-  if (m->ok) {
-    const uint64_t need = static_cast<uint64_t>(mesh_out_bytes(*m));
-    const uint64_t budget = mesh_cache_budget_bytes();
-    std::lock_guard<std::mutex> lk(mtx);
-    // Evict LRU until the new mesh fits (or the cache is empty).
-    while ((!lru.empty()) && (lru.size() >= kCap || resident + need > budget)) {
-      auto bit = cache.find(lru.back());
-      if (bit != cache.end()) {
-        resident -= static_cast<uint64_t>(mesh_out_bytes(*bit->second));
-        cache.erase(bit);
-      }
+    return {};
+  };
+  auto trim = [](uint64_t budget) {
+    while (resident > budget || lru.size() > kCap) {
+      resident -= lru.back().bytes;
       lru.pop_back();
     }
-    // Insert even if need > budget (keep the single most-recent mesh).
-    if (cache.find(key) == cache.end()) {
-      cache[key] = m;
-      lru.push_front(key);
-      resident += need;
-    } else {
-      // Concurrent store of the same key: prefer the existing entry.
-      lru.remove(key);
-      lru.push_front(key);
+  };
+  {
+    const auto budget = mesh_cache_budget_bytes();
+    std::lock_guard<std::mutex> lk(mtx);
+    auto hit = lookup();
+    trim(budget); // the governor can lower its limit between calls
+    auto &c = mesh_cache_counters();
+    std::lock_guard<std::mutex> ck(c.mtx);
+    c.s.resident_bytes = resident;
+    c.s.budget_bytes = budget;
+    if (hit) {
+      ++c.s.hits;
+      return hit;
     }
-    mesh_cache_set_resident(resident, budget);
+    ++c.s.misses;
   }
+
+  // Mesh outside the lock. A simultaneous fill may already have installed
+  // this key. Do not evict other studies for a duplicate or oversized result.
+  auto m = std::make_shared<const MeshOut>(mesh_step(step_path, options));
+  if (!m->ok) return m;
+  const uint64_t need = mesh_out_bytes(*m);
+  const uint64_t budget = mesh_cache_budget_bytes();
+  std::lock_guard<std::mutex> lk(mtx);
+  if (auto hit = lookup()) {
+    m = std::move(hit);
+  } else if (need <= budget) {
+    lru.push_front({key, need, m});
+    resident += need;
+  }
+  trim(budget);
+  mesh_cache_set_resident(resident, budget);
   return m;
 }
 

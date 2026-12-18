@@ -175,6 +175,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/copilot/conversations.cpp      # conversation tabs + chat-history persistence
   src/ui/copilot/conv_ids.cpp           # session-id allocation (GL-free; unit-tested)
   src/ui/copilot/agent_text.cpp         # doc-id + atlas-glyph text sanitizers (GL-free; unit-tested)
+  src/ui/copilot/provider_stop.cpp      # provider refusal (quota/rate/auth) recogniser (GL-free; unit-tested)
   src/ui/copilot/text_wrap.cpp          # composer hard-break tracking (GL-free; unit-tested)
   src/ui/copilot/tool_phrase.cpp        # tool-call human phrasing + grouping keys (GL-free; unit-tested)
   src/ui/copilot/stream_rows.cpp        # streamed-delta row routing/order (GL-free; unit-tested)
@@ -450,9 +451,12 @@ else()
   set(CHUDWARE_NATIVE_SOURCES ${CHUDWARE_CORE_SOURCES})
   list(APPEND CHUDWARE_NATIVE_SOURCES
     src/ui/scenarios.cpp   # native screenshot/test scenarios
+    src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
+    src/ui/docstall_scenario.cpp  # CHUDWARE_SHOT=docstall open + undo/redo frame stalls
     ../core/util/randombytes.cpp
     ../core/util/tweetnacl.c
     ../core/security/integrity.cpp
+    src/core/payload_gate.cpp   # startup payload verification off the first-frame path
     ../core/agent/http.cpp
     src/update/updater.cpp
     src/update/windows_update_helper.cpp
@@ -538,7 +542,7 @@ if(EMSCRIPTEN)
   target_link_libraries(Chudware PRIVATE nlohmann_json::nlohmann_json chudware_host_miniz)
   # Assets preloaded at /assets (fonts + icon atlases the full app loads at boot).
   set(_WASM_ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
-  # Main-thread ImGui with ASYNCIFY yield (emscripten_sleep(0) after swap) +
+  # Main-thread ImGui with ASYNCIFY frame waits (wasmFrameWait in app.cpp) +
   # pthread pool for engine/WS workers. No PROXY_TO_PTHREAD / OffscreenCanvas.
   target_link_options(Chudware PRIVATE
     "SHELL:--use-port=contrib.glfw3"
@@ -774,6 +778,15 @@ target_link_libraries(test_property_manager PRIVATE nlohmann_json::nlohmann_json
 set_target_properties(test_property_manager PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_property_manager COMMAND test_property_manager)
+
+# The idle frame loop's sleep is a pure rule in anim.h.
+add_executable(test_idle_wait tests/test_idle_wait.cpp)
+target_include_directories(test_idle_wait PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${imgui_SOURCE_DIR})
+set_target_properties(test_idle_wait PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_idle_wait COMMAND test_idle_wait)
 
 add_executable(test_command_capability
   tests/test_command_capability.cpp
@@ -1196,6 +1209,18 @@ if(CHUDWARE_ENABLE_WEBVIEW2)
 endif()
 # --- end WebView2 backend ---
 
+# --- Windows title-bar hit-testing: the real WndProc on a window that is never shown ---
+if(WIN32)
+  add_executable(test_win_chrome src/win_chrome.cpp tests/test_win_chrome.cpp)
+  target_include_directories(test_win_chrome PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(test_win_chrome PRIVATE glfw dwmapi)
+  set_target_properties(test_win_chrome PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME test_win_chrome COMMAND test_win_chrome)
+  set_tests_properties(test_win_chrome PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+endif()
+# --- end title-bar hit-testing ---
+
 add_executable(test_external_open
   tests/test_external_open.cpp
   src/ui/file_dialog.cpp
@@ -1294,6 +1319,35 @@ add_test(NAME test_agent_text
   COMMAND test_agent_text
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end agent-authored text sanitizers ---
+
+# --- layout survives minimizing on Windows (real ImGui context, no window, no GL) ---
+add_executable(test_restored_layout
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  tests/test_restored_layout.cpp)
+target_include_directories(test_restored_layout PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${imgui_SOURCE_DIR})
+set_target_properties(test_restored_layout PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_restored_layout COMMAND test_restored_layout)
+# --- end minimize layout ---
+# --- provider refusal recogniser: links the REAL provider_stop.cpp (no GL / imgui / AppState).
+# Guards the demo's spent Claude allowance reaching the chat as "stopped: unknown / 429 {...}".
+add_executable(test_provider_stop
+  src/ui/copilot/provider_stop.cpp
+  tests/test_provider_stop.cpp)
+target_include_directories(test_provider_stop PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_provider_stop PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_provider_stop PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_provider_stop
+  COMMAND test_provider_stop
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+# --- end provider refusal recogniser ---
 
 # --- composer prelude usage-ring selection (GL-free, header-only rule) ---
 # Guards the reported "cluttered" prelude row: a windowless lifetime "Total quota" ring used to
@@ -1443,21 +1497,30 @@ set_target_properties(test_sim_topology PROPERTIES
 add_test(NAME test_sim_topology COMMAND test_sim_topology
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+# Windows: the shipped programs use UTF-8 as their code page (applied at the end of this file).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareUtf8Manifest.cmake)
+chudware_add_utf8_manifest_test(test_utf8_manifest
+  Chudware chudware-update-helper chudware-uninstall-helper chudware_cef_helper)
+
 # Label native tests and create suite-specific build targets.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)
 chudware_apply_test_suites(host)
 
-# Real-GL picking profiler; hidden context, deterministic geometry, no engine session.
+# Real-GL picking and mesh-cache checks, with no engine session.
 add_executable(profile_viewport
   ../tools/profile_viewport.cpp
+  src/renderer.cpp
+  src/core/frame_stats.cpp
+  src/render/ref_datum_geom.cpp
   src/render/id_pass.cpp
   ../extern/glad/src/gl.c)
 target_include_directories(profile_viewport PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${CMAKE_CURRENT_SOURCE_DIR}/src/render
   ${CMAKE_CURRENT_SOURCE_DIR}/../extern/glad/include
+  ${imgui_SOURCE_DIR}
   ${stb_SOURCE_DIR})
-target_link_libraries(profile_viewport PRIVATE glfw)
+target_link_libraries(profile_viewport PRIVATE glfw nlohmann_json::nlohmann_json)
 set_target_properties(profile_viewport PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
@@ -1486,5 +1549,6 @@ add_custom_command(TARGET Chudware POST_BUILD
           "$<TARGET_FILE_DIR:Chudware>/sldprt"
   COMMENT "Copying the native SolidWorks reader next to chudware.exe")
 
+chudware_apply_utf8_manifest()
 
 endif()  # NOT EMSCRIPTEN (native tests + asset copy)

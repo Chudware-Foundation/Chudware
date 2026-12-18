@@ -2641,6 +2641,11 @@ def _omp_models_list(params: dict, _emit: Callable) -> dict:
             ):
                 models.append(model)
     models.sort(key=lambda item: (item["provider"], item["name"].lower(), item["id"]))
+    if provider_id is None:
+        # The windows behind the per-model auto-compaction thresholds.
+        from services.agent import compaction_threshold
+
+        compaction_threshold.record_windows(models)
     return {"ok": True, "models": models, "refreshing": False}
 
 
@@ -2839,7 +2844,7 @@ def _omp_apply_compaction_policy(params: dict, _emit: Callable) -> dict:
     if in_cell() and raw_strategy is None:
         return {"ok": False, "reason": "strategy is required in a cell"}
     try:
-        from services.agent.config import online_compaction_settings
+        from services.agent.config import get_compaction_thresholds, online_compaction_settings
 
         if in_cell():
             cfg = {"agent": {"compaction_strategy": raw_strategy, "compaction": dict(nested)}}
@@ -2847,10 +2852,13 @@ def _omp_apply_compaction_policy(params: dict, _emit: Callable) -> dict:
         else:
             strategy, settings = online_compaction_settings()
             if raw_strategy is not None or nested:
+                threshold, overrides = get_compaction_thresholds()
                 cfg = {"agent": {"compaction_strategy": raw_strategy or strategy, "compaction": {
                     "supersede_reads": settings["supersedeReads"],
                     "drop_useless": settings["dropUseless"],
                     "keep_recent_tokens": settings["keepRecentTokens"],
+                    "threshold_tokens": threshold,
+                    "model_thresholds": overrides,
                     **dict(nested),
                 }}}
                 strategy, settings = online_compaction_settings(cfg)
@@ -3328,9 +3336,9 @@ def _ctx_render_ref(index: int, ref: Mapping[str, Any], resolver: _ContextRefRes
 
 _CONTEXT_TARGETING = (
     "HOW TO TARGET PICKED ITEMS: to LOOK at one, render_part(doc_id=…, target=\"<sid or "
-    "feature id>\") gives a single framed close-up of it; render_part(doc_id=…, "
-    "highlight=\"<sid>\") shows it in the context of the whole part; inspect_feature(target=…) "
-    "is a 4-panel sheet — use it only if one close-up is ambiguous. A face/edge sid (F…/E…) "
+    "feature id>\") frames four views of it. Add view=\"auto\" for a single close-up. "
+    "Use render_part(doc_id=…, highlight=\"<sid>\") for whole-part context or "
+    "render_sketch(doc_id=…, sketch=\"<sketch id>\") for a 2D profile. A face/edge sid (F…/E…) "
     "goes wherever a face/edge ref is accepted (e.g. add_features refs.faces:[\"<sid>\"]); "
     "feature/sketch ids (f4) go to feature edit ops; component ids (k2) name assembly "
     "components for asm_* tools and mates. Always pass the doc_id listed on the item. "

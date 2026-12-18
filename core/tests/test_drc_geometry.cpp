@@ -1,4 +1,5 @@
-// Focused geometry tests for PCB DRC: arc copper, filled zones, and net-class minima.
+// Focused geometry tests for PCB DRC: arc copper, filled zones, pad outlines, net-class rules
+// and keepouts.
 // Pure JSON, OCCT-free; links chudware_ecad only.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "ecad/drc.h"
@@ -26,6 +27,8 @@ using nlohmann::json;
 using namespace chudware::ecad;
 
 namespace {
+
+const double kTwentyDegrees = std::acos(-1.0) / 9.0;
 
 json board() {
     json b = schema::new_board("DRC geometry");
@@ -115,6 +118,67 @@ void check_fill_cells(const json& polys, const std::vector<std::string>& expecte
         }
 }
 }  // namespace
+
+// A part with a 3.4 x 2 mm courtyard, turned by `angle`.
+json courtyard_part(const std::string& id, const std::string& ref, double x, double y,
+                    double angle) {
+    const double c[4][2] = {{-1.7, -1.0}, {1.7, -1.0}, {1.7, 1.0}, {-1.7, 1.0}};
+    json graphics = json::array();
+    for (int i = 0; i < 4; ++i)
+        graphics.push_back(json{{"type", "line"},
+                                {"layer", "F.CrtYd"},
+                                {"width", 0.05},
+                                {"p1", json::array({c[i][0], c[i][1]})},
+                                {"p2", json::array({c[(i + 1) % 4][0], c[(i + 1) % 4][1]})}});
+    return json{{"id", id},
+                {"ref", ref},
+                {"pos", json::array({x, y})},
+                {"angle", angle},
+                {"side", "top"},
+                {"pads", json::array({pad(id + "p", "A", -1.0, 0.0, 0.6)})},
+                {"graphics", graphics}};
+}
+
+bool warns(const json& warnings, const std::string& text) {
+    for (const auto& w : warnings)
+        if (w.is_string() && w.get<std::string>().find(text) != std::string::npos) return true;
+    return false;
+}
+
+TEST_CASE("DRC flags two parts placed on each other, turned ones included") {
+    json b = board();
+    b["footprints"].push_back(courtyard_part("fp1", "C1", 0.0, 0.0, 0.0));
+    // turned a quarter, its courtyard reaches 1.0 mm left of its centre: into C1's
+    b["footprints"].push_back(courtyard_part("fp2", "C2", 2.5, 0.0, 90.0));
+    b["footprints"].push_back(courtyard_part("fp3", "C3", 10.0, 0.0, 0.0));
+    int overlaps = 0;
+    for (const auto& x : run_drc(b))
+        if (x["rule"] == "courtyard_overlap") {
+            ++overlaps;
+            CHECK(x["severity"].get<std::string>() == "error");
+            CHECK(x["message"].get<std::string>().find("C1 and C2") != std::string::npos);
+        }
+    CHECK(overlaps == 1);
+}
+
+TEST_CASE("a footprint edit that lands a part on another warns, naming both") {
+    json b = board();
+    b["footprints"].push_back(courtyard_part("fp1", "C1", 0.0, 0.0, 0.0));
+    b["footprints"].push_back(courtyard_part("fp3", "C3", 10.0, 0.0, 0.0));
+    const json moved = apply_ops(b, json::array({json{{"op", "pcb_edit_footprint"},
+                                                      {"id", "fp3"},
+                                                      {"pos", json::array({1.0, 0.5})}}}));
+    CHECK(warns(moved["warnings"], "C3 now overlaps C1"));
+    // moving it clear again, or editing something else, says nothing about overlaps
+    const json clear = apply_ops(moved["doc"], json::array({json{{"op", "pcb_edit_footprint"},
+                                                                 {"id", "fp3"},
+                                                                 {"pos", json::array({20.0, 0.0})}}}));
+    CHECK_FALSE(warns(clear["warnings"], "overlaps"));
+    const json renamed = apply_ops(moved["doc"], json::array({json{{"op", "pcb_edit_footprint"},
+                                                                   {"id", "fp1"},
+                                                                   {"value", "10u"}}}));
+    CHECK_FALSE(warns(renamed["warnings"], "overlaps"));
+}
 
 TEST_CASE("footprint-local pad ids and via ids do not collapse disconnected terminals") {
     json b = board();
@@ -446,27 +510,9 @@ TEST_CASE("a filled polygon disconnected from its own net raises zone_island") {
     CHECK(has_rule(run_drc(b), "zone_island"));
 }
 
-TEST_CASE("net-class track width is a DRC minimum") {
-    json b = board();
-    b["nets"].push_back(json{{"name", "PWR"}, {"class", "power"}});
-    b["net_classes"]["power"] = json{{"clearance", 0.2},
-                                         {"track_width", 0.5},
-                                         {"via_diameter", 0.8},
-                                         {"via_drill", 0.2}};
-    b["tracks"].push_back(json{{"id", "t_power"},
-                                  {"net", "PWR"},
-                                  {"layer", "F.Cu"},
-                                  {"width", 0.3},
-                                  {"kind", "segment"},
-                                  {"p1", json::array({0.0, 0.0})},
-                                  {"p2", json::array({5.0, 0.0})}});
-
-    CHECK(has_rule(run_drc(b), "track_width"));
-}
-
 TEST_CASE("nets of different classes keep the larger class clearance") {
     json b = board();
-    b["rules"]["clearance"] = 0.1;
+    b["rules"]["clearance"] = 0.05;
     b["net_classes"]["hv"] = json{{"clearance", 0.6}};
     b["net_classes"]["fine"] = json{{"clearance", 0.05}};
     b["nets"][0]["class"] = "hv";
@@ -484,40 +530,106 @@ TEST_CASE("nets of different classes keep the larger class clearance") {
     CHECK_FALSE(has_rule(run_drc(b), "clearance"));
     add("t3", "GND", 1.12);   // 0.07 mm between two nets of the 0.05 mm class
     CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    // The board's clearance is a floor under every class, as KiCad's minimum clearance is.
+    b["rules"]["clearance"] = 0.1;
+    CHECK(has_rule(run_drc(b), "clearance"));
 }
 
-TEST_CASE("net-class via diameter is a DRC minimum") {
+TEST_CASE("a gap short of the clearance by no more than KiCad's DRC epsilon passes") {
     json b = board();
-    b["nets"].push_back(json{{"name", "PWR"}, {"class", "power"}});
-    b["net_classes"]["power"] = json{{"clearance", 0.2},
-                                         {"track_width", 0.25},
-                                         {"via_diameter", 0.8},
-                                         {"via_drill", 0.2}};
-    b["vias"].push_back(json{{"id", "v_power"},
-                                {"net", "PWR"},
-                                {"at", json::array({0.0, 0.0})},
-                                {"diameter", 0.6},
-                                {"drill", 0.3},
-                                {"layers", json::array({"F.Cu", "B.Cu"})}});
-
-    CHECK(has_rule(run_drc(b), "via_size"));
+    b["rules"]["clearance"] = 0.2;
+    const auto add = [&](const char* id, const char* net, double y) {
+        b["tracks"].push_back(json{{"id", id}, {"net", net}, {"layer", "F.Cu"}, {"width", 0.2},
+                                   {"kind", "segment"}, {"p1", json::array({0.0, y})},
+                                   {"p2", json::array({10.0, y})}});
+    };
+    add("t1", "A", 0.0);
+    add("t2", "B", 0.3996);  // 0.1996 mm of air
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    b["tracks"][1]["p1"][1] = b["tracks"][1]["p2"][1] = 0.399;
+    CHECK(has_rule(run_drc(b), "clearance"));
 }
 
-TEST_CASE("net-class via drill is a DRC minimum") {
+TEST_CASE("an arc track is measured as the arc, not its coarse chords") {
     json b = board();
-    b["nets"].push_back(json{{"name", "PWR"}, {"class", "power"}});
-    b["net_classes"]["power"] = json{{"clearance", 0.2},
-                                         {"track_width", 0.25},
-                                         {"via_diameter", 0.8},
-                                         {"via_drill", 0.4}};
-    b["vias"].push_back(json{{"id", "v_power"},
-                                {"net", "PWR"},
-                                {"at", json::array({0.0, 0.0})},
-                                {"diameter", 0.9},
-                                {"drill", 0.3},
-                                {"layers", json::array({"F.Cu", "B.Cu"})}});
+    b["rules"]["clearance"] = 0.2;
+    // A quarter arc of radius 0.5 is cut into 10 degree chords grown by their sagitta, about
+    // 1.9 um here, so at a chord end (20 degrees) they reach past the arc. A pad 0.201 mm
+    // outside the arc's copper must pass.
+    b["tracks"].push_back(quarter_arc("t_arc", "A", 0.5, 0.2));
+    const double r = 0.5 + 0.1 + 0.201 + 0.2;  // pad centre distance from the arc centre
+    const double c = std::cos(kTwentyDegrees), s = std::sin(kTwentyDegrees);
+    add_pad(b, pad("p_out", "B", r * c, r * s, 0.4));
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    b["footprints"][0]["pads"][0]["pos"] = json::array({(r - 0.01) * c, (r - 0.01) * s});
+    CHECK(has_rule(run_drc(b), "clearance"));
+}
 
-    CHECK(has_rule(run_drc(b), "via_size"));
+TEST_CASE("an unplated hole without a ring is not copper, a plated slot's ring runs along it") {
+    json b = board();
+    b["rules"]["clearance"] = 0.2;
+    b["rules"]["annular_ring_min"] = 0.3;
+    json hole = pad("h1", "", 0.0, 0.0, 3.0);
+    hole["type"] = "np_tht";
+    hole["net"] = nullptr;
+    hole["layers"] = json::array({"*.Cu", "*.Mask"});
+    hole["drill"] = json{{"diameter", 3.0}, {"shape", "round"}};
+    add_pad(b, hole, "fp1");
+    b["tracks"].push_back(json{{"id", "t1"}, {"net", "A"}, {"layer", "F.Cu"}, {"width", 0.2},
+                               {"kind", "segment"}, {"p1", json::array({-5.0, 1.6})},
+                               {"p2", json::array({5.0, 1.6})}});
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    // With a ring it is copper again.
+    b["footprints"][0]["pads"][0]["size"] = json::array({3.2, 3.2});
+    CHECK(has_rule(run_drc(b), "clearance"));
+
+    json slot = pad("p1", "B", 20.0, 0.0);
+    slot["type"] = "tht";
+    slot["shape"] = "roundrect";
+    slot["size"] = json::array({4.3, 1.7});
+    slot["layers"] = json::array({"*.Cu", "*.Mask"});
+    slot["drill"] = json{{"diameter", 3.6}, {"width", 1.0}, {"shape", "oval"}};
+    json c = board();
+    c["rules"]["annular_ring_min"] = 0.3;
+    add_pad(c, slot, "fp2");
+    CHECK_FALSE(has_rule(run_drc(c), "annular_ring"));  // 0.35 mm on both axes
+    c["footprints"][0]["pads"][0]["size"] = json::array({4.1, 1.7});
+    CHECK(has_rule(run_drc(c), "annular_ring"));  // 0.25 mm along the slot
+}
+
+TEST_CASE("a slot is drilled along its length, not as a round hole of its length") {
+    json b = board();
+    b["rules"]["hole_to_hole_min"] = 0.25;
+    json slot = pad("h1", "", 0.0, 0.0, 4.0);
+    slot["type"] = "np_tht";
+    slot["net"] = nullptr;
+    slot["size"] = json::array({4.0, 1.5});
+    slot["layers"] = json::array({"*.Cu", "*.Mask"});
+    slot["drill"] = json{{"diameter", 4.0}, {"width", 1.5}, {"shape", "oval"}};
+    add_pad(b, slot, "fp1");
+    // A via 0.3 mm beside the slot's flank, well inside the round hole of the slot's length.
+    b["vias"].push_back(json{{"id", "v1"}, {"net", "A"}, {"at", json::array({0.0, 1.2})},
+                             {"diameter", 0.5}, {"drill", 0.3},
+                             {"layers", json::array({"F.Cu", "B.Cu"})}});
+    CHECK_FALSE(has_rule(run_drc(b), "hole_to_hole"));
+    // Turned a quarter, the slot runs through the via.
+    b["footprints"][0]["pads"][0]["angle"] = 90.0;
+    CHECK(has_rule(run_drc(b), "hole_to_hole"));
+}
+
+TEST_CASE("two pads of a footprint stacked on one hole are one hole") {
+    json b = board();
+    b["rules"]["hole_to_hole_min"] = 0.25;
+    json through = pad("p1", "A", 0.0, 0.0, 1.7);
+    through["type"] = "tht";
+    through["layers"] = json::array({"*.Cu", "*.Mask"});
+    through["drill"] = json{{"diameter", 1.0}, {"shape", "round"}};
+    add_pad(b, through, "fp1");
+    through["id"] = "p2";
+    b["footprints"][0]["pads"].push_back(through);
+    CHECK_FALSE(has_rule(run_drc(b), "hole_to_hole"));
+    b["footprints"][0]["pads"][1]["pos"] = json::array({0.5, 0.0});
+    CHECK(has_rule(run_drc(b), "hole_to_hole"));
 }
 
 TEST_CASE("compliant arc zone track and via produce no violations") {
@@ -758,20 +870,22 @@ TEST_CASE("ratsnest tie-breaks match the reference on mirrored layouts") {
 TEST_CASE("the first nets entry for a name defines its net class") {
     json b = board();
     // The net-class index is built once per run; like the linear scan it replaced,
-    // the first entry wins. 'power' allows the 0.6 mm track, 'tight' would not.
+    // the first entry wins. 'power' allows the 0.5 mm gap, 'tight' would not.
     b["nets"].push_back(json{{"name", "PWR"}, {"class", "power"}});
     b["nets"].push_back(json{{"name", "PWR"}, {"class", "tight"}});
-    b["net_classes"]["power"] = json{{"clearance", 0.2}, {"track_width", 0.5}};
-    b["net_classes"]["tight"] = json{{"clearance", 0.2}, {"track_width", 1.0}};
-    b["tracks"].push_back(json{{"id", "t_power"},
-                                  {"net", "PWR"},
-                                  {"layer", "F.Cu"},
-                                  {"width", 0.6},
-                                  {"kind", "segment"},
-                                  {"p1", json::array({0.0, 0.0})},
-                                  {"p2", json::array({5.0, 0.0})}});
+    b["rules"]["clearance"] = 0.1;
+    b["net_classes"]["power"] = json{{"clearance", 0.2}};
+    b["net_classes"]["tight"] = json{{"clearance", 1.0}};
+    for (const auto& [id, net, y] : {std::tuple{"t_power", "PWR", 0.0}, {"t_other", "A", 0.7}})
+        b["tracks"].push_back(json{{"id", id},
+                                   {"net", net},
+                                   {"layer", "F.Cu"},
+                                   {"width", 0.2},
+                                   {"kind", "segment"},
+                                   {"p1", json::array({0.0, y})},
+                                   {"p2", json::array({5.0, y})}});
 
-    CHECK(!has_rule(run_drc(b), "track_width"));
+    CHECK(!has_rule(run_drc(b), "clearance"));
 }
 
 TEST_CASE("KiCad pad layer sets resolve in validation, DRC, ratsnest, and DFM") {
@@ -1063,4 +1177,214 @@ TEST_CASE("a raised priority is named, and zones without a net are left alone") 
     CHECK(apply_ops(b, json::array({tie}))["warnings"].empty());  // only its own, and it asked for none
     tie["priority"] = 0;
     CHECK(apply_ops(b, json::array({tie}))["warnings"].size() == 1);
+}
+
+namespace {
+
+json rect_pad(const std::string& id, const std::string& net, double x, double y, double w,
+              double h, double angle, const std::string& shape = "rect", double ratio = 0.0) {
+    json p = pad(id, net, x, y);
+    p["shape"] = shape;
+    p["size"] = json::array({w, h});
+    p["angle"] = angle;
+    p["roundrect_ratio"] = ratio;
+    return p;
+}
+
+json straight(const std::string& id, const std::string& net, double x0, double y0, double x1,
+              double y1, double width = 0.2, const std::string& layer = "F.Cu") {
+    return json{{"id", id}, {"net", net}, {"layer", layer}, {"width", width}, {"kind", "segment"},
+                {"p1", json::array({x0, y0})}, {"p2", json::array({x1, y1})}};
+}
+
+// A KiCad rule area as the importer keeps it: the raw node, in KiCad's +y-down frame.
+json rule_area(const std::string& uuid, const std::vector<std::string>& layers, double x0,
+               double y0, double x1, double y1, const std::string& tracks,
+               const std::string& vias, const std::string& pads, const std::string& pour) {
+    json layer_node = json::array({"layers"});
+    for (const auto& layer : layers) layer_node.push_back(layer);
+    return json::array(
+        {"zone", json::array({"net", 0}), json::array({"net_name", ""}), layer_node,
+         json::array({"uuid", uuid}), json::array({"hatch", "edge", 0.5}),
+         json::array({"connect_pads", json::array({"clearance", 0})}),
+         json::array({"min_thickness", 0.25}),
+         json::array({"keepout", json::array({"tracks", tracks}), json::array({"vias", vias}),
+                      json::array({"pads", pads}), json::array({"copperpour", pour}),
+                      json::array({"footprints", "allowed"})}),
+         json::array({"polygon",
+                      json::array({"pts", json::array({"xy", x0, -y0}), json::array({"xy", x1, -y0}),
+                                   json::array({"xy", x1, -y1}), json::array({"xy", x0, -y1})})})});
+}
+
+int count_rule(const json& violations, const std::string& rule) {
+    int n = 0;
+    for (const auto& v : violations)
+        if (v.value("rule", std::string()) == rule) ++n;
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("a turned rectangular pad is checked as the turned rectangle, not its bounding box") {
+    json b = board();
+    b["rules"]["clearance"] = 0.2;
+    // A 2 x 0.4 mm pad turned 45 degrees: its bounding box reaches (+-0.85, +-0.85), but the
+    // copper near that corner is far away.
+    add_pad(b, rect_pad("p_rot", "A", 0.0, 0.0, 2.0, 0.4, 45.0));
+    b["tracks"].push_back(straight("t_corner", "B", 0.6, -2.0, 0.6, -0.3, 0.2));
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    // Along the pad's long axis the copper is really there.
+    b["tracks"][0] = straight("t_axis", "B", 0.85, 0.5, 2.0, 0.5, 0.2);
+    CHECK(has_rule(run_drc(b), "clearance"));
+}
+
+TEST_CASE("a footprint's turn carries a rectangular pad's outline") {
+    json b = board();
+    b["rules"]["clearance"] = 0.2;
+    add_pad(b, rect_pad("p1", "A", 1.0, 0.0, 1.0, 0.2, 0.0));
+    b["footprints"][0]["angle"] = 90.0;  // the pad now stands at (0, 1), 0.2 wide and 1 tall
+    // Clear of the turned pad, though inside the clearance of an unturned one.
+    b["tracks"].push_back(straight("t1", "B", 0.36, 0.0, 0.36, 2.0, 0.1));
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    // Near the turned pad's end, which an unturned pad would not reach.
+    b["tracks"][0] = straight("t1", "B", 0.25, 1.45, 1.0, 1.45, 0.1);
+    CHECK(has_rule(run_drc(b), "clearance"));
+}
+
+TEST_CASE("a rounded rectangle's corners are round for clearance") {
+    json b = board();
+    b["rules"]["clearance"] = 0.2;
+    // Two 1 x 1 mm pads, corner radius 0.25 mm, corner to corner 0.1 mm apart on the diagonal
+    // as boxes; the rounding opens that to about 0.31 mm.
+    add_pad(b, rect_pad("p1", "A", 0.0, 0.0, 1.0, 1.0, 0.0, "roundrect", 0.25), "fp1");
+    add_pad(b, rect_pad("p2", "B", 1.0 + 0.1 / std::sqrt(2.0), 1.0 + 0.1 / std::sqrt(2.0), 1.0,
+                        1.0, 0.0, "roundrect", 0.25),
+            "fp2");
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    b["footprints"][0]["pads"][0]["roundrect_ratio"] = 0.0;
+    b["footprints"][1]["pads"][0]["roundrect_ratio"] = 0.0;
+    CHECK(has_rule(run_drc(b), "clearance"));
+}
+
+TEST_CASE("a net class's track width and via size are defaults, not DRC minimums") {
+    json b = board();
+    b["rules"]["track_width_min"] = 0.1;
+    b["rules"]["via_diameter_min"] = 0.4;
+    b["rules"]["via_drill_min"] = 0.2;
+    b["nets"].push_back(json{{"name", "PWR"}, {"class", "power"}});
+    b["net_classes"]["power"] = json{{"clearance", 0.2}, {"track_width", 0.5},
+                                     {"via_diameter", 0.8}, {"via_drill", 0.4}};
+    b["tracks"].push_back(straight("t_power", "PWR", 0.0, 0.0, 5.0, 0.0, 0.3));
+    b["vias"].push_back(json{{"id", "v_power"}, {"net", "PWR"}, {"at", json::array({10.0, 10.0})},
+                             {"diameter", 0.6}, {"drill", 0.3},
+                             {"layers", json::array({"F.Cu", "B.Cu"})}});
+    CHECK_FALSE(has_rule(run_drc(b), "track_width"));
+    CHECK_FALSE(has_rule(run_drc(b), "via_size"));
+    // The board's minimums are what the check holds copper to.
+    b["rules"]["track_width_min"] = 0.4;
+    b["rules"]["via_diameter_min"] = 0.7;
+    const json violations = run_drc(b);
+    CHECK(has_rule(violations, "track_width"));
+    CHECK(count_rule(violations, "via_size") == 1);
+}
+
+TEST_CASE("KiCad rule areas are read with their layers and switches") {
+    json b = board();
+    b["kicad"] = json{{"extra", json::array({rule_area("ka", {"F.Cu"}, 0, 0, 4, 4, "not_allowed",
+                                                       "allowed", "allowed", "not_allowed")})}};
+    json footprint_area = rule_area("kb", {"*.Cu"}, 10, 10, 12, 12, "allowed", "not_allowed",
+                                    "not_allowed", "allowed");
+    add_pad(b, pad("p1", "A", 20.0, 20.0));
+    b["footprints"][0]["kicad_extra"] = json::array({json::array({"layer", "F.Cu"}), footprint_area});
+    const auto areas = keepout_areas(b);
+    REQUIRE(areas.size() == 2);
+    CHECK(areas[0].uuid == "ka");
+    CHECK(areas[0].footprint.empty());
+    CHECK(areas[0].layers == std::set<std::string>{"F.Cu"});
+    CHECK(areas[0].tracks);
+    CHECK_FALSE(areas[0].vias);
+    CHECK(areas[0].pour);
+    CHECK(areas[0].polygon.front() == std::pair{0.0, 0.0});
+    CHECK(areas[0].polygon[2] == std::pair{4.0, 4.0});
+    CHECK(areas[1].footprint == "fp1");
+    CHECK(areas[1].layers == std::set<std::string>{"F.Cu", "B.Cu"});
+    CHECK(areas[1].vias);
+    CHECK(areas[1].pads);
+    CHECK_FALSE(areas[1].tracks);
+}
+
+TEST_CASE("the quick check reports copper inside a keepout") {
+    json b = board();
+    b["kicad"] = json{{"extra", json::array({rule_area("ka", {"F.Cu"}, 0, 0, 4, 4, "not_allowed",
+                                                       "not_allowed", "not_allowed",
+                                                       "not_allowed")})}};
+    // Outside, on another layer, or merely touching the edge: allowed.
+    b["tracks"].push_back(straight("t_out", "A", 5.0, 1.0, 8.0, 1.0));
+    b["tracks"].push_back(straight("t_back", "A", 1.0, 1.0, 3.0, 1.0, 0.2, "B.Cu"));
+    b["tracks"].push_back(straight("t_edge", "A", 4.1, 0.0, 4.1, 4.0));
+    CHECK_FALSE(has_rule(run_drc(b), "keepout"));
+    // Crossing it, inside it, a via inside, a pad inside, a pour inside.
+    b["tracks"].push_back(straight("t_cross", "A", -1.0, 2.0, 1.0, 2.0));
+    b["tracks"].push_back(straight("t_in", "B", 1.0, 3.0, 3.0, 3.0));
+    b["vias"].push_back(json{{"id", "v_in"}, {"net", "A"}, {"at", json::array({2.0, 2.0})},
+                             {"diameter", 0.6}, {"drill", 0.3},
+                             {"layers", json::array({"F.Cu", "B.Cu"})}});
+    add_pad(b, pad("p_in", "B", 3.0, 0.5));
+    b["zones"].push_back(zone("z_in", "GND", 3.0, 3.0, 6.0, 6.0));
+    const json violations = run_drc(b);
+    std::set<std::string> flagged;
+    for (const auto& v : violations)
+        if (v["rule"] == "keepout") flagged.insert(v["items"][0].get<std::string>());
+    CHECK(flagged == std::set<std::string>{"t_cross", "t_in", "v_in", "p_in", "z_in"});
+}
+
+TEST_CASE("a keepout's switches decide what it reports, and a footprint's own pads are allowed") {
+    json b = board();
+    json area = rule_area("kb", {"F.Cu"}, 0, 0, 4, 4, "allowed", "not_allowed", "not_allowed",
+                          "allowed");
+    add_pad(b, pad("p_own", "A", 1.0, 1.0), "fp1");
+    b["footprints"][0]["kicad_extra"] = json::array({area});
+    add_pad(b, pad("p_other", "B", 3.0, 3.0), "fp2");
+    b["tracks"].push_back(straight("t_in", "B", 1.0, 2.0, 3.0, 2.0));
+    b["zones"].push_back(zone("z_in", "GND", 3.5, 0.0, 6.0, 1.0));
+    std::set<std::string> flagged;
+    for (const auto& v : run_drc(b))
+        if (v["rule"] == "keepout") flagged.insert(v["items"][0].get<std::string>());
+    CHECK(flagged == std::set<std::string>{"p_other"});
+}
+
+TEST_CASE("the pour leaves a keepout that forbids copper pours empty") {
+    json b = board();
+    b["rules"]["clearance"] = 0.0;
+    b["rules"]["edge_clearance"] = 0.0;
+    b["kicad"] = json{{"extra", json::array({rule_area("ka", {"F.Cu"}, 2, 2, 4, 4, "allowed",
+                                                       "allowed", "allowed", "not_allowed")})}};
+    json z = zone("z1", "GND", 0.0, 0.0, 6.0, 6.0);
+    z["clearance"] = 0.0;
+    z["filled_polys"] = json::array();
+    const json polys = fill_zone(b, z, 0.1);
+    CHECK(filled_at(polys, 1.05, 1.05));
+    CHECK_FALSE(filled_at(polys, 3.05, 3.05));
+    CHECK(filled_at(polys, 5.05, 5.05));
+    b["zones"].push_back(z);
+    b["zones"][0]["filled_polys"] = polys;
+    CHECK_FALSE(has_rule(run_drc(b), "keepout"));
+    // The same area on the back layer leaves the front pour alone.
+    b["kicad"]["extra"][0][3] = json::array({"layers", "B.Cu"});
+    CHECK(filled_at(fill_zone(b, z, 0.1), 3.05, 3.05));
+}
+
+TEST_CASE("acid traps are acute joints on one layer, not stacked or crossing-layer tracks") {
+    json b = board();
+    // The same route on both layers out of one via: not a trap.
+    b["tracks"].push_back(straight("t_front", "A", 0.0, 0.0, 5.0, 0.0, 0.2, "F.Cu"));
+    b["tracks"].push_back(straight("t_back", "A", 0.0, 0.0, 5.0, 1.0, 0.2, "B.Cu"));
+    // A short piece lying along a longer one (KiCad leaves these after edits): no wedge.
+    b["tracks"].push_back(straight("t_long", "A", 10.0, 0.0, 15.0, 0.0));
+    b["tracks"].push_back(straight("t_short", "A", 10.0, 0.0, 12.0, 0.0));
+    const json clean = run_dfm(b, json(nullptr));
+    CHECK_FALSE(has_rule(clean, "acid_trap"));
+    // A real acute joint on one layer still is.
+    b["tracks"].push_back(straight("t_acute", "A", 0.0, 0.0, 5.0, 1.0, 0.2, "F.Cu"));
+    CHECK(has_rule(run_dfm(b, json(nullptr)), "acid_trap"));
 }

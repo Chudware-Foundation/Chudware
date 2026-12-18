@@ -330,6 +330,28 @@ def test_advisory_dispute_kernel_requires_waiver(tmp_path, monkeypatch):
     assert r_heur["ok"] and r_heur["waiver_required"] is False
 
 
+def test_advise_with_only_unavailable_checks_is_not_a_block(tmp_path, monkeypatch):
+    # Live 2026-12-17: advise(stage="sim") before a modal study returned ok:false,
+    # outcome_kind guard_block, because no sim_* check has an adapter yet.
+    monkeypatch.setenv("CHUDWARE_CACHE_ROOT", str(tmp_path))
+    from services.mcp import advisor_tools
+
+    captured = {}
+
+    class _MCP:
+        def tool(self):
+            def deco(fn):
+                captured[fn.__name__] = fn
+                return fn
+            return deco
+
+    advisor_tools.register_advisor_tools(_MCP())
+    r = captured["advise"]("doc-x", stage="sim")
+    assert r["ok"] is True and r["executed"] is True
+    assert r["outcome_kind"] == "ok" and r["status"] == "checks_unavailable"
+    assert len(r["skipped"]) == len(stages.check_battery("sim")) and not r["has_blocker"]
+
+
 def test_stage_set_records_override(tmp_path, monkeypatch):
     monkeypatch.setenv("CHUDWARE_CACHE_ROOT", str(tmp_path))
     from services.mcp import advisor_tools

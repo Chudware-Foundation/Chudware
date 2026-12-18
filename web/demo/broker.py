@@ -21,6 +21,10 @@ Free models carry no demo quota; Claude carries USD caps. Refusals are JSON
                                  daily free-model allowance for the owner's account is
     429 demo_ai_rate_limited     the provider is rate limiting right now (retry shortly)
     503 ai_unavailable           no key configured, or the provider refused the key
+    507 workspace_storage_full   the workspace is past its storage cap by the overdraft
+While the workspace is near (80%) or at its storage cap, every model request carries a
+short storage note appended to its last user message, so the agent knows to free space
+instead of writing more; its turn is never cut off for it below the overdraft.
 Prompts, completions and the keys are never logged; only per-session counters are.
 """
 
@@ -70,6 +74,9 @@ MESSAGES = {
     "request_too_large": "The request body is too large.",
     "not_found": "Not found.",
     "method_not_allowed": "Method not allowed.",
+    "workspace_storage_full": (
+        "This demo workspace is over its storage cap, so the AI is paused. Download or delete "
+        "files in the file explorer to get back under the cap, then ask again."),
 }
 CLAUDE_MESSAGES = {
     "session": "This demo session's Claude allowance is used up; pick a free model to keep going.",
@@ -100,7 +107,63 @@ _VERSION_RE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 # Deterministic refusals a client must not retry: the `x-should-retry: false` header is
 # honoured by OMP's OpenAI-compatible transport; without it a 429 is re-POSTed 5 times.
 NO_RETRY = frozenset({"model_not_allowed", "demo_quota_exhausted", "demo_ai_daily_limit",
-                      "ai_unavailable", "invalid_request", "request_too_large"})
+                      "ai_unavailable", "invalid_request", "request_too_large",
+                      "workspace_storage_full"})
+
+
+def _size_text(value: int) -> str:
+    return f"{value / (1024 ** 3):.2f} GiB" if value >= 1024 ** 3 else f"{value / (1024 ** 2):.0f} MiB"
+
+
+def storage_note(storage: dict[str, Any] | None) -> str | None:
+    """The note a model request carries while the workspace is near or at its cap."""
+    if not isinstance(storage, dict) or storage.get("state") not in ("warn", "full"):
+        return None
+    used = _size_text(int(storage.get("used_bytes", 0)))
+    quota = _size_text(int(storage.get("quota_bytes", 0)))
+    if storage["state"] == "full":
+        return (f"[Chudware demo storage] The workspace is FULL: {used} of its {quota} cap. "
+                "Saving or creating files now fails. Do not write new files; first delete files "
+                "that are no longer needed (old exports, renders, duplicate parts) or tell the "
+                "user to download and delete some, then continue.")
+    return (f"[Chudware demo storage] The workspace uses {used} of its {quota} cap. Avoid "
+            "writing large or duplicate files; delete outputs you no longer need. At the cap, "
+            "saving new files is refused.")
+
+
+def add_note_to_chat(payload: dict[str, Any], note: str) -> None:
+    """Append ``note`` to the last user turn of an OpenAI-style request."""
+    messages = payload.get("messages")
+    if not messages or not isinstance(messages[-1], dict):
+        return
+    last = messages[-1]
+    if last.get("role") == "tool":
+        messages.append({"role": "user", "content": note})
+    elif last.get("role") == "user":
+        content = last.get("content")
+        if isinstance(content, str):
+            messages[-1] = {**last, "content": content + "\n\n" + note}
+        elif isinstance(content, list):
+            messages[-1] = {**last, "content": [*content, {"type": "text", "text": note}]}
+
+
+def add_note_to_messages(payload: dict[str, Any], note: str) -> None:
+    """Append ``note`` as a text block to the last user turn of a Claude request.
+
+    The note goes after the conversation, never into ``system``, so the cached prompt
+    prefix stays valid. A trailing assistant prefill is left alone."""
+    messages = payload.get("messages")
+    if not messages or not isinstance(messages[-1], dict) or messages[-1].get("role") != "user":
+        return
+    last = messages[-1]
+    content = last.get("content")
+    if isinstance(content, str):
+        blocks = [{"type": "text", "text": content}]
+    elif isinstance(content, list):
+        blocks = list(content)
+    else:
+        return
+    messages[-1] = {**last, "content": [*blocks, {"type": "text", "text": note}]}
 
 
 def error_response(status: int, code: str, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -576,6 +639,11 @@ class ProviderBroker:
         self.catalog = ModelCatalog(cfg, self.client, clock)
         self.claude = ClaudeLedger(cfg, claude_path, clock)
         self.lanes: dict[str, Lane] = {}
+        # Called with the session id for every model request: the front door counts a
+        # running agent turn as activity (manager.agent_touch).
+        self.activity_hook: Callable[[str], None] | None = None
+        # The session's storage document (manager.session_storage), or None if unknown.
+        self.storage_hook: Callable[[str], dict[str, Any] | None] | None = None
 
     # -- public --------------------------------------------------------------
     def free_ai_available(self) -> bool:
@@ -658,13 +726,32 @@ class ProviderBroker:
             if path == "/v1/chat/completions":
                 if request.method != "POST":
                     return error_response(405, "method_not_allowed", {"Allow": "POST"})
+                self._active(lane)
+                if self._storage(lane).get("state") == "over":
+                    return error_response(507, "workspace_storage_full")
                 return await self._chat(lane, request)
             if path in ("/v1/messages", "/v1/messages/count_tokens"):
                 if request.method != "POST":
                     return claude_error(405, "method_not_allowed", headers={"Allow": "POST"})
+                self._active(lane)
+                if self._storage(lane).get("state") == "over":
+                    return claude_error(507, "workspace_storage_full")
                 return await self._messages(lane, request, count_only=path.endswith("count_tokens"))
             return error_response(404, "not_found")
         return endpoint
+
+    def _storage(self, lane: Lane) -> dict[str, Any]:
+        if self.storage_hook is None:
+            return {}
+        try:
+            return self.storage_hook(lane.sid) or {}
+        except Exception:  # noqa: BLE001 - an accounting fault never blocks the AI
+            return {}
+
+    def _active(self, lane: Lane) -> None:
+        if self.activity_hook is not None:
+            with contextlib.suppress(Exception):
+                self.activity_hook(lane.sid)
 
     async def _models(self, request: Request) -> Response:
         if not (self.cfg.ai_enabled or self.cfg.claude_enabled):
@@ -735,6 +822,9 @@ class ProviderBroker:
         clean = sanitize_chat_payload(payload, self.cfg.ai_max_output_tokens)
         if clean is None:
             return error_response(400, "invalid_request")
+        note = storage_note(self._storage(lane))
+        if note:
+            add_note_to_chat(clean, note)
         nvidia = route.upstream == "nvidia"
         if not nvidia and not self.allowance.available():
             log.info("openrouter daily allowance spent, refused sid=%s", lane.sid[:8])
@@ -899,6 +989,9 @@ class ProviderBroker:
         clean = sanitize_messages_payload(payload, self.cfg.claude_max_output_tokens)
         if clean is None:
             return claude_error(400, "invalid_request", CLAUDE_MESSAGES["invalid_request"])
+        note = storage_note(self._storage(lane))
+        if note:
+            add_note_to_messages(clean, note)
         # Token counting is free upstream and only takes the prompt-shaping fields.
         counted = json.dumps({k: clean[k] for k in COUNT_FIELDS if k in clean},
                              separators=(",", ":")).encode("utf-8")

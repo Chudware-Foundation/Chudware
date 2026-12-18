@@ -200,6 +200,53 @@ void test_role_assignment_poll_is_background() {
     rpc.shutdown();
 }
 
+// The first model list starts the agent runtime and took 23 s on a fresh profile. The
+// project and firmware status reads queued behind it, and because the project reads counted
+// as interaction the GUI drew at the display rate until they came back. Each hostd worker's
+// queries now have their own FIFO, and none of them counts as interaction.
+void test_slow_provider_query_does_not_hold_other_workers_queries() {
+    WorkerClient w;
+    core::AsyncRpc rpc(w);
+    std::atomic<bool> modelsEntered{false}, baselineEntered{false}, release{false};
+    g_fakeCall = [&](const std::string& method, const json&, json& result, std::string&,
+                     const WorkerClient::EventFn&) {
+        if (method == "omp_models_list" || method == "ai_prompt_baseline") {
+            (method == "omp_models_list" ? modelsEntered : baselineEntered).store(true);
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        result = {{"ok", true}};
+        return true;
+    };
+    bool modelsDone = false, baselineDone = false, rolesDone = false, branchDone = false,
+         firmwareDone = false;
+    rpc.call("omp_models_list", json::object(),
+             [&](const core::RpcResult& r) { assert(r.ok); modelsDone = true; });
+    rpc.call("ai_prompt_baseline", json::object(),
+             [&](const core::RpcResult& r) { assert(r.ok); baselineDone = true; });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!modelsEntered.load() || !baselineEntered.load()) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    // Same worker as the model list: waits its turn. Another worker's: answered at once.
+    rpc.call("ai_roles_get", json::object(),
+             [&](const core::RpcResult& r) { assert(r.ok); rolesDone = true; });
+    rpc.call("plm_branch_list", {{"path", "p"}},
+             [&](const core::RpcResult& r) { assert(r.ok); branchDone = true; });
+    rpc.call("fw_projects", json::object(),
+             [&](const core::RpcResult& r) { assert(r.ok); firmwareDone = true; });
+    assert(!rpc.interactionBusy() && !rpc.documentLaneBusy());
+    drainUntil(rpc, branchDone);
+    drainUntil(rpc, firmwareDone);
+    assert(!modelsDone && !baselineDone && !rolesDone && rpc.busy() && !rpc.interactionBusy());
+    release.store(true);
+    drainUntil(rpc, modelsDone);
+    drainUntil(rpc, rolesDone);
+    drainUntil(rpc, baselineDone);
+    assert(!rpc.busy());
+    rpc.shutdown();
+}
+
 void test_events_deliver_on_drain_thread_in_order_before_done() {
     WorkerClient w;
     core::AsyncRpc rpc(w);
@@ -1118,6 +1165,135 @@ void test_sync_human_observers_and_open_mesh_admission() {
     assert(!mirror.lastOpenedMeshUsable() && mirror.lastOpenedAicm().empty());
 }
 
+// Non-blocking undo/redo: presses queued behind a running step apply in the order made, an
+// empty stack is the caller's error to report, and a reply for a document the mirror left (or
+// one a newer revision overtook) is never ingested.
+void test_mirror_async_history_applies_in_order_and_never_revives_stale_replies() {
+    WorkerClient w;
+    core::AsyncRpc rpc(w);
+    core::DocMirror mirror;
+    const json tree = {{"schema", "aicad.part/1"}, {"features", json::array()}};
+    std::string err;
+    assert(mirror.adoptOpenResponse({{"doc_id", "A"}, {"revision", 1}, {"tree", tree}}, err));
+    std::vector<std::pair<std::string, bool>> pending;
+    std::vector<std::pair<std::string, int>> human, superseded;
+    std::vector<bool> accepted;
+    mirror.setPendingOpsObserver([&](const std::string& id, bool begun) {
+        pending.emplace_back(id, begun);
+    });
+    mirror.setHumanMutationObserver([&](const std::string& id, int revision) {
+        human.emplace_back(id, revision);
+    });
+    mirror.setSupersededOpsObserver([&](const std::string& id, int base) {
+        superseded.emplace_back(id, base);
+    });
+    mirror.setAcceptedOpsObserver([&](const core::OpsResponse&, bool advance) {
+        accepted.push_back(advance);
+    });
+    int engineRevision = 1;
+    bool emptyStack = false;
+    std::vector<std::string> served;
+    std::atomic<bool> entered{false}, release{false};
+    g_fakeCall = [&](const std::string& method, const json& params, json& result, std::string&,
+                     const WorkerClient::EventFn&) {
+        assert((method == "doc_undo" || method == "doc_redo") && params.value("doc_id", "") == "A");
+        entered.store(true);
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        served.push_back(method);
+        if (emptyStack) {
+            result = {{"code", "invalid_op"}, {"message", "nothing to undo"}};
+            return true;
+        }
+        ++engineRevision;
+        result = {{"revision", engineRevision}, {"tree", tree},
+                  {"tess", {{"aicm_path", "A" + std::to_string(engineRevision) + ".aicm"}}}};
+        return true;
+    };
+    const auto waitEntered = [&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!entered.load()) {
+            assert(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+
+    // Three presses while the first step is still running in the engine.
+    std::vector<std::string> meshes;
+    int replies = 0;
+    bool allDone = false;
+    const auto step = [&](const core::OpsResponse& r, bool current) {
+        assert(r.ok && current && mirror.revision() == r.revision);
+        meshes.push_back(r.aicm_path);
+        allDone = ++replies == 3;
+    };
+    mirror.undoAsync(rpc, step);
+    mirror.undoAsync(rpc, step);
+    mirror.redoAsync(rpc, step);
+    assert(pending.size() == 3 && mirror.revision() == 1);
+    waitEntered();
+    release.store(true);
+    drainUntil(rpc, allDone);
+    assert(served == (std::vector<std::string>{"doc_undo", "doc_undo", "doc_redo"}));
+    assert(meshes == (std::vector<std::string>{"A2.aicm", "A3.aicm", "A4.aicm"}));
+    assert(mirror.revision() == 4 && accepted == std::vector<bool>({true, true, true}));
+    assert(pending.size() == 6 && !pending.back().second && superseded.empty() && human.empty());
+
+    // An empty stack: an error for the caller, nothing ingested.
+    emptyStack = true;
+    bool done = false;
+    mirror.undoAsync(rpc, [&](const core::OpsResponse& r, bool current) {
+        assert(!r.ok && current && r.error_code == "invalid_op" &&
+               r.error_message == "nothing to undo");
+        done = true;
+    });
+    drainUntil(rpc, done);
+    assert(mirror.revision() == 4 && accepted.size() == 3 && superseded.empty());
+    emptyStack = false;
+
+    // A tree-only pull that already holds the step's revision does not lose its mesh.
+    entered.store(false); release.store(false); done = false;
+    mirror.redoAsync(rpc, [&](const core::OpsResponse& r, bool current) {
+        assert(r.ok && current && r.aicm_path == "A5.aicm");
+        done = true;
+    });
+    waitEntered();
+    assert(mirror.ingestTreeResponse({{"revision", 5}, {"tree", tree}}));
+    release.store(true);
+    drainUntil(rpc, done);
+    assert(mirror.revision() == 5 && accepted.size() == 4 && accepted.back() && superseded.empty());
+
+    // A newer revision arrived first: the step's reply is a hint, not a payload.
+    entered.store(false); release.store(false); done = false;
+    mirror.undoAsync(rpc, [&](const core::OpsResponse& r, bool current) {
+        assert(r.ok && !current && r.revision == 6);
+        done = true;
+    });
+    waitEntered();
+    assert(mirror.ingestOpsResponse({{"revision", 8}, {"tree", tree}}).ok);
+    release.store(true);
+    drainUntil(rpc, done);
+    assert(mirror.revision() == 8);
+    assert(human == (std::vector<std::pair<std::string, int>>{{"A", 6}}));
+    assert(superseded == (std::vector<std::pair<std::string, int>>{{"A", 5}}));
+
+    // The user moved to another document before the reply arrived.
+    engineRevision = 8;
+    entered.store(false); release.store(false); done = false;
+    mirror.undoAsync(rpc, [&](const core::OpsResponse& r, bool current) {
+        assert(r.ok && !current);
+        done = true;
+    });
+    waitEntered();
+    assert(mirror.adoptOpenResponse({{"doc_id", "B"}, {"revision", 2}, {"tree", tree}}, err));
+    const size_t acceptedBefore = accepted.size();
+    release.store(true);
+    drainUntil(rpc, done);
+    assert(mirror.docId() == "B" && mirror.revision() == 2 && accepted.size() == acceptedBefore);
+    assert(human.back() == (std::pair<std::string, int>{"A", 9}));
+    assert(superseded.back() == (std::pair<std::string, int>{"A", 8}));
+    rpc.shutdown();
+}
+
 // workerMethodAbsent is latched for the whole session by its callers (usage rings, provider
 // polls), so it must name an absent RPC and nothing else: a missing hostd binary while a rebuild
 // replaces it, a timeout, or a run holding the agent lane are outages/waits, never "no such method".
@@ -1156,11 +1332,81 @@ void test_worker_method_absent_is_strict_and_separate_from_lane_busy() {
 
 }  // namespace
 
+// Closed documents park their per-document state until the calls queued before the close have
+// drained (AppState::sweepRetiredSessions). A background poll that never goes idle must not pin
+// that state, but a callback chain started before the close must, until its last link drains.
+void test_settled_through_ignores_later_polls_and_follows_callback_chains() {
+    WorkerClient w;
+    core::AsyncRpc rpc(w);
+    std::atomic<bool> pollEntered{false}, releasePoll{false};
+    g_fakeCall = [&](const std::string& method, const json&, json& result, std::string&,
+                     const WorkerClient::EventFn&) {
+        if (method == "omp_models_list") {
+            pollEntered.store(true);
+            while (!releasePoll.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        result = {{"ok", true}};
+        return true;
+    };
+    assert(rpc.settledThrough(rpc.issuedSeq()));
+
+    bool editDone = false;
+    rpc.call("doc_apply_ops", {{"doc_id", "A"}}, [&](const core::RpcResult&) { editDone = true; });
+    const uint64_t closedAt = rpc.issuedSeq();
+    assert(!rpc.settledThrough(closedAt));
+    // A poll queued after the close stays in flight for the rest of the test.
+    bool pollDone = false;
+    rpc.call("omp_models_list", json::object(), [&](const core::RpcResult&) { pollDone = true; });
+    drainUntil(rpc, editDone);
+    assert(rpc.busy() && !pollDone);
+    assert(rpc.settledThrough(closedAt));
+    assert(!rpc.settledThrough(rpc.issuedSeq()));
+
+    releasePoll.store(true);
+    drainUntil(rpc, pollDone);
+    assert(!rpc.busy() && rpc.settledThrough(rpc.issuedSeq()));
+
+    // A callback that queues a follow-up continues its call's lineage.
+    std::atomic<bool> releaseFollow{false};
+    auto previous = g_fakeCall;
+    g_fakeCall = [&](const std::string& method, const json& params, json& result,
+                     std::string& err, const WorkerClient::EventFn& ev) {
+        if (method == "doc_preview" && params.value("again", false))
+            while (!releaseFollow.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return previous(method, params, result, err, ev);
+    };
+    bool firstDone = false, followDone = false;
+    rpc.call("doc_preview", {{"doc_id", "B"}}, [&](const core::RpcResult&) {
+        firstDone = true;
+        rpc.call("doc_preview", {{"doc_id", "B"}, {"again", true}},
+                 [&](const core::RpcResult&) { followDone = true; });
+    });
+    const uint64_t closedB = rpc.issuedSeq();
+    drainUntil(rpc, firstDone);
+    assert(!followDone && !rpc.settledThrough(closedB));
+    releaseFollow.store(true);
+    drainUntil(rpc, followDone);
+    assert(rpc.settledThrough(closedB));
+
+    // A coalesced replacement drops the superseded call from the watermark at once.
+    rpc.callCoalesced("sketch_drag", {{"x", 1}}, [](const core::RpcResult&) { assert(false); },
+                      "drag", 120000, 200);
+    const uint64_t superseded = rpc.issuedSeq();
+    bool dragDone = false;
+    rpc.callCoalesced("sketch_drag", {{"x", 2}}, [&](const core::RpcResult&) { dragDone = true; },
+                      "drag", 120000, 200);
+    assert(rpc.settledThrough(superseded) && !rpc.settledThrough(rpc.issuedSeq()));
+    drainUntil(rpc, dragDone);
+    assert(rpc.settledThrough(rpc.issuedSeq()));
+    rpc.shutdown();
+}
+
 int main() {
     test_no_event_call_passes_empty_eventfn_and_completes();
     test_mesh_reference_reads_do_not_block_interaction();
     test_background_queries_do_not_delay_document_calls();
     test_role_assignment_poll_is_background();
+    test_slow_provider_query_does_not_hold_other_workers_queries();
     test_events_deliver_on_drain_thread_in_order_before_done();
     test_shutdown_drops_undelivered_events();
     test_mirror_async_completion_does_not_modify_another_document();
@@ -1174,7 +1420,9 @@ int main() {
     test_mirror_build_facts_follow_revisions_and_snapshots();
     test_rejected_open_does_not_replace_the_existing_mirror();
     test_sync_human_observers_and_open_mesh_admission();
+    test_mirror_async_history_applies_in_order_and_never_revives_stale_replies();
     test_worker_method_absent_is_strict_and_separate_from_lane_busy();
+    test_settled_through_ignores_later_polls_and_follows_callback_chains();
     std::printf("test_async_rpc: OK\n");
     return 0;
 }

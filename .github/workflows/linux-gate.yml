@@ -17,13 +17,9 @@
 name: linux-gate
 
 on:
-  push:
-    branches: [master]
-    paths-ignore:
-      - 'website/**'
-  pull_request:
-    paths-ignore:
-      - 'website/**'
+  # Run by hand at a checkpoint, on master or any branch, not on each push or pull
+  # request: with dozens of branches in flight, a run per push kept every runner busy
+  # and held releases in the queue (docs/reference/CI.md, "Checkpoints").
   workflow_dispatch:
 
 permissions:
@@ -52,7 +48,8 @@ jobs:
         - /usr/local/lib/android:/host/android
         - /usr/share/dotnet:/host/dotnet
         - /opt/ghc:/host/ghc
-    timeout-minutes: 345
+    # Normal is about an hour; a hung test must not hold a runner all afternoon.
+    timeout-minutes: 180
     env:
       CHUDWARE_GATE_STRICT: '1'
       CHUDWARE_RUN_MODELING: full

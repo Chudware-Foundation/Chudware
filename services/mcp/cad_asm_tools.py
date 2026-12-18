@@ -21,7 +21,6 @@ from .cad_common import (
     _describe_type,
     _doc,
     _doc_new_scope,
-    _docs_named,
     _docs_in_version_series,
     _dumps,
     _err,
@@ -39,9 +38,7 @@ from .cad_common import (
     _resolve_material,
     _resumable_docs,
     _sid_match,
-    _strip_version_suffix,
     _tmp,
-    _version_series_base,
     cb,
     coerce_json_or_repr,
     claim_process_doc,
@@ -59,10 +56,12 @@ def _solve_report(rebuild: dict, include_mate: Optional[str] = None) -> dict:
     """Read the mate solve's verdict out of a doc_apply_ops/doc_solve_mates rebuild.
 
     Returns the worst five mates and, when requested, the newly added mate, with
-    total and omitted counts. `message` is
-    empty when the solve converged; otherwise it NAMES the mate holding it back and by
-    how much, which is the one thing a caller needs to fix a diverging network — the
-    engine used to report `doc_status.mates == "ok"` for a solve that never converged.
+    total and omitted counts. `converged` is the mate solve's own verdict (residual
+    within tolerance); `complete` is false while a component failed to rebuild or a mate
+    did not resolve. `message` is empty when both hold; otherwise it NAMES what holds the
+    assembly back: the worst mate and its residual for a diverging solve, else the
+    components that failed to rebuild and the unresolved mates. A failed rebuild is never
+    reported as a solve that did not converge.
     """
     rb = rebuild if isinstance(rebuild, dict) else {}
     mates = [m for m in (rb.get("mates") or []) if isinstance(m, dict)]
@@ -83,12 +82,21 @@ def _solve_report(rebuild: dict, include_mate: Optional[str] = None) -> dict:
     worst_res = float(rb.get("max_residual") or 0.0)
     over = bool(rb.get("over_defined", False))
     msg = ""
-    unresolved = next((m for m in mates if m.get("status") == "unresolved"), None)
-    reason = ("mate_unresolved" if unresolved
-              else "solve_verdict_missing" if verdict_missing else None)
-    if unresolved:
-        converged = False
-        worst_mate = unresolved.get("id")
+    unresolved = [m for m in mates if m.get("status") == "unresolved"]
+    # A component whose source failed to build is not placed; mates on it are unresolved.
+    source_problems = [{"component": c.get("id"), "error": c.get("error")}
+                       for c in (rb.get("components") or [])
+                       if isinstance(c, dict) and c.get("ok") is False]
+    complete = rb.get("complete")
+    if not isinstance(complete, bool):
+        complete = not unresolved and not source_problems
+    # A mate unresolved on intact geometry is a solve failure; one unresolved only because
+    # its component failed to rebuild belongs to the rebuild failure.
+    lost = next((m for m in unresolved if not m.get("on_failed_component")), None)
+    reason = ("solve_verdict_missing" if verdict_missing
+              else "mate_unresolved" if lost and not converged else None)
+    if lost and not converged:
+        worst_mate = lost.get("id")
     if not converged:
         if verdict_missing:
             msg = ("the engine returned no mate-solve verdict (`converged` is missing from the "
@@ -104,21 +112,63 @@ def _solve_report(rebuild: dict, include_mate: Optional[str] = None) -> dict:
                    "sense and that both refs are the intended faces/axes), then re-solve.")
             if over:
                 msg += " The network is also OVER-DEFINED; inspect the conflicting constraints."
-        if unresolved:
+        if lost:
             msg = (f"mate '{worst_mate}' is unresolved: "
-                   f"{unresolved.get('reason') or 'mate references could not be resolved'}")
+                   f"{lost.get('reason') or 'mate references could not be resolved'}")
+    elif not complete:
+        parts = []
+        if source_problems:
+            parts.append(f"{len(source_problems)} component(s) failed to rebuild and are not "
+                         "placed: " + "; ".join(
+                             f"{p['component']}: {str(p.get('error') or 'no geometry')[:200]}"
+                             for p in source_problems[:4]))
+        if unresolved:
+            parts.append(f"{len(unresolved)} mate(s) unresolved: " + "; ".join(
+                f"{m.get('id')}: {str(m.get('reason') or 'references did not resolve')[:200]}"
+                for m in unresolved[:4]))
+        msg = (f"the mate solve converged (max residual {worst_res:.3g}, tolerance "
+               f"{float(rb.get('tolerance') or 0.0):.3g}) but the assembly is incomplete: "
+               + " | ".join(parts or ["an authored assembly feature failed to rebuild"])
+               + ". Fix the component sources (or re-point them with asm_edit_component "
+               "source), then re-solve.")
+        reason = "component_rebuild_failed" if source_problems else "mate_unresolved"
+        if unresolved and not source_problems:
+            worst_mate = unresolved[0].get("id")
     blockers = [{"id": m.get("id"), "type": m.get("type"), "status": m.get("status"),
                  "residual": float(m.get("residual") or 0.0), "reason": m.get("reason")}
                 for m in mates if m.get("status") in ("unresolved", "conflicting", "unsatisfied")]
-    # A component whose source failed to build is not placed; mates on it are unresolved.
-    source_problems = [{"component": c.get("id"), "error": c.get("error")}
-                       for c in (rb.get("components") or [])
-                       if isinstance(c, dict) and c.get("ok") is False]
-    return {"converged": converged, "worst_mate": worst_mate,
+    drift = [{"id": m.get("id"), "refs": m["reference_drift"]} for m in mates
+             if m.get("reference_drift")]
+    review = [m.get("id") for m in mates if m.get("needs_review")]
+    extra = {}
+    if drift:
+        # Accepted: the referenced face only drifted (a blend trimmed it); the solve
+        # stores its current fingerprint.
+        extra["reference_drift"] = drift[:16]
+    if review:
+        extra["needs_review"] = review
+    return {**extra, "converged": converged, "complete": complete, "worst_mate": worst_mate,
             "worst_residual": worst_res, "tolerance": rb.get("tolerance"),
             "mates_over_defined": over, "worst": worst, "mate_total": len(mates),
             "mate_omitted": len(mates) - len(worst), "message": msg, "reason": reason,
             "blocking_mates": blockers, "source_problems": source_problems}
+
+_DOF_NOTE = ("residual_dof = motions still free with every driven angle held at its value "
+             "(0 = fully placed); driven_dof = angle mates carrying an axis line, each a "
+             "joint simulate_motion can drive; dof = residual_dof + driven_dof")
+
+
+def _dof_fields(rebuild: dict) -> dict:
+    """dof, residual_dof and driven_dof from a mate solve, with the same fields from the
+    first mate on: the engine adds residual_dof only once a line-carrying angle mate exists,
+    so a reply without it left `dof` to mean two different things."""
+    dof = rebuild.get("dof")
+    if not isinstance(dof, int):
+        return {"dof": dof}
+    residual = rebuild.get("residual_dof", dof)
+    return {"dof": dof, "residual_dof": residual, "driven_dof": dof - residual,
+            "dof_note": _DOF_NOTE}
+
 
 def component_source_base(doc_id: Optional[str]) -> Optional[str]:
     """The folder the engine resolves relative component sources against.
@@ -917,22 +967,50 @@ def _count(value) -> int:
     return len(value) if isinstance(value, list) else int(value) if isinstance(value, int) else 0
 
 
+def _hit_rows(frame: dict) -> list:
+    """A frame's collision_detail as compact rows: component ids plus the overlap volume
+    (mm^3) of an overlap, or the measured distance (mm) of a below-minimum clearance."""
+    rows = []
+    for hit in frame.get("collision_detail") or []:
+        if not isinstance(hit, dict):
+            continue
+        row = {"a": hit.get("component_a"), "b": hit.get("component_b")}
+        if isinstance(hit.get("overlap_volume_mm3"), (int, float)):
+            row["overlap_mm3"] = hit["overlap_volume_mm3"]
+        elif isinstance(hit.get("distance"), (int, float)):
+            row["distance_mm"] = hit["distance"]
+        rows.append(row)
+    return rows
+
+
 def _motion_digest(out: dict, reason: str) -> dict:
     """`out` with its per-frame trajectory replaced by a digest that stays small at any size.
 
     * frame_rows — one compact row per frame (status, residual, interference, counts), so
-      EVERY frame's outcome is still inspectable;
+      EVERY frame's outcome is still inspectable; a colliding frame also lists every
+      colliding pair (`hits`: component ids with overlap_mm3 or distance_mm);
     * worst_frames — the frames that matter (not converged, colliding, worst residual) in full
       except for their body poses;
     * per_component — each moving component's max translation, max rotation, path length and
       first/last pose relative to frame 0; components that never move are listed apart."""
     trajectory = out["trajectory"]
-    rows = [{"i": fr.get("i"), "value": fr.get("value"), "converged": fr.get("converged"),
-             "max_residual": fr.get("max_residual"), "interference": fr.get("interference"),
-             "interference_complete": fr.get("interference_complete"),
-             "collisions": _count(fr.get("collision_detail") or fr.get("collisions")),
-             "pair_failures": _count(fr.get("pair_failures")),
-             "geometry_failures": _count(fr.get("geometry_failures"))} for fr in trajectory]
+    rows = []
+    for fr in trajectory:
+        row = {"i": fr.get("i")}
+        if "value" in fr:
+            row["value"] = fr["value"]
+        else:
+            row["driver_values"] = fr.get("driver_values")
+        row.update({"converged": fr.get("converged"), "max_residual": fr.get("max_residual"),
+                    "interference": fr.get("interference"),
+                    "interference_complete": fr.get("interference_complete"),
+                    "collisions": _count(fr.get("collision_detail") or fr.get("collisions")),
+                    "pair_failures": _count(fr.get("pair_failures")),
+                    "geometry_failures": _count(fr.get("geometry_failures"))})
+        hits = _hit_rows(fr)
+        if hits:
+            row["hits"] = hits
+        rows.append(row)
     why: dict = {}
 
     def flag(pos: int, label: str) -> None:
@@ -982,9 +1060,6 @@ def _motion_digest(out: dict, reason: str) -> dict:
                               "max_rotation_deg": max_turn, "path_length_mm": path,
                               "first_transform": seq[0], "last_transform": seq[-1]}
     shaped = {k: v for k, v in out.items() if k != "trajectory"}
-    pose_check = shaped.get("pose_check")
-    if isinstance(pose_check, dict) and "frames" in pose_check:
-        shaped["pose_check"] = {k: v for k, v in pose_check.items() if k != "frames"}
     dynamics = shaped.get("dynamics")
     if isinstance(dynamics, dict) and isinstance(dynamics.get("frames"), list):
         shaped["dynamics"] = {**{k: v for k, v in dynamics.items() if k != "frames"},
@@ -992,6 +1067,7 @@ def _motion_digest(out: dict, reason: str) -> dict:
     shaped["trajectory_mode"] = "digest"
     shaped["trajectory_digest"] = {
         "frames": len(trajectory), "reason": reason, "frame_rows": rows,
+        "component_names": {cid: name for cid, name in sorted(names.items())},
         "worst_frames": worst, "per_component": per_component,
         "static_components": sorted(static),
         "full": "re-run with detail='full' for every frame's body poses, or sweep a "
@@ -999,8 +1075,43 @@ def _motion_digest(out: dict, reason: str) -> dict:
     return shaped
 
 
+def _key_motion_output(out: dict) -> None:
+    """Make the tool reply self-consistent, in place, before it is shaped.
+
+    * The top-level pose_check repeated every frame's own pose_check block; it keeps its
+      verdict and names the failed frames instead (trajectory[i].pose_check has the detail).
+    * The first collision is named by every driver's value (first_collision_values).
+    * With several drivers the first driver's scalar (frame `value`, top-level `mate_id`,
+      `driver` bounds, first_collision_value) read as the sweep's value — a held joint listed
+      first looked like a constant sweep — so those are dropped for driver_values/drivers."""
+    trajectory = out.get("trajectory") or []
+    pose_check = out.get("pose_check")
+    if isinstance(pose_check, dict) and isinstance(pose_check.get("frames"), list):
+        compact = {k: v for k, v in pose_check.items() if k != "frames"}
+        compact["failed_frames"] = [f.get("i") for f in pose_check["frames"]
+                                    if isinstance(f, dict) and f.get("ok") is False]
+        out["pose_check"] = compact
+    interference = out.get("interference")
+    if isinstance(interference, dict) and "first_collision_step" in interference:
+        step = interference.get("first_collision_step")
+        frame = next((f for f in trajectory if step is not None and f.get("i") == step), None)
+        interference["first_collision_values"] = (
+            dict(frame.get("driver_values") or {}) if frame else None)
+    if len(out.get("drivers") or []) <= 1:
+        return
+    for frame in trajectory:
+        frame.pop("value", None)
+    out.pop("mate_id", None)
+    if isinstance(interference, dict):
+        interference.pop("first_collision_value", None)
+    driver = out.get("driver")
+    if isinstance(driver, dict):
+        out["driver"] = {k: driver[k] for k in ("steps", "samples", "loop") if k in driver}
+
+
 def _shape_motion_output(out: dict, detail: str) -> dict:
     """Apply simulate_motion's `detail` mode to a sweep result (see _motion_digest)."""
+    _key_motion_output(out)
     trajectory = out.get("trajectory")
     shaped = out
     if isinstance(trajectory, list) and trajectory:
@@ -1100,6 +1211,14 @@ def simulate_motion(mate_id: Optional[str] = None, start: Optional[float] = None
               cannot define a pivot and is refused as driver_axis_line_unresolved.
     start,stop : the value range to sweep (in the mate's unit — deg or mm). Omit `start` to
               begin at the mate's current value. `stop` is required.
+              ANGLE SIGN: an angle mate's value is the signed rotation of its SECOND
+              reference (b) relative to its first (a) about the hinge axis, right-hand
+              rule: with the thumb along the axis, a larger value turns b the way the
+              fingers curl. The axis is value.axis as authored (a's local frame); a
+              derived axis (concentric/hinge pin, third ref) takes the sign whose
+              local-frame dot product with (5,2,1) is positive, so a pin along a's
+              local X, Y or Z axis points along +X, +Y or +Z. Example: hinge axis +Y,
+              value +30 swings b's +X end toward -Z. Values fold into (-180, 180].
     drivers : optional nonempty list [{mate_id, start, stop}, ...] INSTEAD of
               mate_id/start/stop (passing both is an error). Each row requires a
               unique, active angle/distance mate ID and finite numeric bounds (degrees
@@ -1126,10 +1245,13 @@ def simulate_motion(mate_id: Optional[str] = None, start: Optional[float] = None
               The digest
               (`trajectory_digest`, `trajectory_mode:"digest"`, no `trajectory`) holds one
               status row per frame (frame_rows: converged, residual, interference,
-              collision count), the worst frames with their collision detail, and each
-              moving component's max translation/rotation, path length and first/last pose
-              (per_component); `dynamics.frames` is dropped to its summaries. Every frame's
-              outcome stays inspectable in frame_rows; only the per-frame poses are omitted.
+              collision count, and for every colliding frame `hits`:
+              [{a, b, overlap_mm3 | distance_mm}] with component ids named once in
+              component_names), the worst frames with their full collision detail, and
+              each moving component's max translation/rotation, path length and
+              first/last pose (per_component); `dynamics.frames` is dropped to its
+              summaries. Every frame's outcome and colliding pairs stay inspectable in
+              frame_rows; only the per-frame poses are omitted.
 
     Returns {ok, doc_id, mate_id, driver:{type,unit,start,stop,steps,samples},
              drivers:[{mate_id,type,unit,start,stop,steps}],
@@ -1139,14 +1261,29 @@ def simulate_motion(mate_id: Optional[str] = None, start: Optional[float] = None
                           collision_detail,interference,interference_complete,
                           pairs_checked,pairs_reused,pair_failures,geometry_failures}],
              trajectory_mode, interference:{checked,complete,frames_checked,pair_failures,
-                           geometry_failures,first_collision_step,
-                           first_collision_value,detail},
-             summary, pose_check, reference_bodies, reference_transforms}.
-    mate_id, driver and frame.value describe the first driver for compatibility.
+                           geometry_failures,first_collision_step,first_collision_value,
+                           first_collision_values:{mate_id:value},detail},
+             summary, pose_check:{ok,failed_frames}, reference_bodies,
+             reference_transforms}.
+    With ONE driver, mate_id, driver, frame.value and first_collision_value name it.
+    With SEVERAL drivers those first-driver scalars are omitted (a held joint listed
+    first would read as a constant): read frame.driver_values, drivers[] and
+    interference.first_collision_values, all keyed by mate_id; `driver` keeps only
+    steps/samples/loop.
     Every body transform is world 4x4 (row-major 16); reference_transforms are
     already row-major and are not transposed. Frame pose_check validates each
-    driven body's relative motion against its hinge line; top-level pose_check
-    aggregates those frames. Failed poses make ok=false and skip that frame's check.
+    driven body's relative motion against its hinge line; top-level pose_check is
+    the verdict over all frames plus the failed frame indices (the per-frame blocks
+    are not repeated). Failed poses make ok=false and skip that frame's check.
+    Frame tolerance is the solver's convergence threshold for THAT frame:
+    1e-9 x max(1, L/100 mm), capped at 1e-6, where L is the largest coordinate
+    magnitude the solve touches (component positions and mate points). It changes
+    between frames as parts move away from or toward the origin (1.565e-9 = L of
+    156.5 mm). A frame is converged when every mate's residual (mm for position rows,
+    radians for angle rows) is <= that frame's tolerance and pose_check passes, so a
+    residual of 1.54e-9 against 1.55e-9 is converged; max_residual is the largest one.
+    Frame residual_dof is the motion left free with every driven angle held; dof adds
+    one per angle mate carrying an axis line (asm_mate's dof_note).
     collision_detail contains all known overlap/unsafe-clearance pairs for that
     frame, with stable component_a/component_b, overlap_volume_mm3 for overlaps,
     or distance (mm) and warning="below min clearance" for clearance hits.
@@ -1957,69 +2094,45 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         transform features) also works — but only an assembly gives you mates, motion
         (simulate_motion) and per-component BOM identity.
 
-        ONE DESIGN IS ONE DOCUMENT, exactly as for new_part: an assembly of that name that
-        is already open is RESUMED, and so is the assembly this one is the next VERSION of
-        ("motor_mount_v2" while "motor_mount" is open with components). Iterating by
-        bumping the name gives the user a duplicate tab, a duplicate file, a duplicate PLM
-        item and a "Recover unsaved parts?" row per round; the versions of one design live
-        in its history (plm_timeline / plm_rollback). Reuse the name the reply hands back.
-        A resumed assembly reports `reused: true` and its `component_count` — it still holds
-        the components it had; add to them, don't re-add them.
+        An assembly of EXACTLY this name that is already open is RESUMED, as for
+        new_part: retries and respawned workers asking for the same name land on one
+        document. A resumed assembly reports `reused: true` and its `component_count` — it
+        still holds the components it had; add to them, don't re-add them. Any OTHER name
+        is a new document under exactly that name: "motor_mount_v2" while "motor_mount" is
+        open creates "motor_mount_v2" (the user asked for a new file), and the reply's
+        `earlier_version` names the open "motor_mount" so a revision you meant to make in
+        place can go there instead (its history: plm_timeline / plm_rollback).
 
-        `fresh=True` is the ONLY way to get a separate EMPTY assembly while one of that name
-        (or version series) is open: it skips both resumes and the engine numbers the new
-        document if the name is taken. Use it for a deliberately separate assembly, not to
-        iterate on the same design.
+        `fresh=True` forces a separate EMPTY assembly even when one of that exact name is
+        open; the engine numbers the new document if the name is taken.
         """
         try:
             docs = _resumable_docs()
-            series = (None if fresh else
-                      _pick_best_doc(_docs_in_version_series(docs, name, kind="assembly")))
-            if series is not None:
-                did = series["doc_id"]
-                _CUR["doc_id"] = did
-                claim_process_doc(did)
-                actual = series.get("name") or name
-                count = series.get("component_count")
-                return _dumps({
-                    "ok": True, "doc_id": did, "name": actual, "kind": "assembly",
-                    "revision": series.get("revision", 0),
-                    "reused": True, "resumed": True, "resumed_by": "version_series",
-                    "version_series": _version_series_base(name),
-                    "requested_name": name,
-                    "component_count": count,
-                    "note": f'"{name}" is the next VERSION of the open assembly '
-                            f'"{actual}" (doc_id={did}), not a separate assembly — '
-                            f"resumed it ({_components_phrase(count)}) so the design stays "
-                            f"ONE document with ONE version history (plm_timeline / "
-                            f'plm_rollback). Edit it in place and keep calling it "{actual}"; '
-                            f"call new_assembly(name, fresh=True) only for a deliberately "
-                            f"separate empty assembly."})
-            # resume_if_open makes the engine decide check-and-mint under its mint lock,
-            # so two callers racing on one name get one document (the same contract
-            # new_part relies on — see cad_doc_tools.new_part and core/doc/session.cpp).
-            # Verbatim when an assembly of that exact name is already open — that is the
-            # engine's resume_if_open match and it keys on the name as given, so stripping
-            # the token would miss it and mint a duplicate (same guard as new_part).
-            exact_open = [e for e in _docs_named(docs, name)
-                          if (e.get("kind") or "part") == "assembly"]
-            mint_name = name if (exact_open and not fresh) else _strip_version_suffix(name)
-            r = cb.call("doc_new", {"kind": "assembly", "name": mint_name,
+            # Only the exact name resumes (the engine's resume_if_open, decided under its
+            # mint lock). A version-bumped name is a new document: the user asked for it.
+            earlier = (None if fresh else
+                       _pick_best_doc(_docs_in_version_series(docs, name, kind="assembly")))
+            r = cb.call("doc_new", {"kind": "assembly", "name": name,
                                     "resume_if_open": not fresh, **_doc_new_scope()})
             did = r.get("doc_id")
             _CUR["doc_id"] = did
             claim_process_doc(did)
             # doc_new UNIQUIFIES a colliding name; report what the document is really
             # called, never the ask, or every later name-based lookup repeats the lie.
-            actual = r.get("name") or mint_name
+            actual = r.get("name") or name
             out = {"ok": True, "doc_id": did, "name": actual,
                    "kind": "assembly", "revision": r.get("revision", 0)}
-            if not r.get("reused") and mint_name != name:
-                out["requested_name"] = name
+            if earlier is not None and not r.get("reused"):
+                count = earlier.get("component_count")
+                out["earlier_version"] = {"doc_id": earlier["doc_id"],
+                                          "name": earlier.get("name"),
+                                          "component_count": count}
                 out["note"] = (
-                    f'dropped the version token from "{name}" because revisions are '
-                    f'tracked in PLM (plm_checkpoint / plm_timeline); this assembly was '
-                    f'minted as "{actual}", so keep calling it "{actual}" from now on')
+                    f'created "{actual}" as a NEW, EMPTY assembly alongside the open '
+                    f'"{earlier.get("name")}" (doc_id={earlier["doc_id"]}, '
+                    f"{_components_phrase(count)}). If you meant to revise that design "
+                    f"rather than start a new file, close this one and edit "
+                    f'"{earlier.get("name")}" in place (plm_timeline keeps its history).')
             if fresh:
                 out["fresh"] = True
                 if actual != name:
@@ -2046,10 +2159,65 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
 
 
 
+    _PLACEMENT_NOTE = (
+        "placed by transform — derive at/rotate from measured references "
+        "(fit_cylinder_axis / measure_between) or add an asm_mate, then verify "
+        "with check_interference + measure_between before exporting")
+    _BATCH_KEYS = {"path", "name", "fixed", "at", "rotate", "angle"}
+
+    def _insert_op(path, name, fixed, at, rotate, angle, label: str):
+        """(asm_insert_component op, has_transform) or a refusal dict for a missing file."""
+        if not isinstance(path, str) or not path:
+            raise ValueError(f"asm_add_component: {label} needs a nonempty path.")
+        transform = _component_pose(at, rotate, angle)
+        candidates = _input_component_candidates(path)
+        p = next((c for c in candidates if os.path.exists(c)), None)
+        if p is None:
+            return {"ok": False,
+                    "error": f"no such file: {path!r} (tried: "
+                             f"{', '.join(candidates)}). A relative path is "
+                             "project-root relative; pass the path save_part "
+                             "reported, or an absolute path.",
+                    "tried": candidates}
+        op: dict = {"op": "asm_insert_component", "source": {"path": p}}
+        if name:
+            op["name"] = name
+        if fixed is not None:
+            op["fixed"] = bool(fixed)
+        if transform is not None:
+            # row-major 4x4: rotation about `rotate` by `angle` deg, then translate `at`.
+            # Same helper add_features' asm_edit_component re-pose path uses, so an
+            # insert pose and a later re-pose can never disagree on the convention.
+            op["transform"] = transform
+        return op, transform is not None
+
+    def _insert_components(d: str, rows: list) -> tuple:
+        """Apply the insert ops in ONE atomic batch; return (rows out, component count)."""
+        r = cb.call("doc_apply_ops", {"doc_id": d, "with_tess": False,
+                                      "ops": [op for op, _ in rows]})
+        id_map = r.get("id_map") or {}
+        comps = _asm_components(d)
+        placed = []
+        for i, (_op, moved) in enumerate(rows):
+            kid = id_map.get(f"${i}")
+            me = next((c for c in comps if c.get("id") == kid), {})
+            # Placement provenance: a raw at/rotate pose is only as good as the measurement
+            # behind it, so it is stamped "transform" and stays unverified until
+            # check_interference runs. An identity insert is "origin" (nothing was asserted
+            # about where it sits); asm_mate/solve_mates upgrade either to "mate".
+            note_placement_source(d, kid, "transform" if moved else "origin")
+            placed.append({"component": kid, "name": me.get("name"), "fixed": me.get("fixed"),
+                           "placement_source": placement_source_of(d, kid)})
+        _publish_current(d)
+        _autosave(d)
+        return placed, len(comps)
+
     @mcp.tool()
-    def asm_add_component(path: str, name: Optional[str] = None, fixed: Optional[bool] = None,
+    def asm_add_component(path: Optional[str] = None, name: Optional[str] = None,
+                          fixed: Optional[bool] = None,
                           at: Optional[list] = None, rotate: Optional[list] = None,
-                          angle: float = 0.0, doc_id: Optional[str] = None) -> str:
+                          angle: float = 0.0, doc_id: Optional[str] = None,
+                          components: Optional[list[dict]] = None) -> str:
         """Insert a saved part file into the current assembly as a component.
 
         path  : the part file to place (.step+ preferred — editable; plain STEP accepted).
@@ -2092,51 +2260,53 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         features really are coaxial/seated where you intended). A transform-placed component
         that nothing has re-checked since the last mutation makes save_part/export_part
         report `placement_unverified`. Never position a part by editing STEP/JSONL text.
+
+        BATCH: components=[{path, name?, fixed?, at?, rotate?, angle?}, ...] inserts
+        several components in ONE atomic call (same keys and meaning as above; pass it
+        INSTEAD of path/name/fixed/at/rotate/angle). Every path is checked before
+        anything is inserted. Returns {ok, doc_id, component_count, components:
+        [{component, name, fixed, placement_source}]} in request order, with one
+        placement_note when any row was placed by transform.
         """
         try:
             d = _doc(doc_id)
-            transform = _component_pose(at, rotate, angle)
-            candidates = _input_component_candidates(path)
-            p = next((c for c in candidates if os.path.exists(c)), None)
-            if p is None:
-                return _dumps({"ok": False,
-                               "error": f"no such file: {path!r} (tried: "
-                                        f"{', '.join(candidates)}). A relative path is "
-                                        "project-root relative; pass the path save_part "
-                                        "reported, or an absolute path.",
-                               "tried": candidates})
-            op: dict = {"op": "asm_insert_component", "source": {"path": p}}
-            if name:
-                op["name"] = name
-            if fixed is not None:
-                op["fixed"] = bool(fixed)
-            if transform is not None:
-                # row-major 4x4: rotation about `rotate` by `angle` deg, then translate `at`.
-                # Same helper add_features' asm_edit_component re-pose path uses, so an
-                # insert pose and a later re-pose can never disagree on the convention.
-                op["transform"] = transform
-            r = cb.call("doc_apply_ops", {"doc_id": d,
-                                          "with_tess": False, "ops": [op]})
-            kid = (r.get("id_map") or {}).get("$0")
-            comps = _asm_components(d)
-            me = next((c for c in comps if c.get("id") == kid), {})
-            # Placement provenance: a raw at/rotate pose is only as good as the measurement
-            # behind it, so it is stamped "transform" and stays unverified until
-            # check_interference runs. An identity insert is "origin" (nothing was asserted
-            # about where it sits); asm_mate/solve_mates upgrade either to "mate".
-            src = "transform" if transform is not None else "origin"
-            note_placement_source(d, kid, src)
-            _publish_current(d)
-            _autosave(d)
-            out = {"ok": True, "doc_id": d, "component": kid,
-                   "name": me.get("name"), "fixed": me.get("fixed"),
-                   "component_count": len(comps),
-                   "placement_source": placement_source_of(d, kid)}
-            if src == "transform":
-                out["placement_note"] = (
-                    "placed by transform — derive at/rotate from measured references "
-                    "(fit_cylinder_axis / measure_between) or add an asm_mate, then verify "
-                    "with check_interference + measure_between before exporting")
+            if components is None:
+                built = _insert_op(path, name, fixed, at, rotate, angle, "the call")
+                if isinstance(built, dict):
+                    return _dumps(built)
+                placed, count = _insert_components(d, [built])
+                out = {"ok": True, "doc_id": d, **placed[0], "component_count": count}
+                if built[1]:
+                    out["placement_note"] = _PLACEMENT_NOTE
+                return _dumps(out)
+            if (path is not None or name is not None or fixed is not None or at is not None
+                    or rotate is not None or angle):
+                raise ValueError(
+                    "asm_add_component: pass EITHER components=[...] OR path/name/fixed/at/"
+                    "rotate/angle for one component — not both.")
+            if not isinstance(components, list) or not components:
+                raise ValueError("asm_add_component: components must be a nonempty list.")
+            rows = []
+            for i, row in enumerate(components):
+                label = f"components[{i}]"
+                if not isinstance(row, dict):
+                    raise ValueError(f"asm_add_component: {label} must be an object.")
+                unknown = sorted(set(row) - _BATCH_KEYS)
+                if unknown:
+                    raise ValueError(f"asm_add_component: {label} has unknown key(s) {unknown}; "
+                                     f"it takes {sorted(_BATCH_KEYS)}.")
+                built = _insert_op(row.get("path"), row.get("name"), row.get("fixed"),
+                                   row.get("at"), row.get("rotate"), row.get("angle", 0.0),
+                                   label)
+                if isinstance(built, dict):
+                    return _dumps({**built, "index": i,
+                                   "note": "nothing was inserted; fix this path and resend "
+                                           "the whole batch"})
+                rows.append(built)
+            placed, count = _insert_components(d, rows)
+            out = {"ok": True, "doc_id": d, "component_count": count, "components": placed}
+            if any(moved for _op, moved in rows):
+                out["placement_note"] = _PLACEMENT_NOTE
             return _dumps(out)
         except Exception as e:  # noqa: BLE001
             return _err(e)
@@ -2188,7 +2358,7 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def asm_mate(mate_type: str, a: Union[dict, str, list], b: Union[dict, str, list],
                  value: Optional[Union[float, dict]] = None,
-                 align: str = "aligned", solve: bool = True,
+                 align: Optional[str] = None, solve: bool = True,
                  doc_id: Optional[str] = None,
                  extra: Optional[list] = None) -> str:
         """Add a MATE between components of the current assembly (and solve it).
@@ -2253,7 +2423,12 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                     its component's source part.
         extra     : further operands in the same forms, for the types above that take them
                     (width, symmetric, hinge, angle). The count must match the type.
-        align     : "aligned" or "anti". For planar coincident, aligned puts outward
+        align     : "aligned" or "anti"; omit it to let the engine choose. A concentric
+                    (or axis-to-axis coincident) mate without `align` takes the branch
+                    nearest the components' current poses, so a boss seated in a hole
+                    stays upright whichever way the two cylinders were modelled; the reply
+                    reports `align` and `align_chosen`, and asm_edit_mate(align=...) flips
+                    it. Other types default to "aligned". For planar coincident, aligned puts outward
                     normals opposite and anti puts them in the same direction; for
                     parallel, aligned means same and anti opposite. Planar distance
                     uses normal·(point_b - point_a) = sign*value, with sign +1 for
@@ -2282,6 +2457,10 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         A committed mate with a successful individual status returns ok=true even if
         other mates prevent network convergence. Inspect network_converged and
         blocking_mates, fix the existing network, and do not retry mate creation.
+        Every solved reply carries dof, residual_dof and driven_dof (dof_note): residual_dof
+        is the motion still free with every driven angle held (0 = fully placed),
+        driven_dof counts angle mates with an axis line (drivable joints), and
+        dof = residual_dof + driven_dof.
         """
         try:
             d = _doc(doc_id)
@@ -2296,7 +2475,7 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
             if not isinstance(extra_raw, list):
                 raise ValueError("asm_mate: extra must be a list of operands, e.g. "
                                  "[{'component': 'k3', 'query': {'of':'face','side':'top'}}].")
-            if align not in ("aligned", "anti"):
+            if align not in (None, "aligned", "anti"):
                 raise ValueError(f"asm_mate: align must be 'aligned' or 'anti', got {align!r}.")
             kind = _check_mate_request(mate_type, value, 2 + len(extra_raw))
             # LIVE-DIALECT (run-97813015264134 pattern): a model can send `a`/`b` as a
@@ -2316,8 +2495,9 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                 if "error" in resolved:
                     return _dumps({"ok": False, **resolved})
                 refs.append(resolved["ref"])
-            mate: dict = {"type": kind, "align": align, "suppressed": False,
-                          "refs": refs}
+            mate: dict = {"type": kind, "suppressed": False, "refs": refs}
+            if align is not None:
+                mate["align"] = align
             if value is not None:
                 mate["value"] = dict(value) if isinstance(value, dict) else {"value": float(value)}
                 if (kind in ("angle", "hinge") and isinstance(value, dict)
@@ -2346,10 +2526,19 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
             # Both mated components now owe their pose to the solver, not to a raw transform.
             for ref in refs:
                 note_placement_source(d, ref.get("component"), "mate")
+            committed = next((m for m in ((r.get("tree") or {}).get("mates") or [])
+                              if isinstance(m, dict) and m.get("id") == mate_id), None)
+            mate["align"] = (committed or {}).get("align") or align or "aligned"
             out: dict = {"ok": True, "doc_id": d, "mate": mate_id, "mate_id": mate_id,
-                         "mate_status": None, "type": kind,
+                         "mate_status": None, "type": kind, "align": mate["align"],
                          "placement_source": {ref["component"]: placement_source_of(
                              d, ref["component"]) for ref in refs}}
+            if align is None and kind in ("concentric", "coincident") and committed:
+                other = "anti" if mate["align"] == "aligned" else "aligned"
+                out["align_chosen"] = (
+                    f'engine default "{mate["align"]}": for two axes, the branch nearest the '
+                    f"current poses (no part turned over); flip with add_features("
+                    f'[{{"op":"asm_edit_mate","id":"{mate_id}","align":"{other}"}}])')
             if solve:
                 sr = cb.call("doc_solve_mates", {"doc_id": d})
                 rb = sr.get("rebuild") or {}
@@ -2357,6 +2546,9 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                 rep = _solve_report(rb, mate_id)
                 out["converged"] = rep["converged"]
                 out["network_converged"] = rep["converged"]
+                out["complete"] = rep["complete"]
+                if rep["source_problems"]:
+                    out["source_problems"] = rep["source_problems"]
                 out["blocking_mates"] = rep["blocking_mates"]
                 out["mate_residuals"] = rep["worst"]
                 out["mate_residual_total"] = rep["mate_total"]
@@ -2368,10 +2560,8 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                     _mate_branch(mate, sr.get("tree") or {}, rep["converged"])
                     if new_status and new_status.get("status") != "unresolved"
                     else {"available": False})
-                out["dof"] = rb.get("dof")
-                if "residual_dof" in rb:
-                    out["residual_dof"] = rb["residual_dof"]
-                if not rep["converged"]:
+                out.update(_dof_fields(rb))
+                if not rep["converged"] or not rep["complete"]:
                     out["solve_error"] = rep["message"]
                     out["worst_mate"] = rep["worst_mate"]
                     out["note"] = "Mate created — do not retry creation; fix or suppress the blocking mates and re-solve."
@@ -2448,10 +2638,16 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         near their authored poses in that case — the solver will not scatter an assembly it
         cannot solve — so fix or suppress the named mate and call again.
 
+        `converged` is the mate solve's verdict alone. A component that failed to rebuild
+        (and a mate unresolved only because it references one) leaves `converged` true and
+        sets `complete` false; ok=False then carries reason="component_rebuild_failed" and
+        the failing components in `source_problems`. Fix or re-point those sources.
+
         `source_status` captures the live source fingerprint match before the solve
         refreshes it: current, stale, or not_built; its `sources` lists only changed or
         open-and-unsaved component sources (`sources_total` counts all). `source_states` identifies changed,
         missing, or independently live-unsaved sources; `source_problems` lists failures.
+        dof/residual_dof/driven_dof are as asm_mate reports them (dof_note).
         """
         try:
             d = _doc(doc_id)
@@ -2467,14 +2663,13 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
             _publish_current(d)
             rb = r.get("rebuild") or {}
             rep = _solve_report(rb)
-            out = {"ok": rep["converged"], "doc_id": d, "revision": r.get("revision"),
-                   "status": rb.get("doc_status"), "converged": rep["converged"],
-                   "dof": rb.get("dof"), "over_defined": rep["mates_over_defined"],
+            out = {"ok": rep["converged"] and rep["complete"], "doc_id": d,
+                   "revision": r.get("revision"), "status": rb.get("doc_status"),
+                   "converged": rep["converged"], "complete": rep["complete"],
+                   **_dof_fields(rb), "over_defined": rep["mates_over_defined"],
                    "max_residual": rep["worst_residual"], "tolerance": rep["tolerance"],
                    "mate_residuals": rep["worst"], "mate_residual_total": rep["mate_total"],
                    "mate_residual_omitted": rep["mate_omitted"]}
-            if "residual_dof" in rb:
-                out["residual_dof"] = rb["residual_dof"]
             if rep["source_problems"]:
                 out["source_problems"] = rep["source_problems"]
             # Every component's current+cached fingerprints made this reply ~70 KB on a large
@@ -2487,7 +2682,7 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
             states = source_states(d, _asm_components(d), source_status)
             if states:
                 out["source_states"] = states
-            if not rep["converged"]:
+            if not rep["converged"] or not rep["complete"]:
                 out["error"] = rep["message"]
                 out["worst_mate"] = rep["worst_mate"]
                 if rep["reason"]:

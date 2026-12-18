@@ -4,9 +4,27 @@
 #include "ecad/autoroute.h"
 #include "ecad/drc.h"
 #include "ecad/schema.h"
+#include "ecad/session.h"
+#include "ecad/zonefill.h"
 
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 #include <nlohmann/json.hpp>
 #include <doctest/doctest.h>
@@ -112,7 +130,184 @@ json apply_route(const json& board, const json& res) {
     return routed;
 }
 
+// CPU seconds this thread has used: a time bound that other load on the machine does not
+// break.
+double thread_cpu_s() {
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user);
+    auto secs = [](const FILETIME& t) {
+        return (double)(((unsigned long long)t.dwHighDateTime << 32) | t.dwLowDateTime) / 1e7;
+    };
+    return secs(kernel) + secs(user);
+#else
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+#endif
+}
+
+// The LED demo board an agent placed in the hosted app: ESP32-C3 module, USB-C with ESD
+// protection, buck and LDO, a level shifter and four LED arm connectors on 28 x 28 mm, two
+// layers, GND pours on both. One capacitor that sat on three other parts was moved aside.
+json led_board() {
+    std::ifstream f(std::string(CHUDWARE_TEST_DATA_DIR) + "/autoroute_led_board.json");
+    REQUIRE_MESSAGE(f.good(), "autoroute_led_board.json not found at CHUDWARE_TEST_DATA_DIR");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return json::parse(ss.str());
+}
+
+json led_board_opts() {
+    // what the agent asked for on this board
+    return json{{"pitch", 0.2}, {"min_clearance", 0.2}, {"ripup_passes", 4},
+                {"time_budget_s", 300}};
+}
+
+std::vector<json> drc_errors(const json& board) {
+    std::vector<json> out;
+    for (const auto& v : run_drc(board))
+        if (v.value("severity", std::string()) == "error") out.push_back(v);
+    return out;
+}
+
 }  // namespace
+
+TEST_CASE("autoroute: the LED demo board routes within its CPU bound, DRC clean") {
+    const json b = led_board();
+    const double t0 = thread_cpu_s();
+    const json res = autoroute(b, led_board_opts());
+    const double cpu = thread_cpu_s() - t0;
+    const json& rep = res["report"];
+    INFO(rep.dump());
+    CHECK_MESSAGE(cpu < 15.0, "autoroute took " << cpu << " s of CPU");
+    CHECK_FALSE(rep["timed_out"].get<bool>());
+    CHECK(rep["pour_stitches"].get<int>() > 0);
+    const double before = rep["airwires_before"].get<double>();
+    const double after = rep["airwires_after"].get<double>();
+    CHECK_MESSAGE(after <= 0.1 * before, after << " of " << before << " connections left open");
+
+    // every net left open says why
+    std::set<std::string> explained;
+    const std::set<std::string> codes{"pad_unreachable", "blocked", "congested", "time_budget",
+                                      "placement"};
+    for (const auto& d : rep["failed_detail"]) {
+        CHECK_FALSE(d.value("reason", std::string()).empty());
+        CHECK(codes.count(d.value("code", std::string())) == 1);
+        explained.insert(d["net"].get<std::string>());
+    }
+    for (const auto& n : rep["failed"]) CHECK(explained.count(n.get<std::string>()) == 1);
+
+    // what it routed is legal
+    const json routed = chudware::ecad::fill_zones(apply_route(b, res));
+    const auto errors = drc_errors(routed);
+    CHECK_MESSAGE(errors.empty(), json(errors).dump());
+}
+
+TEST_CASE("autoroute: a pour net is stitched to its pour, not routed pad to pad") {
+    json b = chudware::ecad::schema::new_board("pour");
+    b["outline"] = rect_outline(30.0, 20.0);
+    b["nets"].push_back(json{{"name", "GND"}, {"class", "default"}});
+    b["nets"].push_back(json{{"name", "SIG"}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("U1", 6.0, 10.0, json::array({smd_pad("g1", 0.0, -1.0, "GND", 1.0, 1.0),
+                                         smd_pad("s1", 0.0, 1.0, "SIG", 1.0, 1.0)})),
+        fp("U2", 24.0, 10.0, json::array({smd_pad("g2", 0.0, -1.0, "GND", 1.0, 1.0),
+                                          smd_pad("s2", 0.0, 1.0, "SIG", 1.0, 1.0)})),
+    });
+    // a GND pour over the whole back
+    b["zones"] = json::array({json{{"id", "z1"},
+                                   {"net", "GND"},
+                                   {"layer", "B.Cu"},
+                                   {"clearance", 0.3},
+                                   {"polygon", json::array({json::array({0.5, 0.5}),
+                                                            json::array({29.5, 0.5}),
+                                                            json::array({29.5, 19.5}),
+                                                            json::array({0.5, 19.5})})}}});
+    const json res = autoroute(b, json{{"pitch", 0.25}});
+    const json& rep = res["report"];
+    INFO(rep.dump());
+    CHECK(rep["failed"].empty());
+    CHECK(rep["pour_stitches"].get<int>() == 2);
+    // each GND pad drops to the pour through its own via; no GND track spans the board
+    for (const auto& t : res["tracks"])
+        if (t["net"] == "GND")
+            CHECK(std::abs(t["p1"][0].get<double>() - t["p2"][0].get<double>()) < 5.0);
+    const json routed = chudware::ecad::fill_zones(apply_route(b, res));
+    CHECK(chudware::ecad::ratsnest(routed).empty());
+    CHECK(drc_errors(routed).empty());
+}
+
+TEST_CASE("autoroute: pads of two nets on top of each other are reported as placement") {
+    json b = chudware::ecad::schema::new_board("overlap");
+    b["outline"] = rect_outline(30.0, 20.0);
+    for (const char* n : {"A", "B"}) b["nets"].push_back(json{{"name", n}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("R1", 5.0, 10.0, json::array({smd_pad("a1", 0.0, 0.0, "A", 1.0, 1.0)})),
+        fp("R2", 5.4, 10.0, json::array({smd_pad("b1", 0.0, 0.0, "B", 1.0, 1.0)})),
+        fp("R3", 25.0, 6.0, json::array({smd_pad("a2", 0.0, 0.0, "A", 1.0, 1.0)})),
+        fp("R4", 25.0, 14.0, json::array({smd_pad("b2", 0.0, 0.0, "B", 1.0, 1.0)})),
+    });
+    const json res = autoroute(b, json{{"pitch", 0.25}});
+    INFO(res["report"].dump());
+    REQUIRE_FALSE(res["report"]["failed_detail"].empty());
+    for (const auto& d : res["report"]["failed_detail"]) {
+        CHECK(d["code"] == "placement");
+        CHECK(d["reason"].get<std::string>().find("overlaps") != std::string::npos);
+    }
+}
+
+TEST_CASE("autoroute: the time budget cuts a run short and says so") {
+    const json b = led_board();
+    json opts = led_board_opts();
+    opts["time_budget_s"] = 0.05;
+    const double t0 = thread_cpu_s();
+    const json res = autoroute(b, opts);
+    const double cpu = thread_cpu_s() - t0;
+    const json& rep = res["report"];
+    INFO(rep.dump());
+    CHECK(rep["timed_out"].get<bool>());
+    CHECK(cpu < 5.0);
+    bool budget_reason = false;
+    for (const auto& d : rep["failed_detail"])
+        budget_reason = budget_reason || d["code"] == "time_budget";
+    CHECK(budget_reason);
+    // what it routed before the cut is still legal
+    CHECK(drc_errors(chudware::ecad::fill_zones(apply_route(b, res))).empty());
+}
+
+TEST_CASE("autoroute: a second autoroute of a board in flight is refused as busy") {
+    using namespace chudware::ecad;
+    const std::string id = ecad_new("pcb", "busy")["doc_id"].get<std::string>();
+    struct Close {
+        std::string id;
+        ~Close() { ecad_close(id); }
+    } close{id};
+    ecad_swap_doc(id, led_board(), -1, json::array());
+
+    json first;
+    std::string first_error;
+    std::thread worker([&] {
+        try {
+            first = ecad_autoroute(id, led_board_opts(), -1);
+        } catch (const OpError& e) {
+            first_error = e.code;
+        }
+    });
+    // the first run takes seconds; ask again while it is in flight
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::string second_error;
+    try {
+        ecad_autoroute(id, led_board_opts(), -1);
+    } catch (const OpError& e) {
+        second_error = e.code;
+    }
+    worker.join();
+    CHECK(second_error == "busy");
+    CHECK(first_error.empty());
+    // the run that went through left its routing on the board
+    CHECK_FALSE(first.is_null());
+}
 
 TEST_CASE("autoroute: routed geometry respects 0.2mm clearance (E28)") {
     json board = tight_ic_board();
@@ -209,4 +404,40 @@ TEST_CASE("autoroute: an edge contact is reached on its own side") {
     bool reached = false;
     for (const auto& via : routed["vias"]) reached = reached || via["net"] == "SIG";
     CHECK(reached);
+}
+
+TEST_CASE("autoroute: tracks and vias stay out of a KiCad keepout that forbids them") {
+    json b = chudware::ecad::schema::new_board("keepout");
+    b["outline"] = rect_outline(30.0, 20.0);
+    b["nets"].push_back(json{{"name", "SIG"}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("fp1", 5.0, 10.0, json::array({smd_pad("p1", 0.0, 0.0, "SIG")})),
+        fp("fp2", 25.0, 10.0, json::array({smd_pad("p2", 0.0, 0.0, "SIG")})),
+    });
+    // Across the straight path on both layers, as the importer keeps it (KiCad +y-down).
+    const auto area = [](double y0, double y1) {
+        return json::array(
+            {"zone", json::array({"net", 0}), json::array({"layers", "F.Cu", "B.Cu"}),
+             json::array({"uuid", "k1"}),
+             json::array({"keepout", json::array({"tracks", "not_allowed"}),
+                          json::array({"vias", "not_allowed"}), json::array({"pads", "allowed"}),
+                          json::array({"copperpour", "allowed"}),
+                          json::array({"footprints", "allowed"})}),
+             json::array({"polygon", json::array({"pts", json::array({"xy", 12, -y0}),
+                                                  json::array({"xy", 18, -y0}),
+                                                  json::array({"xy", 18, -y1}),
+                                                  json::array({"xy", 12, -y1})})})});
+    };
+    b["kicad"] = json{{"extra", json::array({area(4.0, 16.0)})}};
+    json res = autoroute(b, json{{"pitch", 0.25}});
+    INFO(res["report"].dump());
+    CHECK(res["report"]["routed"].size() == 1);
+    json routed = apply_route(b, res);
+    for (const auto& v : run_drc(routed)) CHECK_MESSAGE(v["rule"] != "keepout", v.dump());
+
+    // Wall to wall it leaves no way through.
+    b["kicad"]["extra"] = json::array({area(-1.0, 21.0)});
+    res = autoroute(b, json{{"pitch", 0.25}});
+    CHECK(res["report"]["routed"].empty());
+    for (const auto& v : run_drc(apply_route(b, res))) CHECK(v["rule"] != "keepout");
 }

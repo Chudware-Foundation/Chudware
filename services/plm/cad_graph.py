@@ -54,6 +54,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable
 
+from services import file_lock
 from services.plm import snapshot
 
 ORIGIN_EXTRACTED = "extracted"
@@ -1799,7 +1800,7 @@ def _read_container(path: Path) -> tuple[dict | None, list[str], str | None]:
     try:
         # ZIP seeks directly to document.json; never copy cached geometry or
         # simulation payloads just to inspect the design recipe.
-        with zipfile.ZipFile(path) as zf:
+        with file_lock.open_shared(path) as stream, zipfile.ZipFile(stream) as zf:
             members = zf.infolist()
             if len(members) > snapshot._MAX_ZIP_ENTRIES:
                 return None, [], None

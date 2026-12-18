@@ -28,6 +28,7 @@
 // contained at the API boundary and retain their existing best-effort semantics.
 #pragma once
 
+#include <chrono>
 #include <optional>
 #include <string>
 #include <vector>
@@ -83,11 +84,14 @@ struct FilletValidationResult {
 // multithreaded host. The document supplies its matching function for explicitly
 // in-process builds; the worker links the same implementation. A basic_solid
 // callback is permitted only in-process; strict isolation rejects it rather
-// than silently ignoring it. A timeout stops the search, not a radius bound;
-// an earlier fully validated candidate remains usable.
+// than silently ignoring it. A timeout fails the search as timed_out; it is never a
+// radius bound, and no earlier candidate is returned in its place.
 enum class FilletValidationPolicy { basic_solid, document_solid };
-// Called only on a closed solid that already passed a default BRepCheck_Analyzer.
-using FilletValidationFn = FilletValidationResult (*)(const TopoDS_Shape&);
+// Called only on a closed solid that already passed a default BRepCheck_Analyzer, with the
+// body it was built from: faces the two share are untouched by the fillet, so a validator may
+// confine its self-intersection check to the others (geom::changed_faces).
+using FilletValidationFn = FilletValidationResult (*)(const TopoDS_Shape& candidate,
+                                                      const TopoDS_Shape& source);
 struct FilletValidation {
     FilletValidationPolicy policy = FilletValidationPolicy::basic_solid;
     FilletValidationFn in_process = nullptr;
@@ -119,12 +123,15 @@ struct FilletResult {
 // when the other changes. Equal requested endpoints remain equal. This preserves a
 // requested endpoint when possible; it does not claim a globally nearest pair.
 // All radii and tolerance are millimetres.
-// Search makes at most 72 probes under a 30 s aggregate budget; one probe may use
-// all of the remaining budget, so a slow but sound build is not failed by a
-// per-probe cap. On platforms or configurations using in-process builds an
-// individual native call has no hard wall-clock deadline. On timeout or budget
-// exhaustion after a verified candidate, the best candidate is returned with a
-// conservative resolution instead of discarding it.
+// The search is bounded by work, never by elapsed time, so the same input gives the
+// same result on an idle or a loaded machine: at most 72 probes, and run-off and swept
+// builds are tried in a fixed order. Reaching the probe limit after a verified
+// candidate returns that candidate with a conservative resolution (budget_exhausted
+// otherwise). fillet_safety_limit() is only a last-resort stop for pathological input:
+// a search it stops, including any probe or validation that did not finish in time,
+// fails as timed_out with no shape and never as a different radius. On platforms or
+// configurations using in-process builds an individual native call has no hard
+// wall-clock deadline; the limit is then checked between probes.
 // A downward correction of a constant radius never goes below min(0.05 mm, 0.1% of the
 // body's thinnest extent, a tenth of the request) (or edge tolerance, if larger): a request whose only valid
 // candidates are smaller fails, naming the failure at the requested radius,
@@ -161,6 +168,12 @@ struct FilletResult {
 // rounded ends, and radii larger than the body keep the correction search described above.
 // EXACT. With `exact` the correction search never runs: the request is built as asked
 // (run-off and swept builds included) or the fillet fails.
+
+// The wall-clock safety stop of one fillet search (600 s). Setting zero restores it;
+// tests shrink it to show that a stopped search fails rather than changing the shape.
+std::chrono::milliseconds fillet_safety_limit();
+void set_fillet_safety_limit(std::chrono::milliseconds limit);
+
 FilletResult fillet_edges(const TopoDS_Shape& shape, double radius,
                           std::optional<Eigen::Vector3d> dir = std::nullopt,
                           std::optional<double> radius2 = std::nullopt,

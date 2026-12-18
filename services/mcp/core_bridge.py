@@ -33,6 +33,7 @@ import atexit
 import ctypes
 import json
 import os
+import posixpath
 import sys
 import threading
 import time
@@ -295,7 +296,22 @@ def _warn_if_sim_missing(dll: ctypes.CDLL, lib_path: Path) -> None:
 
 
 def available() -> bool:
-    """True if the DLL can be located + loaded (for graceful degradation / test skips)."""
+    """True if the engine can serve calls (for graceful degradation / test skips).
+
+    In daemon mode the engine runs in hostd, so this only checks that a daemon or a
+    library exists. Loading the library here put a second, private engine in every
+    services worker (op_vocab's first lookup did it on the first add_features) and
+    locked the staged DLL."""
+    if active_daemon_mode():
+        from . import daemon_bridge  # noqa: PLC0415
+
+        if daemon_bridge.resolve_hostd_bin() is not None or daemon_bridge.daemon_socket_alive():
+            return True
+        try:  # a direct client may still fall back to the in-process engine
+            _resolve_lib()
+            return True
+        except Exception:
+            return False
     try:
         _load()
         return True
@@ -802,7 +818,9 @@ def _workspace_relative_refs(value: Any, root: str, depth: int = 0, key: str = "
     if depth > 1 and key in _NESTED_PATH_KEYS and isinstance(value, str):
         prefix = root.rstrip("/") + "/"
         if value.startswith(prefix):
-            return os.path.normpath(value[len(prefix):])
+            # Cell document references use the workspace's POSIX separators
+            # even when a Windows client prepares the request.
+            return posixpath.normpath(value[len(prefix):])
     return value
 
 
@@ -816,14 +834,19 @@ def call(method: str, params: Optional[dict] = None) -> dict:
     doc_id = args.get("doc_id")
     mutating = _may_mutate_document(method, args)
     # Checkpoints require write access in hostd but do not themselves change the
-    # document revision or constitute an authored edit.
-    if (mutating or (method == "doc_checkpoint" and doc_id)) and active_daemon_mode():
+    # document revision or constitute an authored edit. So does a save in a hosted cell:
+    # its method policy grants doc_save to writers only, while the desktop daemon lets a
+    # read-only attachment snapshot what it sees. A part this turn only listed or read
+    # (lease_document) or another chat opened is attached read-only here, and its save was
+    # refused as read_only until the lease was upgraded like a checkpoint's.
+    needs_write = method == "doc_checkpoint" or (method == "doc_save" and in_cell())
+    if (mutating or (needs_write and doc_id)) and active_daemon_mode():
         from .daemon_bridge import client
         connection = client()
         readers = getattr(connection, "_mcp_reader_docs", set())
         writers = getattr(connection, "_mcp_writer_docs", set())
         # A reused/open document can have an untracked read-only attachment.
-        if doc_id in readers or (method == "doc_checkpoint" and doc_id not in writers):
+        if doc_id in readers or (needs_write and doc_id not in writers):
             reply = _dispatch_call("attach_doc", {"doc_id": doc_id, "mode": "rw"})
             if reply.get("ok") is False or reply.get("mode") == "ro":
                 raise CoreError(

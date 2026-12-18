@@ -428,10 +428,42 @@ struct MeshContentKey {
     template<class T> void scalar(const T& n) { bytes(&n, sizeof(n)); }
     template<class T> void vector(const std::vector<T>& v) { bytes(v.data(), v.size() * sizeof(T)); }
     void vec(const Vec3& v) { scalar(v.x); scalar(v.y); scalar(v.z); }
-    void geometry(const Mesh& m) {
+    template<class T> void geometry(const T& m) {
         vector(m.positions); vector(m.normals); vector(m.indices);
     }
 };
+
+struct UploadView {
+    const std::vector<float>& positions;
+    const std::vector<float>& normals;
+    const std::vector<uint32_t>& indices;
+    const std::vector<float>& edgeLines;
+    Vec3 bbMin, bbMax;
+    bool empty() const { return indices.empty(); }
+};
+
+UploadView uploadView(const Renderer::PartMesh& p) {
+    if (const auto* b = p.documentBody)
+        return {b->pos, b->nrm, b->idx, b->edgeLines, b->bbMin, b->bbMax};
+    const auto& m = p.mesh;
+    return {m.positions, m.normals, m.indices, m.edgeLines, m.bbMin, m.bbMax};
+}
+
+// Count uploaded buffer payloads and the two CPU arrays kept for deformation.
+// A background tab that cannot fit should never allocate the GL buffers.
+uint64_t meshBufferBytes(const std::vector<Renderer::PartMesh>& parts) {
+    uint64_t bytes = 0;
+    for (const auto& p : parts) {
+        const auto m = uploadView(p);
+        if (m.empty()) continue;
+        const uint64_t positions = m.positions.size();
+        bytes += (positions + m.normals.size() + m.edgeLines.size()) * sizeof(float);
+        bytes += uint64_t(m.indices.size()) * sizeof(unsigned int);
+        if (p.scalar.size() == positions / 3) bytes += uint64_t(p.scalar.size()) * sizeof(float);
+        if (!p.disp.empty()) bytes += (positions + p.disp.size()) * sizeof(float);
+    }
+    return bytes;
+}
 
 std::array<uint64_t, 2> partContentKey(const std::vector<Renderer::PartMesh>& parts,
                                       const float defaultColor[3], bool frozen) {
@@ -439,9 +471,10 @@ std::array<uint64_t, 2> partContentKey(const std::vector<Renderer::PartMesh>& pa
     key.word(parts.size());
     key.scalar(frozen);
     for (const auto& p : parts) {
-        key.geometry(p.mesh);
-        key.vector(p.mesh.edgeLines);
-        key.vec(p.mesh.bbMin); key.vec(p.mesh.bbMax);
+        const auto m = uploadView(p);
+        key.geometry(m);
+        key.vector(m.edgeLines);
+        key.vec(m.bbMin); key.vec(m.bbMax);
         key.scalar(p.body_id);
         key.word(p.faces.size());
         for (const auto& f : p.faces) {
@@ -1100,6 +1133,7 @@ void Renderer::freeSubVector(std::vector<Sub>& subs) {
 
 void Renderer::freeSubs() {
     freeSubVector(subs_);
+    meshBytes_ = 0;
     meshesKeyValid_ = false;
 }
 
@@ -1142,11 +1176,15 @@ void Renderer::meshCacheTouch(const std::string& key) {
     meshCacheOrder_.push_front(key);
 }
 
-void Renderer::meshCacheEvictIfNeeded() {
-    while (meshCache_.size() > kMeshCacheMaxEntries && !meshCacheOrder_.empty()) {
+void Renderer::meshCacheMakeRoom(uint64_t incomingBytes) {
+    uint64_t bytes = incomingBytes;
+    for (const auto& entry : meshCache_) bytes += entry.second.bytes;
+    while ((meshCache_.size() >= kMeshCacheMaxEntries || bytes > kMeshCacheMaxBytes) &&
+           !meshCacheOrder_.empty()) {
         const std::string& oldest = meshCacheOrder_.back();
         auto it = meshCache_.find(oldest);
         if (it != meshCache_.end()) {
+            bytes -= it->second.bytes;
             freeSubVector(it->second.subs);
             meshCache_.erase(it);
         }
@@ -1172,8 +1210,10 @@ void Renderer::setActiveMeshIdentity(const std::string& docId, int revision) {
 void Renderer::parkActiveMeshes() {
     activeMeshesReplaced();
     if (!subs_.empty()) { ++contentEpoch_; ++meshesRevision_; }
-    if (activeMeshDocId_.empty() || activeMeshRevision_ < 0) {
+    if (activeMeshDocId_.empty() || activeMeshRevision_ < 0 || meshBytes_ > kMeshCacheMaxBytes) {
         freeSubs();
+        activeMeshDocId_.clear();
+        activeMeshRevision_ = -1;
         return;
     }
     const std::string activeKey =
@@ -1182,11 +1222,13 @@ void Renderer::parkActiveMeshes() {
     if (old != meshCache_.end()) {
         freeSubVector(old->second.subs);
         meshCache_.erase(old);
+        meshCacheOrder_.remove(activeKey);
     }
-    meshCache_.emplace(activeKey, CachedMesh{std::move(subs_), center_, radius_, meshesKey_});
+    meshCacheMakeRoom(meshBytes_);
+    meshCache_.emplace(activeKey, CachedMesh{std::move(subs_), center_, radius_, meshesKey_, meshBytes_});
+    meshBytes_ = 0;
     meshesKeyValid_ = false;
     meshCacheTouch(activeKey);
-    meshCacheEvictIfNeeded();
     activeMeshDocId_.clear();
     activeMeshRevision_ = -1;
 }
@@ -1206,10 +1248,17 @@ void Renderer::cacheMeshesImpl(const std::string& docId, int revision,
                                std::vector<PartMesh>* movable) {
     if (docId.empty() || revision < 0) return;
     if (activeMeshDocId_ == docId && activeMeshRevision_ == revision) return;
+    discardCachedMeshes(docId);
+    const uint64_t incomingBytes = meshBufferBytes(parts);
+    if (incomingBytes > kMeshCacheMaxBytes) return;
+    // Evict before allocating, so a large upload cannot temporarily double
+    // the memory required by the parked buffers.
+    meshCacheMakeRoom(incomingBytes);
 
     // Upload into a temporary active slot, then restore the visible document unchanged. This runs
     // on the GL thread after background AICM parsing and makes the later tab switch a handle swap.
     std::vector<Sub> visibleSubs = std::move(subs_);
+    const auto visibleBytes = meshBytes_;
     const Vec3 visibleCenter = center_;
     const float visibleRadius = radius_;
     const std::string visibleDocId = activeMeshDocId_;
@@ -1225,8 +1274,9 @@ void Renderer::cacheMeshesImpl(const std::string& docId, int revision,
     activeMeshRevision_ = -1;
     framingFrozen_ = false;
     uploadMeshes(parts, movable);
-    CachedMesh uploaded{std::move(subs_), center_, radius_, meshesKey_};
+    CachedMesh uploaded{std::move(subs_), center_, radius_, meshesKey_, meshBytes_};
     subs_ = std::move(visibleSubs);
+    meshBytes_ = visibleBytes;
     center_ = visibleCenter;
     radius_ = visibleRadius;
     activeMeshDocId_ = visibleDocId;
@@ -1237,29 +1287,27 @@ void Renderer::cacheMeshesImpl(const std::string& docId, int revision,
     meshesKey_ = visibleKey;
     meshesKeyValid_ = visibleKeyValid;
 
-    discardCachedMeshes(docId);
     const std::string key = docId + '\x1f' + std::to_string(revision);
     meshCache_.emplace(key, std::move(uploaded));
     meshCacheTouch(key);
-    meshCacheEvictIfNeeded();
 }
 
 bool Renderer::bindCachedMeshes(const std::string& docId, int revision) {
     if (docId.empty() || revision < 0) return false;
     if (activeMeshDocId_ == docId && activeMeshRevision_ == revision) return true;
     const std::string targetKey = docId + '\x1f' + std::to_string(revision);
-    if (meshCache_.find(targetKey) == meshCache_.end()) return false;
-
-    parkActiveMeshes();  // may rehash meshCache_; reacquire the target iterator afterwards
-    auto target = meshCache_.find(targetKey);
-    if (target == meshCache_.end()) return false;
-    subs_ = std::move(target->second.subs);
-    center_ = target->second.center;
-    radius_ = target->second.radius;
-    meshesKey_ = target->second.key;
-    meshesKeyValid_ = true;
-    meshCache_.erase(target);
+    // Take the incoming mesh out of the LRU first. Parking the outgoing
+    // document in a full cache could otherwise evict the requested tab.
+    auto target = meshCache_.extract(targetKey);
+    if (target.empty()) return false;
     meshCacheOrder_.remove(targetKey);
+    parkActiveMeshes();
+    subs_ = std::move(target.mapped().subs);
+    center_ = target.mapped().center;
+    radius_ = target.mapped().radius;
+    meshesKey_ = target.mapped().key;
+    meshBytes_ = target.mapped().bytes;
+    meshesKeyValid_ = true;
     activeMeshDocId_ = docId;
     activeMeshRevision_ = revision;
     ++meshesRevision_;
@@ -1290,6 +1338,7 @@ void Renderer::captureCurrentAsGhost() {
     activeMeshesReplaced();
     clearGhost();
     ghostSubs_ = std::move(subs_);   // move GL handles; no reupload
+    meshBytes_ = 0;
     subs_.clear();                   // moved-from vector -> explicit empty (defensive)
     meshesKeyValid_ = false;
     activeMeshDocId_.clear();        // ghost is intentionally not a switch-cache entry
@@ -1514,10 +1563,7 @@ void Renderer::uploadDeformed(Sub& s) {
     glBindBuffer(GL_ARRAY_BUFFER, s.vboPos);
     glBufferSubData(GL_ARRAY_BUFFER, 0, p.size() * sizeof(float), p.data());
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-    // Edge lines: displace each endpoint by the nearest base vertex's displacement. Approximate
-    // (edges are a small line list) — snap each edge endpoint to its matching base vertex by exact
-    // position match would be costly; instead we leave undisplaced edges, which reads fine since
-    // the deformed surface dominates the view. (Edges stay on the undeformed cage as a reference.)
+    // The edge buffer stays on the undeformed cage as a reference.
 }
 
 void Renderer::setDeformScale(float sc) {
@@ -1613,6 +1659,7 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
         return;
     }
     freeSubs();
+    meshBytes_ = meshBufferBytes(parts);
     meshesKey_ = key;
     meshesKeyValid_ = true;
     // setMeshes is a content change/rebuild, not a tab bind. The caller marks the new immutable
@@ -1624,7 +1671,7 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
     subs_.reserve(parts.size());
     for (size_t partIndex = 0; partIndex < parts.size(); ++partIndex) {
         const auto& part = parts[partIndex];
-        const Mesh& m = part.mesh;
+        const auto m = uploadView(part);
         if (m.empty()) continue;
         Sub s;
         // Per-body color is authoritative: show the AICM-baked colour verbatim (the set_appearance
@@ -1758,12 +1805,11 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
         if (!part.disp.empty()) {
             if (movable) {
                 auto& source = (*movable)[partIndex];
-                s.basePos = std::move(source.mesh.positions);
-                s.baseEdge = std::move(source.mesh.edgeLines);
+                if (source.documentBody) s.basePos = m.positions;
+                else s.basePos = std::move(source.mesh.positions);
                 s.disp = std::move(source.disp);
             } else {
                 s.basePos = m.positions;
-                s.baseEdge = m.edgeLines;
                 s.disp = part.disp;
             }
         }

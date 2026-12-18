@@ -67,5 +67,10 @@ def test_installer_is_idempotent_by_construction_and_never_clobbers_the_env_file
     assert "nologin" in script and "/etc/subuid" in script and "/etc/subgid" in script
     assert (script.index("systemctl restart chudware-demo-egress.service")
             < script.index("user_systemctl restart chudware-demo.service"))   # firewall first
+    # A distro python bump leaves venv/bin/python executable but pointing at empty
+    # site-packages (Fedora 44→45: 3.14→3.15). Reuse is not enough; recreate.
+    assert "need_venv" in script
+    assert 'rm -rf "$APP_DIR/venv"' in script
+    assert "lib/python${pyver}" in script
     result = subprocess.run(["bash", "-n", str(DEPLOY / "install.sh")], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

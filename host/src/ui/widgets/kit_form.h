@@ -318,6 +318,9 @@ bool fieldCheckbox(const char* id, const char* label, bool* v, const FieldOpts& 
 //   kit::fieldEnum("order", "Element order", &order, kOrder, 2);
 bool fieldEnum(const char* id, const char* label, int* sel, const char* const* items, int n,
                const FieldOpts& o = FieldOpts());
+// The kit combo face alone (no caption, no field row) at width `w`: for callers that lay out
+// their own caption but must not fall back to ImGui's stock combo arrow.
+bool enumCombo(const char* id, int* sel, const char* const* items, int n, float w);
 // Combo over arbitrary (data-derived, possibly duplicate) strings; every item is PushID(i)'d.
 // o.preview overrides the closed text (e.g. a short name while the list shows descriptions).
 //   kit::fieldCombo("comp", "Component", &idx, names, kit::FieldOpts().withPreview(shortName));

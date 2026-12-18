@@ -254,7 +254,7 @@ GenResult gen_cut2d(const Operation& opIn, const OpContext& ctx) {
             const double r = l.length * std::sqrt(0.5);
             return Path2{{p0.x + (n.x - d.x) * r, p0.y + (n.y - d.y) * r}};
         }
-        return geo::lead_in_path(p0, d, l, scrap_side, true);
+        return geo::lead_in_path(p0, d, l, scrap_side == CompSide::Left);
     };
     auto make_lead_out = [&](const Vec2& p1, const Vec2& d, double scale) {
         Lead l = op.lead_out;
@@ -266,9 +266,7 @@ GenResult gen_cut2d(const Operation& opIn, const OpContext& ctx) {
             const double r = l.length * std::sqrt(0.5);
             return Path2{{p1.x + (n.x + d.x) * r, p1.y + (n.y + d.y) * r}};
         }
-        // geo::lead_out_path mirrors a lead-in run backwards, which swaps the side.
-        return geo::lead_out_path(p1, d, l, scrap_side == CompSide::Left ? CompSide::Right : CompSide::Left,
-                                  true);
+        return geo::lead_out_path(p1, d, l, scrap_side == CompSide::Left);
     };
 
     PathBuilder pb(op.heights, cut_feed, plunge_f, 5000.0);

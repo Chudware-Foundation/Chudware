@@ -1065,7 +1065,7 @@ void drawAISettingsBody(AppState& st, bool busy) {
     ui::kit::pushDensity(ui::kit::Density::Cozy);
 
     cpMenuHeader(st.fonts, "Quick settings",
-                 "Session knobs. Full providers, roles and prompts live in Settings.");
+                 "Settings for this chat session. Providers, model roles and prompts are in Settings > AI.");
 
     // Two-column rows: caption left in ONE shared column (sized from the widest caption, capped
     // so the control keeps most of the row), control right. Small enumerations are kit segmented
@@ -1106,18 +1106,9 @@ void drawAISettingsBody(AppState& st, bool busy) {
             w = avail - col - gap;
         }
         if (segOk) return ui::kit::segmented(id, items, n, sel, w);
-        bool changed = false;
-        const int cur = (*sel >= 0 && *sel < n) ? *sel : 0;
-        ImGui::SetNextItemWidth(w);
-        ui::kit::constrainNextComboPopup(ImGui::GetCursorScreenPos().x, w, n);
-        if (ui::beginCombo(id, items[cur])) {
-            for (int i = 0; i < n; ++i)
-                if (ImGui::Selectable(items[i], i == cur) && i != cur) {
-                    *sel = i;
-                    changed = true;
-                }
-            ui::endCombo();
-        }
+        // The kit combo face (vector chevron), like the Model sizes pickers below, not ImGui's
+        // stock arrow button.
+        const bool changed = ui::kit::enumCombo(id, sel, items, n, w);
         if (tip && ImGui::IsItemHovered()) ui::kit::tooltip(tip);
         return changed;
     };
@@ -1555,6 +1546,9 @@ static void reconcileDemoModelSelection(AppState& st) {
 void refreshBridgeModelCatalog(AppState& st, bool force) {
     if (s_scenarioCatalog) return;
     ensureBridgeCatalogSeeded();
+    // The page learns it is a demo asynchronously (the shell's /healthz probe), possibly after
+    // the catalog landed: reconcile against the live rows then too, not only on the next read.
+    if (s_bridgeCatalogLive) reconcileDemoModelSelection(st);
     if (s_bridgeCatalogInFlight) return;
     const double now = ImGui::GetTime();
     const bool followupReady = startupCatalogFollowupReady(st);
@@ -1610,7 +1604,9 @@ void refreshBridgeModelCatalog(AppState& st, bool force) {
 
 void setModelSettingsScenarioCatalog(AppState& st, std::vector<BridgeModelMeta> models) {
     const char* scenario = std::getenv("CHUDWARE_SHOT");
-    if (!st.shot || !scenario || std::strcmp(scenario, "model_settings") != 0) return;
+    if (!st.shot || !scenario ||
+        (std::strcmp(scenario, "model_settings") != 0 && std::strcmp(scenario, "copilot_ui") != 0))
+        return;
     s_scenarioModels = std::move(models);
     s_scenarioCatalog = true;
 }
@@ -2158,6 +2154,12 @@ void drawModelDropdown(AppState& st, bool busy) {
     refreshSignedInProviders(st, false);  // mirror Settings->Providers signed-in set into the picker
 
     if (ImGui::IsWindowAppearing()) { s_modelSearch[0] = 0; ImGui::SetKeyboardFocusHere(); }
+    // Esc closes the picker. Keyboard nav is off app-wide, so ImGui itself never does, and the
+    // focused search field only reverts its text on Esc.
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        ImGui::CloseCurrentPopup();
+        return;
+    }
 
     // Search + glass gear on one row: gear is smaller and sits to the right of a compressed field.
     const float gearSz = ImGui::GetFrameHeight() * 0.82f;
@@ -2192,9 +2194,9 @@ void drawModelDropdown(AppState& st, bool busy) {
         } else {
             // Fallback: simple gear-ish cog via text when the atlas cell is missing.
             const char* gl = "\xE2\x9A\x99";  // ⚙
-            const ImVec2 ts = ImGui::CalcTextSize(gl);
-            gdl->AddText(ImVec2((gmn.x + gmx.x - ts.x) * 0.5f, (gmn.y + gmx.y - ts.y) * 0.5f),
-                         ink, gl);
+            ui::kit::inkCenteredText(gdl, ImGui::GetFont(), ImGui::GetFontSize(),
+                                     ImVec2((gmn.x + gmx.x) * 0.5f, (gmn.y + gmx.y) * 0.5f),
+                                     ink, gl);
         }
         if (gHov) ImGui::SetTooltip("AI settings");
         if (openSet) { st.openSettings = true; st.openSettingsTab = SettingsProviders; ImGui::CloseCurrentPopup(); }
@@ -2319,10 +2321,12 @@ void drawModelDropdown(AppState& st, bool busy) {
     if (webDemoPicker || (st.signedInBridgeProviders.empty() && !modelsLoading && !modelsDeferred &&
                           !modelPickerError())) {
         ImGui::PushStyleColor(ImGuiCol_Text, ui::Palette::toU32(pal.textDim));
-        if (webDemoPicker)
-            ImGui::TextUnformatted(ui::webGapReason("account_signin"));
+        // Wrapped: the popup has a fixed width and an unwrapped hint was clipped mid-word.
+        // The web app has no provider sign-in, so never point a visitor at one there.
+        if (ui::webBuild())
+            ImGui::TextWrapped("%s", ui::webGapReason("account_signin"));
         else
-            ImGui::TextUnformatted("Sign in to a provider in Settings -> AI -> Providers to add models.");
+            ImGui::TextWrapped("Sign in to a provider in Settings -> AI -> Providers to add models.");
         ImGui::PopStyleColor();
     }
 

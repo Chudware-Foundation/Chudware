@@ -124,6 +124,9 @@ def register_interaction_tools(mcp: FastMCP) -> None:
             norm = [q for q in norm if str(q.get("prompt") or "").strip()]
             if not norm:
                 return _dumps(ask_user_bad_arguments_error())
+            refused = core.bug_report_filing_refusal(norm)
+            if refused:
+                return _dumps(refused)
             batch = make_batch(norm, scope=scope, run_id=run_id, doc_id=doc_id,
                               revision=revision, blocking=blocking)
             core._validate(batch)

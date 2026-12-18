@@ -14,11 +14,13 @@
 //     (GL thread), so they may touch AppState / GL / the renderer freely.
 //   - Calls dispatch FIFO on a single thread — the same serialization WorkerClient::callMtx_
 //     enforces anyway, without parking the UI on it. Queue order is preserved.
-//   - Exception: document-free catalog/status queries (EngineClient::isBackgroundQuery —
-//     ai_prompt_baseline, subscription_usage, omp_models_list, …) run FIFO on a second
-//     background lane, so a multi-second provider/worker poll never delays a doc_open or
-//     an edit queued behind it. They may complete before earlier document calls; callers
-//     that read after a write already queue the read from the write's callback.
+//   - Exception: document-free catalog/status queries (chudware_ipc::isBackgroundQuery —
+//     ai_prompt_baseline, subscription_usage, omp_models_list, …) run on background lanes,
+//     FIFO per hostd worker (chudware_ipc::BackgroundLane), so a multi-second
+//     provider/worker poll never delays a doc_open or an edit queued behind it, nor a
+//     status query another worker answers. They may complete before earlier document
+//     calls, and before earlier queries of another lane; callers that read after a write
+//     already queue the read from the write's callback.
 //   - A SYNC call made from the GL thread while an async call is in flight still blocks on
 //     the WorkerClient mutex until that call finishes. Keep latency-critical sync paths
 //     (sketch_drag) clear of long async work, or check busy() first.
@@ -35,11 +37,14 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "../../../services/ipc/background_query.h"
 
 class WorkerClient;
 
@@ -169,6 +174,15 @@ public:
 
     // True while any call is queued, executing, or finished-but-undrained.
     bool busy() const { return pending_.load() > 0; }
+    // Sequence watermark: issuedSeq() names the newest call queued so far. settledThrough(seq)
+    // is true once no call queued at or before it is still queued, executing or undrained
+    // (superseded coalesced calls and shutdown drop theirs), counting a call queued from inside
+    // another call's callback or event as part of that earlier call, so a callback chain
+    // started before `seq` keeps it unsettled until the chain ends. Owners of objects that
+    // queued callbacks capture release them on that, instead of waiting for the whole queue
+    // (unrelated background polls included) to go idle.
+    uint64_t issuedSeq() const { return issued_.load(); }
+    bool settledThrough(uint64_t seq);
     // Metadata/background polling must not disable a setup gesture or pin the GUI to vsync.
     // Explicitly classified reference-mesh and ECAD hub reads are background; other
     // document reads, writes and unknown methods remain interaction-relevant.
@@ -195,9 +209,11 @@ private:
         bool blocksInteraction = true;
         bool primary = false;
         bool background = false;
+        uint64_t seq = 0;   // issue order, for settledThrough()
+        uint64_t root = 0;  // seq of the call that started this callback chain (own seq if none)
     };
 
-    void threadMain(bool background);
+    void threadMain(int lane);  // -1: the document lane; else an index into bgQueues_
     void callImpl(std::string method, nlohmann::json params, Done done, Event onEvent,
                   int timeoutMs, std::string coalesceKey, bool primary = false,
                   int debounceMs = 0);
@@ -208,24 +224,33 @@ private:
     WorkerClient& worker_;
     std::thread thread_;
     bool threadStarted_ = false;
-    std::thread bgThread_;                          // background-query lane (see contract)
-    bool bgThreadStarted_ = false;
+    std::thread bgThreads_[chudware_ipc::kBackgroundLanes];  // see contract
+    bool bgThreadStarted_[chudware_ipc::kBackgroundLanes] = {};
 
     std::mutex mtx_;                                // guards queue_ / doneQ_
     std::condition_variable cv_;
     std::deque<std::unique_ptr<Pending>> queue_;    // waiting to run (FIFO)
-    std::deque<std::unique_ptr<Pending>> bgQueue_;  // background queries waiting to run (FIFO)
+    // Background queries waiting to run, one FIFO per hostd worker lane.
+    std::deque<std::unique_ptr<Pending>> bgQueues_[chudware_ipc::kBackgroundLanes];
     Pending* inFlight_ = nullptr;                  // borrowed from dispatch thread, guarded by mtx_
     std::vector<std::unique_ptr<Pending>> doneQ_;   // finished, awaiting drain()
     // Streamed events awaiting drain() (Event copied per entry — the owning Pending may be
     // drained in the same pass; the copy keeps delivery self-contained).
-    std::vector<std::pair<Event, nlohmann::json>> eventQ_;
+    struct QueuedEvent {
+        Event handler;
+        nlohmann::json data;
+        uint64_t root = 0;  // the emitting call's lineage
+    };
+    std::vector<QueuedEvent> eventQ_;
     std::atomic<bool> quit_{false};
     std::atomic<int> pending_{0};                   // queued + executing + undrained
     std::atomic<int> interactionPending_{0};
     std::atomic<int> documentPending_{0};           // pending_ on the document lane
     std::atomic<void (*)()> onWake_{nullptr};
     std::atomic<PrimaryCall> primaryCall_{nullptr};
+    std::atomic<uint64_t> issued_{0};
+    // Guarded by mtx_: seq -> lineage root of every queued, executing or undrained call.
+    std::map<uint64_t, uint64_t> outstanding_;
 };
 
 }  // namespace core

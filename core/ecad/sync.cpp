@@ -117,8 +117,8 @@ std::pair<int, int> bind_pads(json& pads, const json& comp_pins, json& board) {
 }
 
 // engine/ecad/sync.py::_new_footprint
-json new_footprint(json& board, const json& comp, const json& fpdef, double px, double py) {
-    std::string fid = schema::next_id(board, "fp");
+json new_footprint(schema::IdAllocator& ids, const json& comp, const json& fpdef, double px, double py) {
+    std::string fid = ids.next("fp");
     json pads = fpdef.contains("pads") && !fpdef["pads"].is_null() ? fpdef["pads"] : json::array();
     std::string value = as_str(comp.value("value", json("")));
     if (value.empty()) value = as_str(fpdef.value("value", json("")));
@@ -145,6 +145,7 @@ json new_footprint(json& board, const json& comp, const json& fpdef, double px, 
 json update_board_from_sch(const json& board_in, const json& netlist, const json& place_origin,
                            bool prune) {
     json work = board_in;  // deep copy (value semantics)
+    schema::IdAllocator ids(work);
     json components = netlist.contains("components") && netlist["components"].is_array()
                           ? netlist["components"]
                           : json::array();
@@ -221,10 +222,10 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
             double px = ox + (grid_i % kGridCols) * kGridPitch;
             double py = oy + (grid_i / kGridCols) * kGridPitch;
             ++grid_i;
-            json new_fp = new_footprint(work, comp, fpdef, px, py);
+            json new_fp = new_footprint(ids, comp, fpdef, px, py);
             if (!work.contains("footprints") || !work["footprints"].is_array())
                 work["footprints"] = json::array();
-            work["footprints"].push_back(new_fp);
+            work["footprints"].push_back(std::move(new_fp));
             // bind pads on the just-appended footprint (a reference into work)
             json& stored = work["footprints"].back();
             auto cb = bind_pads(stored["pads"], comp_pins, work);

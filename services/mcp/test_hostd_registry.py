@@ -473,24 +473,39 @@ def test_edit_reply_does_not_wait_for_a_subscriber_that_is_not_reading(scratch_d
     editor.connect()
     scratch_daemon.append(_pid(editor))
     viewer.connect()
-    viewer.call("subscribe", {"doc_ids": "*"})
     doc = editor.call("doc_new", {"name": "slow-subscriber"})["doc_id"]
+
+    def box_op(name, index):
+        return [{"op": "add_feature", "feature": {
+            "type": "box", "name": name,
+            "params": {"length": 5, "width": 5, "height": 5, "at": [20 * index, 0, 0]},
+            "refs": {}}}]
+
+    # Baseline: the same kind of edits while the viewer is not subscribed, so a loaded
+    # machine slows the baseline as much as the stalled run.
+    baseline_doc = editor.call("doc_new", {"name": "baseline"})["doc_id"]
+    baseline_slowest = 0.0
+    for index in range(20):
+        start = time.monotonic()
+        editor.call("doc_apply_ops", {"doc_id": baseline_doc,
+                                      "ops": box_op(f"base-{index:03d}", index)})
+        baseline_slowest = max(baseline_slowest, time.monotonic() - start)
 
     # The viewer reads nothing from here on. Send it far more event bytes than a 64 KB
     # pipe or a socket buffer holds: every event repeats the growing feature tree.
+    viewer.call("subscribe", {"doc_ids": "*"})
     edits, slowest = 150, 0.0
     for index in range(edits):
         start = time.monotonic()
         reply = editor.call("doc_apply_ops", {
-            "doc_id": doc,
-            "ops": [{"op": "add_feature", "feature": {
-                "type": "box", "name": f"box-{index:03d}-" + "n" * 200,
-                "params": {"length": 5, "width": 5, "height": 5,
-                           "at": [20 * index, 0, 0]},
-                "refs": {}}}]})
+            "doc_id": doc, "ops": box_op(f"box-{index:03d}-" + "n" * 200, index)})
         slowest = max(slowest, time.monotonic() - start)
         assert reply.get("revision") == index + 1, reply
-    assert slowest < 5.0, f"an edit waited {slowest:.1f} s on the idle subscriber"
+    # A blocked editor waits for the 10 s write timeout or forever; a loaded machine
+    # only stretches the baseline.
+    bound = max(5.0, 3 * baseline_slowest)
+    assert slowest <= bound, (f"an edit waited {slowest:.1f} s on the idle subscriber "
+                              f"(baseline {baseline_slowest:.1f} s)")
 
     # The viewer was kept, not dropped: it then reads every change, in order.
     changed = _events(viewer, "doc.changed")
@@ -1488,6 +1503,38 @@ def test_doc_discard_keeps_doc_with_other_holder(scratch_daemon):
     assert "still-building" in names, names
 
 
+def test_agent_discard_closes_through_a_read_only_mirror(scratch_daemon):
+    """Live: close_part(discard=True) on an agent's scratch copy returned closed:false
+    because the app mirrored it read-only. The mirror hears doc.closed instead."""
+    agent = DaemonClient()
+    agent.connect()
+    scratch_daemon.append(_pid(agent))
+    gui = _gui_client(scratch_daemon)
+    gui.call("subscribe", {"doc_ids": "*"})
+    doc = agent.call("doc_new", {"name": "scratch-copy"})["doc_id"]
+    agent.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
+    assert gui.call("attach_doc", {"doc_id": doc, "mode": "ro"}).get("ok") is True
+    r = agent.call("doc_discard", {"doc_id": doc})
+    assert r.get("discarded") is True and r.get("detached") is False, r
+    assert doc not in [d["doc_id"] for d in gui.call("doc_list", {})["docs"]]
+    assert any(e.get("data", {}).get("doc_id") == doc for e in _events(gui, "doc.closed"))
+    # The agent's edits are retired, not lost.
+    entries = gui.call("recovery_list", {}).get("entries") or []
+    assert any(e.get("doc_id") == doc for e in entries), entries
+
+
+def test_discard_never_closes_a_user_document_under_a_viewer(scratch_daemon):
+    """The read-only release is for AI documents only: a user's part stays open."""
+    gui = _gui_client(scratch_daemon)
+    viewer = DaemonClient()
+    viewer.connect()
+    doc = gui.call("doc_new", {"name": "users-part"})["doc_id"]
+    assert viewer.call("attach_doc", {"doc_id": doc, "mode": "ro"}).get("ok") is True
+    r = gui.call("doc_discard", {"doc_id": doc})
+    assert r.get("discarded") is False and r.get("detached") is True, r
+    assert doc in [d["doc_id"] for d in viewer.call("doc_list", {})["docs"]]
+
+
 def test_attached_doc_survives_gc(scratch_daemon, monkeypatch):
     """A doc still attached by ANY client (e.g. a GUI mirror tab) is never GC'd
     when another client disconnects."""
@@ -1606,15 +1653,14 @@ def test_instance_key_parity_with_cpp(monkeypatch, tmp_path, scratch_hostd_state
 def _gui_client(pids: list) -> DaemonClient:
     """A connection that hostd sees as the GUI (kind "gui"), not as an agent.
 
-    DaemonClient.connect() hardcodes {"client": "mcp"} in its hello; re-sending
-    hello re-stamps the kind (core/hostd/server.cpp: c.kind = params["client"]),
-    which is how the other tests here register kind "test". Kind matters: only a
-    non-rw viewer keeps this connection out of the writer count whose emptying
+    hostd fixes a connection's kind at its first hello and ignores a later one
+    (core/hostd/server.cpp), so the kind goes in connect()'s own hello. Kind matters:
+    only a non-rw viewer keeps this connection out of the writer count whose emptying
     triggers last_writer_detached."""
     c = DaemonClient()
+    c.client_kind = "gui"
     c.connect()
     pids.append(_pid(c))
-    c.call("hello", {"client": "gui", "pid": os.getpid(), "proto": 1})
     return c
 
 
@@ -1693,6 +1739,34 @@ def test_explicit_doc_close_waits_for_read_only_holder(scratch_daemon):
     assert any(e.get("doc_id") == doc for e in gui.call("doc_list", {})["docs"])
 
 
+def test_agent_discard_closes_its_doc_under_the_apps_read_only_mirror(scratch_daemon):
+    """close_part(discard=True) on an agent's scratch assembly returned closed:false
+    because the app's read-only mirror tab held it. The agent's discard closes it and the
+    app receives doc.closed; a plain close and a human-edited document keep waiting."""
+    gui = _gui_client(scratch_daemon)
+    gui.call("subscribe", {"doc_ids": "*"})
+    agent = DaemonClient()
+    agent.connect()
+    scratch = agent.call("doc_new", {"name": "scratch-asm", "kind": "assembly"})["doc_id"]
+    assert gui.call("attach_doc", {"doc_id": scratch, "mode": "ro"}).get("ok") is True
+    closed = agent.call("doc_discard", {"doc_id": scratch})
+    assert closed.get("detached") is False and closed.get("discarded") is True, closed
+    assert all(e.get("doc_id") != scratch for e in gui.call("doc_list", {})["docs"])
+    assert any(e["data"]["doc_id"] == scratch for e in _events(gui, "doc.closed"))
+
+    kept = agent.call("doc_new", {"name": "plain-close"})["doc_id"]
+    assert gui.call("attach_doc", {"doc_id": kept, "mode": "ro"}).get("ok") is True
+    assert agent.call("doc_close", {"doc_id": kept}).get("detached") is True
+
+    human = gui.call("doc_new", {"name": "human-part"})["doc_id"]
+    gui.call("doc_apply_ops", {"doc_id": human, "ops": BOX_OPS})
+    assert agent.call("attach_doc", {"doc_id": human, "mode": "rw"}).get("ok") is True
+    gui.call("detach_doc", {"doc_id": human})
+    assert gui.call("attach_doc", {"doc_id": human, "mode": "ro"}).get("ok") is True
+    assert agent.call("doc_discard", {"doc_id": human}).get("detached") is True
+    agent.close()
+
+
 def test_explicit_presentation_tracks_live_document_without_edit_custody(scratch_daemon, tmp_path):
     owner, peer, viewer = DaemonClient(), DaemonClient(), DaemonClient()
     owner.connect()
@@ -1754,8 +1828,8 @@ def test_an_ai_edit_presents_its_document_and_only_the_latest_stays_presented(sc
     scratch_daemon.append(_pid(ai))
     other_ai.connect()
     viewer.connect()
+    gui.client_kind = "gui"  # a human's client
     gui.connect()
-    gui.call("hello", {"client": "gui", "proto": 1})     # re-stamp the kind: a human's client
     try:
         viewer.call("subscribe", {"doc_ids": "*"})
         first = ai.call("doc_new", {"name": "first"})["doc_id"]

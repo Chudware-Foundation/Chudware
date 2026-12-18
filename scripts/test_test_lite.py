@@ -27,6 +27,11 @@ def isolated_test_environment(monkeypatch):
     # Serial by default, so command-shape tests do not depend on this host's CPU count
     # or on pytest-xdist being installed; the parallel tests opt in explicitly.
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', '1')
+    # The fixtures below lay out the POSIX build trees, so pin test_lite to that layout
+    # on every host; tests of the Windows layout set it themselves.
+    monkeypatch.setattr(lite, 'WINDOWS', False)
+    monkeypatch.setattr(lite, 'CORE_TREES', ('core/build-occt-linux', 'core/build-linux'))
+    monkeypatch.setattr(lite, 'HOST_TREE', 'host/build-linux')
 
 
 def suite_manifest(root: Path, pytest_paths: dict[str, list[str]] | None = None) -> None:
@@ -200,6 +205,7 @@ def test_runtime_rebuilds_and_fresh_test_paths(tmp_path, monkeypatch):
     assert seen[-1][1]['CHUDWARE_HOSTD_BIN'] == str(tmp_path / 'core/build-occt-linux/bin/chudware-hostd')
     assert not any(cmd[:2] == ['./build.sh', 'stage'] for cmd, _ in seen)
 
+@pytest.mark.skipif(os.name == 'nt', reason='fakes a Linux /proc tree with symlinks')
 def test_runtime_guard_detects_executable_and_mapped_engine(tmp_path):
     proc = tmp_path / 'fake-proc'
     build = 'core/build-occt-linux'
@@ -333,7 +339,8 @@ def test_status_since_stamp_and_scoped_pending(tmp_path):
         lite.changed_files(tmp_path, None, [str(ignored_build)], now)
     lite.save_json(tmp_path / lite.STAMP, {'pending': ['services/new with space.py']}, now)
     assert lite.changed_files(tmp_path, None, None, now + 10**9) == ['services/new with space.py']
-    os.utime(changed, ns=(now + 1, now + 1))
+    # 1 ms, not 1 ns: NTFS keeps mtimes in 100 ns ticks.
+    os.utime(changed, ns=(now + 10**6, now + 10**6))
     assert lite.changed_files(tmp_path, None, None, now + 10**9) == [
         'services/changed.py', 'services/new with space.py']
     assert new.is_file()
@@ -592,7 +599,8 @@ def test_pytest_workers_only_when_xdist_can_help(monkeypatch, jobs, xdist, files
 @pytest.mark.parametrize('level', ['', 'many', '0', '-3'])
 def test_parallel_jobs_fall_back_to_the_cpu_count(monkeypatch, level):
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', level)
-    monkeypatch.setattr(lite.os, 'sched_getaffinity', lambda pid: set(range(5)))
+    monkeypatch.setattr(lite.os, 'sched_getaffinity', lambda pid: set(range(5)), raising=False)
+    monkeypatch.setattr(lite.os, 'cpu_count', lambda: 5)
     assert lite.parallel_jobs() == 5
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', '7')
     assert lite.parallel_jobs() == 7
@@ -627,7 +635,9 @@ def test_unbudgeted_command_waits_without_timeout(tmp_path, monkeypatch):
 
 
 
-def test_actual_process_budget_stops_own_command(tmp_path):
+def test_actual_process_budget_stops_own_command(tmp_path, monkeypatch):
+    # Real processes: undo the fixture's POSIX pin.
+    monkeypatch.setattr(lite, 'WINDOWS', os.name == 'nt')
     # A private daemon can create a separate session outside pytest's group.
     code = (
         'import pathlib, subprocess, sys, time; '
@@ -639,6 +649,8 @@ def test_actual_process_budget_stops_own_command(tmp_path):
                                           tmp_path, os.environ.copy(), 0.5)
     assert result == 'BUDGET'
     assert elapsed < 6
+    if not hasattr(os, 'pidfd_open'):
+        return
     try:
         pidfd = os.pidfd_open(int(pidfile.read_text()))
     except ProcessLookupError:

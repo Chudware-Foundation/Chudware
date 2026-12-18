@@ -67,7 +67,7 @@ def cuda_available() -> bool:
         return False
     try:
         out = subprocess.run(
-            ["nvidia-smi", "-L"], capture_output=True, text=True, timeout=5,
+            ["nvidia-smi", "-L"], capture_output=True, encoding="utf-8", errors="replace", timeout=5,
         )
         return out.returncode == 0 and "GPU" in (out.stdout or "")
     except Exception:  # noqa: BLE001 - no nvidia-smi / sandbox / timeout
@@ -108,8 +108,7 @@ def _candidate_bundle_dirs() -> list[Path]:
         REPO / "extern" / "llamacpp",
         Path(sys.executable).resolve().parent / "llamacpp",
         Path(sys.executable).resolve().parent.parent / "llamacpp",
-        Path.cwd() / "llamacpp",
-        Path.cwd().parent / "llamacpp",
+        # Never the working directory: whoever chose it would choose the server that runs.
     ]
 
 

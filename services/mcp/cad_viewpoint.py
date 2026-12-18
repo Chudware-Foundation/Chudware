@@ -183,10 +183,12 @@ def perspective_project(pts, frame: dict):
     buffer holds reciprocal camera depth, so LARGER is nearer exactly as for the ortho
     frames. A point in front of the near plane (or behind the eye) gets NaN screen coords and
     depth -1e30: it can never win a depth test or land on screen."""
-    rel = np.asarray(pts, dtype=np.float64).reshape(-1, 3) - np.asarray(frame["position"])
-    x = rel @ np.asarray(frame["r"], dtype=np.float64)
-    y = rel @ np.asarray(frame["u"], dtype=np.float64)
-    z = rel @ np.asarray(frame["f"], dtype=np.float64)
+    return project_camera_space(camera_space(pts, frame), frame)
+
+
+def project_camera_space(camera, frame: dict):
+    """Project precomputed camera coordinates, also used to clip the same mesh."""
+    x, y, z = camera.T
     ok = z >= float(frame["near"]) * (1.0 - 1e-9)
     zz = np.where(ok, z, 1.0)
     sx = np.where(ok, float(frame["cx"]) + float(frame["focal"]) * x / zz, np.nan)

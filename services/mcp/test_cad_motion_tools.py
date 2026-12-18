@@ -562,7 +562,9 @@ def test_check_interference_names_the_first_steer_angle_that_clashes(rover):
         clearance = next(c for c in report["clearances"]
                          if {c["component_a"], c["component_b"]} == {pin, wheel})
         assert "distance" not in clearance
-        assert clearance["distance_status"] == "lower_bound"
+        # The pin sits inside the wheel's box, so no positive bound exists: unmeasured.
+        assert clearance["distance_status"] == "not_measured"
+        assert "distance_lower_bound_mm" not in clearance
     assert clean["first_interference_deg"] is None, clean["interference"]
 
     locked = _call("steering_turning_radius", {
@@ -1019,14 +1021,19 @@ def test_multi_driver_motion_carries_joint_frame_and_reuses_checked_start(motion
                     {"mate_id": mates["steer"], "start": 0, "stop": 30}],
     })
     assert out["ok"], out
-    assert out["pose_check"]["ok"], out
-    assert out["mate_id"] == mates["roll"]
+    assert out["pose_check"] == {"ok": True, "failed_frames": []}, out["pose_check"]
+    # Several drivers: no first-driver scalar poses as the sweep's value.
+    assert "mate_id" not in out
+    assert out["driver"] == {"steps": 3, "samples": 4, "loop": True}
+    assert "first_collision_value" not in out["interference"]
+    assert out["interference"]["first_collision_values"] is None
     assert {d["mate_id"]: d["unit"] for d in out["drivers"]} == {
         mates["roll"]: "deg", mates["steer"]: "deg"}
     frames = out["trajectory"]
     assert [f["i"] for f in frames] == [0, 1, 2, 3]
     for frame, steer, roll in zip(frames[:3], (0, 15, 30), (15, 45, 75)):
-        assert frame["value"] == pytest.approx(roll)
+        assert "value" not in frame
+        assert all(check["ok"] is True for check in frame["pose_check"]["bodies"])
         assert frame["driver_values"] == pytest.approx({
             mates["roll"]: roll, mates["steer"]: steer})
         a, b = math.radians(steer), math.radians(roll)
@@ -1049,8 +1056,6 @@ def test_multi_driver_motion_carries_joint_frame_and_reuses_checked_start(motion
             body["transform"], abs=1e-6)
     # Reuse all evidence and both values, not a fabricated fourth solve at scalar start.
     assert frames[-1] == {**frames[0], "i": 3}
-    assert out["pose_check"]["frames"][-1] == {
-        **out["pose_check"]["frames"][0], "i": 3}
     assert out["interference"]["complete"] is True
     assert out["interference"]["frames_checked"] == 3
     assert out["interference"]["pair_failures"] == []
@@ -1121,3 +1126,132 @@ def test_multi_driver_motion_missing_geometry_is_not_clearance_evidence(motion_j
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ------------------------------------------------- multi-joint finger: batch insert + digest
+
+@pytest.fixture
+def finger(tmp_path):
+    """A palm with three chained X-links on +Y hinges, inserted in one batch call."""
+    if not cb.available():
+        pytest.skip("libchudware not staged; engine-backed MCP tools unavailable")
+    palm = _part("finger_palm", [cb.feat("box", "Palm", {
+        "length": cb.dim(20), "width": cb.dim(20), "height": cb.dim(10)})], tmp_path)
+    link = _part("finger_link", [cb.feat("box", "Link", {
+        "length": cb.dim(20), "width": cb.dim(8), "height": cb.dim(8)})], tmp_path)
+    doc = cb.call("doc_new", {"kind": "assembly", "name": "finger",
+                              "resume_if_open": False})["doc_id"]
+    try:
+        missing = _call("asm_add_component", {"doc_id": doc, "components": [
+            {"path": palm, "name": "palm", "fixed": True},
+            {"path": str(tmp_path / "absent.step+"), "name": "ghost"}]})
+        assert missing["ok"] is False and missing["index"] == 1, missing
+        assert not cb.call("doc_tree", {"doc_id": doc})["tree"].get("components"), \
+            "a refused batch inserts nothing"
+        both = _call("asm_add_component", {"doc_id": doc, "path": palm,
+                                           "components": [{"path": palm}]})
+        assert both["ok"] is False and "EITHER" in both["error"], both
+        added = _call("asm_add_component", {"doc_id": doc, "components": [
+            {"path": palm, "name": "palm", "fixed": True},
+            {"path": link, "name": "p1", "at": [20, 0, 0]},
+            {"path": link, "name": "p2", "at": [40, 0, 0]},
+            {"path": link, "name": "p3", "at": [60, 0, 0]}]})
+        assert added["ok"] and added["component_count"] == 4, added
+        rows = added["components"]
+        assert [r["name"] for r in rows] == ["palm", "p1", "p2", "p3"]
+        assert [r["fixed"] for r in rows] == [True, False, False, False]
+        assert set(rows[0]) == {"component", "name", "fixed", "placement_source"}
+        assert isinstance(added["placement_note"], str)  # once, not per component
+        ids = {r["name"]: r["component"] for r in rows}
+        mates = {}
+        for name, a, b, x in (("j1", "palm", "p1", 10), ("j2", "p1", "p2", 30),
+                              ("j3", "p2", "p3", 50)):
+            m = _call("asm_mate", {
+                "doc_id": doc, "mate_type": "angle",
+                "a": {"component": ids[a], "query": {"of": "face", "side": "top"}},
+                "b": {"component": ids[b], "query": {"of": "face", "side": "top"}},
+                "value": {"value": 0, "axis": [0, 1, 0], "axis_point": [x, 0, 0]}})
+            assert m["ok"] and m["converged"], m
+            # The same dof fields from the first mate on, explained where they appear.
+            assert m["dof"] == m["residual_dof"] + m["driven_dof"], m
+            assert m["driven_dof"] == len(mates) + 1 and m["dof_note"], m
+            mates[name] = m["mate"]
+        assert m["residual_dof"] == 0
+        yield {"doc_id": doc, "ids": ids, "mates": mates}
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
+
+
+def test_multi_driver_sweep_keys_values_and_digest_lists_every_colliding_frame(finger):
+    doc, ids, mates = finger["doc_id"], finger["ids"], finger["mates"]
+    # The held joint is listed FIRST: nothing may read its constant as the sweep value.
+    drivers = [{"mate_id": mates["j3"], "start": 0, "stop": 0},
+               {"mate_id": mates["j1"], "start": 0, "stop": 60},
+               {"mate_id": mates["j2"], "start": 0, "stop": 45}]
+    full = _call("simulate_motion", {"doc_id": doc, "drivers": drivers, "steps": 6,
+                                     "detail": "full"})
+    assert full["ok"] and full["trajectory_mode"] == "full", full
+    assert "mate_id" not in full and set(full["driver"]) == {"steps", "samples", "loop"}
+    assert set(full["pose_check"]) == {"ok", "failed_frames"}
+    step = full["interference"]["first_collision_step"]
+    assert step is not None and "first_collision_value" not in full["interference"]
+    assert full["interference"]["first_collision_values"] == \
+        full["trajectory"][step]["driver_values"]
+    assert set(full["interference"]["first_collision_values"]) == set(mates.values())
+    colliding = [f for f in full["trajectory"] if f["interference"] is True]
+    assert len(colliding) > 2, "the sweep must collide in middle frames too"
+    for frame in full["trajectory"]:
+        assert "value" not in frame
+        assert frame["driver_values"][mates["j3"]] == 0
+
+    digest = _call("simulate_motion", {"doc_id": doc, "drivers": drivers, "steps": 6,
+                                       "detail": "digest"})
+    assert digest["ok"] and digest["trajectory_mode"] == "digest", digest
+    dig = digest["trajectory_digest"]
+    assert dig["component_names"] == {v: k for k, v in ids.items()}
+    by_i = {f["i"]: f for f in full["trajectory"]}
+    for row in dig["frame_rows"]:
+        frame = by_i[row["i"]]
+        assert "value" not in row and row["driver_values"] == frame["driver_values"]
+        if frame["interference"] is True:
+            expected = [{"a": h["component_a"], "b": h["component_b"],
+                         "overlap_mm3": h["overlap_volume_mm3"]}
+                        for h in frame["collision_detail"]]
+            assert row["hits"] == expected and row["collisions"] == len(expected), row
+            assert all(h["overlap_mm3"] > 0 for h in row["hits"])
+        else:
+            assert "hits" not in row
+
+
+def test_angle_mate_value_is_right_handed_rotation_of_b_about_the_axis(finger):
+    """+30 deg about +Y turns b (p1) by Ry(+30): its +X end swings toward -Z."""
+    doc, ids, mates = finger["doc_id"], finger["ids"], finger["mates"]
+    out = _call("simulate_motion", {"doc_id": doc, "mate_id": mates["j1"], "start": 0,
+                                    "stop": 30, "steps": 2, "check_interference": False})
+    assert out["ok"], out
+    last = out["trajectory"][-1]
+    assert last["value"] == 30 and out["mate_id"] == mates["j1"]
+    pose = next(b["transform"] for b in last["bodies"] if b["component"] == ids["p1"])
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    assert pose[:3] == pytest.approx([c, 0, s], abs=1e-9)
+    assert pose[8:11] == pytest.approx([-s, 0, c], abs=1e-9)
+    # The tip (x = 30 at rest, hinge at x = 10) lands at z = -20 sin 30.
+    tip_z = pose[8] * 10 + pose[10] * 0 + pose[11]
+    assert tip_z == pytest.approx(-10.0, abs=1e-6)
+
+
+def test_query_geometry_on_an_assembly_names_each_faces_component(finger):
+    doc, ids = finger["doc_id"], finger["ids"]
+    out = _call("query_geometry", {"doc_id": doc, "query": {"of": "face", "surf": "flat",
+                                                            "parallel": "x"}})
+    assert out["ok"], out
+    by_component: dict = {}
+    for match in out["matches"]:
+        by_component.setdefault(match["component"], []).append(match)
+        assert match["component_name"] in ids
+        assert ids[match["component_name"]] == match["component"]
+        assert isinstance(match["body"], int) and isinstance(match["topo"], int)
+        assert isinstance(match["owner_feature"], str) and match["owner_feature"], match
+    # Every link's two +-X end faces are reported under its own id.
+    assert set(by_component) == set(ids.values())
+    assert all(len(rows) == 2 for rows in by_component.values()), by_component

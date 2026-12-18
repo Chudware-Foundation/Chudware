@@ -41,10 +41,19 @@
 namespace ui {
 namespace {
 
+// Resident texture budget for chat images. A 1024 px preview is ~3 MB of GL texture, which the
+// driver also mirrors in process memory, so this bounds what a long image-heavy chat can pin.
+// A single larger image (the full-size viewer) may exceed it alone.
+constexpr size_t kImageTextureBudget = size_t(64) << 20;
+// Images not drawn for this long (scrolled out of the transcript, viewer closed) give their
+// texture back; drawing them again decodes from disk in the background.
+constexpr double kImageIdleSeconds = 20.0;
+
 struct ThumbTex {
     ::Tex tex;
     uint64_t use = 0;
     int frame = -1;
+    double lastDrawn = 0;   // ImGui::GetTime() of the latest request
     bool pending = false, known = false;
     std::filesystem::file_time_type mtime{};
     double nextCheck = 0;
@@ -175,7 +184,7 @@ struct ImageCache {
         }
         if (result.pixels.empty() && !result.original) return;
         const size_t bytes = (size_t)result.w * result.h * 4;
-        const size_t limit = std::max(size_t(256 * 1024 * 1024), bytes);
+        const size_t limit = std::max(kImageTextureBudget, bytes);
         slot->frame = frame;
         while (textureBytes + bytes > limit && evict(frame)) {}
         if (textureBytes + bytes > limit) {
@@ -215,6 +224,19 @@ struct ImageCache {
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, skipPixels);
         slot->tex = {id, result.w, result.h};
         textureBytes += bytes;
+    }
+    // Drop every slot not requested for kImageIdleSeconds (never one drawn this frame).
+    void evictIdle(int frame, double now) {
+        for (auto it = slots.begin(); it != slots.end();) {
+            const ThumbTex& slot = *it->second;
+            if (slot.frame == frame || now - slot.lastDrawn < kImageIdleSeconds) { ++it; continue; }
+            if (slot.tex.id) {
+                const GLuint id = slot.tex.id;
+                glDeleteTextures(1, &id);
+                textureBytes -= (size_t)slot.tex.w * slot.tex.h * 4;
+            }
+            it = slots.erase(it);  // an in-flight decode for it is dropped (weak slot)
+        }
     }
 };
 
@@ -295,9 +317,20 @@ void initImageLoader() {
         cache.worker = std::thread([&cache] { cache.run(); });
 }
 
-ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, int* outH) {
+void trimImageCache() {
+    static double lastSweep = -1e9;
+    const double now = ImGui::GetTime();
+    if (now - lastSweep < 1.0) return;
+    lastSweep = now;
+    ImageCache& cache = imageCache();
+    cache.evictIdle(ImGui::GetFrameCount(), now);
+}
+
+ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, int* outH,
+                              bool* outLoading) {
     if (outW) *outW = 0;
     if (outH) *outH = 0;
+    if (outLoading) *outLoading = false;
     if (path.empty()) return 0;
     static const int maxTexture = [] {
         GLint value = 0;
@@ -314,13 +347,18 @@ ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, i
     auto it = cache.slots.find(key);
     if (it == cache.slots.end()) {
         while (cache.slots.size() >= 96)
-            if (!cache.evict(frame)) { ui::anim::requestFramesAt(30); return 0; }
+            if (!cache.evict(frame)) {
+                ui::anim::requestFramesAt(30);
+                if (outLoading) *outLoading = true;
+                return 0;
+            }
         it = cache.slots.emplace(key, std::make_shared<ThumbTex>()).first;
     }
     const auto& slot = it->second;
     slot->use = ++cache.clock;
     slot->frame = frame;
     const double now = ImGui::GetTime();
+    slot->lastDrawn = now;
     if (!slot->pending && now >= slot->nextCheck) {
         slot->pending = true;
         slot->nextCheck = now + 2.0 + (std::hash<std::string>{}(key) % 1000) * 0.001;
@@ -335,6 +373,7 @@ ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, i
     if (slot->pending) ui::anim::requestFramesAt(30);
     if (outW) *outW = slot->tex.w;
     if (outH) *outH = slot->tex.h;
+    if (outLoading) *outLoading = !slot->known;
     return (ImTextureID)(intptr_t)slot->tex.id;
 }
 }  // namespace copilot
@@ -438,6 +477,8 @@ void openImageLightbox(const std::string& path) {
 std::string imageLightboxPath() { return g_lbOpen ? g_lbPath : std::string(); }
 
 void drawImageLightbox(AppState& st) {
+    // Every chat host calls this once per frame, open or not: release idle image textures.
+    copilot::trimImageCache();
     // Nothing open -> not a single window, item or draw call.
     if (!g_lbOpen) return;
     if (g_lbPath.empty()) { g_lbOpen = false; return; }

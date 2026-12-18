@@ -63,6 +63,7 @@
 #include "widgets/kit_panel.h"  // ui::kit::formTabs — the AI tab strip
 #include "ai/rules_authoring.h"  // ui::drawRulesAuthoringPopup (Settings → AI → Rules → New rule…)
 #include "copilot/agent_text.h"  // ui::foldToAtlasGlyphs — Rules tab renders Python-authored text
+#include "compaction_threshold.h"  // ui::compaction — the auto-compaction threshold rule
 
 
 // ---- C22b prompt editor state ----
@@ -243,6 +244,16 @@ static void flushSystemPromptOverride(AppState& st, bool force) {
     if (!s_spOverrideDirty) return;
     if (!force && ImGui::GetTime() - s_spOverrideLastEdit < 1.0) return;
     commitSystemPromptOverride(st);
+}
+// Appearance colours and sliders restyle the UI on every frame of a drag; the settings file is
+// written once, when the drag ends. Called each frame from drawSettingsModal, forced on close
+// and at app exit.
+static bool s_appearanceSavePending = false;
+static void flushAppearanceSave(AppState& st, bool force) {
+    if (!s_appearanceSavePending) return;
+    if (!force && ImGui::IsAnyItemActive()) return;
+    saveSettings(st.settings);
+    s_appearanceSavePending = false;
 }
 // Every free-text editor on Settings > AI > Prompts autosaves through this: called each frame
 // from drawSettingsModal (a tab switch cannot strand an edit), forced on close and at app exit.
@@ -468,8 +479,9 @@ static void helpMarker(const char* desc) {
         dl->AddCircleFilled(c, r, ui::Palette::toU32(fill), 20);
     }
     dl->AddCircle(c, r, ui::Palette::toU32(ring), 20, 1.2f * sc);
-    const ImVec2 ts = ImGui::CalcTextSize("?");
-    dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), ui::Palette::toU32(glyph), "?");
+    // Ink-centred: the line box left the "?" low in its ring.
+    ui::kit::inkCenteredText(dl, ImGui::GetFont(), ImGui::GetFontSize(), c,
+                             ui::Palette::toU32(glyph), "?");
     ImGui::PopID();
     if (hov) {
         ImGui::BeginTooltip();
@@ -2704,12 +2716,11 @@ static size_t s_legacyKeyIndex = 0;
 static bool s_legacyKeyBusy = false;
 static std::string s_legacyKeyStatus;
 
-static std::vector<LegacyKeyMove> legacyKeyMoves() {
+static std::vector<LegacyKeyMove> legacyKeyMoves(const nlohmann::json& config) {
     static const std::pair<const char*, const char*> mappings[] = {
         {"anthropic", "anthropic"}, {"openai", "openai"}, {"gemini", "google"},
         {"xai", "xai"}, {"moonshot", "moonshot"}};
     std::vector<LegacyKeyMove> result;
-    const auto config = readConfigJson();
     if (!config.is_object()) return result;
     const auto keys = config.value("keys", nlohmann::json::object());
     if (keys.is_object()) {
@@ -2787,8 +2798,7 @@ static void moveNextLegacyKey(AppState& st) {
     }, 20000);
 }
 
-static bool hasLegacyKeys() {
-    const auto config = readConfigJson();
+static bool hasLegacyKeys(const nlohmann::json& config) {
     if (!config.is_object()) return false;
     const auto keys = config.value("keys", nlohmann::json::object());
     if (keys.is_object())
@@ -2806,20 +2816,44 @@ static bool hasLegacyKeys() {
            !ui::baseUrlIsLoopback(endpoint.value("base_url", std::string()));
 }
 
+// The legacy key fields of config.json, as the Providers page shows them. Reading them reads and
+// parses the settings file, so that happens when this process has written settings since the
+// last read, and otherwise once a second (another process may write the file), not on every
+// frame.
+struct LegacyKeyState {
+    std::vector<LegacyKeyMove> moves;  // keys that can be moved to OMP
+    bool any = false;                  // some legacy key is still saved
+};
+static const LegacyKeyState& legacyKeyState() {
+    static LegacyKeyState state;
+    static unsigned readAtWrite = 0;
+    static double readAt = -1e9;
+    const unsigned writes = configWriteGeneration();
+    const double now = ImGui::GetTime();
+    if (readAtWrite != writes || now - readAt >= 1.0) {
+        readAtWrite = writes;
+        readAt = now;
+        const nlohmann::json config = readConfigJson();
+        state.moves = legacyKeyMoves(config);
+        state.any = hasLegacyKeys(config);
+    }
+    return state;
+}
+
 static void drawLegacyKeyMigration(AppState& st) {
-    const auto candidates = s_legacyKeyBusy ? std::vector<LegacyKeyMove>{} : legacyKeyMoves();
-    if (!s_legacyKeyBusy && !hasLegacyKeys() && s_legacyKeyStatus.empty()) return;
-    const bool disabled = s_legacyKeyBusy || candidates.empty();
+    const LegacyKeyState& legacy = legacyKeyState();
+    if (!s_legacyKeyBusy && !legacy.any && s_legacyKeyStatus.empty()) return;
+    const bool disabled = s_legacyKeyBusy || legacy.moves.empty();
     if (disabled) ImGui::BeginDisabled();
-    if (ImGui::Button("Move saved API keys to OMP") && !candidates.empty()) {
-        s_legacyKeyMoves = candidates;
+    if (ImGui::Button("Move saved API keys to OMP") && !disabled) {
+        s_legacyKeyMoves = legacy.moves;
         s_legacyKeyIndex = 0;
         s_legacyKeyBusy = true;
         s_legacyKeyStatus.clear();
         moveNextLegacyKey(st);
     }
     if (disabled) ImGui::EndDisabled();
-    if (!s_legacyKeyBusy && candidates.empty() && hasLegacyKeys())
+    if (!s_legacyKeyBusy && legacy.moves.empty() && legacy.any)
         dimText("Some saved keys need manual account setup; ambiguous providers are not moved.");
     if (!s_legacyKeyStatus.empty()) dimText(s_legacyKeyStatus.c_str());
 }
@@ -3198,13 +3232,13 @@ static void drawRoleBadge(int roleIdx, float sc) {
     dl->AddCircleFilled(ImVec2(p.x + sz * 0.5f, p.y + sz * 0.5f), sz * 0.48f, fill, 16);
     dl->AddCircle(ImVec2(p.x + sz * 0.5f, p.y + sz * 0.5f), sz * 0.48f, border, 16, 1.2f * sc);
     const char* glyph = kRoleIcons[roleIdx];
-    const ImVec2 ts = ImGui::CalcTextSize(glyph);
     // Letter ink picked against the badge's own hue: every kRoleColors entry is a pastel above the
     // 0.5 luminance split, so white was the low-contrast choice on all fifteen.
     ImVec4 ink = ui::maxContrastTextOn(col);
     ink.w = 240.0f / 255.0f;
-    dl->AddText(ImVec2(p.x + (sz - ts.x) * 0.5f, p.y + (sz - ts.y) * 0.5f),
-                ImGui::ColorConvertFloat4ToU32(ink), glyph);
+    ui::kit::inkCenteredText(dl, ImGui::GetFont(), std::min(ImGui::GetFontSize(), sz * 0.72f),
+                             ImVec2(p.x + sz * 0.5f, p.y + sz * 0.5f),
+                             ImGui::ColorConvertFloat4ToU32(ink), glyph);
     ImGui::Dummy(ImVec2(sz + 4.0f * sc, sz));
 }
 
@@ -4089,7 +4123,8 @@ static bool drawThinkingChoice(const char* id, const std::string& provider,
     const bool supported = known && std::find(meta->reasoningEfforts.begin(),
                                               meta->reasoningEfforts.end(), effort)
                                       != meta->reasoningEfforts.end();
-    std::string preview = isDefault ? autoLabel : effort;
+    // Same words as the composer's thinking dial ("Extra high", not the wire id "xhigh").
+    std::string preview = isDefault ? autoLabel : ui::reasoningEffortLabel(effort);
     if (!isDefault && !supported) preview += known ? " (unsupported)" : " (unknown)";
     bool changed = false;
     ImGui::SetNextItemWidth(width);
@@ -4103,7 +4138,7 @@ static bool drawThinkingChoice(const char* id, const std::string& provider,
         if (known) {
             for (const auto& level : meta->reasoningEfforts) {
                 const bool selected = effort == level;
-                if (settingsPopupRowSelectable(level.c_str(), selected)) {
+                if (settingsPopupRowSelectable(ui::reasoningEffortLabel(level), selected)) {
                     effort = level;
                     changed = true;
                 }
@@ -4202,8 +4237,16 @@ static void drawModelSizePicker(AppState& st, const char* key, bool ro,
 }
 
 // The model whose reasoning ladder a tier's effort picker offers: the tier's pinned model, or,
-// while it follows the chat model, the chat assignment's pin. Unknown when neither is pinned.
-static void tierEffortModel(const RoleAssign& shown, std::string& provider, std::string& model) {
+// while it follows the chat model, the chat assignment's pin, or — when the chat assignment
+// itself follows the composer — the model picked in the composer. Without that last step a
+// default setup offered no thinking levels at all.
+static void tierEffortModel(const AppState& st, const RoleAssign& shown, std::string& provider,
+                            std::string& model) {
+    if (shown.mode == RoleMode::Default && s_roles.chat.mode == RoleMode::Default) {
+        provider = st.settings.ompProvider;
+        model = st.settings.model;
+        return;
+    }
     const RoleAssign* pinned = shown.mode == RoleMode::Fixed ? &shown
         : shown.mode == RoleMode::Default && s_roles.chat.mode == RoleMode::Fixed ? &s_roles.chat
         : nullptr;
@@ -4217,7 +4260,7 @@ static void tierEffortModel(const RoleAssign& shown, std::string& provider, std:
 static void drawModelSizeThinking(AppState& st, const char* key, bool ro, float width = -1.0f) {
     const RoleAssign shown = shownSizeAssign(key);
     std::string provider, model;
-    tierEffortModel(shown, provider, model);
+    tierEffortModel(st, shown, provider, model);
     RoleAssign next = shown;
     if (ro) ImGui::BeginDisabled();
     if (drawThinkingChoice("##size_think", provider, model, next.thinking, "Auto", width))
@@ -4433,7 +4476,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
             // a role on its tier takes the tier's effort (set above), so it has none of its own.
             std::string effortProvider = a.provider, effortModel = a.model;
             if (a.mode == RoleMode::Size)
-                tierEffortModel(shownSizeAssign(a.size.c_str()), effortProvider, effortModel);
+                tierEffortModel(st, shownSizeAssign(a.size.c_str()), effortProvider, effortModel);
             const bool hasEffort = a.mode == RoleMode::Fixed || a.mode == RoleMode::Size;
             if (rowRo || !hasEffort) ImGui::BeginDisabled();
             RoleAssign next = a;
@@ -4475,14 +4518,15 @@ bool        drawHarnessSessionKnobs(AppState& st, float sc);
 
 
 static void drawHarnessOrganizationSection(AppState& st, float sc) {
-    // Mode chips in 2 columns (3 on wide panes): active mode accented, others secondary.
+    // Mode lines on one row of 3 on wide panes, else stacked: two columns left the third mode
+    // dangling alone on a second row. Active mode accented, others secondary.
     dimText("Composer mode is a user choice (Agent / Plan / Ask); "
             "switch it from the copilot composer.");
     const int active = normalizeCopilotMode(st.settings.copilotMode);
 
     ImGui::Dummy(ImVec2(0, 2.0f * sc));
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f * sc, 1.5f * sc));
-    const int modeCols = ImGui::GetContentRegionAvail().x >= 780.0f * sc ? 3 : 2;
+    const int modeCols = ImGui::GetContentRegionAvail().x >= 780.0f * sc ? 3 : 1;
     if (ImGui::BeginTable("##harness_modes", modeCols,
                           ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
         for (int i = 0; i < kHarnessModeCount; ++i) {
@@ -4691,7 +4735,9 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                                   "Simplified: plain sentences only. Normal: sentences with an "
                                   "expandable raw drawer. Diagnostic: raw arguments, engine "
                                   "document ids and timings, drawers open by default.",
-                                  0.0f);
+                                  // Same caption column as the preference combos above, so
+                                  // every combo in the left column starts at one x.
+                                  adv ? harnessLeftColW : 0.0f);
                 ImGui::SetNextItemWidth(-1.0f);
                 static const char* kChatDetail[] = {"Simplified", "Normal", "Diagnostic"};
                 int detail = ui::chatToolDetail();
@@ -4827,15 +4873,14 @@ static bool drawVisionRoutingSection(AppState& st, float sc) {
                "emits/parses the CAD operations. Pick it in Settings -> AI -> Providers or the "
                "composer's model chip. Shown here so you can see both routes side by side.");
     {
-        const char* provLabel = settings.ompProvider.empty()
-            ? ui::providerLabelForEndpoint(settings.provider, settings.baseUrl)
-            : settings.ompProvider.c_str();
-        char cm[600];
-        std::snprintf(cm, sizeof(cm), "   %s  \xc2\xb7  %s", provLabel,
-                      settings.model[0] ? settings.model : "(default)");
+        // The same provider / model words as the composer chip and the status bar.
+        const ui::ChatModelSummary chat = ui::chatModelSummary(st);
+        const std::string cm = "   " + (chat.provider.empty() ? chat.model
+                                                              : chat.provider + "  \xc2\xb7  " +
+                                                                    chat.model);
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ui::palette.accent[0], ui::palette.accent[1],
                                                     ui::palette.accent[2], 1));
-        ImGui::TextUnformatted(cm);
+        ImGui::TextUnformatted(cm.c_str());
         ImGui::PopStyleColor();
     }
     // Web demo: the only models are the server's free list; the hardcoded vision presets
@@ -4986,6 +5031,220 @@ static void saveAgentConfigNestedBool(const char* obj, const char* key, bool val
     });
 }
 
+// "400K", "1M", "115.2K": the token counts Settings → AI → Compaction shows.
+static std::string compactionTokensLabel(int64_t tokens) {
+    char buf[32];
+    if (tokens >= 1000000 && tokens % 100000 == 0)
+        std::snprintf(buf, sizeof buf, "%gM", (double)tokens / 1e6);
+    else if (tokens >= 1000)
+        std::snprintf(buf, sizeof buf, "%gK", (double)((tokens + 50) / 100) / 10.0);
+    else
+        std::snprintf(buf, sizeof buf, "%lld", (long long)tokens);
+    return buf;
+}
+
+// Settings → AI → Compaction: when automatic compaction starts. Persisted to config.json
+// agent.compaction.threshold_tokens (absent = Chudware's per-model defaults) and
+// agent.compaction.model_thresholds; the worker hands them to OMP per model
+// (services/agent/compaction_threshold.py) and applies a change to live sessions through
+// omp_apply_compaction_policy.
+static void drawCompactionThreshold(AppState& st, float sc) {
+    static bool loaded = false;
+    static ui::compaction::Config cfg;
+    static bool custom = false;
+    static int customK = 300;
+    static char selector[257] = {};
+    static int overrideK = 400;
+    static std::string issue;
+    static std::string status;   // save/apply outcome, under the current-model line
+    if (!loaded) {
+        loaded = true;
+        try {
+            const nlohmann::json j = readConfigJson();
+            const auto agent = j.value("agent", nlohmann::json::object());
+            if (agent.is_object() && agent.contains("compaction"))
+                cfg = ui::compaction::parseConfig(agent["compaction"]);
+        } catch (...) {}
+        custom = cfg.thresholdTokens > 0 && cfg.thresholdTokens != 150000 &&
+                 cfg.thresholdTokens != 250000 && cfg.thresholdTokens != 400000 &&
+                 cfg.thresholdTokens != 500000;
+        if (cfg.thresholdTokens > 0) customK = (int)(cfg.thresholdTokens / 1000);
+    }
+    auto save = [&st]() {
+        std::string& out = status;
+        const bool saved = updateConfigJson([](nlohmann::json& config) {
+            if (!config.contains("agent") || !config["agent"].is_object())
+                config["agent"] = nlohmann::json::object();
+            nlohmann::json& agent = config["agent"];
+            if (!agent.contains("compaction") || !agent["compaction"].is_object())
+                agent["compaction"] = nlohmann::json::object();
+            nlohmann::json& c = agent["compaction"];
+            if (cfg.thresholdTokens > 0) c["threshold_tokens"] = cfg.thresholdTokens;
+            else c.erase("threshold_tokens");
+            if (cfg.overrides.empty()) {
+                c.erase("model_thresholds");
+            } else {
+                nlohmann::json m = nlohmann::json::object();
+                for (const auto& o : cfg.overrides) m[o.first] = o.second;
+                c["model_thresholds"] = std::move(m);
+            }
+        });
+        if (!saved || !flushConfigWrites()) {
+            out = "Could not save the compaction threshold; retry.";
+            return;
+        }
+        if (st.shot && std::getenv("CHUDWARE_SHOT")) {
+            // The isolated visual fixture has no runtime sessions to update.
+            out = "Threshold saved for future sessions; no live application reported.";
+            return;
+        }
+        out = "Applying compaction threshold...";
+        st.rpc.call("omp_apply_compaction_policy", nlohmann::json::object(),
+                    [](const core::RpcResult& r) {
+            status = r.ok && r.result.is_object() && optionalJsonBool(r.result, "ok", false)
+                              ? "Threshold saved and applied to the live sessions."
+                              : "Threshold saved; live sessions pick it up on their next turn.";
+        }, 30000);
+    };
+
+    settingsSectionHeader("Auto-compaction threshold");
+    ImGui::TextUnformatted("Compact at");
+    settingsAuditLastText("Compact at");
+    helpMarker("How full the context gets before automatic compaction starts. Model default: "
+               "400K for Anthropic models; 500K for other models with a 1M+ token window, "
+               "250K otherwise; never above 90% of the model's window. A threshold above a "
+               "model's standard window opens its larger window where the provider offers one "
+               "(which can cost more). Saved to config.json agent.compaction.threshold_tokens.");
+    static const int64_t presets[] = {0, 150000, 250000, 400000, 500000};
+    static const char* presetLabels[] = {"Model default", "150K tokens", "250K tokens",
+                                         "400K tokens", "500K tokens", "Custom"};
+    int selected = custom ? 5 : 0;
+    if (!custom)
+        for (int i = 1; i < 5; ++i) if (cfg.thresholdTokens == presets[i]) selected = i;
+    if (settingsBeginPopupRowCombo("##comp_threshold", presetLabels[selected], 220.0f * sc,
+                                   ImGuiComboFlags_HeightLarge)) {
+        for (int i = 0; i < 6; ++i) {
+            if (!settingsPopupRowSelectable(presetLabels[i], selected == i)) continue;
+            custom = i == 5;
+            cfg.thresholdTokens = i == 5 ? (int64_t)customK * 1000 : presets[i];
+            save();
+        }
+        settingsEndPopupRowCombo();
+    }
+    if (custom) {
+        if (ui::kit::fieldInt("comp_threshold_k", "Custom", &customK,
+                              ui::kit::FieldOpts().withUnit("K tokens").withRange(10, 10000)
+                                  .withTip("Thousands of tokens, 10 to 10000."))) {
+            cfg.thresholdTokens = (int64_t)customK * 1000;
+            save();
+        }
+    }
+
+    // What the selected chat model will use, and why, so a default is never a mystery.
+    const std::string provider = !st.settings.composerFollowRoles ? st.settings.ompProvider
+                                                                    : s_roles.chat.provider;
+    const std::string model = !st.settings.composerFollowRoles ? std::string(st.settings.model)
+                                                                 : s_roles.chat.model;
+    if (!provider.empty() && !model.empty()) {
+        const auto* meta = ui::bridgeModelMeta(provider, model);
+        const int64_t window = meta ? meta->contextWindow : 0;
+        const auto t = ui::compaction::resolve(provider, model, window, cfg);
+        const int64_t at = ui::compaction::effectiveTrigger(t.tokens, window);
+        const std::string why =
+            t.source == "default"
+                ? (ui::compaction::isAnthropic(provider, model) ? std::string("Anthropic default")
+                   : window >= ui::compaction::kLargeWindow     ? std::string("1M-window default")
+                                                                : std::string("model default"))
+            : t.source == "global" ? std::string("your threshold")
+                                   : "override " + t.source;
+        std::string line = (meta && !meta->name.empty() ? meta->name : model) +
+                           " compacts at " + compactionTokensLabel(at) + " (" + why;
+        if (window > 0) line += ", " + compactionTokensLabel(window) + " window";
+        line += ")";
+        if (at < t.tokens) line += ", capped by its window";
+        settingsAuditedDimText(line.c_str());
+    }
+    if (!status.empty()) settingsAuditedDimText(status.c_str());
+
+    // Per-model overrides: OMP's model selectors; the most specific one wins.
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Per-model overrides");
+    settingsAuditLastText("Per-model overrides");
+    helpMarker("Thresholds for particular models: provider/model-id, or provider/prefix* for a "
+               "family (e.g. openai/gpt-5*). The most specific match wins over the threshold "
+               "above. Saved to config.json agent.compaction.model_thresholds.");
+    int removeAt = -1;
+    if (cfg.overrides.empty()) {
+        dimText("None: every model uses the threshold above.");
+    } else if (ImGui::BeginTable("##comp_overrides", 3,
+                                 ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
+        ImGui::TableSetupColumn("model", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("tokens", ImGuiTableColumnFlags_WidthFixed, 130.0f * sc);
+        ImGui::TableSetupColumn("remove", ImGuiTableColumnFlags_WidthFixed, 80.0f * sc);
+        for (int i = 0; i < (int)cfg.overrides.size(); ++i) {
+            ImGui::PushID(i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(cfg.overrides[i].first.c_str());
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(compactionTokensLabel(cfg.overrides[i].second).c_str());
+            ImGui::TableNextColumn();
+            if (ui::kit::secondaryButton("Remove", true, nullptr, ImVec2(-1, 0))) removeAt = i;
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (removeAt >= 0) {
+        cfg.overrides.erase(cfg.overrides.begin() + removeAt);
+        save();
+    }
+    const std::string current = provider.empty() || model.empty()
+                                    ? std::string("anthropic/claude-opus-*")
+                                    : provider + "/" + model;
+    if (ImGui::BeginTable("##comp_override_add", 3,
+                          ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
+        ImGui::TableSetupColumn("model", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("tokens", ImGuiTableColumnFlags_WidthFixed, 130.0f * sc);
+        ImGui::TableSetupColumn("add", ImGuiTableColumnFlags_WidthFixed, 80.0f * sc);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##comp_override_sel", current.c_str(), selector, sizeof selector);
+        ImGui::TableNextColumn();
+        ui::kit::fieldInt("comp_override_k", "", &overrideK,
+                          ui::kit::FieldOpts().withUnit("K").withRange(10, 10000)
+                              .withTip("Thousands of tokens, 10 to 10000."));
+        ImGui::TableNextColumn();
+        const bool full = cfg.overrides.size() >= ui::compaction::kMaxOverrides;
+        if (ui::kit::secondaryButton("Add", !full, "At most 64 overrides", ImVec2(-1, 0))) {
+            std::string key = selector[0] ? std::string(selector) : current;
+            const size_t first = key.find_first_not_of(" \t");
+            key = first == std::string::npos ? std::string()
+                                             : key.substr(first, key.find_last_not_of(" \t") - first + 1);
+            if (!ui::compaction::validSelector(key)) {
+                issue = "Use provider/model-id, or provider/prefix* with * only at the end.";
+            } else {
+                issue.clear();
+                const int64_t tokens = (int64_t)overrideK * 1000;
+                bool replaced = false;
+                for (auto& o : cfg.overrides)
+                    if (o.first == key) { o.second = tokens; replaced = true; }
+                if (!replaced) cfg.overrides.emplace_back(key, tokens);
+                selector[0] = '\0';
+                save();
+            }
+        }
+        ImGui::EndTable();
+    }
+    if (!issue.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::Palette::toU32(ui::palette.statusWarn));
+        ImGui::TextWrapped("%s", issue.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+
 // Settings → AI → Context: the compaction method. Chudware owns the choice: it is persisted to
 // config.json agent.compaction_strategy and drives OMP's compaction.enabled and
 // compaction.methodOrder for every agent session (applied live through
@@ -5105,6 +5364,7 @@ static void drawCompactionSection(AppState& st, float sc) {
         else if (!meta || !meta->visionKnown)
             settingsAuditedDimText("Snapcompact requires image input; model capability is unknown.");
     }
+    drawCompactionThreshold(st, sc);
     settingsSectionHeader("Active agent session");
     const auto* link = ui::ompSessionLink(st.activeConvId());
     if (!link || !link->runtimeLive)
@@ -6083,8 +6343,8 @@ static void drawSettingsSkillsTab(AppState& st, float S) {
     }
 
     // Each column fills one viewport of the tab body below the group title that Interwebz
-    // paints above the child (title + underline).
-    const float titleBudget = ImGui::GetTextLineHeight() + 10.0f * S;
+    // paints above the child (gap + title).
+    const float titleBudget = ImGui::GetTextLineHeight() + 16.0f * S;
     const float colH = aiEditorHeight(titleBudget);
     ui::InterwebzTwoColumnBegin(12.0f);
     if (ui::InterwebzGroupBegin("##set_skill_list", "Skills", ImVec2(0, colH))) {
@@ -6491,7 +6751,7 @@ static void drawSettingsContextTab(AppState& st, float S) {
 
     const ImVec4 dimCol(ui::palette.textDim[0], ui::palette.textDim[1],
                         ui::palette.textDim[2], 1);
-    const float titleBudget = ImGui::GetTextLineHeight() + 10.0f * S;
+    const float titleBudget = ImGui::GetTextLineHeight() + 16.0f * S;
     const float colH = aiEditorHeight(titleBudget);
     ui::InterwebzTwoColumnBegin(10.0f);
     if (ui::InterwebzGroupBegin("##set_trig_list", "Rules", ImVec2(0, colH))) {
@@ -6799,6 +7059,7 @@ const SettingsEntry kSettingsEntries[] = {
     { "Seek-CAD split",           "AI \xc2\xb7 Models", SettingsAiVisionRouting },
     // AI > Behavior
     { "Behavior",                 "AI \xc2\xb7 Behavior", SettingsAiBehavior },
+    { "Session settings",         "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Session knobs",            "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Harness",                  "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Run behavior",             "AI \xc2\xb7 Behavior", SettingsAiBehavior },
@@ -6814,6 +7075,7 @@ const SettingsEntry kSettingsEntries[] = {
     { "Feature sequence",         "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Monolithic solid",         "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Experimental",             "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
+    { "Composer modes",           "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
     { "Harness organization",     "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
     { "Maintenance",              "AI \xc2\xb7 Behavior", SettingsAiMaintenance },
     { "Repair runtime",           "AI \xc2\xb7 Behavior", SettingsAiMaintenance },
@@ -6976,11 +7238,11 @@ static void drawAppearancePage(AppState& st) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Restore the shipped orange / blue pair");
         if (accentChanged) {
-            // Live-apply then persist, matching the glass pair below: setAccentColors
-            // rewrites the palette, the accent-derived ImGuiCol slots and the baked
-            // icon atlas in one call, so the whole UI tracks the drag.
+            // Live-apply, matching the glass pair below: setAccentColors rewrites the
+            // palette, the accent-derived ImGuiCol slots and the baked icon atlas in one
+            // call, so the whole UI tracks the drag. The save follows the drag's end.
             ui::setAccentColors(settings.accentPrimary, settings.accentSecondary);
-            saveSettings(settings);
+            s_appearanceSavePending = true;
         }
     }
     settingsGlassSectionEnd();
@@ -7177,7 +7439,7 @@ static void drawAppearancePage(AppState& st) {
 
     if (glassChanged) {
         ui::setGlassConfig(settings.glassCfg);  // live-apply (idempotent)
-        saveSettings(settings);                 // glass knobs persist immediately
+        s_appearanceSavePending = true;         // saved when the drag ends
     }
     settingsGlassSectionEnd();
 
@@ -7991,7 +8253,7 @@ static void drawToolsSections(AppState& st, float sc) {
     static constexpr int kToolGuidanceN = tool_panel_tables::kToolGuidanceN;
 
     // Live tool catalog (worker ai_tool_catalog RPC) — the
-    // panel shows every registered tool with its real
+    // panel shows the agent tools with their real
     // family + live description, and the curated
     // tool_guidance defaults in the per-tool Options popup.
     static bool s_liveCatTried = false;
@@ -8350,9 +8612,16 @@ static void drawToolsSections(AppState& st, float sc) {
     } else {
         for (int fi = 0; fi < kFamToolMapN; ++fi) {
             const FamTools& ft = kFamToolMap[fi];
-            famView.emplace_back(
-                ft.fam,
-                std::vector<std::string>(ft.tools, ft.tools + ft.n));
+            // The fallback snapshot includes external MCP tools. Wait for the
+            // worker to confirm legacy views before offering their settings.
+            auto& tools = famView.emplace_back(ft.fam, std::vector<std::string>{}).second;
+            for (int i = 0; i < ft.n; ++i) {
+                const std::string name = ft.tools[i];
+                if (name == "undo" || name == "redo" || name == "apply_ascii_edits" ||
+                    (name.rfind("render_", 0) == 0 && name.compare(name.size() - 6, 6, "_ascii") == 0))
+                    continue;
+                tools.push_back(name);
+            }
         }
     }
     for (const auto& famEntry : famView) {
@@ -8838,11 +9107,7 @@ static void drawToolsSections(AppState& st, float sc) {
     settingsGlassSectionBegin("##ai_bugreports", "Bug reports");
     dimText("Give the agent a submit_bug_report tool so it can file a "
             "report when it hits tool errors or broken behavior. Reports "
-            "are markdown files in Documents/Chudware/Bug-Reports/; when this "
-            "PC has a gh login or GitHub token they are also filed as issues "
-            "on the Chudware GitHub (not in offline or compliance modes; "
-            "CHUDWARE_BUG_REPORTS_GITHUB=0 or agent.bug_reports_github=false "
-            "keeps them local).");
+            "are markdown files in Documents/Chudware/Bug-Reports/.");
     {
         static bool s_bugReports = loadAgentConfigBool("bug_reports", true);
         if (ui::kit::checkbox("bug_reports", "Send bug reports", &s_bugReports))
@@ -8850,6 +9115,45 @@ static void drawToolsSections(AppState& st, float sc) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Saved immediately to config.json "
                               "agent.bug_reports.");
+    }
+    {
+        // agent.bug_reports_github is tri-state: unset/"ask" = ask before the first
+        // upload, true = always file, false = never (services/agent/config.py). The
+        // agent's question card can save it too, so reload whenever the row reappears.
+        static int s_bugGithub = 0;
+        static int s_bugGithubFrame = -2;
+        const int frame = ImGui::GetFrameCount();
+        if (frame - s_bugGithubFrame > 1) {
+            s_bugGithub = 0;
+            try {
+                const nlohmann::json j = readConfigJson();
+                auto agent = j.value("agent", nlohmann::json::object());
+                if (agent.is_object() && agent.contains("bug_reports_github") &&
+                    agent["bug_reports_github"].is_boolean())
+                    s_bugGithub = agent["bug_reports_github"].get<bool>() ? 1 : 2;
+            } catch (...) {}
+        }
+        s_bugGithubFrame = frame;
+        static const char* kGithubLabels[] = {"Ask", "Always", "Never"};
+        static const char* kGithubTips[] = {
+            "Ask once, before the first report would be posted",
+            "File every report as a public issue without asking",
+            "Keep bug reports on this PC only"};
+        const char* kGithubHelp =
+            "With a gh login or GitHub token on this PC, a report can also be filed "
+            "as a public issue on github.com/Chudware-Foundation/Chudware under that account "
+            "(tokens, e-mail addresses and your home folder are removed first). Never "
+            "in offline or compliance modes. CHUDWARE_BUG_REPORTS_GITHUB=0 or 1 "
+            "overrides this. Saved immediately to config.json agent.bug_reports_github.";
+        settingsLabelLead("File on GitHub", kGithubHelp,
+                          settingsLabelLeadWidth("File on GitHub", true));
+        if (ui::kit::segmented("##bug_reports_github", kGithubLabels, 3, &s_bugGithub,
+                               0.0f, kGithubTips)) {
+            if (s_bugGithub == 0)
+                saveAgentConfigValue("bug_reports_github", "ask");
+            else
+                saveAgentConfigValue("bug_reports_github", s_bugGithub == 1);
+        }
     }
     settingsGlassSectionEnd();
 }
@@ -9049,8 +9353,8 @@ static void drawAiModelsEditors(AppState& st, float sc) {
 
 static void drawAiBehaviorTab(AppState& st, float sc) {
     aiAnchor("run_preferences");
-    settingsGlassSectionBegin("##ai_harness_session", "Session knobs", 0.0f, /*first=*/true);
-    dimText("Same knobs as Copilot -> Quick settings. Advanced adds the run preferences and "
+    settingsGlassSectionBegin("##ai_harness_session", "Session settings", 0.0f, /*first=*/true);
+    dimText("The same controls as Copilot > Quick settings. Advanced adds the run preferences and "
             "the chat display options.");
     ImGui::Dummy(ImVec2(0, 4.0f * sc));
     if (drawHarnessSessionKnobs(st, sc)) saveSettings(st.settings);
@@ -9060,7 +9364,7 @@ static void drawAiBehaviorTab(AppState& st, float sc) {
         // Harness organization is a structural/diagnostic surface — the shipped arrangement is
         // correct for normal use.
         aiAnchor("harness_org");
-        settingsGlassSectionBegin("##ai_harness_org", "Harness organization");
+        settingsGlassSectionBegin("##ai_harness_org", "Composer modes");
         drawHarnessOrganizationSection(st, sc);
         settingsGlassSectionEnd();
     } else {
@@ -9084,7 +9388,7 @@ static void drawAiContextEditors(AppState& st, float sc) {
 }
 
 static void drawAiMemoryTab(AppState& st, float sc) {
-    settingsGlassSectionBegin("##ai_memory", "Memory & Learning", 0.0f, /*first=*/true);
+    settingsGlassSectionBegin("##ai_memory", "Memory & learning", 0.0f, /*first=*/true);
     drawMemorySection(st, sc);
     settingsGlassSectionEnd();
 }
@@ -9481,6 +9785,7 @@ void drawSubagentLimitKnobs(float sc) {
 
 void flushSettingsModalEdits(AppState& st) {
     flushPromptEditors(st, /*force=*/true);
+    flushAppearanceSave(st, /*force=*/true);
 }
 
 void flushSettingsModalRpcEdits(AppState& st) {
@@ -9535,6 +9840,7 @@ void drawSettingsModal(AppState& st, bool busy) {
     // switching tabs (or the page being scrolled off) cannot strand a pending edit.
     flushPromptEditors(st, /*force=*/false);
     flushSkillRuleEdits(st, /*force=*/false);
+    flushAppearanceSave(st, /*force=*/false);
 
     // ---------- Settings window ----------
     static bool s_settingsOpen = false;
@@ -9805,6 +10111,7 @@ void drawSettingsModal(AppState& st, bool busy) {
         }
         flushPromptEditors(st, /*force=*/true);
         flushSkillRuleEdits(st, /*force=*/true);
+        flushAppearanceSave(st, /*force=*/true);
         for (const SettingsCategory& cat : kSettingsCategories)
             if (cat.commitPending) cat.commitPending(st);
         if (s_omp.modalOpen) closeOmpProviderModal(st);

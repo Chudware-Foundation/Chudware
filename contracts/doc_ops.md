@@ -1179,3 +1179,81 @@ clears human dirty only when it covers the last human changes. `doc_reload` rese
 state. The document creator's `origin_kind` is not a substitute for this attribution.
 See the hostd persistence amendment in [worker_rpc.md](worker_rpc.md) for wire fields,
 save refusal and recovery semantics.
+
+## 39. Pose-preserving coaxial alignment and mate reference drift (append-only, 2026-12-17)
+
+`asm_add_mate` accepts `mate.align` omitted or `"auto"`. For a `concentric` or
+`coincident` mate whose first two refs resolve to axes, the engine stores
+`"anti"` when the two axis directions, rotated by the components' current
+transforms, point in opposite directions, and `"aligned"` otherwise. Every other
+mate, or one whose refs do not resolve, stores `"aligned"` as before. The stored
+document always holds `aligned` or `anti`; `asm_edit_mate` with `align` changes it.
+An explicit `align` is stored unchanged.
+
+A face ref that fails the exact rules of §18 and the unchanged-fingerprint rule is
+accepted on drift when its stored SID names exactly one distinct current face,
+that face is planar with the same signed normal and plane (within 2e-6 mm), or
+cylindrical with the same axis line and radius (within 2e-6 mm), and its area
+differs from the stored `area_or_len` by at most 10 %. The mate's rebuild status row
+then carries `reference_drift`, an array of `{ref, component, sid, surf,
+area_or_len:{stored, current}, relative_change, centroid_shift_mm}`.
+`doc_solve_mates` writes the current fingerprint (and, when the selector had one, a
+renewed `_mate_source_state`) into that ref's stored selector. A same-SID face that
+fails the plane, axis, radius or area test is not remapped: the mate is
+`unresolved`, its row carries `needs_review: true`, and `reason` states the old and
+new measure. Edges, other surfaces, missing or shared SIDs keep the earlier rules.
+
+## 40. Component materials and material-derived appearance (append-only, 2026-12-17)
+
+On an `aicad.asm/1` document `set_material` requires `id` naming an existing component and
+stores `components[i].material = {"key": key}` (`key: null` removes it). Without `id`, or
+with an unknown id, it is refused (`invalid_op`, `detail.components` lists the ids); an
+assembly has no material of its own. Earlier this op stored `material` on the assembly
+document, which nothing read. A component material replaces the material keys its source
+carries for every body of that component (mass, motion, FEA and look); it is the way to
+give a plain STEP/mesh component, which carries none, a material. Part documents keep §19.
+
+Every part body takes its physical material's default look before its explicit
+appearance: `appearances["b<N>"]` (and face finishes) still override it, but without one
+the body renders the look of `doc_body_material_key` (`materials::appearance`, below)
+instead of the neutral default. The untouched template placeholder (`material.default:
+true` with no body override) keeps the neutral default. A component material paints that
+component's regions; the assembly's own `appearances["b<ordinal>"]` still wins. The
+compile cache key folds `material` and `body_materials`, so a material change rebakes the
+display (viewport, `doc_render_*`, saved `cache.aicm`).
+
+`materials::appearance(name)` returns `{color:[r,g,b], metallic, roughness, family}`: the
+registry row's own `appearance` when it has one (`family: "registry"`), else the family its
+key and name classify into (aluminum, steel, stainless, cast_iron, brass, bronze, copper,
+titanium, magnesium, zinc, nickel_alloy, tungsten, lead, fr4, lipo, carbon_fiber, aramid,
+glass_fiber, glass, clear_polymer, wood, concrete, rubber, tpu, pla, petg, abs, asa, nylon,
+pom, polyethylene, peek, polyurethane), else its category (metal → steel, plastic and
+adhesive → plastic, elastomer → rubber, composite, ceramic). A `custom:` key classifies its
+label and returns null when the label names no family. Null for a name that is not a
+material. The renderer has no transparency or procedural texture: glass and clear polymers
+are pale and glossy, carbon fibre a plain near-black satin.
+
+## 41. Sketch list edits through `edit_feature` (append-only, 2026-12-17)
+
+`edit_feature` still patches `params` key by key, and a list value replaces the whole
+list. On a `sketch` feature, a `params.entities` or `params.constraints` value (a list,
+or `null`) that omits an existing item id is refused with `invalid_op`,
+`detail.reason: "sketch_list_drop"`, and a message naming the dropped ids. The op key
+`replace` (boolean, default `false`) opts in to the rewrite: with `replace: true` the
+list replaces the old one as before. A list that keeps every existing id (adding items,
+or changing items in place) needs no flag. Other feature types are unchanged.
+
+## 42. Assembly convergence vs completeness (append-only, 2026-12-17)
+
+The assembly rebuild (`ops_response` / `doc_solve_mates` `rebuild`) separates two
+verdicts. `converged` is the mate solve's own: residual within `tolerance` and no
+`conflicting`, `unsatisfied` or `unresolved` mate, except a mate unresolved only because
+it references a component that failed to rebuild; such a mate row carries
+`on_failed_component: true`. The new `complete` is false while a component or authored
+assembly feature failed to rebuild or any mate is unresolved. A component rebuild
+failure therefore no longer reports a converged solve as not converged.
+
+The assembly persisted-geometry cache in `doc_save` checks, in order: live sources
+unsaved, empty mesh, `component_failed` (with `failed_components`), `not_converged`,
+then the new `incomplete` (an unresolved mate or failed assembly feature).
+`eval_assembly_dof` still requires both `converged` and `complete`.

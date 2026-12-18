@@ -7,6 +7,7 @@ policy decisions, and dispatch all come from the same live registries used by
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import logging
@@ -16,6 +17,7 @@ import threading
 import time
 import types
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
@@ -176,6 +178,8 @@ class HostToolBinding:
                 report(None, exc, None)
                 raise
             report(result, None, raw)
+            if not prefix and not _eval_bridged(tool_call_id):
+                result = _repeat_guide(self, result, agent_id=agent_id, args=params)
             return _prefixed(self, result, prefix)
 
         def execute(params: Mapping[str, Any] | None, host_context: Any) -> Any:
@@ -779,6 +783,68 @@ def _skill_prefix(
         _debug_fallback(f"skill injection for {binding.name}", exc)
         return ""
     return "\n\n".join(bodies) if bodies else ""
+
+
+#: Reference tools whose repeat in one conversation is answered with a pointer to
+#: the earlier copy. The extension keeps their results out of server-side tool-result
+#: clearing (CONTEXT_CLEAR_EXCLUDE in omp_extension.ts), so the earlier copy stays.
+_GUIDE_TOOLS = frozenset({"cad_guide", "cad_skill"})
+#: Conversations whose guide fetches are remembered (oldest forgotten first).
+_GUIDE_CONVERSATIONS = 256
+#: Guide fetches remembered per conversation.
+_GUIDE_KEYS = 256
+_guide_seen: "OrderedDict[str, OrderedDict[str, str]]" = OrderedDict()
+_guide_lock = threading.Lock()
+
+
+def _repeat_guide(
+    binding: HostToolBinding, envelope: dict[str, Any], *, agent_id: str | None = None, args: Any = None,
+) -> dict[str, Any]:
+    """Answer a repeated identical guide fetch with a one-line pointer to the first copy.
+
+    Agents re-fetched the same ``cad_guide`` topic (16 KB for "sketch") within one
+    conversation, paying for it twice for the rest of the chat. The first identical
+    repeat gets the pointer; a further identical call gets the full text again, so a
+    model whose earlier copy was compacted away recovers by simply asking once more.
+    Only direct calls come here: eval code reads the text itself.
+    """
+    if binding.name not in _GUIDE_TOOLS:
+        return envelope
+    content = envelope.get("content")
+    if not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict) \
+            or content[0].get("type") != "text":
+        return envelope
+    text = content[0].get("text")
+    conversation = str(
+        _ctx(binding.context, "session_id", None) or _ctx(binding.context, "run_id", None) or ""
+    )
+    if not isinstance(text, str) or len(text) < 400 or not conversation:
+        return envelope
+    conversation = f"{conversation}:{agent_id or ''}"
+    try:
+        key = binding.name + json.dumps(args or {}, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return envelope
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    with _guide_lock:
+        seen = _guide_seen.pop(conversation, None) or OrderedDict()
+        _guide_seen[conversation] = seen
+        while len(_guide_seen) > _GUIDE_CONVERSATIONS:
+            _guide_seen.popitem(last=False)
+        state = seen.pop(key, None)
+        repeat = state == digest
+        seen[key] = "" if repeat else digest
+        while len(seen) > _GUIDE_KEYS:
+            seen.popitem(last=False)
+    if not repeat:
+        return envelope
+    shown = ", ".join(f"{k}={v!r}" for k, v in sorted((args or {}).items())) if isinstance(args, Mapping) else ""
+    note = (
+        f"[{binding.name}({shown}) returned exactly this text earlier in this conversation; "
+        "use that copy above. If it is no longer in your context, call it again and the "
+        "full text is returned.]"
+    )
+    return {**envelope, "content": [{"type": "text", "text": note}]}
 
 
 def _prefixed(

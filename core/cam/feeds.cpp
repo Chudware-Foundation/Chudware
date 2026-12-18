@@ -84,8 +84,11 @@ std::vector<MaterialData> builtin_table() {
         M("wood_soft",    "Softwood/Plywood", "wood",       0.50, 1000, 350, 0,   0.55, 0.120, 0.90, 1.0),
         M("mdf",          "MDF",              "wood",       0.75,  900, 300, 0,   0.55, 0.100, 0.90, 1.0),
         M("foam",         "Modeling Foam",    "wood",       0.10, 1500, 500, 0,   0.60, 0.200, 1.00, 1.0),
-        M("carbon_fiber", "Carbon Fiber/CFRP","composite",  1.60,  300, 120, 300, 0.35, 0.030, 0.30, 0.4),
-        M("g10",          "G10/FR4",          "composite",  1.85,  300, 120, 300, 0.35, 0.030, 0.30, 0.4),
+        // Composites are routed with carbide (diamond-cut, compression or burr) cutters at
+        // high surface speed and a real chip: rubbing at a tiny chipload burns the resin and
+        // dulls the edge on the abrasive fibre. HSS does not survive them.
+        M("carbon_fiber", "Carbon Fiber/CFRP","composite",  1.60,  600, 250, 400, 0.20, 0.050, 0.30, 0.5),
+        M("g10",          "G10/FR4",          "composite",  1.85,  500, 200, 350, 0.20, 0.040, 0.30, 0.5),
     };
 }
 }  // namespace
@@ -217,8 +220,11 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
                     const std::string& material_id, const CuttingDB& db) {
     Feeds f;
     const MaterialData* mat = db.find(material_id);
-    if (!mat) mat = db.find("aluminum");
-    if (!mat) { f.notes.push_back("no material data; using zeros"); return f; }
+    if (!mat) {
+        // Never borrow another material's data: the caller refuses an unknown material.
+        f.notes.push_back("no cutting data for material '" + material_id + "'");
+        return f;
+    }
 
     std::string cls = tool_class(tool.type);
     double dia = std::max(0.1, tool.diameter);
@@ -235,6 +241,12 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
 
     bool hss = (tool.tool_material == "hss" || tool.tool_material == "cobalt");
     double hssf = hss ? mat->hss_factor : 1.0;
+    // Spindle limits apply before the feed is derived, so a clamped rpm keeps the chipload.
+    auto clamp_rpm = [&](double rpm) {
+        if (mach.max_rpm > 0) rpm = std::min(rpm, mach.max_rpm);
+        if (mach.min_rpm > 0) rpm = std::max(rpm, mach.min_rpm);
+        return rpm;
+    };
 
     // ── 2D cutting heads (laser/plasma/waterjet): feed-only, no spindle ──
     if (cls == "laser" || cls == "plasma" || cls == "waterjet") {
@@ -253,7 +265,7 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
     if (cls == "drill") {
         double sfm = sfm_ov > 0 ? sfm_ov : mat->sfm_drill * hssf;
         f.sfm = sfm;
-        f.rpm = sfm_to_rpm(sfm, dia);
+        f.rpm = clamp_rpm(sfm_to_rpm(sfm, dia));
         // feed per rev ~ a fraction of diameter (0.01..0.04 D), conservative
         double fpr = clampd(0.02 * dia, 0.02, 0.30);
         f.feed = f.rpm * fpr;          // plunge feed for a drill IS the cut feed
@@ -262,7 +274,7 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
         f.notes.push_back("drill: feed/rev " + std::to_string(fpr) + "mm");
     } else if (cls == "tap") {
         double sfm = sfm_ov > 0 ? sfm_ov : mat->sfm_drill * 0.3 * hssf;  // taps run slow
-        f.rpm = sfm_to_rpm(std::max(20.0, sfm), dia);
+        f.rpm = clamp_rpm(sfm_to_rpm(std::max(20.0, sfm), dia));
         double pitch = tool.thread_pitch > 0 ? tool.thread_pitch : (op.thread_pitch > 0 ? op.thread_pitch : 1.0);
         f.feed = f.rpm * pitch;        // synchronized: feed = rpm * pitch
         f.plunge = f.feed;
@@ -285,7 +297,7 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
         // ── milling (endmill / ball / bull / face / chamfer / thread / slot) ──
         double sfm = sfm_ov > 0 ? sfm_ov : mat->sfm_mill * hssf;
         f.sfm = sfm;
-        f.rpm = sfm_to_rpm(sfm, dia);
+        f.rpm = clamp_rpm(sfm_to_rpm(sfm, dia));
         // chip load scales with diameter from the reference; clamp to sane band
         double fz = fz_ov > 0 ? fz_ov : mat->fz_ref * clampd(dia / mat->fz_ref_dia, 0.4, 3.0);
         if (cls == "ballmill") fz *= 0.7;     // ball tips take a lighter chip
@@ -305,8 +317,7 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
     f.ramp_feed = f.feed * 0.5;
 
     // machine clamps
-    if (mach.max_rpm > 0) f.rpm = std::min(f.rpm, mach.max_rpm);
-    if (mach.min_rpm > 0) f.rpm = std::max(f.rpm, mach.min_rpm);
+    f.rpm = clamp_rpm(f.rpm);
     if (mach.max_feed > 0) {
         f.feed = std::min(f.feed, mach.max_feed);
         f.plunge = std::min(f.plunge, mach.max_feed);
@@ -345,6 +356,31 @@ Machine mk_machine(MachineKind kind, const char* name, double tx, double ty, dou
     return m;
 }
 
+Machine vmc_4th_a() {
+    Machine m = mk_machine(MachineKind::Mill4, "VMC with 4th axis (A)", 762, 406, 508,
+                           12000, 12000, 8100, 100, 8000, 4.0, 0.0);
+    m.kinematics.type = KinematicsType::TableTable;
+    m.kinematics.primary.letter = "A";
+    m.kinematics.primary.direction = {1, 0, 0};
+    m.kinematics.primary.continuous = true;
+    return m;
+}
+
+Machine trunnion_5ax() {
+    Machine m = mk_machine(MachineKind::Mill5, "5-axis trunnion (A/C)", 600, 500, 450,
+                           20000, 20000, 15000, 100, 10000, 4.0, 0.0);
+    m.kinematics.type = KinematicsType::TableTable;
+    m.kinematics.primary.letter = "A";
+    m.kinematics.primary.direction = {1, 0, 0};
+    m.kinematics.primary.min_deg = -120;
+    m.kinematics.primary.max_deg = 30;
+    m.kinematics.secondary.letter = "C";
+    m.kinematics.secondary.direction = {0, 0, 1};
+    m.kinematics.secondary.continuous = true;
+    m.kinematics.tcp = true;
+    return m;
+}
+
 std::vector<MachineRecord> builtin_machines() {
     // Values must match engine_oracle/research/data/machines.json exactly.
     return {
@@ -369,6 +405,11 @@ std::vector<MachineRecord> builtin_machines() {
                       mk_machine(MachineKind::Lathe, "Basic CNC lathe", 200, 0, 400,
                                  5000, 3000, 4000, 50, 3000, 4.0, 0.0),
                       "linuxcnc", "Small 2-axis CNC lathe."},
+        MachineRecord{"vmc_4th_a", "VMC with 4th axis (A)", vmc_4th_a(), "linuxcnc",
+                      "Generic VMC with an A rotary about X through program zero."},
+        MachineRecord{"trunnion_5ax", "5-axis trunnion (A/C)", trunnion_5ax(), "fanuc",
+                      "Generic table-table A/C trunnion with TCP; set the rotary centres "
+                      "relative to program zero for your machine."},
     };
 }
 
@@ -394,6 +435,8 @@ MachineRecord record_from_json(const json& j) {
     r.machine.max_feed = num(j.value("max_feed_mm_min", j.value("max_feed", json(10000.0))), 10000);
     r.machine.tool_change_s = num(j.value("tool_change_s", json(6.0)), 6.0);
     r.machine.accel = num(j.value("accel_mm_s2", j.value("accel", json(0.0))), 0);
+    if (j.contains("kinematics") && j["kinematics"].is_object())
+        r.machine.kinematics = Kinematics::from_json(j["kinematics"]);
     return r;
 }
 
@@ -420,6 +463,7 @@ json machine_record_json(const MachineRecord& r) {
         {"accel_mm_s2", r.machine.accel},
         {"post_dialect", r.post_dialect},
         {"notes", r.notes},
+        {"kinematics", r.machine.kinematics.to_json()},
     };
 }
 

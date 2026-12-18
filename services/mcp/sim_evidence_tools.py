@@ -59,6 +59,7 @@ from .cad_common import (
     _err,
 )
 from .daemon_bridge import resolve_hostd_bin
+from services import child_memory
 
 
 # --------------------------------------------------------------------------------- shared
@@ -736,6 +737,53 @@ _POLYMESH_ACTIONS = ("check", "mesh", "solve", "diag")
 #: core/cmake/ProvisionPolymesh.cmake, so hostd resolution finds the whole family at once.
 _POLYMESH_BIN = "polymesh.exe" if os.name == "nt" else "polymesh"
 
+#: The CLI's own element ceiling when --max-elems is not passed.
+_POLYMESH_DEFAULT_ELEMS = 589824
+#: Peak bytes per element, measured with the polymesh CLI on a 141 x 141 x 4 mm plate
+#: (2026-12-17, Linux): `mesh` at h=2 mm, 242,944 tets -> 385 MB peak (~1.6 KB/element);
+#: `solve` at h=1.5 mm, 433,888 curved tet10 -> past 12 GB before it finished (~28 KB).
+#: Rounded up. The CLI's --max-elems compares against its PREDICTED count, which ran
+#: 4-7x low on that plate, so these ceilings are a first line only: the child also runs
+#: as the OOM killer's first choice.
+_POLYMESH_BYTES_PER_ELEMENT = {"mesh": 2_000, "diag": 30_000, "solve": 30_000}
+
+
+def _budget_note(budget) -> str:
+    return (f" (this machine allows one tool about {child_memory.gib(budget)})"
+            if budget else "")
+
+
+def _polymesh_element_ceiling(action: str, requested, budget):
+    """--max-elems for one run: the request, else the CLI default capped by the budget.
+
+    A request the memory budget cannot hold is refused before anything is launched."""
+    per = _POLYMESH_BYTES_PER_ELEMENT.get(action)
+    affordable = budget // per if budget and per else None
+    if requested is not None:
+        if affordable is not None and requested > affordable:
+            raise ValueError(
+                f"max_elems={requested} needs about {child_memory.gib(requested * per)} for "
+                f"a polymesh {action}, more than this machine allows one tool "
+                f"({child_memory.gib(budget)}). Use max_elems <= {affordable} and a coarser "
+                "h_m (halving h_m multiplies the element count 4-8x).")
+        return requested
+    if affordable is not None and affordable < _POLYMESH_DEFAULT_ELEMS:
+        return int(affordable)
+    return None
+
+
+def _polymesh_mem_gb(requested, budget):
+    """--max-mem (GB) for a solve: the request within the budget, else the budget."""
+    limit = budget / float(1 << 30) if budget else None
+    if requested is None:
+        return round(limit, 2) if limit else None
+    value = _num(requested, "max_mem_gb")
+    if limit is not None and value > limit:
+        raise ValueError(
+            f"max_mem_gb={_fmt(value)} is more than this machine allows one tool "
+            f"({child_memory.gib(budget)}); pass max_mem_gb <= {limit:.2f} or omit it.")
+    return value
+
 
 def _resolve_polymesh_cli() -> tuple:
     """(path | None, searched[]) — env override, then beside hostd, then PATH."""
@@ -1217,9 +1265,13 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
         E_pa / nu : Young's modulus in PASCALS and Poisson's ratio ("solve").
         adapt : adaptive pass count ("solve"); 0 leaves the flag off.
         eta_target : adaptive error target ("solve"); requires adapt > 0.
-        max_mem_gb / max_dof : solver ceilings ("solve"); omitted when unset.
-        max_elems : element-count ceiling passed as --max-elems; the CLI's own built-in
-                   ceiling is 589824 elements, so raise this to mesh finer than that.
+        max_mem_gb / max_dof : solver ceilings ("solve"). max_mem_gb defaults to this
+                   machine's per-tool memory budget (a share of its memory, or of the
+                   container's limit) and may not exceed it.
+        max_elems : element-count ceiling passed as --max-elems. Unset, it is the CLI's
+                   589824 or, if smaller, what the memory budget can hold; a value the
+                   budget cannot hold is refused before anything runs. Size h_m for the
+                   part: a 4 mm plate does not need a 1.5 mm element.
         extra_args : additional argv strings appended verbatim.
         timeout_s : wall-clock bound, default 3600.
         overwrite : DANGEROUS, default False. The artifacts of a previous run of this
@@ -1229,6 +1281,9 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                    launched, and the reply names that directory in `archived_to`. A
                    cross-check field is evidence too, and out_dir is usually the case's
                    packet folder. Pass True only to overwrite them in place.
+
+        The CLI runs as the process the system's out-of-memory killer takes first, so an
+        oversized mesh ends the tool (reported as killed for memory), not the session.
 
         Returns {ok, argv, exit_code, outputs, json, log_path, archived_to}. stdout+stderr
         always land in <out_dir>/<action>.log. With no binary anywhere it refuses with
@@ -1281,6 +1336,7 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                 # h_m / fix_box / load_box are genuinely metres.
                 argv += ["--scale", "0.001"]
             outputs: list = []
+            budget = child_memory.memory_budget_bytes()
             if action != "check":
                 argv += ["--mesher", "graded", "-h", _fmt(_num(h_m, "h_m"))]
                 if max_elems is not None:
@@ -1290,7 +1346,9 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                         or max_elems <= 0
                     ):
                         raise ValueError("max_elems must be a positive integer.")
-                    argv += ["--max-elems", str(max_elems)]
+                ceiling = _polymesh_element_ceiling(action, max_elems, budget)
+                if ceiling is not None:
+                    argv += ["--max-elems", str(ceiling)]
             if action == "mesh":
                 argv.append("--bc-grade")
             if action != "check":
@@ -1314,8 +1372,9 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                 argv += ["--load-dir"] + [_fmt(v) for v in _dir3(load_dir, "load_dir")]
                 argv += ["--force", _fmt(_num(force_n, "force_n"))]
             if action == "solve":
-                if max_mem_gb is not None:
-                    argv += ["--max-mem", _fmt(_num(max_mem_gb, "max_mem_gb"))]
+                mem_gb = _polymesh_mem_gb(max_mem_gb, budget)
+                if mem_gb is not None:
+                    argv += ["--max-mem", _fmt(mem_gb)]
                 if max_dof is not None:
                     if isinstance(max_dof, bool) or not isinstance(max_dof, int) or max_dof <= 0:
                         raise ValueError("max_dof must be a positive integer.")
@@ -1348,9 +1407,9 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
             timeout = _num(timeout_s, "timeout_s")
             try:
                 proc = subprocess.run(
-                    argv,
+                    child_memory.disposable_argv(argv),
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8", errors="replace",
                     timeout=timeout,
                     cwd=str(out),
                 )
@@ -1396,6 +1455,15 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                 reply["error"] = (
                     f"polymesh {action} exceeded timeout_s={timeout:.0f} and was killed; "
                     "coarsen h_m, lower --adapt, or raise timeout_s."
+                )
+            elif child_memory.killed_for_memory(exit_code):
+                reply["reason"] = "out_of_memory"
+                reply["error"] = (
+                    f"polymesh {action} was killed by the system, almost certainly for "
+                    f"running out of memory{_budget_note(budget)}. The mesh at "
+                    f"h_m={h_m} is too large for this machine: coarsen "
+                    "h_m (halving it multiplies the element count 4-8x) or lower max_elems. "
+                    "The cross-check did NOT run."
                 )
             elif exit_code != 0:
                 reply["error"] = (

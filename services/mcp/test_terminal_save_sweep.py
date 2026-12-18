@@ -1012,6 +1012,47 @@ def test_read_lease_upgrades_for_later_mutation(monkeypatch):
         ("attach_doc", "ro"), ("attach_doc", "rw")]
 
 
+@pytest.mark.parametrize("cell", [True, False])
+def test_cell_save_of_a_read_leased_part_upgrades_to_write(monkeypatch, cell):
+    """A hosted cell grants doc_save to writers only. A part this turn only read is attached
+    read-only, so save_part was refused as read_only (web demo, 2026-12-17); the desktop
+    daemon saves through a read attachment and keeps it."""
+    from services.mcp import core_bridge, daemon_bridge
+
+    class Connection:
+        pass
+
+    connection = Connection()
+    calls = []
+    mode = None
+    monkeypatch.setattr(C, "_TOUCHED_DOCS", {})
+    monkeypatch.setattr(core_bridge, "active_daemon_mode", lambda: True)
+    monkeypatch.setattr(daemon_bridge, "client", lambda: connection)
+    from services.agent import request_context
+    monkeypatch.setattr(request_context, "in_cell", lambda: cell)
+    monkeypatch.setattr(request_context, "owner_key", lambda: ("team", "alice") if cell else None)
+
+    def dispatch(method, params=None):
+        nonlocal mode
+        calls.append((method, dict(params or {})))
+        if method == "attach_doc":
+            mode = params["mode"]
+            return {"ok": True, "mode": mode}
+        if method == "doc_save":
+            if cell and mode != "rw":
+                return {"ok": False, "code": "read_only"}
+            return {"ok": True, "path": params["path"]}
+        return {"ok": True}
+
+    monkeypatch.setattr(core_bridge, "_dispatch_call", dispatch)
+    with C.agent_doc_context("agent", scope="run"):
+        core_bridge.lease_document("d1")
+        saved = core_bridge.call("doc_save", {"doc_id": "d1", "path": "guard.step+"})
+    assert saved["ok"] is True
+    modes = [p["mode"] for m, p in calls if m == "attach_doc"]
+    assert modes == (["ro", "rw"] if cell else ["ro"])
+
+
 @pytest.mark.parametrize("tracked", [True, False])
 def test_read_lease_upgrades_before_guardrail_checkpoint_and_mutation(monkeypatch, tracked):
     from services.agent import guardrails
@@ -1090,9 +1131,10 @@ def test_workspace_and_part_reads_lease_returned_documents(monkeypatch):
     monkeypatch.setattr(C.cb, "lease_document", leased.append)
     with C.agent_doc_context("agent", scope="turn"):
         assert json.loads(_bind_tool("get_part")(doc_id="d1"))["ok"]
-        assert json.loads(_bind_tool("list_parts")())["docs"] == rows
+        assert json.loads(_bind_tool("list_parts")(detail=True))["docs"] == rows
+        assert json.loads(_bind_tool("list_parts")())["docs"] == [{"doc_id": "d1", "name": "part"}]
         assert workspace_tools._turn_snapshot("now")["ok"]
-    assert leased == ["d1", "d1", "d1"]
+    assert leased == ["d1", "d1", "d1", "d1"]
 
 
 def test_workspace_snapshot_does_not_return_unleased_handles(monkeypatch):

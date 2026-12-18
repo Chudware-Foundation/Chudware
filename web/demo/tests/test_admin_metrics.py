@@ -161,15 +161,18 @@ def test_persistent_mounts_replace_work_and_data_tmpfs(tmp_path):
     assert f"{tmp_path}/ws/{sid_for(1)}/data:/data:rw,nosuid,nodev,U" in joined
     tmpfs_args = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--tmpfs"]
     assert not any(v.startswith("/work:") or v.startswith("/data:") for v in tmpfs_args)
-    assert any(v.startswith("/state:") for v in tmpfs_args)   # state stays ephemeral
+    assert any(v.startswith("/state:") for v in tmpfs_args)   # engine state stays ephemeral
+    # ...but the agent's per-actor state (chat transcripts, bug reports) persists.
+    assert f"{tmp_path}/ws/{sid_for(1)}/actors:/state/actors:rw,nosuid,nodev,U" in joined
 
 
-def test_workspace_quota_sleeps_but_never_deletes(tmp_path):
+def test_workspace_over_quota_stays_awake_and_never_deletes(tmp_path):
     async def main():
         from demo.manager import DemoManager
         from .support import FakeBroker, FakeClock, FakeRuntime, PLENTY
         clock = FakeClock()
-        cfg = make_cfg(tmp_path, workspace_quota_bytes=10, quota_check_seconds=1)
+        cfg = make_cfg(tmp_path, workspace_quota_bytes=10, workspace_overdraft_bytes=10,
+                       workspace_ceiling_bytes=1000, quota_check_seconds=1)
         mgr = DemoManager(cfg, FakeRuntime(), FakeBroker(), clock=clock,
                           capacity_probe=lambda: PLENTY, port_free=lambda p: True)
         cfg.session_root.mkdir(parents=True, exist_ok=True)
@@ -180,9 +183,9 @@ def test_workspace_quota_sleeps_but_never_deletes(tmp_path):
         (mgr.workspace_dir(sid) / "work" / "big.bin").write_bytes(b"x" * 100)
         clock.advance(2)
         await mgr.tick()
-        assert sid not in mgr.entries
+        # Over the quota the workspace stays open (writes refused) so files can be deleted.
         status = mgr.status(sid)
-        assert status["state"] == "sleeping" and status["note"] == "quota_exceeded"
+        assert status["state"] == "active" and status["storage"]["state"] == "over"
         assert (mgr.workspace_dir(sid) / "work" / "big.bin").exists()   # kept, not deleted
     asyncio.run(main())
 
@@ -198,6 +201,14 @@ def test_admin_can_sleep_a_session_and_delete_a_workspace(tmp_path, keypair):
         ended = fd.client.post("/admin/api/session/end", headers=headers, json={"sid": sid[:8]})
         assert ended.status_code == 200
         assert visitor.get("/demo/status").json()["state"] == "sleeping"
+        # A transfer link hands the sleeping workspace to any browser (operator recovery).
+        link = fd.client.post("/admin/api/workspace/link", headers=headers, json={"sid": sid[:8]})
+        assert link.status_code == 200
+        browser = fd.visitor("198.51.100.77")
+        claimed = browser.post("/demo/workspace/claim", json={"token": link.json()["token"]},
+                               headers={"origin": "https://app.chudware.com"})
+        assert claimed.status_code == 200 and claimed.json()["state"] == "sleeping"
+        assert fd.client.post("/admin/api/workspace/link", headers=PUBLIC, json={"sid": sid}).status_code == 401
         deleted = fd.client.post("/admin/api/workspace/delete", headers=headers, json={"sid": sid})
         assert deleted.status_code == 200 and not fd.manager.workspace_dir(sid).exists()
         # Without the JWT (public path) both actions refuse.

@@ -78,7 +78,7 @@ json cam_op_types();              // op type enum + which platforms support each
 // Machine profile presets (aicad.machines/1) from MachineDB.
 json cam_machines();
 // cam_nest {parts | contours, sheets, spacing?, margin?, ...} -> aicad.cam_nest/1:
-// true-shape nesting of flat parts on sheets (contracts/cam.md section 9). Stateless.
+// true-shape nesting of flat parts on sheets (contracts/cam.md section 10). Stateless.
 json cam_nest(const json& params);
 // cam_feeds {doc_id, setup_id?, tool_number, material?, operation?} -> Feeds::to_json
 json cam_feeds(const std::string& doc_id, const json& params);

@@ -261,6 +261,15 @@ public:
     OpsResponse undo(WorkerClient& w, uint64_t sketchSession = 0);
     OpsResponse redo(WorkerClient& w, uint64_t sketchSession = 0);
 
+    // Non-blocking doc_undo / doc_redo; Done runs on the GL thread in rpc.drain(). Requests
+    // queue FIFO behind earlier document calls, so repeated ones apply in the order made.
+    // `current` is true for a reply this mirror still owns: an accepted one has been ingested
+    // exactly like undo()/redo(), an error is the caller's to report. False means the mirror
+    // left that document or already holds a newer revision of it; the reply is not ingested,
+    // and an accepted one goes to the human-mutation and superseded observers instead.
+    void undoAsync(AsyncRpc& rpc, ApplyAsyncDone done) { historyAsync(rpc, false, std::move(done)); }
+    void redoAsync(AsyncRpc& rpc, ApplyAsyncDone done) { historyAsync(rpc, true, std::move(done)); }
+
     // Instant3D push-pull: drag a face of `body_id` (1-based PickHit body) whose picked FACE is
     // `topo_id` (1-based TopExp face index) by `distance` mm SIGNED along the face outward normal.
     // `commit` false = transient preview (no undo entry); true = exactly one undo entry on release.
@@ -329,19 +338,6 @@ public:
     OpsResponse callConfig(WorkerClient& w, const std::string& method,
                            const nlohmann::json& extraParams);
 
-    // Read-only config listing (config_list): returns the raw result
-    // {configurations:[name...], active, detail:[{name, param_overrides, suppressions}]} or a null
-    // json on error (err filled). Does NOT mutate the mirror.
-    nlohmann::json configList(WorkerClient& w, std::string& err);
-
-    // ---- Weldments cut list (SolidWorks Weldment Cut List) ----
-    // Read-only passthrough of weld_cut_list: returns the raw result
-    // {rows:[{item, profile, description, length_mm, quantity, total_length_mm}],
-    //  total_members, total_length_mm, profiles:[...]} or a null json on error (err filled). A part
-    // with no weld_member features (or an assembly) returns an empty rows list — NOT an error. Does
-    // NOT mutate the mirror.
-    nlohmann::json weldCutList(WorkerClient& w, std::string& err);
-
     // ---- 2D export (DXF / PDF) — drawing sheets + sheet-metal flat patterns (W14) ----
     // Both are read-only passthroughs that DON'T touch the mirror. They forward to the worker and
     // return the written absolute path (empty on error, err filled). `format` is "dxf" or "pdf".
@@ -399,6 +395,7 @@ public:
 
 private:
     static OpsResponse parseOpsResponse(const nlohmann::json& result);
+    void historyAsync(AsyncRpc& rpc, bool redo, ApplyAsyncDone done);
     void storeResponseDatums(const nlohmann::json& result);
     void storeSolidPresence(const nlohmann::json& result, bool sameDocument);
     bool resyncTree(WorkerClient& w);  // called on stale_revision

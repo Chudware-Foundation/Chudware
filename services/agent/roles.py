@@ -224,11 +224,14 @@ class RoleCard:
         and timed out on xAI. Explicit ``tool:`` entries
         always win a seat; family expansions fill remaining slots only.
         """
+        from services.agent.tool_categories import AGENT_DENIED_TOOLS
+
         explicit: list[str] = []
         # Per-family expansion queues (round-robin fill so one huge family cannot
         # monopolize the remaining seats — mega-5 SPECIFY need ecad+fw+em).
         family_queues: list[list[str]] = []
-        seen: set[str] = set()
+        # Filter both explicit names and family members before applying the cap.
+        seen: set[str] = set(AGENT_DENIED_TOOLS)
 
         def _add(dest: list[str], name: str) -> None:
             if name and name not in seen:

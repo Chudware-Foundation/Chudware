@@ -38,6 +38,8 @@ _MAX_FIELD_CHARS = 4000  # per-field cap inside the report
 
 _FAILURES: "deque[dict]" = deque(maxlen=_MAX_FAILURES)
 _FILED: dict[str, str] = {}  # normalized title -> report path (per-process dedupe)
+# report path -> {"failures": attached failures, "github": result once filed there}
+_REPORTS: dict[str, dict] = {}
 _LOCK = threading.Lock()
 
 
@@ -98,6 +100,7 @@ def clear() -> None:
     with _LOCK:
         _FAILURES.clear()
         _FILED.clear()
+        _REPORTS.clear()
     bugreport_github.clear()
 
 
@@ -111,8 +114,13 @@ def _norm_title(title: str) -> str:
 
 
 def file_report(title: str, summary: str, *, context: str = "",
-                severity: str = "bug") -> dict:
-    """Write one markdown report; returns the tool envelope dict."""
+                severity: str = "bug", github: str = "",
+                ask_human: Any = None) -> dict:
+    """Write one markdown report; returns the tool envelope dict.
+
+    *github* and *ask_human* settle GitHub consent while the setting is unset
+    (:func:`services.agent.bugreport_github.publish`).
+    """
     title = (title or "").strip()
     summary = (summary or "").strip()
     if not title:
@@ -127,6 +135,12 @@ def file_report(title: str, summary: str, *, context: str = "",
     key = _norm_title(title)
     with _LOCK:
         dup = _FILED.get(key)
+        already = (_REPORTS.get(dup) or {}).get("github") if dup else None
+    if dup and github and not already:
+        # The agent asked the user after a needs_consent result: same report, now
+        # with an answer. File the existing local record instead of a new one.
+        return _with_github(title, Path(dup), github, ask_human,
+                            {"ok": True, "path": dup, "duplicate": True})
     if dup:
         return {"ok": True, "path": dup, "duplicate": True,
                 "note": "An identical report was already filed this session; "
@@ -189,17 +203,38 @@ def file_report(title: str, summary: str, *, context: str = "",
         return {"ok": False, "reason": f"write_failed: {exc}"}
     with _LOCK:
         _FILED[key] = str(path)
+        _REPORTS[str(path)] = {"failures": failures, "github": None}
+    return _with_github(title, path, github, ask_human,
+                        {"ok": True, "path": str(path),
+                         "failures_included": len(failures)})
+
+
+def _with_github(title: str, path: Path, consent: str, ask_human: Any,
+                 out: dict) -> dict:
+    """Publish the written report at *path* and add ``github`` + ``note`` to *out*."""
     from services.agent.bugreport_github import publish  # noqa: PLC0415
-    github = publish(title, "\n".join(lines), failures)
+    try:
+        report_md = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        github = {"ok": False, "reason": f"read_failed: {exc}"}
+    else:
+        with _LOCK:
+            failures = (_REPORTS.get(str(path)) or {}).get("failures") or []
+        github = publish(title, report_md, failures, consent=consent,
+                         ask=ask_human if callable(ask_human) else None)
+        if github.get("ok"):
+            with _LOCK:
+                _REPORTS.setdefault(str(path), {})["github"] = github
+    reason = github.get("reason")
     if github.get("ok"):
         note = (f"Bug report filed locally and on GitHub ({github['url']}); tell "
                 "the user the issue link. Keep working around the issue where "
                 "possible.")
+    elif reason == "needs_consent":
+        note = ("Bug report saved locally. Filing it on GitHub needs the user's "
+                "OK first: " + github["ask_user"])
     else:
         note = ("Bug report filed locally (not sent to GitHub: "
-                f"{github.get('reason')}). The user reviews these reports; keep "
+                f"{reason}). The user reviews these reports; keep "
                 "working around the issue where possible.")
-    return {"ok": True, "path": str(path),
-            "failures_included": len(failures),
-            "github": github,
-            "note": note}
+    return {**out, "github": github, "note": note}

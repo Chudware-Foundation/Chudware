@@ -1,11 +1,11 @@
 #include "ecad/symlib.h"
 
+#include "ecad/catalog_search.h"
 #include "ecad/kicad.h"
 #include "ecad/kicad_libs.h"
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <fstream>
 #include <iomanip>
 #include <map>
@@ -696,13 +696,6 @@ std::map<std::string, json>& registry() {
     return symbols;
 }
 
-std::string lowercase(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return value;
-}
-
 std::string string_field(const json& def, const char* key, const std::string& fallback = {}) {
     auto it = def.find(key);
     return it != def.end() && it->is_string() ? it->get<std::string>() : fallback;
@@ -724,43 +717,48 @@ std::vector<std::string> keywords_of(const json& def) {
 }
 
 
-json catalog_entry(const std::string& libid, const json& def) {
-    const std::string name = string_field(def, "name", libid.substr(libid.find(':') == std::string::npos
-                                                                    ? 0 : libid.find(':') + 1));
-    std::string prefix = string_field(def, "prefix");
+using kicad_libs::SymbolSummary;
+
+SymbolSummary definition_summary(const std::string& libid, const json& def) {
+    auto name = string_field(def, "name", libid.substr(libid.find(':') + 1));
+    auto prefix = string_field(def, "prefix");
     if (prefix.empty()) prefix = string_field(def, "reference_prefix");
-    const json* pins = nullptr;
-    auto pin_it = def.find("pins");
-    if (pin_it != def.end() && pin_it->is_array()) pins = &*pin_it;
-    return json{{"libid", libid},
-                {"name", name},
-                {"description", string_field(def, "description")},
-                {"keywords", keywords_of(def)},
-                {"prefix", prefix},
-                {"pin_count", pins ? pins->size() : 0},
-                {"default_footprint", string_field(def, "default_footprint")},
-                {"power", def.contains("power") && def["power"].is_boolean()
-                              ? def["power"].get<bool>() : false}};
+    const auto pins = def.find("pins");
+    return {std::move(name), string_field(def, "description"), keywords_of(def),
+            std::move(prefix), pins != def.end() && pins->is_array() ? pins->size() : 0,
+            string_field(def, "default_footprint"),
+            def.contains("power") && def["power"].is_boolean() && def["power"].get<bool>()};
 }
 
-std::map<std::string, json> merged_catalog() {
-    std::map<std::string, json> entries;
-    for (const auto& [id, def] : builtins()) entries[id] = catalog_entry(id, def);
-    for (const json& item : kicad_libs::symbol_catalog()) {
-        const std::string id = item.value("libid", std::string());
-        if (id.empty()) continue;
-        entries[id] = json{{"libid", id}, {"name", item.value("name", std::string())},
-                           {"description", item.value("description", std::string())},
-                           {"keywords", item.value("keywords", json::array())},
-                           {"prefix", item.value("prefix", std::string())},
-                           {"pin_count", item.value("pin_count", 0)},
-                           {"default_footprint", item.value("footprint", std::string())},
-                           {"power", item.value("power", false)}};
-    }
-    std::lock_guard<std::mutex> lock(registry_mutex());
-    for (const auto& [id, def] : registry()) entries[id] = catalog_entry(id, def);
-    return entries;
+json catalog_entry(const std::string& id, const SymbolSummary& item) {
+    return json{{"libid", id}, {"name", item.name}, {"description", item.description},
+                {"keywords", item.keywords}, {"prefix", item.prefix}, {"pin_count", item.pin_count},
+                {"default_footprint", item.footprint}, {"power", item.power}};
 }
+
+// Keep the selected library indexes alive until ranking finishes. The
+// project and registry may change between calls, so merge IDs for this
+// request only. Only returned symbols need a JSON object.
+struct Catalog {
+    std::vector<kicad_libs::SymbolLibrary> libraries = kicad_libs::symbol_libraries();
+    std::map<std::string, SymbolSummary> local;
+    std::map<std::string, const SymbolSummary*> entries;
+
+    Catalog() {
+        // Both library names and their symbol names are already ordered.
+        for (const auto& lib : libraries) {
+            const std::string prefix = lib.nickname + ":";
+            for (const auto& item : *lib.symbols)
+                entries.insert_or_assign(entries.end(), prefix + item.name, &item);
+        }
+        for (const auto& [id, def] : builtins())
+            if (!entries.count(id))
+                entries.emplace(id, &local.emplace(id, definition_summary(id, def)).first->second);
+        std::lock_guard<std::mutex> lock(registry_mutex());
+        for (const auto& [id, def] : registry())
+            entries[id] = &local.insert_or_assign(id, definition_summary(id, def)).first->second;
+    }
+};
 
 }  // namespace
 
@@ -780,30 +778,36 @@ json resolve_symbol(const std::string& libid) {
 }
 
 std::vector<std::string> symbol_libids() {
+    const Catalog catalog;
     std::vector<std::string> ids;
-    for (const auto& entry : merged_catalog()) ids.push_back(entry.first);
+    ids.reserve(catalog.entries.size());
+    for (const auto& entry : catalog.entries) ids.push_back(entry.first);
     return ids;
 }
 
-json symbol_catalog() {
+json symbol_catalog(int limit, std::size_t* total) {
+    const Catalog catalog;
+    if (total) *total = catalog.entries.size();
     json out = json::array();
-    for (const auto& entry : merged_catalog()) out.push_back(entry.second);
+    for (const auto& [id, item] : catalog.entries) {
+        if (limit > 0 && out.size() >= static_cast<std::size_t>(limit)) break;
+        out.push_back(catalog_entry(id, *item));
+    }
     return out;
 }
 
 json search_symbols(const std::string& query, int limit) {
     struct Hit {
         int score;
-        std::string libid;
-        json value;
+        const std::string* id;
+        const SymbolSummary* item;
     };
+    const catalog_search::Lowercase lowercase;
     const std::string needle = lowercase(query);
+    const Catalog catalog;
     std::vector<Hit> hits;
-    for (const auto& entry : merged_catalog()) {
-        const json& summary = entry.second;
-        const std::string libid = lowercase(entry.first);
-        const std::string name = lowercase(string_field(summary, "name"));
-        const std::string description = lowercase(string_field(summary, "description"));
+    for (const auto& [id, item] : catalog.entries) {
+        const std::string libid = lowercase(id);
         int score = 0;
         if (needle.empty()) {
             score = 1;
@@ -811,31 +815,32 @@ json search_symbols(const std::string& query, int limit) {
             score = 500;
         } else if (libid.find(needle) != std::string::npos) {
             score = 400;
-        } else if (name.find(needle) != std::string::npos) {
+        } else if (lowercase(item->name).find(needle) != std::string::npos) {
             score = 300;
         } else {
-            for (const std::string& keyword : keywords_of(summary)) {
+            for (const auto& keyword : item->keywords) {
                 if (lowercase(keyword).find(needle) != std::string::npos) {
                     score = 200;
                     break;
                 }
             }
-            if (score == 0 && description.find(needle) != std::string::npos) score = 100;
+            if (score == 0 && lowercase(item->description).find(needle) != std::string::npos) score = 100;
         }
-        if (score == 0) continue;
-        json value = summary;
-        value["score"] = score;
-        hits.push_back(Hit{score, entry.first, std::move(value)});
+        if (score) hits.push_back({score, &id, item});
     }
-    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
-        if (a.score != b.score) return a.score > b.score;
-        return a.libid < b.libid;
-    });
-    if (limit > 0 && hits.size() > static_cast<std::size_t>(limit))
-        hits.resize(static_cast<std::size_t>(limit));
+    const auto higher = [](const Hit& a, const Hit& b) {
+        return a.score != b.score ? a.score > b.score : *a.id < *b.id;
+    };
+    catalog_search::rank(hits, limit, higher);
     json symbols = json::array();
-    for (Hit& hit : hits) symbols.push_back(std::move(hit.value));
-    return json{{"ok", true}, {"symbols", std::move(symbols)}, {"count", hits.size()}};
+    for (const auto& hit : hits) {
+        json entry = catalog_entry(*hit.id, *hit.item);
+        entry["score"] = hit.score;
+        symbols.push_back(std::move(entry));
+    }
+    json result{{"ok", true}, {"count", hits.size()}};
+    result["symbols"] = std::move(symbols);
+    return result;
 }
 
 void register_symbol(const std::string& libid, const json& def) {

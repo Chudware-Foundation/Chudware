@@ -12,6 +12,8 @@
 #include <unordered_map>
 
 #include "cam/feeds.h"
+#include "cam/kinematics.h"
+#include "cam/toolpath.h"
 
 namespace chudware {
 namespace cam {
@@ -54,7 +56,14 @@ json PostConfig::to_json() const {
                 {"power_max", power_max}, {"power_word", power_word}, {"head_z", head_z},
                 {"controller_pierce", controller_pierce}, {"mark_on", mark_on},
                 {"mark_off", mark_off}, {"material_select", material_select},
-                {"material_wait", material_wait}};
+                {"material_wait", material_wait},
+                {"multiaxis", multiaxis}, {"tcp_on", tcp_on}, {"tcp_off", tcp_off},
+                {"tilt_plane_on", tilt_plane_on}, {"tilt_plane_orient", tilt_plane_orient},
+                {"tilt_plane_off", tilt_plane_off}, {"inverse_time", inverse_time},
+                {"safe_retract", safe_retract},
+                {"manual_tool_change", manual_tool_change}, {"wait_for_spindle", wait_for_spindle},
+                {"spindle_dwell_s", spindle_dwell_s}, {"coolant_flood", coolant_flood},
+                {"coolant_mist", coolant_mist}, {"coolant_off", coolant_off}};
 }
 PostConfig PostConfig::from_json(const json& j) {
     PostConfig c;  // overrides applied field-by-field (only those present)
@@ -80,6 +89,13 @@ PostConfig PostConfig::from_json(const json& j) {
     S("program_begin", c.program_begin);
     B("power_word", c.power_word); B("head_z", c.head_z); B("controller_pierce", c.controller_pierce);
     if (j.contains("power_max") && j["power_max"].is_number()) c.power_max = j["power_max"].get<double>();
+    S("multiaxis", c.multiaxis); S("tcp_on", c.tcp_on); S("tcp_off", c.tcp_off);
+    S("tilt_plane_on", c.tilt_plane_on); S("tilt_plane_orient", c.tilt_plane_orient);
+    S("tilt_plane_off", c.tilt_plane_off); S("inverse_time", c.inverse_time);
+    S("safe_retract", c.safe_retract);
+    B("manual_tool_change", c.manual_tool_change); B("wait_for_spindle", c.wait_for_spindle);
+    if (j.contains("spindle_dwell_s") && j["spindle_dwell_s"].is_number())
+        c.spindle_dwell_s = std::max(0.0, j["spindle_dwell_s"].get<double>());
     return c;
 }
 
@@ -99,7 +115,11 @@ std::vector<PostConfig> build_dialects() {
     {
         PostConfig c = base_mill("grbl", "GRBL", "Grbl 1.1 router/mill (no ATC, no canned cycles)");
         c.program_numbers = false; c.sequence_numbers = false; c.percent_wrap = false;
-        c.tool_change = "";          // single tool; emit M6 only if multi-tool (handled below)
+        c.tool_change = "";          // no changer: T word + M5/M0 pause between tools
+        c.manual_tool_change = true;
+        // Router spindles (VFD and trim routers) take seconds to reach speed; GRBL does
+        // not wait for them, so dwell before the first cut.
+        c.wait_for_spindle = true; c.spindle_dwell_s = 3.0;
         c.length_offset = false;
         c.canned_drill = false;      // grbl has no G81/G83 -> long-hand
         c.work_offset = true;
@@ -113,6 +133,8 @@ std::vector<PostConfig> build_dialects() {
         c.percent_wrap = true; c.program_numbers = false; c.sequence_numbers = false;
         c.tool_change = "M6"; c.length_offset = true; c.canned_drill = true;
         c.dwell_seconds = true; c.dwell_word = "P";
+        // no standard TCP: joint positions from the machine kinematics, G93 feeds
+        c.multiaxis = "machine"; c.safe_retract = "G53 G0 Z0";
         v.push_back(c);
     }
     // Fanuc — industrial standard: O-number, N-lines, %, G43 H, canned cycles, IJK.
@@ -121,6 +143,10 @@ std::vector<PostConfig> build_dialects() {
         c.program_numbers = true; c.sequence_numbers = true; c.percent_wrap = true;
         c.tool_change = "M6"; c.tool_word_before_change = true; c.length_offset = true;
         c.canned_drill = true; c.dwell_seconds = false; c.dwell_word = "P";  // P in ms
+        // G43.4 tool-centre-point control; G68.2/G53.1 tilted work plane for 3+2
+        c.multiaxis = "tcp"; c.tcp_on = "G43.4"; c.tcp_off = "G49";
+        c.tilt_plane_on = "G68.2"; c.tilt_plane_orient = "G53.1"; c.tilt_plane_off = "G69";
+        c.safe_retract = "G91 G28 Z0\nG90";
         v.push_back(c);
     }
     // Haas — Fanuc-like with Haas niceties (G53 retract handled by program_begin).
@@ -129,6 +155,9 @@ std::vector<PostConfig> build_dialects() {
         c.program_numbers = true; c.sequence_numbers = true; c.percent_wrap = true;
         c.tool_change = "M6"; c.length_offset = true; c.canned_drill = true;
         c.program_begin = "G0 G17 G40 G49 G80 G90";
+        // G234 tool-centre-point control (UMC-class machines)
+        c.multiaxis = "tcp"; c.tcp_on = "G234"; c.tcp_off = "G49";
+        c.safe_retract = "G53 G0 Z0";
         v.push_back(c);
     }
     // Mach3 / Mach4 — like LinuxCNC but no %, N optional, canned cycles supported.
@@ -136,6 +165,7 @@ std::vector<PostConfig> build_dialects() {
         PostConfig c = base_mill("mach3", "Mach3/Mach4", "ArtSoft Mach3/Mach4 (canned cycles, no %)");
         c.percent_wrap = false; c.program_numbers = false; c.sequence_numbers = false;
         c.tool_change = "M6"; c.length_offset = true; c.canned_drill = true;
+        c.multiaxis = "machine"; c.safe_retract = "G53 G0 Z0";
         v.push_back(c);
     }
     // Marlin — FFF/laser/diode + hobby router on Marlin firmware. Laser mode: S=power,
@@ -158,6 +188,7 @@ std::vector<PostConfig> build_dialects() {
         c.tool_change = "M6"; c.tool_word_before_change = true; c.length_offset = true;
         c.length_offset_code = "G43"; c.canned_drill = true;
         c.comment_open = ";"; c.comment_close = "";
+        c.multiaxis = "machine"; c.safe_retract = "G53 G0 Z0";
         v.push_back(c);
     }
     // Centroid / Tormach PathPilot (LinuxCNC-derived) — canned cycles, %, G43, IJK.
@@ -165,6 +196,7 @@ std::vector<PostConfig> build_dialects() {
         PostConfig c = base_mill("centroid", "Centroid/Tormach", "Centroid / Tormach PathPilot (LinuxCNC-based)");
         c.percent_wrap = true; c.program_numbers = false; c.sequence_numbers = false;
         c.tool_change = "M6"; c.length_offset = true; c.canned_drill = true;
+        c.multiaxis = "machine"; c.safe_retract = "G53 G0 Z0";
         v.push_back(c);
     }
 
@@ -256,7 +288,8 @@ json post_dialects_json() {
     for (auto& c : dialects())
         a.push_back(json{{"id", c.id}, {"name", c.name}, {"description", c.description},
                          {"lathe", c.lathe}, {"laser", c.laser_mode}, {"canned_drill", c.canned_drill},
-                         {"process", c.process}});
+                         {"process", c.process},
+                         {"multiaxis", c.multiaxis}, {"tilt_plane", !c.tilt_plane_on.empty()}});
     return a;
 }
 
@@ -265,6 +298,12 @@ json PostResult::to_json() const {
                 {"tool_changes", tool_changes}, {"est_time_s", est_time_s}, {"warnings", warnings}};
 }
 json SheetResult::to_json() const { return json{{"html", html}, {"text", text}}; }
+
+double post_spindle_dwell_s(const PostConfig& c, const Machine& machine) {
+    const bool head = machine.kind == MachineKind::Laser || machine.kind == MachineKind::Plasma ||
+                      machine.kind == MachineKind::Waterjet;
+    return (!head && c.wait_for_spindle && c.spindle_dwell_s > 0) ? c.spindle_dwell_s : 0.0;
+}
 
 // ───────────────────────────────────────────────────── the NC generator ──
 namespace {
@@ -285,6 +324,9 @@ struct NcGen {
     bool diameter = false;
     bool per_rev = false;
     int feed_rpm = 0;
+    // rotary state (4/5-axis)
+    bool rot_known = false;
+    double a1 = 0, a2 = 0;
 
     NcGen(const PostConfig& cfg, const PostOptions& o) : c(cfg), opt(o), seq(cfg.seq_start) {
         lathe = c.lathe;
@@ -389,12 +431,317 @@ struct NcGen {
         if (c.wait_for_spindle && c.spindle_dwell_s > 0) blk(c.dwell + " " + c.dwell_word + fmt_num(c.spindle_dwell_s, c.feed));
         last_rpm = rpm;
     }
-    void coolant(const std::string& mode) {
+    // Coolant is posted only when the machine has it (Machine.has_coolant/has_flood/
+    // has_mist); routers default to none, so a job never emits M8 to a dry spindle.
+    bool coolant_used = false;
+    std::vector<std::string> coolant_skipped;
+    void coolant(const std::string& mode, const Machine& mach) {
         if (mode == "off" || mode.empty()) return;
-        if (mode == "mist") blk(c.coolant_mist);
-        else if (mode == "flood" || mode == "through" || mode == "air") blk(c.coolant_flood);
+        const bool mist = mode == "mist";
+        const bool known = mist || mode == "flood" || mode == "through" || mode == "air";
+        if (!known) return;
+        const bool have = mach.has_coolant && (mist ? mach.has_mist : mach.has_flood);
+        if (!have) {
+            if (std::find(coolant_skipped.begin(), coolant_skipped.end(), mode) == coolant_skipped.end())
+                coolant_skipped.push_back(mode);
+            return;
+        }
+        blk(mist ? c.coolant_mist : c.coolant_flood);
+        coolant_used = true;
     }
 };
+
+// ───────────────────────────────────────────────────── 4/5-axis output ──
+bool path_is_multiaxis(const Toolpath& tp, const Operation* op) {
+    if (op && op->wcs && !axis_is_vertical(op->wcs->z_dir)) return true;
+    if (op && (op->type == OpType::RotaryWrap || op->type == OpType::Rotary4 ||
+               op->type == OpType::Swarf || op->type == OpType::MultiAxisFinish))
+        return true;
+    for (const Move& m : tp.moves)
+        if (m.kind != MoveKind::Dwell && m.kind != MoveKind::ToolChange && !axis_is_vertical(m.axis))
+            return true;
+    return false;
+}
+
+void emit_lines(NcGen& g, const std::string& lines) {
+    std::istringstream in(lines);
+    std::string l;
+    while (std::getline(in, l)) g.blk(l);
+}
+
+// Lift clear and return the rotaries to zero before a 3-axis operation.
+void unwind_rotaries(NcGen& g, const Kinematics& k) {
+    if (!g.rot_known || (std::fabs(g.a1) < 1e-9 && std::fabs(g.a2) < 1e-9)) return;
+    emit_lines(g, g.c.safe_retract);
+    std::string b = g.c.rapid + " " + k.primary.letter + fmt_num(0, g.c.rot);
+    if (!k.secondary.letter.empty()) b += " " + k.secondary.letter + fmt_num(0, g.c.rot);
+    g.blk(b);
+    g.last_motion = g.c.rapid;
+    g.a1 = g.a2 = 0;
+    g.pos = {1e9, 1e9, 1e9};
+}
+
+// A pose along the path: tool tip + axis in program coordinates.
+struct Pose {
+    Vec3 tip, axis;
+};
+
+// Emit one operation for a rotary machine. The toolpath is in part coordinates
+// with per-move tool axes. Returns false (res.error set) when a pose is out of
+// the machine's reach or the dialect cannot express it.
+bool emit_multiaxis(NcGen& g, const Setup& setup, const Operation* op, const Toolpath& tp,
+                    const Tool* tool, const Kinematics& kin, PostResult& res) {
+    const PostConfig& c = g.c;
+    const std::string who = "operation " + tp.op_id + ": ";
+    auto prog_pt = [&](const Vec3& p) { return to_program(setup, nullptr, p); };
+    auto prog_dir = [&](const Vec3& d) {
+        const Vec3 a = to_program(setup, nullptr, d), o = to_program(setup, nullptr, {0, 0, 0});
+        return normalized(Vec3{a.x - o.x, a.y - o.y, a.z - o.z});
+    };
+    const double tol = std::max(1e-4, g.opt.multiaxis_tolerance);
+    const double op_tol = op ? std::max(op->tolerance, 1e-3) : 0.01;
+
+    // one fixed tilted axis for the whole operation -> a 3+2 candidate
+    bool constant = true;
+    Vec3 axis0{0, 0, 1};
+    bool have_axis = false;
+    for (const Move& m : tp.moves) {
+        if (m.kind == MoveKind::Dwell || m.kind == MoveKind::ToolChange) continue;
+        const Vec3 a = normalized(m.axis);
+        if (!have_axis) { axis0 = a; have_axis = true; }
+        else if (a.x * axis0.x + a.y * axis0.y + a.z * axis0.z < 1 - 1e-9) constant = false;
+    }
+    std::string mode = g.opt.multiaxis_mode;
+    if (mode.empty()) {
+        if (c.multiaxis.empty()) mode = "";
+        else if (constant && !c.tilt_plane_on.empty()) mode = "plane";
+        else mode = (c.multiaxis == "tcp" && kin.tcp) ? "tcp" : "machine";
+    }
+    if (c.multiaxis.empty() && mode != "machine") {
+        res.error = who + "the " + c.name + " post does not output rotary axes";
+        return false;
+    }
+    if (mode == "plane" && (!constant || c.tilt_plane_on.empty())) {
+        res.error = who + (constant ? "the " + c.name + " post has no tilted work-plane cycle"
+                                    : "a 3+2 work plane needs one fixed tool axis");
+        return false;
+    }
+    if (mode == "tcp" && !kin.tcp) {
+        res.error = who + "TCP output needs a machine whose kinematics declare tcp";
+        return false;
+    }
+    if (mode != "plane" && mode != "tcp" && mode != "machine") {
+        res.error = who + "unknown multiaxis_mode '" + mode + "'";
+        return false;
+    }
+    const bool tcp = mode == "tcp";
+    const bool head = kin.type == KinematicsType::HeadHead || kin.type == KinematicsType::HeadTable;
+    const double tool_len = tool ? tool->overall_length : 0;
+    const bool wraps_stock = op && (op->type == OpType::RotaryWrap || op->type == OpType::Rotary4);
+    const std::string L1 = kin.primary.letter, L2 = kin.secondary.letter;
+
+    // the rotaries for the first pose, then lift, turn, and come down to it
+    Joints prev;
+    prev.a1 = g.a1;
+    prev.a2 = g.a2;
+    bool have_prev = g.rot_known;
+    auto rot_words = [&](const Joints& j, bool all) {
+        std::string w;
+        if (all || std::fabs(j.a1 - g.a1) > 5e-7) w += " " + L1 + fmt_num(j.a1, c.rot);
+        if (!L2.empty() && (all || std::fabs(j.a2 - g.a2) > 5e-7)) w += " " + L2 + fmt_num(j.a2, c.rot);
+        return w;
+    };
+    bool tcp_active = false;
+    // lift clear, turn the rotaries, and leave XYZ to the next block
+    auto reorient = [&](const Joints& j) {
+        if (tcp_active) { g.blk(c.tcp_off); tcp_active = false; }
+        emit_lines(g, c.safe_retract);
+        g.blk(c.rapid + rot_words(j, !g.rot_known));
+        g.last_motion = c.rapid;
+        g.a1 = j.a1;
+        g.a2 = j.a2;
+        g.rot_known = true;
+        g.pos = {1e9, 1e9, 1e9};
+    };
+
+    if (mode == "plane") {
+        Frame f = op && op->wcs ? frame_from_wcs(*op->wcs) : make_frame({0, 0, 0}, axis0, {1, 0, 0});
+        f.z = axis0;
+        f = make_frame(f.o, f.z, f.x);
+        IkResult ik = inverse_kinematics(kin, prog_pt(f.o), prog_dir(f.z), have_prev ? &prev : nullptr, true);
+        if (!ik.ok) { res.error = who + ik.error; return false; }
+        Frame pf = make_frame(prog_pt(f.o), prog_dir(f.z), prog_dir(f.x));
+        double ei, ej, ek;
+        euler_zxz(pf, ei, ej, ek);
+        g.comment(" 3+2 work plane");
+        emit_lines(g, c.safe_retract);
+        g.blk(c.tilt_plane_on + " X" + fmt_num(pf.o.x, c.xyz) + " Y" + fmt_num(pf.o.y, c.xyz) +
+              " Z" + fmt_num(pf.o.z, c.xyz) + " I" + fmt_num(ei, c.rot) + " J" + fmt_num(ej, c.rot) +
+              " K" + fmt_num(ek, c.rot));
+        g.blk(c.tilt_plane_orient);
+        g.a1 = ik.joints.a1;
+        g.a2 = ik.joints.a2;
+        g.rot_known = true;
+        g.pos = {1e9, 1e9, 1e9};
+        g.last_motion.clear();
+        for (const Move& pm : tp.moves) {
+            Move m = pm;
+            m.to = f.to_local(pm.to);
+            m.center = f.to_local(pm.center);
+            switch (m.kind) {
+                case MoveKind::Rapid:
+                case MoveKind::Retract: g.motion(c.rapid, m.to, 0, false); break;
+                case MoveKind::Arc:
+                    if (c.arcs_supported) g.arc(m);
+                    else g.motion(c.linear, m.to, m.feed, true);
+                    break;
+                case MoveKind::Dwell:
+                    g.blk(c.dwell + " " + c.dwell_word +
+                          fmt_num(c.dwell_seconds ? m.dwell_s : m.dwell_s * 1000, c.feed));
+                    break;
+                case MoveKind::ToolChange: break;
+                default: g.motion(c.linear, m.to, m.feed, true); break;
+            }
+        }
+        emit_lines(g, c.safe_retract);
+        g.blk(c.tilt_plane_off);
+        g.pos = {1e9, 1e9, 1e9};
+        g.last_motion.clear();
+        return true;
+    }
+
+    g.comment(tcp ? " simultaneous multi-axis, tool-centre-point" : " simultaneous multi-axis, joint positions");
+    if (!tcp && head && !c.length_offset_code.empty()) g.blk(c.tcp_off);  // positions are the gauge point
+    bool inverse = false;
+    double last_f = -1;
+    Pose cur{};
+    bool have_cur = false;
+    auto word_line = [&](const std::string& code, const Joints& j, const std::string& feed) {
+        std::string b;
+        if (!(c.modal_motion && code == g.last_motion)) { b = code; g.last_motion = code; }
+        auto add = [&](const std::string& w) { if (!b.empty()) b += " "; b += w; };
+        if (std::fabs(j.xyz.x - g.pos.x) > 5e-7 || g.pos.x > 1e8) add("X" + fmt_num(j.xyz.x, c.xyz));
+        if (std::fabs(j.xyz.y - g.pos.y) > 5e-7 || g.pos.y > 1e8) add("Y" + fmt_num(j.xyz.y, c.xyz));
+        if (std::fabs(j.xyz.z - g.pos.z) > 5e-7 || g.pos.z > 1e8) add("Z" + fmt_num(j.xyz.z, c.xyz));
+        const std::string rw = rot_words(j, false);
+        if (!rw.empty()) add(rw.substr(1));
+        if (!feed.empty()) add(feed);
+        if (!b.empty() && b != code) g.blk(b);
+        g.pos = j.xyz;
+        g.a1 = j.a1;
+        g.a2 = j.a2;
+        g.rot_known = true;
+    };
+    auto solve = [&](const Pose& p, const Joints* ref, Joints& out) {
+        IkResult ik = inverse_kinematics(kin, p.tip, p.axis, ref, tcp, tool_len);
+        if (!ik.ok) { res.error = who + ik.error; return false; }
+        out = ik.joints;
+        return true;
+    };
+    auto feed_to = [&](const Pose& to, double feed) -> bool {
+        Joints j0 = prev, j1;
+        if (!solve(to, &j0, j1)) return false;
+        std::vector<std::pair<Pose, Joints>> segs;
+        if (tcp) segs.push_back({to, j1});
+        else {
+            // the controller interpolates joints linearly: split until the tip
+            // stays within tolerance of the straight tip path
+            std::vector<std::tuple<Pose, Joints, Pose, Joints, int>> stack{{cur, j0, to, j1, 0}};
+            std::vector<std::pair<Pose, Joints>> out_rev;
+            while (!stack.empty()) {
+                auto [pa, ja, pb, jb, depth] = stack.back();
+                stack.pop_back();
+                Joints jm;
+                jm.xyz = {(ja.xyz.x + jb.xyz.x) / 2, (ja.xyz.y + jb.xyz.y) / 2, (ja.xyz.z + jb.xyz.z) / 2};
+                jm.a1 = (ja.a1 + jb.a1) / 2;
+                jm.a2 = (ja.a2 + jb.a2) / 2;
+                Vec3 tip_m, axis_m;
+                forward_kinematics(kin, jm, false, tool_len, tip_m, axis_m);
+                const Vec3 want{(pa.tip.x + pb.tip.x) / 2, (pa.tip.y + pb.tip.y) / 2, (pa.tip.z + pb.tip.z) / 2};
+                const double dev = std::hypot(std::hypot(tip_m.x - want.x, tip_m.y - want.y), tip_m.z - want.z);
+                if (dev > tol && depth < 12) {
+                    Pose pm{want, normalized({pa.axis.x + pb.axis.x, pa.axis.y + pb.axis.y, pa.axis.z + pb.axis.z})};
+                    Joints jmid;
+                    if (!solve(pm, &ja, jmid)) return false;
+                    stack.push_back({pm, jmid, pb, jb, depth + 1});  // second half after
+                    stack.push_back({pa, ja, pm, jmid, depth + 1});
+                } else {
+                    segs.push_back({pb, jb});
+                }
+            }
+        }
+        Pose from = cur;
+        Joints jf = j0;
+        for (auto& [p, j] : segs) {
+            const bool rot_moves = std::fabs(j.a1 - jf.a1) > 1e-7 || std::fabs(j.a2 - jf.a2) > 1e-7;
+            std::string fw;
+            if (!tcp && rot_moves) {
+                const double d = std::hypot(std::hypot(p.tip.x - from.tip.x, p.tip.y - from.tip.y),
+                                            p.tip.z - from.tip.z);
+                const double travel = d > 1e-6 ? d : std::max(std::fabs(j.a1 - jf.a1), std::fabs(j.a2 - jf.a2));
+                if (!inverse) { g.blk(c.inverse_time); inverse = true; last_f = -1; }
+                const double fi = feed / std::max(travel, 1e-6);
+                fw = "F" + fmt_num(fi, NumFmt{3, true, true, false});
+                last_f = -1;
+            } else {
+                if (inverse) { g.blk(c.feed_per_min); inverse = false; last_f = -1; }
+                if (std::fabs(feed - last_f) > 1e-6) { fw = "F" + fmt_num(feed, c.feed); last_f = feed; }
+            }
+            word_line(c.linear, j, fw);
+            from = p;
+            jf = j;
+        }
+        prev = jf;
+        cur = to;
+        return true;
+    };
+
+    for (const Move& pm : tp.moves) {
+        if (pm.kind == MoveKind::ToolChange) continue;
+        if (pm.kind == MoveKind::Dwell) {
+            g.blk(c.dwell + " " + c.dwell_word +
+                  fmt_num(c.dwell_seconds ? pm.dwell_s : pm.dwell_s * 1000, c.feed));
+            continue;
+        }
+        const Pose to{prog_pt(pm.to), prog_dir(pm.axis)};
+        const bool rapid = pm.kind == MoveKind::Rapid || pm.kind == MoveKind::Retract;
+        if (rapid || !have_cur) {
+            Joints j;
+            if (!solve(to, have_prev ? &prev : nullptr, j)) return false;
+            const bool turns = !g.rot_known || std::fabs(j.a1 - g.a1) > 1e-3 ||
+                               (!L2.empty() && std::fabs(j.a2 - g.a2) > 1e-3);
+            if (inverse) { g.blk(c.feed_per_min); inverse = false; last_f = -1; }
+            // turning about the stock's own axis at the clearance radius is safe;
+            // any other reorientation lifts clear first
+            if (turns && (!wraps_stock || !have_cur)) reorient(j);
+            if (tcp && !tcp_active) {
+                g.blk(c.tcp_on + " H" + std::to_string(tp.tool_number));
+                tcp_active = true;
+            }
+            if (rapid) {
+                word_line(c.rapid, j, "");
+            } else {
+                last_f = pm.feed;
+                word_line(c.linear, j, "F" + fmt_num(pm.feed, c.feed));
+            }
+            prev = j;
+            have_prev = true;
+            cur = to;
+            have_cur = true;
+            continue;
+        }
+        if (pm.kind == MoveKind::Arc) {
+            for (const Vec3& q : arc_chords(cur.tip, to.tip, prog_pt(pm.center), pm.ccw, to.axis, op_tol))
+                if (!feed_to({q, to.axis}, pm.feed)) return false;
+            continue;
+        }
+        if (!feed_to(to, pm.feed)) return false;
+    }
+    if (inverse) g.blk(c.feed_per_min);
+    if (tcp_active) g.blk(c.tcp_off);
+    g.last_feed = -1;
+    return true;
+}
 
 // pull the resolved rpm/feed/plunge out of a generated toolpath
 void path_speeds(const Toolpath& tp, int& rpm, double& cut_feed, double& plunge_feed) {
@@ -494,6 +841,7 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
     }
     NcGen g(c, opt);
     bool metric = opt.metric;
+    const Kinematics kin = effective_kinematics(setup.machine);
 
     // count distinct tools used
     int multi = 0;
@@ -521,26 +869,35 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
 
     // ── per operation ──
     int last_tool = -999;
-    double est = 0;
     // index operations by id for canned-cycle metadata
     for (const Toolpath& part_tp : toolpaths) {
-        est += part_tp.cycle_time_s;
         const Operation* op = nullptr;
         for (auto& o : setup.operations) if (o.id == part_tp.op_id) { op = &o; break; }
         const WCS& frame = op && op->wcs ? *op->wcs : setup.wcs;
-        if (!g.lathe && (std::hypot(frame.z_dir.x, frame.z_dir.y) > 1e-9 || frame.z_dir.z <= 0 ||
-                         std::fabs(frame.x_dir.z) > 1e-9 ||
-                         std::hypot(frame.x_dir.x, frame.x_dir.y) < 1e-9)) {
+        const bool multi = !g.lathe && path_is_multiaxis(part_tp, op);
+        if (multi && !has_rotary(kin)) {
+            res.ok = false;
+            res.error = "operation " + part_tp.op_id + ": the toolpath tilts the tool axis, but the "
+                        "machine has no rotary axes; use a mill4/mill5 machine or turn the part";
+            return res;
+        }
+        auto tilted = [](const WCS& w) {
+            return std::hypot(w.z_dir.x, w.z_dir.y) > 1e-9 || w.z_dir.z <= 0 ||
+                   std::fabs(w.x_dir.z) > 1e-9 || std::hypot(w.x_dir.x, w.x_dir.y) < 1e-9;
+        };
+        if (!g.lathe && (multi ? tilted(setup.wcs) : tilted(frame))) {
             res.ok = false;
             res.error = "operation " + part_tp.op_id + ": the work coordinate system tilts the "
-                        "tool axis, but toolpaths cut along the part's +Z; turn the part instead";
+                        "tool axis; keep the setup's +Z up and tilt the operation's work plane on "
+                        "a 4/5-axis machine";
             return res;
         }
         Toolpath tp = part_tp;
-        for (Move& m : tp.moves) {
-            m.to = to_program(setup, op, m.to);
-            m.center = to_program(setup, op, m.center);
-        }
+        if (!multi)
+            for (Move& m : tp.moves) {
+                m.to = to_program(setup, op, m.to);
+                m.center = to_program(setup, op, m.center);
+            }
         int rpm; double cutF, plungeF;
         path_speeds(tp, rpm, cutF, plungeF);
         bool per_rev = op &&
@@ -579,11 +936,22 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                 if (c.tool_word_before_change) { g.blk(tc.str()); g.blk(c.tool_change); }
                 else g.blk(c.tool_change + " " + tc.str());
                 ++g.tool_changes;
+            } else if (c.manual_tool_change) {
+                if (last_tool != -999) {
+                    // Retract is already done by the previous path; stop the spindle and
+                    // pause so the operator changes the tool (and re-zeroes Z).
+                    g.blk(c.spindle_off);
+                    g.comment(" change to T" + std::to_string(tp.tool_number) + ", set Z zero, resume");
+                    g.blk("M0");
+                }
+                g.blk(tc.str());
+                ++g.tool_changes;
             }
             if (c.length_offset) g.blk(c.length_offset_code + " H" + std::to_string(tp.tool_number));
             last_tool = tp.tool_number;
             g.last_rpm = -1;  // force respeed
         }
+        if (!multi && has_rotary(kin)) unwind_rotaries(g, kin);
         // work offset + spindle + coolant at op start
         if (op) {
             if (c.work_offset) {
@@ -614,7 +982,14 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
             g.last_rpm = rpm;
         }
         if (!head && rpm > 0 && rpm != g.last_rpm) g.spindle(rpm, op ? op->spindle_dir : 1);
-        if (!head && op) g.coolant(op->coolant);
+        if (!head && op) g.coolant(op->coolant, setup.machine);
+        if (multi) {
+            if (!emit_multiaxis(g, setup, op, tp, tools.find(tp.tool_number), kin, res)) {
+                res.ok = false;
+                return res;
+            }
+            continue;
+        }
 
         // Establish milling clearance before traversing to the entry point.
         // The previous XY may belong to another tool or work offset.
@@ -796,11 +1171,12 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
     }
 
     // ── footer ──
+    if (has_rotary(kin)) unwind_rotaries(g, kin);
     if (setup.machine.kind != MachineKind::Laser &&
         setup.machine.kind != MachineKind::Plasma &&
         setup.machine.kind != MachineKind::Waterjet)
         g.blk(g.c.spindle_off);
-    g.blk(c.coolant_off);
+    if (g.coolant_used) g.blk(c.coolant_off);
     if (!c.program_end.empty()) g.blk(c.program_end);
     g.blk(c.program_stop);
     if (c.percent_wrap) g.raw("%");
@@ -826,10 +1202,15 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
         }
     }
 
+    for (const std::string& mode : g.coolant_skipped)
+        res.warnings.push_back("coolant '" + mode + "' not posted: machine '" + setup.machine.name +
+                               "' has no " + (mode == "mist" ? "mist" : "flood") +
+                               " coolant (set has_coolant on the machine to enable it)");
+
     res.gcode = g.out.str();
     res.line_count = g.lines;
     res.tool_changes = g.tool_changes;
-    res.est_time_s = est;
+    res.est_time_s = program_time_s(toolpaths, setup.machine, post_spindle_dwell_s(c, setup.machine));
     return res;
 }
 
@@ -884,26 +1265,35 @@ SheetResult setup_sheet(const Job& job, const std::vector<std::vector<Toolpath>>
     for (size_t i = 0; i < job.setups.size(); ++i) {
         const Setup& su = job.setups[i];
         h << "<h2>" << su.name << " — " << su.machine.name << "</h2>";
-        h << "<table><tr><th>#</th><th>Operation</th><th>Type</th><th>T#</th><th>Cut len (mm)</th><th>Time</th></tr>";
+        h << "<table><tr><th>#</th><th>Operation</th><th>Type</th><th>T#</th><th>RPM</th>"
+             "<th>Feed (mm/min)</th><th>Plunge (mm/min)</th><th>Cut len (mm)</th><th>Time</th></tr>";
         t << "\n" << su.name << " — " << su.machine.name << "\n";
-        t << "  #  Operation          Type          T#  CutLen   Time\n";
+        t << "  #  Operation          Type          T#  RPM     Feed    Plunge  CutLen   Time\n";
         const std::vector<Toolpath>* tps = (i < per_setup.size()) ? &per_setup[i] : nullptr;
         int idx = 1;
         for (const Operation& op : su.operations) {
-            double clen = 0, tsec = 0;
-            if (tps) for (auto& tp : *tps) if (tp.op_id == op.id) { clen = tp.cut_length; tsec = tp.cycle_time_s; }
-            total += tsec;
+            double clen = 0, tsec = 0, cutF = 0, plungeF = 0;
+            int rpm = 0;
+            if (tps) for (auto& tp : *tps) if (tp.op_id == op.id) {
+                clen = tp.cut_length; tsec = tp.cycle_time_s;
+                path_speeds(tp, rpm, cutF, plungeF);
+            }
             int mm = (int)(tsec / 60), ss = (int)tsec % 60;
             h << "<tr><td>" << idx << "</td><td>" << op.name << "</td><td>" << to_string(op.type)
-              << "</td><td>" << op.tool_number << "</td><td>" << (long)clen << "</td><td>"
+              << "</td><td>" << op.tool_number << "</td><td>" << rpm << "</td><td>" << (long)std::lround(cutF)
+              << "</td><td>" << (long)std::lround(plungeF) << "</td><td>" << (long)clen << "</td><td>"
               << mm << "m" << ss << "s</td></tr>";
-            char b[200];
-            std::snprintf(b, sizeof(b), "  %-2d %-18s %-13s %-3d %-8ld %dm%02ds\n", idx, op.name.c_str(),
-                          to_string(op.type), op.tool_number, (long)clen, mm, ss);
+            char b[240];
+            std::snprintf(b, sizeof(b), "  %-2d %-18s %-13s %-3d %-7d %-7ld %-7ld %-8ld %dm%02ds\n", idx,
+                          op.name.c_str(), to_string(op.type), op.tool_number, rpm, (long)std::lround(cutF),
+                          (long)std::lround(plungeF), (long)clen, mm, ss);
             t << b;
             ++idx;
         }
         h << "</table>";
+        // Setup total from the shared estimator (tool changes and spindle dwells included),
+        // the same figure cam_post and cam_simulate report.
+        if (tps) total += program_time_s(*tps, su.machine, post_spindle_dwell_s(post_dialect(dialect_id), su.machine));
     }
     int tm = (int)(total / 60), ts2 = (int)total % 60;
     h << "<p><b>Estimated total machining time: " << tm << "m " << ts2 << "s</b></p></body></html>";

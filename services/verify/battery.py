@@ -553,6 +553,58 @@ def sketch_has_unjoined_profile(result: dict) -> bool:
     return unjoined and sketch_closure_usage(result) not in _OPEN_OK_SKETCH_USAGES
 
 
+_SPLINE_ENTITY_TYPES = frozenset({"spline", "style_spline"})
+_LOFT_TYPES = frozenset({"loft", "surf_loft"})
+
+
+def _ref_ids(value: Any) -> set[str]:
+    """Every feature id named anywhere in a refs value."""
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, dict):
+        return set().union(*(_ref_ids(v) for v in value.values())) if value else set()
+    if isinstance(value, list):
+        return set().union(*(_ref_ids(v) for v in value)) if value else set()
+    return set()
+
+
+def _is_dof_finding(finding: Any) -> bool:
+    """A finding about remaining degrees of freedom (under-defined / under-dimensioned)."""
+    if not isinstance(finding, dict):
+        return False
+    kind = str(finding.get("kind") or finding.get("code") or "").lower()
+    return "under" in kind or "dof" in kind
+
+
+def _freeform_loft_sections(features: list[dict]) -> set[str]:
+    """Sketches made only of point-defined splines whose only consumers are loft sections.
+
+    A blade or duct section is defined by the points its spline passes through; the
+    remaining spline DOF is the curve's shape, not a missing dimension (live 2026-12-17:
+    a propeller's sections failed as "under-defined by 52 DOF").
+    """
+    splines: set[str] = set()
+    for f in features:
+        if str(f.get("type") or "").lower() not in ("sketch", "sketch2d"):
+            continue
+        params = f.get("params") if isinstance(f.get("params"), dict) else {}
+        entities = [e for e in params.get("entities") or []
+                    if isinstance(e, dict) and not e.get("construction")
+                    and str(e.get("type") or "").lower() != "point"]
+        if entities and all(str(e.get("type") or "").lower() in _SPLINE_ENTITY_TYPES
+                            for e in entities):
+            splines.add(str(f.get("id")))
+    lofted: set[str] = set()
+    other: set[str] = set()
+    for f in features:
+        refs = f.get("refs") if isinstance(f.get("refs"), dict) else {}
+        loft = str(f.get("type") or "").lower() in _LOFT_TYPES
+        for key, value in refs.items():
+            (lofted if loft and key in ("sections", "profiles") else other).update(
+                _ref_ids(value) & splines)
+    return lofted - other
+
+
 def _check_all_sketches(fn: Any, doc_id: Optional[str], kwargs: dict) -> dict:
     """Keep the per-sketch tool verdicts and require every requested sketch to pass."""
     call_kwargs, _ = _adapt_check_kwargs("check_sketch", fn, doc_id, kwargs)
@@ -564,6 +616,7 @@ def _check_all_sketches(fn: Any, doc_id: Optional[str], kwargs: dict) -> dict:
     results: list[dict] = []
     findings: list[dict] = []
     failures: list[dict] = []
+    freeform = _freeform_loft_sections(_doc_features(doc_id))
     for sketch in sketches:
         try:
             result = _parse_jsonish(fn(**{**call_kwargs, "sketch": sketch}))
@@ -585,6 +638,24 @@ def _check_all_sketches(fn: Any, doc_id: Optional[str], kwargs: dict) -> dict:
                 f.get("ok") is False or f.get("severity") in ("error", "fail", "blocker"))
                 for f in result.get("findings") or [])
         )
+        dof_findings = [f for f in result.get("findings") or [] if _is_dof_finding(f)]
+        other_findings = [f for f in result.get("findings") or [] if not _is_dof_finding(f)]
+        if (not fully_defined and sketch in freeform and result.get("ok") is True
+                and not result["pinned_only"] and not result.get("skipped")
+                and result.get("status") != "over" and not result.get("conflicting")
+                and result.get("converged") is not False
+                and not sketch_has_unjoined_profile(result)
+                and not any(isinstance(f, dict) and (
+                    f.get("ok") is False or f.get("severity") in ("error", "fail", "blocker"))
+                    for f in other_findings)):
+            # Only spline shape freedom is left: an info note, not a failure.
+            fully_defined = True
+            result["findings"] = other_findings + [
+                {**f, "severity": "info"} for f in dof_findings if isinstance(f, dict)
+            ] + [{"kind": "freeform_loft_section", "severity": "info",
+                  "message": (f"{sketch} is a loft section drawn with point-defined splines; "
+                              f"its {dof if isinstance(dof, (int, float)) else 'remaining'} "
+                              "DOF are spline shape, which its points define.")}]
         result["fully_defined"] = fully_defined
         results.append(result)
         for finding in result.get("findings") or []:
@@ -864,11 +935,11 @@ def _gap_feature_attachment(doc_id: str = None, **_) -> str:
 
 def _gap_round_trip(doc_id: str = None, threshold: float = 99.0, **_) -> str:
     """Export STEP → re-import → compare_parts. match_pct >= threshold + eval_check clean."""
-    import tempfile
     import os
     from services.mcp import core_bridge as cb
     d = doc_id or _cur_doc()
-    step = tempfile.mktemp(suffix=".step")  # noqa: S306 — same pattern as cad_tools._tmp
+    from services.paths import scratch_file
+    step = scratch_file(f"round_trip_{os.urandom(4).hex()}.step")
     try:
         cb.call("doc_export_step", {"doc_id": d, "path": step})
         # doc_open is the engine's import path (same op import_part / recover_parts use)

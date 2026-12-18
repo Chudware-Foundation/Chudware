@@ -54,6 +54,16 @@ _cfg_cache_lock = threading.RLock()
 
 def load_config() -> dict:
     with _cfg_cache_lock:
+        return copy.deepcopy(_load_config_locked())
+
+
+def load_config_readonly() -> dict:
+    """The cached config itself, for readers that copy out only scalars.
+
+    A deep copy per read dominated tool dispatch and prompt composition. Callers must not
+    mutate the result or hand any nested part of it to code that might: use load_config().
+    """
+    with _cfg_cache_lock:
         return _load_config_locked()
 
 
@@ -70,7 +80,7 @@ def _load_config_locked() -> dict:
         and _cfg_cache_path == path_key
         and _cfg_cache_mtime_ns == mtime_ns
     ):
-        return copy.deepcopy(_cfg_cache)
+        return _cfg_cache
     cfg: dict = {}
     if mtime_ns is not None:
         try:
@@ -80,7 +90,7 @@ def _load_config_locked() -> dict:
         except Exception:  # noqa: BLE001
             cfg = {}
     _cfg_cache, _cfg_cache_path, _cfg_cache_mtime_ns = cfg, path_key, mtime_ns
-    return copy.deepcopy(cfg)
+    return cfg
 
 
 # --------------------------------------------------------------------- cross-process lock
@@ -842,7 +852,7 @@ def get_tool_options(cfg: dict | None, name: str) -> dict:
     except Exception:  # noqa: BLE001 — the curated layer is optional
         pass
     try:
-        c = cfg if isinstance(cfg, dict) else load_config()
+        c = cfg if isinstance(cfg, dict) else load_config_readonly()
     except Exception:  # noqa: BLE001
         c = cfg if isinstance(cfg, dict) else {}
     agent = (
@@ -1163,6 +1173,11 @@ def autolearn_min_tool_calls(cfg: dict | None = None) -> int:
 #   agent.compaction.supersede_reads bool (default true)
 #   agent.compaction.drop_useless bool (default true)
 #   agent.compaction.keep_recent_tokens int (default 20000)
+#   agent.compaction.threshold_tokens int|null (default null = per-model defaults:
+#       Anthropic 400k, other models 500k with a >= 1M window else 250k, <= 90% of the window)
+#   agent.compaction.model_thresholds {"provider/model-id" | "provider/prefix*": int}
+#       (per-model overrides; the most specific selector wins). Both are token counts from
+#       10000 to 10000000; see services/agent/compaction_threshold.py.
 
 COMPACTION_STRATEGY_KEY = "compaction_strategy"
 COMPACTION_KEY = "compaction"
@@ -1186,7 +1201,7 @@ ONLINE_COMPACTION_METHODS: dict[str, tuple[str, ...]] = {
 
 
 def _agent_block(cfg: dict | None = None) -> dict:
-    c = cfg if cfg is not None else load_config()
+    c = cfg if cfg is not None else load_config_readonly()
     if not isinstance(c, dict):
         return {}
     agent = c.get(AGENT_CONFIG_KEY)
@@ -1243,15 +1258,63 @@ def get_compaction_config(cfg: dict | None = None) -> dict:
     }
 
 
-def online_compaction_settings(cfg: dict | None = None) -> tuple[str, dict]:
+def get_compaction_thresholds(cfg: dict | None = None) -> tuple[int | None, dict[str, int]]:
+    """Return ``(agent.compaction.threshold_tokens, agent.compaction.model_thresholds)``.
+
+    ``None`` = Chudware's per-model defaults. Raises :class:`ValueError` for an invalid
+    value: a threshold the user did not choose is never substituted.
+    """
+    from services.agent import compaction_threshold
+
+    agent = _agent_block(cfg)
+    raw = agent.get(COMPACTION_KEY)
+    raw = raw if isinstance(raw, dict) else {}
+    return (compaction_threshold.parse_threshold_tokens(raw.get("threshold_tokens")),
+            compaction_threshold.parse_model_thresholds(raw.get("model_thresholds")))
+
+
+def compaction_threshold_settings(cfg: dict | None = None,
+                                  windows: dict[str, int] | None = None) -> dict:
+    """Omp ``compaction.*`` threshold keys for the configured thresholds.
+
+    ``windows`` (``provider/model-id`` -> context window) defaults to the catalog windows
+    the worker recorded; a cell reads them from its demo lane's allowlist instead, so a
+    model the lane caps (Claude at 200k there) compacts at 90% of that cap, as its meter shows.
+    """
+    from services.agent import compaction_threshold
+
+    threshold, overrides = get_compaction_thresholds(cfg)
+    if windows is None:
+        windows = _cell_windows() if in_cell() else compaction_threshold.load_windows()
+    return compaction_threshold.omp_settings(threshold, overrides, windows)
+
+
+def _cell_windows() -> dict[str, int]:
+    """The demo lane's ``provider/model-id`` -> context window ({} without a lane)."""
+    from services.agent import demo_lane
+
+    if not demo_lane.enabled():
+        return {}
+    try:
+        rows = demo_lane.models()
+    except demo_lane.LaneError:
+        return {}
+    return {f"{row['provider']}/{row['id']}": row["contextWindow"]
+            for row in rows if isinstance(row.get("contextWindow"), int)}
+
+
+def online_compaction_settings(cfg: dict | None = None,
+                               windows: dict[str, int] | None = None) -> tuple[str, dict]:
     """Return ``(strategy, omp_settings)`` for an online conversation process.
 
     ``omp_settings`` holds Omp ``compaction.*`` sub-keys (``compaction.<key>``
-    in its config): the exposed read-pruning switches always, plus for an explicit
+    in its config): the exposed read-pruning switches and the auto-compaction
+    thresholds (:func:`compaction_threshold_settings`) always, plus for an explicit
     strategy ``enabled`` and (unless ``off``) a one-method ``methodOrder``. ``auto``
     leaves enablement and method order to the agent service's own configuration,
     minus the experimental ``snapcompact`` (the CAD extension's ``settings_set``).
-    Raises :class:`ValueError` for an unrecognized ``agent.compaction_strategy``.
+    Raises :class:`ValueError` for an unrecognized ``agent.compaction_strategy`` or an
+    invalid threshold.
     """
     strategy = get_compaction_strategy(cfg)
     nested = get_compaction_config(cfg)
@@ -1259,6 +1322,7 @@ def online_compaction_settings(cfg: dict | None = None) -> tuple[str, dict]:
         "supersedeReads": nested["supersede_reads"],
         "dropUseless": nested["drop_useless"],
         "keepRecentTokens": nested["keep_recent_tokens"],
+        **compaction_threshold_settings(cfg, windows),
     }
     if strategy == "off":
         settings["enabled"] = False
@@ -1278,7 +1342,7 @@ def bug_reports_enabled(cfg: dict | None = None) -> bool:
     Settings → AI → Tools "Send bug reports": the agent gets the
     ``submit_bug_report`` tool and may file a markdown report
     (Documents/Chudware/Bug-Reports/) when it hits tool errors that look
-    like our bug. :func:`bug_reports_github_enabled` decides whether the
+    like our bug. :func:`bug_reports_github_mode` decides whether the
     report is also filed on the project's GitHub issue tracker.
     """
     agent = _agent_block(cfg)
@@ -1289,19 +1353,30 @@ def bug_reports_enabled(cfg: dict | None = None) -> bool:
 BUG_REPORTS_GITHUB_KEY = "bug_reports_github"
 
 
-def bug_reports_github_enabled(cfg: dict | None = None) -> bool:
-    """Return whether a filed bug report is also sent to GitHub issues.
+def bug_reports_github_mode(cfg: dict | None = None) -> str:
+    """Return ``"ask"``, ``"always"`` or ``"never"``: may a bug report go to GitHub?
 
-    ``agent.bug_reports_github`` (bool, default True); the environment
-    variable ``CHUDWARE_BUG_REPORTS_GITHUB=0`` turns it off regardless. On
-    only means "try": the upload still needs a gh login or token on this
-    machine and is skipped in offline / compliance modes and the web demo
-    (``services.agent.bugreport_github``).
+    ``agent.bug_reports_github`` is tri-state: unset (or ``"ask"``) asks the
+    user once before the first upload, ``true`` always files, ``false`` keeps
+    reports local. The environment variable ``CHUDWARE_BUG_REPORTS_GITHUB``
+    overrides it (``0`` never, ``1`` always). Filing still needs a gh login or
+    token on this machine and is skipped in offline / compliance modes and the
+    web demo (``services.agent.bugreport_github``).
     """
-    if os.environ.get("CHUDWARE_BUG_REPORTS_GITHUB", "").strip() == "0":
-        return False
-    raw = _agent_block(cfg).get(BUG_REPORTS_GITHUB_KEY, True)
-    return raw if isinstance(raw, bool) else True
+    env = os.environ.get("CHUDWARE_BUG_REPORTS_GITHUB", "").strip().lower()
+    if env in ("0", "false", "never"):
+        return "never"
+    if env in ("1", "true", "always"):
+        return "always"
+    raw = _agent_block(cfg).get(BUG_REPORTS_GITHUB_KEY)
+    if isinstance(raw, bool):
+        return "always" if raw else "never"
+    return "ask"
+
+
+def set_bug_reports_github(always: bool) -> None:
+    """Persist the user's Always (True) / Never (False) GitHub filing choice."""
+    save_config({"agent": {BUG_REPORTS_GITHUB_KEY: bool(always)}})
 
 
 def bugreport_floor(cfg: dict | None = None) -> frozenset:

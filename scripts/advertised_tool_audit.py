@@ -536,4 +536,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # The source scan includes legacy-only prompts and readback hints. Exercise
+    # their real pack expansion too, before the worker settings are imported.
+    os.environ["CHUDWARE_LEGACY_ASCII"] = "1"
     sys.exit(main())

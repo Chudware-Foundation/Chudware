@@ -354,6 +354,10 @@ class OmpEventMapperTests(unittest.TestCase):
             {"type": "auto_retry_end", "success": False, "finalError": "nope"}
         )
         self.assertEqual((kind, retry_end["status"]), ("sub_run", "fail"))
+        kind, stopped = one(
+            {"type": "auto_retry_end", "success": False, "finalError": "Retry cancelled"}
+        )
+        self.assertEqual((stopped["status"], stopped["purpose"]), ("done", "Retry stopped"))
 
         kind, fallback = one(
             {

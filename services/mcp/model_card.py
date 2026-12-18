@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from services import file_lock
+
 NATIVE_FORMATS = ("step+", "draw+", "cam+")
 #: 3D exchange formats the engine's doc_open imports (and so can render a thumbnail of).
 EXCHANGE_3D_FORMATS = ("step", "stp", "iges", "igs", "brep", "stl", "3mf", "obj", "ply",
@@ -101,7 +103,7 @@ def _file_key(p: Path, st) -> str:
 
 
 def _native(p: Path, card: dict[str, Any]) -> None:
-    with zipfile.ZipFile(p) as zf:
+    with file_lock.open_shared(p) as stream, zipfile.ZipFile(stream) as zf:
         names = set(zf.namelist())
         meta = _zip_json(zf, "meta.json", names) or {}
         card["kind"] = meta.get("kind") or {"draw+": "drawing", "cam+": "cam"}.get(card["format"])
@@ -196,7 +198,7 @@ def _cache_fields(cache: dict[str, Any], card: dict[str, Any]) -> None:
 def _aicm_bbox(raw: bytes, card: dict[str, Any]) -> None:
     import numpy as np
 
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     bodies = [b for b in read_aicm(raw).get("bodies") or [] if b.get("n_tris")]
     if bodies:
