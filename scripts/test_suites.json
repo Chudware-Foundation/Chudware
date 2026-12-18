@@ -187,6 +187,7 @@
       "expr",
       "governor",
       "hostd_cell_ownership",
+      "hostd_child_supervisor_windows",
       "hostd_conn_outbox",
       "hostd_turn_streams",
       "hostd_worker_bridge_windows",
@@ -203,6 +204,9 @@
     "infra": []
   },
   "core_targets": {
+    "hostd_child_supervisor_windows": [
+      "test_hostd_child_supervisor_win"
+    ],
     "hostd_worker_bridge_windows": [
       "test_hostd_worker_bridge_win"
     ],

@@ -2455,6 +2455,17 @@ if(WIN32)
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME hostd_worker_bridge_windows COMMAND test_hostd_worker_bridge_win)
 
+  # The agent child supervisor, with the test program as the agent.
+  add_executable(test_hostd_child_supervisor_win
+    tests/test_hostd_child_supervisor_win.cpp util/platform_paths.cpp)
+  target_include_directories(test_hostd_child_supervisor_win PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${doctest_SOURCE_DIR})
+  target_compile_definitions(test_hostd_child_supervisor_win PRIVATE _WIN32_WINNT=0x0A00)
+  target_link_libraries(test_hostd_child_supervisor_win PRIVATE nlohmann_json::nlohmann_json advapi32)
+  set_target_properties(test_hostd_child_supervisor_win PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME hostd_child_supervisor_windows COMMAND test_hostd_child_supervisor_win)
+
   add_executable(test_ipc_transport_win tests/test_ipc_transport_win.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport_win.cpp)
   target_compile_definitions(test_ipc_transport_win PRIVATE _WIN32_WINNT=0x0A00)
