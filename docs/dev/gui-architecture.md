@@ -288,14 +288,20 @@ backend without swapping; neither warm-up geometry nor luminance reaches the UI.
 
 ### Frame pacing and redraw rules
 
-The loop renders on demand. It idles in `glfwWaitEventsTimeout` (50 ms floor, 250 ms while
-iconified/hidden) unless something declares work; presented FPS therefore varies with
-activity by design. Judge performance by work-time ms, not by FPS.
+The loop renders on demand. It idles in `glfwWaitEventsTimeout` unless something declares
+work; presented FPS therefore varies with activity by design. Judge performance by work-time
+ms, not by FPS. The idle floor is 50 ms for 3 s after input and for two frames after a worker
+wake or busy frame, and 250 ms otherwise (always 250 ms while iconified/hidden), so an
+untouched window redraws a few times a second. Input and `wakeLoop()` end the wait at once.
 
 - Interactive tweens call `ui::anim::requestFrames()` while moving. Decorative motion (brand
   marks, spinners, shimmer, pulses, fades) calls `ui::anim::requestFramesAt(30)`, which bounds
   the wait without pinning the loop to vsync. Never animate from `ImGui::GetTime()` without one
   of the two: the motion then steps at whatever cadence other work happens to produce.
+- The always-on brand marks (title bar, copilot header) take their time from
+  `ui::anim::brandTime(working)`. It runs, and requests 30 Hz, while work is running or for 15 s
+  after the last input, then holds the pose. Any other always-visible motion must rest the same
+  way: one unconditional `requestFramesAt` keeps the whole window redrawing forever.
 - Input queues add three settle frames so popups, tooltips and auto-sized windows finish
   their measuring frames immediately.
 - Worker threads (engine connection/bootstrap, AsyncRpc completion, mesh loader, SimClient,

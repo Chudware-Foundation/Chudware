@@ -248,20 +248,20 @@ static void drawCopilotHeader(AppState& st, bool busy, bool drawer) {
     }
 #ifdef __EMSCRIPTEN__
     // The browser build renders on demand (see title_bar.cpp): turn only while running.
-    const bool turning = running;
+    if (running) ui::anim::requestFramesAt(30);
+    const double markTime = running ? ImGui::GetTime() : 0.0;
 #else
-    const bool turning = true;
+    const double markTime = ui::anim::brandTime(running || st.anyRunActive());
 #endif
     ImGui::SetCursorPos(ImVec2(left, top + (rowH - mark) * 0.5f));
     ImGui::Dummy(ImVec2(mark, mark));
     const ImVec2 mkMin = ImGui::GetItemRectMin();
     ui::drawTesseract(ImGui::GetWindowDrawList(),
                       ImVec2(mkMin.x + mark * 0.5f, mkMin.y + mark * 0.5f),
-                      mark, turning ? ImGui::GetTime() : 0.0,
+                      mark, markTime,
                       ui::tesseractAnimFromInt(st.settings.brandAnim),
                       ImGui::ColorConvertFloat4ToU32(
                           ImVec4(statusCol[0], statusCol[1], statusCol[2], 1.0f)));
-    if (turning) ui::anim::requestFramesAt(30);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", statusTip);
 
     float x = left + mark + gap;

@@ -5603,6 +5603,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     return false;
   });
   int postInputFrames = 0;
+  // glfwGetTime() until which the idle heartbeat stays at 50 ms (see the event wait below).
+  double fastHeartbeatUntil = glfwGetTime() + 3.0;
   bool quitAfterPendingEdits = false;
   WASM_BOOT_LOG("[wasm-boot] entering main loop\n");
   for (;;) {
@@ -5752,7 +5754,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const double ambientWait = ui::anim::consumeAmbientWait(
           wasmActive ? 0.05 : ImGui::GetIO().WantTextInput ? 0.2 : 0.5);
 #else
-      const double ambientWait = ui::anim::consumeAmbientWait();
+      // The 50 ms heartbeat only covers hover dwell timers and layout settling, which end
+      // shortly after the last input or wake. Past that an untouched window redraws at the
+      // hidden-window cadence; input and anim::wakeLoop() still end the wait at once.
+      if (ctx->InputEventsQueue.Size > 0) {
+        fastHeartbeatUntil = glfwGetTime() + 3.0;
+        ui::anim::noteInput();
+      }
+      const double ambientWait = ui::anim::consumeAmbientWait(
+          glfwGetTime() < fastHeartbeatUntil ? 0.05 : 0.25);
 #endif
       const bool busy = wantFrames || postInputFrames > 0 || st.animActive ||
                         st.rebuildsInFlight > 0 || st.rpc.interactionBusy();
@@ -5782,6 +5792,14 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         glfwPollEvents();
       else
         glfwWaitEventsTimeout(waitSeconds);
+      // Work in progress, or a wait cut short by an event or a worker's wake: two prompt
+      // follow-up frames let what it delivered finish measuring and settle.
+      if (poll || timing.elapsedMs() < waitSeconds * 1000.0 - 2.0)
+        fastHeartbeatUntil = std::max(fastHeartbeatUntil, glfwGetTime() + 0.11);
+      if (ctx->InputEventsQueue.Size > 0) {
+        fastHeartbeatUntil = glfwGetTime() + 3.0;
+        ui::anim::noteInput();
+      }
 #endif
       core::framestats::markWait(timing.elapsedMs());
       // Empty events posted by background workers wake delivery, not three vsync frames.
