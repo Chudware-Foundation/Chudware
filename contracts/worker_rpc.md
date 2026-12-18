@@ -4087,3 +4087,13 @@ stages) and `brep_round_trip: {status: "not_applicable"}`, and `validated` is tr
 listed stage passed (false, with `validation_skipped`, when there were no source solids to
 check). Other non-B-rep formats return `validated:false` with `validation_skipped`. `bytes`
 is an integer.
+
+## Agent render explode toggle (append-only, 2026-12-17)
+
+`doc_set_render_explode {doc_id, on}` (assemblies only) switches the agent renders
+(`doc_render_png`, `doc_render_view`, `doc_render_contact_sheet`, `doc_view_metrics`) of
+that session to the full (factor 1) explode view: the authored steps, else the automatic
+plan, on top of the solved poses. It is view-only (no revision bump) and independent of
+`doc_set_explode_state`, the app's toggle. Without `on` it changes nothing and only
+reports. Reply: `{ok, render_explode, automatic, components:[{component, vector:[3]}]}`
+listing every component that moves.

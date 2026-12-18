@@ -2480,6 +2480,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.contains("expect_revision") && params["expect_revision"].is_number_integer()
                                     ? params["expect_revision"].get<long>() : -1),
                             out_json, 0);
+            if (m == "doc_set_render_explode")
+                return emit(chudware::doc::doc_set_render_explode(
+                                params.value("doc_id", std::string()),
+                                params.contains("on") && params["on"].is_boolean()
+                                    ? std::optional<bool>(params["on"].get<bool>())
+                                    : std::nullopt),
+                            out_json, 0);
             if (m == "doc_set_explode_state")
                 return emit(chudware::doc::doc_set_explode_state(
                                 params.value("doc_id", std::string()),

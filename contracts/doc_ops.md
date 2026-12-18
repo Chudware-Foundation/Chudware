@@ -1257,3 +1257,18 @@ The assembly persisted-geometry cache in `doc_save` checks, in order: live sourc
 unsaved, empty mesh, `component_failed` (with `failed_components`), `not_converged`,
 then the new `incomplete` (an unresolved mate or failed assembly feature).
 `eval_assembly_dof` still requires both `converged` and `complete`.
+
+## 41. Exploded-view authoring ops (append-only, 2026-12-17)
+
+Two assembly ops author the document's `explode` list (the `asm_set_explode` step
+shape `{component, vector:[3], distance}`); neither touches components, transforms or
+mates, and the offsets apply on top of the solved poses, so a mate-driven component
+explodes like any other.
+
+| op | fields |
+|---|---|
+| `asm_explode_step` | `components:[id]` (or `component`), `direction` (`[x,y,z]` non-zero, normalised, or `"+x"`/`"-y"`/`"z"`…), `distance` (mm, finite) — appends one step per component |
+| `asm_explode_auto` | `scale?` (> 0, default 1) — replaces the list with the automatic plan (doc_schema.md "Automatic exploded view") solved without the current steps; refused when nothing would move |
+
+Steps on the same component now accumulate (their offsets add) instead of the last one
+winning. `asm_delete_component` drops the deleted component's steps.
