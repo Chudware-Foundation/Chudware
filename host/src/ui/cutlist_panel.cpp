@@ -2,8 +2,8 @@
 //
 // Shows the active part document's weldment cut list: weld_member structural members grouped by
 // profile + dimensions + length into rows (Item / Profile / Description / Length / Qty / Total
-// Length). Read-only — backed by the engine weld_cut_list RPC via DocMirror::weldCutList. The
-// result is cached and re-pulled when the mirror's doc id or revision changes, or on Refresh.
+// Length). Read-only — backed by the engine weld_cut_list RPC, called on the async lane. The
+// result is cached and read again when the mirror's doc id or revision changes, or on Refresh.
 #include "cutlist_panel.h"
 
 #include <algorithm>
@@ -42,18 +42,45 @@ static bool cutListApplicable(AppState& st) {
     return st.docMirror.hasDoc() && st.workerStarted && !st.activeTabIsDrawing();
 }
 
+// Seconds before a failed read is asked for again.
+static constexpr double kRetrySeconds = 2.0;
+
 // ---------------------------------------------------------------------------
 
 void CutListPanel::refresh(AppState& st) {
     if (!cutListApplicable(st)) { cacheValid_ = false; return; }
-    std::string err;
-    nlohmann::json res = st.docMirror.weldCutList(st.worker, err);
-    if (res.is_null()) {
-        if (!err.empty()) st.addLog("[cutlist] weld_cut_list failed: " + err);
-        // Leave the previous cache in place; mark invalid so we retry next frame (cheap call).
-        cacheValid_ = false;
-        return;
-    }
+    // The engine compiles the part for this and answers behind whatever rebuild it is running,
+    // so the frame never waits for it: one call at a time, applied when its reply is drained.
+    if (fetchInFlight_ || ImGui::GetTime() < retryAt_) return;
+    fetchInFlight_ = true;
+    const std::string docId = st.docMirror.docId();
+    const int revision = st.docMirror.revision();
+    const int gen = fetchGen_;
+    st.rpc.call("weld_cut_list", {{"doc_id", docId}},
+                [this, &st, docId, revision, gen](const core::RpcResult& r) {
+        fetchInFlight_ = false;
+        // The document moved on, or was changed from this panel, while the call was out; the
+        // next draw asks again.
+        if (gen != fetchGen_ || st.docMirror.docId() != docId ||
+            st.docMirror.revision() != revision)
+            return;
+        if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
+            std::string err = r.ok ? cjstr(r.result, "message") : r.err;
+            if (err.empty()) err = "no reply";
+            if (err != lastError_) st.addLog("[cutlist] weld_cut_list failed: " + err);
+            lastError_ = std::move(err);
+            // Leave the previous cache in place and ask again after a pause.
+            retryAt_ = ImGui::GetTime() + kRetrySeconds;
+            return;
+        }
+        applyList(r.result);
+        lastError_.clear();
+        cacheValid_ = true;
+        cacheRevision_ = revision;
+    });
+}
+
+void CutListPanel::applyList(const nlohmann::json& res) {
     rows_ = (res.contains("rows") && res["rows"].is_array()) ? res["rows"]
                                                             : nlohmann::json::array();
     totalMembers_ = (int)cjint(res, "total_members");
@@ -62,10 +89,6 @@ void CutListPanel::refresh(AppState& st) {
     if (res.contains("profiles") && res["profiles"].is_array())
         for (const auto& p : res["profiles"])
             if (p.is_string()) profiles_.push_back(p.get<std::string>());
-
-    cacheValid_ = true;
-    cacheDocId_ = st.docMirror.docId();
-    cacheRevision_ = st.docMirror.revision();
 }
 
 void CutListPanel::draw(AppState& st) {
@@ -86,17 +109,24 @@ void CutListPanel::draw(AppState& st) {
         return;
     }
 
-    // Auto-invalidate when the mirror moved to a different doc or advanced its revision (an edit,
-    // undo/redo): the cached rows may be stale.
-    if (cacheValid_ && (cacheDocId_ != st.docMirror.docId() ||
-                        cacheRevision_ != st.docMirror.revision()))
-        cacheValid_ = false;
+    // Another document: none of the previous one's rows are shown while its own are read.
+    if (cacheDocId_ != st.docMirror.docId()) {
+        cacheDocId_ = st.docMirror.docId();
+        applyList(nlohmann::json::object());
+        lastError_.clear();
+        invalidate();
+    }
+    // Auto-invalidate when the mirror advanced its revision (an edit, undo/redo): the cached rows
+    // may be stale.
+    if (cacheValid_ && cacheRevision_ != st.docMirror.revision()) cacheValid_ = false;
     if (!cacheValid_) refresh(st);
 
     ui::kit::sectionHeader("Weldment Cut List", nullptr, nullptr, (int)rows_.size(), true);
     if (rows_.empty()) {
-        ui::kit::dimText("No weldment members. Add a Structural Member from the Weldments tab to populate the cut list.");
-        if (ui::kit::secondaryButton("Refresh")) cacheValid_ = false;
+        ui::kit::dimText(cacheValid_ ? "No weldment members. Add a Structural Member from the Weldments tab to populate the cut list."
+                         : lastError_.empty() ? "Reading the cut list\xe2\x80\xa6"
+                                              : "The cut list could not be read.");
+        if (ui::kit::secondaryButton("Refresh")) invalidate();
         ImGui::End();
         return;
     }
@@ -151,7 +181,7 @@ void CutListPanel::draw(AppState& st) {
     ImGui::Separator();
     ImGui::TextWrapped("%d member%s total", totalMembers_, totalMembers_ == 1 ? "" : "s");
     ImGui::TextWrapped("Total length: %s", pmFormatDim(totalLengthMm_, st.ips()).c_str());
-    if (ui::kit::secondaryButton("Refresh")) cacheValid_ = false;
+    if (ui::kit::secondaryButton("Refresh")) invalidate();
     ImGui::SameLine();
     if (ui::kit::secondaryButton("Close")) st.showCutListPanel = false;
 

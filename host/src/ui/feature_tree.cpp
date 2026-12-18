@@ -5183,14 +5183,18 @@ void drawFeatureTreeBody(AppState& st,
 
         // ---- References section (Points / Planes / Axes folders) — its own collapse,
         // independent of the filename above and the Features below. ----
+        auto& derived = featureTreeDerived(st);
         // Keep auto-axis FM labels current ("Plane1 X Axis") even if inject still seeds
-        // the legacy "Axis A ∩ B" string into axisAutoCache / axisDisplayNames.
-        st.rebuildAxisDisplayNames(tree);
+        // the legacy "Axis A ∩ B" string into axisAutoCache / axisDisplayNames. The names come
+        // from the tree and from the axis caches the mirror listener refills on each adopted
+        // tree, so they are rebuilt once per mirror generation (and after a document reset
+        // emptied them), not on every frame.
+        if (!derived.referencesBuilt || st.axisDisplayNames.empty())
+            st.rebuildAxisDisplayNames(tree);
 
         // User-created datum features (plane/axis/point/csys) for Reference folders AND for
         // nesting under consuming Features rows. Collected outside the section collapse so
         // Features still skips/nests them when Reference is collapsed.
-        auto& derived = featureTreeDerived(st);
         auto& userPlanes = derived.userPlanes;
         auto& userAxes = derived.userAxes;
         auto& userPoints = derived.userPoints;

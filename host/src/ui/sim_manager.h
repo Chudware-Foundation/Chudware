@@ -1116,6 +1116,8 @@ private:
     std::vector<float> flowStreamSegs_[kFlowBands];  // streamlines per speed band
     std::vector<float> flowSliceSegs_[kFlowBands];   // slice gridlines per speed band
     std::string flowLinesBuiltFor_;        // study id the line bands were built for ("" = none)
+    std::string flowLinesFailedFor_;       // study id whose overlay could not be read ("" = none)
+    double flowLinesRetryAt_ = 0.0;        // ImGui time of that study's next read attempt
     bool flowShowStreamlines_ = true;      // result-panel toggles
     bool flowShowSlices_ = false;
     double flowLinesVmax_ = 1.0;           // speed range the bands were built against

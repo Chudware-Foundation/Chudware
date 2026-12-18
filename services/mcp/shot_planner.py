@@ -795,6 +795,10 @@ def _choose_model(mode: str) -> tuple:
     if model is None:
         if mode == "model":
             raise ValueError(f"plan_shots(mode='model'): {note}")
+        # No release ships trained weights (the A/B kept the hand ranking), so their absence
+        # is the normal state, not news for every caption. A refused file still says why.
+        if not _um.DEFAULT_WEIGHTS.exists():
+            note = ""
         return None, "hand", note
     return model, model.name, ""
 
@@ -1110,7 +1114,7 @@ def _readability_tiers(metrics: dict, candidates: list, roles: dict, subject,
 
 def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int = 4,
                mode: str = "auto", pinned: Optional[list] = None,
-               part_bbox: Optional[dict] = None) -> dict:
+               part_bbox: Optional[dict] = None, sections: bool = True) -> dict:
     """Plan the k most useful complementary shots of the part (or of `target`).
 
     target: None (whole part), a resolved {"matches", "label", "bbox"[, "kind"]} dict, or any
@@ -1121,6 +1125,8 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
     pinned: views forced into the set first ({"dir", "label", "section"?, "camera"?,
     "fit_points"?, ...}; extra keys ride through to the plan's view). part_bbox: the caller's
     doc_bbox answer for this revision (doc_bbox is ~0.25 s on a dense part), else it is asked.
+    sections=False keeps every candidate an uncut exterior view (clean product shots); pinned
+    views still keep their own section.
 
     When the target is internal, or no uncut view sees more than half of it, section cuts
     through the target join the candidates. Returns {"views": [{camera, dir, label, section,
@@ -1147,12 +1153,12 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
     cands = pins + candidate_cameras(part_bb, target_bbox=tgt["bbox"] if tgt else None,
                                      target_normals=normals, target_points=pts,
                                      part_points=whole, internal=internal)
-    if internal and tgt:
+    if internal and tgt and sections:
         cands += _diagonal_section_candidates(part_bb, tgt["bbox"], normals, pts)
     metrics = view_metrics(doc_id, cands)
     roles = _roles(metrics, matches, roles)
-    sectioned = internal
-    if tgt and not internal and roles["target"]:
+    sectioned = internal and sections
+    if tgt and not internal and roles["target"] and sections:
         seen = max((_uf.target_visible_fraction(metrics, v, roles) or 0.0)
                    for v in range(len(cands)))
         whole_axes, _ = _symmetry(metrics)
@@ -1192,7 +1198,7 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
             doc_id, metrics, cands, roles, part_bb, subject, matches)
         cands.extend(transparent)
         metrics["views"].extend(transparent_views)
-    if not tgt:
+    if not tgt and sections:
         extra = _whole_hidden_cuts(metrics, part_bb, whole)
         if extra:
             _extend(doc_id, metrics, extra)
@@ -1444,6 +1450,17 @@ def _overlay_problems(ann: Optional[dict], *, annotate: bool, section: bool,
     return out
 
 
+def _doc_kind_word(doc_id: str) -> str:
+    """"assembly" for an assembly document, else "part" (the caption's subject)."""
+    try:
+        for entry in (cc.cb.call("doc_list", {}) or {}).get("docs", []):
+            if isinstance(entry, dict) and entry.get("doc_id") == doc_id:
+                return "assembly" if entry.get("kind") == "assembly" else "part"
+    except Exception:  # noqa: BLE001 — a caption word never fails the render
+        pass
+    return "part"
+
+
 def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                      highlight=None, emphasis_mode: Optional[str] = "emphasis",
                      annotate: bool = True, background=None,
@@ -1502,7 +1519,8 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                 reserved=_reserved_rects(W, H), tint=bool(annotate))
         if decorate is not None:
             decorate(png, frame, v)
-        _stamp_tile(png, letter, frame)
+        if annotate:  # annotate=False is a clean shot: no tile letter or axis triad
+            _stamp_tile(png, letter, frame)
         tiles.append(png)
         summ = v.get("summary") or {}
         records.append({"letter": letter, "label": v.get("label"), "dir": list(v["dir"]),
@@ -1539,15 +1557,16 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
         return f"{sid} ({own})" if own else sid
 
     letters = [r["letter"] for r in records]
-    what = f"{label!r}" if tgt else "the whole part"
+    what = f"{label!r}" if tgt else f"the whole {_doc_kind_word(doc_id)}"
     if part_name:
         what += f" in {part_name[:80]!r}"
     bb = plan.get("part_bbox") or {}
     size = bb.get("size") or ()
     parts = [f"SHOT GRID of {what}: {len(records)} planner-chosen perspective view"
-             f"{'s' if len(records) != 1 else ''}, tiles {W}x{H} lettered "
-             f"{letters[0]}-{letters[-1]} left-to-right, top-to-bottom, each with a world "
-             f"X/Y/Z triad bottom-left."]
+             f"{'s' if len(records) != 1 else ''}, tiles {W}x{H} "
+             + (f"lettered {letters[0]}-{letters[-1]} left-to-right, top-to-bottom, each with "
+                "a world X/Y/Z triad bottom-left." if annotate else
+                f"{letters[0]}-{letters[-1]} in reading order, unlabelled (annotate=False).")]
     broken = [f"tile {r['letter']}: {'; '.join(r['overlay_problems'])}" for r in records
               if r["overlay_problems"]]
     if broken:

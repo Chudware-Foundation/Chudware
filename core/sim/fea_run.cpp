@@ -4413,8 +4413,15 @@ static nlohmann::json fea_run_static_impl(
             // The element-count model carries a solid's 3-D fill. Before refusing or
             // switching solver, size the factor this mesh's graph actually fills: a thin
             // plate of the same element count needs a fraction of it.
+            // Bond ties and contact candidates couple nodes no element does; they are
+            // part of the graph the solver factors and can double its fill.
+            std::vector<std::array<int, 2>> coupled;
+            coupled.reserve(bond_springs.size() + contact_set.springs.size());
+            for (const auto& s : bond_springs) coupled.push_back({s.a, s.b});
+            if (contact_enabled)
+                for (const auto& s : contact_set.springs) coupled.push_back({s.a, s.b});
             const uint64_t storage = fea_direct_storage_bytes(tets, nodes_per_elem,
-                                                              points.size() / 3);
+                                                              points.size() / 3, coupled);
             if (storage > 0) {
                 const uint64_t resident = chudware::governor::process_rss_bytes();
                 const uint64_t peak =

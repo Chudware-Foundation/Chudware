@@ -6,7 +6,11 @@ computed `trajectory` frame inspect `converged`, `max_residual`, `worst_mate`,
 transform). Inspect `collision_detail` and `collisions`: stable `component_a` /
 `component_b`, `overlap_volume_mm3` for overlaps, or `distance` (mm) and warning for
 below-minimum-clearance pairs. `collisions` also includes clearance hits, with
-zero overlap volume; zero volume does not mean clear.
+zero overlap volume; zero volume does not mean clear. A digest reply has no
+`trajectory`: read every `trajectory_digest.frame_rows[]` row, whose `hits` list each
+colliding frame's pairs (component ids, `overlap_mm3` or `distance_mm`). With several
+drivers, frame values and the first collision are keyed by mate_id (`driver_values`,
+`interference.first_collision_values`).
 
 Frame `interference` is true for known hits, false only for a complete clear check,
 and null when unchecked or incomplete without a known hit. Read

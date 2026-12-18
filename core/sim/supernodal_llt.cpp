@@ -1038,6 +1038,26 @@ bool SupernodalLLT::solve_in_place(double* x) const {
     return lower_solve(x, x) && upper_solve(x, x);
 }
 
+uint64_t SupernodalLLT::update_entries_peak() const {
+    const auto entries = [&](int s) {
+        const uint64_t m = static_cast<uint64_t>(rstart_[s + 1] - rstart_[s]) * b_;
+        return m * m;
+    };
+    uint64_t live = 0, peak = 0;
+    const int levels = static_cast<int>(level_start_.size()) - 1;
+    for (int l = 0; l < levels; ++l) {
+        // A level's fronts may all allocate before any of them frees a child's update.
+        for (int q = level_start_[l]; q < level_start_[l + 1]; ++q)
+            live += entries(level_order_[q]);
+        peak = std::max(peak, live);
+        for (int q = level_start_[l]; q < level_start_[l + 1]; ++q) {
+            const int s = level_order_[q];
+            for (int ci = cstart_[s]; ci < cstart_[s + 1]; ++ci) live -= entries(child_[ci]);
+        }
+    }
+    return peak;
+}
+
 uint64_t SupernodalLLT::factor_bytes() const {
     const auto bytes = [](const auto& v) {
         return static_cast<uint64_t>(v.size()) * sizeof(v[0]);

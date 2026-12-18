@@ -2413,6 +2413,60 @@ static void artiKindChips(ArtiUiState& ui_, const int (&count)[kArtiKinds], int 
     ImGui::Dummy(ImVec2(availW, y + chipH));
 }
 
+// The files the viewed conversation produced, in the order the chat produced them. Finding them
+// reads every activity row of the session, so the list is kept until the transcript changes
+// (chatContentSignature) or another conversation is shown.
+static const std::vector<ArtiDocRow>& artiProducedFiles(AppState& st) {
+    static std::vector<ArtiDocRow> files;
+    static uint64_t builtFor = 0;
+    static bool built = false;
+    const uint64_t signature =
+        chatContentSignature(st.chat, std::hash<std::string>{}(st.activeConvId()));
+    if (built && signature == builtFor) return files;
+    built = true;
+    builtFor = signature;
+    files.clear();
+    std::set<std::string> seen;
+    for (const auto& m : st.chat) {
+        if (m.fromUser) continue;
+        for (const auto& a : m.activity) {
+            const size_t sep = a.detail.find("\x1e" "ART\x1e");
+            if (sep == std::string::npos) continue;
+            std::string blob = a.detail.substr(sep);
+            size_t nl = blob.find('\n');
+            if (nl != std::string::npos) blob = blob.substr(nl + 1);
+            std::istringstream iss(blob);
+            std::string line;
+            while (std::getline(iss, line)) {
+                std::string kindA, path;
+                if (!artifactLine(line, &kindA, &path) || !seen.insert(path).second) continue;
+                std::string base = path;
+                size_t slash = base.find_last_of("/\\");
+                if (slash != std::string::npos) base = base.substr(slash + 1);
+                ArtiDocRow r;
+                r.label      = base;
+                r.path       = path;
+                r.revealPath = path;
+                r.key        = "file:" + path;
+                r.cls        = artiClassify(path, base);
+                // One classifier drives the icon, the "what it IS" line AND the section; the
+                // ART stream can still know an image the extension does not say so.
+                if (kindA == "image" && r.cls.bucket != ArtiImages) {
+                    r.cls.icon   = "file_image";
+                    r.cls.what   = "Render";
+                    r.cls.bucket = ArtiImages;
+                }
+                if (r.cls.bucket == ArtiImages)
+                    r.open = [path]() { openImageLightbox(path); };
+                else
+                    r.open = [&st, path]() { chatArtifactOpenSmart(st, path); };
+                files.push_back(std::move(r));
+            }
+        }
+    }
+    return files;
+}
+
 // Session Artifacts is a browser for session output: agent-touched documents, render images and
 // produced files, grouped by kind. Run telemetry stays in the Tasks panel.
 static void drawArtifactsPanel(AppState& st, bool busy) {
@@ -2481,51 +2535,14 @@ static void drawArtifactsPanel(AppState& st, bool busy) {
             };
             rows.push_back(std::move(r));
         }
-        // Cross-source dedup: seed `seen` with the doc tabs' real file paths so a file
-        // already listed as an open document is not repeated as a produced-file row.
-        std::set<std::string> seen;
+        // Cross-source dedup: a file already listed as an open document is not repeated as a
+        // produced-file row.
+        std::set<std::string> tabPaths;
         for (const auto& t : st.docTabs)
-            if (!t.path.empty()) seen.insert(t.path);
-        std::vector<ArtiDocRow> files;   // chronological, as the chat produced them
-        for (const auto& m : st.chat) {
-            if (m.fromUser) continue;
-            for (const auto& a : m.activity) {
-                const size_t sep = a.detail.find("\x1e" "ART\x1e");
-                if (sep == std::string::npos) continue;
-                std::string blob = a.detail.substr(sep);
-                size_t nl = blob.find('\n');
-                if (nl != std::string::npos) blob = blob.substr(nl + 1);
-                std::istringstream iss(blob);
-                std::string line;
-                while (std::getline(iss, line)) {
-                    std::string kindA, path;
-                    if (!artifactLine(line, &kindA, &path) || !seen.insert(path).second) continue;
-                    std::string base = path;
-                    size_t slash = base.find_last_of("/\\");
-                    if (slash != std::string::npos) base = base.substr(slash + 1);
-                    ArtiDocRow r;
-                    r.label      = base;
-                    r.path       = path;
-                    r.revealPath = path;
-                    r.key        = "file:" + path;
-                    r.cls        = artiClassify(path, base);
-                    // One classifier drives the icon, the "what it IS" line AND the section; the
-                    // ART stream can still know an image the extension does not say so.
-                    if (kindA == "image" && r.cls.bucket != ArtiImages) {
-                        r.cls.icon   = "file_image";
-                        r.cls.what   = "Render";
-                        r.cls.bucket = ArtiImages;
-                    }
-                    if (r.cls.bucket == ArtiImages)
-                        r.open = [path]() { openImageLightbox(path); };
-                    else
-                        r.open = [&st, path]() { chatArtifactOpenSmart(st, path); };
-                    files.push_back(std::move(r));
-                }
-            }
-        }
-        rows.insert(rows.end(), std::make_move_iterator(files.rbegin()),
-                    std::make_move_iterator(files.rend()));
+            if (!t.path.empty()) tabPaths.insert(t.path);
+        const std::vector<ArtiDocRow>& files = artiProducedFiles(st);
+        for (auto it = files.rbegin(); it != files.rend(); ++it)   // newest first
+            if (!tabPaths.count(it->path)) rows.push_back(*it);
     }
     int agentCount = 0;
     for (const ArtiDocRow& r : rows)

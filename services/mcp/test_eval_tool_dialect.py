@@ -716,9 +716,15 @@ def test_interference_threshold_and_exact_default_remain_distinct(interference_t
     assert threshold["pairs_checked"] == threshold["pairs_total"] == 3
     assert threshold["interferences"] == threshold["pair_failures"] == []
     assert len(threshold["clearances"]) == 3
-    assert all("distance" not in pair and pair["distance_status"] == "lower_bound"
-               for pair in threshold["clearances"])
-    assert threshold["clearances"][0]["distance_lower_bound_mm"] == 0
+    assert all("distance" not in pair for pair in threshold["clearances"])
+    # The close pair's boxes overlap: its 0 mm "bound" says nothing, so no bound is given.
+    # The tightest-first page lists the real bounds first.
+    bounded = [p for p in threshold["clearances"] if p["distance_status"] == "lower_bound"]
+    unmeasured = [p for p in threshold["clearances"] if p["distance_status"] == "not_measured"]
+    assert len(bounded) == 2 and len(unmeasured) == 1, threshold["clearances"]
+    assert all(p["distance_lower_bound_mm"] > 50 for p in bounded)
+    assert "distance_lower_bound_mm" not in unmeasured[0]
+    assert "see warnings" not in threshold["summary"]
     assert "tightest gap" not in threshold["summary"].lower()
 
     exact = check()
@@ -959,7 +965,7 @@ def test_a_mass_property_ask_is_answered_not_rerouted(part, key):
 
 
 def test_a_combined_ask_answers_the_mass_half_and_says_where_bbox_lives(part):
-    """"mass and bounding_box": answer the half this tool owns, name the tool for the other.
+    """"mass and bounding_box": both are answered here, and the note says where the box is.
 
     Note the UNDERSCORE spelling — a JSON list renders as "['mass', 'bounding_box']", which
     an earlier whitespace-only pattern missed.
@@ -969,8 +975,8 @@ def test_a_combined_ask_answers_the_mass_half_and_says_where_bbox_lives(part):
     assert r["ok"] is True, r
     assert r["mass"]["mass_g"] > 0
     notes = " ".join(r.get("interpreted") or [])
-    assert "describe_part" in notes, notes
-    assert "bbox" in notes, notes
+    assert "`bbox`" in notes, notes
+    assert set(r["bbox"]) >= {"min", "max", "size"}, r
 
 
 def test_a_geometry_ask_under_a_plural_key_still_routes(part):
