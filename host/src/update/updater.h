@@ -68,6 +68,8 @@ public:
 
     void configure(std::string currentVersion, std::filesystem::path dataDir,
                    std::filesystem::path executablePath);
+    // Whether applyStagedBeforeWindow() has a staged update to look at.
+    bool hasStagedUpdate() const;
     ApplyResult applyStagedBeforeWindow();
     void start();
     void stop();

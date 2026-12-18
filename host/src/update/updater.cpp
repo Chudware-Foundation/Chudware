@@ -982,6 +982,11 @@ void Updater::configure(std::string currentVersion, std::filesystem::path dataDi
     }
 }
 
+bool Updater::hasStagedUpdate() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->configured && std::filesystem::is_regular_file(impl_->stagedMetadata());
+}
+
 ApplyResult Updater::applyStagedBeforeWindow() {
     Manifest manifest;
     std::filesystem::path artifact;

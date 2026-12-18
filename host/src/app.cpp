@@ -127,6 +127,7 @@ inline void wasmBootReady() {
 #include "core/engine_events.h" // Phase 4: per-frame hostd event drain (daemon mode)
 #include "core/fs_backend.h"
 #include "core/startup_trace.h"
+#include "core/payload_gate.h"
 #include "engine_backend.h" // Phase 4: engine::daemonMode() (services/worker)
 #include "platform/kicad_launch.h"
 #include "ipc_client.h"     // services/ipc EngineClient (orphan recovery RPCs)
@@ -2534,6 +2535,8 @@ struct NativeStartup {
   bool starterOpenPending = false;
   bool starterPresented = false;
   bool interactiveMarked = false;
+  bool payloadCheckStarted = false;
+  std::chrono::steady_clock::time_point payloadCheckDeadline{};
 };
 static NativeStartup s_nativeStartup;
 #endif
@@ -5873,6 +5876,23 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         st.startupPhase.clear();
       }
     }
+
+#ifndef __EMSCRIPTEN__
+    // The installed-payload check starts once the daemon connection has settled: a
+    // daemon this launch started hashes the same files before it listens, and both at
+    // once only slow each other and the first frames. Two seconds after the first frame
+    // it starts regardless.
+    if (!s_nativeStartup.payloadCheckStarted &&
+        (shot || s_nativeStartup.firstFramePresented)) {
+      const auto now = std::chrono::steady_clock::now();
+      if (s_nativeStartup.payloadCheckDeadline == std::chrono::steady_clock::time_point{})
+        s_nativeStartup.payloadCheckDeadline = now + std::chrono::seconds(2);
+      if (!engine::connectionPending() || now >= s_nativeStartup.payloadCheckDeadline) {
+        s_nativeStartup.payloadCheckStarted = true;
+        core::payload_gate::start();
+      }
+    }
+#endif
 
     // Start the native worker only after a real presentation, not a guessed
     // frame count. Keep the browser's existing warmup-frame behavior.

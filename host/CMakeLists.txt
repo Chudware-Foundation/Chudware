@@ -456,6 +456,7 @@ else()
     ../core/util/randombytes.cpp
     ../core/util/tweetnacl.c
     ../core/security/integrity.cpp
+    src/core/payload_gate.cpp   # startup payload verification off the first-frame path
     ../core/agent/http.cpp
     src/update/updater.cpp
     src/update/windows_update_helper.cpp
