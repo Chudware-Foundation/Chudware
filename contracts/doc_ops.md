@@ -1232,3 +1232,13 @@ adhesive → plastic, elastomer → rubber, composite, ceramic). A `custom:` key
 label and returns null when the label names no family. Null for a name that is not a
 material. The renderer has no transparency or procedural texture: glass and clear polymers
 are pale and glossy, carbon fibre a plain near-black satin.
+
+## 41. Sketch list edits through `edit_feature` (append-only, 2026-12-17)
+
+`edit_feature` still patches `params` key by key, and a list value replaces the whole
+list. On a `sketch` feature, a `params.entities` or `params.constraints` value (a list,
+or `null`) that omits an existing item id is refused with `invalid_op`,
+`detail.reason: "sketch_list_drop"`, and a message naming the dropped ids. The op key
+`replace` (boolean, default `false`) opts in to the rewrite: with `replace: true` the
+list replaces the old one as before. A list that keeps every existing id (adding items,
+or changing items in place) needs no flag. Other feature types are unchanged.
