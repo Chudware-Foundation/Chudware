@@ -1078,7 +1078,7 @@ _Available from the Motion ▸ Study ribbon group._
 
 #### Autoroute
 
-_Available from the PCB Design ▸ Board ribbon group._
+ECAD / KICAD WORKFLOW
 
 #### Fill Zones
 
