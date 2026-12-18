@@ -1834,6 +1834,8 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         mass.bodies lists per-body properties. For large models it pages heaviest first
         without per-body inertia. Pass body_offset=mass.bodies_page.next_offset for more.
         See mass.bodies_by_material and mass.open_body_ids for grouped results.
+        The whole part's exact bbox {min, max, size} (mm) sits beside top-level volume_mm3,
+        the same box add_features reports (omitted with body_id).
 
         Density comes from the body, part or assembly component material. A body with no
         known density is not weighed: it is listed in mass.unweighed, mass.mass_complete is
@@ -1915,8 +1917,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                     # A combined ask ("mass and bounding box") gets its mass half answered here;
                     # say where the other half lives rather than leaving it unmentioned.
                     if _BBOX_INTENT_RE.search(wanted):
-                        notes.append("the bounding box is NOT part of mass properties — "
-                                     "describe_part(doc_id) reports it as `bbox WxDxH mm`")
+                        notes.append("the whole part's bounding box is in `bbox`")
                 else:
                     raise ValueError(
                         f"measure_part({asked}={extra[asked]!r}) — measure_part reports the WHOLE "
@@ -1976,6 +1977,14 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
             out = {"ok": True, "doc_id": d, "mass": mass}
             if "volume_mm3" in mass:
                 out["volume_mm3"] = mass["volume_mm3"]
+            if body_id is None:
+                # The same exact whole-part box add_features reports as `bbox`.
+                try:
+                    box = cb.call("doc_bbox", {"doc_id": d})
+                    out["bbox"] = {k: box[k] for k in ("min", "max", "size") if k in box}
+                    out["bbox_basis"] = "brep_exact"
+                except CoreError:
+                    pass
             # eval_check inspects the last compiled body, not all physical solids; its body
             # numbering differs from eval_mass's exploded solids. State its scope explicitly.
             if body_id is None:
@@ -2549,14 +2558,18 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
 
         features (optional): restrict the scan to pairs involving these feature ids (e.g. the
         ids you just added) instead of the whole tree — add_features already runs this
-        automatically on each new batch and surfaces it as `overlap_warnings` in its return, so
-        you rarely need to call this yourself right after building; call it explicitly to
+        automatically on each new batch and surfaces the pairs with a `concern` as
+        `overlap_warnings` in its return, so you rarely need to call this yourself right
+        after building; call it explicitly to see every overlapping pair, or to
         re-check the whole part or a specific subset. A single id on its own (features="f2") is
         accepted and wrapped into a list, as are feature= / feature_ids= / ids= (echoed in
         `interpreted`).
 
         Returns {ok, summary, basis, note, pairs:[{a, b, a_name, b_name, kind,
-        tool_kind, volume_mm3, volume_basis}], dead_features}. The basis is
+        tool_kind, volume_mm3, volume_basis, concern?}], dead_features}. `concern` marks a
+        pair where one tool lies wholly inside the other, so one feature does nothing:
+        boss_removed (a later cut takes the whole boss), cut_filled (a later boss fills
+        the whole cut), boss_redundant or cut_redundant. The basis is
         "pre_boolean_tool_intersection"; tool_kind is "add_tool_overlap",
         "cut_tool_overlap", or "add_cut_tool_overlap". Legacy kind values are
         "boss_overlap", "cut_overlap", "cut_into_boss", and "boss_swallowed".

@@ -480,7 +480,33 @@ def test_a_model_with_a_mismatched_feature_schema_is_refused_for_hand(monkeypatc
     assert sp.plan_shots("doc-box", k=2)["model"].startswith("utility_v1@")
 
 
+def test_absent_weights_fall_back_to_hand_ranking_quietly(monkeypatch, tmp_path):
+    _install(monkeypatch, _box(), _BOX_BB)
+    monkeypatch.setattr(sp._um, "DEFAULT_WEIGHTS", tmp_path / "absent.npz")
+    plan = sp.plan_shots("doc-box", k=2)
+    assert plan["model"] == "hand" and plan["model_note"] == ""
+    _png, info = sp.render_shot_grid("doc-box", plan)
+    assert "Views ranked by hand over" in info["caption"]
+    assert "weights" not in info["caption"]
+
+
 # ---------------------------------------------------------------------------------- delivery
+def test_annotate_false_grid_has_no_letters_triads_or_planner_sections(monkeypatch):
+    calls = _install(monkeypatch, _box(), _BOX_BB)
+    planned = []
+    real_plan = sp.plan_shots
+    monkeypatch.setattr(sp, "plan_shots",
+                        lambda *a, **k: planned.append(k.get("sections")) or real_plan(*a, **k))
+    img, caption = _tool("render_part")(doc_id="doc-box", annotate=False)
+    assert planned == [False]
+    assert not any(p.get("section") for m, p in calls if m == "doc_render_view")
+    from PIL import Image as PILImage
+    with PILImage.open(getattr(img, "path", img)) as im:
+        # The letter box is a dark (18, 19, 22) square at the tile's top-left corner.
+        assert im.convert("RGB").getpixel((10, 10)) == (180, 190, 200)
+    assert "unlabelled (annotate=False)" in caption and "triad" not in caption
+
+
 def test_the_default_render_is_one_lettered_grid_listing_the_faces_no_tile_sees(monkeypatch):
     hidden = _face("Fhidden", "top", (0, 0, 5), (0, 0, 1), 50, _hidden=True)
     calls = _install(monkeypatch, _box(hidden), _BOX_BB)

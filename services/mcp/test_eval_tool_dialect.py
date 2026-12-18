@@ -965,7 +965,7 @@ def test_a_mass_property_ask_is_answered_not_rerouted(part, key):
 
 
 def test_a_combined_ask_answers_the_mass_half_and_says_where_bbox_lives(part):
-    """"mass and bounding_box": answer the half this tool owns, name the tool for the other.
+    """"mass and bounding_box": both are answered here, and the note says where the box is.
 
     Note the UNDERSCORE spelling — a JSON list renders as "['mass', 'bounding_box']", which
     an earlier whitespace-only pattern missed.
@@ -975,8 +975,8 @@ def test_a_combined_ask_answers_the_mass_half_and_says_where_bbox_lives(part):
     assert r["ok"] is True, r
     assert r["mass"]["mass_g"] > 0
     notes = " ".join(r.get("interpreted") or [])
-    assert "describe_part" in notes, notes
-    assert "bbox" in notes, notes
+    assert "`bbox`" in notes, notes
+    assert set(r["bbox"]) >= {"min", "max", "size"}, r
 
 
 def test_a_geometry_ask_under_a_plural_key_still_routes(part):

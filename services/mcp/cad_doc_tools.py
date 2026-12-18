@@ -7837,6 +7837,69 @@ _FEATURE_DATA_MAX_CHARS = 600
 _FEATURE_DATA_ALWAYS = ("fillet",)
 #: overlap_warnings.pairs kept in an add_features reply (pairs_total reports the rest).
 _OVERLAP_PAIRS_MAX = 20
+#: What each eval_feature_overlap `concern` means, for the add_features reply.
+_OVERLAP_CONCERNS = {
+    "boss_removed": "a later cut removes the whole boss",
+    "cut_filled": "a later boss fills the whole cut",
+    "boss_redundant": "one boss lies wholly inside the other, so it adds nothing",
+    "cut_redundant": "one cut lies wholly inside the other, so it removes nothing more",
+}
+
+
+def _overlap_feedback(ov: dict, terminal_id: str) -> dict:
+    """`overlap_warnings` for an add_features reply: only overlaps that make a feature moot.
+
+    Fused bosses and cuts overlap their tools by design, so ordinary pairs are not reported
+    here (check_feature_overlap lists them all). A pair is kept when the engine marks a
+    `concern`: one tool lies wholly inside the other. `dead_features` means "owns no
+    surviving face", and a later feature in the same batch legitimately takes ownership
+    from upstream ones (box -> chamfer), so only the batch's last feature can be reported
+    dead here."""
+    pairs = [p for p in (ov.get("pairs") or []) if isinstance(p, dict) and p.get("concern")]
+    dead = [fid for fid in (ov.get("dead_features") or []) if fid == terminal_id]
+    if not pairs and not dead:
+        return {}
+    shown = pairs[:_OVERLAP_PAIRS_MAX]
+    parts = []
+    if pairs:
+        first = pairs[0]
+        parts.append(f"{len(pairs)} feature pair(s) where one tool lies wholly inside the other"
+                     + (f" (showing {len(shown)})" if len(shown) < len(pairs) else "")
+                     + f"; e.g. {first.get('a_name')} / {first.get('b_name')}: "
+                     + _OVERLAP_CONCERNS.get(first["concern"], first["concern"]))
+    if dead:
+        parts.append(f"{dead[0]} owns no surviving face in the final part")
+    return {"overlap_warnings": {
+        "summary": "; ".join(parts) + ".",
+        "pairs": [{k: p.get(k) for k in ("a", "b", "a_name", "b_name", "concern", "volume_mm3")}
+                  for p in shown],
+        **({"pairs_total": len(pairs)} if len(pairs) > len(shown) else {}),
+        "dead_features": dead,
+        "note": "Volumes are intersections of the pre-boolean tools. check_feature_overlap() "
+                "lists every overlapping pair.",
+    }}
+
+
+def _attachment_feedback(att: dict) -> dict:
+    """`attachment_warnings` for an add_features reply: the flagged features, plus the ids
+    the check could not judge (its summary points at `not_checked`)."""
+    bad = att.get("features") or []
+    not_checked = att.get("not_checked") or []
+    if att.get("ok") is not False or not bad:
+        return {}
+    warn = {"summary": att.get("summary"),
+            "features": [{k: e.get(k) for k in ("feature_id", "verdict", "detail", "location")}
+                         for e in bad]}
+    if not_checked:
+        warn["not_checked"] = not_checked
+        reasons = att.get("not_checked_reasons")
+        if isinstance(reasons, dict) and reasons:
+            warn["not_checked_reasons"] = reasons
+    fix = ("its at/axis placement or size" if bad[0].get("type") in _PRIMITIVE_TYPES
+           else "its sketch plane/profile")
+    warn["next"] = (f'render_part(target="{bad[0]["feature_id"]}") — perspective close-up '
+                    f"of the flagged feature; fix {fix}, then re-check")
+    return {"attachment_warnings": warn}
 
 
 def _compact_feature_rows(rows: list) -> None:
@@ -8162,6 +8225,45 @@ def _prepare_add_features_ops(ops: list, doc_id: str, auto_define: bool,
     return ops, index_map
 
 
+_OPS_FILE_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _read_ops_file(raw_path: str) -> list:
+    """The ops list of an add_features(ops_file=) JSON file, read under fs_read's jail."""
+    from services.mcp.fs_tools import _canonical_target  # noqa: PLC0415
+
+    path, blocked = _canonical_target(str(raw_path), read=True)
+    if blocked:
+        raise ValueError(f"add_features(ops_file={raw_path!r}) refused: {blocked.get('reason')}"
+                         f" ({blocked.get('hint') or 'see fs_read'}). Pass ops inline instead.")
+    if not path.is_file():
+        raise ValueError(f"add_features(ops_file={raw_path!r}): not a file")
+    if path.stat().st_size > _OPS_FILE_MAX_BYTES:
+        raise ValueError(f"add_features(ops_file={raw_path!r}): larger than 2 MB; split the "
+                         "batch")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"add_features(ops_file={raw_path!r}) is not readable JSON: {exc}") \
+            from None
+    if isinstance(data, dict) and isinstance(data.get("ops"), list):
+        data = data["ops"]
+    if not isinstance(data, list):
+        raise ValueError(f"add_features(ops_file={raw_path!r}) must hold a JSON list of ops or "
+                         '{"ops": [...]}')
+    return data
+
+
+_DUPLICATE_NAME_NOTE = re.compile(r"(?:^|;\s*)duplicate feature name '[^']*' in this document")
+
+
+def _without_name_notes(warning) -> str:
+    """A feature warning without the engine's duplicate-name note. A reused name is a tree
+    readability note (it stays in features[] and changes.new_warnings), not a geometry
+    warning to lead changes.summary with."""
+    return _DUPLICATE_NAME_NOTE.sub("", str(warning or "")).strip("; ").strip()
+
+
 def _model_history_feedback(response: dict) -> Optional[dict]:
     """Compact native history diagnostics already returned with a feature batch."""
     rebuild = response.get("rebuild") or {}
@@ -8171,27 +8273,43 @@ def _model_history_feedback(response: dict) -> Optional[dict]:
         return None
     findings = report.get("findings")
     findings = findings if isinstance(findings, list) else []
-    lines = []
-    for finding in findings[:8]:
+    # Info-level findings (repeated literal sizes) are design-intent suggestions, not
+    # problems: count them and leave the lines to check_model_history. The engine can
+    # report two groups that print the same (two shared sizes on one feature pair), so
+    # each line is shown once.
+    lines: list = []
+    info = 0
+    for finding in findings:
         if not isinstance(finding, dict):
             continue
         severity = finding.get("severity") or "advisory"
+        if severity == "info":
+            info += 1
+            continue
         code = finding.get("code") or "model_history"
         ids = finding.get("feature_ids") or []
         target = f" [{', '.join(str(fid) for fid in ids)}]" if ids else ""
         line = f"{severity} {code}{target}: {finding.get('message') or ''}"
         if finding.get("suggestion"):
             line += f" — {finding['suggestion']}"
-        lines.append(line)
-    return {
+        if line not in lines:
+            lines.append(line)
+    if not lines and not info and report.get("complete") is not False:
+        return None
+    out = {
         "summary": report.get("summary"),
         "complete": report.get("complete"),
-        "findings": lines,
+        "findings": lines[:8],
         "finding_count": len(findings),
-        "omitted_findings": max(0, len(findings) - 8),
-        "limitations": report.get("limitations") or [],
-        "next": "check_model_history() returns all findings and eligible fixes.",
     }
+    if len(lines) > 8:
+        out["omitted_findings"] = len(lines) - 8
+    if info:
+        out["info_findings"] = info
+    if lines:
+        out["limitations"] = report.get("limitations") or []
+    out["next"] = "check_model_history() returns all findings and eligible fixes."
+    return out
 
 
 def _mcp_call_budget_s() -> Optional[float]:
@@ -8820,7 +8938,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
     @context_doc_unless(when=_opens_new_part)
     def add_features(ops: Optional[list] = None, doc_id: Optional[str] = None,
                      background: bool = False, auto_define: bool = True,
-                     expect_revision: Optional[int] = None,
+                     expect_revision: Optional[int] = None, ops_file: Optional[str] = None,
                      **extra: Annotated[Any, Field(default=None)]) -> str:
         """Apply an atomic list of document ops to build or edit a part.
 
@@ -8877,6 +8995,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         not a completed result. Use get_job or wait_job and inspect its nested result.
         background=True requests immediate handoff; open docs are autosaved beforehand.
 
+        ops_file: read the ops list from a JSON file instead of passing ops inline: either
+        the list itself or {"ops": [...]}, at most 2 MB. The path goes through the same
+        project-root jail as fs_read (CHUDWARE_FS_ROOT; relative paths are root-relative), so
+        without a project folder it is refused and ops must be passed inline.
+
         RETRYING SAFELY: expect_revision=<revision> applies the batch only if the document
         is still at that revision (read it from get_part/list_parts or the previous reply's
         `revision`). A call that timed out or was cancelled mid-run may still have landed;
@@ -8913,6 +9036,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 extra.pop("extra", None)
             if extra.get("kwargs", _MISSING) is None:
                 extra.pop("kwargs", None)
+            if ops_file is not None:
+                if ops is not None:
+                    raise ValueError("add_features: pass ops= or ops_file=, not both")
+                ops = _read_ops_file(ops_file)
+                interpreted.append(f"read {len(ops)} op(s) from ops_file {ops_file}")
             # Accept the argument shapes models actually write (a bare feature spec, an
             # aliased batch, a JSON string, a lone document name) and rewrite them into the
             # canonical ops list. Canonical input is returned untouched with no notes.
@@ -9359,7 +9487,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         out["changes"] = _write_diff(
                             before_hist if baseline_current else {}, after_hist,
                             before_vol, vol_after,
-                            warnings=[f["warning"] for f in warning_changes.get("new_warnings", [])],
+                            warnings=[w for w in (_without_name_notes(f["warning"])
+                                                  for f in warning_changes.get("new_warnings", []))
+                                      if w],
                             bbox=bbox_after, exact=use_exact,
                             edit_context=_non_body_edit_context(ops, tree, r.get("id_map") or {}))
                         out["changes"].update(warning_changes)
@@ -9387,38 +9517,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         try:
                             ov = cb.call("eval_feature_overlap",
                                          {"doc_id": d, "features": added_ids})
-                            pairs = ov.get("pairs") or []
-                            # `dead_features` means "owns no surviving face", not "failed to
-                            # build".  A later feature in THIS transaction legitimately takes
-                            # ownership from every upstream feature: box→chamfer and
-                            # sketch→cut→chamfer are normal examples.  Only the terminal added
-                            # feature can still be an honest batch-local dead/no-op warning;
-                            # `pairs` describe intersections of feature tools.
-                            dead_all = list(ov.get("dead_features") or [])
-                            terminal_added_id = added_ids[-1]
-                            dead = [fid for fid in dead_all if fid == terminal_added_id]
-                            if pairs or dead or ov.get("complete") is False:
-                                summary = ov.get("summary")
-                                if isinstance(summary, str) and len(dead) != len(dead_all):
-                                    old = (f"; {len(dead_all)} feature(s) without surviving "
-                                           "owned faces")
-                                    new = (f"; {len(dead)} feature(s) without surviving owned faces"
-                                           if dead else "")
-                                    summary = summary.replace(old, new, 1)
-                                out["overlap_warnings"] = {
-                                    "summary": summary,
-                                    "pairs": pairs[:_OVERLAP_PAIRS_MAX],
-                                    **({"pairs_total": len(pairs)}
-                                       if len(pairs) > _OVERLAP_PAIRS_MAX else {}),
-                                    "dead_features": dead,
-                                    "basis": ov.get("basis") or "unknown",
-                                    "note": ov.get("note") or (
-                                        "The engine did not identify the overlap volume basis; "
-                                        "do not treat these values as measured material removal."),
-                                    "complete": ov.get("complete"),
-                                    "unavailable_features": ov.get("unavailable_features") or [],
-                                    "failed_pairs": ov.get("failed_pairs") or [],
-                                }
+                            out.update(_overlap_feedback(ov, added_ids[-1]))
                         except Exception as exc:  # noqa: BLE001
                             if getattr(exc, "code", None) == "engine_connection_lost":
                                 raise
@@ -9428,17 +9527,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         try:
                             att = cb.call("eval_feature_attachment",
                                           {"doc_id": d, "features": added_ids, "budget_s": 3.0})
-                            bad = att.get("features") or []
-                            if att.get("ok") is False and bad:
-                                out["attachment_warnings"] = {
-                                    "summary": att.get("summary"),
-                                    "features": [{k: e.get(k) for k in
-                                                  ("feature_id", "verdict", "detail", "location")}
-                                                 for e in bad],
-                                    "next": (f'render_part(target="{bad[0]["feature_id"]}") — '
-                                             "perspective close-up of the flagged feature; fix "
-                                             "its sketch plane/profile, then re-check"),
-                                }
+                            out.update(_attachment_feedback(att))
                         except Exception as exc:  # noqa: BLE001
                             if getattr(exc, "code", None) == "engine_connection_lost":
                                 raise
@@ -9455,6 +9544,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 # Attach preflight advisory items and log override event.
                 if _pf_result:
                     adv_items = _pf_result.get("advisory_items") or []
+                    if ok:
+                        # The applied batch's features[] carry the real rebuild warnings;
+                        # the dry run's prediction of them only repeats those lines.
+                        adv_items = [a for a in adv_items
+                                     if not (isinstance(a, dict)
+                                             and a.get("check") == "rebuild_predict")]
                     if adv_items:
                         out["preflight_advisory"] = adv_items
                     pf_verdict = _pf_result.get("verdict", "skipped")
@@ -10096,6 +10191,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         returns the engine's full rows (save revisions, file stamps, writers).
         held_by lists other_writer and/or unsaved_human_edits; such a document survives
         close_part(discard=True) (document_still_open) and keeps its file path bound.
+        path is null and saved_revision -1 until save_part (or an open from a file) binds
+        a file; such a part exists only in the engine.
 
         `drawings` lists every open drawing (dwg-cpp… ids, including those a .step+ restored
         when it opened) with its source_doc_id and source_state: "closed" means its part

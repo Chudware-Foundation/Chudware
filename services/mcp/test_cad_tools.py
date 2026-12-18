@@ -385,6 +385,75 @@ def test_measure_part():
     assert r["ok"]
     assert r["mass"]["volume_mm3"] > 0
     assert r["volume_mm3"] == r["mass"]["volume_mm3"]
+    # The same exact whole-part box add_features reports (#8).
+    box = cb.call("doc_bbox", {"doc_id": doc})
+    assert r["bbox"]["size"] == box["size"] and r["bbox_basis"] == "brep_exact", r
+
+
+def test_simple_primitive_part_reply_is_small_and_quiet(tmp_path, monkeypatch):
+    """#5: a link with a knuckle across each end, bores, a clevis slot and a reused name
+    builds with no overlap/attachment noise, no info-level history lines and no ENGINE
+    WARNING lead; an ops_file carries the same batch as inline ops."""
+    def prim(t, name, params, at, axis=None, mode=None):
+        f = {"type": t, "name": name, "params": {k: cb.dim(v) for k, v in params.items()},
+             "at": at}
+        if axis:
+            f["axis"] = axis
+        if mode:
+            f["mode"] = mode
+        return {"op": "add_feature", "feature": f}
+    ops = [prim("box", "Link", {"length": 40, "width": 12, "height": 10}, [0, 0, 0]),
+           prim("cylinder", "KnuckleA", {"radius": 6, "height": 12}, [-20, 0, 0], [0, 1, 0], "boss"),
+           prim("cylinder", "KnuckleB", {"radius": 6, "height": 12}, [20, 0, 0], [0, 1, 0], "boss"),
+           prim("cylinder", "Cap", {"radius": 7, "height": 4}, [0, 0, 6], [0, 0, 1], "boss"),
+           prim("cylinder", "BoreA", {"radius": 1.5, "height": 20}, [-20, 0, 0], [0, 1, 0], "cut"),
+           prim("cylinder", "BoreB", {"radius": 1.5, "height": 20}, [20, 0, 0], [0, 1, 0], "cut"),
+           prim("box", "Slot", {"length": 14, "width": 4, "height": 14}, [-22, 0, 0], None, "cut"),
+           prim("box", "Link", {"length": 4, "width": 4, "height": 2}, [0, 0, -5.5], None, "boss")]
+    (tmp_path / "link.json").write_text(json.dumps({"ops": ops}), encoding="utf-8")
+    monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
+    r, _ = _call("new_part", {"name": "quiet_link", "fresh": True})
+    out, _ = _call("add_features", {"doc_id": r["doc_id"], "ops_file": "link.json"})
+    assert out["ok"], out
+    assert "read 8 op(s) from ops_file link.json" in out.get("interpreted", []), out
+    for noisy in ("overlap_warnings", "attachment_warnings", "preflight_advisory"):
+        assert noisy not in out, out[noisy]
+    assert not out["changes"]["summary"].startswith("ENGINE WARNING"), out["changes"]
+    assert any("duplicate feature name" in w["warning"]
+               for w in out["changes"]["new_warnings"]), out["changes"]
+    assert not (out.get("model_history") or {}).get("findings"), out["model_history"]
+
+
+def test_tangent_bores_warn_at_build_and_every_mesh_export_names_them(tmp_path):
+    """#4: an edge shared by four faces is flagged on the feature that made it, and every
+    mesh format refuses it by feature name; STEP keeps the exact B-rep; bytes is an int."""
+    r, _ = _call("new_part", {"name": "tangent_bores", "fresh": True})
+    doc = r["doc_id"]
+    hole = lambda name, x: cb.feat("hole", name, {  # noqa: E731
+        "style": "simple", "diameter": cb.dim(4), "end": "through", "positions": [[x, 0]]},
+        {"face": {"of": "face", "side": "top"}})
+    built, _ = _call("add_features", {"doc_id": doc, "ops": [
+        cb.feat("box", "Plate", {"length": cb.dim(40), "width": cb.dim(20), "height": cb.dim(5)}),
+        hole("PinBoreA", -2), hole("PinBoreB", 2)]})
+    assert built["ok"], built
+    warned = {f["name"]: f.get("warning") or "" for f in built["features"]}
+    assert "non-manifold" in warned["PinBoreB"], warned
+    for fmt in ("stl", "obj", "3mf", "ply", "glb"):
+        out, _ = _call("export_part", {"doc_id": doc, "fmt": fmt,
+                                       "path": str(tmp_path / f"p.{fmt}")})
+        assert out["ok"] is False, (fmt, out)
+        text = json.dumps(out)
+        assert "non-manifold" in text and "PinBoreA" in text and "PinBoreB" in text, (fmt, out)
+    step, _ = _call("export_part", {"doc_id": doc, "fmt": "step", "path": str(tmp_path / "p.step")})
+    assert step["ok"] and step["validated"] is True and isinstance(step["bytes"], int), step
+    r2, _ = _call("new_part", {"name": "manifold_plate", "fresh": True})
+    _call("add_features", {"doc_id": r2["doc_id"], "ops": [
+        cb.feat("box", "Plate", {"length": cb.dim(40), "width": cb.dim(20), "height": cb.dim(5)})]})
+    obj, _ = _call("export_part", {"doc_id": r2["doc_id"], "fmt": "obj",
+                                   "path": str(tmp_path / "ok.obj")})
+    assert obj["ok"] and obj["validated"] is True and isinstance(obj["bytes"], int), obj
+    assert obj["validation_stages"]["source_solid_manifold_edges"]["status"] == "passed", obj
+    assert obj["validation_stages"]["brep_round_trip"]["status"] == "not_applicable", obj
 
 
 def test_set_material_preset_and_explicit():
@@ -2906,7 +2975,8 @@ def test_a_dress_op_does_not_report_the_body_it_dressed_as_a_dead_feature():
     eval_feature_overlap calls a feature dead when it "owns no surviving face", and a dress
     op takes ownership of the whole body: measured live 2026-07-30, an r2 fillet on a plain
     box moves all 6 of the box's faces onto the fillet, so add_features attached
-    "1 dead feature(s)" naming the box — for a textbook-correct fillet. A real kill still
+    "1 dead feature(s)" naming the box — for a textbook-correct fillet. A cut that only
+    eats into the box is an ordinary cut, not a warning; a cut that takes a whole boss still
     travels as a pair, which names both ends and the shared volume."""
     r, _ = _call("new_part", {"name": "dressnoise", "fresh": True})
     doc = r["doc_id"]
@@ -2928,9 +2998,20 @@ def test_a_dress_op_does_not_report_the_body_it_dressed_as_a_dead_feature():
             {"type": "rectangle", "corner1": [-2, -2], "corner2": [20, 20]}]}),
         cb.feat("extrude", "Kill", {"depth": cb.dim(20), "mode": "cut"}, {"profile": "$0"})]})
     assert cut["ok"], cut
-    pairs = cut["overlap_warnings"]["pairs"]
-    assert pairs and pairs[0]["a_name"] == "B" and pairs[0]["b_name"] == "Kill", pairs
-    assert pairs[0]["volume_mm3"] == pytest.approx(4840.0, abs=1.0), pairs
+    assert "overlap_warnings" not in cut, cut["overlap_warnings"]
+    kill, _ = _call("add_features", {"doc_id": doc2, "ops": [
+        cb.feat("box", "Nub", {"length": cb.dim(4), "width": cb.dim(4), "height": cb.dim(4),
+                               "centered": False}, at=[-25, -15, 10]),
+        cb.feat("box", "Pocket", {"length": cb.dim(10), "width": cb.dim(10),
+                                  "height": cb.dim(10), "centered": False, "mode": "cut"},
+                at=[-27, -17, 7])]})
+    assert kill["ok"], kill
+    pairs = kill["overlap_warnings"]["pairs"]
+    assert len(pairs) == 1, pairs
+    assert pairs[0]["a_name"] == "Nub" and pairs[0]["b_name"] == "Pocket", pairs
+    assert pairs[0]["concern"] == "boss_removed", pairs
+    assert pairs[0]["volume_mm3"] == pytest.approx(64.0, abs=0.5), pairs
+    assert "1 feature pair(s)" in kill["overlap_warnings"]["summary"], kill["overlap_warnings"]
 
 
 def test_suppression_aliases_change_tree_state_and_echo_canonical_rewrites():
@@ -3503,27 +3584,29 @@ def test_primitive_center_with_centered_false_is_taught():
     assert tree["feature_count"] == 0, tree
 
 
-def test_add_features_attaches_overlap_warnings():
-    """add_features runs the batch-scoped overlap check automatically and attaches
-    `overlap_warnings` when the new batch collides with the existing tree (B3)."""
-    r, _ = _call("new_part", {"name": "ov_warn"})
+def test_add_features_reports_only_overlaps_that_make_a_feature_moot():
+    """A boss fused through the base and a bore through both overlap their tools by design:
+    add_features stays quiet about them (check_feature_overlap still lists every pair) and
+    names only a pair where one tool lies wholly inside the other (#5)."""
+    r, _ = _call("new_part", {"name": "ov_warn", "fresh": True})
     doc = r["doc_id"]
     r1, _ = _call("add_features", {"doc_id": doc, "ops": [
-        cb.feat("box", "Base", {"length": cb.dim(60), "width": cb.dim(40), "height": cb.dim(10)})]})
+        cb.feat("box", "Base", {"length": cb.dim(60), "width": cb.dim(40), "height": cb.dim(10)}),
+        cb.feat("cylinder", "Boss", {"radius": cb.dim(4), "height": cb.dim(30)}),
+        cb.feat("cylinder", "Pilot", {"radius": cb.dim(1), "height": cb.dim(40), "mode": "cut"})]})
     assert r1["ok"], r1
-    assert not r1.get("overlap_warnings"), r1  # first feature alone: nothing to collide with
-    # A boss cylinder's tool intersects the base tool.
+    assert "overlap_warnings" not in r1, r1["overlap_warnings"]
+    every, _ = _call("check_feature_overlap", {"doc_id": doc})
+    assert len(every["pairs"]) >= 3 and not any(p.get("concern") for p in every["pairs"]), every
+    # A larger bore drilled over the pilot leaves the pilot doing nothing.
     r2, _ = _call("add_features", {"doc_id": doc, "ops": [
-        cb.feat("cylinder", "Boss", {"radius": cb.dim(4), "height": cb.dim(30)})]})
+        cb.feat("cylinder", "Bore", {"radius": cb.dim(2), "height": cb.dim(40), "mode": "cut"})]})
     assert r2["ok"], r2
-    warn = r2.get("overlap_warnings")
-    assert warn, r2
-    assert warn["pairs"] and warn["pairs"][0]["kind"] == "boss_overlap", warn
-    assert warn["pairs"][0]["tool_kind"] == "add_tool_overlap", warn
-    assert warn["summary"], warn
-    assert warn["basis"] == "pre_boolean_tool_intersection", warn
-    assert "not measured material removal" in warn["note"], warn
-    assert warn.get("dead_features") == [], warn
+    warn = r2["overlap_warnings"]
+    assert [(p["a_name"], p["b_name"], p["concern"]) for p in warn["pairs"]] == [
+        ("Pilot", "Bore", "cut_redundant")], warn
+    assert warn["summary"].startswith("1 feature pair(s)"), warn
+    assert warn["dead_features"] == [], warn
 
 
 def test_check_interference_include_coincident_contacts():

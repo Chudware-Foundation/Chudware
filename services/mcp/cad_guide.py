@@ -984,8 +984,11 @@ PRESENTATION & SAVE DISCIPLINE
   facets: those whose corners serialize to one point, and pairs in one solid that
   serialize to the same triangle with opposite winding; mesh exports tessellate without
   edges under 10 nm (boolean residue BRepMesh cannot mesh across). validation_stages
-  separates passed facet checks from the explicitly skipped B-rep round-trip; it is not
-  mesh reimport proof. It does not weld nearby points. On a refusal, the error detail names
+  lists the checks that ran (validated:true when all passed; brep_round_trip is
+  not_applicable for a mesh); it is not mesh reimport proof. Every mesh format (STL, 3MF,
+  OBJ, PLY, GLB/glTF) first refuses a solid with a non-manifold edge (an edge shared by four
+  faces, e.g. two exactly tangent bores), naming the features that meet there; add_features
+  already warns on the feature that made it. It does not weld nearby points. On a refusal, the error detail names
   the face and coordinates: fix the model there (eval_solid_health finds sliver faces and
   self-intersecting sweeps) rather than deleting triangles or claiming an unchecked mesh
   is print-ready.
@@ -1217,8 +1220,14 @@ add_features returns `changes` readback, but volume and its delta are approximat
 statistics, and no delta is reported without a revision-correct baseline. bore_faces_delta
 counts cylindrical bore faces, not physical holes. body_count counts physical solids;
 logical_member_count counts compiled entries. `changes.bbox_mm` is the whole part's size.
-Separate newly introduced warnings from old ones. `overlap_warnings` describes raw
-pre-boolean tool intersections, not measured material removal; inspect geometry/history.
+Separate newly introduced warnings from old ones. `overlap_warnings` lists only feature
+pairs whose pre-boolean tools make one feature moot (concern: boss_removed, cut_filled,
+boss_redundant, cut_redundant); ordinary boss/cut overlaps are expected and only
+check_feature_overlap lists them. `attachment_warnings` flags floating, edge-touching and
+overhanging features; a foot wider than its support on opposite sides (a cap on a shaft
+end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
+(info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
+file inside the fs_read project root instead of inline ops.
 """
 
 _INTAKE_GUIDE = """\
@@ -1902,8 +1911,9 @@ PITFALLS (details in the topics above):
   - Region centroid picks choose one closed-loop region, voids included: omit centroid for
     tubes/washers (cad_guide('regions')).
   - transform targets body:"fN" (or "$N" in the same call), never b1..bN ids or refs.body.
-  - STL export reports validation_stages and names the face and coordinates of a refused
-    facet; fix the model there (cad_guide('ops_workflow')).
+  - Mesh exports report validation_stages; a non-manifold edge is refused by every mesh
+    format, naming the features that meet there; fix the model there
+    (cad_guide('ops_workflow')).
 """
 
 _OPS_SKETCH_DIVIDER = "----------------------------------------------------------------- SKETCH OPS"

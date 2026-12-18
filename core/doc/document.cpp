@@ -11567,6 +11567,31 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             }
         }
 
+        // NON-MANIFOLD EDGES from any solid feature (holes, patterns, bosses, sweeps, …; the
+        // primitive/extrude/revolve cuts already say it via warn_cut_line_contact). Two
+        // exactly tangent bores or two boxes meeting on one edge leave an edge shared by four
+        // faces: a valid B-rep that STEP keeps, but no mesh export (STL/3MF/OBJ/…) can write
+        // it as a closed surface, so say it on the feature that made it.
+        if (st.ok && results.count(id) && std::holds_alternative<SolidResult>(*results.at(id)) &&
+            st.warning.find("non-manifold") == std::string::npos) {
+            int before = 0;
+            if (auto src = source_of.find(id); src != source_of.end()) {
+                auto it = results.find(src->second);
+                if (it != results.end() && std::holds_alternative<SolidResult>(*it->second))
+                    before = count_non_manifold_edges(std::get<SolidResult>(*it->second).shape);
+            }
+            const int added =
+                count_non_manifold_edges(std::get<SolidResult>(*results.at(id)).shape) - before;
+            if (added > 0) {
+                const std::string w = type + " leaves " + std::to_string(added) +
+                    " non-manifold edge(s): material meets itself along a line with zero "
+                    "thickness (e.g. exactly tangent bores, or solids touching on one edge). "
+                    "STL/3MF/OBJ export refuses this body. Overlap or separate the touching "
+                    "geometry by ~0.05 mm.";
+                st.warning = st.warning.empty() ? w : st.warning + "; " + w;
+            }
+        }
+
         // References that re-bound by geometry match instead of reproducing the element they
         // were created on (selectors.h RebindScope). Name them, so an upstream edit that moved
         // a face cannot silently retarget this feature's refs.

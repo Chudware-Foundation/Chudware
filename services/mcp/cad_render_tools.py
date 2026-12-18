@@ -1424,7 +1424,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         The positive side is ghosted and the cut hatched. Add "flip":true to reverse.
         The caption includes the plane and section area.
 
-        annotate=False suppresses edges, tags and scale. background accepts [r,g,b] or "#rrggbb".
+        annotate=False suppresses edges, tags, scale, tile letters and axis triads, and the
+        planner picks only uncut exterior views (an explicit section= still cuts). background accepts [r,g,b] or "#rrggbb".
         display_quality ("draft"/"standard"/"fine") changes the saved document setting.
         save_path writes the PNG: inside the project (relative paths from its root) when one
         is configured, else any absolute path as for save_part. A refused path returns
@@ -1486,7 +1487,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             sec_pins = _section_pins(sec) if sec is not None else None
             if emp_spec is None:
                 plan = _sp.plan_shots(d, k=4, part_bbox=part_bb, roles=_planning_roles(d),
-                                      pinned=sec_pins)
+                                      pinned=sec_pins, sections=bool(annotate))
                 png, caption = _shot_grid(d, plan, stem=_render_stem(d, "shots"),
                                           highlight=highlight, emphasis_mode=None,
                                           annotate=bool(annotate), background=bg)
@@ -1510,7 +1511,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             plan = _sp.plan_shots(d, target={"matches": resolved["matches"], "label": label,
                                              "bbox": target_bb, "kind": resolved.get("kind")},
                                   k=4, pinned=pinned, part_bbox=part_bb,
-                                  roles=_planning_roles(d, resolved["matches"]))
+                                  roles=_planning_roles(d, resolved["matches"]),
+                                  sections=bool(annotate))
             png, caption = _shot_grid(d, plan, stem=_render_stem(d, f"shots-{label}"),
                                       highlight=highlight,
                                       emphasis_mode=emphasis_mode or "emphasis",
@@ -1607,8 +1609,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     view_dir = _section_cameras(sec)[0]
                     auto_note = " Auto view: looking at the cut face."
                 else:
-                    best = _sp.plan_shots(d, k=1, part_bbox=part_bb,
-                                          roles=_planning_roles(d))["views"][0]
+                    best = _sp.plan_shots(d, k=1, part_bbox=part_bb, roles=_planning_roles(d),
+                                          sections=bool(annotate))["views"][0]
                     view_dir = _vnorm(tuple(best["dir"]))
                     auto_note = (f" Auto view: the shot planner's best single camera "
                                  f"({best.get('label') or 'auto'}), dir "
