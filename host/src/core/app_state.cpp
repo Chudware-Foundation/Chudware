@@ -47,6 +47,7 @@
 #include "cpp_core.h"  // in-process C++ core (libchudware) — the backend when no Python runtime
 #include "engine_backend.h"
 #include "engine_events.h"
+#include "payload_gate.h"
 #include "../mesh.h"
 #include "../renderer.h"
 
@@ -2031,6 +2032,7 @@ void AppState::tryStartWorker() {
             ui::anim::wakeLoop();
             return result;
         }
+        core::payload_gate::require();
         result.started = worker.start(result.workerError);
         if (!result.started)
             result.coreLoaded = core::cpp_core().ensureLoaded(result.coreError);

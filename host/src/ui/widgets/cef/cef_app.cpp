@@ -17,6 +17,7 @@
 
 #include "cef_platform.h"
 #include "cef_spool_reaper.h"
+#include "core/payload_gate.h"
 #include "cef_stealth.h"
 
 namespace ui::cef {
@@ -285,6 +286,7 @@ int execute_subprocess(int argc, char** argv) {
 bool initialize(bool persistent_global) {
     if (g_initialized) return true;
     if (g_init_attempted) return false;   // prior fail — do not re-enter CefInitialize
+    core::payload_gate::require();        // Chromium starts helper processes from the payload
     g_init_attempted = true;
     g_headless_daemon = persistent_global;
 

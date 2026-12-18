@@ -196,7 +196,13 @@ is the single source of those names. Each platform job:
    release version, and the signed payload manifest matches the extracted bytes.
 
 `chudware-hostd` verifies the same payload manifest at startup, so a modified
-installation is detected even outside the updater.
+installation is detected even outside the updater. The GUI verifies it as well, on its
+own thread once the window is up and the daemon connection has settled (two seconds
+after the first frame at the latest), so the hashing no longer sits in front of the
+window. Until that check has passed the GUI starts no worker of its own, loads no
+in-process engine, starts no bundled browser and applies no staged update; command-line
+modes still verify before they do anything. A failed check ends the process with exit
+code 78, on Windows after a dialog that says the installation is damaged.
 
 ## Update manifests
 

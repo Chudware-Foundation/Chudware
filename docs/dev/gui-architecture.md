@@ -319,6 +319,10 @@ unless something declares work; presented FPS therefore varies with activity by 
   Managed-worker launch waits for that choice so its backend pin cannot diverge, then
   spawn/hello and fallback core loading run asynchronously too. Bootstrap RPC completions
   remain on the GUI callback drain; initial connection and startup never block a frame.
+  The installed-payload check (`core/payload_gate.h`) runs on its own thread after the
+  first frame, once the connection has settled or two seconds later; code that runs or
+  loads a payload file without verifying that file itself calls
+  `payload_gate::require()` first, and so does every exit path.
   When daemon mode wins, the GUI starts no managed worker and does not dlopen a redundant
   private OCCT core: hostd's workers serve every worker-routed call, the shared engine
   serves C++ RPCs, and the dynamic-loader lock can otherwise block unrelated GUI thread
