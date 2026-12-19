@@ -1171,3 +1171,23 @@ def test_board_check_believes_the_engine_about_missing_connections():
     assert "unconnected_net" in codes(board)
     assert "unconnected_net" not in codes({**board, "ratsnest": []})  # joined by a pour
     assert "unconnected_net" in codes({**board, "ratsnest": [{"net": "GND"}]})
+
+
+def test_a_board_scale_readback_stays_compact() -> None:
+    """#370: a 291-part sync answered 273 KB, most of it a line per net and the ASCII index."""
+    import json
+
+    board = _crossing_board()
+    board["footprints"] = [
+        {"id": f"fp{i}", "ref": f"R{i}", "pos": [(i % 20) * 2.0, (i // 20) * 2.0], "angle": 0.0,
+         "side": "top", "graphics": [],
+         "pads": [{"id": f"p{i}a", "number": "1", "pos": [-0.5, 0.0], "size": [0.6, 0.6],
+                   "type": "smd", "layers": ["F.Cu"], "net": f"S{i}"},
+                  {"id": f"p{i}b", "number": "2", "pos": [0.5, 0.0], "size": [0.6, 0.6],
+                   "type": "smd", "layers": ["F.Cu"], "net": f"S{i + 1}"}]}
+        for i in range(300)]
+    rb = board_mutation_readback(board, include_ascii=True)
+    net_lines = [l for l in rb["summary"].splitlines() if l.startswith("  S")]
+    assert len(net_lines) == 25 and "more net(s)" in rb["summary"], rb["summary"][-300:]
+    assert "index" not in rb and rb["index_omitted"] > 150, sorted(rb)
+    assert len(json.dumps(rb)) < 15_000
