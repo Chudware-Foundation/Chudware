@@ -600,6 +600,48 @@ TEST_CASE("Identical holes dedupe into one N x callout (D4)") {
 // per-diameter auto callout; the hole_callouts pass must skip any diameter model_items already
 // covered. Verify each ortho view carries EXACTLY ONE auto diameter_dim group (the "2× ⌀10")
 // and that no manual hole_callout duplicates an auto diameter_dim of the same radius on a view.
+// A centred auto section cuts its parent view right where the overall dimensions put their
+// values: the cutting line ran through the width value below the view (and a horizontal cut
+// through the height value on its left). Those dimensions now sit beyond the cut's end. The
+// cut overhangs the view by 8% of its larger side + 4 mm, so an 80 mm view reaches past the
+// old fixed 10 mm dimension offset.
+TEST_CASE("make_drawing keeps overall dimension values clear of a section cutting line") {
+    json nr = doc::doc_new("part", "SectionedBlock");
+    const std::string src = nr.at("doc_id").get<std::string>();
+    doc::doc_apply_ops(src, -1, json::array({
+        json{{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Blk"},
+             {"params", {{"length", dimv(80)}, {"width", dimv(50)}, {"height", dimv(50)}}}}}},
+    }), false);
+    for (const char* axis : {"vertical", "horizontal"}) {
+        CAPTURE(axis);
+        json made = doc::drawing_make(
+            src, json{{"sections", json::array({json{{"parent", "front"}, {"axis", axis}}})}});
+        REQUIRE(made.value("sections_added", 0) == 1);
+        const std::string did = made.at("doc_id").get<std::string>();
+        json full = doc::drawing_get(did);
+        int overall_dims = 0;
+        for (const json& sh : full.value("sheets", json::array())) {
+            for (const json& v : sh.value("views", json::array())) {
+                if (v.value("orientation", std::string()) != "front") continue;
+                for (const json& an : v.value("annotations", json::array()))
+                    if (an.value("type", std::string()) == "linear_dim" && an.value("auto", false))
+                        ++overall_dims;
+            }
+            // The cutting plane: a thin chain line with thick end segments.
+            int crossed_by_cut = 0;
+            for (const json& f : sh["text_clearance"]["findings"]) {
+                if (f.value("code", std::string()) != "text_crossed") continue;
+                const std::string layer = f["line"].value("layer", std::string());
+                if (layer != "chain" && layer != "chain_thick" && layer != "thick") continue;
+                CAPTURE(f.dump());
+                ++crossed_by_cut;
+            }
+            CHECK(crossed_by_cut == 0);
+        }
+        CHECK(overall_dims >= 1);
+    }
+}
+
 TEST_CASE("make_drawing does not double-emit hole callouts (D-B1)") {
     const std::string src = make_two_hole_plate();
     REQUIRE_FALSE(src.empty());

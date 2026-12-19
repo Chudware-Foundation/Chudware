@@ -4192,13 +4192,43 @@ json new_ann(json& view, const char* type, const char* kind) {
     return ann;
 }
 
+// How far past the view's bbox a section cutting line on this view reaches below it (dy) and
+// to its left (dx), as drawn: build_view_decorations carries a cut that stops within 7 mm of
+// the outline out to 7 mm. 0 when no cut leaves the view on that side.
+std::array<double, 2> section_cut_overhang(const std::vector<json>& cuts, const std::array<double, 4>& bb) {
+    constexpr double kDrawnClear = 7.0;  // build_view_decorations' CLEAR
+    std::array<double, 2> over{0.0, 0.0};
+    for (const json& cut : cuts) {
+        if (!cut.is_array() || cut.size() < 2) continue;
+        const json& a = cut.front();
+        const json& b = cut.back();
+        if (!a.is_array() || !b.is_array() || a.size() < 2 || b.size() < 2 || !a[0].is_number() ||
+            !a[1].is_number() || !b[0].is_number() || !b[1].is_number())
+            continue;
+        const double ax = a[0].get<double>(), ay = a[1].get<double>();
+        const double bx = b[0].get<double>(), by = b[1].get<double>();
+        const bool vertical = std::fabs(bx - ax) < std::fabs(by - ay);
+        // A vertical cut inside the width reaches the width dimension below the view; a
+        // horizontal cut inside the height reaches the height dimension on its left.
+        if (vertical && std::max(ax, bx) >= bb[0] && std::min(ax, bx) <= bb[2]) {
+            const double reach = bb[1] - std::min(ay, by);
+            if (reach > -1e-3) over[1] = std::max(over[1], std::max(reach, kDrawnClear));
+        } else if (!vertical && std::max(ay, by) >= bb[1] && std::min(ay, by) <= bb[3]) {
+            const double reach = bb[0] - std::min(ax, bx);
+            if (reach > -1e-3) over[0] = std::max(over[0], std::max(reach, kDrawnClear));
+        }
+    }
+    return over;
+}
+
 // Auto-dimension one stored view from its projected geometry. `ledger` (sheet-level pass)
 // suppresses dimensions another view already carries, lets a round outline's diameter stand
 // in for the overall width/height, and adds centre marks + bolt circles; nullptr = the
 // single-view Model Items command (envelope + diameters only). `axes` (may be null) adds
 // centre lines for cylinder axes lying in the view plane. `envelope_only` skips circles.
 int add_model_items(json& view, const json& geom, const std::string& units, DimLedger* ledger,
-                    const std::vector<AxisSeg>* axes, bool envelope_only = false) {
+                    const std::vector<AxisSeg>* axes, bool envelope_only = false,
+                    const std::vector<json>& section_cuts = {}) {
     double scale = view.value("scale", 1.0);
     if (scale == 0.0) scale = 1.0;
     if (!view.contains("annotations") || !view["annotations"].is_array())
@@ -4230,9 +4260,15 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
         if (round_h) ledger->axes[ax_v] = true;
     }
 
-    // Overall envelope: width below the view, height to its left (10 mm off the outline).
+    // Overall envelope: width below the view, height to its left (10 mm off the outline). A
+    // section cutting line leaving the view on that side would run through the value, so the
+    // dimension then sits clear beyond the cut's end and its arrows.
     if (has_bb) {
         const double minx = bb[0], miny = bb[1], maxx = bb[2], maxy = bb[3];
+        const std::array<double, 2> cut_over = section_cut_overhang(section_cuts, bb);
+        constexpr double kPastCut = 6.0;  // value (gap + cap height) plus a 1.5 mm margin
+        const double off_w = cut_over[1] > 0.0 ? std::max(10.0, cut_over[1] + kPastCut) : 10.0;
+        const double off_h = cut_over[0] > 0.0 ? std::max(10.0, cut_over[0] + kPastCut) : 10.0;
         const double w = maxx - minx, h = maxy - miny;
         const bool want_w = w > 1e-6 && !round_w && (!ledger || !framed || !ledger->axes[ax_h]);
         const bool want_h = h > 1e-6 && !round_h && (!ledger || !framed || !ledger->axes[ax_v]);
@@ -4240,7 +4276,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
             json ann = new_ann(view, "linear_dim", nullptr);
             ann["a"] = json::array({minx, miny});
             ann["b"] = json::array({maxx, miny});
-            ann["pos"] = json::array({(minx + maxx) / 2.0, miny - 10.0});
+            ann["pos"] = json::array({(minx + maxx) / 2.0, miny - off_w});
             ann["value"] = round6(w / scale);
             ann["text"] = compose_disp(ann, units);
             view["annotations"].push_back(ann);
@@ -4251,7 +4287,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
             json ann = new_ann(view, "linear_dim", nullptr);
             ann["a"] = json::array({minx, miny});
             ann["b"] = json::array({minx, maxy});
-            ann["pos"] = json::array({minx - 10.0, (miny + maxy) / 2.0});
+            ann["pos"] = json::array({minx - off_h, (miny + maxy) / 2.0});
             ann["value"] = round6(h / scale);
             ann["text"] = compose_disp(ann, units);
             view["annotations"].push_back(ann);
@@ -4792,8 +4828,14 @@ int auto_dimension_locked(DrawingSession& s, const std::string& doc_id, const st
                 continue;
             auto g = geom_by_id.find(v.value("id", std::string()));
             if (g == geom_by_id.end()) continue;
+            std::vector<json> cuts;
+            for (const json& sec : sheet_ref["views"])
+                if (sec.value("type", std::string()) == "section" &&
+                    sec.value("parent", std::string()) == v.value("id", std::string()) &&
+                    sec.contains("cut_line"))
+                    cuts.push_back(sec["cut_line"]);
             added += add_model_items(v, g->second, units, &ledger, assembly ? nullptr : &axes,
-                                     assembly);
+                                     assembly, cuts);
             for (json& ann : v["annotations"])
                 if (ann.is_object() && ann.value("auto", false) && !ann.contains("model_anchors"))
                     attach_drawing_anchors(s, v, ann);
