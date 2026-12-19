@@ -221,6 +221,24 @@ TEST_CASE("cam library: search by words, type, diameter and material") {
     CHECK(error_code_of([] { cam_library_search(json{{"type", "spoon"}}); }) == "invalid_params");
 }
 
+// The starter tools carry no cutting data of their own, so a 6 mm search for aluminium came back
+// with no results and no word why; an unknown material passed silently the same way.
+TEST_CASE("cam library: a material filter that empties the search says why") {
+    LibraryEnv env;
+    json r = cam_library_search(json{{"kind", "tool"}, {"diameter", 6}, {"material", "aluminum"}});
+    CHECK(r["total"] == 0);
+    REQUIRE(r["warnings"].size() == 1);
+    const std::string why = r["warnings"][0];
+    CHECK(why.find("cutting database") != std::string::npos);
+    const json all = cam_library_search(json{{"kind", "tool"}, {"diameter", 6}});
+    CHECK(why.find(" " + std::to_string(all["total"].get<int>()) + " match") != std::string::npos);
+    // A filter that finds entries adds nothing.
+    r = cam_library_search(json{{"kind", "template"}, {"material", "stainless_304"}});
+    CHECK(r["total"].get<int>() > 0);
+    CHECK(r["warnings"].empty());
+    CHECK(error_code_of([] { cam_library_search(json{{"material", "unobtainium"}}); }) == "invalid_params");
+}
+
 TEST_CASE("cam library: Fusion 360 tool library reader") {
     json lib = library_from_fusion360(json::parse(slurp(fixture("fusion_library.json"))));
     const json& tools = lib["tools"];
