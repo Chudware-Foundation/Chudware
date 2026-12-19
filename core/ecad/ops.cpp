@@ -2021,11 +2021,21 @@ void op_pcb_edit_footprint(json& doc, const json& op, int index, json& id_map) {
     if (op.contains("side") && !op["side"].is_null() &&
         !schema::fp_sides().count(op["side"].get<std::string>()))
         throw invalid(index, "side must be one of [bottom, top]");
+    if (op.contains("fields") && !op["fields"].is_object())
+        throw invalid(index, "'fields' must be an object");
     json p = json::object();
     for (const char* k : {"pos", "angle", "side", "ref", "value"})
         if (op.contains(k)) p[k] = op[k];
     const bool was_back = fp->value("side", std::string()) == "bottom";
     patch(*fp, p);
+    // Fields merge one by one (LCSC, MPN, ...); a null value removes that field (#422).
+    if (op.contains("fields")) {
+        if (!fp->contains("fields") || !(*fp)["fields"].is_object()) (*fp)["fields"] = json::object();
+        for (const auto& [name, value] : op["fields"].items()) {
+            if (value.is_null()) (*fp)["fields"].erase(name);
+            else (*fp)["fields"][name] = value;
+        }
+    }
     if (op.contains("side")) {
         const bool back = fp->value("side", std::string()) == "bottom";
         if (copper_on_back(*fp, was_back) != back) swap_sides((*fp)["pads"], "layers");

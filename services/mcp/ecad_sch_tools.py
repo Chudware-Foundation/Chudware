@@ -2538,7 +2538,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         Adds a footprint for every schematic component that carries one, binds each pad to its
         schematic net, registers missing nets, and reports parts that no longer exist on the
         schematic. A part whose schematic footprint changed is swapped in place, keeping its
-        position, angle and side (footprints_swapped). Sim-only parts (V/I sources) and power symbols are skipped (they have no
+        position, angle and side (footprints_swapped). Every schematic field (LCSC, MPN, ...)
+        is copied to its footprint; fields_set lists what changed, by ref. Sim-only parts (V/I sources) and power symbols are skipped (they have no
         footprint). Run this AFTER the schematic is wired and BEFORE routing: the typical flow is
         update_from_sch -> ecad_autoroute -> ecad_fill_zones.
 
@@ -2597,6 +2598,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             "revision": resp.get("revision"),
             "footprints_added": added, "footprints_updated": updated,
             "footprints_swapped": swapped,
+            # ref -> the schematic fields (LCSC, MPN, ...) this sync wrote to its footprint.
+            "fields_set": report.get("fields_set", {}),
             "nets_bound": report.get("nets_bound", 0),
             "unresolved": unresolved,
             "footprint_count": len(board.get("footprints", [])),

@@ -3676,6 +3676,7 @@ def plan_ascii_edits(kind: str, edits: Sequence[dict], *,
         {"op": "add_wire", "from_cell": [c,r], "to_cell": [c2,r2]}
         {"op": "add_via", "net": "A", "cell": [c,r]}
         {"op": "set_value", "ref": "R1", "value": "4.7k"}
+        {"op": "set_field", "ref": "R1", "field": "LCSC", "value": "C21190"}  # null clears
         {"op": "replace_section", "cell_min": [c0,r0], "cell_max": [c1,r1],
          "clear": ["track","via"], "place": [ ... nested edits ... ]}
         {"op": "sketch_add_line", "from_cell":[c,r], "to_cell":[c2,r2]}
@@ -4007,6 +4008,42 @@ def plan_ascii_edits(kind: str, edits: Sequence[dict], *,
                     })
             planned.append({"edit": i, "op": "delete",
                             "targets": [t.get("id") for t in targets]})
+            continue
+
+        if eop == "set_field":
+            token = raw.get("ref") or raw.get("id")
+            name = raw.get("field")
+            if not token or not isinstance(name, str) or not name.strip() or "value" not in raw:
+                errors.append(f"edit[{i}]: set_field needs ref/id, field and value "
+                              "(value null clears the field)")
+                continue
+            value = raw["value"]
+            if value is not None and not isinstance(value, str):
+                errors.append(f"edit[{i}]: set_field value must be a string or null")
+                continue
+            if kind == "schematic":
+                s = find_symbol(str(token))
+                if not s:
+                    errors.append(f"edit[{i}]: no symbol {token!r}")
+                    continue
+                fields = dict(s.get("fields") or {})
+                if value is None:
+                    fields.pop(name, None)
+                else:
+                    fields[name] = value
+                ops.append({"op": "sch_edit_symbol", "id": s.get("id"), "fields": fields})
+            elif kind == "pcb":
+                fp = find_footprint(str(token))
+                if not fp:
+                    errors.append(f"edit[{i}]: no footprint {token!r}")
+                    continue
+                ops.append({"op": "pcb_edit_footprint", "id": fp.get("id"),
+                            "fields": {name: value}})
+            else:
+                errors.append(f"edit[{i}]: set_field not for sketch")
+                continue
+            planned.append({"edit": i, "op": "set_field", "target": token, "field": name,
+                            "value": value})
             continue
 
         if eop in ("set_value", "set_ref", "edit_symbol", "edit_footprint"):
@@ -4887,7 +4924,8 @@ def register_ascii2d_tools(mcp: FastMCP) -> None:
                           "from_cell": [0,0], "to_cell": [8,0]}]},
               {"op": "place_symbol", "libid": "Device:R", "cell": [10, 2],
                "ref": "R9", "value": "10k"},
-              {"op": "set_value", "ref": "R1", "value": "4.7k"}
+              {"op": "set_value", "ref": "R1", "value": "4.7k"},
+              {"op": "set_field", "ref": "R1", "field": "LCSC", "value": "C21190"}
             ]
 
         Prefer passing ``grid_json`` + ``index_json`` from the last
