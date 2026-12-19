@@ -347,18 +347,45 @@ void DocRegistry::fanoutLocked(const std::string& docId, const json& evt, int ex
     // preflight shadow clone mirrored into the GUI as a part tab per AI operation).
     if (auto it = docs_.find(docId); it != docs_.end() && it->second.internal) return;
 
+    const std::vector<int> targets =
+        fanoutTargetsLocked(docId, evt.value("event", std::string()), exceptClient);
+    if (targets.empty()) return;  // nobody listens: skip serializing the event
     const std::string line = evt.dump();
+    for (int cid : targets) out.push_back({cid, line});
+}
+
+std::vector<int> DocRegistry::fanoutTargetsLocked(const std::string& docId,
+                                                  const std::string& eventName,
+                                                  int exceptClient) const {
+    std::vector<int> targets;
     for (const auto& [cid, ids] : subs_) {
         if (cid == exceptClient) continue;
         // A cell is one authenticated workspace. Presentation is workspace-visible
         // like doc_list, so a subscriber can learn about a newly presented document
         // before attaching it. All other document events remain attachment-scoped.
-        if (cellPrincipals_.count(cid) && evt.value("event", std::string()) != "doc.presented") {
+        if (cellPrincipals_.count(cid) && eventName != "doc.presented") {
             auto doc = docs_.find(docId);
             if (doc == docs_.end() || !doc->second.attach.count(cid)) continue;
         }
-        if (ids.count("*") || ids.count(docId)) out.push_back({cid, line});
+        if (ids.count("*") || ids.count(docId)) targets.push_back(cid);
     }
+    return targets;
+}
+
+void DocRegistry::fanoutLastPushLocked(const std::string& docId, const DocState& d,
+                                       const char* eventName, int exceptClient,
+                                       std::vector<PendingEvent>& out) {
+    if (d.internal) return;
+    const std::vector<int> targets = fanoutTargetsLocked(docId, eventName, exceptClient);
+    if (targets.empty()) return;
+    // Byte for byte what json{{"event", eventName}, {"data", d.lastPush}}.dump() writes
+    // (object keys sort, so "data" comes first), without the deep copy of lastPush.
+    std::string line = "{\"data\":";
+    line += d.lastPush.dump();
+    line += ",\"event\":";
+    line += json(eventName).dump();
+    line += '}';
+    for (int cid : targets) out.push_back({cid, line});
 }
 
 void DocRegistry::flush(std::vector<PendingEvent>& pending) {
@@ -741,16 +768,13 @@ bool DocRegistry::preCall(int clientId, const std::string& kind, const std::stri
 // doc_snapshot (Server::handleDaemonMethod), and a payload the GUI mis-parses is worse
 // than none. Every geometry field is optional — a response that carries none yields the
 // bare envelope, exactly as before.
-static json snapshotPayload(const std::string& docId, long rev, int clientId,
-                            const std::string& kind, const std::string& method,
-                            const std::string& userId, const std::string& userDisplay,
-                            const json& result) {
-    json data = {{"doc_id", docId},
-                 {"revision", rev},
-                 {"source_client", clientId},
-                 {"source_kind", kind},
-                 {"method", method},
-                 {"user", {{"id", userId}, {"display", userDisplay}}}};
+//
+// The geometry fields are copied out of the response by snapshotGeometry, which needs no
+// registry state: postCall and publishCacheRefresh run it BEFORE taking mtx_, because on a
+// large part (hundreds of features, thousands of owner_map faces) those copies take
+// milliseconds that every other client's call would otherwise wait out.
+static json snapshotGeometry(const json& result) {
+    json data = json::object();
     if (!result.is_object()) return data;
     if (result.contains("tess") && result["tess"].is_object()) {
         data["tess"] = result["tess"];
@@ -776,8 +800,23 @@ static json snapshotPayload(const std::string& docId, long rev, int clientId,
     return data;
 }
 
+static json snapshotPayload(const std::string& docId, long rev, int clientId,
+                            const std::string& kind, const std::string& method,
+                            const std::string& userId, const std::string& userDisplay,
+                            json geometry) {
+    json data = {{"doc_id", docId},
+                 {"revision", rev},
+                 {"source_client", clientId},
+                 {"source_kind", kind},
+                 {"method", method},
+                 {"user", {{"id", userId}, {"display", userDisplay}}}};
+    for (auto& [key, value] : geometry.items()) data[key] = std::move(value);
+    return data;
+}
+
 void DocRegistry::publishCacheRefresh(const std::string& docId, const json& response) {
     std::vector<PendingEvent> pending;
+    json geometry = snapshotGeometry(response);
     {
         std::lock_guard<std::mutex> lk(mtx_);
         auto it = docs_.find(docId);
@@ -803,14 +842,14 @@ void DocRegistry::publishCacheRefresh(const std::string& docId, const json& resp
         }
         json data = snapshotPayload(docId, revision, -1, "system",
                                     advanced ? "assembly_source_refresh" : "cache_refresh",
-                                    "", "", response);
+                                    "", "", std::move(geometry));
         data["human_dirty"] = d.humanDirty;
         data["saved_revision"] = d.savedRevision;
         data["metadata_revision"] = d.metadataRevision;
         data["saved_metadata_revision"] = d.savedMetadataRevision;
-        d.lastPush = data;
-        fanoutLocked(docId, json{{"event", advanced ? "doc.changed" : "doc.cache_refreshed"},
-                                  {"data", std::move(data)}}, -1, pending);
+        d.lastPush = std::move(data);
+        fanoutLastPushLocked(docId, d, advanced ? "doc.changed" : "doc.cache_refreshed", -1,
+                             pending);
     }
     flush(pending);
 }
@@ -830,6 +869,10 @@ void DocRegistry::postCall(int clientId, const std::string& kind, const std::str
     }
     std::vector<PendingEvent> pending;
     const int fanoutExclude = fanoutToSource ? -1 : clientId;
+    // A write's (or a minted doc's) snapshot geometry, copied before the lock. Reads never
+    // publish one, so they skip the copy.
+    json geometry;
+    if (result.is_object() && !isDocumentReadOnlyMethod(method)) geometry = snapshotGeometry(result);
     {
         std::unique_lock<std::mutex> lk(mtx_);
 
@@ -897,7 +940,9 @@ void DocRegistry::postCall(int clientId, const std::string& kind, const std::str
                 if (rev >= 0 && result.is_object() && result.contains("tree") &&
                     result["tree"].is_object()) {
                     d.lastPush = snapshotPayload(docId, rev, clientId, kind, method,
-                                                 userId, userDisplay, result);
+                                                 userId, userDisplay,
+                                                 geometry.is_object() ? std::move(geometry)
+                                                                      : snapshotGeometry(result));
                     if (!d.lastWriterActorKey.empty()) d.lastPush["actor_key"] = d.lastWriterActorKey;
                 }
             }
@@ -1060,13 +1105,16 @@ void DocRegistry::postCall(int clientId, const std::string& kind, const std::str
                         ? json{{"doc_id", docId}, {"revision", rev}, {"source_client", clientId},
                                {"source_kind", d.lastWriterKind}, {"method", method}}
                         : snapshotPayload(docId, rev, clientId, d.lastWriterKind, method,
-                                          userId, userDisplay, result);
+                                          userId, userDisplay,
+                                          geometry.is_object() ? std::move(geometry)
+                                                               : snapshotGeometry(result));
                     data["human_dirty"] = d.humanDirty;
                     data["saved_revision"] = d.savedRevision;
                     data["metadata_revision"] = d.metadataRevision;
                     data["saved_metadata_revision"] = d.savedMetadataRevision;
                     if (!d.lastWriterActorKey.empty()) data["actor_key"] = d.lastWriterActorKey;
-                    if (!study) d.lastPush = data;
+                    // A write is published from lastPush itself (moved, not copied).
+                    if (!study) d.lastPush = std::move(data);
                     // An edit by an AI client (agent or MCP) presents its document, so the
                     // part being built or changed is the one the user sees. Presenting comes
                     // before the change event so a client admits that revision. Only the
@@ -1083,10 +1131,16 @@ void DocRegistry::postCall(int clientId, const std::string& kind, const std::str
                                                  {"data", std::move(shown)}},
                                      -1, pending);
                     }
-                    json event{{"event", study ? "doc.studies_changed" : "doc.changed"},
-                               {"data", std::move(data)}};
-                    if (d.originKind.empty()) d.pendingChanges.emplace_back(std::move(event), fanoutExclude);
-                    else fanoutLocked(docId, event, fanoutExclude, pending);
+                    if (study) {
+                        json event{{"event", "doc.studies_changed"}, {"data", std::move(data)}};
+                        if (d.originKind.empty()) d.pendingChanges.emplace_back(std::move(event), fanoutExclude);
+                        else fanoutLocked(docId, event, fanoutExclude, pending);
+                    } else if (d.originKind.empty()) {
+                        d.pendingChanges.emplace_back(
+                            json{{"event", "doc.changed"}, {"data", d.lastPush}}, fanoutExclude);
+                    } else {
+                        fanoutLastPushLocked(docId, d, "doc.changed", fanoutExclude, pending);
+                    }
                 }
             }
         }
