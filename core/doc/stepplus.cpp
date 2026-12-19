@@ -371,6 +371,12 @@ static DWORD rename_open_file(HANDLE file, const std::filesystem::path& destinat
 // replaces a file it just wrote lands in the window, so retry briefly before failing.
 static DWORD publish_open_file(HANDLE file, const std::filesystem::path& destination, bool replace) {
     DWORD error = rename_open_file(file, destination, replace);
+    // A read-only destination refuses every replace: waiting for it only delays the failure.
+    if (error == ERROR_ACCESS_DENIED) {
+        const DWORD attributes = GetFileAttributesW(destination.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY))
+            return error;
+    }
     for (DWORD delay_ms = 10, waited_ms = 0;
          (error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED) && waited_ms < 2000;
          waited_ms += delay_ms, delay_ms = std::min<DWORD>(delay_ms * 2, 250)) {
@@ -2027,6 +2033,7 @@ NativeFileStamp stepplus_file_stamp(const std::string& path) {
     stamp.mtime_ns = static_cast<long long>(ticks - 116444736000000000ULL) * 100;
     stamp.ino = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
     stamp.device = info.dwVolumeSerialNumber;
+    stamp.read_only = (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;
 #else
     struct stat info{};
     if (::stat(native_path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return {};

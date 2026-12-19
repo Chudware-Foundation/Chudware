@@ -26714,6 +26714,11 @@ static json write_back_build_state(Session& s, const std::string& path,
                                    const NativeFileStamp& stamp, const std::string& source_hash,
                                    const std::string& miss_reason, int features_executed) {
     json report = {{"written", false}};
+    // Windows refuses to replace a read-only file: say so before serializing the build.
+    if (stamp.read_only) {
+        report["reason"] = "io_error: file is read-only";
+        return report;
+    }
     const bool recovery = s.is_assembly() && s.recovery_sources && !s.recovery_sources->empty();
     std::optional<AssemblySourceScope> source_scope;
     if (s.is_assembly()) source_scope.emplace(assembly_sources_for_session(s));

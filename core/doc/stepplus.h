@@ -128,6 +128,8 @@ struct NativeFileStamp {
     std::uint64_t ino = 0;
     std::uint64_t device = 0;
     bool valid = false;
+    // Windows FILE_ATTRIBUTE_READONLY: replacing the file is refused. Not part of identity.
+    bool read_only = false;
     bool operator==(const NativeFileStamp& o) const {
         return valid && o.valid && size == o.size && mtime_ns == o.mtime_ns &&
                ino == o.ino && device == o.device;
