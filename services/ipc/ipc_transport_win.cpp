@@ -235,26 +235,32 @@ bool IpcConn::readLine(std::string& line, int timeoutMs) {
 
 bool IpcConn::writeLine(const std::string& line) {
     if (!h_ || !writeEvent_ || eof_) return false;
-    // Two views avoid allocating/copying the whole frame merely to append '\n'.
-    const char newline = '\n';
-    const char* segments[] = {line.data(), &newline};
-    const size_t sizes[] = {line.size(), 1};
-    for (size_t segment = 0; segment < 2; ++segment) {
+    constexpr size_t kChunk = 65536;
+    auto write = [&](const char* data, size_t size) {
         size_t offset = 0;
-        while (offset < sizes[segment]) {
+        while (offset < size) {
             DWORD wrote = 0;
-            const DWORD size = static_cast<DWORD>(
-                std::min<size_t>(sizes[segment] - offset, 65536));
+            const DWORD n = static_cast<DWORD>(std::min(size - offset, kChunk));
             const auto result = pipeIo((HANDLE)h_, (HANDLE)writeEvent_, (HANDLE)shutdownEvent_,
-                true, const_cast<char*>(segments[segment] + offset), size, INFINITE, wrote);
+                true, const_cast<char*>(data + offset), n, INFINITE, wrote);
             if (result != PipeIoResult::complete) {
                 eof_.store(true, std::memory_order_release);
                 return false;
             }
             offset += wrote;
         }
-    }
-    return true;
+        return true;
+    };
+    // The newline goes out with the frame's last bytes: a separate one-byte write was a
+    // second overlapped WriteFile (and often a second reader wake-up) on every frame, and
+    // most frames are small. Only that last part, at most one chunk, is copied.
+    const size_t head = line.size() - std::min(line.size(), kChunk - 1);
+    if (!write(line.data(), head)) return false;
+    std::string tail;
+    tail.reserve(line.size() - head + 1);
+    tail.append(line, head, std::string::npos);
+    tail += '\n';
+    return write(tail.data(), tail.size());
 }
 
 // --------------------------------------------------------------- IpcListener
