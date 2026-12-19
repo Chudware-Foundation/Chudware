@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -461,28 +462,77 @@ void check_silk_over_pad(const json& board, const json& rules, json& out) {
 }
 
 // ── Rule: silk_min_width ─────────────────────────────────────────────────────
+// A silk stroke narrower than the fab prints: its width, or nothing.
+std::optional<double> thin_silk(const json& g, double min_w) {
+    std::string lyr = g.value("layer", std::string());
+    if (lyr != "F.SilkS" && lyr != "B.SilkS") return std::nullopt;
+    std::string typ = g.value("type", std::string());
+    if (typ != "line" && typ != "rect" && typ != "circle" && typ != "arc") return std::nullopt;
+    // w = float(g.get("width", g.get("stroke_width", 0.0)) or 0.0)
+    double w = 0.0;
+    if (g.contains("width") && !g["width"].is_null())
+        w = getf(g["width"]);
+    else if (g.contains("stroke_width") && !g["stroke_width"].is_null())
+        w = getf(g["stroke_width"]);
+    if (w < min_w - kEps) return w;
+    return std::nullopt;
+}
+
 void check_silk_min_width(const json& board, const json& rules, json& out) {
     double min_w = cfg(rules, "silk_min_width");
-    std::vector<json> all_graphics;
-    if (board.contains("graphics") && board["graphics"].is_array())
-        for (const auto& g : board["graphics"]) all_graphics.push_back(g);
+    // One finding per library footprint, naming its parts: KiCad's stock footprints draw
+    // 0.12 mm silk, and a stroke each made 1584 warnings on a 291-part board (#385).
+    struct Group {
+        std::vector<std::string> refs, ids;
+        std::size_t strokes = 0;
+        double thinnest = 1e9;
+        Point pos{0, 0};
+        std::string layer;
+    };
+    std::vector<std::string> order;
+    std::map<std::string, Group> groups;
     if (board.contains("footprints") && board["footprints"].is_array())
-        for (const auto& fp : board["footprints"])
-            if (fp.contains("graphics") && fp["graphics"].is_array())
-                for (const auto& g : fp["graphics"]) all_graphics.push_back(g);
+        for (const auto& fp : board["footprints"]) {
+            if (!fp.contains("graphics") || !fp["graphics"].is_array()) continue;
+            std::size_t strokes = 0;
+            double thinnest = 1e9;
+            std::string layer;
+            for (const auto& g : fp["graphics"])
+                if (auto w = thin_silk(g, min_w)) {
+                    ++strokes;
+                    thinnest = std::min(thinnest, *w);
+                    if (layer.empty()) layer = g.value("layer", std::string("F.SilkS"));
+                }
+            if (!strokes) continue;
+            const std::string fpid = fp.value("fpid", std::string("?"));
+            auto [it, fresh] = groups.try_emplace(fpid);
+            if (fresh) {
+                order.push_back(fpid);
+                if (fp.contains("pos") && fp["pos"].is_array() && fp["pos"].size() >= 2)
+                    it->second.pos = {getf(fp["pos"][0]), getf(fp["pos"][1])};
+                it->second.layer = layer;
+            }
+            it->second.refs.push_back(fp.value("ref", std::string("?")));
+            it->second.ids.push_back(fp.value("id", std::string()));
+            it->second.strokes = std::max(it->second.strokes, strokes);
+            it->second.thinnest = std::min(it->second.thinnest, thinnest);
+        }
+    for (const std::string& fpid : order) {
+        const Group& g = groups.at(fpid);
+        std::string refs;
+        for (std::size_t i = 0; i < g.refs.size() && i < 8; ++i) refs += (i ? ", " : "") + g.refs[i];
+        if (g.refs.size() > 8) refs += " +" + std::to_string(g.refs.size() - 8);
+        out.push_back(make_v(
+            "silk_min_width", "warning", {{g.pos.first, g.pos.second, g.layer}}, g.ids,
+            fpid + ": " + std::to_string(g.strokes) + " silk stroke(s) down to " +
+                fmt4g(g.thinnest) + "mm < fab minimum " + fmt4g(min_w) + "mm, on " +
+                std::to_string(g.refs.size()) + " part(s): " + refs));
+    }
 
-    for (const auto& g : all_graphics) {
-        std::string lyr = g.value("layer", std::string());
-        if (lyr != "F.SilkS" && lyr != "B.SilkS") continue;
-        std::string typ = g.value("type", std::string());
-        if (typ != "line" && typ != "rect" && typ != "circle" && typ != "arc") continue;
-        // w = float(g.get("width", g.get("stroke_width", 0.0)) or 0.0)
-        double w = 0.0;
-        if (g.contains("width") && !g["width"].is_null())
-            w = getf(g["width"]);
-        else if (g.contains("stroke_width") && !g["stroke_width"].is_null())
-            w = getf(g["stroke_width"]);
-        if (w < min_w - kEps) {
+    if (!board.contains("graphics") || !board["graphics"].is_array()) return;
+    for (const auto& g : board["graphics"]) {
+        if (auto thin = thin_silk(g, min_w)) {
+            const double w = *thin;
             // pos = g.get("p1") or g.get("center") or g.get("pos") or [0,0]
             Point pos{0, 0};
             const json* p = nullptr;
@@ -550,6 +600,7 @@ struct MaskEntry {
     PadCopper pc;
     std::string cu_layer;
     std::string pad_id;
+    std::string name;
 };
 
 double pad_pair_gap(const MaskEntry& a, const MaskEntry& b) {
@@ -579,6 +630,11 @@ void check_mask_sliver(const json& board, const json& rules, json& out) {
                 me.pc = pad_copper(fp, pad);
                 me.cu_layer = cu_layer;
                 me.pad_id = pad.value("id", std::string());
+                // REF.PAD, as KiCad names it: a pad id alone does not say which part (#385).
+                std::string number;
+                if (pad.contains("number") && pad["number"].is_string()) number = pad["number"];
+                else if (pad.contains("number") && pad["number"].is_number()) number = pad["number"].dump();
+                me.name = fp.value("ref", std::string("?")) + "." + (number.empty() ? me.pad_id : number);
                 entries.push_back(std::move(me));
             }
         }
@@ -596,8 +652,8 @@ void check_mask_sliver(const json& board, const json& rules, json& out) {
                 out.push_back(make_v(
                     "mask_sliver", "warning",
                     {{cx_a, cy_a, layer}, {cx_b, cy_b, layer}}, {a.pad_id, b.pad_id},
-                    "soldermask sliver " + fmt4g(gap) + "mm between pads " + repr_str(a.pad_id) +
-                        " and " + repr_str(b.pad_id) + " (< " + fmt4g(sliver_min) + "mm minimum)"));
+                    "soldermask sliver " + fmt4g(gap) + "mm between pads " + a.name + " and " +
+                        b.name + " (< " + fmt4g(sliver_min) + "mm minimum)"));
             }
         }
     }

@@ -2536,7 +2536,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
 
         Adds a footprint for every schematic component that carries one, binds each pad to its
         schematic net, registers missing nets, and reports parts that no longer exist on the
-        schematic. Sim-only parts (V/I sources) and power symbols are skipped (they have no
+        schematic. A part whose schematic footprint changed is swapped in place, keeping its
+        position, angle and side (footprints_swapped). Sim-only parts (V/I sources) and power symbols are skipped (they have no
         footprint). Run this AFTER the schematic is wired and BEFORE routing: the typical flow is
         update_from_sch -> ecad_autoroute -> ecad_fill_zones.
 
@@ -2564,9 +2565,12 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         ratsnest = compile_info.get("ratsnest", []) or []
         added = report.get("added", [])
         updated = report.get("updated", [])
+        swapped = report.get("swapped", [])
         unresolved = report.get("unresolved", [])
         warnings = list(resp.get("warnings", []))
-        head = (f"{len(added)} footprint(s) added, {len(updated)} updated, "
+        head = (f"{len(added)} footprint(s) added, {len(updated)} updated"
+                + (f" ({len(swapped)} swapped to the schematic's footprint)" if swapped else "")
+                + ", "
                 f"{report.get('nets_bound', 0)} pad-net binding(s); "
                 f"{len(ratsnest)} airwire(s) now need routing.")
         next_actions: list[str] = []
@@ -2582,6 +2586,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             "ok": True, "doc_id": pcb_id, "sch_doc_id": sch_id, "kind": "pcb",
             "revision": resp.get("revision"),
             "footprints_added": added, "footprints_updated": updated,
+            "footprints_swapped": swapped,
             "nets_bound": report.get("nets_bound", 0),
             "unresolved": unresolved,
             "footprint_count": len(board.get("footprints", [])),

@@ -562,6 +562,56 @@ if __name__ == "__main__":
     main()
 
 
+def test_ecad_open_of_a_path_survives_a_forgotten_session_and_reloads_a_changed_file(
+        tmp_path) -> None:
+    """#373: ecad_open(path) answered "no open ECAD document 'ecadcpp00000002'" (an id the
+    caller never passed) after the engine forgot the session bound to that path."""
+    import shutil
+
+    from services.mcp.ecad_common import _rpc, ecad_session
+
+    tools = _tools()
+    path = tmp_path / "board.kicad_pcb"
+    first = ecad_session.new_session("pcb", "board", path=str(path))
+    _rpc("ecad_close", {"doc_id": first.doc_id})  # the engine forgets; the handle stays
+    r = _call(tools, "ecad_open", path=str(path))
+    assert r["ok"] and r["doc_id"] != first.doc_id, r
+
+    # pcbnew rewrites the file while it is open here: opening it again reloads it.
+    other = ecad_session.new_session("pcb", "other", path=str(tmp_path / "other.kicad_pcb"))
+    pts = [(0, 0), (30, 0), (30, 20), (0, 20)]
+    board = other.doc
+    board["outline"] = {"closed": True, "shapes": [
+        {"type": "line", "p1": list(pts[i]), "p2": list(pts[(i + 1) % 4])} for i in range(4)]}
+    ecad_session.swap_doc(other, board)
+    ecad_session.save(other)
+    shutil.copyfile(tmp_path / "other.kicad_pcb", path)
+    again = _call(tools, "ecad_open", path=str(path))
+    assert again["ok"] and again["doc_id"] == r["doc_id"], again
+    assert any("changed on disk" in w for w in again["warnings"]), again
+    assert ecad_session.get_session(again["doc_id"]).doc["outline"]["shapes"], again
+
+
+def test_set_board_specs_gives_a_four_layer_board_a_four_layer_stackup() -> None:
+    """#374: a board pcbnew had raised to 4 copper layers kept a 2-layer stackup, so its
+    In1.Cu/In2.Cu roles were refused."""
+    tools = _tools()
+    _call(tools, "ecad_new_pcb", name="four")
+    session = ecad_session.get_session(_ECAD["current_pcb"])
+    board = session.doc
+    board["stackup"]["copper_layers"] = 4  # the count changed, the listed stackup did not
+    ecad_session.swap_doc(session, board)
+    r = _call(tools, "ecad_set_board_specs", fab="jlcpcb",
+              layer_roles={"In1.Cu": "plane_gnd", "In2.Cu": "plane_pwr"})
+    assert r["ok"], r
+    copper = [l["id"] for l in r["stackup"]["layers"] if l["type"] == "copper"]
+    assert copper == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], r["stackup"]
+    assert "jlc_4layer_7628" in r["warnings"][0], r["warnings"]
+    assert r["specs"]["layer_roles"] == {"In1.Cu": "plane_gnd", "In2.Cu": "plane_pwr"}
+    again = _call(tools, "ecad_set_board_specs", etch_mm=0.01)
+    assert again["ok"] and not again["warnings"], again
+
+
 def test_ecad_new_pcb_makes_a_four_layer_board(tmp_path) -> None:
     """#369: ecad_new_pcb had no way to ask for 4 copper layers."""
     from services.mcp.ecad_common import _rpc

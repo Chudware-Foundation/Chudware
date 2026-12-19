@@ -7,6 +7,7 @@ from typing import Union
 import json
 import math
 import os
+import re
 import threading
 import time
 
@@ -205,6 +206,40 @@ def _class_track_width(doc: dict, net: str):
         return None
 
 
+# Findings a check reply lists one by one; by_rule counts and names every one. A 291-part
+# board's KiCad DRC reply was 341 KB, nearly all of it repeated detail (#385).
+_FINDINGS_SHOWN = 50
+# KiCad names a pad "Pad 2 [GND] of R5 on F.Cu" and a track "Track [GND] on F.Cu, ...".
+_KICAD_ITEM_REF = re.compile(r"\bof (\S+)")
+_KICAD_ITEM_NET = re.compile(r"\[([^\]]+)\]")
+
+
+def _kicad_finding(v: dict) -> dict:
+    """A KiCad DRC violation as a finding: its rule, a message naming its items, and the
+    parts (``refs``) and nets the items belong to."""
+    descriptions = [str(i.get("description") or "") for i in v.get("items") or []
+                    if isinstance(i, dict)]
+    message = str(v.get("description") or "")
+    if descriptions:
+        message += ": " + " / ".join(descriptions)
+    refs = sorted({m for d in descriptions for m in _KICAD_ITEM_REF.findall(d)})
+    nets = sorted({m for d in descriptions for m in _KICAD_ITEM_NET.findall(d)})
+    return {**v, "rule": v.get("type", "?"), "message": message, "refs": refs, "nets": nets}
+
+
+def _errors_first(findings: list) -> list:
+    return sorted(findings, key=lambda v: v.get("severity") != "error")
+
+
+def _omitted(total: int) -> dict:
+    """How many findings a reply left out, when it left any out."""
+    if total <= _FINDINGS_SHOWN:
+        return {}
+    return {"findings_total": total, "findings_omitted": total - _FINDINGS_SHOWN,
+            "findings_note": f"showing {_FINDINGS_SHOWN} of {total} findings, errors first; "
+                             "by_rule counts all of them with the parts and nets involved"}
+
+
 def _dfm_findings(session) -> dict:
     """Native DFM at the board house's thresholds plus the house, voltage and current checks."""
     from services.ecad import fab_check  # STAYS: no C++ counterpart
@@ -347,6 +382,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         class, pour clearance against the CURRENT zone fill, track width, via and drill sizes,
         annular ring, hole-to-hole, board-edge clearance and unrouted nets. Pour violations
         there mean the fill is older than the copper: run ecad_fill_zones() and check again.
+
+        ``by_rule`` counts every finding per rule with the parts (``refs``, most hit first)
+        and nets involved; ``violations`` lists the first 50, errors first, and
+        ``findings_omitted`` says how many more there are.
         """
         try:
             session = _get_pcb(doc_id or None)
@@ -361,12 +400,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             return _err(e.message, code=e.code, detail=e.detail,
                         hint="KiCad DRC did not complete; check the KiCad installation and board. "
                              "Without KiCad 10, ecad_status(detail='full') runs Chudware's own checks on it.")
-        violations = result.get("violations") or []
-        all_findings = violations + (result.get("unconnected") or []) + (result.get("parity") or [])
-        formatted = [
-            {**v, "rule": v.get("type", "?"), "message": v.get("description", "")}
-            for v in all_findings if isinstance(v, dict)
-        ]
+        all_findings = ((result.get("violations") or []) + (result.get("unconnected") or [])
+                        + (result.get("parity") or []))
+        formatted = [_kicad_finding(v) for v in all_findings if isinstance(v, dict)]
         summary = _erc_summary(formatted)
         counts = result.get("counts") or {}
         errors = counts.get("error", summary["errors"])
@@ -375,12 +411,15 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         worst = lines[:5]
         verdict = (f"{errors} error(s), {warnings} warning(s)."
                    + (" worst: " + " | ".join(worst) if worst else " Clean board."))
+        shown = _errors_first(formatted)[:_FINDINGS_SHOWN]
         return _dumps({
-            **result, "ok": True, "doc_id": session.doc_id, "revision": session.revision,
-            "source": "kicad-cli",
+            "ok": True, "doc_id": session.doc_id, "revision": session.revision,
+            "source": "kicad-cli", "kicad_version": result.get("kicad_version"),
+            "counts": counts,
             "drc_passed": bool(result.get("ok")),
             "errors": errors, "warnings": warnings,
-            "verdict": verdict, "violations": violations, "violation_lines": lines,
+            "verdict": verdict, "violations": shown, "violation_lines": lines[:_FINDINGS_SHOWN],
+            **_omitted(len(formatted)),
             "by_rule": summary["groups"],
             "hint": verdict,
             "next_actions": (
@@ -394,6 +433,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
     def _native_drc(session) -> str:
         """Chudware's own DRC, for when KiCad's is not installed."""
+        # (Capped the same way as KiCad's: by_rule counts every finding.)
         compiled = _compile_of(session)
         violations = [v for v in (compiled.get("drc") or []) if isinstance(v, dict)]
         summary = _erc_summary(violations)
@@ -420,7 +460,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "drc_passed": errors == 0,
             "errors": errors, "warnings": warnings,
             "counts": {"error": errors, "warning": warnings},
-            "verdict": verdict, "violations": violations, "violation_lines": lines,
+            "verdict": verdict, "violations": _errors_first(violations)[:_FINDINGS_SHOWN],
+            "violation_lines": lines[:_FINDINGS_SHOWN], **_omitted(len(violations)),
             "by_rule": summary["groups"],
             "hint": verdict + (" KiCad 10 is not installed, so this is Chudware's native DRC; "
                                "install KiCad to cross-check with KiCad's own."),
@@ -565,7 +606,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "ok": True, "doc_id": session.doc_id, "revision": session.revision,
             "errors": summary["errors"], "warning_count": summary["warnings"],
             "verdict": verdict, "fab": dfm_resp["fab"], "unchecked": unchecked,
-            "violations": lines, "by_rule": summary["groups"],
+            "violations": lines[:_FINDINGS_SHOWN], **_omitted(len(lines)),
+            "by_rule": summary["groups"],
             "fix_priority": fix_order,
             "warnings": worst_lines[:3],
             "reading": verdict,
@@ -1438,9 +1480,15 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                     next_actions=["ecad_run_drc()", "ecad_run_dfm()"])
         fab_dir = _fab_out_dir(session)
         stem = os.path.splitext(os.path.basename(session.path or "board.kicad_pcb"))[0]
+        own_name = stem + "-" + kind + extensions.get(kind, "")
         destination = (_resolve_out_path(path) if path else
                        fab_dir if kind in directory_kinds else
-                       os.path.join(fab_dir, stem + "-" + kind + extensions[kind]))
+                       os.path.join(fab_dir, own_name))
+        if path and kind not in directory_kinds and (
+                os.path.isdir(destination) or path.endswith(("/", os.sep))):
+            # A folder: name the file by its kind. The engine named both a BOM and a CPL
+            # <board>.csv there, so the second overwrote the first (#380).
+            destination = os.path.join(destination, own_name)
         try:
             if kind in directory_kinds:
                 os.makedirs(destination, exist_ok=True)
@@ -1631,6 +1679,16 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                                   if result.code == "kicad_unavailable" else
                                   "Check the board's closed Edge.Cuts outline."),
                             next_actions=["ecad_to_3d(engine='native')"])
+            if isinstance(result, ImportError) and not isinstance(result, ModuleNotFoundError):
+                # A server that outlived a pull runs old copies of the modules it had already
+                # imported next to new ones it imports now; their names no longer match (#382).
+                return _err(f"3D export failed: {type(result).__name__}: {result}",
+                            code="stale_server_code",
+                            hint="The server's loaded code is older than the files on disk "
+                                 "(the checkout changed while it ran). Reload the MCP server "
+                                 "(or restart the app) so it loads the current code, then "
+                                 "retry.",
+                            next_actions=["reload the MCP server, then ecad_to_3d()"])
             return _err(f"3D export failed: {type(result).__name__}: {result}",
                         hint="Check the output path and the board's closed Edge.Cuts outline.")
         return _dumps(result)
@@ -1662,7 +1720,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
           max_crosstalk       allowed noise on a neighbour as a fraction of the swing (0.05)
           interface           fills the targets for usb2, usb3, pcie, ethernet_1000,
                               ethernet_100, mii or gmii; anything you pass as well wins
-          voltage_v           peak volts to other nets: raises clearance to the IPC-2221 spacing
+          voltage_v           peak volts to other nets: raises clearance to the IPC-2221 spacing,
+                              never below the board's clearance (reply: clearance_from)
           current_a           checks track width by IPC-2221 for temp_rise_c (10) in ecad_run_dfm
 
         Unknown keys and non-positive values are refused.
@@ -1710,12 +1769,21 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                         hint="Resolve the board save conflict and retry.")
         except Exception as e:  # noqa: BLE001
             return _err(f"set_net_class failed: {e}", hint="Inspect with ecad_status().")
+        source = res.get("clearance_from")
+        note = ""
+        if source:
+            note = (f" Clearance {source['clearance']:g} mm: the larger of the IPC-2221 spacing "
+                    f"for {res['params']['voltage_v']:g} V ({source['voltage_spacing']:g} mm), "
+                    f"the board's clearance ({source['board_clearance']:g} mm)"
+                    + (f" and the {source['given']:g} mm given." if source["given"] is not None
+                       else "."))
         return _dumps({
             "ok": True, "doc_id": session.doc_id, "revision": session.revision,
             "class": res["class"], "params": res["params"], "assigned": res["assigned"],
+            **({"clearance_from": source} if source else {}),
             "warnings": [],
             "hint": f"net class {name!r} now has {len(res['params'])} key(s); "
-                    f"{len(res['assigned'])} net(s) assigned.",
+                    f"{len(res['assigned'])} net(s) assigned." + note,
             "next_actions": ["ecad_run_sicheck()  # verify the declared SI rules",
                              "ecad_autoroute()  # routes honour track_width/diff_gap"],
         })
@@ -1767,6 +1835,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                                                roughness_um, coated)):
                 raise ValueError("nothing to set")
             new_doc = _copy.deepcopy(session.doc)
+            house = (fab if isinstance(fab, str) else
+                     (fab or {}).get("name") if isinstance(fab, dict) else
+                     ((new_doc.get("rules") or {}).get("fab") or {}).get("name"))
+            stackup_note = board_em.match_stackup(new_doc, house)
             board_em.set_specs(
                 new_doc, require_mapping(layers, "layers") if layers is not None else None,
                 require_mapping(layer_roles, "layer_roles") if layer_roles is not None else None,
@@ -1794,7 +1866,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "fab": applied, "stackup": new_doc.get("stackup"),
             "specs": {k: rules[k] for k in ("layer_roles", "solder_mask", "etch_mm",
                                             "roughness_um", "coated") if k in rules},
-            "warnings": [], "hint": hint,
+            "warnings": [stackup_note] if stackup_note else [],
+            "hint": hint + (f" Note: {stackup_note}." if stackup_note else ""),
             "next_actions": ["ecad_run_drc()  # spacing against the tightened rules",
                              "ecad_run_dfm()", "ecad_check_impedance()"],
         })
