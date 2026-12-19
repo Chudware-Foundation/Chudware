@@ -233,10 +233,18 @@ void test_slow_provider_query_does_not_hold_other_workers_queries() {
              [&](const core::RpcResult& r) { assert(r.ok); rolesDone = true; });
     rpc.call("plm_branch_list", {{"path", "p"}},
              [&](const core::RpcResult& r) { assert(r.ok); branchDone = true; });
+    // The PLM panel's git reads (gh's PR list goes over the network) run beside them too.
+    bool gitDone = false, prsDone = false;
+    rpc.call("git_status", {{"path", "p"}},
+             [&](const core::RpcResult& r) { assert(r.ok); gitDone = true; });
+    rpc.call("git_pr_list", {{"path", "p"}},
+             [&](const core::RpcResult& r) { assert(r.ok); prsDone = true; });
     rpc.call("fw_projects", json::object(),
              [&](const core::RpcResult& r) { assert(r.ok); firmwareDone = true; });
     assert(!rpc.interactionBusy() && !rpc.documentLaneBusy());
     drainUntil(rpc, branchDone);
+    drainUntil(rpc, gitDone);
+    drainUntil(rpc, prsDone);
     drainUntil(rpc, firmwareDone);
     assert(!modelsDone && !baselineDone && !rolesDone && rpc.busy() && !rpc.interactionBusy());
     release.store(true);
