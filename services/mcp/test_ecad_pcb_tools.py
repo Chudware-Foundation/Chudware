@@ -701,3 +701,22 @@ def test_autoroute_refills_the_pours_around_its_tracks(monkeypatch) -> None:
     assert r["ok"] and r["routed_nets"], r
     assert calls == ["ecad_autoroute", "ecad_fill_zones"], calls
     assert r["revision"] == ecad_session.get_session(s.doc_id).revision
+
+
+def test_autoroute_dry_run_leaves_the_board_and_its_file_alone(tmp_path) -> None:
+    """#378: a routing run wrote straight to the .kicad_pcb, with no way to try it first."""
+    from services.mcp.ecad_common import ecad_session
+
+    tools = _tools()
+    path = tmp_path / "dry.kicad_pcb"
+    s = ecad_session.open_session(_crossing_four_layer_board(), path=str(path))
+    on_disk, revision = path.read_bytes(), ecad_session.get_session(s.doc_id).revision
+    open_before = len(ecad_session.iter_sessions())
+    r = _call(tools, "ecad_autoroute", doc_id=s.doc_id, dry_run=True)
+    assert r["ok"] and r["dry_run"] and r["routed_nets"] and r["doc_id"] == s.doc_id, r
+    board = ecad_session.get_session(s.doc_id)
+    assert board.revision == revision and not board.doc.get("tracks")
+    assert path.read_bytes() == on_disk
+    assert len(ecad_session.iter_sessions()) == open_before  # the trial copy was closed
+    r = _call(tools, "ecad_autoroute", doc_id=s.doc_id)
+    assert r["ok"] and ecad_session.get_session(s.doc_id).doc["tracks"]
