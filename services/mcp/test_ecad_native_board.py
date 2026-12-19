@@ -186,3 +186,20 @@ def test_kicad_only_exports_name_the_native_alternative() -> None:
     assert not r["ok"] and "ecad_to_3d" in json.dumps(r["next_actions"]), r
     g = _call(tools, "ecad_export", kind="gerber", allow_errors=True)
     assert not g["ok"] and "KiCad 10" in g["error"], g
+
+
+def test_an_import_error_says_to_reload_the_server(monkeypatch, tmp_path) -> None:
+    """#382: a long-running server mixed old and new modules after a pull and answered
+    "Check the board's closed Edge.Cuts outline" to an ImportError."""
+    import sys
+    import types
+
+    tools = _tools()
+    _poured_divider(tools)
+    # A module that no longer has the name: "cannot import name ... from ...".
+    monkeypatch.setitem(sys.modules, "services.ecad.threed",
+                        types.ModuleType("services.ecad.threed"))
+    r = _call(tools, "ecad_to_3d", path=str(tmp_path / "board.step"))
+    assert not r["ok"] and "cannot import name" in r["error"], r
+    assert r["code"] == "stale_server_code" and "Reload the MCP server" in r["hint"], r
+    assert "Edge.Cuts" not in r.get("hint", ""), r
