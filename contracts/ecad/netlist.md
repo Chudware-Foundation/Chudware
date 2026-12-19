@@ -149,3 +149,10 @@ Added rules: `conflicting_labels`, `similar_labels`, `missing_value`, `bus_membe
 read as "clean"). The pin-type matrix is the full symmetric KiCad table over all twelve pin types,
 not v1's four pairs. Every violation carries an `xy` when one is derivable — the canvas draws a
 marker there.
+
+## 7. v1.2 output addition
+
+`no_connect_nets` lists, sorted, the nets that are a single pin carrying a no-connect marker:
+`{"no_connect_nets": ["N$2"]}`. `components[].pins` still names them, so a simulation keeps a
+node for the pin, but `sync` leaves those pads without a net: a lone pin flagged no-connect is
+no copper to route.
