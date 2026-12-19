@@ -821,6 +821,58 @@
         "%ProgramFiles%\\KiCad\\*\\bin\\kicad-cli.exe"
       ],
       "feature": "Circuit board symbols, footprints and 3D part models, board rule checks and manufacturing files."
+    },
+    {
+      "name": "freerouting",
+      "title": "Freerouting",
+      "platform": "windows-x86_64",
+      "version": "2.6.0",
+      "license": "GPL-3.0-only",
+      "homepage": "https://freerouting.app/",
+      "source": "https://github.com/freerouting/freerouting/archive/refs/tags/v2.6.0.tar.gz",
+      "url": "https://github.com/freerouting/freerouting/releases/download/v2.6.0/freerouting-cli-2.6.0-windows-x64.zip",
+      "sha256": "2a93b1521468a2c8f27dadd2ac891b831448968e1ab8d5d3cf390d73b7fec263",
+      "size": 22346948,
+      "unpacked": 54042624,
+      "archive": "zip",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "freerouting-cli.exe",
+        "-h"
+      ],
+      "check_ok": "Freerouting CLI v2.6.0",
+      "commands": [
+        "freerouting-cli"
+      ],
+      "feature": "Routes dense circuit boards automatically (ecad_autoroute engine='freerouting')."
+    },
+    {
+      "name": "freerouting",
+      "title": "Freerouting",
+      "platform": "linux-x86_64",
+      "version": "2.6.0",
+      "license": "GPL-3.0-only",
+      "homepage": "https://freerouting.app/",
+      "source": "https://github.com/freerouting/freerouting/archive/refs/tags/v2.6.0.tar.gz",
+      "url": "https://github.com/freerouting/freerouting/releases/download/v2.6.0/freerouting-cli-2.6.0-linux-x64.tar.gz",
+      "sha256": "dafccebde17577c6752e755eaba40504a6b37df03842b57be8b1bc9d17132445",
+      "size": 23049014,
+      "unpacked": 55249160,
+      "archive": "tar.gz",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "freerouting-cli",
+        "-h"
+      ],
+      "check_ok": "Freerouting CLI v2.6.0",
+      "commands": [
+        "freerouting-cli"
+      ],
+      "feature": "Routes dense circuit boards automatically (ecad_autoroute engine='freerouting')."
     }
   ]
 }

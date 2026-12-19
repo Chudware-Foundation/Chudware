@@ -356,6 +356,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "ecad_find_part",
         "ecad_find_footprint",
         "ecad_fpga_check",
+        "ecad_import_ses",
         "ecad_junction",
         "ecad_label",
         "ecad_load_symbol_library",

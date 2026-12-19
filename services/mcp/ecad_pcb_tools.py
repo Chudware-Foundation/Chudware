@@ -711,7 +711,11 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                        power_width: float = 0.4,
                        layers: Optional[Union[list, str]] = None,
                        skip_nets: Optional[Union[list, str]] = None,
-                       dry_run: bool = False) -> str:
+                       dry_run: bool = False,
+                       engine: str = "native",
+                       passes: int = 100,
+                       threads: int = 0,
+                       timeout_s: float = 600.0) -> str:
         """Auto-route the active board's ratsnest with a grid (Lee/A*) router on every
         signal copper layer of the board (2, 4 or 6).
 
@@ -769,6 +773,20 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         board and its file are left as they are. Use it to try options (pitch, layers,
         skip_nets) before routing for real, since a routing run saves to the .kicad_pcb.
 
+        ``engine='freerouting'`` routes with Freerouting instead (a separate program Chudware
+        sets up), which finishes dense multi-layer boards the grid router does not. The board
+        goes to it as a Specctra DSN (ecad_export(kind='dsn')): plane layers, as above, are
+        power layers it keeps signals off, and the pour nets reach their pour through vias.
+        ``layers``, ``skip_nets``, ``clear_existing`` and ``dry_run`` work as for the native
+        engine; ``passes`` (default 100) caps its routing passes, ``threads`` its optimizer
+        threads (0: all but one core), and ``timeout_s`` (default 600) its run, after which it
+        keeps what it routed. The other options are the native router's. It runs as a
+        background job: poll the ``job_id`` with get_job, whose ``progress`` shows the pass and
+        the unrouted count. The board is not touched until it finishes; then its routing goes
+        on in one edit, the pours are refilled, and the reply has the native engine's fields
+        plus ``drc`` (counts by rule) and ``router``. The DSN and SES are kept beside the
+        board (``dsn_path``, ``ses_path``); ecad_import_ses applies such a session again.
+
         Check connectivity changes and layout findings before the next board edit.
         Use describe_board for details and ecad_run_drc before sign-off.
         """
@@ -777,6 +795,14 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         except OpError as e:
             return _err(e.message, hint="Routing needs an open board.",
                         next_actions=["ecad_new_pcb('myboard')"])
+        engine = str(engine or "native").strip().lower()
+        if engine not in ("native", "freerouting"):
+            return _err(f"unknown engine {engine!r}", board_changed=False,
+                        hint="Use engine='native' (the default) or engine='freerouting'.")
+        if engine == "freerouting":
+            return _autoroute_freerouting(session, layers=layers, skip_nets=skip_nets,
+                                          passes=passes, threads=threads, timeout_s=timeout_s,
+                                          clear_existing=clear_existing, dry_run=dry_run)
         if dry_run:
             # The copy is an unbound session: nothing it does reaches the board's file (#378).
             import copy as _copy
@@ -984,6 +1010,67 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         }
         _attach_board_ascii_readback(payload, doc_id=session.doc_id)
         return _dumps(payload)
+
+
+    def _autoroute_freerouting(session, *, layers, skip_nets, passes, threads, timeout_s,
+                               clear_existing, dry_run) -> str:
+        from . import ecad_freerouting
+
+        key = session.doc_id
+        timeout_s = min(6 * 3600.0, max(10.0, float(timeout_s or 600.0)))
+        mine = {"started": time.monotonic(), "budget_s": timeout_s}
+        with _AUTOROUTE_LOCK:
+            running = _AUTOROUTE_RUNNING.get(key)
+            if running is None:
+                _AUTOROUTE_RUNNING[key] = mine
+        if running is not None:
+            job = running.get("job_id")
+            return _err(
+                f"an autoroute is already running on this board (started "
+                f"{time.monotonic() - running['started']:.0f} s ago)",
+                code="busy", board_changed=False, job_id=job,
+                hint="Wait for it to finish instead of starting another.",
+                next_actions=[f"get_job('{job}')" if job else "ecad_status()  # once it ends"])
+
+        def _route():
+            try:
+                return ecad_freerouting.route(
+                    session, run_drc=ecad_run_drc,
+                    out_dir=os.path.join(_fab_out_dir(session), "freerouting"),
+                    passes=max(1, int(passes or 100)), threads=max(0, int(threads or 0)),
+                    timeout_s=timeout_s, layers=ecad_freerouting.names(layers),
+                    skip_nets=ecad_freerouting.names(skip_nets),
+                    clear_existing=clear_existing, dry_run=dry_run)
+            finally:
+                with _AUTOROUTE_LOCK:
+                    if _AUTOROUTE_RUNNING.get(key) is mine:
+                        del _AUTOROUTE_RUNNING[key]
+
+        status, resp = _run_with_budget(_route, autosave=not dry_run)
+        if status == "timeout":
+            pending = getattr(_ECAD_BUDGET_LOCAL, "pending", None)
+            with _AUTOROUTE_LOCK:
+                if pending:
+                    mine["job_id"] = pending[1]
+            return _budget_timeout_err(
+                "autoroute",
+                simplify="Freerouting is still routing; the board changes only when it is done.",
+                next_actions=["ecad_status()"])
+        if status == "error":
+            with _AUTOROUTE_LOCK:
+                if _AUTOROUTE_RUNNING.get(key) is mine:
+                    del _AUTOROUTE_RUNNING[key]
+            e = resp
+            if isinstance(e, OpError):
+                return _err(f"autoroute failed: {e.message}", hint=e.message, code=e.code,
+                            detail=e.detail, board_changed=False, next_actions=["ecad_status()"])
+            raise e
+        if not resp.get("ok"):
+            resp.pop("ok", None)
+            return _err(resp.pop("error", "autoroute failed"), hint=resp.pop("hint", ""),
+                        next_actions=resp.pop("next_actions", None), **resp)
+        _attach_board_ascii_readback(resp, doc_id=session.doc_id)
+        return _dumps(resp)
 
 
     # ------------------------------------------- surgical differential-pair routing
@@ -1533,7 +1620,13 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         errors or cannot run; the counts come back as ``prefab``. Pass allow_errors=True only
         when the user has accepted those errors.
 
-        Kinds: gerber, drill, cpl, bom, step, odb, ipc2581, svg, pdf, render.
+        Kinds: gerber, drill, cpl, bom, step, odb, ipc2581, svg, pdf, render, dsn.
+        ``dsn`` writes the Specctra DSN an external autorouter such as Freerouting reads
+        (KiCad 10 writes it): plane layers (``layer_roles`` plane_*, or an inner layer carrying a
+        pour) are power layers, ``opts={'skip_nets': ['VM']}`` takes nets out of its netlist,
+        ``opts={'layers': ['F.Cu','B.Cu']}`` makes every other layer a plane, and
+        ``opts={'clear_existing': True}`` leaves the unlocked tracks and vias out. Bring the
+        router's session back with ecad_import_ses.
         ``opts={'format': 'jlcpcb'}`` writes bom and cpl the way JLCPCB's assembly upload
         takes them: a BOM of Comment, Designator, Footprint, LCSC Part # with one row per
         part kind (the LCSC number from each part's LCSC field; parts sharing an LCSC
@@ -1600,6 +1693,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         except OpError as e:
             return _err(e.message, hint="Export needs an open board.",
                         next_actions=["ecad_new_pcb('myboard')"])
+        if kind == "dsn":
+            return _export_dsn(session, path, opts)
         extensions = {
             "cpl": ".csv", "bom": ".csv", "step": ".step", "odb": ".zip",
             "ipc2581": ".xml", "pdf": ".pdf", "render": ".png",
@@ -1608,7 +1703,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         if kind not in directory_kinds and kind not in extensions:
             return _err(f"unknown export kind {kind!r}",
                         hint="Use gerber, drill, cpl, bom, step, odb, ipc2581, svg, pdf, "
-                             "render, or constraints.",
+                             "render, dsn, or constraints.",
                         next_actions=["ecad_export('gerber')"])
         try:
             export_opts = dict(require_mapping(opts, "opts")) if opts is not None else {}
@@ -1733,6 +1828,101 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         return _dumps(result)
 
 
+
+    def _export_dsn(session, path: str, opts) -> str:
+        from services.ecad import specctra
+        from . import ecad_freerouting
+
+        try:
+            dsn_opts = dict(require_mapping(opts, "opts")) if opts is not None else {}
+        except ValueError as e:
+            return _err(str(e), hint="Pass opts as an object, e.g. {'skip_nets': ['VM']}.")
+        unknown = sorted(set(dsn_opts) - {"skip_nets", "layers", "clear_existing"})
+        if unknown:
+            return _err(f"unknown dsn option(s) {', '.join(unknown)}",
+                        hint="Known dsn options: skip_nets, layers, clear_existing.")
+        stem = os.path.splitext(os.path.basename(session.path or "board.kicad_pcb"))[0]
+        destination = (_resolve_out_path(path) if path else
+                       os.path.join(_fab_out_dir(session), stem + ".dsn"))
+        if os.path.isdir(destination) or (path and path.endswith(("/", os.sep))):
+            destination = os.path.join(destination, stem + ".dsn")
+        try:
+            info = ecad_freerouting.write_dsn(
+                session, destination, skip_nets=ecad_freerouting.names(dsn_opts.get("skip_nets")),
+                layers=ecad_freerouting.names(dsn_opts.get("layers")),
+                clear=bool(dsn_opts.get("clear_existing")))
+        except specctra.SpecctraError as e:
+            from services.installer.tool_setup import not_ready
+
+            return _err(f"export dsn failed: {e.message}", code=e.code,
+                        hint=(not_ready("KiCad", "Install KiCad 10: its pcbnew module writes the DSN.")
+                              if e.code == "kicad_unavailable" else e.message))
+        except OpError as e:
+            return _err(f"export dsn failed: {e.message}", code=e.code, detail=e.detail)
+        warnings = ([f"skip_nets not on the board: {', '.join(info['unknown_skip_nets'])}"]
+                    if info["unknown_skip_nets"] else [])
+        _ECAD["out_dir"] = os.path.dirname(destination)
+        return _dumps({
+            "ok": True, "kind": "dsn", "doc_id": session.doc_id, "path": destination,
+            "paths": [destination], "exists": os.path.isfile(destination),
+            "bytes": os.path.getsize(destination) if os.path.isfile(destination) else 0,
+            "layers": info["layers"], "power_layers": info["power_layers"],
+            "plane_layers": info["plane_layers"], "nets": len(info["nets"]),
+            "skipped_nets": info["skipped_nets"], "warnings": warnings,
+            "hint": (f"Wrote a Specctra DSN of {len(info['nets'])} net(s) to {destination}"
+                     + (f"; power layers {', '.join(info['power_layers'])}" if info["power_layers"] else "")
+                     + (f"; {len(info['skipped_nets'])} net(s) left out" if info["skipped_nets"] else "")
+                     + ". Route it (e.g. with Freerouting), then bring the .ses back with "
+                       "ecad_import_ses."),
+            "next_actions": ["ecad_autoroute(engine='freerouting')  # does all of it in one call",
+                             "ecad_import_ses('<board>.ses')"],
+        })
+
+    @mcp.tool()
+    def ecad_import_ses(path: str, doc_id: str = "", dsn_path: str = "") -> str:
+        """Put a Specctra session (.ses) from an external autorouter, such as Freerouting, on
+        the active board.
+
+        Each net the session routes has its unlocked tracks and vias replaced by the
+        session's; locked copper and nets it does not name stay as they are. All of it is one
+        edit (one undo step), then the pours are refilled. The session's layer names are read
+        from its DSN: ``dsn_path``, or the .dsn beside it under the session's design name
+        (what ecad_export(kind='dsn') wrote); without one, KiCad's layer names are assumed.
+        The reply is ecad_autoroute's: routed and failed nets, airwires before and after,
+        vias, track length, and ``drc`` counts by rule.
+        """
+        from services.ecad import specctra
+        from . import ecad_freerouting
+
+        try:
+            session = _get_pcb(doc_id or None)
+        except OpError as e:
+            return _err(e.message, hint="Importing a session needs an open board.",
+                        next_actions=["ecad_open('board.kicad_pcb')"])
+        ses_path = _resolve_out_path(path or "")
+        if not path or not os.path.isfile(ses_path):
+            return _err(f"no session file at {ses_path}", code="not_found", board_changed=False,
+                        hint="Pass the .ses file the autorouter wrote.")
+        status, reply = _run_with_budget(lambda: ecad_freerouting.import_session(
+            session, ses_path, _resolve_out_path(dsn_path) if dsn_path else "",
+            run_drc=ecad_run_drc), autosave=True)
+        if status == "timeout":
+            return _budget_timeout_err("session import", simplify="A large session takes a while "
+                                       "to apply and check; poll the job.",
+                                       next_actions=["ecad_status()"])
+        if status == "error":
+            e = reply
+            if isinstance(e, specctra.SpecctraError):
+                return _err(f"could not read the session: {e.message}", code=e.code,
+                            board_changed=False,
+                            hint="Pass a Specctra .ses file (it starts with (session ...)).")
+            if isinstance(e, OpError):
+                return _err(f"could not put the session on the board: {e.message}", code=e.code,
+                            detail=e.detail, board_changed=False, next_actions=["ecad_status()"])
+            raise e
+        reply["path"] = ses_path
+        _attach_board_ascii_readback(reply, doc_id=session.doc_id)
+        return _dumps(reply)
 
     @mcp.tool()
     def ecad_to_3d(path: str = "", doc_id: str = "", engine: str = "auto") -> str:

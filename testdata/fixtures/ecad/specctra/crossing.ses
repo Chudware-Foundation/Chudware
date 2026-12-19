@@ -1,0 +1,76 @@
+(session crossing
+  (base_design crossing)
+  (placement
+    (resolution um 10)
+    (component "x:y"
+      (place J1 20000 40000 front 0)
+    )
+  )
+  (was_is
+  )
+  (routes 
+    (resolution um 10)
+    (parser
+      (host_cad "KiCad's Pcbnew")
+      (host_version "10.0.9")
+    )
+    (library_out 
+      (padstack "Via[0-3]_600:300_um"
+        (shape
+          (circle "top_copper" 6000 0 0)
+        )
+        (shape
+          (circle "bottom copper" 6000 0 0)
+        )
+        (attach off)
+      )
+    )
+    (network_out 
+      (net H0
+        (wire
+          (path "top_copper" 2500
+            20000 40000
+            380000 40000
+          )
+        )
+      )
+      (net V0
+        (wire
+          (path "bottom copper" 2500
+            40000 15000
+            40000 140000
+          )
+        )
+        (via "Via[0-3]_600:300_um" 40000 140000
+        )
+        (wire
+          (path "top_copper" 2500
+            40000 140000
+            40000 140000
+          )
+        )
+        (wire
+          (path "bottom copper" 2500
+            40000 140000
+            40000 260000
+          )
+        )
+        (wire
+          (path "bottom copper" 4000
+            30000 20000
+            30000 25000
+          )
+          (type protect)
+        )
+      )
+      (net NOT_ON_BOARD
+        (wire
+          (path "top_copper" 2500
+            10000 10000
+            20000 10000
+          )
+        )
+      )
+    )
+  )
+)

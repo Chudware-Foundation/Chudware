@@ -2528,7 +2528,8 @@ def cad_guide_text(topic: str = "") -> str:
         )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
-                 "autoroute", "ecad_autoroute", "routing",
+                 "autoroute", "ecad_autoroute", "routing", "freerouting", "dsn",
+                 "ecad_import_ses",
                  "ecad_set_board_specs", "ecad_set_net_class", "impedance", "stackup"):
         return (
             "ECAD / KICAD WORKFLOW\n"
@@ -2614,7 +2615,23 @@ def cad_guide_text(topic: str = "") -> str:
             "runs per board: a second call is refused with code busy, so never launch "
             "parallel variants of one board; poll get_job(job_id) instead. "
             "If status is 'running', poll get_job(job_id) until completion before "
-            "editing the board or starting the operation again. "
+            "editing the board or starting the operation again.\n"
+            "FREEROUTING: ecad_autoroute(engine='freerouting') hands the board to Freerouting "
+            "(set up with Chudware), which finishes dense multi-layer boards the grid router "
+            "does not. Plane layers (as above) go to it as power layers it keeps signals off; "
+            "a pour net reaches its pour through vias. layers, skip_nets, clear_existing and "
+            "dry_run work as for the native engine; passes (default 100) caps its routing "
+            "passes, threads its optimizer threads, timeout_s (default 600) its run, after "
+            "which it keeps what it routed (timed_out). It runs as a background job: poll "
+            "get_job(job_id), whose progress has the pass and the unrouted count. The board "
+            "is unchanged until it finishes; then the routing lands as one edit, the pours are "
+            "refilled, and the reply gives routed_nets, failed_nets, airwires before and "
+            "after, vias and drc (counts by rule). An edit made meanwhile keeps the routing "
+            "off the board: the reply names the saved ses_path. The files: "
+            "ecad_export(kind='dsn', opts={'skip_nets': [...], 'layers': [...]}) writes the "
+            "Specctra DSN (KiCad 10 writes it) for any external router, and "
+            "ecad_import_ses(path) puts a router's session on the board, replacing the "
+            "unlocked copper of each net it routes, in one edit, then refills the pours. "
             "ecad_simulate defaults to netlist_source='native'; select "
             "netlist_source='kicad' for KiCad-exported SPICE models and includes "
             "with ngspice, without MNA fallback. Inspect the reported source and backend.\n"

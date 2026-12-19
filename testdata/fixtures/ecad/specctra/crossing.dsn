@@ -1,0 +1,88 @@
+(pcb crossing.dsn
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+    (host_cad "KiCad's Pcbnew")
+    (host_version "10.0.9")
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer top_copper
+      (type signal)
+      (property
+        (index 0)
+      )
+    )
+    (layer In1.Cu
+      (type signal)
+      (property
+        (index 1)
+      )
+    )
+    (layer In2.Cu
+      (type signal)
+      (property
+        (index 2)
+      )
+    )
+    (layer "bottom copper"
+      (type signal)
+      (property
+        (index 3)
+      )
+    )
+    (boundary
+      (path pcb 0  0 0  40000 0  40000 28000  0 28000  0 0)
+    )
+    (plane GND (polygon In1.Cu 0  500 500  39500 500  39500 27500  500 27500  500 500))
+    (via "Via[0-3]_600:300_um")
+    (rule
+      (width 250)
+      (clearance 200)
+    )
+  )
+  (placement
+    (component "x:y"
+      (place J1 2000 4000 front 0)
+      (place J2 38000 4000 front 0)
+      (place J3 4000 1500 front 0)
+      (place J4 4000 26000 front 0)
+    )
+  )
+  (library
+    (padstack "Round[A]Pad_1200_um"
+      (shape (circle top_copper 1200))
+      (shape (circle In1.Cu 1200))
+      (shape (circle In2.Cu 1200))
+      (shape (circle "bottom copper" 1200))
+      (attach off)
+    )
+    (padstack "Via[0-3]_600:300_um"
+      (shape (circle top_copper 600))
+      (shape (circle In1.Cu 600))
+      (shape (circle In2.Cu 600))
+      (shape (circle "bottom copper" 600))
+      (attach off)
+    )
+  )
+  (network
+    (net H0
+      (pins J1-1 J2-1)
+    )
+    (net V0
+      (pins J3-1 J4-1)
+    )
+    (class kicad_default H0 V0
+      (circuit
+        (use_via "Via[0-3]_600:300_um")
+      )
+      (rule
+        (width 250)
+        (clearance 200)
+      )
+    )
+  )
+  (wiring
+  )
+)
