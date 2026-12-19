@@ -5790,7 +5790,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const bool active = !modelling || !st.workerStarted || st.setupRunning.load() ||
                           st.anyRunActive() || (st.simClient && st.simClient->busy());
       const double ambientWait = ui::anim::consumeAmbientWait(ui::anim::idleWaitSeconds(
-          ImGui::GetIO().AppFocusLost, active, glfwGetTime() - lastInputAt));
+          ImGui::GetIO().AppFocusLost, active, glfwGetTime() - lastInputAt,
+          ImGui::GetIO().WantTextInput));
 #endif
       const bool busy = wantFrames || postInputFrames > 0 || st.animActive ||
                         st.rebuildsInFlight > 0 || st.rpc.interactionBusy();
