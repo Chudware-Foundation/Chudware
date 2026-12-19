@@ -756,3 +756,32 @@ def test_jlcpcb_bom_and_cpl_columns(tmp_path) -> None:
         ["Designator", "Mid X", "Mid Y", "Layer", "Rotation"],
         ["C1", "10.5000mm", "-3.2500mm", "Top", "90"],
         ["U1", "1.0000mm", "2.0000mm", "Bottom", "180"]]
+
+
+def test_jlcpcb_bom_groups_one_lcsc_part_whatever_its_values(tmp_path) -> None:
+    """#423: 24 connectors on one LCSC part, valued MOTOR 1..24, were 24 BOM rows."""
+    import csv
+
+    from services.mcp.ecad_common import ecad_session
+
+    board = _crossing_four_layer_board()
+    fps = board["footprints"][:4]
+    for i, fp in enumerate(fps, start=1):
+        fp.update(ref=f"J{i}", value=f"MOTOR {i}" if i < 4 else "MOTOR 1",
+                  fpid="Connector_JST:JST_ZH_B6B-ZR_1x06_P1.50mm_Vertical",
+                  fields={"LCSC": "C495631"})
+    board["footprints"] = fps
+    s = ecad_session.open_session(board)
+    out = tmp_path / "bom.csv"
+    r = _call(_tools(), "ecad_export", kind="bom", path=str(out), doc_id=s.doc_id,
+              opts={"format": "jlcpcb"})
+    assert r["ok"], r
+    rows = list(csv.reader(out.open()))
+    assert rows[1:] == [["MOTOR 1", "J1,J2,J3,J4", "JST_ZH_B6B-ZR_1x06_P1.50mm_Vertical",
+                         "C495631"]], rows
+    r = _call(_tools(), "ecad_export", kind="bom", path=str(out), doc_id=s.doc_id,
+              opts={"format": "jlcpcb", "group_by": "value"})
+    assert r["ok"] and len(list(csv.reader(out.open()))) == 4, r
+    bad = _call(_tools(), "ecad_export", kind="bom", path=str(out), doc_id=s.doc_id,
+                opts={"format": "jlcpcb", "group_by": "mpn"})
+    assert not bad["ok"]
