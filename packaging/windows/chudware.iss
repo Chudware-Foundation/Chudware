@@ -190,12 +190,12 @@ Name: noupdatecheck; Description: "Do not check GitHub for new versions automati
 
 [Code]
 // First-use setup, done here so the first launch has nothing left to do: the worker
-// sidecar's service modules load (and get their antivirus scan), and the copilot runtime (omp) and every helper program the features
-// use are installed from their official downloads, with nothing to click (AGENTS.md,
-// "Releases"). A silent install leaves the helper programs to the app's background setup:
-// the in-app updater runs this with /SILENT and waits for it. Whatever this cannot finish
-// (no network, say) the app finishes when it starts, so a failure is only logged.
-// compiled_entry.py bounds the time it takes.
+// sidecar's service modules load (and get their antivirus scan), and the copilot runtime
+// (omp) and every helper program the features use are installed from their official
+// downloads, with nothing to click (AGENTS.md, "Releases"). A silent install leaves the
+// helper programs to the app's background setup: the in-app updater runs this with /SILENT
+// and waits for it. Whatever this cannot finish (no network, say) the app finishes when it
+// starts, so a failure is only logged. compiled_entry.py bounds the time it takes.
 procedure ShowSetupProgress(const S: String; const Error, FirstLine: Boolean);
 begin
   Log(S);

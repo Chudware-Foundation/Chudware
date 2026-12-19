@@ -139,13 +139,19 @@ def test_compiled_mcp_server_does_not_re_exec_itself(monkeypatch):
 
 
 def _compiled_in(monkeypatch, program_dir):
-    """Run reentry.install_dir() as a release sidecar whose program is in *program_dir*."""
+    """Run reentry.install_dir() as a release sidecar whose program is in *program_dir*,
+    with the ``containing_dir`` Nuitka reports for it."""
     from types import SimpleNamespace
 
     from services import reentry
 
-    monkeypatch.setitem(reentry.__dict__, "__compiled__",
-                        SimpleNamespace(containing_dir=str(program_dir)))
+    standalone = program_dir.parent.name == "sidecars"
+    # A onefile program runs from its unpack directory and reports the folder it was started
+    # from; a standalone one reports its folder's parent.
+    running = program_dir.parent / "cache" / "unpacked" if not standalone else program_dir
+    monkeypatch.setattr(reentry, "_own_program", lambda: str(running / "chudware-worker"))
+    monkeypatch.setitem(reentry.__dict__, "__compiled__", SimpleNamespace(
+        containing_dir=str(program_dir.parent if standalone else program_dir)))
 
 
 # A Linux onefile program sits in the app's folder; a Windows standalone one in
