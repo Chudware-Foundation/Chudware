@@ -7,6 +7,7 @@ from typing import Union
 import json
 import math
 import os
+import re
 import threading
 import time
 
@@ -205,6 +206,40 @@ def _class_track_width(doc: dict, net: str):
         return None
 
 
+# Findings a check reply lists one by one; by_rule counts and names every one. A 291-part
+# board's KiCad DRC reply was 341 KB, nearly all of it repeated detail (#385).
+_FINDINGS_SHOWN = 50
+# KiCad names a pad "Pad 2 [GND] of R5 on F.Cu" and a track "Track [GND] on F.Cu, ...".
+_KICAD_ITEM_REF = re.compile(r"\bof (\S+)")
+_KICAD_ITEM_NET = re.compile(r"\[([^\]]+)\]")
+
+
+def _kicad_finding(v: dict) -> dict:
+    """A KiCad DRC violation as a finding: its rule, a message naming its items, and the
+    parts (``refs``) and nets the items belong to."""
+    descriptions = [str(i.get("description") or "") for i in v.get("items") or []
+                    if isinstance(i, dict)]
+    message = str(v.get("description") or "")
+    if descriptions:
+        message += ": " + " / ".join(descriptions)
+    refs = sorted({m for d in descriptions for m in _KICAD_ITEM_REF.findall(d)})
+    nets = sorted({m for d in descriptions for m in _KICAD_ITEM_NET.findall(d)})
+    return {**v, "rule": v.get("type", "?"), "message": message, "refs": refs, "nets": nets}
+
+
+def _errors_first(findings: list) -> list:
+    return sorted(findings, key=lambda v: v.get("severity") != "error")
+
+
+def _omitted(total: int) -> dict:
+    """How many findings a reply left out, when it left any out."""
+    if total <= _FINDINGS_SHOWN:
+        return {}
+    return {"findings_total": total, "findings_omitted": total - _FINDINGS_SHOWN,
+            "findings_note": f"showing {_FINDINGS_SHOWN} of {total} findings, errors first; "
+                             "by_rule counts all of them with the parts and nets involved"}
+
+
 def _dfm_findings(session) -> dict:
     """Native DFM at the board house's thresholds plus the house, voltage and current checks."""
     from services.ecad import fab_check  # STAYS: no C++ counterpart
@@ -318,6 +353,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         class, pour clearance against the CURRENT zone fill, track width, via and drill sizes,
         annular ring, hole-to-hole, board-edge clearance and unrouted nets. Pour violations
         there mean the fill is older than the copper: run ecad_fill_zones() and check again.
+
+        ``by_rule`` counts every finding per rule with the parts (``refs``, most hit first)
+        and nets involved; ``violations`` lists the first 50, errors first, and
+        ``findings_omitted`` says how many more there are.
         """
         try:
             session = _get_pcb(doc_id or None)
@@ -332,12 +371,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             return _err(e.message, code=e.code, detail=e.detail,
                         hint="KiCad DRC did not complete; check the KiCad installation and board. "
                              "Without KiCad 10, ecad_status(detail='full') runs Chudware's own checks on it.")
-        violations = result.get("violations") or []
-        all_findings = violations + (result.get("unconnected") or []) + (result.get("parity") or [])
-        formatted = [
-            {**v, "rule": v.get("type", "?"), "message": v.get("description", "")}
-            for v in all_findings if isinstance(v, dict)
-        ]
+        all_findings = ((result.get("violations") or []) + (result.get("unconnected") or [])
+                        + (result.get("parity") or []))
+        formatted = [_kicad_finding(v) for v in all_findings if isinstance(v, dict)]
         summary = _erc_summary(formatted)
         counts = result.get("counts") or {}
         errors = counts.get("error", summary["errors"])
@@ -346,12 +382,15 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         worst = lines[:5]
         verdict = (f"{errors} error(s), {warnings} warning(s)."
                    + (" worst: " + " | ".join(worst) if worst else " Clean board."))
+        shown = _errors_first(formatted)[:_FINDINGS_SHOWN]
         return _dumps({
-            **result, "ok": True, "doc_id": session.doc_id, "revision": session.revision,
-            "source": "kicad-cli",
+            "ok": True, "doc_id": session.doc_id, "revision": session.revision,
+            "source": "kicad-cli", "kicad_version": result.get("kicad_version"),
+            "counts": counts,
             "drc_passed": bool(result.get("ok")),
             "errors": errors, "warnings": warnings,
-            "verdict": verdict, "violations": violations, "violation_lines": lines,
+            "verdict": verdict, "violations": shown, "violation_lines": lines[:_FINDINGS_SHOWN],
+            **_omitted(len(formatted)),
             "by_rule": summary["groups"],
             "hint": verdict,
             "next_actions": (
@@ -365,6 +404,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
     def _native_drc(session) -> str:
         """Chudware's own DRC, for when KiCad's is not installed."""
+        # (Capped the same way as KiCad's: by_rule counts every finding.)
         compiled = _compile_of(session)
         violations = [v for v in (compiled.get("drc") or []) if isinstance(v, dict)]
         summary = _erc_summary(violations)
@@ -391,7 +431,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "drc_passed": errors == 0,
             "errors": errors, "warnings": warnings,
             "counts": {"error": errors, "warning": warnings},
-            "verdict": verdict, "violations": violations, "violation_lines": lines,
+            "verdict": verdict, "violations": _errors_first(violations)[:_FINDINGS_SHOWN],
+            "violation_lines": lines[:_FINDINGS_SHOWN], **_omitted(len(violations)),
             "by_rule": summary["groups"],
             "hint": verdict + (" KiCad 10 is not installed, so this is Chudware's native DRC; "
                                "install KiCad to cross-check with KiCad's own."),
@@ -536,7 +577,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "ok": True, "doc_id": session.doc_id, "revision": session.revision,
             "errors": summary["errors"], "warning_count": summary["warnings"],
             "verdict": verdict, "fab": dfm_resp["fab"], "unchecked": unchecked,
-            "violations": lines, "by_rule": summary["groups"],
+            "violations": lines[:_FINDINGS_SHOWN], **_omitted(len(lines)),
+            "by_rule": summary["groups"],
             "fix_priority": fix_order,
             "warnings": worst_lines[:3],
             "reading": verdict,

@@ -1593,19 +1593,33 @@ def _erc_summary(violations: list[dict]) -> dict:
     for v in violations:
         rule = v.get("rule", "?")
         slot = by_rule.setdefault(rule, {"rule": rule, "severity": v.get("severity"),
-                                         "count": 0, "pins": [], "nets": [], "messages": []})
+                                         "count": 0, "pins": [], "nets": [], "messages": [],
+                                         "refs": {}})
         slot["count"] += 1
         for pr in v.get("pins", []) or []:
             if pr not in slot["pins"]:
                 slot["pins"].append(pr)
-        n = v.get("net")
-        if n and n not in slot["nets"]:
-            slot["nets"].append(n)
+        for n in [v.get("net")] + list(v.get("nets") or []):
+            if n and n not in slot["nets"]:
+                slot["nets"].append(n)
+        for ref in v.get("refs") or []:
+            slot["refs"][ref] = slot["refs"].get(ref, 0) + 1
         if len(slot["messages"]) < 3:
             slot["messages"].append(v.get("message", ""))
         # if any instance is an error, the rule group is an error
         if v.get("severity") == "error":
             slot["severity"] = "error"
+    for slot in by_rule.values():
+        # The parts a rule hits most, with how often: a board-scale run names hundreds.
+        refs = sorted(slot.pop("refs").items(), key=lambda kv: (-kv[1], kv[0]))
+        if refs:
+            slot["refs"] = [f"{ref} ({n})" if n > 1 else ref for ref, n in refs[:20]]
+            if len(refs) > 20:
+                slot["refs_more"] = len(refs) - 20
+        for key in ("pins", "nets"):
+            if len(slot[key]) > 20:
+                slot[f"{key}_more"] = len(slot[key]) - 20
+                slot[key] = slot[key][:20]
     groups = sorted(by_rule.values(), key=lambda g: (g["severity"] != "error", g["rule"]))
     return {"errors": len(errors), "warnings": len(warnings), "groups": groups}
 
