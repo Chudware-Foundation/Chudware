@@ -590,12 +590,13 @@ def set_net_class(board: dict, name: str, params: dict | None = None,
     rise_time_ps) and in :data:`CLASS_KEYS`. ``interface`` fills in that interface's targets
     from :data:`INTERFACES`; explicit params win. An unknown key or a non-positive number raises
     ``ValueError``: stored silently, it would look like a rule that passed. ``voltage_v`` raises
-    the class clearance to its IPC-2221 spacing.
+    the class clearance to its IPC-2221 spacing, never below the board's own clearance.
 
     ``nets`` are assigned to the class (created in ``board['nets']`` if new — same behaviour
     as stackup.apply_solution's net_map).
 
-    Returns ``{"class": name, "params": <merged entry>, "assigned": [nets...]}``.
+    Returns ``{"class": name, "params": <merged entry>, "assigned": [nets...]}``, plus
+    ``clearance_from`` (fab_check.apply_voltage) when the class has a ``voltage_v``.
     """
     params = dict(params or {})
     unknown = sorted(set(params) - CLASS_KEYS)
@@ -620,7 +621,8 @@ def set_net_class(board: dict, name: str, params: dict | None = None,
     for k, v in params.items():
         entry[k] = v
     ncs[name] = entry
-    fab_check.apply_voltage(board, name, coated=bool((board.get("rules") or {}).get("coated")))
+    clearance = fab_check.apply_voltage(board, name,
+                                        coated=bool((board.get("rules") or {}).get("coated")))
 
     assigned: list[str] = []
     if nets:
@@ -631,7 +633,10 @@ def set_net_class(board: dict, name: str, params: dict | None = None,
             else:
                 board.setdefault("nets", []).append({"name": net, "class": name})
             assigned.append(net)
-    return {"class": name, "params": entry, "assigned": assigned}
+    out = {"class": name, "params": entry, "assigned": assigned}
+    if clearance:
+        out["clearance_from"] = clearance
+    return out
 
 
 #: Every key a net class may carry; a misspelt one would silently check nothing.

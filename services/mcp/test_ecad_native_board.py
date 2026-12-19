@@ -186,3 +186,87 @@ def test_kicad_only_exports_name_the_native_alternative() -> None:
     assert not r["ok"] and "ecad_to_3d" in json.dumps(r["next_actions"]), r
     g = _call(tools, "ecad_export", kind="gerber", allow_errors=True)
     assert not g["ok"] and "KiCad 10" in g["error"], g
+
+
+def test_an_import_error_says_to_reload_the_server(monkeypatch, tmp_path) -> None:
+    """#382: a long-running server mixed old and new modules after a pull and answered
+    "Check the board's closed Edge.Cuts outline" to an ImportError."""
+    import sys
+    import types
+
+    tools = _tools()
+    _poured_divider(tools)
+    # A module that no longer has the name: "cannot import name ... from ...".
+    monkeypatch.setitem(sys.modules, "services.ecad.threed",
+                        types.ModuleType("services.ecad.threed"))
+    r = _call(tools, "ecad_to_3d", path=str(tmp_path / "board.step"))
+    assert not r["ok"] and "cannot import name" in r["error"], r
+    assert r["code"] == "stale_server_code" and "Reload the MCP server" in r["hint"], r
+    assert "Edge.Cuts" not in r.get("hint", ""), r
+
+
+def test_a_board_scale_kicad_drc_reply_is_grouped_by_rule_and_part(monkeypatch) -> None:
+    """#385: 341 KB of DRC reply for 291 parts, 50 lines of "Missing connection between
+    items" without naming them, and by_rule[].nets empty."""
+    from services.mcp import ecad_pcb_tools
+
+    tools = _tools()
+    _divider_board(tools)
+
+    def item(text):
+        return {"description": text, "uuid": "u", "xy": [0, 0]}
+
+    unconnected = [{"severity": "error", "type": "unconnected_items",
+                    "description": "Missing connection between items",
+                    "items": [item(f"Pad 1 [N{i}] of R{i} on F.Cu"),
+                              item(f"Pad 2 [N{i}] of C{i % 7} on F.Cu")]}
+                   for i in range(120)]
+    silk = [{"severity": "warning", "type": "silk_overlap", "description": "Silkscreen overlap",
+             "items": [item("Line on F.Silkscreen of U1")]}] * 30
+    real_rpc = ecad_pcb_tools._rpc
+
+    def fake_rpc(method, params):
+        if method == "ecad_kicad_check":
+            return {"ok": False, "kind": "drc", "kicad_version": "10.0.9", "violations": silk,
+                    "unconnected": unconnected, "parity": [],
+                    "counts": {"error": 120, "warning": 30}}
+        return real_rpc(method, params)
+
+    monkeypatch.setattr(ecad_pcb_tools, "_rpc", fake_rpc)
+    r = _call(tools, "ecad_run_drc")
+    assert r["ok"] and r["errors"] == 120 and r["warnings"] == 30, r
+    assert len(r["violations"]) == 50 and len(r["violation_lines"]) == 50
+    assert r["findings_total"] == 150 and r["findings_omitted"] == 100
+    assert "unconnected" not in r and "parity" not in r
+    assert "Pad 1 [N0] of R0 on F.Cu" in r["violation_lines"][0], r["violation_lines"][0]
+    group = next(g for g in r["by_rule"] if g["rule"] == "unconnected_items")
+    assert group["count"] == 120 and len(group["nets"]) == 20 and group["nets_more"] == 100
+    assert group["refs"][0] == "C0 (18)" and group["refs_more"] > 0, group["refs"][:3]
+    assert len(json.dumps(r)) < 60_000
+
+
+def test_bom_and_cpl_into_one_folder_keep_both_files(tmp_path, monkeypatch) -> None:
+    """#380: both were written as <board>.csv into the folder; the second replaced the first."""
+    from services.mcp import ecad_pcb_tools
+    from services.mcp.ecad_common import OpError
+
+    tools = _tools()
+    _divider_board(tools)
+    asked: list[str] = []
+    real_rpc = ecad_pcb_tools._rpc
+
+    def fake_rpc(method, params):
+        if method == "ecad_export":  # what KiCad would be told to write; it is not installed
+            asked.append(params["path"])
+            raise OpError("kicad_unavailable", "no KiCad", {})
+        return real_rpc(method, params)
+
+    monkeypatch.setattr(ecad_pcb_tools, "_rpc", fake_rpc)
+    folder = tmp_path / "fab"
+    folder.mkdir()
+    _call(tools, "ecad_export", kind="cpl", path=str(folder))
+    _call(tools, "ecad_export", kind="bom", path=str(tmp_path / "new") + os.sep)
+    _call(tools, "ecad_export", kind="bom", path=str(tmp_path / "mine.csv"))
+    assert os.path.dirname(asked[0]) == str(folder) and asked[0].endswith("-cpl.csv"), asked
+    assert os.path.dirname(asked[1]) == str(tmp_path / "new") and asked[1].endswith("-bom.csv")
+    assert asked[2] == str(tmp_path / "mine.csv")

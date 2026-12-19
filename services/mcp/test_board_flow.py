@@ -434,6 +434,96 @@ def test_a_header_symbol_now_has_a_default_footprint_and_lands() -> None:
     assert "J1" in placed, f"the header did not reach the board: {sorted(placed)}"
 
 
+def test_a_changed_schematic_footprint_is_swapped_in_place() -> None:
+    """#386: a part whose schematic footprint changed was reported updated but kept the old
+    footprint. Sync swaps it, keeping id, position, angle, side and nets."""
+    from services.mcp.ecad_common import ecad_session
+    from services.mcp.ecad_tools import _ECAD
+
+    tools = _tools()
+    sch_id = _build_divider_schematic(tools, name="bf_swap")
+    _call(tools, "ecad_new_pcb", name="swap_board")
+    pcb_id = _ECAD["current_pcb"]
+    assert _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)["ok"]
+
+    def r1() -> dict:
+        fps = ecad_session.get_session(pcb_id).doc.get("footprints") or []
+        return next(fp for fp in fps if fp.get("ref") == "R1")
+
+    before = r1()
+    pcb = ecad_session.get_session(pcb_id)
+    ecad_session.apply_ops(pcb, pcb.revision, [
+        {"op": "pcb_edit_footprint", "id": before["id"], "pos": [31.0, 17.0], "angle": 90.0}])
+    edit = _call(tools, "ecad_edit_symbol", ref_or_id="R1",
+                 footprint="Resistor_SMD:R_0805_2012Metric", doc_id=sch_id)
+    assert edit.get("ok"), edit
+    up = _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)
+    assert up.get("ok"), up
+    assert up["footprints_swapped"] == [{"ref": "R1", "from": "Resistor_SMD:R_0603_1608Metric",
+                                         "to": "Resistor_SMD:R_0805_2012Metric"}], up
+    after = r1()
+    assert after["fpid"] == "Resistor_SMD:R_0805_2012Metric"
+    assert after["id"] == before["id"]
+    assert after["pos"] == [31.0, 17.0] and after["angle"] == 90.0
+    assert sorted(p.get("net") or "" for p in after["pads"]) == \
+        sorted(p.get("net") or "" for p in before["pads"])
+    assert after["pads"] != before["pads"]  # the 0805's pads, not the 0603's
+    refs = [fp.get("ref") for fp in ecad_session.get_session(pcb_id).doc["footprints"]]
+    assert refs.count("R1") == 1
+
+
+def test_symbol_fields_reach_the_footprint() -> None:
+    """#383 / #386: the symbol's LCSC field never reached its footprint, so KiCad's parity
+    check reported it missing on every part."""
+    from services.mcp.ecad_common import ecad_session
+    from services.mcp.ecad_tools import _ECAD
+
+    tools = _tools()
+    sch_id = _build_divider_schematic(tools, name="bf_fields")
+    assert _call(tools, "ecad_edit_symbol", ref_or_id="R1", fields={"LCSC": "C25804"},
+                 doc_id=sch_id).get("ok")
+    _call(tools, "ecad_new_pcb", name="fields_board")
+    pcb_id = _ECAD["current_pcb"]
+    assert _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)["ok"]
+
+    def r1() -> dict:
+        fps = ecad_session.get_session(pcb_id).doc.get("footprints") or []
+        return next(fp for fp in fps if fp.get("ref") == "R1")
+
+    assert r1()["fields"]["LCSC"] == "C25804"
+    # A field changed later reaches the footprint already on the board.
+    assert _call(tools, "ecad_edit_symbol", ref_or_id="R1", fields={"LCSC": "C21190"},
+                 doc_id=sch_id).get("ok")
+    up = _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)
+    assert r1()["fields"]["LCSC"] == "C21190"
+    assert "R1" in up["footprints_updated"]
+
+
+def test_a_no_connect_pin_gets_no_net_on_the_board() -> None:
+    """#372: a pin flagged no-connect came to the board on a routable net "N$6"."""
+    from services.mcp.ecad_common import ecad_session, schema
+    from services.mcp.ecad_tools import _ECAD
+
+    tools = _tools()
+    sch_id = _build_divider_schematic(tools, name="bf_nc")
+    r3 = _call(tools, "ecad_place_symbol", libid="Device:R", x=60, y=5, value="1k", ref="R3",
+               footprint="Resistor_SMD:R_0603_1608Metric", doc_id=sch_id)
+    assert r3.get("ok"), r3
+    s = ecad_session.get_session(sch_id)
+    sym = next(sy for sy in s.doc["symbols"] if sy.get("ref") == "R3")
+    pins = {str(p["number"]): p for p in s.doc["lib_cache"][sym["libid"]]["pins"]}
+    ecad_session.apply_ops(s, s.revision, [
+        {"op": "sch_add_power", "net": "GND", "pos": list(schema.pin_world(sym, pins["1"]))},
+        {"op": "sch_add_no_connect", "pos": list(schema.pin_world(sym, pins["2"]))}])
+    _call(tools, "ecad_new_pcb", name="nc_board")
+    pcb_id = _ECAD["current_pcb"]
+    assert _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)["ok"]
+    fp = next(f for f in ecad_session.get_session(pcb_id).doc["footprints"]
+              if f.get("ref") == "R3")
+    nets = {str(p.get("number")): p.get("net") for p in fp["pads"]}
+    assert nets == {"1": "GND", "2": None}, nets
+
+
 def test_synced_parts_gather_in_a_compact_cluster() -> None:
     """#371: 291 parts went on an 8-column grid 460 mm tall; #386: a re-added one went past
     the end of it, ~300 mm off the board."""

@@ -974,6 +974,8 @@ json build_netlist(const json& sch) {
     for (const auto& kv : resolved_entry_nodes)
         by_object_out[kv.first] = display_by_root.at(root_of.at(kv.second));
     for (const auto& kv : direct_object_names) by_object_out[kv.first] = kv.second;
+    // Nets that are a single pin flagged no-connect: a board gives such a pad no net (#372).
+    std::set<std::string> no_connect_nets;
     for (const json* marker : sorted_entities(sch, "no_connect")) {
         const std::string id = marker->value("id", std::string());
         const Node point = snap(marker->value("sheet", std::string()),
@@ -987,7 +989,11 @@ json build_netlist(const json& sch) {
             }
         }
         by_object_out[id] = net;
+        if (!net.empty() && nets_out.contains(net) && nets_out[net].size() <= 1)
+            no_connect_nets.insert(net);
     }
+    json no_connect_out = json::array();
+    for (const std::string& net : no_connect_nets) no_connect_out.push_back(net);
 
     json buses_out = json::object();
     for (const auto& kv : bus_catalog) {
@@ -1007,6 +1013,7 @@ json build_netlist(const json& sch) {
                 {"components", components},
                 {"net_info", net_info_out},
                 {"buses", buses_out},
+                {"no_connect_nets", no_connect_out},
                 {"warnings", warnings_out}};
 }
 
