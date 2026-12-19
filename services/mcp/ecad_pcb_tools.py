@@ -1602,6 +1602,16 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                                   if result.code == "kicad_unavailable" else
                                   "Check the board's closed Edge.Cuts outline."),
                             next_actions=["ecad_to_3d(engine='native')"])
+            if isinstance(result, ImportError) and not isinstance(result, ModuleNotFoundError):
+                # A server that outlived a pull runs old copies of the modules it had already
+                # imported next to new ones it imports now; their names no longer match (#382).
+                return _err(f"3D export failed: {type(result).__name__}: {result}",
+                            code="stale_server_code",
+                            hint="The server's loaded code is older than the files on disk "
+                                 "(the checkout changed while it ran). Reload the MCP server "
+                                 "(or restart the app) so it loads the current code, then "
+                                 "retry.",
+                            next_actions=["reload the MCP server, then ecad_to_3d()"])
             return _err(f"3D export failed: {type(result).__name__}: {result}",
                         hint="Check the output path and the board's closed Edge.Cuts outline.")
         return _dumps(result)
