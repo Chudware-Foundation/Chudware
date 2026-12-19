@@ -99,7 +99,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-sidecars
-          path: ${{ runner.temp }}/smoke-sidecars/*.exe
+          path: ${{ runner.temp }}/smoke-sidecars
           if-no-files-found: error
           retention-days: 3
 
@@ -157,21 +157,23 @@ jobs:
           FRESH: ${{ inputs.sidecars != 'released' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          $sidecars = Join-Path $env:PAYLOAD 'sidecars'
           if ($env:FRESH -eq 'true') {
-            foreach ($name in 'chudware-worker.exe', 'chudware-mcp.exe') {
-              Move-Item -LiteralPath "$env:PAYLOAD\$name" -Destination "$env:PAYLOAD\..\$name" -Force
-            }
-            Copy-Item -Path (Join-Path $env:RUNNER_TEMP 'smoke-download\*.exe') -Destination $env:PAYLOAD -Force
+            if (Test-Path -LiteralPath $sidecars) { Move-Item -LiteralPath $sidecars -Destination "$env:PAYLOAD\..\sidecars" }
+            Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'smoke-download') -Destination $sidecars -Recurse
           }
-          Get-Item "$env:PAYLOAD\chudware-worker.exe", "$env:PAYLOAD\chudware-mcp.exe" | Format-Table Name, Length, LastWriteTime
+          Get-Item "$sidecars\chudware-worker\chudware-worker.exe", "$sidecars\chudware-mcp\chudware-mcp.exe" | Format-Table FullName, Length, LastWriteTime
           python packaging/smoke_sidecars.py --payload $env:PAYLOAD
 
       - name: Restore the released sidecars
         if: always() && env.PAYLOAD != ''
+        env:
+          FRESH: ${{ inputs.sidecars != 'released' }}
         run: |
-          foreach ($name in 'chudware-worker.exe', 'chudware-mcp.exe') {
-            if (Test-Path -LiteralPath "$env:PAYLOAD\..\$name") {
-              Move-Item -LiteralPath "$env:PAYLOAD\..\$name" -Destination "$env:PAYLOAD\$name" -Force
+          if ($env:FRESH -eq 'true') {
+            Remove-Item -LiteralPath "$env:PAYLOAD\sidecars" -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath "$env:PAYLOAD\..\sidecars") {
+              Move-Item -LiteralPath "$env:PAYLOAD\..\sidecars" -Destination "$env:PAYLOAD\sidecars"
             }
           }
 

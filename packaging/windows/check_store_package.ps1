@@ -99,7 +99,7 @@ Start-Sleep -Seconds 60
 Save-Screen 'one-minute-later'
 
 # Starting is not enough: the engine must stay up, and the worker must have loaded Python from
-# the files it unpacked.
+# its folder in the package.
 $data = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\LocalCache"
 # Copy every log and crash note under the package data into $Out\<name>, keeping relative paths so
 # same-named logs (hostd*.log, worker logs) from different folders do not overwrite each other.
@@ -120,8 +120,9 @@ if (-not (Select-String -LiteralPath $engineLog -Pattern 'engine loaded' -Simple
   $failures += 'The engine log does not say that the engine loaded'
 }
 $python = Get-Process -Name 'chudware-worker' -ErrorAction SilentlyContinue |
-  Where-Object { ($path = $_.Path) -and -not $path.StartsWith($root) -and $_.Modules.ModuleName -like 'python3*.dll' }
-if (-not $python) { $failures += 'No unpacked worker is running with Python loaded' }
+  Where-Object { ($path = $_.Path) -and $path.StartsWith((Join-Path $root 'sidecars\chudware-worker\')) -and
+                 $_.Modules.ModuleName -like 'python3*.dll' }
+if (-not $python) { $failures += 'No worker is running from the package with Python loaded' }
 Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(IntPtr type, string title);'
 foreach ($name in $wanted) {
   if ([Native.Window]::FindWindowW([IntPtr]::Zero, "$name.exe - System Error") -ne [IntPtr]::Zero) {

@@ -364,7 +364,9 @@ def _finish_unpack(tool: dict[str, Any], destination: Path) -> None:
     if tool.get("vc_runtime"):
         # A clean Windows has no Visual C++ runtime. Chudware installs it beside its own
         # programs; lend it to a tool whose download does not include it.
-        for library in Path(sys.argv[0]).resolve().parent.glob("*140*.dll"):
+        from services.reentry import install_dir
+
+        for library in (install_dir() or Path(sys.argv[0]).resolve().parent).glob("*140*.dll"):
             if library.name.lower().startswith(("msvcp", "vcruntime", "vcomp", "concrt")):
                 shutil.copyfile(library, destination / library.name)
 

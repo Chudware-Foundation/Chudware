@@ -22,8 +22,8 @@ from services.installer.build_msi import wix_command, write_payload_authoring  #
 from services.installer.build_release import ISS_SCRIPT  # noqa: E402
 
 VERSION = "0.0.1"
-EXECUTABLES = ("chudware.exe", "chudware-worker.exe", "chudware-mcp.exe",
-               "chudware-uninstall-helper.exe")
+EXECUTABLES = ("chudware.exe", "sidecars/chudware-worker/chudware-worker.exe",
+               "sidecars/chudware-mcp/chudware-mcp.exe", "chudware-uninstall-helper.exe")
 OTHERS = ("payload-manifest.v1.json", "payload-manifest.v1.sig", "install.ps1")
 UNINSTALL_KEY = (r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                  r"\{6B9E2E6B-6B7B-4B7B-9B7B-AICADSETUP01}_is1")
@@ -41,6 +41,7 @@ def main() -> int:
     payload = out / "payload"
     payload.mkdir(parents=True)
     for name in EXECUTABLES:
+        (payload / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "where.exe", payload / name)
     for name in OTHERS:
         (payload / name).write_text("stub\n", encoding="utf-8")

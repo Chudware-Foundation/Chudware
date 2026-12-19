@@ -134,6 +134,21 @@ def _copy_required(source: Path | None, destination: Path, label: str) -> None:
     shutil.copy2(source, destination)
 
 
+def _copy_sidecar(program: Path | None, destination: Path, label: str) -> None:
+    """Copy a compiled sidecar's standalone folder, named by the program inside it.
+
+    packaging/windows/build_sidecars.ps1 builds ``<name>/<name>.exe`` with its Python runtime
+    and libraries beside it; the payload keeps that folder whole as ``sidecars/<name>``.
+    """
+    if (program is None or not program.is_file() or program.is_symlink()
+            or program.name != destination.name + ".exe"):
+        raise RuntimeError(f"required compiled {label} not found or unsafe: {program}")
+    for source in program.parent.rglob("*"):
+        if source.is_symlink():
+            raise RuntimeError(f"unsafe {label} symlink: {source}")
+    shutil.copytree(program.parent, destination)
+
+
 def _runtime_file_allowed(relative: Path) -> bool:
     if any(
         part in FORBIDDEN_RUNTIME_DIRS or part.endswith(".dSYM")
@@ -213,8 +228,8 @@ def stage_compiled_payload(
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     _copy_required(hostd_bin, dst / "chudware-hostd.exe", "host daemon")
-    _copy_required(worker_bin, dst / "chudware-worker.exe", "worker")
-    _copy_required(mcp_bin, dst / "chudware-mcp.exe", "MCP server")
+    _copy_sidecar(worker_bin, dst / "sidecars" / "chudware-worker", "worker")
+    _copy_sidecar(mcp_bin, dst / "sidecars" / "chudware-mcp", "MCP server")
     _copy_required(REPO / "services" / "agent" / "omp_extension.ts",
                    dst / "omp_extension.ts", "trusted OMP extension")
     _copy_required(REPO / "services" / "agent" / "prompts" / "omp_cad_system.md",

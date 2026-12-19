@@ -36,6 +36,7 @@
 #include "bootstrap.h"
 #include "core/app_state.h"  // appstateInitPersist (WASM IDBFS)
 #include "core/startup_trace.h"
+#include "core/mcp_clients.h"  // updateMovedServer
 #ifndef __EMSCRIPTEN__
 #include "core/payload_gate.h"
 #include "platform/desktop_launch.h"
@@ -860,6 +861,11 @@ int main(int argc, char** argv) {
         return rc;  // unreachable; satisfies the compiler
     };
     auto runGuiWithUpdater = [&](const char* openPath) {
+#ifdef _WIN32
+        // Settings > AI > Connect entries an earlier version wrote name a moved MCP server.
+        core::mcp::updateMovedServer(core::mcp::resolveServer(exeDir(), runtimePython(), appDir()),
+                                     exeDir(), core::mcp::homeDir());
+#endif
         const int rc = run_gui(nullptr, openPath);
         desktopUpdater.stop();  // joins the poll/download worker before hard_exit
         core::payload_gate::require();  // no exit status before the verdict

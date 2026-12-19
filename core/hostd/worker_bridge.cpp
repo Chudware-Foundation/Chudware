@@ -900,9 +900,10 @@ std::string adjacentWorkerBinary(std::string& err) {
         return {};
     }
 #ifdef _WIN32
-    constexpr const char* name = "chudware-worker.exe";
+    // A standalone folder of its own (packaging/windows/build_sidecars.ps1).
+    const auto name = std::filesystem::path("sidecars") / "chudware-worker" / "chudware-worker.exe";
 #else
-    constexpr const char* name = "chudware-worker";
+    const std::filesystem::path name = "chudware-worker";
 #endif
     std::error_code ec;
     const auto candidate = std::filesystem::weakly_canonical(
@@ -2022,13 +2023,11 @@ bool WorkerBridge::spawn(std::string& err) {
     const std::wstring laneWide(laneAscii.begin(), laneAscii.end());
     auto environment = workerEnvironment(laneWide.c_str());
     PROCESS_INFORMATION created{};
-    // Both worker launches are a launcher that re-spawns the real worker without
-    // console flags: a venv python.exe re-spawning the base interpreter (developer
-    // CHUDWARE_PYTHON), and the Nuitka onefile bootstrap re-spawning its unpacked
-    // payload (release). Under DETACHED_PROCESS that child, and every console tool
-    // it starts later, opens a visible terminal window. CREATE_NO_WINDOW gives the
-    // launcher a hidden console for the whole tree to inherit. Its conhost is the
-    // launcher's child, outside the worker's own descendant census.
+    // Under DETACHED_PROCESS every console tool the worker starts, and the base
+    // interpreter a developer venv python.exe (CHUDWARE_PYTHON) re-spawns, opens a
+    // visible terminal window. CREATE_NO_WINDOW gives the launched process a hidden
+    // console for the whole tree to inherit. Its conhost is the launcher's child,
+    // outside the worker's own descendant census.
     const DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
                         EXTENDED_STARTUPINFO_PRESENT;
     const bool launched = handlesReady && !environment.empty() &&
@@ -2465,11 +2464,17 @@ bool WorkerBridge::activityLocked(std::uint64_t& active, int timeoutMs) {
 }
 
 namespace {
-// A packaged worker is a onefile program that unpacks itself into one per-build folder on its
-// first start. Lanes starting together all unpack into that folder at once, and the losers
-// exit ("failed to open ... for writing"): the Store check's first start lost three or four
-// workers that way. So until one worker of this process has answered, a lane's start waits
-// for the one before it to answer a ping, which it can only do once unpacking is done.
+// A packaged Linux worker is a onefile program that unpacks itself into one per-build folder
+// on its first start. Lanes starting together all unpack into that folder at once, and the
+// losers exit ("failed to open ... for writing"): the Windows Store check's first start lost
+// three or four workers that way, before Windows shipped the worker as a standalone folder.
+// So until one worker of this process has answered, a lane's start waits for the one before
+// it to answer a ping, which it can only do once unpacking is done.
+#ifdef _WIN32
+constexpr bool kWorkerUnpacksOnFirstStart = false;
+#else
+constexpr bool kWorkerUnpacksOnFirstStart = true;
+#endif
 std::mutex firstWorkerMutex;
 std::atomic<bool> firstWorkerAnswered{false};
 }  // namespace
@@ -2483,7 +2488,9 @@ bool WorkerBridge::callOnce(const std::string& method, const json& params, json&
     }
     if (!running_) {
         std::unique_lock<std::mutex> first(firstWorkerMutex, std::defer_lock);
-        if (identity_.empty() && !firstWorkerAnswered.load(std::memory_order_acquire)) first.lock();
+        if (kWorkerUnpacksOnFirstStart && identity_.empty() &&
+            !firstWorkerAnswered.load(std::memory_order_acquire))
+            first.lock();
         if (!spawn(err)) return false;
         if (first.owns_lock() && !firstWorkerAnswered.load(std::memory_order_acquire)) {
             json pong;

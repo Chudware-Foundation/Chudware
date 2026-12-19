@@ -30,12 +30,24 @@ def _runtime(tmp_path: Path, *, browser: bool = True) -> Path:
     return root
 
 
+# Third-party data a standalone sidecar folder carries beside its program.
+_SIDECAR_DATA = ("python313.dll", "_ssl.pyd", "playwright/driver/package/cli.js",
+                 "jedi/third_party/typeshed/stubs/braintree/braintree/test/nonces.pyi")
+
+
 def _sidecars(tmp_path: Path) -> dict[str, Path]:
     result = {}
-    for arg in ("hostd_bin", "worker_bin", "mcp_bin", "uninstall_helper_bin"):
+    for arg in ("hostd_bin", "uninstall_helper_bin"):
         path = tmp_path / f"{arg}.exe"
         path.write_bytes(arg.encode())
         result[arg] = path
+    for arg, name in (("worker_bin", "chudware-worker"), ("mcp_bin", "chudware-mcp")):
+        folder = tmp_path / "sidecars" / name
+        for relative in _SIDECAR_DATA:
+            (folder / relative).parent.mkdir(parents=True, exist_ok=True)
+            (folder / relative).write_bytes(relative.encode())
+        result[arg] = folder / f"{name}.exe"
+        result[arg].write_bytes(arg.encode())
     return result
 
 
@@ -65,8 +77,8 @@ def test_windows_stage_and_manifest_own_complete_runtime_closure(
         "locales/en-US.pak",
         "swiftshader/vk_swiftshader.dll",
         "chudware-hostd.exe",
-        "chudware-worker.exe",
-        "chudware-mcp.exe",
+        *(f"sidecars/{name}/{relative}" for name in ("chudware-worker", "chudware-mcp")
+          for relative in (f"{name}.exe", *_SIDECAR_DATA)),
         "omp_extension.ts",
         "omp_cad_system.md",
         "chudware-uninstall-helper.exe",
@@ -84,6 +96,8 @@ def test_windows_stage_and_manifest_own_complete_runtime_closure(
     assert by_path["omp_extension.ts"]["kind"] == "resource"
     # The engine runs the geometry helper only from a manifest row of this kind.
     assert by_path["chudware-shape-build-worker.exe"]["kind"] == "worker"
+    assert by_path["sidecars/chudware-worker/chudware-worker.exe"]["kind"] == "worker"
+    assert by_path["sidecars/chudware-worker/_ssl.pyd"]["kind"] == "library"
     (dst / "omp_extension.ts").write_bytes(b"tampered extension")
     with pytest.raises(payload_manifest.PayloadManifestError, match="do not match"):
         payload_manifest.verify_manifest_payload(dst, canonical)
@@ -102,6 +116,27 @@ def test_only_signed_payload_extension_paths_allow_typescript(tmp_path: Path, ex
     other.write_text("untrusted source fixture")
     with pytest.raises(payload_manifest.PayloadManifestError, match="source/debug artifact"):
         payload_manifest.reject_forbidden_customer_files(tmp_path)
+
+
+@pytest.mark.parametrize("relative", ["services/worker_main.py", "__pycache__/x.pyc", "x.pdb"])
+def test_sidecar_folders_still_refuse_python_source_and_debug_files(
+    tmp_path: Path, relative: str
+) -> None:
+    stray = tmp_path / "sidecars" / "chudware-worker" / relative
+    stray.parent.mkdir(parents=True)
+    stray.write_text("fixture")
+    with pytest.raises(payload_manifest.PayloadManifestError, match="source/debug artifact"):
+        payload_manifest.reject_forbidden_customer_files(tmp_path)
+
+
+def test_sidecar_program_must_sit_in_its_own_named_folder(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path)
+    sidecars = _sidecars(tmp_path)
+    sidecars["worker_bin"] = sidecars["mcp_bin"]
+    dst = tmp_path / "payload"
+    dst.mkdir()
+    with pytest.raises(RuntimeError, match="compiled worker not found"):
+        build_release.stage_compiled_payload(dst, host_bin=runtime / "chudware.exe", **sidecars)
 
 
 @pytest.mark.parametrize(

@@ -134,9 +134,10 @@ RestartApplications=no
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; \
     Excludes: "chudware-worker.exe,chudware-mcp.exe,chudware-uninstall-helper.exe,payload-manifest.v1.json,payload-manifest.v1.sig,install.ps1{#AdvisorExcludes}"; \
     Flags: recursesubdirs createallsubdirs ignoreversion
-; packaging/windows/build_sidecars.ps1 creates these before the manifest is hashed.
-Source: "{#PayloadDir}\chudware-worker.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\chudware-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
+; packaging/windows/build_sidecars.ps1 creates these before the manifest is hashed. The rest of
+; each sidecar's folder comes with the recursive row.
+Source: "{#PayloadDir}\sidecars\chudware-worker\chudware-worker.exe"; DestDir: "{app}\sidecars\chudware-worker"; Flags: ignoreversion
+Source: "{#PayloadDir}\sidecars\chudware-mcp\chudware-mcp.exe"; DestDir: "{app}\sidecars\chudware-mcp"; Flags: ignoreversion
 Source: "{#PayloadDir}\chudware-uninstall-helper.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\payload-manifest.v1.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\payload-manifest.v1.sig"; DestDir: "{app}"; Flags: ignoreversion
@@ -152,6 +153,13 @@ Source: "{#PayloadDir}\{#AdvisorPackage}\clamps.json"; DestDir: "{app}\{#Advisor
 Source: "{#PayloadDir}\{#AdvisorPackage}\ood.json"; DestDir: "{app}\{#AdvisorPackage}"; Flags: ignoreversion
 #endif
 
+
+[InstallDelete]
+; Earlier releases kept each sidecar as one program beside the app. A sidecar folder is
+; replaced whole, so no file a previous version shipped is left in it.
+Type: files; Name: "{app}\chudware-worker.exe"
+Type: files; Name: "{app}\chudware-mcp.exe"
+Type: filesandordirs; Name: "{app}\sidecars"
 
 ; The same file types as services/installer/setup_file_assoc.py: .step+ opens in Chudware,
 ; and the interchange formats offer it under "Open with" without taking over their default.
@@ -182,8 +190,7 @@ Name: noupdatecheck; Description: "Do not check GitHub for new versions automati
 
 [Code]
 // First-use setup, done here so the first launch has nothing left to do: the worker
-// sidecar unpacks into its per-build cache, its service modules load (and get their
-// antivirus scan), and the copilot runtime (omp) and every helper program the features
+// sidecar's service modules load (and get their antivirus scan), and the copilot runtime (omp) and every helper program the features
 // use are installed from their official downloads, with nothing to click (AGENTS.md,
 // "Releases"). A silent install leaves the helper programs to the app's background setup:
 // the in-app updater runs this with /SILENT and waits for it. Whatever this cannot finish
@@ -206,11 +213,11 @@ begin
   if WizardSilent then
     Arguments := Arguments + ' --skip-tools';
   WizardForm.StatusLabel.Caption := 'Downloading and setting up everything Chudware needs. This can take a while on a slow connection...';
-  WizardForm.FilenameLabel.Caption := 'Unpacking the services';
+  WizardForm.FilenameLabel.Caption := 'Loading the services';
   OldStyle := WizardForm.ProgressGauge.Style;
   WizardForm.ProgressGauge.Style := npbstMarquee;
   try
-    if not ExecAndLogOutput(ExpandConstant('{app}\chudware-worker.exe'), Arguments, ExpandConstant('{app}'),
+    if not ExecAndLogOutput(ExpandConstant('{app}\sidecars\chudware-worker\chudware-worker.exe'), Arguments, ExpandConstant('{app}'),
                             SW_HIDE, ewWaitUntilTerminated, ResultCode, @ShowSetupProgress) then
       Log('First-use setup could not start: ' + SysErrorMessage(ResultCode))
     else if ResultCode <> 0 then

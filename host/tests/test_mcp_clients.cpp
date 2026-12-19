@@ -208,7 +208,8 @@ static void test_unavailable_server_refuses() {
 // pinned: without the library, modelling calls answer "the engine is not loaded".
 static void test_packaged_server_pins_daemon_and_engine() {
 #ifdef _WIN32
-    const char* names[] = {"chudware-mcp.exe", "chudware-hostd.exe", "libchudware.dll"};
+    const char* names[] = {"sidecars/chudware-mcp/chudware-mcp.exe", "chudware-hostd.exe",
+                           "libchudware.dll"};
 #elif defined(__APPLE__)
     const char* names[] = {"chudware-mcp", "chudware-hostd", "libchudware.dylib"};
 #else
@@ -216,15 +217,44 @@ static void test_packaged_server_pins_daemon_and_engine() {
 #endif
     const fs::path bin = freshHome("packaged") / "bin";
     fs::create_directories(bin);
-    for (const char* name : names) std::ofstream(bin / name) << "x";
+    for (const char* name : names) write(bin / fs::u8path(name), "x");
     const ServerSpec s = resolveServer(utf8(bin), "", "");
     CHECK(s.unavailable.empty());
-    CHECK(s.command == utf8(bin / names[0]));
+    CHECK(s.command == utf8(bin / fs::u8path(names[0])));
     CHECK(s.env.count("CHUDWARE_HOSTD_BIN") == 1);
     CHECK(s.env.count("CHUDWARE_LIBCHUDWARE") == 1);
     if (s.env.count("CHUDWARE_LIBCHUDWARE"))
         CHECK(s.env.at("CHUDWARE_LIBCHUDWARE") == utf8(bin / names[2]));
 }
+
+#ifdef _WIN32
+// An upgrade moves chudware-mcp.exe from beside the app into sidecars\chudware-mcp\. Entries
+// that started it from the old place follow it; an entry naming another server stays.
+static void test_entries_follow_the_moved_server() {
+    const fs::path home = freshHome("moved");
+    const fs::path bin = home / "app";
+    const ServerSpec old = spec(utf8(bin / "chudware-mcp.exe"));
+    const ServerSpec moved = spec(utf8(bin / "sidecars" / "chudware-mcp" / "chudware-mcp.exe"));
+    const std::string h = utf8(home);
+    fs::create_directories(home / ".codex");
+    fs::create_directories(home / ".config" / "opencode");
+    std::string err;
+    for (Client c : {Client::ClaudeCode, Client::Codex, Client::OpenCode})
+        CHECK(connect(c, old, h, err));
+    CHECK(connect(Client::Antigravity, spec("D:\\elsewhere\\chudware-mcp.exe"), h, err));
+
+    updateMovedServer(moved, utf8(bin), h);
+    for (Client c : {Client::ClaudeCode, Client::Codex, Client::OpenCode})
+        CHECK(status(c, moved, h).current);
+    CHECK(status(Client::Antigravity, spec("D:\\elsewhere\\chudware-mcp.exe"), h).current);
+
+    ServerSpec unavailable;
+    unavailable.unavailable = "Store";
+    CHECK(connect(Client::ClaudeCode, old, h, err));
+    updateMovedServer(unavailable, utf8(bin), h);
+    CHECK(status(Client::ClaudeCode, old, h).current);
+}
+#endif
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 // A Linux package is registered through its launcher, which sets the library path and the
@@ -250,6 +280,9 @@ int main() {
     test_opencode_and_antigravity_shapes();
     test_unavailable_server_refuses();
     test_packaged_server_pins_daemon_and_engine();
+#ifdef _WIN32
+    test_entries_follow_the_moved_server();
+#endif
 #if !defined(_WIN32) && !defined(__APPLE__)
     test_linux_package_registers_its_launcher();
 #endif

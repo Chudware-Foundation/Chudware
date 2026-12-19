@@ -138,16 +138,29 @@ def test_compiled_mcp_server_does_not_re_exec_itself(monkeypatch):
     assert calls == []
 
 
-@pytest.mark.parametrize("name", ["chudware-hostd.exe", "chudware-hostd"])
-def test_sidecar_names_the_installed_engine_daemon(tmp_path, monkeypatch, name):
-    """Without it the in-app agent's CAD calls failed: "cannot resolve hostd socket"."""
+def _compiled_in(monkeypatch, program_dir):
+    """Run reentry.install_dir() as a release sidecar whose program is in *program_dir*."""
     from types import SimpleNamespace
 
+    from services import reentry
+
+    monkeypatch.setitem(reentry.__dict__, "__compiled__",
+                        SimpleNamespace(containing_dir=str(program_dir)))
+
+
+# A Linux onefile program sits in the app's folder; a Windows standalone one in
+# <app>/sidecars/<name>/.
+_PROGRAM_DIRS = ["", "sidecars/chudware-worker"]
+
+
+@pytest.mark.parametrize("program_dir", _PROGRAM_DIRS)
+@pytest.mark.parametrize("name", ["chudware-hostd.exe", "chudware-hostd"])
+def test_sidecar_names_the_installed_engine_daemon(tmp_path, monkeypatch, name, program_dir):
+    """Without it the in-app agent's CAD calls failed: "cannot resolve hostd socket"."""
     from services import compiled_entry
 
     (tmp_path / name).touch()
-    monkeypatch.setitem(compiled_entry.__dict__, "__compiled__",
-                        SimpleNamespace(containing_dir=str(tmp_path)))
+    _compiled_in(monkeypatch, tmp_path / program_dir)
     # setenv first, so monkeypatch also restores what _locate_engine() writes.
     monkeypatch.setenv("CHUDWARE_HOSTD_BIN", "configured")
     compiled_entry._locate_engine()
@@ -157,16 +170,14 @@ def test_sidecar_names_the_installed_engine_daemon(tmp_path, monkeypatch, name):
     assert os.environ["CHUDWARE_HOSTD_BIN"] == str(tmp_path / name)
 
 
+@pytest.mark.parametrize("program_dir", _PROGRAM_DIRS)
 @pytest.mark.parametrize("name", ["chudware.exe", "chudware"])
-def test_sidecar_names_the_installed_app_as_browser_helper(tmp_path, monkeypatch, name):
+def test_sidecar_names_the_installed_app_as_browser_helper(tmp_path, monkeypatch, name, program_dir):
     """Without it every in-app page fetch failed with browser_helper_missing."""
-    from types import SimpleNamespace
-
     from services import compiled_entry
 
     (tmp_path / name).touch()
-    monkeypatch.setitem(compiled_entry.__dict__, "__compiled__",
-                        SimpleNamespace(containing_dir=str(tmp_path)))
+    _compiled_in(monkeypatch, tmp_path / program_dir)
     monkeypatch.setenv("CHUDWARE_BIN", "configured")
     compiled_entry._locate_engine()
     assert os.environ["CHUDWARE_BIN"] == "configured"

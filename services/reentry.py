@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 
 def module_argv(module: str) -> list[str]:
@@ -29,3 +30,17 @@ def _own_program() -> str:
     if sys.platform.startswith("linux"):
         return os.readlink("/proc/self/exe")
     return sys.executable
+
+
+def install_dir() -> Path | None:
+    """The installation a release sidecar runs from, the folder holding the app, the engine
+    library and omp_extension.ts; None when running from source.
+
+    A Windows sidecar is a standalone folder in ``<app>/sidecars/<name>``
+    (packaging/windows/build_sidecars.ps1); a Linux one is a onefile program in the app's
+    own folder, whose ``containing_dir`` Nuitka reports instead of its unpack directory.
+    """
+    if "__compiled__" not in globals():
+        return None
+    here = Path(__compiled__.containing_dir)  # noqa: F821 — defined by Nuitka
+    return here.parent.parent if here.parent.name == "sidecars" else here

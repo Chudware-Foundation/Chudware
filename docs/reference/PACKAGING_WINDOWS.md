@@ -15,14 +15,16 @@ from the same generated version header.
   (CEF files, `assets\`, `locales\`, `chudware-uninstall-helper.exe`). `release.yml` builds
   into `host\build-win`.
 - **Compiled sidecars** — `packaging/windows/build_sidecars.ps1` Nuitka-compiles
-  `chudware-worker.exe` and `chudware-mcp.exe` from `services/compiled_entry.py`, stages the
+  `chudware-worker` and `chudware-mcp` from `services/compiled_entry.py` as standalone
+  folders (`<name>\<name>.exe` with its Python runtime and libraries beside it), stages the
   trusted `omp_extension.ts`, and generates the protected prompt/role assets. It needs a
   release Python with `packaging/requirements-release.txt` installed (Nuitka, PyYAML,
   cryptography, and the runtime packages the sidecars must bundle, e.g. pycolmap/numpy) and
   host/hostd trees configured with `-DCHUDWARE_DEVELOPER_BUILD=OFF`.
 - **`services/installer/build_release.py`** — copies the GUI runtime tree (rejecting source,
-  `.pdb`, test binaries and symlinks), the required `chudware-hostd.exe`,
-  `chudware-worker.exe`, `chudware-mcp.exe`, `chudware-uninstall-helper.exe`,
+  `.pdb`, test binaries and symlinks), the required `chudware-hostd.exe`, the two sidecar
+  folders as `sidecars\chudware-worker\` and `sidecars\chudware-mcp\`,
+  `chudware-uninstall-helper.exe`,
   `install.ps1`, the repository-root `LICENSE` and `THIRD_PARTY_NOTICES.md` into
   `<out>\Chudware\`, then writes and verifies the payload manifest.
   `--prepare-signing --payload-only` emits the signing preimage; `--finalize-signing <sig>`
@@ -33,9 +35,8 @@ from the same generated version header.
   `%LOCALAPPDATA%\Programs\Chudware` as a byte-for-byte copy of the verified payload, and on
   uninstall runs the hash-checked native `chudware-uninstall-helper.exe`. It does **not** run
   `install.ps1` or any Python provisioning. After copying it runs
-  `chudware-worker.exe --module prewarm` (hidden, as the installing user) so the first launch
-  is not where the setup happens: the worker unpacks into its per-build cache, its service
-  modules load, the copilot runtime (omp) is installed at its official location
+  `sidecars\chudware-worker\chudware-worker.exe --module prewarm` (hidden, as the installing
+  user) so the first launch is not where the setup happens: the worker's service modules load, the copilot runtime (omp) is installed at its official location
   (`services/agent/omp_runtime.py` `prepare()`) and `services/installer/tool_setup.py`
   installs every helper program. It starts no new download after 45 minutes and stops after
   75; the app finishes whatever is left at its next start. A silent install (`/SILENT`, which
@@ -91,7 +92,8 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
   -HostdBinary build\windows-occt\bin\chudware-hostd.exe
 
 python -m services.installer.build_release --prepare-signing --payload-only --out dist `
-  --worker-bin $sidecars\chudware-worker.exe --mcp-bin $sidecars\chudware-mcp.exe
+  --worker-bin $sidecars\chudware-worker\chudware-worker.exe `
+  --mcp-bin $sidecars\chudware-mcp\chudware-mcp.exe
 # sign dist\payload-manifest.v1.preimage (packaging/ci_sign.py or sign_release.py), then:
 python -m services.installer.build_release --finalize-signing .\payload.sig `
   --release-public-key .\release-public.pem --out dist

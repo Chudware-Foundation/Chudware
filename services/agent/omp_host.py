@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from services import file_lock
+from services.reentry import install_dir
 from services.agent import demo_lane, omp_settings
 from services.agent.omp_bridge import BridgeError
 from services.agent.omp_questions import TurnQuestions
@@ -4561,14 +4562,9 @@ def _session_limit_from_env() -> int:
 def _payload_dir() -> Path:
     """Directory holding the installed executable and its adjacent payload files.
 
-    A Nuitka onefile build runs from its unpack directory, so ``sys.executable`` sits in
-    the extraction cache, not beside omp.exe and omp_extension.ts; ``containing_dir`` is
-    the onefile binary's own directory.
+    A release sidecar does not sit beside omp_extension.ts (services/reentry.py).
     """
-    compiled = globals().get("__compiled__")
-    if compiled is not None:
-        return Path(compiled.containing_dir)
-    return Path(sys.executable).parent
+    return install_dir() or Path(sys.executable).parent
 
 
 def _binary_identity(path: str) -> tuple | None:

@@ -21,7 +21,7 @@ param(
     # jobs while the engine builds; each takes hours on a hosted runner.
     [ValidateSet("", "chudware-worker", "chudware-mcp")]
     [string]$CompileOnly = "",
-    # Directory holding chudware-worker.exe and chudware-mcp.exe from -CompileOnly runs of
+    # Directory holding the chudware-worker and chudware-mcp folders from -CompileOnly runs of
     # this same source tree; they are staged instead of being compiled again.
     [string]$PrebuiltDir = "",
     # Release version stamped into the executables, for example 0.3.0 or 0.3.0-rc.1.
@@ -34,10 +34,11 @@ $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 $Entry = Join-Path $Root "services\compiled_entry.py"
 $ReleaseRequirements = Join-Path $Root "packaging\requirements-release.txt"
 $ProtectedAssetsOut = Join-Path $Root "host\build-win\generated\protected-assets"
-# Each sidecar unpacks once into a per-build cache directory and reuses it. Nuitka's default
-# fresh temp directory per launch is only removed on a clean exit, and MCP clients kill their
-# server, so every session leaked ~1 GB. compiled_entry.py prunes older builds' directories.
-$BuildStamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmss")
+# Each sidecar is a standalone folder, <OutputDir>\<name>\<name>.exe with its Python runtime
+# and libraries beside it, installed as <app>\sidecars\<name>. A onefile program unpacked
+# about 1.2 GB into the user's cache and checked every file of it on every start, which took
+# a minute per worker, and concurrent starts raced to rewrite the same files. Each sidecar keeps
+# its own folder because its DLLs would otherwise collide with the GUI's.
 if (-not $HostBinary) { $HostBinary = Join-Path $Root "host\build-win\bin\chudware.exe" }
 if (-not $HostdBinary) { $HostdBinary = Join-Path $Root "build\windows-occt\bin\chudware-hostd.exe" }
 
@@ -176,9 +177,8 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
     $productVersion = ($Version -split "-")[0] + ".0"
     $description = @{ "chudware-worker" = "Chudware services"; "chudware-mcp" = "Chudware MCP server" }[$Name]
     $arguments = @(
-        "-m", "nuitka", "--mode=onefile", "--remove-output",
+        "-m", "nuitka", "--mode=standalone", "--remove-output",
         "--assume-yes-for-downloads",
-        "--onefile-tempdir-spec={CACHE_DIR}/Chudware/sidecars/$Name/$BuildStamp",
         "--output-dir=$work", "--output-filename=$Name.exe",
         "--nofollow-import-to=*.tests", "--nofollow-import-to=*.test_*",
         "--product-name=Chudware", "--company-name=Chudware contributors",
@@ -195,20 +195,35 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
         Pop-Location
     }
 
-    $built = Join-Path $work "$Name.exe"
-    if (-not (Test-Path -LiteralPath $built -PathType Leaf)) {
-        throw "Nuitka did not produce $built"
+    # Nuitka names the folder after the entry script: compiled_entry.dist.
+    $dist = Join-Path $work "compiled_entry.dist"
+    if (-not (Test-Path -LiteralPath (Join-Path $dist "$Name.exe") -PathType Leaf)) {
+        throw "Nuitka did not produce $dist\$Name.exe"
     }
-    Copy-Item -LiteralPath $built -Destination (Join-Path $OutputDir "$Name.exe") -Force
+    $destination = Join-Path $OutputDir $Name
+    if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
+    Copy-Item -LiteralPath $dist -Destination $destination -Recurse
     Remove-Item -LiteralPath $work -Recurse -Force
 }
 
 function Assert-SourceFreePayload([string]$RootPath) {
     $forbiddenExtensions = @(".py", ".pyc", ".pyo", ".ts", ".tsx", ".js", ".jsx", ".map", ".pdb")
     $forbiddenDirectories = @("__pycache__", "node_modules", ".git", ".github", ".svn")
+    # A sidecar folder also holds the data files of third-party packages, such as Playwright's
+    # Node driver and jedi's typeshed stubs. Chudware's own code is compiled into the .exe, so
+    # only Python source and debug files are refused there.
+    $sidecarFolders = @($SidecarModules.Keys | ForEach-Object { (Join-Path $RootPath $_) + [IO.Path]::DirectorySeparatorChar })
     foreach ($item in (Get-ChildItem -LiteralPath $RootPath -Recurse -Force)) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "reparse point survived production staging: $($item.FullName)"
+        }
+        $inSidecar = @($sidecarFolders | Where-Object { $item.FullName.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+        if ($inSidecar) {
+            if (($item.PSIsContainer -and $item.Name -eq "__pycache__") -or
+                (-not $item.PSIsContainer -and @(".py", ".pyc", ".pyo", ".pdb") -contains $item.Extension.ToLowerInvariant())) {
+                throw "source/debug artifact survived production staging: $($item.FullName)"
+            }
+            continue
         }
         if ($item.PSIsContainer) {
             if ($forbiddenDirectories -contains $item.Name -or $item.Name.EndsWith(".dSYM", [StringComparison]::OrdinalIgnoreCase)) {
@@ -312,7 +327,7 @@ $SidecarModules = [ordered]@{ "chudware-worker" = "worker_main"; "chudware-mcp" 
 if ($CompileOnly) {
     Generate-ProtectedAssets
     Build-PythonSidecar $SidecarModules[$CompileOnly] $CompileOnly
-    Write-Host "==> compiled $CompileOnly.exe in $OutputDir"
+    Write-Host "==> compiled $CompileOnly in $OutputDir\$CompileOnly"
     exit 0
 }
 
@@ -328,10 +343,12 @@ Stage-AdvisorRuntime $Engine (Split-Path -Parent ([IO.Path]::GetFullPath($HostBi
 Generate-ProtectedAssets
 foreach ($name in $SidecarModules.Keys) {
     if ($PrebuiltDir) {
-        $prebuilt = Join-Path $PrebuiltDir "$name.exe"
-        if (-not (Test-Path -LiteralPath $prebuilt -PathType Leaf)) { throw "prebuilt sidecar missing: $prebuilt" }
-        Copy-Item -LiteralPath $prebuilt -Destination (Join-Path $OutputDir "$name.exe") -Force
-        Write-Host "==> staged prebuilt $name.exe"
+        $prebuilt = Join-Path $PrebuiltDir $name
+        if (-not (Test-Path -LiteralPath (Join-Path $prebuilt "$name.exe") -PathType Leaf)) { throw "prebuilt sidecar missing: $prebuilt\$name.exe" }
+        $destination = Join-Path $OutputDir $name
+        if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
+        Copy-Item -LiteralPath $prebuilt -Destination $destination -Recurse
+        Write-Host "==> staged prebuilt $name"
     } else {
         Build-PythonSidecar $SidecarModules[$name] $name
     }
