@@ -29,6 +29,9 @@ from services.mcp._envelopes import error_payload
 READBACK_MAX_H = 40
 READBACK_MAX_W = 120
 READBACK_MAX_FINDINGS = 8
+READBACK_MAX_NETS = 25
+# Cells of the ASCII index a mutation readback carries; render_board_ascii has all of them.
+READBACK_MAX_INDEX = 150
 READBACK_MAX_ENTITIES_NL = 24
 
 # Ops that mutate 2D sketch content inside add_features / doc_apply_ops batches.
@@ -1293,11 +1296,17 @@ def summarize_board(board: dict, findings: list[dict],
         f"Copper layers rendered: {', '.join(layers_rendered) or '(none)'}.",
     ]
     if pad_nets:
-        lines.append("Net connectivity:")
-        for net in sorted(pad_nets):
+        # The largest nets, then a count: a line per net made a 291-part board's readback
+        # most of a 273 KB reply (#370). describe_board lists them all.
+        lines.append(f"Net connectivity ({len(pad_nets)} net(s), largest first):")
+        ordered = sorted(pad_nets, key=lambda n: (-len(pad_nets[n]), n))
+        for net in ordered[:READBACK_MAX_NETS]:
             pads = pad_nets[net]
             lines.append(f"  {net}: {len(pads)} pad(s) — {', '.join(pads[:8])}"
                          + (f" … +{len(pads)-8}" if len(pads) > 8 else ""))
+        if len(ordered) > READBACK_MAX_NETS:
+            lines.append(f"  … and {len(ordered) - READBACK_MAX_NETS} more net(s) "
+                         "(describe_board lists every net)")
     else:
         lines.append("Net connectivity: no netted pads.")
 
@@ -2584,7 +2593,7 @@ def board_mutation_readback(board: dict, *, layer: Optional[str] = None,
         "height": h,
         "pitch_mm": block.get("pitch_mm"),
         "grid": block.get("grid"),
-        "index": block.get("index") or {},
+        **_capped_index(block.get("index") or {}),
         "truncated": truncated,
         "caps": {"max_h": max_h, "max_w": max_w},
         "hint": ("READ this ASCII + net_delta before the next board edit. "
@@ -2592,6 +2601,13 @@ def board_mutation_readback(board: dict, *, layer: Optional[str] = None,
                  "moves/swaps/section replaces. Call render_board_ascii before done."),
     })
     return out
+
+
+def _capped_index(index: dict) -> dict:
+    if len(index) <= READBACK_MAX_INDEX:
+        return {"index": index}
+    return {"index_omitted": len(index),
+            "index_note": f"{len(index)} indexed cells; render_board_ascii returns the index"}
 
 
 def _board_focus_crop(board: dict, fx: float, fy: float, radius: float) -> dict:
