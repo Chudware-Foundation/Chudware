@@ -1713,6 +1713,9 @@ if(CHUDWARE_WITH_OCCT)
       target_link_libraries(${target} PRIVATE
         chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
       set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+      # Each case's name and time as it ends, written at once on Windows too, so a suite
+      # killed at its timeout names the case after the last one listed.
+      target_sources(${target} PRIVATE tests/doc_test_unbuffered.cpp)
       if(target STREQUAL "test_doc_suites")
         target_sources(${target} PRIVATE tests/doc_test_main.cpp)
       else()
@@ -1727,11 +1730,11 @@ if(CHUDWARE_WITH_OCCT)
       # Preserve direct builds and the tests-<suite> dependencies.
       add_custom_target(test_${name})
       add_dependencies(test_${name} ${target})
-      add_test(NAME ${name} COMMAND ${target} "--source-file=*test_${name}.cpp" --no-colors)
+      add_test(NAME ${name} COMMAND ${target} "--source-file=*test_${name}.cpp" --no-colors --duration=true)
       # A renamed file must not silently turn into a passing empty test.
       set_tests_properties(${name} PROPERTIES FAIL_REGULAR_EXPRESSION "test cases: +0 +[|]")
     else()
-      add_test(NAME ${name} COMMAND ${target})
+      add_test(NAME ${name} COMMAND ${target} --duration=true)
     endif()
   endfunction()
 
