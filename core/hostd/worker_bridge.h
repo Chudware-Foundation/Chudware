@@ -179,6 +179,10 @@ private:
     void* childJob_ = nullptr;      // kill-on-close ownership of the entire worker tree
     // Protect handle teardown against stop() terminating an in-flight generation.
     std::mutex nativeMtx_;
+    // One overlapped ReadFile target sized to the stdout pipe's 64 KiB buffer, so a
+    // large reply drains in a few reads instead of one per 4 KiB. A member, not a
+    // stack array: a cancelled read may still complete into it.
+    std::vector<char> stdoutChunk_;
 #else
     int childStdinWr_ = -1;   // write -> child stdin
     int childStdoutRd_ = -1;  // read  <- child stdout
