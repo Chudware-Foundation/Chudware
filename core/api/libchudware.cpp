@@ -4059,10 +4059,41 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (m == "cam_library_apply") return emit(chudware::cam::cam_library_apply(params), out_json, 0);
             if (m == "cam_feeds") return emit(chudware::cam::cam_feeds(params.value("doc_id", std::string()), params), out_json, 0);
             if (m == "cam_audit") return emit(chudware::cam::cam_audit(params.value("doc_id", std::string()), params), out_json, 0);
-            if (m == "cam_save")
-                return emit(chudware::cam::cam_save(params.value("doc_id", std::string()),
-                                                 params.value("path", std::string())), out_json, 0);
-            if (m == "cam_open") return emit(chudware::cam::cam_open(params.value("path", std::string())), out_json, 0);
+            if (m == "cam_save") {
+                // The job stores its part by file (contracts/doc_ops.md §45): the file of
+                // the open part document it is bound to.
+                const std::string cam_id = params.value("doc_id", std::string());
+                std::string part_file;
+                const json part = chudware::cam::cam_tree(cam_id).value("tree", json::object())
+                                      .value("part", json::object());
+                const std::string part_doc = part.is_object() ? part.value("doc_id", std::string())
+                                                              : std::string();
+                if (!part_doc.empty())
+                    for (const json& row : chudware::doc::doc_list())
+                        if (row.is_object() && row.value("doc_id", std::string()) == part_doc &&
+                            row.contains("path") && row["path"].is_string())
+                            part_file = row["path"].get<std::string>();
+                return emit(chudware::cam::cam_save(cam_id, params.value("path", std::string()),
+                                                 part_file), out_json, 0);
+            }
+            if (m == "cam_open") {
+                json opened = chudware::cam::cam_open(params.value("path", std::string()));
+                // Rebind the job to its part when that file is open in this session.
+                const json part = opened.value("tree", json::object()).value("part", json::object());
+                if (part.is_object() && part.value("found", false) && part.contains("path") &&
+                    part["path"].is_string()) {
+                    const std::string open_id =
+                        chudware::doc::doc_find_open_by_path(part["path"].get<std::string>());
+                    if (!open_id.empty()) {
+                        json bound = part;
+                        bound["doc_id"] = open_id;
+                        bound.erase("found");
+                        opened["tree"] = chudware::cam::cam_bind_part(
+                            opened.at("doc_id").get<std::string>(), bound).at("tree");
+                    }
+                }
+                return emit(opened, out_json, 0);
+            }
             // Cross-doc dependency registry (feat(xdoc)).
             if (m == "doc_dep_register")
                 return emit(chudware::doc::doc_dep_register(

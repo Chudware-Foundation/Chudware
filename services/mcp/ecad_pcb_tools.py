@@ -11,6 +11,7 @@ import re
 import threading
 import time
 
+from services import portable_ref
 from .cad_common import coerce_json_or_repr, require_list, require_mapping
 from .ecad_common import (
     OpError,
@@ -1768,9 +1769,11 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 try:
                     boardphys = boardphys_for_kicad_step(doc, step_path)
                     source_path = os.path.realpath(session.path) if session.path else None
-                    if source_path:
-                        boardphys["board"]["source_path"] = source_path
                     sidecar_path = step_path + ".boardphys.json"
+                    if source_path:
+                        # Relative to the sidecar, so it survives a moved project (§45).
+                        boardphys["board"]["source_path"] = portable_ref.to_ref(
+                            source_path, os.path.dirname(os.path.abspath(sidecar_path)))
                     # Keep PDN heating when this board already has a sidecar.
                     pdn_path = os.path.join(
                         str(_default_out_dir(doc.get("name", "board"))), "pdn.boardphys.json")
@@ -1787,7 +1790,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                         old_source = old_board.get("source_path") if isinstance(old_board, dict) else None
                         if old_source:
                             same_board = (isinstance(old_source, str) and bool(source_path)
-                                          and os.path.realpath(old_source) == source_path)
+                                          and portable_ref.names_file(
+                                              old_source, os.path.dirname(old_path), source_path))
                         else:
                             same_board = (bool(doc.get("id")) and isinstance(old_board, dict)
                                           and old_board.get("id") == doc["id"])

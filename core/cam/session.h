@@ -87,10 +87,18 @@ json cam_feeds(const std::string& doc_id, const json& params);
 // cam_audit {doc_id, gcode?, dialect?, machine?, setup_id?} -> aicad.cam_audit/1
 json cam_audit(const std::string& doc_id, const json& params);
 
-// cam_save {doc_id, path?} -> {path}. Writes a .cam+ ZIP container.
-json cam_save(const std::string& doc_id, const std::string& path);
-// cam_open {path} -> {doc_id, revision, tree}.
+// cam_save {doc_id, path?} -> {path}. Writes a .cam+ ZIP container. `part_file` is the
+// bound part's file, when the caller knows it: the job stores it as a portable reference
+// relative to the .cam+ folder (contracts/doc_ops.md §45), not the part's session doc_id.
+json cam_save(const std::string& doc_id, const std::string& path,
+              const std::string& part_file = {});
+// cam_open {path} -> {doc_id, revision, tree}. A stored part reference is read the way
+// any OS wrote it and resolved against the .cam+ folder; tree.part.path is then the file
+// found (absolute) and tree.part has no doc_id until the caller binds an open document.
 json cam_open(const std::string& path);
+// Bind an opened job to the open document of its part ({doc_id, path, name}) without an
+// undo step or a change to save: the file reference it was opened with is unchanged.
+json cam_bind_part(const std::string& doc_id, const json& part);
 
 // Bounded ZIP reader shared by cam_open (.cam+) and the tool-library import (Fusion .tools):
 // returns the bytes of `member`, refusing oversized, bomb-like or malformed archives with an

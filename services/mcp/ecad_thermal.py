@@ -34,6 +34,7 @@ import math
 import os
 from typing import Any, Optional, Union
 
+from services import portable_ref
 from services.mcp import _envelopes, simhandoff as sh
 from services.mcp.cad_common import coerce_json_or_repr, require_mapping
 
@@ -1414,7 +1415,8 @@ def register_ecad_thermal_tools(mcp) -> None:
                     source_path = board.get("source_path")
                     if source_path is not None and source_path != "":
                         if (not isinstance(source_path, str) or not board_path
-                                or os.path.realpath(source_path) != os.path.realpath(board_path)):
+                                or not portable_ref.names_file(
+                                    source_path, os.path.dirname(path), board_path)):
                             continue
                     elif not board_id or board.get("id") != board_id:
                         continue

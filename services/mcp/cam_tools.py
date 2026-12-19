@@ -317,8 +317,9 @@ _GEOMETRY_SLOTS = ("regions", "contours", "open_paths", "points", "profile", "me
 
 
 def _job_part_doc() -> Optional[str]:
-    """The part document the current CAM job machines: its bound part, else (for a job
-    with no binding, or no job yet) the current part."""
+    """The part document the current CAM job machines: its bound part, else the part file
+    the job was saved with, opened, else (for a job with no binding, or no job yet) the
+    current part."""
     d = _CAM.get("doc_id")
     if d:
         try:
@@ -328,6 +329,15 @@ def _job_part_doc() -> Optional[str]:
         bound = part.get("doc_id") if isinstance(part, dict) else None
         if bound:
             return str(bound)
+        # A job opened from a .cam+ names its part by file (contracts/doc_ops.md §45).
+        path = part.get("path") if isinstance(part, dict) else None
+        if path and part.get("found"):
+            try:
+                opened = cb.call("doc_open", {"path": str(path), "reuse_open": True})
+                if opened.get("doc_id"):
+                    return str(opened["doc_id"])
+            except Exception:  # noqa: BLE001
+                pass
     return _CUR.get("doc_id")
 
 

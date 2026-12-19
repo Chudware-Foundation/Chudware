@@ -552,6 +552,7 @@
       "services/test_aicm_handoff.py",
       "services/test_blas_threads.py",
       "services/test_paths_alias.py",
+      "services/test_portable_ref.py",
       "services/test_tool_output_encoding.py",
       "services/test_worker_activity.py",
       "services/test_worker_stream.py",

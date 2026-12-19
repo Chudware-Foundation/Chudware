@@ -231,3 +231,12 @@ when reopened; older sidecars without `source_path` fall back to `board.id`.
 Engineering metadata resolution retains the provenance-bearing starter seeds for
 exact matching KiCad symbol IDs and explicitly equivalent KiCad footprint package
 IDs. This metadata enrichment does not replace native KiCad library geometry.
+
+## 5. Portable `board.source_path` (additive, 2026-12-19)
+
+New sidecars write `board.source_path` relative to the sidecar's own folder, with `/`
+separators, when the board and the sidecar share a folder below the filesystem root or
+drive, and absolute otherwise (doc_ops.md §45). Readers resolve it from the sidecar's folder
+in either OS's spelling, by letter case and after the project folder moved
+(`services/portable_ref.py`), then compare it with the open board file. An absolute value
+written by an older sidecar is read the same way.
