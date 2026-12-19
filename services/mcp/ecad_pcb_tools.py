@@ -1451,9 +1451,15 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                     next_actions=["ecad_run_drc()", "ecad_run_dfm()"])
         fab_dir = _fab_out_dir(session)
         stem = os.path.splitext(os.path.basename(session.path or "board.kicad_pcb"))[0]
+        own_name = stem + "-" + kind + extensions.get(kind, "")
         destination = (_resolve_out_path(path) if path else
                        fab_dir if kind in directory_kinds else
-                       os.path.join(fab_dir, stem + "-" + kind + extensions[kind]))
+                       os.path.join(fab_dir, own_name))
+        if path and kind not in directory_kinds and (
+                os.path.isdir(destination) or path.endswith(("/", os.sep))):
+            # A folder: name the file by its kind. The engine named both a BOM and a CPL
+            # <board>.csv there, so the second overwrote the first (#380).
+            destination = os.path.join(destination, own_name)
         try:
             if kind in directory_kinds:
                 os.makedirs(destination, exist_ok=True)
