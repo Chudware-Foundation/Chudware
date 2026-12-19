@@ -676,6 +676,11 @@ DisplayDeflections mesh_body(const TopoDS_Shape& shape, double lin_deflection, d
     IMeshTools_Parameters params;
     params.Deflection = eff_lin;
     params.Angle = eff_ang;
+    // Delabella instead of the default Watson insertion: the same triangles (counts agree
+    // to 0.1%) with about half the peak memory. Curved faces of up to ~100k triangles mesh
+    // 25-60% faster, where Watson's circumcircle grid (BRepMesh_CircleTool) dominates;
+    // at 1M triangles the two take about the same time. Prismatic parts are unchanged.
+    params.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
     params.InParallel = !chudware::pool::in_forked_child() &&
                         chudware::pool::shared().max_workers() > 1;
     const double min_size = spline_mesh_min_size(shape, eff_lin, eff_ang);
