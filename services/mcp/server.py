@@ -785,6 +785,8 @@ _FULL_INSTRUCTIONS = (
         "ecad_run_drc / ecad_run_dfm / ecad_run_sicheck / ecad_check_impedance / "
         "ecad_run_hostcheck / ecad_fpga_check / ecad_run_pdn; `unchecked` entries are gaps, not "
         "passes, and ecad_export refuses fabrication files while DRC or DFM has errors; "
+        "ecad_export('bom'|'cpl', opts={'format': 'jlcpcb'}) writes JLCPCB's assembly "
+        "columns (the default on a JLC fab profile); "
         "cross-sim handoffs via cad_guide('simulation').\n"
         "SEE a board with render_part(doc_id=<board>): a 2x2 grid of top, bottom, 3D iso "
         "and all-copper views (view='top'|'bottom'|'iso'|'copper' for one); no KiCad needed.\n"
