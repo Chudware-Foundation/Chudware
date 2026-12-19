@@ -91,7 +91,7 @@ legitimate case can be suppressed with a trailing `// gui-lint: allow <reason>` 
   `dt()` (clamped to 0.05 s so a stall cannot teleport a tween). No bare duration literals or
   hand-rolled smoothsteps.
 - **Frame pump.** The frame loop idles on `glfwWaitEventsTimeout(0.05)` (20 Hz floor, 4 Hz for an
-  idle window in the background: `ui::anim::idleWaitSeconds`) unless
+  idle window: `ui::anim::idleWaitSeconds`) unless
   something is busy; `app.cpp` folds `ui::anim::consumeFrameRequest()` into the busy term. The
   kit's tweens request frames and stop once settled. **Any hand-rolled animation must call
   `ui::anim::requestFrames()` every frame it moves**, or it stutters at 20 Hz once the mouse

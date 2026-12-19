@@ -89,9 +89,14 @@ double consumeAmbientWait(double maxWaitSeconds = 0.05);
 
 // The longest an idle loop may sleep when nothing has requested a frame. Every wake rebuilds and
 // presents the whole UI, so a window the user has left, with no work running, uses the cadence of
-// a hidden one. Input, events and wakeLoop() still end the wait at once.
-inline double idleWaitSeconds(bool background, bool active, double secondsSinceInput) {
-    return background && !active && secondsSinceInput > 1.0 ? 0.25 : 0.05;
+// a hidden one: after 1 s without input in the background, after 5 s in front. The first seconds
+// after input keep 50 ms for tooltip delays and eases, and so does a focused text field for its
+// caret. Input, events and wakeLoop() still end the wait at once.
+inline double idleWaitSeconds(bool background, bool active, double secondsSinceInput,
+                              bool textInput) {
+    if (active) return 0.05;
+    if (background) return secondsSinceInput > 1.0 ? 0.25 : 0.05;
+    return !textInput && secondsSinceInput > 5.0 ? 0.25 : 0.05;
 }
 void beginFrame();
 
