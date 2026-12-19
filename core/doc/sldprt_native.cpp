@@ -277,7 +277,11 @@ SolidWorksSource resolve_solidworks_source(const std::string& path, const std::s
 bool is_nx_part_file(const std::string& path) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
     char magic[8] = {};
-    return in.read(magic, sizeof magic) && std::string(magic, sizeof magic) == "SPLMSSTR";
+    if (!in.read(magic, sizeof magic)) return false;
+    const std::string m(magic, sizeof magic);
+    // NX 8+ SPLMSSTR, or the OLE2 compound file of Unigraphics and NX 1-7 (the reader checks
+    // that it holds a UG_PART stream, which other OLE2 files do not).
+    return m == "SPLMSSTR" || m == std::string("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8);
 }
 
 namespace {
@@ -442,8 +446,8 @@ void nx_save_part_from_step(const std::string& step_path, const std::string& prt
 SolidWorksSource resolve_nx_source(const std::string& path) {
     if (!is_nx_part_file(path))
         throw OpError("import_failed",
-                      "not a Siemens NX part file (no SPLMSSTR signature). A Creo/Pro/ENGINEER "
-                      ".prt is not read here: export STEP (.step) from it instead",
+                      "not a Siemens NX part file (no SPLMSSTR or OLE2 signature). A "
+                      "Creo/Pro/ENGINEER .prt is not read here: export STEP (.step) from it instead",
                       {{"path", path}, {"format", "nx"}});
     SolidWorksSource src;
     try {
@@ -474,6 +478,11 @@ SolidWorksSource resolve_nx_source(const std::string& path) {
                 for (const char* k : {"uncertaintyMM", "faces", "bodies", "surfaces"})
                     if (r["report"].contains(k)) src.provenance[k] = r["report"][k];
             if (r.contains("nx")) src.provenance["nx"] = r["nx"];
+            // An assembly copied without its component files: its own cached solids were read.
+            if (r.contains("nx") && r["nx"].contains("assembly_fallback")) {
+                src.notes.push_back("NX assembly: " + r["nx"]["assembly_fallback"].get<std::string>());
+                if (r.contains("missing") && !r["missing"].empty()) src.provenance["missing"] = r["missing"];
+            }
         }
         return src;
     } catch (const OpError& e) {

@@ -2,16 +2,19 @@
 /*
  * Chudware-local reader for Siemens NX part files (.prt), next to chudware_driver.js.
  *
- * An NX .prt is an SPLMSSTR stream archive. Its /Root/UG_PART/UG_PART stream holds the part's
- * geometry as zlib-compressed Parasolid neutral-binary transmits, the same transmit format
- * src/parasolid/xt.js reads for SolidWorks:
+ * An NX .prt (NX 8 and later) is an SPLMSSTR stream archive; older parts (Unigraphics, NX 1-7) are
+ * OLE2 compound files whose UG_PART, JT and ExternalReferences streams play the same roles. The
+ * model stream holds the part's geometry as Parasolid neutral-binary transmits, the same transmit
+ * format src/parasolid/xt.js reads for SolidWorks, zlib-compressed since NX 3 or so and stored
+ * as is before that:
  *
  *   ": TRANSMIT FILE (partition) ..."  the whole partition: every body NX keeps for the part
  *   ": TRANSMIT FILE (deltas) ..."     undo history (not read)
  *   ": TRANSMIT FILE created by ..."   plain part transmits (cached sheet/solid copies)
  *
  * The first transmit is preceded by Parasolid's plain-text header; text header + inflated
- * transmit is an ordinary .x_b. An assembly .prt holds no Parasolid data: its components are
+ * transmit is an ordinary .x_b. Parts saved before NX kept a partition store keep each body as
+ * a part transmit of its own, so with no partition every distinct solid part transmit is read. An assembly .prt holds no Parasolid data: its components are
  * other .prt files named in /Root/UG_PART/ExternalReferences (an EXTREFSTREAM), placed by
  * 4x4 frames inside UG_PART. NX's lightweight display data (/Root/FastLoad/JT) gives each
  * shown body's surface area, which is used here as an independent check on what was read.
@@ -21,6 +24,7 @@
  */
 const fs = require('fs');
 const zlib = require('zlib');
+const ole = require('./src/container/ole');
 
 const MAX_INFLATE = 512 * 1024 * 1024;
 const MAGIC = Buffer.from('SPLMSSTR', 'latin1');
@@ -41,13 +45,31 @@ const GENERIC_HEADER = (sch) => Buffer.from(
 // Parasolid BODY.body_type: 1 solid, 2 wire, 3 sheet, 4 acorn (points), 6 general.
 const SOLID = 1, SHEET = 3;
 
+const OLE_MAGIC = Buffer.from('d0cf11e0a1b11ae1', 'hex');
+// Older parts' OLE2 stream names, mapped onto the SPLMSSTR names the rest of this file uses.
+const OLE_NAMES = { UG_PART, JT: FASTLOAD_JT, ExternalReferences: EXTREFS };
+
 function isNX(bytes) {
   return bytes.length >= 8 && bytes.subarray(0, 8).equals(MAGIC);
 }
 
+// The streams of an OLE2 part (UG NX 1-7), under their SPLMSSTR names.
+function oleDirectory(bytes) {
+  const c = ole.read(bytes), out = {};
+  for (const e of c.entries) {
+    if (e.type !== 2 || !OLE_NAMES[e.name] || out[OLE_NAMES[e.name]]) continue;
+    out[OLE_NAMES[e.name]] = Buffer.from(c.stream(e));
+  }
+  if (!out[UG_PART])
+    throw Error('not an NX part file: an OLE2 file without a UG_PART stream (a Creo/Pro/ENGINEER or ' +
+      'other .prt is not read here)');
+  return out;
+}
+
 // The stream directory: u32le name length, "/Root/..." name, u64le offset, u64le length.
 function directory(bytes) {
-  if (!isNX(bytes)) throw Error('not an NX part file (no SPLMSSTR signature)');
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(OLE_MAGIC)) return oleDirectory(bytes);
+  if (!isNX(bytes)) throw Error('not an NX part file (no SPLMSSTR or OLE2 signature)');
   let pos = bytes.indexOf('/Root/', 0, 'latin1') - 4;
   if (pos < 8) throw Error('NX part file has no stream directory');
   const out = {};
@@ -83,22 +105,47 @@ function* zlibStreams(blob) {
   }
 }
 
+const isTransmit = p => p.length >= 7 && p[0] === 0x50 && p[1] === 0x53 && p[2] === 0 && p[3] === 0 && p[4] === 0;
+
+// A transmit stored uncompressed has no length of its own: it ends two bytes after its terminator
+// node, so it is parsed once to find that end (xt reports the content past it as trailing).
+function storedTransmit(ug, at, xt) {
+  const p = ug.subarray(at);
+  const r = xt.parse(p, true);
+  const m = /^trailing content at (\d+)$/.exec(r.error || '');
+  if (!r.terminated || !m) return r.error ? null : p;
+  for (const end of [Number(m[1]) + 2, Number(m[1])])
+    if (end <= p.length && !xt.parse(p.subarray(0, end), true).error) return p.subarray(0, end);
+  return null;
+}
+
 // The Parasolid transmits in UG_PART: {kind, title, schema, data} with data a complete .x_b.
 function transmits(ug) {
-  let own = null;
+  let own = null, stored = false;
   const hs = ug.indexOf(PS_HEADER);
   if (hs >= 0) {
     const end = ug.indexOf('**END_OF_HEADER', hs, 'latin1');
     const nl = end >= 0 ? ug.indexOf(0x0a, end) : -1;
     if (nl < 0) throw Error('NX part: Parasolid text header is not terminated');
     own = ug.subarray(hs, nl + 1);
-    if (!ug.subarray(nl + 1, nl + 6).includes(0x78))
-      throw Error('NX part: the data after the Parasolid header is not zlib (the model data may be encrypted)');
+    // Unigraphics and early NX store transmits as is ("PS\0\0"), later ones zlib-compressed.
+    stored = isTransmit(ug.subarray(nl + 1, nl + 8));
+    if (!stored && !ug.subarray(nl + 1, nl + 6).includes(0x78))
+      throw Error('NX part: the data after the Parasolid header is neither a transmit nor zlib (the model data may be encrypted)');
+  }
+  const payloads = [];
+  if (stored) {
+    const xt = require('./src/parasolid/xt');
+    for (let at = ug.indexOf('PS\0\0\0', 0, 'latin1'); at >= 0; at = ug.indexOf('PS\0\0\0', at + 1, 'latin1')) {
+      const p = storedTransmit(ug, at, xt);
+      if (p) { payloads.push(p); at += p.length - 1; }
+    }
+  } else {
+    for (const z of zlibStreams(ug)) payloads.push(z.payload);
   }
   const out = [];
-  for (const z of zlibStreams(ug)) {
-    const p = z.payload;
-    if (p.length < 7 || p[0] !== 0x50 || p[1] !== 0x53 || p[2] !== 0 || p[3] !== 0 || p[4] !== 0) continue;
+  for (const p of payloads) {
+    if (!isTransmit(p)) continue;
     const tl = p[5], title = p.toString('latin1', 6, 6 + tl);
     const kl = p.length >= 10 + tl ? p.readUInt32BE(6 + tl) : 0;
     const schema = kl > 0 && kl < 128 ? p.toString('latin1', 10 + tl, 10 + tl + kl) : '';
@@ -143,11 +190,79 @@ function bodyCensus(parsed) {
   }));
 }
 
+// The vertex box of each body (to 0.1 um) with its type and face count: two part transmits with
+// the same signature hold the same body.
+function signatures(parsed) {
+  const by = new Map(parsed.nodes.map(n => [n.index, n]));
+  const shellBody = new Map(parsed.nodes.filter(n => n.type === 13).map(n => [n.index, n.values.body]));
+  const faceBody = new Map(parsed.nodes.filter(n => n.type === 14).map(f =>
+    [f.index, shellBody.get(f.values.shell) ?? shellBody.get(f.values.front_shell)]));
+  const loopBody = new Map(parsed.nodes.filter(n => n.type === 15).map(l => [l.index, faceBody.get(l.values.face)]));
+  const box = new Map();
+  for (const fin of parsed.nodes.filter(n => n.type === 17)) {
+    const b = loopBody.get(fin.values.loop), v = by.get(fin.values.vertex), pt = v && by.get(v.values.point);
+    if (b === undefined || !pt || !pt.values.pvec) continue;
+    if (!box.has(b)) box.set(b, [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+    const q = box.get(b);
+    for (let k = 0; k < 3; k++) { q[k] = Math.min(q[k], pt.values.pvec[k]); q[k + 3] = Math.max(q[k + 3], pt.values.pvec[k]); }
+  }
+  return new Map(bodyCensus(parsed).map(b => [b.index,
+    [b.type, b.faces, (box.get(b.index) || []).map(x => Math.round(x * 1e7)).join(',')].join('|')]));
+}
+
+// Several parse results as one, as src/parasolid/partition.js merges SolidWorks LocalBodies:
+// each later one's node indices, pointers and node_ids move past the previous maximum.
+function merge(parts) {
+  const out = { ...parts[0], nodes: [...parts[0].nodes], unresolved: [...parts[0].unresolved] };
+  for (const q of parts.slice(1)) {
+    const off = out.nodes.reduce((m, n) => Math.max(m, n.index), 0), sh = i => (i ? i + off : i);
+    const idOff = out.nodes.reduce((m, n) => Math.max(m,
+      typeof n.values.node_id === 'number' ? n.values.node_id : 0,
+      typeof n.values.highest_node_id === 'number' ? n.values.highest_node_id : 0), 0);
+    for (const n of q.nodes) {
+      const values = { ...n.values };
+      if (typeof values.node_id === 'number') values.node_id += idOff;
+      if (typeof values.highest_node_id === 'number') values.highest_node_id += idOff;
+      for (const f of new Set(n.pointers.map(p => p.field)))
+        values[f] = Array.isArray(values[f]) ? values[f].map(sh) : sh(values[f]);
+      out.nodes.push({ ...n, index: n.index + off, values, pointers: n.pointers.map(p => ({ ...p, target: p.target + off })) });
+    }
+    out.unresolved.push(...q.unresolved.map(u => ({ ...u, from: u.from + off, target: u.target + off })));
+  }
+  return out;
+}
+
+// A part with no partition transmit (Unigraphics and early NX) keeps each body as a part transmit
+// of its own: every distinct solid of them, as one parse result. null when there are none.
+function partTransmitSolids(list, xt, tried) {
+  const parts = [], kept = [], seen = new Set();
+  for (const t of list.filter(t => t.kind === 'part')) {
+    const parsed = xt.parse(t.data, true);
+    if (parsed.error) { tried.push('part: ' + parsed.error); continue; }
+    const sig = signatures(parsed);
+    const keep = bodyCensus(parsed).filter(b => b.type === SOLID && b.faces > 0 && !seen.has(sig.get(b.index)));
+    if (!keep.length) continue;
+    keep.forEach(b => seen.add(sig.get(b.index)));
+    const ids = new Set(keep.map(b => b.index));
+    parts.push({ ...parsed, nodes: parsed.nodes.filter(n => n.type !== 12 || ids.has(n.index)) });
+    kept.push(...keep);
+  }
+  if (parts.length < 2) return null;
+  const parsed = merge(parts);
+  const census = bodyCensus(parsed);
+  return { transmit: { kind: 'part', title: parts.length + ' part transmits' }, parsed, census, keep: census, solid: true };
+}
+
 // Pick the transmit to convert and the bodies to keep. NX keeps every body of the part in its
 // partition, the finished solids among them; part transmits are cached copies (often sheets).
-// Solids are preferred; a part that holds only sheets (a surface model) keeps its sheets.
+// Without a partition, the part transmits are the bodies (partTransmitSolids). Solids are
+// preferred; a part that holds only sheets (a surface model) keeps its sheets.
 function selectBodies(list, xt, opts = {}) {
   const tried = [];
+  if (!list.some(t => t.kind === 'partition')) {
+    const all = partTransmitSolids(list, xt, tried);
+    if (all) return all;
+  }
   const order = [...list.filter(t => t.kind === 'partition'), ...list.filter(t => t.kind === 'part')];
   let best = null;
   for (const t of order) {

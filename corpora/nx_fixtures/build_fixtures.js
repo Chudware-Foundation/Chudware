@@ -8,6 +8,10 @@
  * Each fixture is a minimal SPLMSSTR container holding only the streams the reader uses, copied
  * byte for byte from the NIST file: the Parasolid text header and one compressed transmit for a
  * part, the external-reference stream and the placement frames for the assembly.
+ *
+ * "legacy two bodies.prt" lays NIST transmits out the way Unigraphics and NX 1-7 parts do: an OLE2
+ * compound file whose UG_PART stream holds the text header and then the part transmits of two
+ * bodies (the hex nut and the flat-head screw) stored uncompressed, with no partition.
  */
 const fs = require('fs');
 const path = require('path');
@@ -31,6 +35,52 @@ function container(streams) {
     offset += streams[n].length;
   }
   return Buffer.concat([Buffer.from('SPLMSSTR\0\0\0\0\0\0\0\0', 'latin1'), ...dir, ...data]);
+}
+
+// A minimal OLE2 compound file (version 3, 512-byte sectors) with one stream, `name`, of at least
+// 4096 bytes (so it lives in the FAT, not the mini stream): header, data, FAT, directory.
+function ole2(name, data) {
+  const SS = 512, END = 0xfffffffe, FREE = 0xffffffff, FATSECT = 0xfffffffd;
+  if (data.length < 4096) data = Buffer.concat([data, Buffer.alloc(4096 - data.length)]);
+  const nData = Math.ceil(data.length / SS);
+  let nFat = 1;
+  while ((nData + nFat + 1) > nFat * (SS / 4)) nFat++;
+  const fatStart = nData, dirStart = nData + nFat, total = nData + nFat + 1;
+  const fat = Buffer.alloc(nFat * SS, 0xff);
+  for (let i = 0; i < nData; i++) fat.writeUInt32LE(i === nData - 1 ? END : i + 1, 4 * i);
+  for (let i = 0; i < nFat; i++) fat.writeUInt32LE(FATSECT, 4 * (fatStart + i));
+  fat.writeUInt32LE(END, 4 * dirStart);
+  const dir = Buffer.alloc(SS);
+  const entry = (k, label, type, child, start, size) => {
+    const o = 128 * k, n = Buffer.from(label + '\0', 'utf16le');
+    n.copy(dir, o);
+    dir.writeUInt16LE(n.length, o + 64);
+    dir[o + 66] = type; dir[o + 67] = 1;  // black
+    dir.writeUInt32LE(FREE, o + 68); dir.writeUInt32LE(FREE, o + 72); dir.writeUInt32LE(child, o + 76);
+    dir.writeUInt32LE(start, o + 116); dir.writeUInt32LE(size, o + 120);
+  };
+  entry(0, 'Root Entry', 5, 1, END, 0);
+  entry(1, name, 2, FREE, 0, data.length);
+  const h = Buffer.alloc(SS);
+  Buffer.from('d0cf11e0a1b11ae1', 'hex').copy(h, 0);
+  h.writeUInt16LE(0x3e, 24); h.writeUInt16LE(3, 26); h.writeUInt16LE(0xfffe, 28);
+  h.writeUInt16LE(9, 30); h.writeUInt16LE(6, 32);
+  h.writeUInt32LE(nFat, 44); h.writeUInt32LE(dirStart, 48); h.writeUInt32LE(4096, 56);
+  h.writeUInt32LE(END, 60); h.writeUInt32LE(0, 64); h.writeUInt32LE(END, 68); h.writeUInt32LE(0, 72);
+  for (let i = 0; i < 109; i++) h.writeUInt32LE(i < nFat ? fatStart + i : FREE, 76 + 4 * i);
+  const body = Buffer.alloc(nData * SS);
+  data.copy(body);
+  if (total !== nData + nFat + 1) throw Error('sector count');
+  return Buffer.concat([h, body, fat, dir]);
+}
+
+// The text header and the inflated part transmit of an NIST part, for the legacy layout.
+function storedPart(file) {
+  const ug = nx.directory(fs.readFileSync(file))[nx.UG_PART];
+  const t = nx.transmits(ug).find(x => x.kind === 'part');
+  if (!t) throw Error('no part transmit in ' + file);
+  const ps = t.data.indexOf('PS\0\0\0', 0, 'latin1');
+  return { header: t.data.subarray(0, ps), transmit: t.data.subarray(ps) };
 }
 
 // The text header plus the first compressed transmit whose title contains `kind`.
@@ -60,4 +110,8 @@ const asm = nx.directory(fs.readFileSync(path.join(src, 'NIST mtc crada assembly
 const frames = nx.placements(asm[nx.UG_PART]).map(f => asm[nx.UG_PART].subarray(f.at, f.end));
 fs.writeFileSync(path.join(out, 'NIST mtc crada assembly.prt'),
   container({ [nx.UG_PART]: Buffer.concat(frames), '/Root/UG_PART/ExternalReferences': asm['/Root/UG_PART/ExternalReferences'] }));
-console.log('wrote 3 fixtures to', out);
+const nut = storedPart(path.join(src, '90591A141 HEX NUT.prt'));
+const screw = storedPart(path.join(src, '91304A112 FHSCS.prt'));
+fs.writeFileSync(path.join(out, 'legacy two bodies.prt'),
+  ole2('UG_PART', Buffer.concat([nut.header, nut.transmit, Buffer.alloc(16), screw.transmit, Buffer.alloc(16)])));
+console.log('wrote 4 fixtures to', out);

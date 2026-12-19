@@ -820,8 +820,8 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         (`feature_recovery.match_pct` >= 99.9, `feature_source="recognized"`), else the exact
         body stays current and `feature_recovery` names the rebuilt doc, what it missed and why
         the SolidWorks tree was not used.
-        SIEMENS NX (.prt): read without NX. A part imports its own Parasolid bodies as exact
-        B-rep (`import_fidelity="exact_native_brep"`, provenance in `nx_source`: which transmit,
+        SIEMENS NX (.prt, any release from Unigraphics on): read without NX. A part imports its
+        own Parasolid bodies as exact B-rep (`import_fidelity="exact_native_brep"`, provenance in `nx_source`: which transmit,
         bodies kept, surface census, `uncertaintyMM`); with `resolve_features=True` Recon then
         recognizes an editable feature tree exactly as for a native SolidWorks part
         (`feature_recovery`). An NX assembly imports its components from the .prt files beside

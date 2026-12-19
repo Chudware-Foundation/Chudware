@@ -2,7 +2,8 @@ SIEMENS NX interop: open NX parts and assemblies without NX; send parts back as 
 NX is installed on this machine.
 
 IMPORT `import_part(path)` (.prt). Lanes, best first:
-1. Native NX reader (no NX needed): the part's own Parasolid bodies are read from the .prt
+1. Native NX reader (no NX needed, any release from Unigraphics on: NX 8+ SPLMSSTR and the
+   older OLE2 parts): the part's own Parasolid bodies are read from the .prt
    (`import_fidelity="exact_native_brep"`, `nx_source.reader="native NX reader"`). Solids
    come from the part's partition; sheet bodies only when the part has no solid.
    `nx_source.nx.display_areas_mm2` is NX's saved display (JT) area, a cross-check on the
@@ -13,7 +14,8 @@ IMPORT `import_part(path)` (.prt). Lanes, best first:
    loaded from the assembly's folder (then from the folder NX recorded), placed at its NX
    position (nested sub-assemblies compose). `nx_source.components` lists them,
    `nx_source.missing` names children not found beside it (copy them next to the assembly
-   and import again). `nx_source.units_assumed="mm"`: the assembly unit is not read, so an
+   and import again; with none found, the solids cached in the assembly file come in, with a
+   warning). `nx_source.units_assumed="mm"`: the assembly unit is not read, so an
    inch assembly comes in 25.4x small. Constraints are not converted.
 3. NX installed (run_journal found via `CHUDWARE_NX_RUN_JOURNAL`, `UGII_BASE_DIR` or the
    Siemens install folder): when the native reader refuses a part, NX exports AP242 STEP

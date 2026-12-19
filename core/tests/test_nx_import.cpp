@@ -79,6 +79,21 @@ TEST_CASE("an NX part stored only as a part transmit imports") {
     CHECK(volume(bodies[0].second) == doctest::Approx(102.348).epsilon(1e-5));
 }
 
+TEST_CASE("a Unigraphics / NX 1-7 part (OLE2, stored transmits, no partition) imports every body") {
+    // OLE2 compound file whose UG_PART stream holds two uncompressed part transmits: each is a
+    // body of its own (the hex nut and the flat-head screw), and both are read.
+    const std::string legacy = fixture("legacy two bodies.prt").u8string();
+    CHECK(is_nx_part_file(legacy));
+    if (!native_lane()) return;
+    const SolidWorksSource src = resolve_nx_source(legacy);
+    CHECK(src.fidelity == "exact_native_brep");
+    const auto bodies = import_bodies(src.path, src.format);
+    REQUIRE(bodies.size() == 2);
+    double total = 0.0;
+    for (const auto& [name, shape] : bodies) total += volume(shape);
+    CHECK(total == doctest::Approx(102.348 + 141.398).epsilon(1e-5));
+}
+
 TEST_CASE("an NX assembly places its components and names the missing ones") {
     if (!native_lane()) return;
     // The fixture ships two of the assembly's eight component parts: its ten nuts and the window

@@ -257,9 +257,16 @@ async function nxConvert(input, output) {
     if (components[i].entry.error) components.splice(i, 1);
     else delete components[i].entry;
   }
-  if (!components.length)
-    throw Error('NX assembly: no component part could be read (' +
-      [...[...missing].map(m => m + ': file not found'), ...failed.map(f => f.part + ': ' + f.error)].join('; ') + ')');
+  if (!components.length) {
+    const why = [...[...missing].map(m => m + ': file not found'), ...failed.map(f => f.part + ': ' + f.error)].join('; ');
+    // An assembly copied without its component files still carries the solids NX cached in it
+    // (linked and displayed bodies, in place): those, rather than nothing, with what was missing.
+    let own = null;
+    try { own = nxPart(files, output, nx, xt, stepExport); } catch (_) { /* no solids of its own */ }
+    if (!own) throw Error('NX assembly: no component part could be read (' + why + ')');
+    own.nx.assembly_fallback = 'no component part could be read (' + why + '); these are the bodies the assembly file itself holds';
+    return Object.assign({ ok: true, step: output, format: 'nx_prt', missing: [...missing], failed }, own);
+  }
   return { ok: true, format: 'nx_assembly', units_assumed: 'mm', components, missing: [...missing], failed };
 }
 

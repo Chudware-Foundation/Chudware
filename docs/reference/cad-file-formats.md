@@ -305,7 +305,8 @@ solid, which SolidWorks itself writes as STEP and the component placement turns 
 
 **Import** (`doc_import_file`, File > Open, Insert Component, `import_part`; lanes in
 `resolve_nx_source`, `core/doc/sldprt_native.cpp`). A `.prt` is first checked for NX's
-`SPLMSSTR` container; Creo/Pro/ENGINEER `.prt` files are refused with that reason.
+container: `SPLMSSTR` (NX 8 and later) or the OLE2 compound file of Unigraphics and NX 1-7,
+which must hold a `UG_PART` stream. Creo/Pro/ENGINEER `.prt` files are refused with that reason.
 
 | Source | Lanes, best first | Fidelity |
 |--------|-------------------|----------|
@@ -313,23 +314,28 @@ solid, which SolidWorks itself writes as STEP and the component placement turns 
 | NX assembly `.prt` | native read of the component list and placements; each child `.prt` (assembly folder first, then the folder NX recorded) read natively and placed; nested sub-assemblies compose | assembly bodies, `nx_source.components` |
 
 The native reader is `extern/sldprt/chudware_nx.js` (Chudware's own), run by the same driver and
-JavaScript runtime as the SolidWorks reader. The `UG_PART` stream holds zlib-compressed Parasolid
-transmits: the `(partition)` transmit carries every body, plain part transmits carry one, and
-`(deltas)` is undo history. Solids from the partition are preferred, then part transmits; sheet
-bodies come in only when a part has no solid. The `FastLoad/JT` display areas are reported as a
+JavaScript runtime as the SolidWorks reader. The `UG_PART` stream holds Parasolid transmits,
+zlib-compressed in NX 3 and later and stored uncompressed before that: the `(partition)` transmit
+carries every body, plain part transmits carry one, and `(deltas)` is undo history. Solids from
+the partition are preferred, then part transmits; a part with no partition (Unigraphics, early
+NX) keeps each body as a part transmit of its own, so every distinct solid among them is read.
+Sheet bodies come in only when a part has no solid. The `FastLoad/JT` display areas are reported as a
 cross-check (`nx_source.nx.display_areas_mm2`). Exact STEP is written at 0.001 mm and retried at
 0.01 mm (NX's default distance tolerance) for blends the fitter cannot hold tighter;
 `nx_source.uncertaintyMM` says which. An assembly's `ExternalReferences` stream names the child
 parts and the `UG_PART` placement frames hold each occurrence's rotation and translation. The
 assembly unit is not decoded: translations are read as millimetres (`units_assumed`). Distinct
 child parts convert in parallel driver processes. Children not found are listed in
-`nx_source.missing`; NX constraints, feature history and PMI are not read (Recon recognizes an
+`nx_source.missing`. An assembly none of whose component files are found imports the solids NX
+cached in the assembly file itself, in place, with a warning naming the missing parts. NX
+constraints, feature history and PMI are not read (Recon recognizes an
 editable tree for a part).
 
 The format notes came from public reverse-engineering work, with none of its code used:
 [nx2parasolid](https://github.com/Hat000/nx2parasolid) (MIT) and the cadmpeg format notes
 (CC BY 4.0). Verified against the NIST CAD models (NX 1980 and SolidWorks copies of the
-same test cases agree in volume and area); the CTC-02 ring blend, whose spine is degenerate,
+same test cases agree in volume and area) and public NX parts saved from Unigraphics 18 (2002)
+through NX 2306; the CTC-02 ring blend, whose spine is degenerate,
 is not readable natively and needs the NX lane.
 
 **NX lane and export.** `run_journal` is found through `CHUDWARE_NX_RUN_JOURNAL`, then
