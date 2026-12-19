@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import difflib
 import re
+import time
+from collections import OrderedDict
 from typing import Annotated, Any, Optional
 
 from mcp.server.fastmcp import FastMCP
@@ -65,6 +67,53 @@ from services.research.eng_calc import formulas as _legacy_formulas
 # var_kw=True and passes the real call through untouched.  FastMCP then hands the body
 # ``{"kwargs": None}``, which _extras() strips.
 _Extra = Annotated[Any, Field(default=None)]
+
+
+# Characters of fetched text one reply carries: under the 60 KB reply cap with the envelope.
+_PAGE_CHARS = 40000
+
+
+def _page_content(result: dict, offset: int, limit: int, find: str) -> dict:
+    """One part of a fetched page's ``content``: ``limit`` characters from ``offset``, or from
+    the first match of ``find`` at or after it. The reply cap cut an 83 KB datasheet at 60 KB
+    and told the caller to page with parameters the tool did not have (#368)."""
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, str):
+        return result
+    start = max(int(offset or 0), 0)
+    limit = max(1, min(int(limit or _PAGE_CHARS), _PAGE_CHARS))
+    out = dict(result)
+    if find:
+        hit = content.lower().find(find.lower(), start)
+        if hit < 0:
+            out["find_missing"] = f"{find!r} does not occur at or after offset {start}"
+        else:
+            start = hit
+    end = min(start + limit, len(content))
+    out.update(content=content[start:end], content_chars=len(content), offset=start)
+    if end < len(content):
+        out["next_offset"] = end
+    return out
+
+
+# Datasheets extracted lately, so reading the next part does not download and extract the
+# PDF again: (source, tier) -> (time, result). research.fetch_page has a cache of its own.
+_DATASHEETS: "OrderedDict[tuple, tuple]" = OrderedDict()
+_DATASHEET_KEEP_S = 900
+
+
+def _datasheet(source: str, tier: str) -> dict:
+    key = (source, tier)
+    hit = _DATASHEETS.get(key)
+    if hit and time.monotonic() - hit[0] < _DATASHEET_KEEP_S:
+        _DATASHEETS.move_to_end(key)
+        return dict(hit[1])
+    result = research.datasheet_fetch(source, tier=tier)
+    if isinstance(result, dict) and isinstance(result.get("content"), str):
+        _DATASHEETS[key] = (time.monotonic(), result)
+        while len(_DATASHEETS) > 4:
+            _DATASHEETS.popitem(last=False)
+    return result
 
 
 def _extras(supplied: dict) -> dict:
@@ -1070,7 +1119,8 @@ def register_research_tools(mcp: FastMCP) -> None:
             return _err(e)
 
     @mcp.tool()
-    def research_fetch_page(url: str, tier: str = "datasheet") -> str:
+    def research_fetch_page(url: str, tier: str = "datasheet", offset: int = 0,
+                            limit: int = _PAGE_CHARS, find: str = "") -> str:
         """Fetch a page and return clean readability->markdown `content` with provenance.
 
         Caches per-user locally (keyed by URL) with tiered freshness — `tier` is one of
@@ -1078,9 +1128,13 @@ def register_research_tools(mcp: FastMCP) -> None:
         the fact changes. `fetched_ts` and `cached` are always surfaced. Offline mode
         serves the cache only (`confidence:"offline"`) or `{ok:false, reason:"offline"}`
         on a miss. Quote the returned `content` verbatim for any factual claim.
+
+        A long page comes in parts: `content` holds `limit` characters from `offset`, and
+        `next_offset` is where the next part starts. `find` starts the part at the first
+        match of that text at or after `offset` (case ignored), e.g. find="Pin Functions".
         """
         try:
-            return _dumps(research.fetch_page(url, tier=tier))
+            return _dumps(_page_content(research.fetch_page(url, tier=tier), offset, limit, find))
         except Exception as e:  # noqa: BLE001
             return _err(e)
 
@@ -1351,15 +1405,21 @@ def register_research_tools(mcp: FastMCP) -> None:
             return _err(e)
 
     @mcp.tool()
-    def research_datasheet_fetch(source: str, tier: str = "datasheet") -> str:
+    def research_datasheet_fetch(source: str, tier: str = "datasheet", offset: int = 0,
+                                 limit: int = _PAGE_CHARS, find: str = "") -> str:
         """Extract a datasheet PDF (local path or http(s) URL) to markdown with provenance.
 
         Uses only the MIT-licensed `pdfminer.six` extractor (AGPL PyMuPDF is excluded); if
         that optional dependency is absent it degrades (`{ok:false, reason:"no_pdf_tool"}`).
         Returns clean `content` markdown you should quote verbatim for any factual claim.
+
+        A datasheet comes in parts: `content` holds `limit` characters from `offset`, and
+        `next_offset` is where the next part starts (`content_chars` is the whole length).
+        `find` starts the part at the first match of that text at or after `offset` (case
+        ignored), e.g. find="Electrical Characteristics". Later parts come from the cache.
         """
         try:
-            return _dumps(research.datasheet_fetch(source, tier=tier))
+            return _dumps(_page_content(_datasheet(source, tier), offset, limit, find))
         except Exception as e:  # noqa: BLE001
             return _err(e)
 

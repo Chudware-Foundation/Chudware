@@ -283,8 +283,25 @@ class _SessionFacade:
         """Open a KiCad file, reusing a registered session for the same bound path."""
         target = _ecad_input_path(path)
         for session in self.iter_sessions():
-            if session.path and os.path.realpath(session.path) == os.path.realpath(target):
-                return self.get_session(session.doc_id)
+            if not (session.path and os.path.realpath(session.path) == os.path.realpath(target)):
+                continue
+            try:
+                s = self.get_session(session.doc_id)
+            except OpError as e:
+                if e.code != "unknown_doc":
+                    raise
+                # The engine restarted and forgot it: open the file afresh rather than answer
+                # with an id the caller never passed (#373).
+                self._by_id.pop(session.doc_id, None)
+                break
+            s.warnings = []
+            if s.file_changed and not s.dirty:
+                s._update(_rpc("ecad_reload", {"doc_id": s.doc_id}))
+                s.warnings.append(f"reloaded {s.path}: it changed on disk")
+            elif s.file_changed:
+                s.warnings.append(f"{s.path} changed on disk, and this session has unsaved "
+                                  "edits: save or discard them before editing")
+            return s
         return self._from_response(_rpc("ecad_open", {"path": target}))
 
     def preflight(self, session: EcadSession) -> dict:
@@ -709,6 +726,8 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict)
             **({"attr_flags": fpdef["attr_flags"]} if fpdef.get("attr_flags") else {}),
             "linked_symbol": str(comp.get("sym") or ""),
             "libid": str(comp.get("libid") or ""),
+            **({"fields": copy.deepcopy(comp["fields"])}
+               if isinstance(comp.get("fields"), dict) else {}),
         })
         grid_i += 1
         rescued.append(ref)
@@ -794,6 +813,11 @@ def _update_from_sch(board_session, sch_session, *, prune: bool = False,
               "exist on the board, so DRC/autoroute cannot see them. Re-place each one with "
               "an explicit footprint (ecad_place_symbol(..., footprint='<fpid>')) or pick a "
               "library part that has one (ecad_find_part).")
+    if report.get("not_swapped"):
+        warnings.append(
+            "footprint NOT swapped, the schematic's footprint was not found in any library: "
+            + ", ".join(f"{s['ref']} keeps {s['from']} (schematic: {s['to']})"
+                        for s in report["not_swapped"]))
     if report.get("removed") and not prune:
         warnings.append("footprints no longer in schematic (not pruned): "
                         + ", ".join(report["removed"]))
@@ -1130,7 +1154,8 @@ def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = F
             if autosave:
                 _autosave_all_open_ecad()
             box["v"] = fn()
-            update = {"status": "done", "result": box["v"], "done_at": _time_ecad.time()}
+            update = {"status": "done", "result": _job_result(box["v"]),
+                      "done_at": _time_ecad.time()}
         except Exception as exc:  # noqa: BLE001
             box["e"] = exc
             update = {"status": "error", "error": str(exc), "done_at": _time_ecad.time()}
@@ -1160,6 +1185,18 @@ def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = F
     if "e" in box:
         return "error", box["e"]
     return "done", box.get("v")
+
+
+def _job_result(result):
+    """What get_job returns for a handed-off ECAD job. The whole document is left out: the
+    session and the file already hold it, and an autoroute of a 291-part board answered
+    26.9 MB with it (#377)."""
+    if not isinstance(result, dict) or not ({"tree", "id_map"} & result.keys()):
+        return result
+    slim = {k: v for k, v in result.items() if k not in ("tree", "id_map")}
+    slim["note"] = ("The board is in the session and saved; read it with ecad_status() or "
+                    "describe_board().")
+    return slim
 
 
 def _provider_reachable(provider, timeout_s: float = 0.6) -> bool:
