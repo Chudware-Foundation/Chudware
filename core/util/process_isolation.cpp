@@ -509,6 +509,8 @@ std::filesystem::path worker_executable() {
 }
 
 // The handle denies writing, renaming and deleting, so the file that runs is the file verified.
+// The manifest check runs once per process (about 8 ms, most of it authenticating the manifest,
+// which every fillet paid); later fillets that open the same, unchanged file reuse it.
 int open_verified_worker(const std::filesystem::path& worker) {
     OwnedHandle file(::CreateFileW(worker.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                    OPEN_EXISTING,
@@ -516,8 +518,8 @@ int open_verified_worker(const std::filesystem::path& worker) {
     BY_HANDLE_FILE_INFORMATION info{};
     if (!file.valid() || !::GetFileInformationByHandle(file.value, &info) ||
         (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
-        !chudware::security::verifyInstalledManifestHandle(worker, worker.filename().string(),
-                                                           "worker", file.value).ok)
+        !chudware::security::verifyInstalledManifestHandleOnce(worker, worker.filename().string(),
+                                                               "worker", file.value).ok)
         return -1;
     const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(file.value), _O_BINARY | _O_RDONLY);
     if (fd >= 0) file.value = nullptr;  // the descriptor owns it now
