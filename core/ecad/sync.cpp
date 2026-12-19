@@ -94,14 +94,18 @@ std::string pad_pin_key(const json& pad) {
 }
 
 // engine/ecad/sync.py::_bind_pads -> (changed, bound). Mutates pads + registers nets.
-std::pair<int, int> bind_pads(json& pads, const json& comp_pins, json& board) {
+std::pair<int, int> bind_pads(json& pads, const json& comp_pins, json& board,
+                              const std::set<std::string>& no_connect) {
     int changed = 0, bound = 0;
     for (auto& pad : pads) {
         std::string key = pad_pin_key(pad);
         json new_net = nullptr;
         if (comp_pins.is_object() && comp_pins.contains(key)) {
             const json& net = comp_pins[key];
-            if (net.is_string() && !net.get<std::string>().empty()) new_net = net;
+            // A pin flagged no-connect, alone on its net, is no copper to route (#372).
+            if (net.is_string() && !net.get<std::string>().empty() &&
+                !no_connect.count(net.get<std::string>()))
+                new_net = net;
         }
         if (!new_net.is_null()) {
             ensure_net(board, new_net.get<std::string>());
@@ -192,6 +196,11 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
         report["linked_sch"] = sch_id_j;
     }
 
+    std::set<std::string> no_connect;
+    if (netlist.contains("no_connect_nets") && netlist["no_connect_nets"].is_array())
+        for (const auto& net : netlist["no_connect_nets"])
+            if (net.is_string()) no_connect.insert(net.get<std::string>());
+
     // Refs the schematic still owns (placeable components).
     std::set<std::string> sch_refs;
     for (const auto& c : components)
@@ -246,7 +255,7 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
             work["footprints"].push_back(std::move(new_fp));
             // bind pads on the just-appended footprint (a reference into work)
             json& stored = work["footprints"].back();
-            auto cb = bind_pads(stored["pads"], comp_pins, work);
+            auto cb = bind_pads(stored["pads"], comp_pins, work, no_connect);
             nets_bound += cb.second;
             added.push_back(ref);
         } else {
@@ -300,7 +309,7 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
             json& pads = (*fp).contains("pads") && (*fp)["pads"].is_array()
                              ? (*fp)["pads"]
                              : ((*fp)["pads"] = json::array());
-            auto cb = bind_pads(pads, comp_pins, work);
+            auto cb = bind_pads(pads, comp_pins, work, no_connect);
             nets_bound += cb.second;
             if (cb.first != 0 || dirty) updated.push_back(ref);
         }

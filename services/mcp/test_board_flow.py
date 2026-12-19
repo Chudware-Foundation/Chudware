@@ -497,3 +497,28 @@ def test_symbol_fields_reach_the_footprint() -> None:
     up = _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)
     assert r1()["fields"]["LCSC"] == "C21190"
     assert "R1" in up["footprints_updated"]
+
+
+def test_a_no_connect_pin_gets_no_net_on_the_board() -> None:
+    """#372: a pin flagged no-connect came to the board on a routable net "N$6"."""
+    from services.mcp.ecad_common import ecad_session, schema
+    from services.mcp.ecad_tools import _ECAD
+
+    tools = _tools()
+    sch_id = _build_divider_schematic(tools, name="bf_nc")
+    r3 = _call(tools, "ecad_place_symbol", libid="Device:R", x=60, y=5, value="1k", ref="R3",
+               footprint="Resistor_SMD:R_0603_1608Metric", doc_id=sch_id)
+    assert r3.get("ok"), r3
+    s = ecad_session.get_session(sch_id)
+    sym = next(sy for sy in s.doc["symbols"] if sy.get("ref") == "R3")
+    pins = {str(p["number"]): p for p in s.doc["lib_cache"][sym["libid"]]["pins"]}
+    ecad_session.apply_ops(s, s.revision, [
+        {"op": "sch_add_power", "net": "GND", "pos": list(schema.pin_world(sym, pins["1"]))},
+        {"op": "sch_add_no_connect", "pos": list(schema.pin_world(sym, pins["2"]))}])
+    _call(tools, "ecad_new_pcb", name="nc_board")
+    pcb_id = _ECAD["current_pcb"]
+    assert _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)["ok"]
+    fp = next(f for f in ecad_session.get_session(pcb_id).doc["footprints"]
+              if f.get("ref") == "R3")
+    nets = {str(p.get("number")): p.get("net") for p in fp["pads"]}
+    assert nets == {"1": "GND", "2": None}, nets

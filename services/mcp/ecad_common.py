@@ -666,7 +666,8 @@ def _next_fp_id(board: dict) -> str:
     return f"fp{n + 1}"
 
 
-def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict) -> list[str]:
+def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict,
+                                  no_connect: frozenset = frozenset()) -> list[str]:
     """Add the footprints core/ecad/sync.cpp could not resolve, using the PYTHON library.
 
     Measured 2026-07-30: 20 of the 27 fpids ``_DEFAULT_FOOTPRINTS`` assigns are absent from
@@ -709,7 +710,7 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict)
         for pad in pads:
             key = str(pad.get("pin") or pad.get("number") or "")
             net = pins.get(key)
-            pad["net"] = net if isinstance(net, str) and net else None
+            pad["net"] = net if isinstance(net, str) and net and net not in no_connect else None
             if pad["net"]:
                 bound += 1
                 if pad["net"] not in known_nets:
@@ -798,7 +799,8 @@ def _update_from_sch(board_session, sch_session, *, prune: bool = False,
         if fp.get("eng_overrides") is None and isinstance(comp.get("eng_overrides"), dict):
             fp["eng_overrides"] = comp["eng_overrides"]
 
-    _rescue_unresolved_footprints(mutated, report, comps_by_ref)
+    _rescue_unresolved_footprints(mutated, report, comps_by_ref,
+                                  frozenset(netlist.get("no_connect_nets") or []))
     report["no_footprint"] = no_footprint
 
     warnings: list[str] = []
