@@ -40,8 +40,9 @@ nlohmann::json sldprt_native_export_step(const std::string& src_path);
 std::string sldprt_native_unavailable_reason();
 
 // ------------------------------------------------------------------------- Siemens NX (.prt)
-// An NX part file is an SPLMSSTR stream archive whose model stream holds the part's bodies as
-// Parasolid transmits (extern/sldprt/chudware_nx.js reads them). resolve_nx_source() picks:
+// An NX part file is an SPLMSSTR stream archive (NX 8+) or an OLE2 compound file (Unigraphics,
+// NX 1-7) whose model stream holds the part's bodies as Parasolid transmits
+// (extern/sldprt/chudware_nx.js reads them). resolve_nx_source() picks:
 //
 //   part        native exact B-rep (format "step") -> NX run_journal STEP export -> OpError
 //   assembly    native components (format "nx_assembly": `path` is a JSON manifest of placed
@@ -50,7 +51,7 @@ std::string sldprt_native_unavailable_reason();
 // A .prt that is not an NX file (Creo/Pro/ENGINEER also uses .prt) is refused with a pointer to
 // STEP. Every lane tried and skipped is named in `notes`.
 
-// True when `path` starts with the SPLMSSTR signature of an NX part file.
+// True when `path` starts with the SPLMSSTR or OLE2 signature of an NX part file.
 bool is_nx_part_file(const std::string& path);
 
 SolidWorksSource resolve_nx_source(const std::string& path);

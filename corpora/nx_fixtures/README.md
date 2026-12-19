@@ -9,10 +9,12 @@ public domain (<https://www.nist.gov/open/license>). Source:
 |------|-------|--------|
 | `NIST mtc crada polycarb.prt` | the Parasolid text header and the partition transmit | a part whose solid lives in the partition |
 | `90591A141 HEX NUT.prt` | the header and a part transmit | a part read from its own transmit |
+| `legacy two bodies.prt` | an OLE2 compound file with the text header and the hex nut's and the flat-head screw's part transmits, stored uncompressed | a Unigraphics / NX 1-7 part: OLE2 container, stored transmits, every body a part transmit of its own |
 | `NIST mtc crada assembly.prt` | the external-reference stream and the 36 placement frames | an assembly: the hex nut and polycarb are found beside it (11 bodies), the other 6 parts are reported missing |
 
-Each fixture is a valid `SPLMSSTR` container holding only the streams the reader uses, copied
-byte for byte from the NIST file, so the folder stays small. Rebuild them from the NIST
+Each fixture but the legacy one is a valid `SPLMSSTR` container holding only the streams the
+reader uses, copied byte for byte from the NIST file, so the folder stays small. The legacy one
+carries the same NIST transmits, inflated, in the older layout. Rebuild them from the NIST
 download with:
 
 ```
