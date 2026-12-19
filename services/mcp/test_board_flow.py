@@ -470,3 +470,30 @@ def test_a_changed_schematic_footprint_is_swapped_in_place() -> None:
     assert after["pads"] != before["pads"]  # the 0805's pads, not the 0603's
     refs = [fp.get("ref") for fp in ecad_session.get_session(pcb_id).doc["footprints"]]
     assert refs.count("R1") == 1
+
+
+def test_symbol_fields_reach_the_footprint() -> None:
+    """#383 / #386: the symbol's LCSC field never reached its footprint, so KiCad's parity
+    check reported it missing on every part."""
+    from services.mcp.ecad_common import ecad_session
+    from services.mcp.ecad_tools import _ECAD
+
+    tools = _tools()
+    sch_id = _build_divider_schematic(tools, name="bf_fields")
+    assert _call(tools, "ecad_edit_symbol", ref_or_id="R1", fields={"LCSC": "C25804"},
+                 doc_id=sch_id).get("ok")
+    _call(tools, "ecad_new_pcb", name="fields_board")
+    pcb_id = _ECAD["current_pcb"]
+    assert _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)["ok"]
+
+    def r1() -> dict:
+        fps = ecad_session.get_session(pcb_id).doc.get("footprints") or []
+        return next(fp for fp in fps if fp.get("ref") == "R1")
+
+    assert r1()["fields"]["LCSC"] == "C25804"
+    # A field changed later reaches the footprint already on the board.
+    assert _call(tools, "ecad_edit_symbol", ref_or_id="R1", fields={"LCSC": "C21190"},
+                 doc_id=sch_id).get("ok")
+    up = _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)
+    assert r1()["fields"]["LCSC"] == "C21190"
+    assert "R1" in up["footprints_updated"]

@@ -116,6 +116,22 @@ std::pair<int, int> bind_pads(json& pads, const json& comp_pins, json& board) {
     return {changed, bound};
 }
 
+// Copy the component's fields to the footprint, as KiCad's "Update PCB from Schematic" does,
+// so LCSC/MPN reach the board and its parity check (#383). Returns whether any changed.
+bool merge_fields(json& fp, const json& comp) {
+    if (!comp.contains("fields") || !comp["fields"].is_object()) return false;
+    if (!fp.contains("fields") || !fp["fields"].is_object()) fp["fields"] = json::object();
+    bool changed = false;
+    for (const auto& [name, value] : comp["fields"].items()) {
+        if (name.rfind("ki_", 0) == 0 || value.is_null()) continue;
+        if (!fp["fields"].contains(name) || fp["fields"][name] != value) {
+            fp["fields"][name] = value;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 // engine/ecad/sync.py::_new_footprint
 json new_footprint(schema::IdAllocator& ids, const json& comp, const json& fpdef, double px, double py) {
     std::string fid = ids.next("fp");
@@ -137,6 +153,7 @@ json new_footprint(schema::IdAllocator& ids, const json& comp, const json& fpdef
         {"linked_symbol", as_str(comp.value("sym", json("")))},
     };
     if (fpdef.contains("attr_flags")) footprint["attr_flags"] = fpdef["attr_flags"];
+    merge_fields(footprint, comp);
     return footprint;
 }
 
@@ -279,6 +296,7 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
                     dirty = true;
                 }
             }
+            if (merge_fields(*fp, comp)) dirty = true;
             json& pads = (*fp).contains("pads") && (*fp)["pads"].is_array()
                              ? (*fp)["pads"]
                              : ((*fp)["pads"] = json::array());

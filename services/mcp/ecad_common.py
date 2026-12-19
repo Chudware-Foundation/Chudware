@@ -726,6 +726,8 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict)
             **({"attr_flags": fpdef["attr_flags"]} if fpdef.get("attr_flags") else {}),
             "linked_symbol": str(comp.get("sym") or ""),
             "libid": str(comp.get("libid") or ""),
+            **({"fields": copy.deepcopy(comp["fields"])}
+               if isinstance(comp.get("fields"), dict) else {}),
         })
         grid_i += 1
         rescued.append(ref)

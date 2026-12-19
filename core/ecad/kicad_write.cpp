@@ -112,7 +112,8 @@ void set_uuid(json& node, const json& object) {
     if (const json* old = child(node, "uuid"); old && old->size() > 1 && (*old)[1] == id) return;
     replace_child(node, json::array({"uuid", id}));
 }
-void set_property(json& node, const std::string& name, const std::string& value, const json& pos, bool board = false) {
+void set_property(json& node, const std::string& name, const std::string& value, const json& pos, bool board = false,
+                  bool hide = false) {
     for (std::size_t i = 1; i < node.size(); ++i) {
         json& p = node[i];
         if (node_tag(p) == "property" && p.size() >= 3 && p[1] == name) { p[2] = value; return; }
@@ -125,7 +126,7 @@ void set_property(json& node, const std::string& name, const std::string& value,
     position.push_back(0);
     json p = json::array({"property", name, value, std::move(position), effects()});
     if (board) p.insert(p.begin() + 4, json::array({"layer", "F.Fab"}));
-    if (name.rfind("Chudware.", 0) == 0) {
+    if (hide || name.rfind("Chudware.", 0) == 0) {
         if (board) p.insert(p.end() - 1, json::array({"hide", "yes"}));
         else p.back().push_back(json::array({"hide", "yes"}));
     }
@@ -612,6 +613,7 @@ json synthesize_footprint_graphic(const json& graphic) {
     return n;
 }
 json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
+    using kicad::footprint_own_property;
     json n = raw_node(object);
     const bool fresh = n.is_null();
     if (fresh) {
@@ -644,13 +646,32 @@ json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
     if (fresh || changed(object, "ref")) set_property(n, "Reference", string_at(object, "ref", "U?"), pos, true);
     if (fresh || changed(object, "value")) set_property(n, "Value", string_at(object, "value"), pos, true);
     for (const auto& mapping : std::vector<std::pair<const char*, const char*>>{
-             {"eng_overrides", "Chudware.Engineering"}, {"fields", "Chudware.Fields"},
-             {"libid", "Chudware.LibId"}, {"on_board", "Chudware.OnBoard"},
+             {"eng_overrides", "Chudware.Engineering"}, {"libid", "Chudware.LibId"}, {"on_board", "Chudware.OnBoard"},
              {"linked_symbol", "Chudware.LinkedSymbol"}}) {
         if (!fresh && !changed(object, mapping.first)) continue;
         if (object.contains(mapping.first) && !object[mapping.first].is_null())
             set_property(n, mapping.second, object[mapping.first].dump(), pos, true);
         else erase_property(n, mapping.second);
+    }
+    // Text fields are KiCad properties, as "Update PCB from Schematic" writes the symbol's
+    // (LCSC, MPN): KiCad's parity check reports each one missing otherwise (#383). Others
+    // keep their type in Chudware.Fields.
+    if (fresh || changed(object, "fields")) {
+        const json none = json::object();
+        const json& fields = object.contains("fields") && object["fields"].is_object() ? object["fields"] : none;
+        if (object.contains("kicad_original") && object["kicad_original"].contains("fields") &&
+            object["kicad_original"]["fields"].is_object())
+            for (const auto& [name, value] : object["kicad_original"]["fields"].items())
+                if (value.is_string() && !(fields.contains(name) && fields[name].is_string()))
+                    erase_property(n, name);
+        json typed = json::object();
+        for (const auto& [name, value] : fields.items()) {
+            if (!value.is_string()) typed[name] = value;
+            else if (!footprint_own_property(name))
+                set_property(n, name, value.get<std::string>(), pos, true, true);
+        }
+        if (!typed.empty()) set_property(n, "Chudware.Fields", typed.dump(), pos, true);
+        else erase_property(n, "Chudware.Fields");
     }
     if (fresh || changed(object, "attr") || changed(object, "attr_flags")) {
         const std::string attr = string_at(object, "attr", "smd");
