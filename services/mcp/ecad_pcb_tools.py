@@ -78,9 +78,14 @@ def _ref_order(ref: str) -> tuple:
     return tuple(int(t) if t.isdigit() else t for t in re.split(r"(\d+)", ref or ""))
 
 
-def _jlc_bom_rows(board: dict) -> tuple[list[list[str]], list[str]]:
-    """JLCPCB's BOM: Comment, Designator, Footprint, LCSC Part #, one row per part kind (#381)."""
-    groups: dict[tuple, list[str]] = {}
+def _jlc_bom_rows(board: dict, group_by: str = "lcsc") -> tuple[list[list[str]], list[str]]:
+    """JLCPCB's BOM: Comment, Designator, Footprint, LCSC Part #, one row per part kind (#381).
+
+    A part kind is one LCSC part on one footprint: 24 connectors valued MOTOR 1..24 that
+    are all C495631 are one row (#423), its Comment the value most of them share. Parts
+    with no LCSC number, and group_by='value', group by value and footprint as well.
+    """
+    groups: dict[tuple, list[tuple[str, str]]] = {}
     for fp in board.get("footprints") or []:
         flags = {str(f).lower() for f in fp.get("attr_flags") or []}
         if flags & {"dnp", "exclude_from_bom"} or fp.get("dnp"):
@@ -89,13 +94,19 @@ def _jlc_bom_rows(board: dict) -> tuple[list[list[str]], list[str]]:
         if not ref or ref.startswith("#"):
             continue
         footprint = str(fp.get("fpid") or "").split(":")[-1]
-        key = (str(fp.get("value") or ""), footprint, _jlc_part(fp.get("fields") or {}))
-        groups.setdefault(key, []).append(ref)
+        value = str(fp.get("value") or "")
+        part = _jlc_part(fp.get("fields") or {})
+        key = (footprint, part) if part and group_by == "lcsc" else (footprint, part, value)
+        groups.setdefault(key, []).append((ref, value))
     rows = [["Comment", "Designator", "Footprint", "LCSC Part #"]]
     missing = []
-    for (value, footprint, part), refs in sorted(groups.items(),
-                                                 key=lambda kv: _ref_order(min(kv[1], key=_ref_order))):
-        refs.sort(key=_ref_order)
+    for key, members in sorted(groups.items(),
+                               key=lambda kv: min(_ref_order(r) for r, _ in kv[1])):
+        footprint, part = key[0], key[1]
+        members.sort(key=lambda m: _ref_order(m[0]))
+        refs = [r for r, _ in members]
+        values = [v for _, v in members]
+        value = max(dict.fromkeys(values), key=values.count)  # most shared; first on a tie
         rows.append([value, ",".join(refs), footprint, part])
         if not part:
             missing += refs
@@ -1525,10 +1536,13 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         Kinds: gerber, drill, cpl, bom, step, odb, ipc2581, svg, pdf, render.
         ``opts={'format': 'jlcpcb'}`` writes bom and cpl the way JLCPCB's assembly upload
         takes them: a BOM of Comment, Designator, Footprint, LCSC Part # with one row per
-        part kind (the LCSC number from each part's LCSC field), and a CPL of Designator,
-        Mid X, Mid Y, Layer, Rotation. It is the default when the board's fab
-        (ecad_set_board_specs) is a JLC profile. JLC's per-package rotation offsets are not
-        applied; check the placement preview on upload.
+        part kind (the LCSC number from each part's LCSC field; parts sharing an LCSC
+        number and footprint are one row whatever their values; opts group_by='value'
+        splits them by value), and a CPL of Designator, Mid X, Mid Y, Layer, Rotation.
+        CPL positions are KiCad's absolute board coordinates in mm (Y negative below the
+        sheet origin), the frame of Gerbers plotted without an auxiliary origin. It is the
+        default when the board's fab (ecad_set_board_specs) is a JLC profile. JLC's
+        per-package rotation offsets are not applied; check the placement preview on upload.
         Outputs default to the KiCad project's fab directory. Pass a directory for
         gerber, drill or svg, or a file or directory for the remaining kinds. Optional
         opts are passed to KiCad's export RPC. The additional constraints kind
@@ -1607,6 +1621,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             return _err(f"unknown export format {out_format!r}",
                         hint="Use opts={'format': 'jlcpcb'} or leave it out for KiCad's.")
         jlc = out_format in ("jlcpcb", "jlc") and kind in ("bom", "cpl")
+        group_by = str(export_opts.pop("group_by", "lcsc") or "lcsc").lower() if jlc else "lcsc"
+        if group_by not in ("lcsc", "value"):
+            return _err(f"unknown group_by {group_by!r}",
+                        hint="Use opts={'group_by': 'lcsc'} (one row per LCSC part) or 'value'.")
         prefab = None
         if kind in ("gerber", "drill", "odb", "ipc2581"):
             prefab = _prefab_check(session)
@@ -1630,7 +1648,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         if jlc and kind == "bom":
             import csv
 
-            rows, warnings = _jlc_bom_rows(session.doc)
+            rows, warnings = _jlc_bom_rows(session.doc, group_by)
             try:
                 os.makedirs(os.path.dirname(destination) or ".", exist_ok=True)
                 with open(destination, "w", newline="", encoding="utf-8") as fh:
