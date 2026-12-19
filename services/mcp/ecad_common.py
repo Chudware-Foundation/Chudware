@@ -649,6 +649,56 @@ def _next_fp_id(board: dict) -> str:
     return f"fp{n + 1}"
 
 
+def _extent(points) -> tuple[float, float, float, float] | None:
+    xs, ys = [], []
+    for p in points:
+        if isinstance(p, (list, tuple)) and len(p) >= 2 and all(
+                isinstance(c, (int, float)) for c in p[:2]):
+            xs.append(float(p[0]))
+            ys.append(float(p[1]))
+    return (min(xs), min(ys), max(xs), max(ys)) if xs else None
+
+
+def _pack_beside(board: dict, new: list[dict]) -> None:
+    """Gather ``new`` footprints in a compact cluster beside the board and its other parts,
+    as core/ecad/sync.cpp::pack_cluster does for the ones it places (#371)."""
+    keys = ("p1", "p2", "pos", "center", "start", "end")
+    parts = _extent([fp.get("pos") for fp in board.get("footprints") or []
+                     if not any(fp is n for n in new)])
+    outline = _extent([s.get(k) for s in (board.get("outline") or {}).get("shapes") or []
+                       for k in keys])
+    origin = board.get("origin") if isinstance(board.get("origin"), list) else [0.0, 0.0]
+    ox, oy, max_row = float(origin[0]), float(origin[1]), 0.0
+    if outline and not parts:  # on the board, from a corner
+        ox, oy, max_row = outline[0] + 5.0, outline[1] + 5.0, outline[2] - outline[0] - 10.0
+    elif parts or outline:  # beside the board and its parts
+        boxes_ = [b for b in (parts, outline) if b]
+        ox, oy = max(b[2] for b in boxes_) + 5.0, min(b[1] for b in boxes_)
+    boxes = []
+    for fp in new:
+        pts = []
+        for pad in fp.get("pads") or []:
+            x, y = (list(pad.get("pos") or (0, 0)) + [0, 0])[:2]
+            w, h = (list(pad.get("size") or (1, 1)) + [1, 1])[:2]
+            pts += [(x - w / 2, y - h / 2), (x + w / 2, y + h / 2)]
+        pts += [g.get(k) for g in fp.get("graphics") or [] for k in keys]
+        boxes.append(_extent(pts) or (-1.0, -1.0, 1.0, 1.0))
+    gap = 1.0
+    area = sum((b[2] - b[0] + gap) * (b[3] - b[1] + gap) for b in boxes)
+    row_width = math.sqrt(area) * 1.2
+    if max_row > 0:
+        row_width = min(row_width, max_row)
+    row_width = max(max(b[2] - b[0] + gap for b in boxes), row_width)
+    x = y = row_height = 0.0
+    for fp, b in zip(new, boxes):
+        w, h = b[2] - b[0] + gap, b[3] - b[1] + gap
+        if x > 0 and x + w > row_width:
+            x, y, row_height = 0.0, y + row_height, 0.0
+        fp["pos"] = [ox + x - b[0], oy + y - b[1]]
+        x += w
+        row_height = max(row_height, h)
+
+
 def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict) -> list[str]:
     """Add the footprints core/ecad/sync.cpp could not resolve, using the PYTHON library.
 
@@ -672,9 +722,7 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict)
     fps = board.setdefault("footprints", [])
     nets = board.setdefault("nets", [])
     known_nets = {n.get("name") for n in nets if isinstance(n, dict)}
-    origin = board.get("origin") if isinstance(board.get("origin"), list) else [0.0, 0.0]
-    ox, oy = float(origin[0]), float(origin[1])
-    grid_i = len(fps)
+    first_new = len(fps)
     rescued: list[str] = []
     still: list = []
     bound = 0
@@ -698,11 +746,10 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict)
                 if pad["net"] not in known_nets:
                     nets.append({"name": pad["net"], "class": "default"})
                     known_nets.add(pad["net"])
-        # 25.4 mm grid, matching core/ecad/sync.cpp kGridPitch/kGridCols.
         fps.append({
             "id": _next_fp_id(board), "fpid": fpid, "ref": ref,
             "value": str(comp.get("value") or fpdef.get("value") or ""),
-            "pos": [ox + (grid_i % 6) * 25.4, oy + (grid_i // 6) * 25.4],
+            "pos": [0.0, 0.0],  # placed with the others below
             "angle": 0.0, "side": "top", "pads": pads,
             "graphics": copy.deepcopy(fpdef.get("graphics") or []),
             "attr": fpdef.get("attr", "smd"),
@@ -710,8 +757,9 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict)
             "linked_symbol": str(comp.get("sym") or ""),
             "libid": str(comp.get("libid") or ""),
         })
-        grid_i += 1
         rescued.append(ref)
+    if rescued:
+        _pack_beside(board, fps[first_new:])
     report["unresolved"] = still
     report["added"] = sorted(set(list(report.get("added") or []) + rescued))
     report["rescued"] = rescued
