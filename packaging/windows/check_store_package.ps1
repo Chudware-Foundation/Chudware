@@ -120,7 +120,7 @@ if (-not (Select-String -LiteralPath $engineLog -Pattern 'engine loaded' -Simple
   $failures += 'The engine log does not say that the engine loaded'
 }
 $python = Get-Process -Name 'chudware-worker' -ErrorAction SilentlyContinue |
-  Where-Object { ($path = $_.Path) -and $path.StartsWith((Join-Path $root 'sidecars\chudware-worker\')) -and
+  Where-Object { ($path = $_.Path) -and $path.StartsWith((Join-Path $root 'sidecars\')) -and
                  $_.Modules.ModuleName -like 'python3*.dll' }
 if (-not $python) { $failures += 'No worker is running from the package with Python loaded' }
 Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(IntPtr type, string title);'

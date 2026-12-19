@@ -71,8 +71,8 @@ def _default_repo() -> str:
 
 
 def _packaged_server(repo: str) -> Path:
-    """Where a release keeps the compiled MCP server: in a folder of its own on Windows."""
-    name = Path("sidecars", "chudware-mcp", "chudware-mcp.exe") if os.name == "nt" else "chudware-mcp"
+    """Where a release keeps the compiled MCP server: in the sidecars folder on Windows."""
+    name = Path("sidecars", "chudware-mcp.exe") if os.name == "nt" else "chudware-mcp"
     return (Path(repo).expanduser().resolve() / name).resolve()
 
 

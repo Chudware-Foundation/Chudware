@@ -287,8 +287,8 @@ ServerSpec resolveServer(const std::string& exeDir, const std::string& python,
                          const std::string& appDir) {
     ServerSpec spec;
 #ifdef _WIN32
-    // A standalone folder of its own (packaging/windows/build_sidecars.ps1).
-    const fs::path mcpName = fs::path("sidecars") / "chudware-mcp" / "chudware-mcp.exe";
+    // In the sidecars folder it shares with the worker (packaging/windows/build_sidecars.ps1).
+    const fs::path mcpName = fs::path("sidecars") / "chudware-mcp.exe";
     const char* hostdName = "chudware-hostd.exe";
     const char* engineName = "libchudware.dll";
     if (chudware::platform::packagedApp()) {

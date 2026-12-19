@@ -66,7 +66,7 @@ _REPOSITORY_PARTS = frozenset(
     }
 )
 _TEST_PARTS = frozenset({"test", "tests", "testing", "__tests__"})
-# A Windows sidecar is a standalone folder, sidecars/<name>/, that also holds the data files of
+# The Windows sidecars are a standalone folder, sidecars/, that also holds the data files of
 # third-party packages: Playwright's Node driver, jedi's typeshed stubs and the like. Chudware's
 # own code is compiled into the program, so only Python source and debug files are refused there.
 _SIDECAR_PREFIX = "sidecars/"

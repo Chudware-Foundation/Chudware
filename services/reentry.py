@@ -36,14 +36,10 @@ def install_dir() -> Path | None:
     """The installation a release sidecar runs from, the folder holding the app, the engine
     library and omp_extension.ts; None when running from source.
 
-    A Windows sidecar is a standalone folder in ``<app>/sidecars/<name>``
-    (packaging/windows/build_sidecars.ps1). A Linux one is a onefile program in the app's
-    own folder, which Nuitka reports as ``containing_dir`` instead of its unpack directory;
-    for a standalone program that is the parent of its folder.
+    Nuitka reports it as ``containing_dir``: for a Linux onefile program the folder it was
+    started from rather than its unpack directory, and for the Windows standalone programs in
+    ``<app>/sidecars/`` (packaging/windows/build_sidecars.ps1) the parent of their folder.
     """
     if "__compiled__" not in globals():
         return None
-    folder = Path(_own_program()).parent
-    if folder.parent.name == "sidecars":
-        return folder.parent.parent
     return Path(__compiled__.containing_dir)  # noqa: F821 — defined by Nuitka

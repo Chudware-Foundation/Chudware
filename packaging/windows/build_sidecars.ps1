@@ -16,13 +16,12 @@ param(
     # Engine library whose advisor closure is carried into the GUI runtime root. Defaults to
     # the first libchudware.dll found beside the host/hostd binaries or in the core build trees.
     [string]$EngineBinary = "",
-    # Compile just this sidecar (chudware-worker or chudware-mcp) into -OutputDir and stop.
-    # Needs only the source tree and the release Python, so CI compiles the two in parallel
-    # jobs while the engine builds; each takes hours on a hosted runner.
-    [ValidateSet("", "chudware-worker", "chudware-mcp")]
-    [string]$CompileOnly = "",
-    # Directory holding the chudware-worker and chudware-mcp folders from -CompileOnly runs of
-    # this same source tree; they are staged instead of being compiled again.
+    # Compile just the sidecars into -OutputDir\sidecars and stop. Needs only the source tree
+    # and the release Python, so CI compiles them in their own job while the engine builds;
+    # it takes hours on a hosted runner.
+    [switch]$CompileOnly,
+    # Directory holding the sidecars folder from a -CompileOnly run of this same source tree;
+    # it is staged instead of being compiled again.
     [string]$PrebuiltDir = "",
     # Release version stamped into the executables, for example 0.3.0 or 0.3.0-rc.1.
     [string]$Version = "0.0.0"
@@ -34,11 +33,12 @@ $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 $Entry = Join-Path $Root "services\compiled_entry.py"
 $ReleaseRequirements = Join-Path $Root "packaging\requirements-release.txt"
 $ProtectedAssetsOut = Join-Path $Root "host\build-win\generated\protected-assets"
-# Each sidecar is a standalone folder, <OutputDir>\<name>\<name>.exe with its Python runtime
-# and libraries beside it, installed as <app>\sidecars\<name>. A onefile program unpacked
-# about 1.2 GB into the user's cache and checked every file of it on every start, which took
-# a minute per worker, and concurrent starts raced to rewrite the same files. Each sidecar keeps
-# its own folder because its DLLs would otherwise collide with the GUI's.
+# The sidecars are one standalone folder, <OutputDir>\sidecars, installed as <app>\sidecars:
+# chudware-worker.exe and chudware-mcp.exe beside the one Python runtime and set of libraries
+# they share. A onefile program unpacked about 1.2 GB into the user's cache and checked every
+# file of it on every start, which took a minute per worker, and concurrent starts raced to
+# rewrite the same files. The folder keeps their DLLs from colliding with the GUI's.
+$SidecarNames = @("chudware-worker", "chudware-mcp")
 if (-not $HostBinary) { $HostBinary = Join-Path $Root "host\build-win\bin\chudware.exe" }
 if (-not $HostdBinary) { $HostdBinary = Join-Path $Root "build\windows-occt\bin\chudware-hostd.exe" }
 
@@ -122,9 +122,9 @@ function Generate-ProtectedAssets {
     }
 }
 
-function Build-PythonSidecar([string]$Module, [string]$Name) {
+function Build-PythonSidecars {
     Invoke-ReleasePython @("-c", "import nuitka")
-    $work = Join-Path $Root "build\release-sidecars\windows\$Name"
+    $work = Join-Path $Root "build\release-sidecars\windows"
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $work | Out-Null
 
@@ -133,29 +133,26 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
     # Both sidecars re-enter compiled_entry as `--module services.sim.job_worker <job_id>`
     # for background simulation jobs (services\sim\jobs.py), and the topology tool/study
     # modules back those jobs; forcing them fails the build if any is missing.
-    $includes = @("--include-module=chudware_protected_assets", "--include-module=services.$Module",
+    $includes = @("--include-module=chudware_protected_assets",
+                  "--include-module=services.worker_main", "--include-module=services.mcp.server",
                   "--include-package=omp_rpc",
                   "--include-package=pycolmap",
                   "--include-module=services.sim.job_worker",
                   "--include-module=services.sim.topology",
-                  "--include-module=services.mcp.topology_tools")
-    if ($Module -eq "worker_main") {
-        $includes += @(
-            "--include-module=services.parts.vendor_parts",
-            "--include-module=services.deliverables.worker_rpc",
-            "--include-module=services.parts.worker_rpc",
-            "--include-module=services.agent.worker_rpc",
-            "--include-module=services.reveng.worker_rpc",
-            "--include-module=services.dag.worker_rpc",
-            "--include-module=services.agent.subagent_rpc",
-            "--include-module=services.plm.worker_rpc",
-            "--include-module=services.sim.em.worker_rpc",
-            "--include-module=services.sim.multiphysics_rpc",
-            "--include-module=services.sim.topology_worker_rpc",
-            "--include-module=services.piping.worker_rpc",
-            "--include-module=services.manufacturing.printers.worker_rpc"
-        )
-    }
+                  "--include-module=services.mcp.topology_tools",
+                  "--include-module=services.parts.vendor_parts",
+                  "--include-module=services.deliverables.worker_rpc",
+                  "--include-module=services.parts.worker_rpc",
+                  "--include-module=services.agent.worker_rpc",
+                  "--include-module=services.reveng.worker_rpc",
+                  "--include-module=services.dag.worker_rpc",
+                  "--include-module=services.agent.subagent_rpc",
+                  "--include-module=services.plm.worker_rpc",
+                  "--include-module=services.sim.em.worker_rpc",
+                  "--include-module=services.sim.multiphysics_rpc",
+                  "--include-module=services.sim.topology_worker_rpc",
+                  "--include-module=services.piping.worker_rpc",
+                  "--include-module=services.manufacturing.printers.worker_rpc")
 
     # Nuitka puts the main script's directory on the import path. Compiling the entry in
     # place would make services\ a root, so services\mcp would shadow the PyPI `mcp` SDK
@@ -175,32 +172,35 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
     $bytecode = @(& $Python -I (Join-Path $Root "packaging/nuitka_bytecode_flags.py") (Join-Path $work "metadata"))
     if ($LASTEXITCODE -ne 0 -or $bytecode.Count -eq 0) { throw "could not list third-party packages for bytecode mode" }
     $productVersion = ($Version -split "-")[0] + ".0"
-    $description = @{ "chudware-worker" = "Chudware services"; "chudware-mcp" = "Chudware MCP server" }[$Name]
     $arguments = @(
         "-m", "nuitka", "--mode=standalone", "--remove-output",
         "--assume-yes-for-downloads",
-        "--output-dir=$work", "--output-filename=$Name.exe",
+        "--output-dir=$work", "--output-folder-name=sidecars", "--output-filename=chudware-worker.exe",
         "--nofollow-import-to=*.tests", "--nofollow-import-to=*.test_*",
         "--product-name=Chudware", "--company-name=Chudware contributors",
-        "--file-description=$description", "--product-version=$productVersion",
+        "--file-description=Chudware services", "--product-version=$productVersion",
         "--file-version=$productVersion",
         "--windows-icon-from-ico=$(Join-Path $Root 'assets\app.ico')",
         "--copyright=Copyright (c) 2026 Hunter Edmonds and Chudware contributors"
     ) + $includes + $bytecode + @($isolatedEntry)
     Push-Location $Root
     try {
-        Write-Host "==> compiling $Name.exe"
+        Write-Host "==> compiling the sidecars"
         Invoke-ReleasePython $arguments
     } finally {
         Pop-Location
     }
 
-    # Nuitka names the folder after the entry script: compiled_entry.dist.
-    $dist = Join-Path $work "compiled_entry.dist"
-    if (-not (Test-Path -LiteralPath (Join-Path $dist "$Name.exe") -PathType Leaf)) {
-        throw "Nuitka did not produce $dist\$Name.exe"
-    }
-    $destination = Join-Path $OutputDir $Name
+    # Both programs are this one build under two names. Each is started with --module, which
+    # alone picks what it runs (services\compiled_entry.py), so the names only tell the two
+    # apart in Task Manager and in MCP client settings. A Nuitka multidist build (several
+    # --main) also makes one program, and picks its main by the name it was started under,
+    # which would fail for a launcher that passes another argv[0].
+    $dist = Join-Path $work "sidecars"
+    $built = Join-Path $dist "chudware-worker.exe"
+    if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "Nuitka did not produce $built" }
+    Copy-Item -LiteralPath $built -Destination (Join-Path $dist "chudware-mcp.exe")
+    $destination = Join-Path $OutputDir "sidecars"
     if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
     Copy-Item -LiteralPath $dist -Destination $destination -Recurse
     Remove-Item -LiteralPath $work -Recurse -Force
@@ -209,16 +209,15 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
 function Assert-SourceFreePayload([string]$RootPath) {
     $forbiddenExtensions = @(".py", ".pyc", ".pyo", ".ts", ".tsx", ".js", ".jsx", ".map", ".pdb")
     $forbiddenDirectories = @("__pycache__", "node_modules", ".git", ".github", ".svn")
-    # A sidecar folder also holds the data files of third-party packages, such as Playwright's
-    # Node driver and jedi's typeshed stubs. Chudware's own code is compiled into the .exe, so
-    # only Python source and debug files are refused there.
-    $sidecarFolders = @($SidecarModules.Keys | ForEach-Object { (Join-Path $RootPath $_) + [IO.Path]::DirectorySeparatorChar })
+    # The sidecars folder also holds the data files of third-party packages, such as
+    # Playwright's Node driver and jedi's typeshed stubs. Chudware's own code is compiled into
+    # the programs, so only Python source and debug files are refused there.
+    $sidecarFolder = (Join-Path $RootPath "sidecars") + [IO.Path]::DirectorySeparatorChar
     foreach ($item in (Get-ChildItem -LiteralPath $RootPath -Recurse -Force)) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "reparse point survived production staging: $($item.FullName)"
         }
-        $inSidecar = @($sidecarFolders | Where-Object { $item.FullName.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
-        if ($inSidecar) {
+        if ($item.FullName.StartsWith($sidecarFolder, [StringComparison]::OrdinalIgnoreCase)) {
             if (($item.PSIsContainer -and $item.Name -eq "__pycache__") -or
                 (-not $item.PSIsContainer -and @(".py", ".pyc", ".pyo", ".pdb") -contains $item.Extension.ToLowerInvariant())) {
                 throw "source/debug artifact survived production staging: $($item.FullName)"
@@ -323,11 +322,10 @@ function Stage-AdvisorRuntime([string]$Engine, [string]$RuntimeRoot) {
     Write-Host "==> staged advisor package ($($AdvisorRequiredFiles.Count) artifacts) + onnxruntime.dll into $runtimeRootFull"
 }
 
-$SidecarModules = [ordered]@{ "chudware-worker" = "worker_main"; "chudware-mcp" = "mcp.server" }
 if ($CompileOnly) {
     Generate-ProtectedAssets
-    Build-PythonSidecar $SidecarModules[$CompileOnly] $CompileOnly
-    Write-Host "==> compiled $CompileOnly in $OutputDir\$CompileOnly"
+    Build-PythonSidecars
+    Write-Host "==> compiled the sidecars in $OutputDir\sidecars"
     exit 0
 }
 
@@ -341,17 +339,17 @@ $Engine = Resolve-EngineBinary
 Stage-AdvisorRuntime $Engine (Split-Path -Parent ([IO.Path]::GetFullPath($HostBinary)))
 
 Generate-ProtectedAssets
-foreach ($name in $SidecarModules.Keys) {
-    if ($PrebuiltDir) {
-        $prebuilt = Join-Path $PrebuiltDir $name
+if ($PrebuiltDir) {
+    $prebuilt = Join-Path $PrebuiltDir "sidecars"
+    foreach ($name in $SidecarNames) {
         if (-not (Test-Path -LiteralPath (Join-Path $prebuilt "$name.exe") -PathType Leaf)) { throw "prebuilt sidecar missing: $prebuilt\$name.exe" }
-        $destination = Join-Path $OutputDir $name
-        if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
-        Copy-Item -LiteralPath $prebuilt -Destination $destination -Recurse
-        Write-Host "==> staged prebuilt $name"
-    } else {
-        Build-PythonSidecar $SidecarModules[$name] $name
     }
+    $destination = Join-Path $OutputDir "sidecars"
+    if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
+    Copy-Item -LiteralPath $prebuilt -Destination $destination -Recurse
+    Write-Host "==> staged the prebuilt sidecars"
+} else {
+    Build-PythonSidecars
 }
 Copy-Item -LiteralPath (Join-Path $Root "services\agent\omp_extension.ts") -Destination (Join-Path $OutputDir "omp_extension.ts") -Force
 # Native SolidWorks/Parasolid reader, run by omp as Bun (core/doc/sldprt_native.cpp).

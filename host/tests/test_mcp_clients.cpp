@@ -208,7 +208,7 @@ static void test_unavailable_server_refuses() {
 // pinned: without the library, modelling calls answer "the engine is not loaded".
 static void test_packaged_server_pins_daemon_and_engine() {
 #ifdef _WIN32
-    const char* names[] = {"sidecars/chudware-mcp/chudware-mcp.exe", "chudware-hostd.exe",
+    const char* names[] = {"sidecars/chudware-mcp.exe", "chudware-hostd.exe",
                            "libchudware.dll"};
 #elif defined(__APPLE__)
     const char* names[] = {"chudware-mcp", "chudware-hostd", "libchudware.dylib"};
@@ -228,13 +228,13 @@ static void test_packaged_server_pins_daemon_and_engine() {
 }
 
 #ifdef _WIN32
-// An upgrade moves chudware-mcp.exe from beside the app into sidecars\chudware-mcp\. Entries
+// An upgrade moves chudware-mcp.exe from beside the app into its sidecars folder. Entries
 // that started it from the old place follow it; an entry naming another server stays.
 static void test_entries_follow_the_moved_server() {
     const fs::path home = freshHome("moved");
     const fs::path bin = home / "app";
     const ServerSpec old = spec(utf8(bin / "chudware-mcp.exe"));
-    const ServerSpec moved = spec(utf8(bin / "sidecars" / "chudware-mcp" / "chudware-mcp.exe"));
+    const ServerSpec moved = spec(utf8(bin / "sidecars" / "chudware-mcp.exe"));
     const std::string h = utf8(home);
     fs::create_directories(home / ".codex");
     fs::create_directories(home / ".config" / "opencode");

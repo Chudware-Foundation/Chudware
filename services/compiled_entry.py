@@ -13,7 +13,7 @@ def _prune_stale_extractions() -> None:
 
     A Linux release unpacks into <cache>/Chudware/sidecars/<name>/<build> (see
     packaging/linux/build_appimage.sh), so each update leaves the previous build's copy
-    behind. Windows releases before the standalone sidecar folders unpacked there too, about
+    behind. Windows releases before the standalone sidecars folder unpacked there too, about
     1.2 GB each, and nothing unpacks there now. A copy still in use by a running older process
     is skipped: on Windows the rename fails while any of its files is open.
     """

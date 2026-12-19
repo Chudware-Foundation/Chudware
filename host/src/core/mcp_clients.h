@@ -29,7 +29,7 @@ struct ServerSpec {
 };
 
 // The packaged chudware-mcp binary when there is one, beside the executable (on Windows in
-// its sidecars/chudware-mcp folder there); otherwise the source server under `python` with
+// the sidecars folder there); otherwise the source server under `python` with
 // `appDir` on PYTHONPATH (a developer checkout).
 ServerSpec resolveServer(const std::string& exeDir, const std::string& python,
                          const std::string& appDir);
@@ -58,7 +58,7 @@ ClientStatus status(Client c, const ServerSpec& spec, const std::string& home);
 bool connect(Client c, const ServerSpec& spec, const std::string& home, std::string& err);
 bool disconnect(Client c, const std::string& home, std::string& err);
 
-// Windows releases before the standalone sidecar folders kept chudware-mcp.exe beside the
+// Windows releases before the standalone sidecars folder kept chudware-mcp.exe beside the
 // executable in `exeDir`, and an upgrade removes it. Every client entry that still starts the
 // server from there is rewritten to `spec`; entries naming any other server are left alone,
 // and so is everything when `spec` is unavailable. A no-op elsewhere.

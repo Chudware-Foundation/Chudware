@@ -134,19 +134,23 @@ def _copy_required(source: Path | None, destination: Path, label: str) -> None:
     shutil.copy2(source, destination)
 
 
-def _copy_sidecar(program: Path | None, destination: Path, label: str) -> None:
-    """Copy a compiled sidecar's standalone folder, named by the program inside it.
+def _copy_sidecars(worker_bin: Path | None, mcp_bin: Path | None, destination: Path) -> None:
+    """Copy the compiled sidecars' standalone folder, named by the two programs inside it.
 
-    packaging/windows/build_sidecars.ps1 builds ``<name>/<name>.exe`` with its Python runtime
-    and libraries beside it; the payload keeps that folder whole as ``sidecars/<name>``.
+    packaging/windows/build_sidecars.ps1 builds ``chudware-worker.exe`` and
+    ``chudware-mcp.exe`` into one folder with the Python runtime and libraries they share;
+    the payload keeps that folder whole as ``sidecars/``.
     """
-    if (program is None or not program.is_file() or program.is_symlink()
-            or program.name != destination.name + ".exe"):
-        raise RuntimeError(f"required compiled {label} not found or unsafe: {program}")
-    for source in program.parent.rglob("*"):
+    for program, name, label in ((worker_bin, "chudware-worker.exe", "worker"),
+                                 (mcp_bin, "chudware-mcp.exe", "MCP server")):
+        if (program is None or not program.is_file() or program.is_symlink()
+                or program.name != name or program.parent != (worker_bin or program).parent):
+            raise RuntimeError(f"required compiled {label} not found or unsafe: {program}")
+    folder = worker_bin.parent
+    for source in folder.rglob("*"):
         if source.is_symlink():
-            raise RuntimeError(f"unsafe {label} symlink: {source}")
-    shutil.copytree(program.parent, destination)
+            raise RuntimeError(f"unsafe sidecar symlink: {source}")
+    shutil.copytree(folder, destination)
 
 
 def _runtime_file_allowed(relative: Path) -> bool:
@@ -228,8 +232,7 @@ def stage_compiled_payload(
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     _copy_required(hostd_bin, dst / "chudware-hostd.exe", "host daemon")
-    _copy_sidecar(worker_bin, dst / "sidecars" / "chudware-worker", "worker")
-    _copy_sidecar(mcp_bin, dst / "sidecars" / "chudware-mcp", "MCP server")
+    _copy_sidecars(worker_bin, mcp_bin, dst / "sidecars")
     _copy_required(REPO / "services" / "agent" / "omp_extension.ts",
                    dst / "omp_extension.ts", "trusted OMP extension")
     _copy_required(REPO / "services" / "agent" / "prompts" / "omp_cad_system.md",

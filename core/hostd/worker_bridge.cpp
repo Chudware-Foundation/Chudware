@@ -900,8 +900,8 @@ std::string adjacentWorkerBinary(std::string& err) {
         return {};
     }
 #ifdef _WIN32
-    // A standalone folder of its own (packaging/windows/build_sidecars.ps1).
-    const auto name = std::filesystem::path("sidecars") / "chudware-worker" / "chudware-worker.exe";
+    // In the sidecars folder it shares with the MCP server (packaging/windows/build_sidecars.ps1).
+    const auto name = std::filesystem::path("sidecars") / "chudware-worker.exe";
 #else
     const std::filesystem::path name = "chudware-worker";
 #endif

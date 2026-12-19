@@ -2,7 +2,7 @@
 
     python packaging/smoke_sidecars.py --payload DIR
 
-DIR is an installed payload: the sidecars in sidecars/<name>/ with the engine library in DIR
+DIR is an installed payload: the sidecars in DIR/sidecars with the engine library in DIR
 (Windows), or beside it with the engine in ../lib (Linux, where LD_LIBRARY_PATH must also
 name it). A sidecar has no Python
 interpreter and no source tree, so data files, modules imported by name and child processes
@@ -26,9 +26,9 @@ START_S = 300  # a Linux sidecar's first launch unpacks about a gigabyte
 
 
 def sidecar_program(payload: Path, name: str) -> Path:
-    """Where the payload keeps the sidecar *name*: in its own folder on Windows."""
+    """Where the payload keeps the sidecar *name*: in the sidecars folder on Windows."""
     if os.name == "nt":
-        return payload / "sidecars" / name / (name + ".exe")
+        return payload / "sidecars" / (name + ".exe")
     return payload / name
 
 

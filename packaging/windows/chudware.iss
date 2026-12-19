@@ -135,9 +135,9 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}"; \
     Excludes: "chudware-worker.exe,chudware-mcp.exe,chudware-uninstall-helper.exe,payload-manifest.v1.json,payload-manifest.v1.sig,install.ps1{#AdvisorExcludes}"; \
     Flags: recursesubdirs createallsubdirs ignoreversion
 ; packaging/windows/build_sidecars.ps1 creates these before the manifest is hashed. The rest of
-; each sidecar's folder comes with the recursive row.
-Source: "{#PayloadDir}\sidecars\chudware-worker\chudware-worker.exe"; DestDir: "{app}\sidecars\chudware-worker"; Flags: ignoreversion
-Source: "{#PayloadDir}\sidecars\chudware-mcp\chudware-mcp.exe"; DestDir: "{app}\sidecars\chudware-mcp"; Flags: ignoreversion
+; their sidecars folder comes with the recursive row.
+Source: "{#PayloadDir}\sidecars\chudware-worker.exe"; DestDir: "{app}\sidecars"; Flags: ignoreversion
+Source: "{#PayloadDir}\sidecars\chudware-mcp.exe"; DestDir: "{app}\sidecars"; Flags: ignoreversion
 Source: "{#PayloadDir}\chudware-uninstall-helper.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\payload-manifest.v1.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\payload-manifest.v1.sig"; DestDir: "{app}"; Flags: ignoreversion
@@ -155,7 +155,7 @@ Source: "{#PayloadDir}\{#AdvisorPackage}\ood.json"; DestDir: "{app}\{#AdvisorPac
 
 
 [InstallDelete]
-; Earlier releases kept each sidecar as one program beside the app. A sidecar folder is
+; Earlier releases kept each sidecar as one program beside the app. The sidecars folder is
 ; replaced whole, so no file a previous version shipped is left in it.
 Type: files; Name: "{app}\chudware-worker.exe"
 Type: files; Name: "{app}\chudware-mcp.exe"
@@ -217,7 +217,7 @@ begin
   OldStyle := WizardForm.ProgressGauge.Style;
   WizardForm.ProgressGauge.Style := npbstMarquee;
   try
-    if not ExecAndLogOutput(ExpandConstant('{app}\sidecars\chudware-worker\chudware-worker.exe'), Arguments, ExpandConstant('{app}'),
+    if not ExecAndLogOutput(ExpandConstant('{app}\sidecars\chudware-worker.exe'), Arguments, ExpandConstant('{app}'),
                             SW_HIDE, ewWaitUntilTerminated, ResultCode, @ShowSetupProgress) then
       Log('First-use setup could not start: ' + SysErrorMessage(ResultCode))
     else if ResultCode <> 0 then

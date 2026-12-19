@@ -72,8 +72,15 @@ void start() {
         tellUser = s.tellUser;
     }
     std::thread([executable, tellUser, &s] {
+#ifdef _WIN32
+        // Pinned, as hostd's own check is: each local worker spawn re-checks the payload
+        // (ProtectedOperation in services/worker/worker_client.cpp), and without pins every
+        // one re-hashed the sidecars' libraries and programs this check had just verified.
+        const auto verified = chudware::security::verifyInstalledPayloadPinned(executable);
+#else
         const auto verified = chudware::security::verifyInstalledPayload(
             executable, chudware::security::VerifyMode::Startup);
+#endif
         if (!verified.ok) {
             std::fprintf(stderr, "chudware: installed payload integrity failed (%s): %s\n",
                          chudware::security::integrityReasonName(verified.reason),
