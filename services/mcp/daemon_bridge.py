@@ -57,6 +57,7 @@ missing daemon.
 from __future__ import annotations
 
 import contextlib
+import functools
 from contextvars import ContextVar
 import json
 import os
@@ -162,6 +163,21 @@ def _fnv1a64_hex(s: str) -> str:
     return f"{h:016x}"
 
 
+@functools.lru_cache(maxsize=None)
+def _kernel32_pipe_calls():
+    """(PeekNamedPipe, CancelIoEx), bound once: every call() peeks the pipe, and loading
+    kernel32 and building the function pointers again each time cost ~20 us per peek."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    peek = kernel32.PeekNamedPipe
+    peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                     wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD)
+    cancel = kernel32.CancelIoEx
+    cancel.argtypes = (wintypes.HANDLE, wintypes.LPVOID)
+    return peek, cancel
+
+
 class _PipeIO:
     """socket-shaped adapter over a Windows named-pipe file handle so
     DaemonClient's wire I/O is transport-agnostic (see module docstring for why
@@ -209,10 +225,7 @@ class _PipeIO:
 
         close() cannot do this: on a synchronous handle it waits for that transfer to end.
         """
-        import ctypes
-        from ctypes import wintypes
-        cancel = ctypes.WinDLL("kernel32", use_last_error=True).CancelIoEx
-        cancel.argtypes = (wintypes.HANDLE, wintypes.LPVOID)
+        cancel = _kernel32_pipe_calls()[1]
         with self._state:
             self._aborted = True
         deadline = time.monotonic() + 2.0
@@ -241,14 +254,10 @@ class _PipeIO:
         """recv() that raises BlockingIOError instead of waiting. Bytes the server wrote
         before it closed are still returned first; then b""."""
         import ctypes
-        import msvcrt
         from ctypes import wintypes
-        peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
-        peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
-                         wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD)
+        peek = _kernel32_pipe_calls()[0]
         available = wintypes.DWORD()
-        if not peek(msvcrt.get_osfhandle(self._f.fileno()), None, 0, None,
-                    ctypes.byref(available), None):
+        if not peek(self._handle, None, 0, None, ctypes.byref(available), None):
             return b""  # ERROR_BROKEN_PIPE: closed and drained
         if not available.value:
             raise BlockingIOError
