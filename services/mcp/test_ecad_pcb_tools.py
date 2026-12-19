@@ -560,3 +560,23 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def test_set_board_specs_gives_a_four_layer_board_a_four_layer_stackup() -> None:
+    """#374: a board pcbnew had raised to 4 copper layers kept a 2-layer stackup, so its
+    In1.Cu/In2.Cu roles were refused."""
+    tools = _tools()
+    _call(tools, "ecad_new_pcb", name="four")
+    session = ecad_session.get_session(_ECAD["current_pcb"])
+    board = session.doc
+    board["stackup"]["copper_layers"] = 4  # the count changed, the listed stackup did not
+    ecad_session.swap_doc(session, board)
+    r = _call(tools, "ecad_set_board_specs", fab="jlcpcb",
+              layer_roles={"In1.Cu": "plane_gnd", "In2.Cu": "plane_pwr"})
+    assert r["ok"], r
+    copper = [l["id"] for l in r["stackup"]["layers"] if l["type"] == "copper"]
+    assert copper == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], r["stackup"]
+    assert "jlc_4layer_7628" in r["warnings"][0], r["warnings"]
+    assert r["specs"]["layer_roles"] == {"In1.Cu": "plane_gnd", "In2.Cu": "plane_pwr"}
+    again = _call(tools, "ecad_set_board_specs", etch_mm=0.01)
+    assert again["ok"] and not again["warnings"], again

@@ -1738,6 +1738,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                                                roughness_um, coated)):
                 raise ValueError("nothing to set")
             new_doc = _copy.deepcopy(session.doc)
+            house = (fab if isinstance(fab, str) else
+                     (fab or {}).get("name") if isinstance(fab, dict) else
+                     ((new_doc.get("rules") or {}).get("fab") or {}).get("name"))
+            stackup_note = board_em.match_stackup(new_doc, house)
             board_em.set_specs(
                 new_doc, require_mapping(layers, "layers") if layers is not None else None,
                 require_mapping(layer_roles, "layer_roles") if layer_roles is not None else None,
@@ -1765,7 +1769,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "fab": applied, "stackup": new_doc.get("stackup"),
             "specs": {k: rules[k] for k in ("layer_roles", "solder_mask", "etch_mm",
                                             "roughness_um", "coated") if k in rules},
-            "warnings": [], "hint": hint,
+            "warnings": [stackup_note] if stackup_note else [],
+            "hint": hint + (f" Note: {stackup_note}." if stackup_note else ""),
             "next_actions": ["ecad_run_drc()  # spacing against the tightened rules",
                              "ecad_run_dfm()", "ecad_check_impedance()"],
         })
