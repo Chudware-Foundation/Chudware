@@ -384,6 +384,46 @@ TEST_CASE("autoroute: a track keeps the larger clearance of a neighbour's net cl
     CHECK_MESSAGE(clearance_errors(routed) == 0, run_drc(routed).dump());
 }
 
+TEST_CASE("autoroute: a wide class track necks down to leave a fine-pitch pad") {
+    // #433: a 0.5 mm motor track could not leave a 0.4 mm HTSSOP pad between two others at
+    // 0.65 mm pitch (0.5 width + 0.25 clearance > 0.45 space), so it failed pad_unreachable.
+    // It now leaves at the pad's width and widens once clear of the neighbours.
+    auto board = [] {
+        json b = chudware::ecad::schema::new_board("neck");
+        b["outline"] = rect_outline(30.0, 20.0);
+        b["net_classes"]["motor"] = json{{"clearance", 0.25}, {"track_width", 0.5}};
+        b["nets"].push_back(json{{"name", "OUT"}, {"class", "motor"}});
+        for (const char* n : {"GND", "VM"}) b["nets"].push_back(json{{"name", n}, {"class", "motor"}});
+        b["footprints"] = json::array({
+            fp("U1", 8.0, 10.0, json::array({smd_pad("p9", 0.0, -0.65, "GND", 1.5, 0.4),
+                                            smd_pad("p10", 0.0, 0.0, "OUT", 1.5, 0.4),
+                                            smd_pad("p11", 0.0, 0.65, "VM", 1.5, 0.4)})),
+            fp("M1", 24.0, 10.0, json::array({smd_pad("m1", 0.0, 0.0, "OUT", 2.0, 2.0)})),
+        });
+        return b;
+    };
+    const json b = board();
+    const json res = autoroute(b, json{{"pitch", 0.1}, {"only_nets", json::array({"OUT"})}});
+    const json& rep = res["report"];
+    INFO(rep.dump());
+    CHECK(rep["routed"] == json::array({"OUT"}));
+    REQUIRE_FALSE(rep["neckdowns"].empty());
+    double wide = 0.0;
+    for (const auto& t : res["tracks"]) wide = std::max(wide, t["width"].get<double>());
+    CHECK(wide == doctest::Approx(0.5));  // the route itself keeps the class width
+    for (const auto& n : rep["neckdowns"]) {
+        CHECK(n["width"].get<double>() <= 0.4 + 1e-9);
+        CHECK(n["length"].get<double>() < 3.0);
+    }
+    const json routed = apply_route(b, res);
+    CHECK_MESSAGE(clearance_errors(routed) == 0, run_drc(routed).dump());
+
+    // neckdown=false keeps the old answer
+    const json off = autoroute(b, json{{"pitch", 0.1}, {"only_nets", json::array({"OUT"})},
+                                       {"neckdown", false}});
+    CHECK(off["report"]["routed"].empty());
+}
+
 TEST_CASE("autoroute: an edge contact is reached on its own side") {
     // KiCad calls it a `connect` pad. It has no hole, so a track on the other side misses it.
     json b = chudware::ecad::schema::new_board("edge");
