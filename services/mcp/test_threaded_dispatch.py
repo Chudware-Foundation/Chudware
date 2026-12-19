@@ -192,6 +192,37 @@ def test_project_dir_never_adopts_the_checkout_or_an_explicit_setting(monkeypatc
     assert "CHUDWARE_PROJECT_DIR" not in os.environ
 
 
+def test_project_dir_from_roots_skips_the_checkout(monkeypatch, tmp_path):
+    """A client that lists the Chudware checkout as a root does not get it as its project:
+    new parts were autosaved into the checkout's git tree (#388, #389)."""
+    import asyncio
+    import os
+    from types import SimpleNamespace
+
+    from services.mcp import core_bridge as cb
+
+    for k in srv._PROJECT_ROOT_VARS:
+        monkeypatch.setenv(k, "")  # record the prior value so teardown restores it
+        monkeypatch.delenv(k)
+    project = tmp_path / "anthrohand"
+    project.mkdir()
+    roots = [SimpleNamespace(uri=cb._repo_root().resolve().as_uri()),
+             SimpleNamespace(uri=(cb._repo_root().resolve() / "services").as_uri()),
+             SimpleNamespace(uri=project.as_uri())]
+
+    async def list_roots():
+        return SimpleNamespace(roots=roots)
+
+    session = SimpleNamespace(
+        client_params=SimpleNamespace(capabilities=SimpleNamespace(roots=object())),
+        list_roots=list_roots)
+    server = SimpleNamespace(get_context=lambda: SimpleNamespace(session=session))
+    monkeypatch.setattr(srv, "_roots_checked", False)
+    asyncio.run(srv._default_project_dir_from_roots(server))
+    assert os.environ["CHUDWARE_PROJECT_DIR"] == str(project)
+    assert os.environ["CHUDWARE_PROJECT_SAVE_DIR"] == str(project)
+
+
 def _get_job(job_id: str) -> dict:
     import asyncio
     import json
