@@ -143,6 +143,8 @@ def _read_line(line: str, state: dict) -> bool:
         state.update(stage="routing", unrouted_start=int(found[1]), unrouted=int(found[1]))
     elif "Fanout stage started" in line:
         state["stage"] = "fanout"
+    elif "Optimization stage started" in line:
+        state["stage"] = "optimizing"
     elif found := _FINISHED.search(line):
         state.update(stage="finished", state=found[1])
     else:

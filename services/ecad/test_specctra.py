@@ -108,12 +108,13 @@ def test_the_routers_log_becomes_progress() -> None:
         "INFO   [A] Fanout stage started on board 'x' with 2 of 2 SMD pins needing fanout",
         "INFO   [A] Auto-routing stage started on board 'x' with baseline score 216.93 for 85 unrouted items.",
         "INFO   [A] Auto-routing pass #2 on board 'y' was completed in 0.14 seconds with score 968.25 (3 unrouted and 0 violations).",
+        "INFO   [A] Optimization stage started on board 'y'. Baseline router score: 978.84",
         "INFO   [A] Optimizer pass #1 on board 'z' was completed in 0.95 seconds with the score of 779.15 (2 unrouted and 1 violations).",
         "INFO   [A] Job 'A' finished with state: TIMED_OUT (elapsed: 5 minutes)",
         "INFO   Saving output file 'b.ses' (SES)...",
     ]
     changed = [freerouting._read_line(line, state) for line in lines]
-    assert changed == [True, True, True, True, True, False]
+    assert changed == [True, True, True, True, True, True, False]
     assert state == {"stage": "finished", "unrouted_start": 85, "unrouted": 2, "pass": 2,
                      "optimizer_pass": 1, "violations": 1, "state": "TIMED_OUT"}
     assert freerouting._hms(3725) == "01:02:05"
