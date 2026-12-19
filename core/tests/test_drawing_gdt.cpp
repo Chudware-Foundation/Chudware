@@ -642,6 +642,32 @@ TEST_CASE("make_drawing keeps overall dimension values clear of a section cuttin
 // per-diameter auto callout; the hole_callouts pass must skip any diameter model_items already
 // covered. Verify each ortho view carries EXACTLY ONE auto diameter_dim group (the "2× ⌀10")
 // and that no manual hole_callout duplicates an auto diameter_dim of the same radius on a view.
+// The diameter callout's value starts a fixed 7 mm past the hole's rim, so on a hole near the
+// edge it ran across the view's outline (the two-hole plate's "2× ⌀10" over its right edge in
+// the top view). It now slides out along its leader until it clears the outline.
+TEST_CASE("make_drawing keeps diameter callouts off the view outline") {
+    const std::string src = make_two_hole_plate();
+    REQUIRE_FALSE(src.empty());
+    json made = doc::drawing_make(src, json{{"views", json::array({"front", "top"})},
+                                            {"model_items", true}});
+    const std::string did = made.at("doc_id").get<std::string>();
+    json full = doc::drawing_get(did);
+    int callouts = 0, crossed = 0;
+    for (const json& sh : full.value("sheets", json::array())) {
+        for (const json& v : sh.value("views", json::array()))
+            for (const json& an : v.value("annotations", json::array()))
+                if (an.value("kind", std::string()) == "diameter_dim") ++callouts;
+        for (const json& f : sh["text_clearance"]["findings"]) {
+            if (f.value("code", std::string()) != "text_crossed") continue;
+            if (f["a"].value("text", std::string()).find("\xE2\x8C\x80") == std::string::npos) continue;
+            CAPTURE(f.dump());
+            ++crossed;
+        }
+    }
+    CHECK(callouts >= 1);
+    CHECK(crossed == 0);
+}
+
 TEST_CASE("make_drawing does not double-emit hole callouts (D-B1)") {
     const std::string src = make_two_hole_plate();
     REQUIRE_FALSE(src.empty());
