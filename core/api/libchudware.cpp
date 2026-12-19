@@ -4092,7 +4092,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                             opened.at("doc_id").get<std::string>(), bound).at("tree");
                     }
                 }
-                return emit(opened, out_json, 0);
+                return emit(std::move(opened), out_json, 0);
             }
             // Cross-doc dependency registry (feat(xdoc)).
             if (m == "doc_dep_register")
