@@ -125,6 +125,22 @@ double g_pumpWait = 0.0;       // seconds the next pump may wait; <= 0 polls
 bool g_sizeMove = false;       // between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE
 bool g_nonClient = false;      // the pointer was last seen outside the client hit area
 
+// A press on the caption is also modal before any move starts: DefWindowProc waits up to
+// half a second for the pointer to move, and that wait dispatches no timers or posted
+// messages, so the window froze for every title-bar press. It does dispatch messages sent
+// from another thread, so while the press is held a ticker thread sends one per frame.
+constexpr UINT kFrameMessage = WM_APP + 0x3746;
+HANDLE g_ticker = nullptr;
+volatile LONG g_pressHeld = 0;  // read by the ticker thread
+
+DWORD WINAPI tickerThread(void* hwnd) {
+    while (InterlockedCompareExchange(&g_pressHeld, 0, 0)) {
+        SendNotifyMessageW(static_cast<HWND>(hwnd), kFrameMessage, 0, 0);
+        Sleep(USER_TIMER_MINIMUM);
+    }
+    return 0;
+}
+
 void CALLBACK pumpFiber(void*) {
     for (;;) {
         if (g_pumpWait > 0.0)
@@ -139,7 +155,7 @@ void CALLBACK pumpFiber(void*) {
 // while a frame is already running (from SwapBuffers, SetWindowPos or a native dialog's own
 // loop) is dispatched on the frame loop's fiber and must not switch.
 void runFrame() {
-    if (g_sizeMove && g_pumpFiber && GetCurrentFiber() == g_pumpFiber)
+    if ((g_sizeMove || g_pressHeld) && g_pumpFiber && GetCurrentFiber() == g_pumpFiber)
         SwitchToFiber(g_loopFiber);
 }
 
@@ -209,6 +225,26 @@ LRESULT CALLBACK proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return HTCLIENT;
     }
 
+    case WM_NCLBUTTONDOWN: {
+        if (g_ticker) break;  // nested press: the outer one already ticks
+        g_pressHeld = 1;
+        g_ticker = CreateThread(nullptr, 0, tickerThread, hWnd, 0, nullptr);
+        const LRESULT result = CallWindowProcW(g_prev, hWnd, msg, wParam, lParam);
+        InterlockedExchange(&g_pressHeld, 0);
+        if (g_ticker) {
+            WaitForSingleObject(g_ticker, INFINITE);
+            CloseHandle(g_ticker);
+            g_ticker = nullptr;
+        }
+        return result;
+    }
+
+    case kFrameMessage:
+        // Once the move loop starts its timer paces the frames; a stale tick after the
+        // press ends is ignored by runFrame.
+        if (!g_sizeMove) runFrame();
+        return 0;
+
     case WM_SETCURSOR:
         // Sent for every pointer move over the window, with the hit-test result.
         g_nonClient = LOWORD(lParam) != HTCLIENT;
@@ -263,7 +299,7 @@ void pumpEvents(double waitSeconds) {
     SwitchToFiber(g_pumpFiber);
 }
 
-bool ownsPointer() { return g_sizeMove || g_nonClient; }
+bool ownsPointer() { return g_sizeMove || g_pressHeld || g_nonClient; }
 
 void install(GLFWwindow* win, HitLayout* layout) {
     trackWindow(win);
