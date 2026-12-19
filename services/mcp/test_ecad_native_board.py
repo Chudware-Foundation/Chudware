@@ -186,3 +186,30 @@ def test_kicad_only_exports_name_the_native_alternative() -> None:
     assert not r["ok"] and "ecad_to_3d" in json.dumps(r["next_actions"]), r
     g = _call(tools, "ecad_export", kind="gerber", allow_errors=True)
     assert not g["ok"] and "KiCad 10" in g["error"], g
+
+
+def test_bom_and_cpl_into_one_folder_keep_both_files(tmp_path, monkeypatch) -> None:
+    """#380: both were written as <board>.csv into the folder; the second replaced the first."""
+    from services.mcp import ecad_pcb_tools
+    from services.mcp.ecad_common import OpError
+
+    tools = _tools()
+    _divider_board(tools)
+    asked: list[str] = []
+    real_rpc = ecad_pcb_tools._rpc
+
+    def fake_rpc(method, params):
+        if method == "ecad_export":  # what KiCad would be told to write; it is not installed
+            asked.append(params["path"])
+            raise OpError("kicad_unavailable", "no KiCad", {})
+        return real_rpc(method, params)
+
+    monkeypatch.setattr(ecad_pcb_tools, "_rpc", fake_rpc)
+    folder = tmp_path / "fab"
+    folder.mkdir()
+    _call(tools, "ecad_export", kind="cpl", path=str(folder))
+    _call(tools, "ecad_export", kind="bom", path=str(tmp_path / "new") + os.sep)
+    _call(tools, "ecad_export", kind="bom", path=str(tmp_path / "mine.csv"))
+    assert os.path.dirname(asked[0]) == str(folder) and asked[0].endswith("-cpl.csv"), asked
+    assert os.path.dirname(asked[1]) == str(tmp_path / "new") and asked[1].endswith("-bom.csv")
+    assert asked[2] == str(tmp_path / "mine.csv")
