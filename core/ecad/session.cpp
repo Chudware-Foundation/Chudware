@@ -943,7 +943,7 @@ json ecad_redo(const std::string& doc_id) {
     return ops_response(s, json::object(), json::array());
 }
 
-json ecad_tree(const std::string& doc_id) {
+json ecad_tree(const std::string& doc_id, int known_revision) {
     EcadLock lk;
     Session& s = require_session(doc_id);
     const FileStamp current = s.path.empty() ? FileStamp{} : file_stamp(fs::u8path(s.path));
@@ -952,10 +952,13 @@ json ecad_tree(const std::string& doc_id) {
          file_stamp(companion_rules(fs::u8path(s.path))) != s.rules_stamp);
     const bool changed = !s.path.empty() && (current != s.stamp || project_changed);
     if (changed && current.exists && !s.dirty) reload_locked(s);
-    if (s.last_compile.is_null()) s.last_compile = compile_field(s.doc, false);
     json resp = {{"revision", s.revision}, {"kind", schema::doc_kind(s.doc)}, {"path", s.path},
                  {"file_changed", changed}, {"kicad_locked", kicad_locked(fs::u8path(s.path))},
                  {"dirty", s.dirty}, {"project", project_path(s.path)}};
+    // A poller that already holds this revision gets only the status fields: copying,
+    // serializing and parsing the whole document every second stalled ECAD tabs.
+    if (known_revision >= 0 && known_revision == s.revision && !changed) return resp;
+    if (s.last_compile.is_null()) s.last_compile = compile_field(s.doc, false);
     resp["tree"] = s.doc;
     resp["compile"] = s.last_compile;
     return resp;

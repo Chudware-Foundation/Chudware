@@ -624,7 +624,9 @@ void ecadHubTick(AppState &st) {
   pending = true;
   next = pollNow + std::chrono::seconds(1);
   const std::string id = active.ecadDocId;
-  st.rpc.call("ecad_tree", {{"doc_id", id}}, [&st, id](const core::RpcResult &r) {
+  // The reply carries the whole document only when it moved past the revision this tab holds.
+  st.rpc.call("ecad_tree", {{"doc_id", id}, {"known_revision", active.ecadRevision}},
+              [&st, id](const core::RpcResult &r) {
     pending = false;
     if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
       if (!r.err.empty()) st.addLog("[ecad] live sync: " + r.err);

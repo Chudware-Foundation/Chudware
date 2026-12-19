@@ -552,6 +552,45 @@ TEST_CASE("KiCad session refuses locks and concurrent edits and reloads safely")
     ecad_close(second_id);
 }
 
+TEST_CASE("ecad_tree leaves out the tree a poller already holds") {
+    using namespace chudware::ecad;
+    SessionTestDir tmp;
+    const auto path = tmp.path / "polled.kicad_sch";
+    const auto id = ecad_new("sch", "Polled", path.string())["doc_id"].get<std::string>();
+    const auto full = ecad_tree(id);
+    REQUIRE(full.contains("tree"));
+    const int revision = full["revision"].get<int>();
+
+    const auto same = ecad_tree(id, revision);
+    CHECK_FALSE(same.contains("tree"));
+    CHECK_FALSE(same.contains("compile"));
+    CHECK(same["revision"] == revision);
+    CHECK(same["file_changed"] == false);
+    CHECK(same["path"] == path.string());
+    CHECK(same.contains("dirty"));
+    CHECK(same.contains("kicad_locked"));
+    CHECK(same.contains("project"));
+
+    add_note(id, "edited");
+    const auto edited = ecad_tree(id, revision);
+    REQUIRE(edited.contains("tree"));
+    CHECK(edited["revision"].get<int>() > revision);
+    CHECK(edited.contains("compile"));
+    ecad_save(id, "");
+
+    // An external change to the bound file is always sent, whatever revision the caller holds.
+    const int held = ecad_tree(id)["revision"].get<int>();
+    const auto other = ecad_open(path.string())["doc_id"].get<std::string>();
+    add_note(other, "external");
+    ecad_save(other, "");
+    const auto reloaded = ecad_tree(id, held);
+    CHECK(reloaded["file_changed"] == true);
+    REQUIRE(reloaded.contains("tree"));
+    CHECK(reloaded["tree"]["texts"].size() == 2);  // "edited" + "external"
+    ecad_close(other);
+    ecad_close(id);
+}
+
 TEST_CASE("Save As preserves dirty work after the original changes") {
     using namespace chudware::ecad;
     SessionTestDir tmp;
