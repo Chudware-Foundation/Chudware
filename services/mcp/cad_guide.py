@@ -2607,7 +2607,7 @@ def cad_guide_text(topic: str = "") -> str:
             "from a 2D field solver; profile also takes your own stackup as an object.\n"
             "3. ecad_set_net_class declares what each net needs: interface='usb2' (or z0_target "
             "with z0_type), rise_time_ps, match_tolerance_mm, pair_skew_mm, voltage_v (raises "
-            "clearance to the IPC-2221 spacing), current_a.\n"
+            "clearance to the IPC-2221 spacing, never below the board's clearance), current_a.\n"
             "4. Route, pour and fill the reference planes, then ecad_run_drc (spacing), "
             "ecad_run_dfm (house limits, aspect ratio, current width), ecad_run_sicheck "
             "(impedance of every segment, return path, crosstalk, matching) and ecad_run_pdn. "

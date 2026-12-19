@@ -1633,7 +1633,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
           max_crosstalk       allowed noise on a neighbour as a fraction of the swing (0.05)
           interface           fills the targets for usb2, usb3, pcie, ethernet_1000,
                               ethernet_100, mii or gmii; anything you pass as well wins
-          voltage_v           peak volts to other nets: raises clearance to the IPC-2221 spacing
+          voltage_v           peak volts to other nets: raises clearance to the IPC-2221 spacing,
+                              never below the board's clearance (reply: clearance_from)
           current_a           checks track width by IPC-2221 for temp_rise_c (10) in ecad_run_dfm
 
         Unknown keys and non-positive values are refused.
@@ -1681,12 +1682,21 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                         hint="Resolve the board save conflict and retry.")
         except Exception as e:  # noqa: BLE001
             return _err(f"set_net_class failed: {e}", hint="Inspect with ecad_status().")
+        source = res.get("clearance_from")
+        note = ""
+        if source:
+            note = (f" Clearance {source['clearance']:g} mm: the larger of the IPC-2221 spacing "
+                    f"for {res['params']['voltage_v']:g} V ({source['voltage_spacing']:g} mm), "
+                    f"the board's clearance ({source['board_clearance']:g} mm)"
+                    + (f" and the {source['given']:g} mm given." if source["given"] is not None
+                       else "."))
         return _dumps({
             "ok": True, "doc_id": session.doc_id, "revision": session.revision,
             "class": res["class"], "params": res["params"], "assigned": res["assigned"],
+            **({"clearance_from": source} if source else {}),
             "warnings": [],
             "hint": f"net class {name!r} now has {len(res['params'])} key(s); "
-                    f"{len(res['assigned'])} net(s) assigned.",
+                    f"{len(res['assigned'])} net(s) assigned." + note,
             "next_actions": ["ecad_run_sicheck()  # verify the declared SI rules",
                              "ecad_autoroute()  # routes honour track_width/diff_gap"],
         })
