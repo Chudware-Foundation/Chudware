@@ -891,6 +891,13 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                     " dialect but the machine is " + to_string(setup.machine.kind);
         return res;
     }
+    // A milling dialect on a cut head gates it with spindle words and no process control;
+    // lasers on Marlin (laser_mode) are the one milling dialect made for it.
+    if (c.process.empty() && head_machine && !c.laser_mode)
+        res.warnings.push_back(std::string("post_dialect_not_cut_head: ") + c.id +
+                               " is a milling dialect, so the " + to_string(setup.machine.kind) +
+                               " head is switched by spindle words; post with a " +
+                               to_string(setup.machine.kind) + " dialect (cam_post_dialects)");
     NcGen g(c, opt);
     bool metric = opt.metric;
     const Kinematics kin = effective_kinematics(setup.machine);
