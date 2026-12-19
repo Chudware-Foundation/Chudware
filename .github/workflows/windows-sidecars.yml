@@ -19,9 +19,9 @@ on:
       runner:
         description: The owner's Windows build machine, or a clean GitHub one
         required: true
-        default: yakub-pc
+        default: self-hosted
         type: choice
-        options: [yakub-pc, windows-2025]
+        options: [self-hosted, windows-2025]
 
 permissions:
   actions: read
@@ -34,7 +34,7 @@ jobs:
   compile:
     name: Compile
     if: inputs.sidecars == 'compile'
-    runs-on: ${{ fromJSON(inputs.runner == 'windows-2025' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    runs-on: ${{ fromJSON(inputs.runner == 'windows-2025' && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
     timeout-minutes: 350
     defaults:
       run:
@@ -106,7 +106,7 @@ jobs:
     name: Run
     needs: compile
     if: ${{ !cancelled() && needs.compile.result != 'failure' }}
-    runs-on: ${{ fromJSON(inputs.runner == 'windows-2025' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    runs-on: ${{ fromJSON(inputs.runner == 'windows-2025' && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
     timeout-minutes: 60
     defaults:
       run:

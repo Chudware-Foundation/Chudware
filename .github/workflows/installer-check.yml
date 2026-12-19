@@ -3,6 +3,12 @@
 name: installer-check
 
 on:
+  workflow_call:
+    inputs:
+      run-id:
+        description: The release run that built the installers
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       run-id:

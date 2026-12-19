@@ -5,6 +5,7 @@
 #   linux     AppImage, .deb and .rpm (fedora:44 container)
 #   windows-sidecars  the compiled Python sidecars
 #   windows   Inno Setup installer, MSI, and optional Microsoft Store upload
+#   windows-installers  install, start, use and uninstall Setup.exe and the MSI on clean machines
 #   macos     Apple-silicon app zip (only when vars.CHUDWARE_RELEASE_MACOS is true)
 #   publish   signed update manifests, SHA256SUMS and the GitHub Release
 #
@@ -377,8 +378,9 @@ jobs:
   # GitHub-hosted runners they are their own job, running beside the Windows job, which
   # waits for the artifact once its own build and tests are done. The owner's
   # build machine is one runner, so there the Windows job compiles them itself.
-  # Windows jobs run on the owner's own Windows build machine (yakub-pc), behind the
-  # same owner-only runner gate as Linux (docs/reference/CI.md).
+  # Windows jobs run on the owner's own Windows build machines (label chudware-windows),
+  # behind the same owner-only runner gate as Linux (docs/reference/CI.md). The repository
+  # variable WINDOWS_RUNNER_LABEL picks one of them by its own label instead.
   windows-sidecars:
     name: Windows sidecars
     needs: plan
@@ -386,7 +388,7 @@ jobs:
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
     # clean machine and the sidecars compile beside the engine build.
-    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
     timeout-minutes: 350
     defaults:
       run:
@@ -459,7 +461,7 @@ jobs:
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
     # clean machine and the sidecars compile in a job of their own.
-    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
     timeout-minutes: 600
     outputs:
       signed: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || steps.signing.outputs.signed }}
@@ -931,6 +933,19 @@ jobs:
     with:
       run-id: ${{ github.run_id }}
 
+  # Setup.exe (clicked through, silent, and for a user name with a space) and the MSI, each
+  # installed on a clean machine, started, used and uninstalled. publish waits for it.
+  windows-installers:
+    name: Windows installer check
+    needs: [plan, windows]
+    if: needs.plan.outputs.channel != 'store'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/installer-check.yml
+    with:
+      run-id: ${{ github.run_id }}
+
   # Off unless the repository variable CHUDWARE_RELEASE_MACOS is 'true': the macOS build
   # has never been tested on a Mac. A skipped job publishes a release without macOS files.
   macos:
@@ -1130,11 +1145,11 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [plan, linux, linux-distros, windows, macos]
-    # Linux and Windows are required. A failed macOS job does not hold the release
+    needs: [plan, linux, linux-distros, windows, windows-installers, macos]
+    # Linux and Windows, and their install checks, are required. A failed macOS job does not hold the release
     # back: it is published without the macOS files, the notes say so, and the run
     # still ends red. docs/reference/RELEASING.md explains how to add them later.
-    if: ${{ !cancelled() && needs.plan.outputs.channel != 'store' && needs.linux-distros.result == 'success' && needs.windows.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.outputs.channel != 'store' && needs.linux-distros.result == 'success' && needs.windows.result == 'success' && needs.windows-installers.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

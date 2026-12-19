@@ -198,29 +198,50 @@ def test_a_copy_in_a_usual_install_folder_is_put_on_path(world, tmp_path, monkey
         "first", str(tmp_path / "programs/10.0/bin"), str(tool_setup.tools_root() / "alpha" / "bin")]
 
 
-def test_msiexec_gets_a_target_folder_with_spaces_in_quotes(monkeypatch, tmp_path):
-    ran = []
-    monkeypatch.setattr(tool_setup, "_run", lambda command, **_options: ran.append(command))
-    destination = tmp_path / "John Doe" / ".new-kicad"
-    tool_setup.unpack(tmp_path / "a b.msi", {"archive": "msi"}, destination)
-    assert ran == [f'msiexec /a "{tmp_path / "a b.msi"}" /qn TARGETDIR="{destination}"']
+# The shapes of LibreOffice's own Directory table.
+_MSI_FOLDERS = {
+    "TARGETDIR": ("", "SourceDir"),
+    "ProgramFiles64Folder": ("TARGETDIR", "."),
+    "INSTALLLOCATION": ("ProgramFiles64Folder", "LIBREO~1|LibreOffice:."),
+    "program": ("INSTALLLOCATION", "program"),
+    "messages": ("program", "LC_ME~76|LC_MESSAGES"),
+    "FontsFolder": ("TARGETDIR", "Fonts"),
+}
 
 
-def test_msiexec_is_told_where_the_store_version_really_keeps_its_files(monkeypatch, tmp_path):
-    """The Windows Installer service runs outside the Store package and cannot follow its AppData redirect."""
-    ran = []
-    monkeypatch.setattr(tool_setup, "_run", lambda command, **_options: ran.append(command))
-    monkeypatch.setattr(tool_setup, "_outside_view", lambda path: f"C:\\LocalCache\\{Path(path).name}")
-    tool_setup.unpack(tmp_path / "lo.msi", {"archive": "msi"}, tmp_path / ".new-libreoffice")
-    assert ran == ['msiexec /a "C:\\LocalCache\\lo.msi" /qn TARGETDIR="C:\\LocalCache\\.new-libreoffice"']
+def test_an_msi_is_laid_out_as_an_administrative_install_does():
+    layout = tool_setup.msi_layout(_MSI_FOLDERS, {
+        "soffice.com": ("program", "soffice.com", 1),
+        "fwk84.mo": ("messages", "fwk.mo", 2),
+        "readme": ("INSTALLLOCATION", "README~1.TXT|readme_en-US.txt", 3),
+        "font1": ("FontsFolder", "OPENS~1.TTF|OpenSans.ttf", 4),
+    })
+    assert layout == {
+        "soffice.com": "program/soffice.com",
+        "fwk84.mo": "program/LC_MESSAGES/fwk.mo",
+        "readme": "readme_en-US.txt",
+        "font1": "Fonts/OpenSans.ttf",
+    }
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows only")
-def test_the_outside_view_of_an_ordinary_folder_is_that_folder(tmp_path):
-    folder = tmp_path / "with space"
-    folder.mkdir()
-    seen = tool_setup._outside_view(folder)
-    assert not seen.startswith("\\\\?\\") and os.path.samefile(seen, folder)
+def test_an_msi_folder_that_does_not_lead_to_the_root_is_refused():
+    with pytest.raises(tool_setup.ToolSetupError, match="does not lead to its root"):
+        tool_setup.msi_layout({"a": ("b", "a"), "b": ("a", "b")}, {"f": ("a", "f.txt", 1)})
+    with pytest.raises(tool_setup.ToolSetupError, match="does not lead to its root"):
+        tool_setup.msi_layout(_MSI_FOLDERS, {"f": ("missing", "f.txt", 1)})
+
+
+@pytest.mark.parametrize("name", ["..|..", "a:b|c:d"])
+def test_an_msi_file_name_that_leaves_its_folder_is_refused(name):
+    with pytest.raises(tool_setup.ToolSetupError, match="unsafe path"):
+        tool_setup.msi_layout(_MSI_FOLDERS, {"f": ("program", name, 1)})
+
+
+def test_of_two_msi_files_for_one_place_the_first_in_sequence_stays():
+    """LibreOffice's runtime merge module puts an x64 and an Arm vcruntime140.dll in one folder."""
+    layout = tool_setup.msi_layout(_MSI_FOLDERS, {
+        "arm": ("program", "X.DLL", 9), "x64": ("program", "x.dll", 3), "other": ("program", "y.dll", 5)})
+    assert layout == {"x64": "program/x.dll", "other": "program/y.dll"}
 
 
 def _replace_failing(monkeypatch, failures: int) -> None:

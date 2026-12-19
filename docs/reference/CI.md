@@ -238,8 +238,11 @@ container. With the repository variable `RELEASE_RUNNERS=self-hosted` they run o
 own machines instead, Windows with LTO:
 `hunter-pc` (Fedora, runner label `chudware-linux`, user `chudci`, rootless podman for
 the `fedora:44` container, run `--privileged` so the SCAD tests' bubblewrap can mount
-`/proc`) and `yakub-pc` (Windows, label `chudware-windows`, a Windows service running as
-the standard local user `chudci`, hidden from the sign-in screen). The Windows service
+`/proc`) and `yakub-pc` and `thinkpad-t14` (Windows, label `chudware-windows`, each a Windows
+service running as the standard local user `chudci`, hidden from the sign-in screen).
+GitHub gives no idle runner priority over another, so the repository variable
+`WINDOWS_RUNNER_LABEL` can send the Windows jobs to one machine by its own label instead
+(`chudware-windows-t14` for `thinkpad-t14`); unset, either one takes them. The Windows service
 must not run as LocalSystem: its profile sits under `C:\Windows`, which the firmware
 private-storage check refuses, and the SCAD AppContainer sandbox fails under it. Every pull-request and gate job stays on GitHub-hosted runners.
 The runner always mounts `/var/run/docker.sock` into job containers, so `hunter-pc`

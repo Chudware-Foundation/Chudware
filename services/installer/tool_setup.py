@@ -319,9 +319,7 @@ def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
                     entry.linkname = _target(destination, entry.linkname, strip).relative_to(destination).as_posix()
                 bundle.extract(entry, destination, filter="data")
     elif tool["archive"] == "msi":
-        # An administrative install only unpacks: no elevation, registry or shortcuts.
-        # msiexec wants the quotes after "TARGETDIR=", where an argument list cannot put them.
-        _run(f'msiexec /a "{_outside_view(archive)}" /qn TARGETDIR="{_outside_view(destination)}"')
+        _unpack_msi(archive, destination)
     elif tool["archive"] == "file":
         shutil.copyfile(archive, destination / tool["check"][0])
     elif tool["archive"] in ("7z", "nsis", "7z-bootstrap"):
@@ -335,6 +333,151 @@ def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
     else:
         raise ToolSetupError(f"unknown archive type {tool['archive']!r}")
     _finish_unpack(tool, destination)
+
+
+def _unpack_msi(archive: Path, destination: Path) -> None:
+    """Lay an MSI's files out as an administrative install does, without msiexec.
+
+    Windows runs one installation at a time, and Chudware's own MSI sets the tools up while
+    it still holds that lock, so `msiexec /a` stopped there with code 1618. Reading the
+    package's tables and unpacking its cabinets takes no lock, and it also reads the
+    Microsoft Store version's redirected AppData, which the Windows Installer service cannot.
+    """
+    directories, files, cabinets = _read_msi(archive, destination)
+    places = msi_layout(directories, files)
+    unpacked = destination / ".msi-files"
+    for cabinet in cabinets:
+        _seven_zip("x", str(cabinet), f"-o{unpacked}")
+        cabinet.unlink()
+    for key, place in places.items():
+        source = unpacked / key
+        if not source.is_file():
+            raise ToolSetupError(f"the package has no file {key} in its cabinets")
+        target = destination / place
+        os.makedirs(_long(target.parent), exist_ok=True)
+        os.replace(_long(source), _long(target))
+    _remove(unpacked)
+
+
+def _long_name(name: str) -> str:
+    """The long half of an MSI "short|long" name."""
+    return name.split("|", 1)[-1]
+
+
+def msi_layout(directories: dict[str, tuple[str, str]], files: dict[str, tuple[str, str, int]]) -> dict[str, str]:
+    """Where an administrative install puts each file: its File key -> a relative path.
+
+    *directories* maps a Directory key to (parent key, DefaultDir), *files* a File key to
+    (Directory key of its component, FileName, Sequence). An administrative install names
+    each folder by the source half of "target:source" and leaves out ".", so TARGETDIR is
+    the root. Of files that go to one place (a runtime's x64 and Arm builds), the first in
+    sequence stays: Windows Installer does not replace a file with one of the same version.
+    """
+    resolved: dict[str, PurePosixPath] = {}
+
+    def folder(key: str, seen: tuple[str, ...] = ()) -> PurePosixPath:
+        if key in resolved:
+            return resolved[key]
+        if key in seen or key not in directories:
+            raise ToolSetupError(f"the package's folder {key} does not lead to its root")
+        parent, default = directories[key]
+        name = _long_name(default.split(":", 1)[-1])
+        if parent in ("", key):  # TARGETDIR, the root, is named "SourceDir"
+            path = PurePosixPath()
+        else:
+            path = folder(parent, seen + (key,))
+            if name != ".":
+                path = path / name
+        resolved[key] = path
+        return path
+
+    layout = {}
+    for key, (directory, name, _sequence) in files.items():
+        relative = (folder(directory) / _long_name(name)).as_posix()
+        if _target(Path("."), relative, 0) is None:
+            raise ToolSetupError(f"unsafe path in the package: {relative}")
+        layout[key] = relative
+    first: dict[str, str] = {}
+    for key in sorted(layout, key=lambda key: files[key][2]):
+        first.setdefault(layout[key].lower(), key)
+    kept = set(first.values())
+    return {key: relative for key, relative in layout.items() if key in kept}
+
+
+def _read_msi(archive: Path, destination: Path):
+    """The Directory and File tables of *archive*, and its cabinets saved under *destination*."""
+    import ctypes
+    from ctypes import wintypes
+
+    msi = ctypes.WinDLL("msi")
+    handle = wintypes.ULONG
+    msi.MsiOpenDatabaseW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(handle))
+    msi.MsiDatabaseOpenViewW.argtypes = (handle, wintypes.LPCWSTR, ctypes.POINTER(handle))
+    msi.MsiViewExecute.argtypes = (handle, handle)
+    msi.MsiViewFetch.argtypes = (handle, ctypes.POINTER(handle))
+    msi.MsiRecordGetStringW.argtypes = (handle, ctypes.c_uint, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    msi.MsiRecordReadStream.argtypes = (handle, ctypes.c_uint, ctypes.c_char_p, ctypes.POINTER(wintypes.DWORD))
+    msi.MsiCloseHandle.argtypes = (handle,)
+
+    def check(code: int, what: str) -> None:
+        if code:
+            raise ToolSetupError(f"Windows could not read the package ({what}: error {code})")
+
+    def rows(database, query: str):
+        view = handle()
+        check(msi.MsiDatabaseOpenViewW(database, query, ctypes.byref(view)), query)
+        try:
+            check(msi.MsiViewExecute(view, 0), query)
+            while True:
+                record = handle()
+                if msi.MsiViewFetch(view, ctypes.byref(record)):  # ERROR_NO_MORE_ITEMS
+                    return
+                try:
+                    yield record
+                finally:
+                    msi.MsiCloseHandle(record)
+        finally:
+            msi.MsiCloseHandle(view)
+
+    def text(record, field: int) -> str:
+        size = wintypes.DWORD(0)
+        msi.MsiRecordGetStringW(record, field, ctypes.create_unicode_buffer(1), ctypes.byref(size))
+        size.value += 1
+        buffer = ctypes.create_unicode_buffer(size.value)
+        check(msi.MsiRecordGetStringW(record, field, buffer, ctypes.byref(size)), "a table field")
+        return buffer.value
+
+    database = handle()
+    check(msi.MsiOpenDatabaseW(str(archive), None, ctypes.byref(database)), "open")  # read-only
+    try:
+        directories = {text(r, 1): (text(r, 2), text(r, 3)) for r in
+                       rows(database, "SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`")}
+        files = {text(r, 1): (text(r, 2), text(r, 3), int(text(r, 4))) for r in
+                 rows(database, "SELECT `File`.`File`, `Component`.`Directory_`, `File`.`FileName`, `File`.`Sequence` "
+                                "FROM `File`, `Component` WHERE `File`.`Component_` = `Component`.`Component`")}
+        cabinets = []
+        destination.mkdir(parents=True, exist_ok=True)
+        for name in [text(r, 1) for r in rows(database, "SELECT `Cabinet` FROM `Media`")]:
+            if not name:
+                continue
+            if not name.startswith("#"):
+                raise ToolSetupError(f"the package keeps its files in {name}, beside it")
+            saved = destination / f".{len(cabinets)}.cab"
+            with open(_long(saved), "wb") as out:
+                for record in rows(database, f"SELECT `Data` FROM `_Streams` WHERE `Name` = '{name[1:]}'"):
+                    chunk = ctypes.create_string_buffer(1 << 20)
+                    while True:
+                        size = wintypes.DWORD(len(chunk))
+                        check(msi.MsiRecordReadStream(record, 1, chunk, ctypes.byref(size)), name)
+                        if not size.value:
+                            break
+                        out.write(chunk.raw[:size.value])
+            if not saved.stat().st_size:
+                raise ToolSetupError(f"the package has no cabinet {name}")
+            cabinets.append(saved)
+    finally:
+        msi.MsiCloseHandle(database)
+    return directories, files, cabinets
 
 
 def _seven_zip(*arguments: str, bootstrap: bool = False) -> None:
@@ -378,41 +521,6 @@ def _drop_top_folder(destination: Path) -> None:
     moved = folders[0].rename(destination.with_name(destination.name + "-top"))
     destination.rmdir()
     moved.rename(destination)
-
-
-def _outside_view(path: Path) -> str:
-    """Where *path* really is on disk, for a program that runs outside Chudware's package.
-
-    In the Microsoft Store version Windows keeps new AppData files in the package's own
-    LocalCache folder, and only processes inside the package are sent there. The Windows
-    Installer service is not one of them, so it is given the real location instead.
-    """
-    if os.name != "nt":
-        return str(path)
-    import ctypes
-    from ctypes import wintypes
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileW.restype = wintypes.HANDLE
-    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-    kernel32.GetFinalPathNameByHandleW.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD,
-                                                   wintypes.DWORD)
-    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    # Any sharing, open existing, and FILE_FLAG_BACKUP_SEMANTICS so folders open too.
-    handle = kernel32.CreateFileW(str(path), 0, 7, None, 3, 0x02000000, None)
-    if handle in (None, wintypes.HANDLE(-1).value):
-        return str(path)
-    try:
-        buffer = ctypes.create_unicode_buffer(32768)
-        length = kernel32.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0)
-    finally:
-        kernel32.CloseHandle(handle)
-    if not 0 < length < len(buffer):
-        return str(path)
-    text = buffer.value
-    if text.startswith("\\\\?\\UNC\\"):
-        return "\\\\" + text[8:]
-    return text[4:] if text.startswith("\\\\?\\") else text
 
 
 def _long(path: Path) -> str:
