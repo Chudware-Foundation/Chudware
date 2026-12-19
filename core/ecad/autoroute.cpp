@@ -1010,7 +1010,7 @@ constexpr int MAX_STUBS_PER_LAYER = 6;
 constexpr int MAX_STUB_CHECKS = 160;
 
 Terminals terminal_nodes(const Grid& grid, const Layers& blocked, const Point& at,
-                         const json& net, double halo,
+                         const json& net, double halo, double width,
                          const std::vector<std::vector<const Shape*>>* obstacles = nullptr,
                          double stub_halo = -1.0) {
     // `stub_halo` is the clearance a stub keeps when it is narrower than the route (a
@@ -1025,24 +1025,46 @@ Terminals terminal_nodes(const Grid& grid, const Layers& blocked, const Point& a
         if (any_shape && !pad) continue;
         double px0 = at.first, py0 = at.second, px1 = at.first, py1 = at.second;
         if (pad) shape_bbox(*pad, px0, py0, px1, py1);
+        const double reach = std::max({px1 - at.first, at.first - px0, py1 - at.second,
+                                       at.second - py0}) + halo + 2.0 * grid.pitch;
+        // the copper a stub could come near
+        const double m = reach + halo + 1.0;
+        std::vector<const Shape*> near;
+        auto consider = [&](const Shape& s) {
+            double sx0, sy0, sx1, sy1;
+            shape_bbox(s, sx0, sy0, sx1, sy1);
+            if (sx0 > at.first + m || sx1 < at.first - m || sy0 > at.second + m ||
+                sy1 < at.second - m)
+                return;
+            near.push_back(&s);
+        };
+        for (const auto& s : grid.static_by_layer[li]) consider(s);
+        if (obstacles)
+            for (const Shape* s : (*obstacles)[li]) consider(*s);
         bool found = false;
         if (pad) {
             const int ix0 = std::max(0, (int)std::ceil((px0 - grid.minx) / grid.pitch - 1e-9));
             const int ix1 = std::min(grid.nx - 1, (int)std::floor((px1 - grid.minx) / grid.pitch + 1e-9));
             const int iy0 = std::max(0, (int)std::ceil((py0 - grid.miny) / grid.pitch - 1e-9));
             const int iy1 = std::min(grid.ny - 1, (int)std::floor((py1 - grid.miny) / grid.pitch + 1e-9));
+            // A cell on the pad is joined to the pad's centre by a stub of the route's width,
+            // and a wide track's end there can reach past the pad: the stub keeps clearance
+            // too, not only the cell (#436: a 2.5 mm stub from a 1 mm pad's centre overlapped
+            // its neighbours by 0.35 mm).
+            // A stub no wider than the pad stays on it; only a wider one needs the check.
+            const bool wider = width > std::min(px1 - px0, py1 - py0) + 1e-9;
             for (int iy = iy0; iy <= iy1; ++iy)
-                for (int ix = ix0; ix <= ix1; ++ix)
-                    if (!blocked[li][grid.idx(ix, iy)] &&
-                        shape_dist(*pad, grid.cell_xy(ix, iy)) <= 1e-9) {
+                for (int ix = ix0; ix <= ix1; ++ix) {
+                    const Point c = grid.cell_xy(ix, iy);
+                    if (!blocked[li][grid.idx(ix, iy)] && shape_dist(*pad, c) <= 1e-9 &&
+                        (!wider || segment_clear(grid, near, at, c, net, sh))) {
                         out.nodes.push_back(grid.node(li, ix, iy));
                         found = true;
                     }
+                }
         }
         if (found) continue;
         // stub candidates: free cells out to the pad's extent plus a clearance and two cells
-        const double reach = std::max({px1 - at.first, at.first - px0, py1 - at.second,
-                                       at.second - py0}) + halo + 2.0 * grid.pitch;
         const int rr = std::min(12, (int)std::ceil(reach / grid.pitch));
         const auto [cx, cy] = grid.nearest_cell(at);
         std::vector<std::pair<double, int>> cands;
@@ -1059,20 +1081,6 @@ Terminals terminal_nodes(const Grid& grid, const Layers& blocked, const Point& a
                 cands.push_back({dist(c, at), grid.idx(ix, iy)});
             }
         std::sort(cands.begin(), cands.end());
-        // the copper a stub could come near
-        const double m = reach + halo + 1.0;
-        std::vector<const Shape*> near;
-        auto consider = [&](const Shape& s) {
-            double sx0, sy0, sx1, sy1;
-            shape_bbox(s, sx0, sy0, sx1, sy1);
-            if (sx0 > at.first + m || sx1 < at.first - m || sy0 > at.second + m ||
-                sy1 < at.second - m)
-                return;
-            near.push_back(&s);
-        };
-        for (const auto& s : grid.static_by_layer[li]) consider(s);
-        if (obstacles)
-            for (const Shape* s : (*obstacles)[li]) consider(*s);
         int taken = 0, checks = 0;
         for (const auto& [d, cell] : cands) {
             if (taken >= MAX_STUBS_PER_LAYER || checks >= MAX_STUB_CHECKS) break;
@@ -1352,8 +1360,8 @@ Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
     // Stubs keep clear of other nets' routed copper even when the route itself may cross it
     // at a price: a stub is never priced. Only a pad with no other way out ignores it.
     auto ends = [&](const Point& at) {
-        Terminals t = terminal_nodes(ctx.grid, blocked, at, jn, halo, &m.obstacles);
-        if (t.nodes.empty() && ro.soft) t = terminal_nodes(ctx.grid, blocked, at, jn, halo);
+        Terminals t = terminal_nodes(ctx.grid, blocked, at, jn, halo, ro.width, &m.obstacles);
+        if (t.nodes.empty() && ro.soft) t = terminal_nodes(ctx.grid, blocked, at, jn, halo, ro.width);
         if (!t.nodes.empty() || !ctx.neckdown) return t;
         // As a person routing by hand does: leave the pad at the pad's own width, or at the
         // board's minimum, and widen to the route's width once clear of the neighbours.
@@ -1367,7 +1375,7 @@ Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
             }
         for (double w : {std::max(ctx.neck_min, pad_w), ctx.neck_min}) {
             if (w >= ro.width - 1e-9) continue;
-            t = terminal_nodes(ctx.grid, blocked, at, jn, halo, &m.obstacles,
+            t = terminal_nodes(ctx.grid, blocked, at, jn, halo, w, &m.obstacles,
                                rule.clearance + w / 2.0);
             if (!t.nodes.empty()) {
                 t.neck = w;
@@ -2119,7 +2127,7 @@ int stitch_to_pour(Ctx& ctx, const std::string& net, const json& filled_board,
         for (int li = 0; li < L; ++li)
             poured = poured || (shapes[li] && main_poly[li] && point_in_poly(pad, *main_poly[li]));
         if (poured) continue;
-        const Terminals term = terminal_nodes(grid, m.blocked, pad, jn, m.halo, &m.obstacles);
+        const Terminals term = terminal_nodes(grid, m.blocked, pad, jn, m.halo, width, &m.obstacles);
         if (term.nodes.empty()) continue;
         ctx.astar.ensure((size_t)N * L);
         ctx.astar.new_goals();
@@ -2170,6 +2178,25 @@ int stitch_to_pour(Ctx& ctx, const std::string& net, const json& filled_board,
         ++placed;
     }
     return placed;
+}
+
+// A stitch is a short fanout from a pad to a via into the plane, so it need not be as wide
+// as the net's class (a 2.5 mm power class out of a 0.4 mm HTSSOP pad, #436): no wider than
+// the narrowest pad it leaves, and never under the board's minimum track width.
+double stitch_width(Ctx& ctx, const std::string& net, const std::vector<Air>& open) {
+    const double width = ctx.rules.of(net).width;
+    double w = width;
+    const json jn(net);
+    for (const auto& a : open)
+        for (const Point& at : {a.p1, a.p2})
+            for (const Shape* s : terminal_shapes(ctx.grid, at, jn))
+                if (s) {
+                    double x0, y0, x1, y1;
+                    shape_bbox(*s, x0, y0, x1, y1);
+                    w = std::min(w, std::min(x1 - x0, y1 - y0));
+                    break;
+                }
+    return std::min(width, std::max(ctx.neck_min, w));
 }
 
 // Edge gap between two board copper shapes (pads, vias, locked tracks); negative overlap
@@ -2612,7 +2639,7 @@ json autoroute(const json& board, const json& opts_in) {
             int placed = 0;
             for (const auto& [net, airs] : open) {
                 if (!last) {
-                    placed += stitch_to_pour(ctx, net, routed_board, airs, rules.of(net).width);
+                    placed += stitch_to_pour(ctx, net, routed_board, airs, stitch_width(ctx, net, airs));
                 } else {
                     auto f = route_net_best(ctx, net, airs, power_width, false, 0.0);
                     if (!f.empty()) failed[net] = std::move(f);
@@ -2721,23 +2748,62 @@ json autoroute(const json& board, const json& opts_in) {
             for (const auto& t : out_tracks) check["tracks"].push_back(t);
             for (const auto& v : out_vias) check["vias"].push_back(v);
             if (has_zones) check = fill_zones(check);
-            std::set<std::string> drop;
+            // The new copper joined to an item: the branch it is part of, up to the pads,
+            // pours and old copper it lands on. Only that branch is given up (#436: one bad
+            // stitch took out all 102 pads' stitches of a plane net).
+            using Ends = std::vector<std::pair<Point, std::string>>;  // point, layer ("" = all)
+            std::map<std::string, std::map<std::string, Ends>> ends_by_net;  // net -> id -> ends
+            for (const auto& t : out_tracks) {
+                Ends& e = ends_by_net[t.value("net", std::string())][t.value("id", std::string())];
+                for (const char* k : {"p1", "p2"})
+                    e.push_back({{getf(t[k][0]), getf(t[k][1])}, t.value("layer", std::string())});
+            }
+            for (const auto& v : out_vias)
+                ends_by_net[v.value("net", std::string())][v.value("id", std::string())].push_back(
+                    {{getf(v["at"][0]), getf(v["at"][1])}, ""});
+            auto branch_of = [&](const std::string& start) {
+                std::set<std::string> out_ids{start};
+                std::vector<std::string> todo{start};
+                const auto& mine = ends_by_net[new_net[start]];
+                while (!todo.empty()) {
+                    const Ends& here = mine.at(todo.back());
+                    todo.pop_back();
+                    for (const auto& [id, ends] : mine) {
+                        if (out_ids.count(id)) continue;
+                        bool touch = false;
+                        for (const auto& [p, l] : here)
+                            for (const auto& [q, m] : ends)
+                                touch = touch || (dist(p, q) < 1e-4 && (l.empty() || m.empty() || l == m));
+                        if (touch) {
+                            out_ids.insert(id);
+                            todo.push_back(id);
+                        }
+                    }
+                }
+                return out_ids;
+            };
+            std::set<std::string> drop;  // item ids
             for (const auto& v : run_drc(check)) {
                 const std::string rule = v.value("rule", std::string());
                 if (!copper_rules.count(rule) || v.value("severity", std::string()) != "error")
                     continue;
-                std::string worst;  // the new net to give up: the one with less new copper
+                std::string worst;  // the new item to give up: the one whose net has less new copper
                 for (const auto& id : v.value("items", json::array())) {
-                    auto it = new_net.find(id.is_string() ? id.get<std::string>() : "");
-                    if (it == new_net.end() || drop.count(it->second)) continue;
-                    if (worst.empty() || net_len[it->second] < net_len[worst]) worst = it->second;
+                    const std::string sid = id.is_string() ? id.get<std::string>() : "";
+                    auto it = new_net.find(sid);
+                    if (it == new_net.end()) continue;
+                    if (drop.count(sid)) {
+                        worst.clear();
+                        break;  // already given up
+                    }
+                    if (worst.empty() || net_len[it->second] < net_len[new_net[worst]]) worst = sid;
                 }
-                if (worst.empty()) continue;  // only old copper: not the router's doing
-                drop.insert(worst);
-                drc_dropped.emplace(worst, rule + ": " + v.value("message", std::string()));
+                if (worst.empty()) continue;  // only old copper, or already dropped
+                for (const auto& id : branch_of(worst)) drop.insert(id);
+                drc_dropped.emplace(new_net[worst], rule + ": " + v.value("message", std::string()));
             }
             if (drop.empty()) break;
-            auto gone = [&](const json& item) { return drop.count(item.value("net", std::string())) > 0; };
+            auto gone = [&](const json& item) { return drop.count(item.value("id", std::string())) > 0; };
             out_tracks.erase(std::remove_if(out_tracks.begin(), out_tracks.end(), gone), out_tracks.end());
             out_vias.erase(std::remove_if(out_vias.begin(), out_vias.end(), gone), out_vias.end());
         }
