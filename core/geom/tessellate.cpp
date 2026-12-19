@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -680,7 +681,12 @@ DisplayDeflections mesh_body(const TopoDS_Shape& shape, double lin_deflection, d
     // to 0.1%) with about half the peak memory. Curved faces of up to ~100k triangles mesh
     // 25-60% faster, where Watson's circumcircle grid (BRepMesh_CircleTool) dominates;
     // at 1M triangles the two take about the same time. Prismatic parts are unchanged.
-    params.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
+    // Delabella's hull predicates are long double, and need it wider than double: where
+    // long double is double (MSVC, so OCCT's Windows build) a near-degenerate face, such
+    // as the collapsed ledge of a fillet, corrupts its hull, and it loops or crashes.
+    // There Watson meshes the body.
+    if constexpr (LDBL_MANT_DIG > DBL_MANT_DIG)
+        params.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
     params.InParallel = !chudware::pool::in_forked_child() &&
                         chudware::pool::shared().max_workers() > 1;
     const double min_size = spline_mesh_min_size(shape, eff_lin, eff_ang);
