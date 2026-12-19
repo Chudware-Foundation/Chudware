@@ -1552,7 +1552,10 @@ def test_to_3d_boardphys_sidecar(tools: dict) -> None:
         phys = json.load(fh)
     assert phys["schema"] == "aicad.boardphys/1", phys["schema"]
     assert phys["step_path"] == r["step_path"]
-    assert phys["board"]["source_path"] == os.path.realpath(mb["path"])
+    # Stored relative to the sidecar's folder, with '/' separators (contracts/ecad/boardphys.md §5).
+    stored = phys["board"]["source_path"]
+    assert not os.path.isabs(stored) and "\\" not in stored, stored
+    assert os.path.samefile(os.path.join(os.path.dirname(sidecar), stored), mb["path"])
     comps = {c["ref"]: c for c in phys["components"]}
     assert "U1" in comps and "R1" in comps, f"sidecar refs: {sorted(comps)}"
     u1 = comps["U1"]
