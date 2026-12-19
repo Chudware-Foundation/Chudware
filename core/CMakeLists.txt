@@ -437,6 +437,7 @@ add_library(chudware_firmware STATIC
   firmware/pinmap.cpp
   firmware/project.cpp
   firmware/toolchains.cpp
+  firmware/rp2.cpp
   firmware/hardware.cpp
   firmware/platform_db.cpp
   firmware/provision.cpp

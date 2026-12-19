@@ -590,10 +590,14 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
         staging.mkdir()
         unpack(archive, tool, staging)
         program, *arguments = tool["check"]
-        output = _run([str(staging / program), *arguments], timeout=300, cwd=staging,
-                      expected=tool.get("check_exit", 0),
-                      env={key: value.replace("{dir}", str(staging))
-                           for key, value in tool.get("check_env", {}).items()})
+        if tool.get("data"):
+            # A source tree or data set, with nothing to run: the self-test reads the file.
+            output = (staging / program).read_text(encoding="utf-8", errors="replace")
+        else:
+            output = _run([str(staging / program), *arguments], timeout=300, cwd=staging,
+                          expected=tool.get("check_exit", 0),
+                          env={key: value.replace("{dir}", str(staging))
+                               for key, value in tool.get("check_env", {}).items()})
         for log in staging.glob(tool["check_log"]) if tool.get("check_log") else ():
             output += log.read_text(encoding="utf-8", errors="replace")
             log.unlink()

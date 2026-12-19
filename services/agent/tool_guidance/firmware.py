@@ -39,7 +39,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Cross-compile the project to an ELF — requires project_id from "
             "fw_new_project; a missing toolchain returns success=false "
             "returncode=-1, not an error, so surface the install hint instead of "
-            "retrying. Then fw_sim_run with the returned elf_path."
+            "retrying. A pico-sdk (RP2040/RP2350) build also returns uf2_path and "
+            "artifacts [{kind, path, bytes}]. Then fw_sim_run with the returned elf_path."
         ),
         # cmake configure + arm-none-eabi-gcc from cold: 10-20 s of process
         # start-up before a single line compiles, then the whole template build.
@@ -149,8 +150,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "name and mcu_family (toolchain defaults to 'cmake'), plus "
             "board_doc_ref to link a PCB so mcu_family comes from the BOM and a "
             "pinmap.h of PIN_<NET> defines is generated; it returns root_dir, "
-            "which is OUTSIDE the fs jail. Then author code with fw_sources("
-            "write={...}), never fs_write."
+            "which is OUTSIDE the fs jail. RP2040/RP2350 boards (pico, pico_w, pico2, "
+            "pico2_w, rp2350b) get a Pico SDK project (toolchain pico-sdk). Then author "
+            "code with fw_sources(write={...}), never fs_write."
         ),
     },
     "fw_power_profile": {

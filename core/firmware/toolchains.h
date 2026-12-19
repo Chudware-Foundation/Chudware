@@ -26,12 +26,16 @@ struct BuildResult {
     int returncode = 0;
     std::vector<std::string> cmd;
     double ms = 0.0;
+    // pico-sdk builds only (contract §14): the UF2 image and every output file,
+    // [{kind, path, bytes}]. Both are left out of to_dict() for the other backends.
+    std::optional<std::string> uf2_path;
+    std::optional<nlohmann::json> artifacts;
 
     nlohmann::json to_dict() const;
 };
 
 // Build `project` with the backend named by project.toolchain
-// (cmake | espidf | arduino).
+// (cmake | espidf | arduino | pico-sdk).
 BuildResult build(const Project& project, double timeout_s = 300.0);
 
 }  // namespace chudware::firmware

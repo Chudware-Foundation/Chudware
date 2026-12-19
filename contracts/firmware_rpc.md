@@ -575,3 +575,51 @@ Receiver voltage history retains validity at each sampled time, including a sing
 These models do not predict nonlinear clamps/drivers, common-mode, differential asymmetry, EMC, crosstalk, dispersion or general analog/SPICE behavior. CAN is differential-only. Termination/loading changes sampled voltage and reflections; it MUST NOT be interpreted as a hardcoded universal failure rule—an unterminated short/slow bus can behave differently from a long/fast one. Board-impedance derivation assumes continuous reference plane(s). Real hardware timing, sensor fidelity and full RCC/variant support require separate evidence; neither this appendix nor a successful functional run supplies that evidence.
 
 This bounded shared runtime and its evidence do not establish a full four-sensor flight verdict, Windows/macOS runtime coverage or live-hardware validation. Those require separate exercised evidence. Integer virtual timestamps, numerical timestep controls and successful assertions MUST NOT be presented as guaranteed subnanosecond accuracy or engineering certification.
+
+## 14. RP2040 / RP2350 with the Raspberry Pi Pico SDK — `pico-sdk` toolchain (appended)
+
+Extends §§1–3 and §5 additively; existing fields and the other backends are unchanged.
+
+| backend | tool | license | how invoked |
+|---|---|---|---|
+| `pico-sdk` | CMake + Ninja + `arm-none-eabi-gcc` + `picotool`, over the Pico SDK 2.x and TinyUSB source trees | BSD-3 / Apache-2.0 / GPL-3-with-runtime-exception / BSD-3; SDK BSD-3, TinyUSB MIT | subprocess; the SDK and TinyUSB are compiled into the user's firmware, never into Chudware |
+
+**Boards.** `mcu_family` names a board: `pico` (RP2040), `pico_w` (RP2040), `pico2` (RP2350A),
+`pico2_w` (RP2350A) or `rp2350b` (a generic RP2350B board whose header the project carries as
+`boards/chudware_rp2350b.h`). The chip names `rp2040` and `rp2350` / `rp2350a` stand for `pico`
+and `pico2`. Matching ignores case and treats `-` as `_`. An ECAD BOM part containing `RP2350B`
+/ `RP2354B` selects `rp2350b`, `RP2350` / `RP2354` selects `rp2350`, `RP2040` selects `rp2040`.
+
+**`fw_new_project`.** For an RP2 board the default `toolchain` `"cmake"` becomes `"pico-sdk"`
+(the SDK is itself CMake-based); `"pico-sdk"` with a non-RP2 `mcu_family` is `invalid_request`.
+The project is the pico-sdk template: `CMakeLists.txt` (`set(PICO_BOARD …)`, `pico_sdk_init()`,
+one `add_executable(firmware …)`, `pico_stdlib`, stdio on UART0 and on USB CDC when TinyUSB is
+present, `pico_add_extra_outputs`), `src/main.c` (blink on `PICO_DEFAULT_LED_PIN` + a `printf`
+hello), the cmake_arm `include/` headers, and the board header for `rp2350b`.
+
+**Finding the SDK.** In order: the copy setup installs (`<tools>/pico-sdk`, from
+`services/installer/tools.lock.json`), then `$PICO_SDK_PATH`. TinyUSB: `<sdk>/lib/tinyusb` (a git
+checkout with submodules), then `<tools>/tinyusb`, then `$PICO_TINYUSB_PATH`. picotool:
+`<tools>/picotool/picotool` (passed as `picotool_DIR`), then a `picotool` on `PATH` with its CMake
+package. Each found path is passed to the configure step as `-DPICO_SDK_PATH=`,
+`-DPICO_TINYUSB_PATH=`, `-Dpicotool_DIR=`.
+
+**`BuildResult` additions** (present for `pico-sdk` builds only):
+
+| field | type | notes |
+|---|---|---|
+| `uf2_path` | str \| null | absolute path to the UF2 image, null when none was written |
+| `artifacts` | [{`kind`, `path`, `bytes`}] | every output found: `kind` is `elf`, `uf2`, `bin`, `hex` or `map`; `bytes` is the file size |
+
+`elf_path` is the project's own ELF at the top of the build folder (not the SDK's boot-stage-2
+ELF below it); `map_path` is `<elf>.map`. A missing SDK is `success=false, returncode=-1`
+with `toolchain_not_found` in `stderr`, as for any absent tool (§1).
+
+**`fw_status` additions.** `tools.picotool`; `families.rp2` with `can_build` (cmake,
+`arm-none-eabi-gcc`, `arm-none-eabi-g++` (the SDK's toolchain file needs it), picotool and an
+SDK of major version 2 or later), `can_emulate` (Renode:
+RP2040 only, the minimal platform), `can_flash` (probe-rs), `missing` (may name `pico-sdk`),
+`sdk` = `{found, path, version, source: "setup" | "PICO_SDK_PATH" | null, tinyusb,
+picotool_dir}`, `usb_stdio` (TinyUSB found), `boards` = `[{board, chip, pico_board}]` and
+`notes`; `platforms.rp2350` (`emulation: "none"`). Wi-Fi and Bluetooth (cyw43-driver, lwIP,
+BTstack, mbedTLS) are not set up, so `pico_w` / `pico2_w` builds cover the RP2 side only.

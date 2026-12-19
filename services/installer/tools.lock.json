@@ -635,12 +635,85 @@
       "check_ok": "15.2",
       "commands": [
         "arm-none-eabi-gcc",
+        "arm-none-eabi-g++",
         "arm-none-eabi-gdb"
       ],
       "installed_at": [
         "%ProgramFiles(x86)%\\Arm GNU Toolchain arm-none-eabi\\*\\bin\\arm-none-eabi-gcc.exe"
       ],
       "feature": "Compiles firmware for Arm microcontrollers such as STM32, and debugs it."
+    },
+    {
+      "name": "pico-sdk",
+      "title": "Raspberry Pi Pico SDK",
+      "platform": "windows-x86_64",
+      "version": "2.3.1",
+      "license": "BSD-3-Clause",
+      "homepage": "https://github.com/raspberrypi/pico-sdk",
+      "source": "https://github.com/raspberrypi/pico-sdk/releases/download/2.3.1/pico-sdk-2.3.1.tar.gz",
+      "url": "https://github.com/raspberrypi/pico-sdk/releases/download/2.3.1/pico-sdk-2.3.1.tar.gz",
+      "sha256": "4cd9f1f36feb34b6853ca866b5e0d977e3d344a361b9b7c94ae383693303591a",
+      "size": 2718482,
+      "unpacked": 25645705,
+      "archive": "tar.gz",
+      "strip": 1,
+      "data": true,
+      "bin": [],
+      "check": [
+        "pico_sdk_version.cmake"
+      ],
+      "check_ok": "set(PICO_SDK_VERSION_MINOR 3)",
+      "commands": [],
+      "feature": "Builds firmware for Raspberry Pi RP2040 and RP2350 microcontrollers (with CMake, Ninja and the Arm compiler)."
+    },
+    {
+      "name": "tinyusb",
+      "title": "TinyUSB",
+      "platform": "windows-x86_64",
+      "version": "0.18.0",
+      "license": "MIT",
+      "homepage": "https://github.com/hathach/tinyusb",
+      "source": "https://github.com/hathach/tinyusb/archive/refs/tags/0.18.0.tar.gz",
+      "url": "https://github.com/hathach/tinyusb/archive/refs/tags/0.18.0.tar.gz",
+      "sha256": "e7fa1bd723213749a0362c79eaccc99e84c8adea8f0a63588c4e4812608b7aa9",
+      "size": 3282996,
+      "unpacked": 16652645,
+      "archive": "tar.gz",
+      "strip": 1,
+      "data": true,
+      "bin": [],
+      "check": [
+        "src/tusb_option.h"
+      ],
+      "check_ok": "#define TUSB_VERSION_MINOR     18",
+      "commands": [],
+      "feature": "Gives RP2040 and RP2350 firmware a USB serial port (the release the Pico SDK 2.3.1 pins)."
+    },
+    {
+      "name": "picotool",
+      "title": "picotool",
+      "platform": "windows-x86_64",
+      "version": "2.3.1",
+      "license": "BSD-3-Clause AND LGPL-2.1-or-later",
+      "homepage": "https://github.com/raspberrypi/picotool",
+      "source": "https://github.com/raspberrypi/picotool/archive/refs/tags/2.3.1.tar.gz",
+      "url": "https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.3.1-0/picotool-2.3.1-x64-win.zip",
+      "sha256": "68730be0813f8f35be2cca147cf7f1572662d5dcf0f5ba468e02a6dd9e85db2b",
+      "size": 1733188,
+      "unpacked": 6705675,
+      "archive": "zip",
+      "bin": [
+        "picotool"
+      ],
+      "check": [
+        "picotool/picotool.exe",
+        "version"
+      ],
+      "check_ok": "picotool v2.3.1",
+      "commands": [
+        "picotool"
+      ],
+      "feature": "Turns RP2040 and RP2350 firmware into the UF2 image that is copied onto the board."
     },
     {
       "name": "openfoam",
@@ -821,6 +894,78 @@
         "%ProgramFiles%\\KiCad\\*\\bin\\kicad-cli.exe"
       ],
       "feature": "Circuit board symbols, footprints and 3D part models, board rule checks and manufacturing files."
+    },
+    {
+      "name": "pico-sdk",
+      "title": "Raspberry Pi Pico SDK",
+      "platform": "linux-x86_64",
+      "version": "2.3.1",
+      "license": "BSD-3-Clause",
+      "homepage": "https://github.com/raspberrypi/pico-sdk",
+      "source": "https://github.com/raspberrypi/pico-sdk/releases/download/2.3.1/pico-sdk-2.3.1.tar.gz",
+      "url": "https://github.com/raspberrypi/pico-sdk/releases/download/2.3.1/pico-sdk-2.3.1.tar.gz",
+      "sha256": "4cd9f1f36feb34b6853ca866b5e0d977e3d344a361b9b7c94ae383693303591a",
+      "size": 2718482,
+      "unpacked": 25645705,
+      "archive": "tar.gz",
+      "strip": 1,
+      "data": true,
+      "bin": [],
+      "check": [
+        "pico_sdk_version.cmake"
+      ],
+      "check_ok": "set(PICO_SDK_VERSION_MINOR 3)",
+      "commands": [],
+      "feature": "Builds firmware for Raspberry Pi RP2040 and RP2350 microcontrollers (with CMake, Ninja and the Arm compiler)."
+    },
+    {
+      "name": "tinyusb",
+      "title": "TinyUSB",
+      "platform": "linux-x86_64",
+      "version": "0.18.0",
+      "license": "MIT",
+      "homepage": "https://github.com/hathach/tinyusb",
+      "source": "https://github.com/hathach/tinyusb/archive/refs/tags/0.18.0.tar.gz",
+      "url": "https://github.com/hathach/tinyusb/archive/refs/tags/0.18.0.tar.gz",
+      "sha256": "e7fa1bd723213749a0362c79eaccc99e84c8adea8f0a63588c4e4812608b7aa9",
+      "size": 3282996,
+      "unpacked": 16652645,
+      "archive": "tar.gz",
+      "strip": 1,
+      "data": true,
+      "bin": [],
+      "check": [
+        "src/tusb_option.h"
+      ],
+      "check_ok": "#define TUSB_VERSION_MINOR     18",
+      "commands": [],
+      "feature": "Gives RP2040 and RP2350 firmware a USB serial port (the release the Pico SDK 2.3.1 pins)."
+    },
+    {
+      "name": "picotool",
+      "title": "picotool",
+      "platform": "linux-x86_64",
+      "version": "2.3.1",
+      "license": "BSD-3-Clause",
+      "homepage": "https://github.com/raspberrypi/picotool",
+      "source": "https://github.com/raspberrypi/picotool/archive/refs/tags/2.3.1.tar.gz",
+      "url": "https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.3.1-0/picotool-2.3.1-x86_64-lin.tar.gz",
+      "sha256": "878a1a1e7d8336b8be60300c7218f366d9790c0d3a211b181d6d172e80b1248e",
+      "size": 1027494,
+      "unpacked": 3286234,
+      "archive": "tar.gz",
+      "bin": [
+        "picotool"
+      ],
+      "check": [
+        "picotool/picotool",
+        "version"
+      ],
+      "check_ok": "picotool v2.3.1",
+      "commands": [
+        "picotool"
+      ],
+      "feature": "Turns RP2040 and RP2350 firmware into the UF2 image that is copied onto the board."
     }
   ]
 }

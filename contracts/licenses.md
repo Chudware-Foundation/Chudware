@@ -209,6 +209,9 @@ The licenses below are those published by each upstream project.
 | 7-Zip | LGPL-2.1-or-later AND BSD-3-Clause AND LicenseRef-unRAR-restriction | unpacks setup's downloads | subprocess; setup on Windows |
 | KiCad | GPL-3.0-or-later | symbol, footprint and 3D libraries and `kicad-cli` (`core/ecad/kicad_cli.cpp`) | subprocess; setup on Windows, else user-installed |
 | CMake, Ninja | BSD-3-Clause; Apache-2.0 | firmware builds (`core/firmware/toolchains.cpp`) | subprocess; setup on Windows, else `PATH` |
+| Raspberry Pi Pico SDK 2.3.1 | BSD-3-Clause | RP2040 / RP2350 firmware builds (`core/firmware/rp2.cpp`, `pico-sdk` toolchain) | source tree that setup installs on Windows and Linux; CMake compiles it into the user's firmware, never into a Chudware artifact or process. `PICO_SDK_PATH` names another copy |
+| TinyUSB 0.18.0 | MIT | USB serial for RP2040 / RP2350 firmware (the release Pico SDK 2.3.1 pins) | source tree that setup installs on Windows and Linux; compiled only into the user's firmware. `PICO_TINYUSB_PATH` names another copy |
+| picotool 2.3.1 | BSD-3-Clause (the Windows build links libusb, LGPL-2.1-or-later, statically) | writes the UF2 image of an RP2040 / RP2350 build | subprocess, run by the Pico SDK's CMake; setup on Windows and Linux (the official `pico-sdk-tools` builds), else `PATH` |
 | LM Studio, Ollama, vLLM and other OpenAI-compatible servers | each under its own terms | user-run local model servers | external server reached over HTTP; no code incorporated |
 | Gmsh + GetDP, Elmer, Meep | GPL-2.0-or-later | EM solver adapters (`services/sim/em/adapters.py`) | detection only; any execution path must follow the reviewed linkage mode recorded in `license_debt.md` |
 
@@ -243,6 +246,7 @@ The licenses below are those published by each upstream project.
 | NumPy 2.x random (`SeedSequence`, PCG64, `standard_normal` with ziggurat tables derived from Julia) | BSD-3-Clause (NumPy); MIT (PCG64, Melissa O'Neill); MIT (Julia ziggurat) | `core/sim/numpy_rng.cpp` (bit-exact `default_rng(seed).standard_normal()`) | in-process; attribution in the file header, license texts in `THIRD_PARTY_NOTICES.md` |
 | ezdxf SAB tag table and DXF SAT decryption rule | MIT | `core/doc/acis_read.cpp` | in-process; attribution in the file header, license text in `THIRD_PARTY_NOTICES.md` |
 | Jeffrey Walton's SHA-NI SHA-256 (`sha256-x86.c`) | public domain | `core/util/sha256.h` | in-process; attribution in the file |
+| Raspberry Pi Pico SDK board header layout (`boards/pico2.h`) | BSD-3-Clause | `core/firmware/rp2.cpp` (the generic RP2350B board header written into pico-sdk projects) | template text; attribution and SPDX identifier in the emitted header |
 | Renode platform descriptions and STM32 bxCAN register conventions (Antmicro) | MIT | `core/firmware/templates_embedded.cpp` (emitted with its own `LICENSE`), `core/firmware/renode/TimedSTM32CAN.cs` | in-process; full MIT text kept in both files |
 | [GaussianSplats3D](https://github.com/mkkellogg/GaussianSplats3D) KSplat format algorithms (Mark Kellogg) | MIT | `services/formats/_splat_ksplat.py` | in-process; full attribution and permission notice in the module and `THIRD_PARTY_NOTICES.md` |
 | [Niantic SPZ](https://github.com/nianticlabs/spz) at `affd0ecea7fbb4c265ee119475af7ee5b2997482` (Niantic Labs and Adobe) | MIT | `services/formats/_splat_spz.py` | in-process; full attribution and permission notice in the module and `THIRD_PARTY_NOTICES.md` |

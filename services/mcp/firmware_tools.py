@@ -259,19 +259,23 @@ def register_firmware_tools(mcp) -> None:
     def fw_status(project_id: str = "") -> str:
         """Firmware provisioning doctor — call FIRST before any fw_* work.
 
-        Detects each firmware CLI (cmake, ninja, arm-none-eabi-gcc, renode,
+        Detects each firmware CLI (cmake, ninja, arm-none-eabi-gcc, picotool, renode,
         qemu-system-arm, probe-rs, esptool, idf.py, arduino-cli) and returns
         ``{ok, tools, families, platforms, banners, missing}``:
 
         - ``tools[name]`` = ``{found, path, version, install_hint, unlocks}``
-        - ``families`` = per-MCU-family rollup (``cortex-m`` / ``esp32`` / ``avr``)
-          with ``can_build`` / ``can_emulate`` / ``can_flash`` booleans plus the
-          ``missing`` tool list that would unlock each family.
+        - ``families`` = per-MCU-family rollup (``cortex-m`` / ``esp32`` / ``avr`` /
+          ``rp2``) with ``can_build`` / ``can_emulate`` / ``can_flash`` booleans plus the
+          ``missing`` tool list that would unlock each family. ``rp2`` (RP2040 / RP2350,
+          Raspberry Pi Pico SDK) also reports ``sdk`` = ``{found, path, version, source,
+          tinyusb, picotool_dir}`` (the copy Chudware's setup installed, else
+          ``$PICO_SDK_PATH``), ``usb_stdio`` and ``boards`` (pico, pico_w, pico2,
+          pico2_w, rp2350b); its ``can_build`` needs the SDK too.
         - ``platforms`` = Renode platform capability matrix (``stm32f4`` /
-          ``stm32f1`` / ``nrf52`` / ``rp2040`` / ``esp32`` / ``cortex-m`` →
+          ``stm32f1`` / ``nrf52`` / ``rp2040`` / ``rp2350`` / ``esp32`` / ``cortex-m`` →
           ``{file, emulation, uart, gpio, gpio_observe, adc, i2c, spi, can, timers,
           timed_bus, electrical_bus, notes}``). ESP32 is build+flash only
-          (``emulation="none"``). Only implemented STM32F4 controllers on Renode
+          (``emulation="none"``), and so is RP2350. Only implemented STM32F4 controllers on Renode
           support the timed/electrical bus models; a functional peripheral capability
           alone does not promise electrical fidelity on other families.
         - ``banners`` = human-readable fix-it lines; ``missing`` = absent core tools.
@@ -315,6 +319,13 @@ def register_firmware_tools(mcp) -> None:
         ``#define PIN_<NET> <n>`` is generated from the board's net names. Returns
         ``{project_id, project, root_dir, pinmap_path?}``.
 
+        RP2040 / RP2350: an ``mcu_family`` of ``pico`` / ``pico_w`` / ``pico2`` / ``pico2_w`` /
+        ``rp2350b`` (generic RP2350B board; ``rp2040`` and ``rp2350`` name the chips' reference
+        boards) scaffolds a Raspberry Pi Pico SDK project instead: the toolchain becomes
+        ``pico-sdk``, ``src/main.c`` blinks the LED and prints a hello on UART0 and USB serial,
+        and ``rp2350b`` gets ``boards/chudware_rp2350b.h`` to edit (flash size, UART, LED).
+        A board whose BOM holds an RP2040 / RP2350A / RP2350B selects it by itself.
+
         The project directory lives outside the fs_* workspace jail, so author its code with
         ``fw_sources(project_id, write={"src/main.c": "<code>"})`` — NOT fs_write.
         """
@@ -348,6 +359,10 @@ def register_firmware_tools(mcp) -> None:
         ``{success, elf_path, map_path, stderr, warnings, returncode, cmd, ms}``. A missing
         cross-toolchain is reported as ``success=false, returncode=-1`` (not an error) so the agent
         can surface an install hint rather than crash the loop.
+
+        A ``pico-sdk`` project (RP2040 / RP2350) builds with CMake + Ninja + arm-none-eabi-gcc
+        over the Pico SDK and also returns ``uf2_path`` (copy it onto the board's BOOTSEL
+        drive) and ``artifacts`` = ``[{kind: elf|uf2|bin|hex|map, path, bytes}]``.
         """
         return _dumps(cb.call("fw_build", {"project_id": project_id}))
 

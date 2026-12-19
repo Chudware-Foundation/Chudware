@@ -51,8 +51,11 @@ def lock_errors(tools: list[dict]) -> list[str]:
     errors = []
     for tool in tools:
         name = tool.get("name", "?")
-        # No commands: setup's own unpacker, which no other code looks up.
-        missing = [key for key in REQUIRED if tool.get(key) in (None, "", []) and (key, tool.get(key)) != ("commands", [])]
+        # No commands: setup's own unpacker, or a source tree (data) such as an SDK, which no
+        # code looks up on PATH. A source tree has no folder for PATH either.
+        may_be_empty = {"commands", "bin"} if tool.get("data") else {"commands"}
+        missing = [key for key in REQUIRED
+                   if tool.get(key) in (None, "", []) and not (tool.get(key) == [] and key in may_be_empty)]
         if missing:
             errors.append(f"tools.lock.json: {name} has no {', '.join(missing)}")
             continue
