@@ -226,7 +226,10 @@ if ($isMsi) {
 
 # The app, the engine and the worker must start from the installed files and stay up.
 $wanted = 'chudware', 'chudware-hostd', 'chudware-worker'
-function Get-Installed { Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$appDir\") } }
+# Path is read once: a process that exits between two reads has none the second time.
+function Get-Installed {
+  Get-Process | Where-Object { ($path = $_.Path) -and $path.StartsWith("$appDir\", [StringComparison]::OrdinalIgnoreCase) }
+}
 for ($i = 0; $i -lt 90; $i++) {
   Start-Sleep -Seconds 2
   $running = @(Get-Installed | ForEach-Object Name)
