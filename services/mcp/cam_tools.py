@@ -1510,8 +1510,10 @@ def register_cam_tools(mcp: FastMCP) -> None:
         library (the shipped starter library plus the user's own). All filters combine:
         query = words that must all appear (name, tags, ISO insert code, ...); kind = tool |
         holder | template | machine; type = a tool type or operation type; diameter (±0.01)
-        or diameter_min/max in mm; material = a cam_materials() id (entries with cutting data
-        for it or its group); origin = starter | user | builtin. No filters lists everything
+        or diameter_min/max in mm; material = a cam_materials() id or group (entries with
+        their own cutting data for it; most starter tools have none and take feeds from the
+        cutting database, and a warning says when this filter alone emptied the result; an
+        unknown material is refused); origin = starter | user | builtin. No filters lists everything
         (up to limit). Pick from here instead of inventing tool geometry, then
         cam_library_apply."""
         try:

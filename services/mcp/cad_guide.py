@@ -1447,6 +1447,10 @@ MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
   plus the user's own library. A user entry with a starter id overrides it.
     cam_library_search(query="ball", diameter=6)      words + kind/type/diameter/material filters
     cam_library_search(kind="template", material="steel_mild")
+                                                       material= keeps entries with their own
+                                                       cutting data; most starter tools have none
+                                                       (feeds come from the cutting database), so
+                                                       search tools without it
     cam_library_get("insert_cnmg_120408")             full record (insert ISO fields, nose radius)
     cam_library_apply("endmill_flat_6")                copy into the job (holder + cutting data);
                                                        identical job tools are reused

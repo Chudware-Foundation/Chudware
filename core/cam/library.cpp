@@ -993,6 +993,9 @@ json cam_library_search(const json& params) {
     const std::string material = str(params, "material");
     std::string mat_group;
     if (!material.empty()) {
+        if (!cutting_keys().count(material))
+            throw OpError("invalid_params", "material '" + material +
+                          "' is not a cam_materials() id or material group");
         const MaterialData* m = CuttingDB::builtin().find(material);
         mat_group = m ? m->group : std::string();
     }
@@ -1000,6 +1003,7 @@ json cam_library_search(const json& params) {
     const int limit = std::max(1, (int)num(params, "limit", 50));
     json results = json::array();
     int total = 0;
+    int without_cutting_data = 0;  // matched every other filter, but carry no data for `material`
     for (const auto& k : kinds) {
         for (const auto& e : merged(k, &warnings)) {
             if (!origin.empty() && e.origin != origin) continue;
@@ -1023,13 +1027,23 @@ json cam_library_search(const json& params) {
             if (!material.empty()) {
                 if (k != "tools" && k != "templates") continue;
                 const json& cd = obj(r, "cutting_data");
-                if (!cd.contains(material) && !(mat_group.size() && cd.contains(mat_group)) && !cd.contains("default"))
+                if (!cd.contains(material) && !(mat_group.size() && cd.contains(mat_group)) &&
+                    !cd.contains("default")) {
+                    ++without_cutting_data;
                     continue;
+                }
             }
             ++total;
             if ((int)results.size() < limit) results.push_back(summary(k, e));
         }
     }
+    // Most starter tools carry no cutting data of their own (feeds come from the cutting
+    // database), so a material filter alone can empty the result: say so instead of "none".
+    if (total == 0 && without_cutting_data > 0)
+        warnings.push_back("no entry carries its own cutting data for '" + material + "'; " +
+                           std::to_string(without_cutting_data) +
+                           " match the other filters and take feeds for it from the cutting "
+                           "database when applied: search again without material=");
     return json{{"results", results}, {"total", total}, {"truncated", total > (int)results.size()},
                 {"warnings", warnings}};
 }
