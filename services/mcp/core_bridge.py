@@ -830,6 +830,12 @@ def call(method: str, params: Optional[dict] = None) -> dict:
     owner = owner_key()
     if params and in_cell() and os.environ.get("CHUDWARE_FS_ROOT"):
         params = _workspace_relative_refs(params, os.environ["CHUDWARE_FS_ROOT"])
+    if method == "doc_save" and params and "project_dir" not in params and not in_cell():
+        # An assembly saved in the turn's project also stores its parts' paths relative to
+        # the project folder (contracts/doc_ops.md §45).
+        from .cad_common import _project_dir
+        if project := _project_dir():
+            params = {**params, "project_dir": project}
     args = params or {}
     doc_id = args.get("doc_id")
     mutating = _may_mutate_document(method, args)

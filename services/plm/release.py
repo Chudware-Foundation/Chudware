@@ -66,7 +66,7 @@ def preflight(vault: Any, item_id: str,
     docs = whereused.docs_at_head(vault)
     doc = docs.get(item_id)
     if isinstance(doc, dict):
-        for pin in component_pins(m, doc):
+        for pin in component_pins(m, doc, (manifest_mod.find_item(m, item_id) or {}).get("path")):
             if pin["rev"] is None:
                 problems.append({
                     "kind": "unreleased_component",
@@ -90,7 +90,8 @@ def preflight(vault: Any, item_id: str,
 # component pinning + BOM freeze (contract §5.5, plan §3.4)
 # ---------------------------------------------------------------------------
 
-def component_pins(m: dict[str, Any], assembly_doc: dict[str, Any]) -> list[dict[str, Any]]:
+def component_pins(m: dict[str, Any], assembly_doc: dict[str, Any],
+                   assembly_path: str | None = None) -> list[dict[str, Any]]:
     """The exact-rev pin set for an assembly's component references.
 
     Each pin: ``{item_id, rev, qty, part_number, path}`` (the §4 pin shape
@@ -101,7 +102,8 @@ def component_pins(m: dict[str, Any], assembly_doc: dict[str, Any]) -> list[dict
     counts: dict[str, int] = {}
     order: list[str] = []
     for comp in assembly_doc.get("components", []) or []:
-        target = whereused._resolve_ref(m, whereused._component_ref(comp))
+        target = whereused._resolve_ref(m, whereused._component_ref(comp), assembly_path,
+                                        whereused._component_project_path(comp))
         if target is None:
             continue
         if target["item_id"] not in counts:
@@ -264,7 +266,7 @@ def release(vault: Any, item_id: str, message: str, *,
     pins = None
     doc = docs.get(item_id)
     if isinstance(doc, dict) and (doc.get("components") or item["kind"] == "assembly"):
-        pins = component_pins(m, doc)
+        pins = component_pins(m, doc, item.get("path"))
 
     # geometry freeze (§5 step 4). Best-effort: a caller may hand us the bytes;
     # otherwise we rebuild the recipe through the engine. No engine / no

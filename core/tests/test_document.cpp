@@ -98,7 +98,7 @@
 #include "geom/dress.h"    // edge_boundary_uses (free-edge rule the dress ops share)
 #include "util/aicm_handoff.h"
 #include "util/sha256.h"
-#include "util/component_ref.h"  // relocateComponentRef (moved-project references)
+#include "util/portable_ref.h"  // relocateComponentRef, resolveStoredRef (portable references)
 
 using json = nlohmann::json;
 using chudware::doc::CompileResult;
@@ -7566,7 +7566,9 @@ TEST_CASE("relocateComponentRef prefers the nearest folder and never matches a b
     CHECK(chudware::util::relocateComponentRef("C:\\work\\proj\\parts\\a.step+", base) ==
           root / "proj" / "parts" / "a.step+");
     CHECK(chudware::util::relocateComponentRef("/home/me/b.step+", base).empty());
-    CHECK(chudware::util::relocateComponentRef("../parts/a.step+", base).empty());
+    // A stale relative reference is found the same way (contracts/doc_ops.md §45).
+    CHECK(chudware::util::relocateComponentRef("../parts/a.step+", base) ==
+          root / "proj" / "parts" / "a.step+");
     fs::remove_all(root);
 }
 

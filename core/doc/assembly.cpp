@@ -9,7 +9,7 @@
 
 #define _USE_MATH_DEFINES
 #include "doc/asm_disk_cache.h"
-#include "util/component_ref.h"
+#include "util/portable_ref.h"
 
 #include <algorithm>
 #include <atomic>
@@ -233,20 +233,53 @@ void trim_load_cache(const std::string& path) {
     }
 }
 
+// A stored reference read the same on every OS (contracts/doc_ops.md §45): either
+// separator, another OS's absolute path, a letter-case change, a moved project.
 std::string resolve_source_path(const std::string& path, const std::string& base_dir) {
     if (native_policy::rooted()) return native_policy::resolve_reference(path, base_dir);
     const auto p = std::filesystem::u8path(path);
     std::error_code ec;
-    if (p.is_relative() && base_dir.empty())
+    const auto ref = chudware::util::parseStoredRef(path);
+    if (ref.kind == chudware::util::StoredRef::Kind::Relative && base_dir.empty())
         return native_policy::path_utf8(std::filesystem::absolute(p, ec));
     const auto base = std::filesystem::u8path(base_dir);
-    const auto resolved = p.is_absolute() ? p : (base / p).lexically_normal();
-    // A nested sub-assembly saved on another machine: re-root its dead references.
-    if (!base_dir.empty() && !std::filesystem::exists(resolved, ec)) {
-        const auto moved = chudware::util::relocateComponentRef(path, base);
-        if (!moved.empty()) return native_policy::path_utf8(moved);
-    }
-    return native_policy::path_utf8(resolved);
+    const auto found = chudware::util::resolveStoredRef(path, base);
+    if (found.found || !found.path.empty()) return native_policy::path_utf8(found.path);
+    return native_policy::path_utf8(p.is_absolute() ? p : (base / p).lexically_normal());
+}
+
+// The project folder an assembly's `project_path` references are relative to
+// (contracts/doc_ops.md §45).
+std::filesystem::path assembly_project_root(const json& doc, const std::string& base_dir) {
+    if (base_dir.empty() || native_policy::rooted()) return {};
+    const auto it = doc.find("project_root");
+    const std::string* climb = it != doc.end() && it->is_string()
+                                   ? &it->get_ref<const std::string&>() : nullptr;
+    return chudware::util::projectRootFor(climb, std::filesystem::u8path(base_dir));
+}
+
+std::string canonical_component_path(const std::string& path);
+
+// The path a component is loaded from. When its stored `source.path` names no file on
+// this computer but its `project_path` does, that file; otherwise the stored text, which
+// resolve_source_path reads. A missing file that is open and unsaved in this session
+// stays as stored, so the live document is used.
+std::string component_load_path(const json& comp, const std::string& base_dir,
+                                const std::filesystem::path& project_root) {
+    if (!comp.contains("source") || !comp["source"].is_object()) return {};
+    const json& source = comp["source"];
+    const std::string path = source.value("path", std::string());
+    const std::string project_path = source.value("project_path", std::string());
+    if (path.empty() || project_path.empty() || project_root.empty() || native_policy::rooted())
+        return path;
+    const auto base = std::filesystem::u8path(base_dir);
+    const auto direct = chudware::util::resolveStoredRef(path, base);
+    if (direct.found && std::string(direct.how) != "moved") return path;
+    if (!direct.path.empty() && current_assembly_source(canonical_component_path(
+                                    native_policy::path_utf8(direct.path))))
+        return path;
+    const auto projected = chudware::util::resolveStoredRef(path, base, project_path, project_root);
+    return projected.found ? native_policy::path_utf8(projected.path) : path;
 }
 
 std::string absolute_source_path(const std::string& path, const std::string& base_dir) {
@@ -2049,9 +2082,15 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
 
     // non-suppressed components, in tree order
     std::vector<json> components;
+    const auto project_root = assembly_project_root(doc, base_dir);
     if (doc.contains("components") && doc["components"].is_array())
         for (const json& c : doc["components"])
-            if (!c.value("suppressed", false)) components.push_back(c);
+            if (!c.value("suppressed", false)) {
+                components.push_back(c);
+                const std::string load_path = component_load_path(c, base_dir, project_root);
+                if (!load_path.empty() && load_path != c["source"].value("path", std::string()))
+                    components.back()["source"]["path"] = load_path;
+            }
     const json mates = (doc.contains("mates") && doc["mates"].is_array())
                            ? doc["mates"] : json::array();
 
@@ -2402,12 +2441,11 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
         // Resolving a moved relative source may probe several folders. Share
         // that result only within this assembly and this source directory.
         std::map<std::string, std::string> resolved;
+        const auto project_root = assembly_project_root(assembly, directory);
         if (assembly.contains("components") && assembly["components"].is_array())
         for (const json& c : assembly["components"]) {
             if (c.value("suppressed", false)) continue;
-            const std::string path = c.contains("source") && c["source"].is_object()
-                                         ? c["source"].value("path", std::string())
-                                         : std::string();
+            const std::string path = component_load_path(c, directory, project_root);
             auto [it, fresh] = resolved.try_emplace(path);
             if (fresh && !path.empty()) it->second = resolve_source_path(path, directory);
             append_path(it->second);
@@ -2878,9 +2916,8 @@ std::string component_pick_owner(const json& asm_doc, const std::string& base_di
     std::string path;
     if (asm_doc.contains("components") && asm_doc["components"].is_array())
         for (const json& c : asm_doc["components"])
-            if (c.is_object() && c.value("id", std::string()) == cid && c.contains("source") &&
-                c["source"].is_object())
-                path = c["source"].value("path", std::string());
+            if (c.is_object() && c.value("id", std::string()) == cid)
+                path = component_load_path(c, base_dir, assembly_project_root(asm_doc, base_dir));
     if (path.empty()) return {};
     try {
         const std::string abspath = absolute_source_path(path, base_dir);

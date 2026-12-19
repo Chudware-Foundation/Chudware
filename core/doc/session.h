@@ -772,10 +772,14 @@ nlohmann::json doc_formats();
 // leaving the live path, revision and dirty flag alone.
 // Parts with geometry require a complete verified build. Assembly snapshots carry the
 // live source revisions used by their captured solve, with relocatable component paths.
+// `project_dir` (absolute, optional) is the project folder the caller has open: an
+// assembly saved inside it also stores each component's path relative to it
+// (contracts/doc_ops.md §45). Without it, doc_new's project_dir or the nearest PLM project.
 nlohmann::json doc_save(const std::string& doc_id, const std::string& path,
                         bool preserve_path = false, bool force = false,
                         bool overwrite_changed = false,
-                        const nlohmann::json& expected_disk_stamp = nullptr);
+                        const nlohmann::json& expected_disk_stamp = nullptr,
+                        const std::string& project_dir = {});
 
 // Open a native document, or atomically reuse the existing bound session when reuse_open
 // is true. A fresh open returns the ops-response + "doc_id" +
