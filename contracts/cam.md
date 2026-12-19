@@ -452,6 +452,12 @@ All errors use the CAM `OpError` envelope. Kinds accept singular or plural
   template's, else the first) fills `kerf_override`, `pierce_height`, `cut_height` and
   `pierce_delay` left at 0; an unknown consumable is `invalid_params`.
 
+`cam_library_search` `material` must be a cutting-data key (a material id, a material group or
+`default`), else `invalid_params`. It keeps tools and templates whose own `cutting_data` has
+that id, its group or `default`. When it alone leaves no results, `warnings` gains one entry
+naming how many entries matched the other filters (their feeds come from the cutting database
+when applied).
+
 ### 11.5 Format mapping
 
 Readers are clean-room implementations of the published file layouts. Every field without a
