@@ -13693,7 +13693,8 @@ TEST_CASE("opens and imports skip exact statistics on request, and saves never f
                                   /*with_exact=*/false);
     CHECK(rebuilt.at("cache_hit") == false);
     CHECK_FALSE(rebuilt.contains("exact"));
-    CHECK(rebuilt.at("cache").at("writeback").at("written") == true);
+    CHECK(rebuilt.at("cache").at("writeback").at("reason") == "scheduled");
+    drain_background_tasks();
     auto written = stepplus_open(cold.string());
     REQUIRE(written.extra.count("cache.json") == 1);
     CHECK_FALSE(json::parse(written.extra.at("cache.json")).at("response").contains("exact"));

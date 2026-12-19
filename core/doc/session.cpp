@@ -11649,7 +11649,8 @@ json doc_activate(const std::string& doc_id, bool with_exact) {
 }
 static json write_back_build_state(Session& s, const std::string& path,
                                    const NativeFileStamp& stamp, const std::string& source_hash,
-                                   const std::string& miss_reason, int features_executed);
+                                   const std::string& miss_reason, int features_executed,
+                                   bool checks_only = false);
 
 static void write_back_clean_rebuild(Session& s, json& response) {
     if (s.path.empty() || s.dirty || !s.file_stamp.valid || s.source_doc_hash.empty() ||
@@ -12887,10 +12888,14 @@ void trim_idle_caches() {
     trim_asm_tess_cache();
 }
 
+namespace { void wait_for_open_writeback(const std::string& path); }
+
 bool doc_close(const std::string& doc_id, long expected_revision, long expected_metadata_revision) {
     // A save-as can rebind the doc between the read and the lock: retry on the new file.
     for (;;) {
         const std::string bound = session_bound_path(doc_id);
+        // An open's build-state write-back finishes first: closing does not race it.
+        if (!bound.empty()) wait_for_open_writeback(bound);
         PathLocks paths({bound});
         if (session_bound_path(doc_id) != bound) continue;
         const bool closed = doc_close_with_path_lock(doc_id, expected_revision, expected_metadata_revision);
@@ -26712,7 +26717,8 @@ static PartCacheOpen open_part_from_caches(Session& s,
 // Returns the report doc_open puts in `cache.writeback`.
 static json write_back_build_state(Session& s, const std::string& path,
                                    const NativeFileStamp& stamp, const std::string& source_hash,
-                                   const std::string& miss_reason, int features_executed) {
+                                   const std::string& miss_reason, int features_executed,
+                                   bool checks_only) {
     json report = {{"written", false}};
     // Windows refuses to replace a read-only file: say so before serializing the build.
     if (stamp.read_only) {
@@ -26764,6 +26770,8 @@ static json write_back_build_state(Session& s, const std::string& path,
                 components.push_back({{"id", cs.id}, {"build_state", cs.build_state}});
         if (!components.empty()) report["components"] = std::move(components);
     }
+    // The refusals above need no serialization; an open reports them before scheduling.
+    if (checks_only) return report;
     const std::string doc_hash = source_hash.empty() ? stepplus_doc_hash(s.doc) : source_hash;
     json built = persist_build_state(s, path, s.doc, &doc_hash, true, recovery);
     std::map<std::string, std::string> entries;
@@ -26791,6 +26799,30 @@ static json write_back_build_state(Session& s, const std::string& path,
 }
 
 namespace {
+// Build-state write-backs scheduled by doc_open, by file. A reopen waits for the file's
+// write-back so it reads the saved build instead of rebuilding it a second time.
+struct OpenWritebacks {
+    std::mutex mutex;
+    std::map<std::string, std::shared_future<void>> by_path;
+};
+
+OpenWritebacks& open_writebacks() {
+    static auto& writebacks = *new OpenWritebacks;
+    return writebacks;
+}
+
+void wait_for_open_writeback(const std::string& path) {
+    std::shared_future<void> pending;
+    {
+        OpenWritebacks& writebacks = open_writebacks();
+        std::lock_guard<std::mutex> lock(writebacks.mutex);
+        const auto it = writebacks.by_path.find(path);
+        if (it == writebacks.by_path.end()) return;
+        pending = it->second;
+    }
+    pending.wait();
+}
+
 // Build-state write-backs of components compiled from their features run in the background,
 // once per file stamp. `persist_mutex` serializes the writes; the destructor joins every
 // future before the mutexes are released.
@@ -27212,8 +27244,9 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
     // through the import lane, which mints a new part doc with the file's geometry baked in.
     if (!path.empty() && !is_stepplus_path(path))
         return doc_import_file(path, "", as_solid, "", json{{"with_exact", with_exact}});
-    // Held for the whole open (rebuild + write-back included) but only against this file:
-    // opening, closing or saving any other document proceeds in parallel.
+    wait_for_open_writeback(path);
+    // Held for the whole open (rebuild + write-back checks included) but only against this
+    // file: opening, closing or saving any other document proceeds in parallel.
     PathLocks paths({path, recovered && detach_path ? recovery_original_path : std::string()});
     if (recovered && detach_path && !recovery_original_path.empty()) {
         if (native_policy::rooted()) native_policy::authored_reference(recovery_original_path);
@@ -27241,7 +27274,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
     std::map<std::string, std::string> drawing_entries;  // restored after the session lock
     json resp;
     struct PendingWriteback {
-        std::unique_ptr<Session> snapshot;
+        std::shared_ptr<Session> snapshot;
         NativeFileStamp stamp;
         std::string source_hash;
         std::string miss_reason;
@@ -27450,7 +27483,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
         stored.cache_trust = "verified";  // a complete fresh solve, not merely an authenticated prefix
     if (!detach_path && !cache_hit && !stored.cache_verification_pending) {
         pending_writeback = std::make_unique<PendingWriteback>();
-        pending_writeback->snapshot = std::make_unique<Session>();
+        pending_writeback->snapshot = std::make_shared<Session>();
         Session& scratch = *pending_writeback->snapshot;
         seed_cached_scratch(scratch, stored);
         scratch.doc_id = stored.doc_id + "-writeback-" +
@@ -27507,7 +27540,67 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
     resp["warnings"] = warnings;
     }  // release the session lock before restoring drawings (lock-order safety)
 
-    if (pending_writeback) {
+    if (pending_writeback && !for_reload) {
+        // Serializing and publishing the build (zip, STEP, flush) is not needed to show the
+        // part: the reply goes now and the write runs behind it under this file's path lock,
+        // which a save, a reopen or a close of the same file waits for. Its guards are the
+        // synchronous ones: the stamp taken before the read and the authored hash.
+        std::shared_ptr<PendingWriteback> pending(std::move(pending_writeback));
+        json checked;
+        {
+            AssemblySourceScope source_scope(pending->sources);
+            checked = write_back_build_state(*pending->snapshot, path, pending->stamp,
+                                             pending->source_hash, pending->miss_reason,
+                                             pending->features_executed, /*checks_only=*/true);
+        }
+        if (checked.contains("reason")) {
+            resp["cache"]["writeback"] = std::move(checked);
+            chudware::aicm_handoff::release_older_than(pending->snapshot->doc_id,
+                                                       pending->snapshot->revision + 1);
+        } else {
+            g_cache_verification_active.fetch_add(1, std::memory_order_acq_rel);
+            try {
+                OpenWritebacks& writebacks = open_writebacks();
+                std::lock_guard<std::mutex> registry(writebacks.mutex);
+                for (auto it = writebacks.by_path.begin(); it != writebacks.by_path.end();) {
+                    if (it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                        it = writebacks.by_path.erase(it);
+                    else ++it;
+                }
+                writebacks.by_path[path] = tracked_background_task([pending, path]() {
+                    struct Finish {
+                        Session& scratch;
+                        ~Finish() {
+                            chudware::aicm_handoff::release_older_than(scratch.doc_id, scratch.revision + 1);
+                            g_cache_verification_active.fetch_sub(1, std::memory_order_acq_rel);
+                        }
+                    } finish{*pending->snapshot};
+                    try {
+                        PathLocks paths({path});
+                        AssemblySourceScope source_scope(std::move(pending->sources));
+                        const json report = write_back_build_state(
+                            *pending->snapshot, path, pending->stamp, pending->source_hash,
+                            pending->miss_reason, pending->features_executed);
+                        if (report.value("written", false))
+                            acknowledge_cache_writeback(path, pending->stamp, pending->snapshot->file_stamp);
+                        else if (report.value("reason", std::string()) != "file_changed")
+                            std::fprintf(stderr, "build-state writeback failed for %s: %s\n",
+                                         path.c_str(), report.dump().c_str());
+                    } catch (const std::exception& e) {
+                        std::fprintf(stderr, "build-state writeback failed for %s: %s\n", path.c_str(), e.what());
+                    } catch (...) {
+                        std::fprintf(stderr, "build-state writeback failed for %s\n", path.c_str());
+                    }
+                });
+                checked["reason"] = "scheduled";
+                resp["cache"]["writeback"] = std::move(checked);
+            } catch (const std::exception& e) {
+                g_cache_verification_active.fetch_sub(1, std::memory_order_acq_rel);
+                resp["cache"]["writeback"] = {{"written", false}, {"reason", "scheduling_failed"},
+                                              {"error", e.what()}};
+            }
+        }
+    } else if (pending_writeback) {
         Session& scratch = *pending_writeback->snapshot;
         AssemblySourceScope source_scope(std::move(pending_writeback->sources));
         try {

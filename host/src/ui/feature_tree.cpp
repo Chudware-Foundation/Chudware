@@ -3784,6 +3784,8 @@ static std::string openCacheNote(const core::DocMirror& m) {
     // contracts/stepplus.md §17: the rebuild is saved into the file, so the next open is warm.
     if (m.lastOpenedWriteback() > 0) {
         note += "; build saved to the file";
+    } else if (m.lastOpenedWritebackReason() == "scheduled") {
+        note += "; saving the build to the file";
     } else if (m.lastOpenedWriteback() < 0) {
         std::string refused = m.lastOpenedWritebackReason();
         std::replace(refused.begin(), refused.end(), '_', ' ');
