@@ -852,3 +852,27 @@ def test_load_symbol_library_calls_native_importer(monkeypatch, tmp_path) -> Non
     assert payload["ok"] is True
     assert payload["added"] == ["Vendor:Controller"]
     assert payload["added_count"] == 1
+
+
+def test_a_handed_off_job_result_leaves_out_the_whole_board() -> None:
+    """#377: a backgrounded autoroute's get_job result carried the 8.6 MB board tree."""
+    gate = et._threading.Event()
+
+    def _late() -> dict:
+        gate.wait(5)
+        return {"ok": True, "report": {"routed": ["A"]}, "tree": {"tracks": [0] * 1000},
+                "id_map": {"x": "y"}, "revision": 3}
+
+    st, _ = et._run_with_budget(_late, budget_s=1)
+    assert st == "timeout"
+    p = json.loads(et._budget_timeout_err("autoroute", simplify="Use a coarser pitch."))
+    gate.set()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and _get_job(p["job_id"]).get("status") != "done":
+        time.sleep(0.01)
+    job = _get_job(p["job_id"])
+    result = job.get("result") or {}
+    if isinstance(result, str):
+        result = json.loads(result)
+    assert "tree" not in json.dumps(job) and "id_map" not in json.dumps(job), job
+    assert result["report"] == {"routed": ["A"]} and result["revision"] == 3
