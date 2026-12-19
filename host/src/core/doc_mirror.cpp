@@ -1065,9 +1065,9 @@ bool DocMirror::adoptOpenResponse(const nlohmann::json& res, std::string& err) {
 bool DocMirror::open(WorkerClient& w, const std::string& path, std::string& err, bool asSolid,
                      const std::string& displayQuality) {
     nlohmann::json res;
-    // Default (asSolid==false) keeps the request byte-identical to the historic {"path": path} shape;
-    // only when asSolid is set do we add the optional engine flag that sews a mesh import into a solid.
-    nlohmann::json params = {{"path", path}};
+    // as_solid is the optional engine flag that sews a mesh import into a solid. The GUI never
+    // reads the B-rep statistics; on a cache-miss open they cost a full integration.
+    nlohmann::json params = {{"path", path}, {"with_exact", false}};
     if (asSolid) params["as_solid"] = true;
     if (!displayQuality.empty()) params["display_quality"] = displayQuality;
     // doc_open runs in hostd's long tier: a cache-miss rebuild may legitimately take minutes.
