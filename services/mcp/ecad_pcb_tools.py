@@ -634,7 +634,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                        time_budget_s: float = 20.0,
                        power_width: float = 0.4,
                        layers: Optional[Union[list, str]] = None,
-                       skip_nets: Optional[Union[list, str]] = None) -> str:
+                       skip_nets: Optional[Union[list, str]] = None,
+                       dry_run: bool = False) -> str:
         """Auto-route the active board's ratsnest with a grid (Lee/A*) router on every
         signal copper layer of the board (2, 4 or 6).
 
@@ -688,6 +689,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
         Returns per-pair skew/coupling stats in ``diff_pair_stats`` when pairs are routed.
 
+        ``dry_run=True`` routes a copy of the board and reports what the run would do; the
+        board and its file are left as they are. Use it to try options (pitch, layers,
+        skip_nets) before routing for real, since a routing run saves to the .kicad_pcb.
+
         Check connectivity changes and layout findings before the next board edit.
         Use describe_board for details and ecad_run_drc before sign-off.
         """
@@ -696,6 +701,29 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         except OpError as e:
             return _err(e.message, hint="Routing needs an open board.",
                         next_actions=["ecad_new_pcb('myboard')"])
+        if dry_run:
+            # The copy is an unbound session: nothing it does reaches the board's file (#378).
+            import copy as _copy
+
+            board_id, board_revision = session.doc_id, session.revision
+            trial = ecad_session.open_session(_copy.deepcopy(session.doc))
+            reply: dict = {}
+            try:
+                reply = json.loads(ecad_autoroute(
+                    pitch=pitch, diff_pairs=diff_pairs, ripup_passes=ripup_passes,
+                    min_clearance=min_clearance, doc_id=trial.doc_id,
+                    clear_existing=clear_existing, time_budget_s=time_budget_s,
+                    power_width=power_width, layers=layers, skip_nets=skip_nets))
+            finally:
+                if not reply.get("auto_backgrounded"):  # a running job still needs its copy
+                    ecad_session.close_session(trial.doc_id)
+            reply.update(dry_run=True, board_changed=False, doc_id=board_id,
+                         revision=board_revision)
+            if reply.get("ok"):
+                reply["hint"] = ("Dry run: nothing was applied or saved. "
+                                 + str(reply.get("hint") or "")
+                                 + " Call again without dry_run to route the board.")
+            return _dumps(reply)
         opts: dict = {}
         if pitch and pitch > 0:
             opts["pitch"] = float(pitch)
