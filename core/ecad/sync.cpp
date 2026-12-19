@@ -120,6 +120,22 @@ std::pair<int, int> bind_pads(json& pads, const json& comp_pins, json& board,
     return {changed, bound};
 }
 
+// Copy the component's fields to the footprint, as KiCad's "Update PCB from Schematic" does,
+// so LCSC/MPN reach the board and its parity check (#383). Returns whether any changed.
+bool merge_fields(json& fp, const json& comp) {
+    if (!comp.contains("fields") || !comp["fields"].is_object()) return false;
+    if (!fp.contains("fields") || !fp["fields"].is_object()) fp["fields"] = json::object();
+    bool changed = false;
+    for (const auto& [name, value] : comp["fields"].items()) {
+        if (name.rfind("ki_", 0) == 0 || value.is_null()) continue;
+        if (!fp["fields"].contains(name) || fp["fields"][name] != value) {
+            fp["fields"][name] = value;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 // engine/ecad/sync.py::_new_footprint
 json new_footprint(schema::IdAllocator& ids, const json& comp, const json& fpdef, double px, double py) {
     std::string fid = ids.next("fp");
@@ -141,6 +157,7 @@ json new_footprint(schema::IdAllocator& ids, const json& comp, const json& fpdef
         {"linked_symbol", as_str(comp.value("sym", json("")))},
     };
     if (fpdef.contains("attr_flags")) footprint["attr_flags"] = fpdef["attr_flags"];
+    merge_fields(footprint, comp);
     return footprint;
 }
 
@@ -167,6 +184,7 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
     }
 
     json report = {{"added", json::array()}, {"updated", json::array()}, {"removed", json::array()},
+                   {"swapped", json::array()}, {"not_swapped", json::array()},
                    {"unresolved", json::array()}, {"nets_bound", 0}, {"linked_sch", nullptr}};
 
     // Record the back-link to the schematic if the netlist carries a doc id.
@@ -243,6 +261,34 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
         } else {
             // UPDATE
             bool dirty = false;
+            // The schematic names another footprint: swap it in place, as KiCad's "Update PCB
+            // from Schematic" does with "replace footprints", keeping the id, position, angle
+            // and side. Only the reference and value used to be refreshed, so a changed
+            // library id was reported as updated and never applied (#386).
+            const std::string old_fpid = as_str(fp->value("fpid", json("")));
+            if (!fpid.empty() && fpid != old_fpid) {
+                json fpdef = library::resolve_footprint(fpid);
+                if (!fpdef.is_object()) {
+                    // Not "unresolved": that list adds a footprint, and this ref has one.
+                    report["not_swapped"].push_back({{"ref", ref}, {"from", old_fpid}, {"to", fpid}});
+                } else {
+                    (*fp)["fpid"] = fpid;
+                    (*fp)["pads"] = fpdef.contains("pads") && !fpdef["pads"].is_null()
+                                        ? fpdef["pads"] : json::array();
+                    (*fp)["graphics"] = fpdef.contains("graphics") && !fpdef["graphics"].is_null()
+                                            ? fpdef["graphics"] : json::array();
+                    (*fp)["attr"] = fpdef.contains("attr") ? fpdef["attr"] : json("smd");
+                    if (fpdef.contains("attr_flags")) (*fp)["attr_flags"] = fpdef["attr_flags"];
+                    else fp->erase("attr_flags");
+                    match_side_layers(*fp);
+                    // Written fresh from the new library footprint; the KiCad node read from
+                    // the file describes the old one. The uuid stays, so KiCad sees one part.
+                    for (const char* key : {"kicad_tag", "kicad_extra", "kicad_original"})
+                        fp->erase(key);
+                    report["swapped"].push_back({{"ref", ref}, {"from", old_fpid}, {"to", fpid}});
+                    dirty = true;
+                }
+            }
             if (as_str(fp->value("ref", json(""))) != ref) {
                 (*fp)["ref"] = ref;
                 dirty = true;
@@ -259,6 +305,7 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
                     dirty = true;
                 }
             }
+            if (merge_fields(*fp, comp)) dirty = true;
             json& pads = (*fp).contains("pads") && (*fp)["pads"].is_array()
                              ? (*fp)["pads"]
                              : ((*fp)["pads"] = json::array());
