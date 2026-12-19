@@ -522,3 +522,61 @@ def test_a_no_connect_pin_gets_no_net_on_the_board() -> None:
               if f.get("ref") == "R3")
     nets = {str(p.get("number")): p.get("net") for p in fp["pads"]}
     assert nets == {"1": "GND", "2": None}, nets
+
+
+def test_synced_parts_gather_in_a_compact_cluster() -> None:
+    """#371: 291 parts went on an 8-column grid 460 mm tall; #386: a re-added one went past
+    the end of it, ~300 mm off the board."""
+    from services.mcp.ecad_common import ecad_session, schema
+    from services.mcp.ecad_tools import _ECAD
+
+    tools = _tools()
+    _call(tools, "ecad_new_schematic", name="bf_cluster")
+    sch_id = _ECAD["current_sch"]
+    s = ecad_session.get_session(sch_id)
+    ecad_session.apply_ops(s, s.revision, [
+        {"op": "sch_add_symbol", "libid": "Device:R", "ref": f"R{i}", "value": "1k",
+         "pos": [(i % 20) * 15.24, (i // 20) * 15.24],
+         "footprint": "Resistor_SMD:R_0603_1608Metric"} for i in range(1, 121)])
+    _call(tools, "ecad_new_pcb", name="cluster_board")
+    pcb_id = _ECAD["current_pcb"]
+    pcb = ecad_session.get_session(pcb_id)
+    ecad_session.apply_ops(pcb, pcb.revision, [{"op": "pcb_set_outline", "shapes": [
+        {"type": "line", "p1": a, "p2": b} for a, b in
+        (([0, 0], [50, 0]), ([50, 0], [50, 40]), ([50, 40], [0, 40]), ([0, 40], [0, 0]))]}])
+    assert _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)["ok"]
+    pos = [fp["pos"] for fp in ecad_session.get_session(pcb_id).doc["footprints"]]
+    xs, ys = [p[0] for p in pos], [p[1] for p in pos]
+    assert len(pos) == 120
+    # A fresh board with an outline: laid out on it from a corner, rows as wide as the board.
+    assert min(xs) >= 5 and max(xs) <= 50 and min(ys) >= 5, (min(xs), max(xs), min(ys))
+    assert max(ys) - min(ys) < 60, max(ys) - min(ys)  # rows, not a 460 mm column
+    # A part added later goes beside the board and the parts already there.
+    s = ecad_session.get_session(sch_id)
+    ecad_session.apply_ops(s, s.revision, [
+        {"op": "sch_add_symbol", "libid": "Device:R", "ref": "R200", "value": "1k",
+         "pos": [0, 300], "footprint": "Resistor_SMD:R_0603_1608Metric"}])
+    assert _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)["ok"]
+    late = next(fp for fp in ecad_session.get_session(pcb_id).doc["footprints"]
+                if fp["ref"] == "R200")
+    assert 50 < late["pos"][0] < 70 and abs(late["pos"][1]) < 20, late["pos"]
+
+
+def test_rescued_parts_are_packed_beside_the_board_too() -> None:
+    from services.mcp.ecad_common import _pack_beside
+
+    def part(i):
+        return {"id": f"fp{i}", "ref": f"U{i}", "pos": [0.0, 0.0], "graphics": [],
+                "pads": [{"pos": [-1.0, 0.0], "size": [1.0, 1.5]},
+                         {"pos": [1.0, 0.0], "size": [1.0, 1.5]}]}
+
+    board = {"outline": {"shapes": [{"type": "line", "p1": [0, 0], "p2": [50, 40]}]},
+             "footprints": [{"id": "fp0", "ref": "R1", "pos": [10.0, 10.0]}]}
+    new = [part(i) for i in range(1, 41)]
+    board["footprints"] += new
+    _pack_beside(board, new)
+    xs = [fp["pos"][0] for fp in new]
+    ys = [fp["pos"][1] for fp in new]
+    assert min(xs) >= 55.0 - 1e-9 + 1.5, min(xs)  # 5 mm past the outline, bbox edge there
+    assert max(ys) - min(ys) < 3 * (max(xs) - min(xs))
+    assert len({tuple(fp["pos"]) for fp in new}) == 40

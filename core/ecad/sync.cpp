@@ -3,6 +3,7 @@
 #include "ecad/sync.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <string>
 #include <vector>
@@ -17,9 +18,94 @@ using nlohmann::json;
 
 namespace {
 
-// Grid placement pitch (mm) — mirrors engine/ecad/sync.py::_GRID_PITCH / _GRID_COLS.
-constexpr double kGridPitch = 12.7;
-constexpr int kGridCols = 8;
+// Space between footprints sync places, and between them and the board (mm).
+constexpr double kPackGap = 1.0;
+constexpr double kBoardGap = 5.0;
+
+struct Extent {
+    double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    bool empty() const { return x0 > x1; }
+    void add(double x, double y) {
+        x0 = std::min(x0, x); y0 = std::min(y0, y); x1 = std::max(x1, x); y1 = std::max(y1, y);
+    }
+    void add_point(const json& p, double dx = 0, double dy = 0) {
+        if (p.is_array() && p.size() >= 2 && p[0].is_number() && p[1].is_number())
+            add(p[0].get<double>() + dx, p[1].get<double>() + dy);
+    }
+};
+
+// A footprint's own extent (its frame, unturned): pads and drawn graphics.
+Extent local_extent(const json& fp) {
+    Extent e;
+    if (fp.contains("pads") && fp["pads"].is_array())
+        for (const json& pad : fp["pads"]) {
+            if (!pad.contains("pos") || !pad["pos"].is_array() || pad["pos"].size() < 2) continue;
+            double hw = 0.5, hh = 0.5;
+            if (pad.contains("size") && pad["size"].is_array() && pad["size"].size() >= 2 &&
+                pad["size"][0].is_number() && pad["size"][1].is_number()) {
+                hw = pad["size"][0].get<double>() / 2;
+                hh = pad["size"][1].get<double>() / 2;
+            }
+            const double x = pad["pos"][0].get<double>(), y = pad["pos"][1].get<double>();
+            e.add(x - hw, y - hh);
+            e.add(x + hw, y + hh);
+        }
+    if (fp.contains("graphics") && fp["graphics"].is_array())
+        for (const json& g : fp["graphics"])
+            for (const char* key : {"p1", "p2", "pos", "center", "start", "end"})
+                if (g.contains(key)) e.add_point(g[key]);
+    if (e.empty()) { e.add(-1, -1); e.add(1, 1); }
+    return e;
+}
+
+Extent outline_extent(const json& board) {
+    Extent e;
+    if (board.contains("outline") && board["outline"].contains("shapes") &&
+        board["outline"]["shapes"].is_array())
+        for (const json& s : board["outline"]["shapes"])
+            for (const char* key : {"p1", "p2", "pos", "center", "start", "end"})
+                if (s.contains(key)) e.add_point(s[key]);
+    return e;
+}
+
+Extent parts_extent(const json& board) {
+    Extent e;
+    if (board.contains("footprints") && board["footprints"].is_array())
+        for (const json& fp : board["footprints"])
+            if (fp.contains("pos")) e.add_point(fp["pos"]);
+    return e;
+}
+
+// Lay the footprints at `indices` out in rows of a roughly square cluster from (ox, oy), as
+// KiCad gathers new parts. A fixed 8-column grid stacked 291 parts in a column 460 mm long
+// (#371); a re-added part went past the end of it, far from the board (#386).
+void pack_cluster(json& footprints, const std::vector<std::size_t>& indices, double ox, double oy,
+                  double max_row_width) {
+    double area = 0, widest = 0;
+    std::vector<Extent> boxes;
+    for (std::size_t i : indices) {
+        boxes.push_back(local_extent(footprints[i]));
+        const Extent& b = boxes.back();
+        area += (b.x1 - b.x0 + kPackGap) * (b.y1 - b.y0 + kPackGap);
+        widest = std::max(widest, b.x1 - b.x0 + kPackGap);
+    }
+    double row_width = std::sqrt(area) * 1.2;
+    if (max_row_width > 0) row_width = std::min(row_width, max_row_width);
+    row_width = std::max(widest, row_width);
+    double x = 0, y = 0, row_height = 0;
+    for (std::size_t k = 0; k < indices.size(); ++k) {
+        const Extent& b = boxes[k];
+        const double w = b.x1 - b.x0 + kPackGap, h = b.y1 - b.y0 + kPackGap;
+        if (x > 0 && x + w > row_width) {
+            x = 0;
+            y += row_height;
+            row_height = 0;
+        }
+        footprints[indices[k]]["pos"] = json::array({ox + x - b.x0, oy + y - b.y0});
+        x += w;
+        row_height = std::max(row_height, h);
+    }
+}
 
 std::string as_str(const json& v) {
     if (v.is_string()) return v.get<std::string>();
@@ -206,10 +292,9 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
     for (const auto& c : components)
         if (placeable(c)) sch_refs.insert(as_str(c.value("ref", json(""))));
 
-    int placed_count = work.contains("footprints") && work["footprints"].is_array()
-                           ? (int)work["footprints"].size()
-                           : 0;
     double ox = 0.0, oy = 0.0;
+    const Extent outline = outline_extent(work), parts = parts_extent(work);
+    double max_row_width = 0;
     if (place_origin.is_array() && place_origin.size() == 2) {
         ox = place_origin[0].get<double>();
         oy = place_origin[1].get<double>();
@@ -219,8 +304,20 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
         if (!origin.is_array() || origin.size() < 2) origin = json::array({0.0, 0.0});
         ox = origin[0].get<double>();
         oy = origin[1].get<double>();
+        if (parts.empty() && !outline.empty()) {
+            // A board with an outline and no parts yet: lay them out on it, from a corner.
+            ox = outline.x0 + kBoardGap;
+            oy = outline.y0 + kBoardGap;
+            max_row_width = outline.x1 - outline.x0 - 2 * kBoardGap;
+        } else if (!parts.empty() || !outline.empty()) {
+            // Parts already placed: beside the board and them, never on top of them.
+            Extent all = outline;
+            if (!parts.empty()) { all.add(parts.x0, parts.y0); all.add(parts.x1, parts.y1); }
+            ox = all.x1 + kBoardGap;
+            oy = all.y0;
+        }
     }
-    int grid_i = placed_count;
+    std::vector<std::size_t> placed_new;
 
     // pass 1: add/update footprints + bind pads. Sort components by (ref, sym) — deterministic.
     std::vector<json> sorted_comps(components.begin(), components.end());
@@ -246,12 +343,10 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
                 report["unresolved"].push_back(json::array({ref, fpid}));
                 continue;
             }
-            double px = ox + (grid_i % kGridCols) * kGridPitch;
-            double py = oy + (grid_i / kGridCols) * kGridPitch;
-            ++grid_i;
-            json new_fp = new_footprint(ids, comp, fpdef, px, py);
+            json new_fp = new_footprint(ids, comp, fpdef, ox, oy);
             if (!work.contains("footprints") || !work["footprints"].is_array())
                 work["footprints"] = json::array();
+            placed_new.push_back(work["footprints"].size());
             work["footprints"].push_back(std::move(new_fp));
             // bind pads on the just-appended footprint (a reference into work)
             json& stored = work["footprints"].back();
@@ -314,6 +409,7 @@ json update_board_from_sch(const json& board_in, const json& netlist, const json
             if (cb.first != 0 || dirty) updated.push_back(ref);
         }
     }
+    if (!placed_new.empty()) pack_cluster(work["footprints"], placed_new, ox, oy, max_row_width);
     // pass 2: footprints whose ref is no longer in the schematic.
     json survivors = json::array();
     std::vector<std::string> removed;
