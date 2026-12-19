@@ -626,3 +626,56 @@ def test_ecad_new_pcb_makes_a_four_layer_board(tmp_path) -> None:
     assert copper == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], reread["stackup"]
     bad = _call(tools, "ecad_new_pcb", name="odd", copper_layers=3)
     assert not bad["ok"] and "2, 4 or 6" in bad["hint"], bad
+
+
+def _crossing_four_layer_board() -> dict:
+    import copy
+
+    from services.ecad import stackup
+
+    prof = stackup.profiles_for_layers(4)[0]
+    fps, nets = [], []
+    pad = lambda i, x, y, net: {"id": f"p{i}", "number": "1", "pos": [0, 0], "size": [1.2, 1.2],
+        "type": "tht", "drill": 0.6, "shape": "circle", "layers": ["*.Cu"], "net": net}
+    k = 0
+    for i in range(8):
+        for (x, y, net) in ((2, 4 + i * 2.5, f"H{i}"), (38, 4 + i * 2.5, f"H{i}"),
+                            (4 + i * 4, 1.5, f"V{i}"), (4 + i * 4, 26, f"V{i}")):
+            k += 1
+            fps.append({"id": f"fp{k}", "ref": f"J{k}", "fpid": "x:y", "pos": [x, y], "angle": 0,
+                        "side": "top", "pads": [pad(k, x, y, net)], "graphics": []})
+        nets += [{"name": f"H{i}"}, {"name": f"V{i}"}]
+    nets.append({"name": "GND"})
+    poly = [[0.5, 0.5], [39.5, 0.5], [39.5, 27.5], [0.5, 27.5]]
+    return {"schema": "aicad.pcb/1", "name": "planes",
+            "stackup": {"copper_layers": 4, "layers": copy.deepcopy(prof["stackup_layers"])},
+            "outline": {"closed": True, "shapes": [{"type": "line", "p1": a, "p2": b} for a, b in
+                (([0, 0], [40, 0]), ([40, 0], [40, 28]), ([40, 28], [0, 28]), ([0, 28], [0, 0]))]},
+            "footprints": fps, "nets": nets, "tracks": [], "vias": [],
+            "zones": [{"id": "z1", "net": "GND", "layer": "In1.Cu", "polygon": poly}]}
+
+
+def test_autoroute_keeps_signal_tracks_out_of_a_plane_layer() -> None:
+    """#375: a GND pour on In1.Cu got 595 signal tracks; there was no layer or net control."""
+    from collections import Counter
+
+    from services.mcp.ecad_common import ecad_session
+
+    tools = _tools()
+
+    def route(**kw):
+        s = ecad_session.open_session(_crossing_four_layer_board())
+        r = _call(tools, "ecad_autoroute", doc_id=s.doc_id, **kw)
+        assert r["ok"], r
+        return r, Counter(t["layer"] for t in ecad_session.get_session(s.doc_id).doc["tracks"])
+
+    r, layers = route()
+    assert r["plane_layers"] == {"In1.Cu": ["GND"]} and not r["failed_nets"], r
+    assert "In1.Cu" not in layers and layers, layers
+    # naming the layers routes on exactly those, plane or not
+    r, layers = route(layers=["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"])
+    assert r["plane_layers"] == {} and "In1.Cu" in layers, (r["plane_layers"], layers)
+    r, layers = route(layers=["F.Cu", "B.Cu"])
+    assert set(layers) <= {"F.Cu", "B.Cu"}, layers
+    r, _ = route(skip_nets=["H0"])
+    assert r["skipped_nets"] == ["H0"] and "H0" not in r["routed_nets"] + r["failed_nets"], r

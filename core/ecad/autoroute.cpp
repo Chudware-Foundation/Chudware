@@ -1138,6 +1138,10 @@ struct Ctx {
     Deadline dl;
     AStar astar;
     std::vector<float> history;  // negotiated-congestion history cost per node
+    // Layers no signal track may use: a plane keeps only its own pour nets' copper.
+    // Empty when every layer is a signal layer.
+    std::vector<char> plane;
+    std::vector<std::set<std::string>> plane_nets;
 
     Ctx(const json& b, Rules& r, Grid& g, double vc, double bc)
         : board(b), rules(r), grid(g), tcnt(b, "t", "tracks"), vcnt(b, "v", "vias"),
@@ -1155,6 +1159,11 @@ struct Ctx {
                      bool via = false) {
         const json jn(net);
         out = grid.build_blocked(jn, halo_v, via);
+        // A via may cross a plane (it gets an antipad there); a track may not run in one.
+        if (!via)
+            for (size_t li = 0; li < plane.size() && li < out.size(); ++li)
+                if (plane[li] && !plane_nets[li].count(net))
+                    std::fill(out[li].begin(), out[li].end(), 1);
         if (soft_routed) return;
         for (const auto& [other, c] : reg.nets) {
             if (other == net) continue;
@@ -2209,6 +2218,61 @@ double grid_pitch(const json& board, const json& opts) {
     return pitch;
 }
 
+// Which copper layers are planes rather than signal layers. With an explicit `layers` option
+// those are the signal layers and every other one is a plane. Otherwise a plane is a layer
+// whose layer_roles entry is plane_gnd / plane_pwr, or an inner layer carrying a pour: a
+// 4-layer board with a GND pour on In1.Cu got 595 signal tracks there (#375). A plane keeps
+// its own pour nets, whose pads still stitch to it; signals cross it only in vias.
+json mark_planes(Ctx& ctx, const json& board, const json& opts) {
+    const Grid& grid = ctx.grid;
+    const int L = grid.n_layers();
+    std::vector<std::set<std::string>> zone_nets(L);
+    if (board.contains("zones") && board["zones"].is_array())
+        for (const auto& z : board["zones"]) {
+            if (!z.contains("net") || !z["net"].is_string() || z["net"].get<std::string>().empty() ||
+                z.value("keepout", false) || z.value("rule_area", false))
+                continue;
+            std::vector<std::string> zl;
+            if (z.contains("layer") && z["layer"].is_string()) zl.push_back(z["layer"].get<std::string>());
+            if (z.contains("layers") && z["layers"].is_array())
+                for (const auto& l : z["layers"])
+                    if (l.is_string()) zl.push_back(l.get<std::string>());
+            for (const auto& l : zl) {
+                const int li = grid.layer_index(l);
+                if (li >= 0) zone_nets[li].insert(z["net"].get<std::string>());
+            }
+        }
+    std::vector<char> plane(L, 0);
+    if (opts.contains("layers") && opts["layers"].is_array() && !opts["layers"].empty()) {
+        std::set<std::string> signal;
+        for (const auto& l : opts["layers"])
+            if (l.is_string()) signal.insert(l.get<std::string>());
+        for (int li = 0; li < L; ++li) plane[li] = !signal.count(grid.layers[li]);
+    } else {
+        const json* roles = nullptr;
+        if (board.contains("rules") && board["rules"].is_object() &&
+            board["rules"].contains("layer_roles") && board["rules"]["layer_roles"].is_object())
+            roles = &board["rules"]["layer_roles"];
+        for (int li = 0; li < L; ++li) {
+            const std::string& id = grid.layers[li];
+            if (roles && roles->contains(id) && (*roles)[id].is_string()) {
+                plane[li] = (*roles)[id].get<std::string>().rfind("plane", 0) == 0;
+                continue;
+            }
+            plane[li] = li > 0 && li + 1 < L && !zone_nets[li].empty();
+        }
+    }
+    json out = json::object();
+    if (std::find(plane.begin(), plane.end(), 1) == plane.end()) return out;
+    if (std::count(plane.begin(), plane.end(), 1) == L) return out;  // nowhere left to route
+    ctx.plane = plane;
+    ctx.plane_nets = zone_nets;
+    for (int li = 0; li < L; ++li)
+        if (plane[li]) out[grid.layers[li]] = json(std::vector<std::string>(
+                           zone_nets[li].begin(), zone_nets[li].end()));
+    return out;
+}
+
 struct FloorGuard {
     double prev;
     explicit FloorGuard(const json& opts) : prev(g_clearance_floor) {
@@ -2243,7 +2307,7 @@ json autoroute(const json& board, const json& opts_in) {
         {"elapsed_s", 0.0},
         {"timed_out", false},
         {"note",
-         "grid (Lee/A*) router: orthogonal tracks + through-vias, each net grown as a tree, "
+         "grid (Lee/A*) router over every signal copper layer (planes keep their pours): orthogonal tracks + through-vias, each net grown as a tree, "
          "negotiated-congestion rip-up and reroute, pour nets stitched to their pour, "
          "parallel-offset differential pairs; failed nets are reported with the reason"},
     };
@@ -2263,8 +2327,14 @@ json autoroute(const json& board, const json& opts_in) {
     if (opts.contains("only_nets") && opts["only_nets"].is_array())
         for (const auto& n : opts["only_nets"])
             if (n.is_string()) only.insert(n.get<std::string>());
-    for (const auto& a : airwires_j)
-        if (only.empty() || only.count(a["net"].get<std::string>())) airwires.push_back(air_of(a));
+    std::set<std::string> skip;  // nets the caller leaves alone (e.g. ones a pour serves)
+    if (opts.contains("skip_nets") && opts["skip_nets"].is_array())
+        for (const auto& n : opts["skip_nets"])
+            if (n.is_string()) skip.insert(n.get<std::string>());
+    for (const auto& a : airwires_j) {
+        const std::string net = a["net"].get<std::string>();
+        if ((only.empty() || only.count(net)) && !skip.count(net)) airwires.push_back(air_of(a));
+    }
     if (airwires.empty()) return out;
 
     Rules rules(board);
@@ -2276,6 +2346,7 @@ json autoroute(const json& board, const json& opts_in) {
 
     Ctx ctx(board, rules, grid, opts.contains("via_cost") ? getf(opts["via_cost"]) : VIA_COST,
             opts.contains("bend_cost") ? getf(opts["bend_cost"]) : BEND_COST);
+    out["report"]["plane_layers"] = mark_planes(ctx, board, opts);
     const double budget_s =
         opts.contains("time_budget_s") ? getf(opts["time_budget_s"]) : DEFAULT_TIME_BUDGET_S;
     ctx.dl.set(budget_s);
@@ -2575,7 +2646,9 @@ json autoroute(const json& board, const json& opts_in) {
     out["report"]["vias"] = (int)out_vias.size();
 
     std::map<std::string, int> open_count;
-    for (const auto& a : after) ++open_count[a["net"].get<std::string>()];
+    for (const auto& a : after)
+        if (!skip.count(a["net"].get<std::string>())) ++open_count[a["net"].get<std::string>()];
+    out["report"]["skipped"] = json(std::vector<std::string>(skip.begin(), skip.end()));
     std::vector<std::string> routed_nets;
     for (const auto& [net, airs] : all_by_net)
         if (!open_count.count(net)) routed_nets.push_back(net);

@@ -632,8 +632,11 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                        doc_id: str = "",
                        clear_existing: bool = False,
                        time_budget_s: float = 20.0,
-                       power_width: float = 0.4) -> str:
-        """Auto-route the active board's ratsnest with a grid (Lee/A*) router.
+                       power_width: float = 0.4,
+                       layers: Optional[Union[list, str]] = None,
+                       skip_nets: Optional[Union[list, str]] = None) -> str:
+        """Auto-route the active board's ratsnest with a grid (Lee/A*) router on every
+        signal copper layer of the board (2, 4 or 6).
 
         Connects the unrouted airwires with orthogonal tracks + through-vias, respecting clearance.
         Each net is grown as a tree; nets that fail are retried with negotiated-congestion rip-up
@@ -651,6 +654,13 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         VIN, +5V, VBUS, ...) whose own net class sets no width are routed at ``power_width`` mm
         (default 0.4), falling back to the class width where the wide track does not fit.
         USB-style pairs (``*_P/*_N``, ``*+/*-``, ``*_DP/*_DN``, ``*_DP/*_DM``) route coupled.
+
+        Planes: an inner layer carrying a pour (e.g. a GND zone on In1.Cu), or one whose
+        ``layer_roles`` entry is plane_gnd/plane_pwr (ecad_set_board_specs), gets no signal
+        tracks; signals cross it only in vias, and its pour nets stitch to it. The reply's
+        ``plane_layers`` names them. ``layers=['F.Cu','B.Cu']`` routes on exactly the layers
+        given instead. ``skip_nets=['VM', ...]`` leaves those nets unrouted (e.g. ones you
+        will serve with a pour or route by hand).
 
         ``time_budget_s`` (default 20) bounds the routing; when it runs out the call returns what
         was routed with ``timed_out: true``. Only one autoroute runs per board at a time: a
@@ -696,6 +706,11 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         # M3: diff_pairs may be the string 'auto' (documented alias for auto-detect);
         # treat any non-list value as "auto" so callers that pass 'auto' don't get a
         # Pydantic/iteration error trying to iterate over a string.
+        for key, value in (("layers", layers), ("skip_nets", skip_nets)):
+            if isinstance(value, str):
+                value = [v.strip() for v in value.split(",") if v.strip()]
+            if value:
+                opts[key] = [str(v) for v in value]
         if diff_pairs is not None and not isinstance(diff_pairs, str):
             opts["diff_pairs"] = [[str(p), str(n)] for p, n in (
                 (entry[0], entry[1]) for entry in diff_pairs if len(entry) >= 2)]
@@ -833,6 +848,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "ripup_iterations": ripup_iters,
             "failed_detail": failed_detail,
             "pour_stitches": report.get("pour_stitches", 0),
+            "plane_layers": report.get("plane_layers") or {},
+            "skipped_nets": report.get("skipped") or [],
             "power_nets": report.get("power_nets", {}),
             "elapsed_s": report.get("elapsed_s"),
             "timed_out": timed_out,
