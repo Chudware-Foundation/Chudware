@@ -117,6 +117,22 @@ def _workspace_root() -> Optional[Path]:
     return root if root.is_dir() else None
 
 
+def _project_root() -> Optional[Path]:
+    """The jail for reads a tool makes for the turn's own project: CHUDWARE_FS_ROOT, else the
+    project folder (CHUDWARE_PROJECT_DIR), the order subagent_registry resolves its root in."""
+    root = _workspace_root()
+    if root is not None:
+        return root
+    raw = root_value("CHUDWARE_PROJECT_DIR").strip()
+    if not raw:
+        return None
+    try:
+        project = Path(raw).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    return project if project.is_dir() else None
+
+
 def _firmware_project_redirect(raw_path: str) -> Optional[str]:
     """Hint text when *raw_path* belongs to the separate firmware project store."""
     try:
@@ -163,16 +179,18 @@ def _exists_or_unreachable(resolved: Path) -> bool:
 
 
 def _canonical_target(raw_path: str, *, allow_missing: bool = False,
-                      read: bool = False) -> tuple[Optional[Path], Optional[dict]]:
+                      read: bool = False,
+                      root: Optional[Path] = None) -> tuple[Optional[Path], Optional[dict]]:
     """Resolve *raw_path* once and enforce the mandatory root and secret denylist.
 
     Every tool class is root-jailed (3aaee658 hardening). ``read=True``
     (fs_read/fs_list/fs_glob/fs_grep) additionally admits paths inside a
     REGISTERED firmware project root — fw_sources' contract is "write through
     fw_sources, read it back with fs_read" and those tool-managed roots live
-    outside every workspace by design. The credential denylist always applies.
+    outside every workspace by design. The credential denylist always applies. *root*, when
+    given, is the jail in place of CHUDWARE_FS_ROOT.
     """
-    root = _workspace_root()
+    root = root or _workspace_root()
     candidate = Path(raw_path).expanduser()
     if not candidate.is_absolute():
         if root is None:
