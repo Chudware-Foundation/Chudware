@@ -71,6 +71,10 @@ struct CutSetup {
     Setup setup;
     Tool head;
 };
+// The cut-head post dialect a new sheet-metal job uses for `process`: grbl_laser,
+// mach3_plasma (Z pierce and cut heights, like the setup's) or waterjet.
+const char* default_post(MachineKind process);
+
 CutSetup cut_setup(const FlatBlank&, const CutOptions&);
 
 // ── press-brake bend plan ────────────────────────────────────────────────────

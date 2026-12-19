@@ -1475,6 +1475,9 @@ SHEET METAL (laser / plasma / waterjet blank + press brake)
      inner radius, allowance, deduction, k-factor), and adds a cutting setup: sheet stock
      = blank bbox + margin, holes cut inside-compensated, then the outline outside-
      compensated, then an optional low-power bend-line etch. Then cam_generate -> cam_post.
+     A job it creates posts with the process's cut-head dialect (grbl_laser, mach3_plasma,
+     waterjet); cam_post(dialect=...) picks another controller. A milling dialect on a cut
+     head posts with a post_dialect_not_cut_head warning.
      The contours also feed any cut2d op or a nesting call.
   cam_bend_plan(die={"v_opening": 16}, press={"max_force_kn": 1000})
      Press-brake sequence: short flanges first, fewer flips, each step checked for flange

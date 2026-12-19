@@ -164,6 +164,15 @@ json FlatBlank::to_json() const {
 }
 
 // ─────────────────────────────────────────────────────────── cutting setup ──
+const char* default_post(MachineKind process) {
+    switch (process) {
+        case MachineKind::Laser: return "grbl_laser";
+        case MachineKind::Plasma: return "mach3_plasma";
+        case MachineKind::Waterjet: return "waterjet";
+        default: throw std::invalid_argument("process must be laser, plasma or waterjet");
+    }
+}
+
 CutSetup cut_setup(const FlatBlank& blank, const CutOptions& o) {
     CutSetup out;
     Setup& su = out.setup;

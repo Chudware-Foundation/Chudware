@@ -1012,7 +1012,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
         first, then the outline outside-compensated, then an optional low-power bend-line etch
         (etch_bends=True, needs a head with power control). `kerf` overrides the process
         default. Pass `flat` (an aicad.sheet_flat/1 dict) instead of using the current part.
-        Then cam_generate -> cam_post. For the press brake call cam_bend_plan."""
+        Then cam_generate -> cam_post. A job it creates posts with the process's cut-head
+        dialect (grbl_laser, mach3_plasma or waterjet). For the press brake call cam_bend_plan."""
         try:
             setup: dict = {"process": process, "margin": margin, "etch_bends": etch_bends}
             if kerf is not None:

@@ -531,6 +531,11 @@ and `cut2d` operations in cutting order: `Cut holes` (comp right, when there are
 tool reuses a tool of the same type in the job or takes the next free number. Without
 `cam_doc_id` a new CAM document is created (`created: true`).
 
+A CAM document `cam_sheet_setup` creates has `post` `grbl_laser`, `mach3_plasma` or
+`waterjet` for its process unless `post` is given; appending to a job leaves its `post`
+alone. Posting a laser, plasma or waterjet setup with a dialect that has no `process` (other
+than a `laser_mode` one such as `marlin`) adds a `post_dialect_not_cut_head: ...` warning.
+
 On a laser, `Cut holes` and `Cut outline` carry `power` 1, which posts write as the S word
 on the beam-on line (`S1000` on GRBL). Plasma and waterjet cuts leave `power` 0: their
 current or pressure is set at the head.
