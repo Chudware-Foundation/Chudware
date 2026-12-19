@@ -2105,6 +2105,11 @@ _CHEATSHEET_ALIASES = {
     "weld_member": "weldment", "weld_members": "weldment", "weldments": "weldment",
     "weld_gusset": "weldment", "weld_end_cap": "weldment",
     "siemens_nx": "nx", "siemens": "nx", "nx_prt": "nx", "unigraphics": "nx",
+    # The sm_* feature types, and the spelling the cam_sheet_metal tool uses.
+    "sheet_metal": "sheetmetal", "sm_base_flange": "sheetmetal", "base_flange": "sheetmetal",
+    "sm_edge_flange": "sheetmetal", "edge_flange": "sheetmetal", "sm_hem": "sheetmetal",
+    "hem": "sheetmetal", "sm_jog": "sheetmetal", "jog": "sheetmetal",
+    "sm_flat_pattern": "sheetmetal", "flat_pattern": "sheetmetal",
 }
 
 
