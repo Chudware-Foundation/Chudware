@@ -3712,3 +3712,49 @@ def test_board_takes_kicads_net_names_on_request(tools: dict) -> None:
     assert "/MID" in nets(kicad) and "MID" not in nets(kicad), nets(kicad)
     bad = _call(tools, "ecad_update_from_sch", net_names="eagle")
     assert not bad["ok"] and bad["reason"] == "invalid_param"
+
+
+def test_to_3d_reports_missing_models_and_auto_builds_bodies(tools: dict) -> None:
+    """#424: KiCad without its 3D model package exported a bare board, ok:true, with two
+    raw warning lines per part. KiCad's export now counts the missing models, and auto
+    builds the native board (a body per component) when most of them are missing."""
+    if not _call(tools, "ecad_kicad_status")["found"]:
+        pytest.skip("needs KiCad")
+    s = _call(tools, "ecad_new_schematic", name="ENG_3d_models")
+    sid = s["doc_id"]
+    for i in range(3):
+        _call(tools, "ecad_place_symbol", libid="Device:R", x=20 * i, y=0, value="1k",
+              footprint="Resistor_SMD:R_0805_2012Metric", doc_id=sid)
+    mb = _call(tools, "ecad_make_board", pcb_name="ENG_models", doc_id=sid)
+    assert mb.get("doc_id"), mb
+
+    def run(engine):
+        r = _call(tools, "ecad_to_3d", doc_id=mb["doc_id"], engine=engine)
+        if r.get("status") == "running":
+            from services.mcp.cad_doc_tools import register_cad_doc_tools
+            jobs = _StubMCP()
+            register_cad_doc_tools(jobs)
+            import time
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                job = json.loads(jobs.tools["get_job"](job_id=r["job_id"]))
+                if job.get("status") != "running":
+                    r = job.get("result") or job
+                    return json.loads(r) if isinstance(r, str) else r
+                time.sleep(0.1)
+            raise AssertionError("ecad_to_3d job did not finish")
+        return r
+
+    kicad = run("kicad")
+    assert kicad["ok"] and kicad["engine"] == "kicad", kicad
+    missing = kicad["models_missing"]
+    assert kicad["models_found"] + len(missing) == 3, kicad
+    assert not any(w.startswith(("Could not add 3D model", "File not found"))
+                   for w in kicad["warnings"]), kicad["warnings"]
+    auto = run("auto")
+    assert auto["ok"], auto
+    if len(missing) * 2 >= 3:
+        assert auto["engine"] == "native" and len(auto["bodies"]) >= 4, auto
+        assert any("built natively" in w for w in auto["warnings"]), auto["warnings"]
+    else:
+        assert auto["engine"] == "kicad", auto
