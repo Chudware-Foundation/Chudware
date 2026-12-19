@@ -32,7 +32,9 @@ nlohmann::json ecad_apply_ops(const std::string& doc_id, long base_revision,
 
 nlohmann::json ecad_undo(const std::string& doc_id);     // bumps revision +1
 nlohmann::json ecad_redo(const std::string& doc_id);     // bumps revision +1
-nlohmann::json ecad_tree(const std::string& doc_id);     // clean external changes reload
+// clean external changes reload; known_revision (>= 0) equal to the session's revision on an
+// unchanged file leaves out the unchanged `tree` and `compile`
+nlohmann::json ecad_tree(const std::string& doc_id, int known_revision = -1);
 nlohmann::json ecad_rebuild(const std::string& doc_id);  // recompute, no rev bump
 bool ecad_close(const std::string& doc_id);
 
