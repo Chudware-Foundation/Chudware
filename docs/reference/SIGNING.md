@@ -6,6 +6,8 @@ Chudware releases carry two independent kinds of signature:
    manifest and every update manifest. The application and the in-app updater
    verify them against public keys compiled into
    `core/security/release_keys.h`. They are what makes an update trustworthy.
+   Update manifests can also carry an ML-DSA-65 signature, the post-quantum
+   half of a hybrid signature (see below).
 2. **Platform code signing (optional).** Authenticode on Windows and a
    Developer ID signature plus notarization on macOS. These only affect
    SmartScreen and Gatekeeper prompts; they add no trust the updater relies on.
@@ -68,6 +70,81 @@ needs it. If a private key leaks, remove its public key in the next release
 and publish a security advisory directing users to a verified replacement.
 Already-installed clients cannot have their compiled trust keys remotely revoked.
 Updates remain optional; there is no minimum-version lockout.
+
+## ML-DSA-65 hybrid update signatures
+
+Update manifests support a hybrid signature: the Ed25519 signature above plus
+an ML-DSA-65 (FIPS 204) signature over the same artifact identity and digest.
+[contracts/update_manifest.md](../../contracts/update_manifest.md) defines the
+fields and preimages. A client built with at least one ML-DSA-65 key in
+`core/security/release_pq_keys.h` installs an update only when **both**
+signatures verify. Clients built without one, including every release before the
+scheme, ignore the extra fields and keep verifying Ed25519, so they keep updating.
+That lets the switch happen in one release.
+
+The scheme covers the in-app update path: the update manifest signs the SHA-256
+of the whole artifact, inner payload included. Payload manifests that
+`chudware-hostd` and the installers check, the Linux `install.sh` verifier and
+the platform publisher policy still use Ed25519 alone.
+
+| Key id | Private half | Used by |
+|---|---|---|
+| `release-ci-mldsa65-v1` | `CHUDWARE_RELEASE_PQ_SIGNING_KEY` repository secret | `release.yml` publish job, through `packaging/github_release_manifest.py` |
+
+The secret is the canonical base64 encoding of the 32-byte FIPS 204 seed (the
+`ξ` from which ML-DSA.KeyGen derives the key pair), not a PEM file. Until a
+production key is listed, the trust ring holds only a developer test key, packaged
+builds verify Ed25519 alone, and the publish job writes Ed25519-only manifests.
+
+### Turning it on
+
+1. On a trusted machine, generate the seed and print only the public key. Use the
+   `cryptography` release pinned in `packaging/requirements-release.txt` (50.0.0),
+   which provides ML-DSA:
+
+   ```bash
+   umask 077
+   python3 - > release-pq-key.b64 <<'PY'
+   import base64, sys
+   from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+   key = MLDSA65PrivateKey.generate()
+   print(base64.b64encode(key.private_bytes_raw()).decode())
+   print("public key:", base64.b64encode(key.public_key().public_bytes_raw()).decode(),
+         file=sys.stderr)
+   PY
+   ```
+
+2. Store the seed as the repository secret and keep an encrypted offline backup
+   if you want one (GitHub secrets cannot be read back), then destroy the file:
+
+   ```bash
+   gh secret set CHUDWARE_RELEASE_PQ_SIGNING_KEY --repo Chudware-Foundation/Chudware < release-pq-key.b64
+   shred -u release-pq-key.b64
+   ```
+
+3. Put the printed public key in both trust rings, under the same id:
+   - `core/security/release_pq_keys.h`: replace the commented production
+     example with `PqKey{"release-ci-mldsa65-v1", "<public key>"},` on one line.
+   - `packaging/github_release_manifest.py`:
+     `RELEASE_PQ_PUBLIC_KEYS = {"release-ci-mldsa65-v1": "<public key>"}`.
+
+   `packaging/test_github_release_manifest.py` fails if the two differ.
+
+4. Release. The publish job now requires the secret and writes `pq_key_id` and
+   `pq_signature` into every `update-*.json`, after checking the signature
+   against the shipped public key. Installed clients update to this release on
+   Ed25519. From this release on, clients require both signatures.
+
+Do not remove the last production key from a later build: a build that trusts
+no ML-DSA-65 key goes back to accepting Ed25519 alone.
+
+### Rotating an ML-DSA-65 key
+
+Rotate it in two releases, as with the Ed25519 keys. First add the new public key
+under a new id (for example `release-ci-mldsa65-v2`) to both trust rings and
+release, still signing with the old key. Then replace the secret, set
+`CHUDWARE_RELEASE_PQ_KEY_ID` in `.github/workflows/release.yml` to the new id,
+and release again. Remove the old key once no supported version needs it.
 
 ## Windows code signing through SignPath Foundation
 

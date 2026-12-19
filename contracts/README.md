@@ -155,6 +155,8 @@ Subdirectories, policy, and assets:
 - `fixtures/` — golden contract fixtures (`box.aicm`, `part_bracket.json`, `asm_clamp.json`,
   `mock_replies_v2.json`, `make_box_aicm.py`, and `sim2_cantilever_result.aicm`, regenerated
   with `core/tests/gen_sim2_result_fixture.cpp`).
+- `update_manifest.md` — signed update manifest `update-<platform>-<arch>.json`: v1 Ed25519,
+  v2 hybrid Ed25519 + ML-DSA-65 (append-only).
 - `icons.md` — icon atlas inventory (names, sizes, style, JSON shape).
 - `licenses.md` — dependency license ledger: license, role, and posture per dependency.
 - `license_debt.md` — open licensing and compliance items that must be resolved before the

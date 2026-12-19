@@ -458,6 +458,7 @@ else()
     ../core/util/tweetnacl.c
     ../core/security/integrity.cpp
     src/core/payload_gate.cpp   # startup payload verification off the first-frame path
+    ../core/security/mldsa65.cpp
     ../core/agent/http.cpp
     src/update/updater.cpp
     src/update/windows_update_helper.cpp
@@ -804,6 +805,7 @@ add_executable(test_updater
   tests/test_updater.cpp
   src/update/updater.cpp
   ../core/security/integrity.cpp
+  ../core/security/mldsa65.cpp
   src/update/apply_linux.cpp
   src/update/apply_windows.cpp
   src/update/windows_update_helper.cpp

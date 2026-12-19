@@ -144,6 +144,7 @@ read-only token and cannot reach any of the values below.
 | Name | Kind | Used by | Purpose |
 |---|---|---|---|
 | `CHUDWARE_RELEASE_SIGNING_KEY` | Secret (required for releases) | `release.yml` | Base64 32-byte Ed25519 seed of release key `release-ci-v1`. Signs payload manifests and update manifests. `release.yml` also accepts the same seed under its earlier name, `CHUDWARE_RELEASE_CI_KEY`. |
+| `CHUDWARE_RELEASE_PQ_SIGNING_KEY` | Secret (required once an ML-DSA key is trusted) | `release.yml` publish job | Base64 32-byte FIPS 204 seed of ML-DSA-65 release key `release-ci-mldsa65-v1`. Adds the post-quantum half of the hybrid update-manifest signature. Unused while `core/security/release_pq_keys.h` lists no production key; required from the release that adds one ([SIGNING.md](SIGNING.md#ml-dsa-65-hybrid-update-signatures)). |
 | `CHUDWARE_WINDOWS_CERTIFICATE`, `CHUDWARE_WINDOWS_CERTIFICATE_PASSWORD` | Secrets (optional) | `release.yml` | Base64 PFX and its password for Authenticode signing of the installer and MSI. |
 | `MS_STORE_PACKAGE_NAME`, `MS_STORE_PUBLISHER`, `MS_STORE_PUBLISHER_DISPLAY_NAME` | Variables (optional) | `release.yml` | Partner Center [product identity](PACKAGING_WINDOWS.md#microsoft-store-releases). Required by `v*-store.N` tags, which build the MSIX upload artifact. |
 | `CHUDWARE_MACOS_CERTIFICATE`, `CHUDWARE_MACOS_CERTIFICATE_PASSWORD` | Secrets (optional) | `release.yml` | Base64 `.p12` with a Developer ID Application identity, and its password. |

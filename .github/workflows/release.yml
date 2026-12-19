@@ -13,7 +13,11 @@
 # CHUDWARE_RELEASE_CI_KEY; key id release-ci-v1). The publish job
 # signs one update-<platform>-<arch>.json per updater artifact with the same
 # key; the in-app updater fetches it from the latest release and verifies it
-# against core/security/release_keys.h before installing anything.
+# against core/security/release_keys.h before installing anything. Once
+# core/security/release_pq_keys.h lists an ML-DSA-65 key, the same manifests
+# also carry an ML-DSA-65 signature (secret CHUDWARE_RELEASE_PQ_SIGNING_KEY,
+# key id CHUDWARE_RELEASE_PQ_KEY_ID) and clients built with that key require
+# both signatures (docs/reference/SIGNING.md).
 #
 # Windows and macOS platform code signing is optional: Windows is signed by the
 # SignPath Foundation once vars.SIGNPATH_ORGANIZATION_ID is set (or with a
@@ -43,6 +47,9 @@ env:
   # Public half of release-ci-v1 (base64). Signing tools check the secret
   # against it before signing, and the verifiers below use it.
   CHUDWARE_RELEASE_PUBLIC_KEY: 10NNxn9NbhHNTIztm167zPLhR3tZSdUtdoW2ykOgEPY=
+  # ML-DSA-65 half of the hybrid update-manifest signature. Used once the key is
+  # listed in core/security/release_pq_keys.h and github_release_manifest.py.
+  CHUDWARE_RELEASE_PQ_KEY_ID: release-ci-mldsa65-v1
   PYTHON_VERSION: '3.13'
   # Pinned sources such as doctest hold paths past 260 characters under the self-hosted
   # Windows runner's work directory; Git refuses them unless core.longpaths is set.
@@ -1166,12 +1173,14 @@ jobs:
       - name: Write signed update manifests
         env:
           CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
+          CHUDWARE_RELEASE_PQ_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_PQ_SIGNING_KEY }}
         run: |
           set -euo pipefail
           sign() {
             python packaging/github_release_manifest.py "dist/$1" --platform "$2" --arch "$3" \
               --version "${RELEASE_VERSION}" --tag "${TAG}" --repo "${GITHUB_REPOSITORY}" \
-              --key-id "${CHUDWARE_RELEASE_KEY_ID}" --output-dir dist
+              --key-id "${CHUDWARE_RELEASE_KEY_ID}" --pq-key-id "${CHUDWARE_RELEASE_PQ_KEY_ID}" \
+              --output-dir dist
           }
           sign "Chudware-${RELEASE_VERSION}-linux-x86_64.AppImage" linux x86_64
           sign "Chudware-Setup-${RELEASE_VERSION}-x86_64.exe" windows x86_64

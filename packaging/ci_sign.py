@@ -104,6 +104,20 @@ def artifact_preimage(key_id: str, version: str, platform: str, arch: str, sha25
     ))
 
 
+def artifact_pq_preimage(key_id: str, pq_key_id: str, version: str, platform: str, arch: str,
+                         sha256: str) -> bytes:
+    """Build the ML-DSA-65 half of the hybrid artifact preimage.
+
+    It names both key ids so the post-quantum signature binds the exact hybrid
+    pair. Identical shape to host/src/update/updater.cpp (contracts/update_manifest.md).
+    """
+    return b"\0".join((
+        b"chudware-artifact-pq-v1", key_id.encode("ascii"), pq_key_id.encode("ascii"),
+        version.encode("ascii"), platform.encode("ascii"), arch.encode("ascii"),
+        sha256.encode("ascii"),
+    ))
+
+
 def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:

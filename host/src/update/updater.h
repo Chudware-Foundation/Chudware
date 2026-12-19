@@ -27,6 +27,10 @@ struct Manifest {
     std::string sha256;
     std::uint64_t size = 0;
     std::string signature;
+    // ML-DSA-65 half of the hybrid signature (contracts/update_manifest.md).
+    // Required whenever the build trusts an ML-DSA release key.
+    std::string pqKeyId;
+    std::string pqSignature;
     std::string notesUrl;
     std::string url;
 };
@@ -86,8 +90,9 @@ public:
     bool running() const;
     Snapshot snapshot() const;
 
-    // The download is streamed into the update directory, then size, SHA-256 and
-    // Ed25519 are verified before an atomic stage rename. Exposed so the exact
+    // The download is streamed into the update directory, then size, SHA-256,
+    // Ed25519 and (when required) ML-DSA-65 are verified before an atomic stage
+    // rename. Exposed so the exact
     // production path can be exercised by the security regression test.
     bool downloadAndStage(const Manifest& manifest, std::string* error = nullptr);
     bool verifyAndStageDownloaded(const Manifest& manifest,

@@ -14,11 +14,22 @@ SHA-256 and the Ed25519 signature over
 against the public keys in core/security/release_keys.h. ``notes_url`` is not
 covered by the signature.
 
-The signing seed is read from CHUDWARE_RELEASE_SIGNING_KEY, the same canonical
-base64 32-byte Ed25519 seed packaging/ci_sign.py consumes. The produced signature
-is verified against the in-repo public key for ``--key-id`` before anything is
-written, so a secret that does not match the shipped keyring fails here instead
-of in every installed client.
+Once an ML-DSA-65 key is listed in RELEASE_PQ_PUBLIC_KEYS (mirroring
+core/security/release_pq_keys.h), every manifest also carries ``pq_key_id`` and
+``pq_signature``, an ML-DSA-65 signature over
+
+    chudware-artifact-pq-v1 \\0 key_id \\0 pq_key_id \\0 version \\0 platform \\0 arch \\0 sha256
+
+and clients built with that key accept the update only when both signatures
+verify. Older clients ignore the extra fields and keep verifying Ed25519
+(contracts/update_manifest.md).
+
+The Ed25519 seed is read from CHUDWARE_RELEASE_SIGNING_KEY, the same canonical
+base64 32-byte seed packaging/ci_sign.py consumes; the ML-DSA-65 seed from
+CHUDWARE_RELEASE_PQ_SIGNING_KEY, the canonical base64 of the 32-byte FIPS 204
+seed. Each produced signature is verified against the in-repo public key for its
+key id before anything is written, so a secret that does not match the shipped
+keyring fails here instead of in every installed client.
 
   python packaging/github_release_manifest.py dist/Chudware-0.2.0-linux-x86_64.AppImage \\
       --platform linux --arch x86_64 --version 0.2.0 --tag v0.2.0
@@ -27,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import json
 import os
 import re
@@ -37,15 +49,18 @@ from typing import Any
 
 try:
     from packaging.artifact_names import canonical_artifact, split_version
-    from packaging.ci_sign import artifact_preimage, file_sha256, load_signing_key
+    from packaging.ci_sign import artifact_pq_preimage, artifact_preimage, file_sha256, load_signing_key
     from packaging.sign_release import SigningError, sign_request_with_key
 except ImportError:  # direct execution from packaging/
     from artifact_names import canonical_artifact, split_version  # type: ignore[no-redef]
-    from ci_sign import artifact_preimage, file_sha256, load_signing_key  # type: ignore[no-redef]
+    from ci_sign import (  # type: ignore[no-redef]
+        artifact_pq_preimage, artifact_preimage, file_sha256, load_signing_key)
     from sign_release import SigningError, sign_request_with_key  # type: ignore[no-redef]
 
 DEFAULT_REPO = "Chudware-Foundation/Chudware"
 DEFAULT_KEY_ID = "release-ci-v1"
+DEFAULT_PQ_KEY_ID = "release-ci-mldsa65-v1"
+PQ_KEY_ENV = "CHUDWARE_RELEASE_PQ_SIGNING_KEY"
 PLATFORMS = ("linux", "windows", "macos")
 ARCHES = ("x86_64", "arm64")
 # Release trust ring; must equal the packaged (non-developer) keys in
@@ -54,6 +69,10 @@ RELEASE_PUBLIC_KEYS = {
     "release-v1": bytes.fromhex("29acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7"),
     "release-ci-v1": bytes.fromhex("d7434dc67f4d6e11cd4c8ced9b5ebbccf2e1477b5949d52d7685b6ca43a010f6"),
 }
+# ML-DSA-65 release trust ring (canonical base64 of the 1952-byte FIPS 204 public
+# key); must equal the production entries of core/security/release_pq_keys.h.
+# While it is empty, manifests stay Ed25519-only and no client requires ML-DSA.
+RELEASE_PQ_PUBLIC_KEYS: dict[str, str] = {}
 _REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -73,6 +92,8 @@ def _validate(args: argparse.Namespace) -> None:
         raise SigningError("--tag must be a plain release tag")
     if args.key_id not in RELEASE_PUBLIC_KEYS:
         raise SigningError(f"unknown release key id: {args.key_id!r}")
+    if RELEASE_PQ_PUBLIC_KEYS and args.pq_key_id not in RELEASE_PQ_PUBLIC_KEYS:
+        raise SigningError(f"unknown ML-DSA-65 release key id: {args.pq_key_id!r}")
     try:
         expected = canonical_artifact(args.version, args.platform, args.arch)
     except ValueError as exc:
@@ -97,6 +118,44 @@ def _verify(key_id: str, preimage: bytes, signature: str) -> None:
             "the signing secret and core/security/release_keys.h disagree") from exc
 
 
+def load_pq_signing_key() -> Any:
+    """Return the ML-DSA-65 key from its canonical base64 32-byte FIPS 204 seed."""
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+    value = os.environ.get(PQ_KEY_ENV, "").strip()
+    if not value:
+        raise SigningError(
+            f"{PQ_KEY_ENV} is not set; clients that trust an ML-DSA-65 key reject "
+            "updates without the hybrid signature")
+    try:
+        seed = bytearray(base64.b64decode(value, validate=True))
+    except (ValueError, binascii.Error) as exc:
+        raise SigningError(f"{PQ_KEY_ENV} must be canonical base64") from exc
+    try:
+        if len(seed) != 32 or base64.b64encode(seed).decode("ascii") != value:
+            raise SigningError(f"{PQ_KEY_ENV} must be the canonical base64 32-byte ML-DSA-65 seed")
+        return MLDSA65PrivateKey.from_seed_bytes(bytes(seed))
+    finally:
+        for index in range(len(seed)):
+            seed[index] = 0
+
+
+def _sign_pq(pq_key_id: str, preimage: bytes) -> str:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
+    signature = load_pq_signing_key().sign(preimage)
+    try:
+        MLDSA65PublicKey.from_public_bytes(
+            base64.b64decode(RELEASE_PQ_PUBLIC_KEYS[pq_key_id], validate=True)).verify(
+                signature, preimage)
+    except (InvalidSignature, ValueError) as exc:
+        raise SigningError(
+            f"ML-DSA-65 signature does not verify against the shipped {pq_key_id} public key; "
+            "the signing secret and core/security/release_pq_keys.h disagree") from exc
+    return base64.b64encode(signature).decode("ascii")
+
+
 def build_manifest(args: argparse.Namespace) -> dict[str, Any]:
     _validate(args)
     size = args.artifact.stat().st_size
@@ -111,8 +170,15 @@ def build_manifest(args: argparse.Namespace) -> dict[str, Any]:
         for index in range(len(key_bytes)):
             key_bytes[index] = 0
     _verify(args.key_id, preimage, signature)
+    hybrid: dict[str, str] = {}
+    if RELEASE_PQ_PUBLIC_KEYS:
+        pq_preimage = artifact_pq_preimage(args.key_id, args.pq_key_id, args.version,
+                                           args.platform, args.arch, sha256)
+        hybrid = {"pq_key_id": args.pq_key_id,
+                  "pq_signature": _sign_pq(args.pq_key_id, pq_preimage)}
     tag = urllib.parse.quote(args.tag, safe="")
     return {
+        **hybrid,
         "version": args.version,
         "platform": args.platform,
         "arch": args.arch,
@@ -145,6 +211,9 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--tag", required=True, help="GitHub release tag the asset is attached to")
     ap.add_argument("--repo", default=DEFAULT_REPO, help=f"OWNER/REPO (default {DEFAULT_REPO})")
     ap.add_argument("--key-id", default=DEFAULT_KEY_ID, help=f"release key id (default {DEFAULT_KEY_ID})")
+    ap.add_argument("--pq-key-id", default=DEFAULT_PQ_KEY_ID,
+                    help=f"ML-DSA-65 release key id (default {DEFAULT_PQ_KEY_ID}); used once "
+                         "RELEASE_PQ_PUBLIC_KEYS lists a key")
     ap.add_argument("--notes-url", help="release notes URL (default: the release page)")
     ap.add_argument("--output-dir", type=Path, help="default: the artifact's directory")
     return ap
