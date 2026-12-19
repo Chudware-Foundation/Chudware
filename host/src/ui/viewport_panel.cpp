@@ -3226,14 +3226,17 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             st.idPass->setPassThroughBodies(renderer.mateGhosting()
                 ? mateBodies : std::array<uint32_t, 3>{});
         // Reuse is deliberately restricted to the fully enumerated Model overlay path. Other
-        // workspaces, PM previews, sketch tools, evaluate geometry, and drags redraw conservatively.
+        // workspaces, PM previews, 3D sketches, evaluate geometry, and drags redraw conservatively.
+        // A 2D sketch draws its own geometry on ImGui draw lists over the image; inside the 3D
+        // frame it changes only renderer state (planes, orbit centre, framing), which bumps
+        // contentEpoch, and the hover/selection overlays keyed below.
         const bool evaluateInk = picking && st.evaluateDialogs &&
             (!st.evaluateDialogs->overlaySegments().empty() ||
              !st.evaluateDialogs->overlayHighlights().empty() ||
              st.evaluateDialogs->interferenceView().active ||
              st.evaluateDialogs->sectionDragActive());
         const bool canReuseViewport = st.activeWorkspace == AppState::Workspace::Model &&
-            !inSketch && !inSketch3d && !st.sketchPlanePickActive &&
+            !inSketch3d && !st.sketchPlanePickActive &&
             !(st.propertyManager && st.propertyManager->active()) &&
             !s_pp.active && !s_dim.active && !s_asmDrag.active && s_sectionDragIdx < 0 &&
             !sceneActive && !ui::camSimHudActive() && !evaluateInk && !st.animActive &&
