@@ -189,6 +189,31 @@ void attach_polyline_endpoints(UnionFind& uf, const std::vector<std::vector<Node
     }
 }
 
+// KiCad writes some characters of a label as {slash}, {colon}, ...; "A{slash}B" and "A/B"
+// are one label to KiCad, so they connect here too.
+std::string label_key(const std::string& text) {
+    static const std::map<std::string, std::string> escapes{
+        {"slash", "/"}, {"backslash", "\\"}, {"colon", ":"}, {"dblquote", "\""},
+        {"quote", "'"}, {"lt", "<"}, {"gt", ">"}, {"bar", "|"}, {"space", " "},
+        {"dollar", "$"}, {"tab", "\t"}, {"return", "\n"}, {"brace", "{"}};
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '{') {
+            const std::size_t end = text.find('}', i);
+            if (end != std::string::npos) {
+                const auto found = escapes.find(text.substr(i + 1, end - i - 1));
+                if (found != escapes.end()) {
+                    out += found->second;
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        out += text[i];
+    }
+    return out;
+}
+
 std::string trim(std::string value) {
     auto non_space = [](unsigned char c) { return !std::isspace(c); };
     value.erase(value.begin(), std::find_if(value.begin(), value.end(), non_space));
@@ -497,11 +522,11 @@ json build_netlist(const json& sch) {
         uf.add(node);
         attach_to_segments(uf, node, wire_segments);
         const std::string group_sheet = scope == "global" ? "\x1fglobal" : sheet;
-        label_groups[{group_sheet, name}].push_back(node);
+        label_groups[{group_sheet, label_key(name)}].push_back(node);
         labels.push_back(LabelRec{id, name, scope, sheet, node});
         scalar_objects[id] = node;
-        if (scope == "hier" && !hierarchy_labels.count({sheet, name}))
-            hierarchy_labels[{sheet, name}] = node;
+        if (scope == "hier" && !hierarchy_labels.count({sheet, label_key(name)}))
+            hierarchy_labels[{sheet, label_key(name)}] = node;
     }
     for (auto& kv : label_groups) {
         std::vector<Node>& anchors = kv.second;
@@ -529,7 +554,7 @@ json build_netlist(const json& sch) {
             uf.add(node);
             attach_to_segments(uf, node, wire_segments);
             sheet_pins.push_back(SheetPinRec{name, parent, node});
-            auto child_label = hierarchy_labels.find({child, name});
+            auto child_label = hierarchy_labels.find({child, label_key(name)});
             if (child_label != hierarchy_labels.end()) uf.unite(node, child_label->second);
         }
     }

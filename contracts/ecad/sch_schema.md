@@ -205,3 +205,31 @@ libraries, then native definitions. Unedited KiCad content must round-trip lossl
 The writer emits KiCad schematic version `20260306`, generator `chudware` and
 generator version `10.0`. KiCad CLI load and import/write/import fidelity are
 the acceptance oracles; repeated writes are byte-stable.
+
+## KiCad hierarchy — contract revision v3
+
+`instances_of` (§6, reserved in v1) now holds a sheet's KiCad `Sheetfile`, relative to the
+folder of the file that holds its sheet symbol. Opening a root `.kicad_sch` imports every
+sheet file it reaches, recursively, onto the sheet its symbol instantiates; their objects carry
+that sheet's `id`, and their hierarchical labels meet the symbol's sheet pins as in §6.
+
+A sub-sheet's `Sheet` gains a `kicad` object with the same keys as the root `kicad` object of
+revision v2 (`uuid`, `version`, `generator`, `generator_version`, `extra`, `lib_symbols`) for
+its own file. A sheet whose file is not read (missing on disk, or inline text) carries
+`"kicad_missing": true`, stays empty, and the import adds the warning
+`kicad_missing_sheet: <path>`; a file that includes itself adds `kicad_sheet_cycle: <path>`.
+
+**Shared sheet files.** KiCad can show one file through several sheet symbols. Each instance
+is its own `Sheet` with a full copy of the file's objects, so the netlist, ERC and board sync
+see every instance. A copy keeps the file's KiCad `uuid`s; its `ref` and `unit` are that
+instance's, read from the symbol's `(instances (project .. (path "/<root>/<sheet>..")))` entry.
+The file is written from its first instance in `sheets` order; every other instance adds only
+its references and units to the instance paths. Saving refuses an instance other than the
+first whose objects differ from the file in anything else (an edit, an addition or a deletion),
+since one file cannot hold both.
+
+**Files.** Saving writes the root file and each sub-sheet file beside it (`write_kicad_sch_files`),
+rewriting only files whose bytes change and never a file the session did not read. A sheet that no
+sheet symbol shows is written into the root file, as before. A native sheet with no
+`instances_of` is saved as `<name>.kicad_sch` (`<name>_<id>.kicad_sch` when that name is taken).
+A recovery snapshot keeps its sub-sheet files in its metadata under `sheet_files`.

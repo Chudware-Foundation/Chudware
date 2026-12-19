@@ -11,6 +11,7 @@
 
 #include <cctype>
 #include <cstddef>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,15 +39,38 @@ struct LibraryMetadata {
 };
 LibraryMetadata library_metadata(std::string_view text);
 
+// Sub-sheet file texts by path relative to the root file's folder, generic separators
+// ("sub/power.kicad_sch"). Used in place of the files on disk.
+using SheetTexts = std::map<std::string, std::string>;
+
 // engine/ecad/formats.py::import_kicad_sch — *source* is a filesystem path or
 // raw S-expression text (raw when it starts with '('). Returns an aicad.sch/1
 // document. Throws std::runtime_error on read/parse failure.
-nlohmann::json import_kicad_sch(const std::string& source);
+//
+// A hierarchical schematic imports whole: every sheet symbol's file is read, recursively,
+// relative to the file that holds the symbol, onto its own sheet. A file used by several
+// sheet symbols is imported once per instance, each copy with that instance's references
+// and the same KiCad uuids; the first instance is the one written back. A missing sub-sheet
+// file leaves its sheet empty with a warning. Inline text loads sub-sheets only from
+// *sheet_texts*.
+nlohmann::json import_kicad_sch(const std::string& source,
+                                const SheetTexts* sheet_texts = nullptr);
 
 // Assign missing KiCad v4 UUIDs in-place before saving. Writers never mutate
 // the document or invent identities.
 void assign_uuids(nlohmann::json& doc);
+// The root file of a schematic: the root sheet's content and its sheet symbols.
 std::string write_kicad_sch(const nlohmann::json& sch);
+// Every file of a schematic, the root first ("" path), then each sub-sheet file by its
+// path relative to the root file's folder. Throws when a later instance of a shared sheet
+// file was edited apart from the first, since one file cannot hold both.
+struct SheetFile {
+    std::string path;
+    std::string text;
+};
+std::vector<SheetFile> write_kicad_sch_files(const nlohmann::json& sch);
+// The sub-sheet files a schematic is saved to, relative to the root file's folder.
+std::vector<std::string> schematic_sheet_files(const nlohmann::json& sch);
 std::string write_kicad_pcb(const nlohmann::json& board);
 
 // Convert a resolved library node into the native library representation.

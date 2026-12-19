@@ -6,6 +6,7 @@
 #include "ecad/drc.h"
 #include "ecad/kicad.h"
 #include "ecad/kicad_libs.h"
+#include "ecad/netlist.h"
 #include "ecad/ops.h"
 #include "ecad/schema.h"
 #include "ecad/session.h"
@@ -1124,4 +1125,185 @@ TEST_CASE("KiCad's signal-typed User layers are not copper layers") {
         "  (39 \"User.1\" signal) (41 \"User.2\" signal) (43 \"User.3\" signal))\n"
         " (net 0 \"\"))\n";
     CHECK(chudware::ecad::kicad::import_kicad_pcb(text)["stackup"]["copper_layers"] == 2);
+}
+
+// ---------------------------------------------------------------- hierarchical sheets
+// testdata/fixtures/ecad/hierarchy: the root shows amp.kicad_sch twice (amp_a, amp_b) and
+// sub/psu.kicad_sch, which shows filt.kicad_sch from its own folder (sub/filt.kicad_sch).
+namespace {
+fs::path hierarchy_fixture() { return fs::path(CHUDWARE_ECAD_FIXTURES) / "hierarchy"; }
+
+struct HierarchyCopy {
+    fs::path dir = fs::temp_directory_path() /
+        ("chudware-kicad-hierarchy-" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path root = dir / "hierarchy.kicad_sch";
+    HierarchyCopy() { fs::copy(hierarchy_fixture(), dir, fs::copy_options::recursive); }
+    ~HierarchyCopy() { std::error_code ec; fs::remove_all(dir, ec); }
+};
+
+const json* sheet_named(const json& doc, const std::string& name) {
+    for (const auto& sheet : doc["sheets"]) if (sheet.value("name", "") == name) return &sheet;
+    return nullptr;
+}
+std::map<std::string, std::string> refs_by_sheet(const json& doc) {
+    std::map<std::string, std::string> refs;
+    for (const auto& symbol : doc["symbols"]) refs[symbol.value("ref", "")] = symbol.value("sheet", "");
+    return refs;
+}
+// Each net as its set of "REF.pin" members, the way KiCad's netlist groups them.
+std::set<std::set<std::string>> connectivity(const json& doc) {
+    std::set<std::set<std::string>> nets;
+    const json netlist = chudware::ecad::build_netlist(doc);
+    for (const auto& [name, members] : netlist["nets"].items()) {
+        std::set<std::string> pins;
+        for (const auto& member : members) pins.insert(member.value("ref", "") + "." + member.value("pin", ""));
+        nets.insert(pins);
+    }
+    return nets;
+}
+}  // namespace
+
+TEST_CASE("a hierarchical KiCad schematic imports every sub-sheet file onto its own sheet") {
+    const json doc = ki::import_kicad_sch((hierarchy_fixture() / "hierarchy.kicad_sch").u8string());
+    CHECK(doc["warnings"].empty());
+    REQUIRE(doc["sheets"].size() == 5);
+    const json* amp_a = sheet_named(doc, "amp_a");
+    const json* amp_b = sheet_named(doc, "amp_b");
+    const json* psu = sheet_named(doc, "psu");
+    const json* filter = sheet_named(doc, "filter");
+    REQUIRE((amp_a && amp_b && psu && filter));
+    CHECK((*amp_a)["instances_of"] == "amp.kicad_sch");
+    CHECK((*amp_b)["instances_of"] == "amp.kicad_sch");
+    CHECK((*filter)["parent"] == (*psu)["id"]);
+    CHECK((*filter)["instances_of"] == "filt.kicad_sch");
+    CHECK(schema::validate(doc).empty());
+
+    // One file used twice: a copy per instance, each with that instance's reference.
+    const auto refs = refs_by_sheet(doc);
+    CHECK(refs.at("R1") == "sh1");
+    CHECK(refs.at("R101") == (*amp_a)["id"]);
+    CHECK(refs.at("R201") == (*amp_b)["id"]);
+    CHECK(refs.at("R301") == (*psu)["id"]);
+    CHECK(refs.at("R401") == (*filter)["id"]);
+
+    // KiCad's netlist of the fixture (kicad-cli sch export netlist).
+    const std::set<std::set<std::string>> expected{
+        {"R1.1", "R101.1"}, {"R1.2", "R201.1"}, {"R101.2", "R201.2", "R301.1"},
+        {"R301.2", "R401.1"}, {"R401.2"}};
+    CHECK(connectivity(doc) == expected);
+}
+
+TEST_CASE("a hierarchical KiCad schematic saves each sheet back to its own file") {
+    json doc = ki::import_kicad_sch((hierarchy_fixture() / "hierarchy.kicad_sch").u8string());
+    ki::assign_uuids(doc);
+    const auto files = ki::write_kicad_sch_files(doc);
+    std::vector<std::string> paths;
+    for (const auto& file : files) paths.push_back(file.path);
+    CHECK(paths == std::vector<std::string>{"", "amp.kicad_sch", "sub/psu.kicad_sch", "sub/filt.kicad_sch"});
+    CHECK(files[0].text == ki::write_kicad_sch(doc));
+    // The root file holds only the root sheet: its own symbol and the three sheet symbols.
+    const json root_tree = ki::sexpr_parse(files[0].text);
+    int symbols = 0, sheets = 0;
+    for (const auto& node : root_tree) {
+        if (tag(node) == "symbol") ++symbols;
+        if (tag(node) == "sheet") ++sheets;
+    }
+    CHECK(symbols == 1);
+    CHECK(sheets == 3);
+    // Both instances keep their references in the shared file.
+    CHECK(files[1].text.find("\"R101\"") != std::string::npos);
+    CHECK(files[1].text.find("\"R201\"") != std::string::npos);
+
+    HierarchyCopy copy;
+    for (const auto& file : files) {
+        std::ofstream out(file.path.empty() ? copy.root : copy.dir / file.path, std::ios::binary);
+        out << file.text;
+    }
+    json again = ki::import_kicad_sch(copy.root.u8string());
+    ki::assign_uuids(again);
+    const auto second = ki::write_kicad_sch_files(again);
+    REQUIRE(second.size() == files.size());
+    for (std::size_t i = 0; i < files.size(); ++i) CHECK(second[i].text == files[i].text);
+    CHECK(connectivity(again) == connectivity(doc));
+}
+
+TEST_CASE("instances of one sheet file share it: only references and units differ") {
+    json doc = ki::import_kicad_sch((hierarchy_fixture() / "hierarchy.kicad_sch").u8string());
+    for (auto& symbol : doc["symbols"]) {
+        if (symbol["ref"] == "R201") symbol["ref"] = "R299";      // the second instance
+        if (symbol["ref"] == "R101") symbol["value"] = "2k2";     // the first instance
+    }
+    ki::assign_uuids(doc);
+    auto files = ki::write_kicad_sch_files(doc);
+    REQUIRE(files.size() == 4);
+    CHECK(files[1].text.find("\"R101\"") != std::string::npos);
+    CHECK(files[1].text.find("\"R299\"") != std::string::npos);
+    CHECK(files[1].text.find("\"R201\"") == std::string::npos);
+    CHECK(files[1].text.find("\"2k2\"") != std::string::npos);
+    ki::SheetTexts texts;
+    for (std::size_t i = 1; i < files.size(); ++i) texts[files[i].path] = files[i].text;
+    const json again = ki::import_kicad_sch(files[0].text, &texts);
+    const auto refs = refs_by_sheet(again);
+    CHECK(refs.count("R299"));
+    CHECK(refs.count("R101"));
+    CHECK_FALSE(refs.count("R201"));
+    for (const auto& symbol : again["symbols"])
+        if (symbol["ref"] == "R299") CHECK(symbol["value"] == "2k2");  // the copy follows the file
+
+    // An edit to a later instance cannot be written into the shared file: refuse it.
+    for (auto& symbol : doc["symbols"]) if (symbol["ref"] == "R299") symbol["value"] = "1k";
+    CHECK_THROWS_WITH_AS(ki::write_kicad_sch_files(doc),
+                         doctest::Contains("is another instance of amp.kicad_sch"), std::runtime_error);
+}
+
+TEST_CASE("a missing sub-sheet file is reported and left alone") {
+    HierarchyCopy copy;
+    fs::remove(copy.dir / "sub" / "filt.kicad_sch");
+    json doc = ki::import_kicad_sch(copy.root.u8string());
+    REQUIRE(doc["warnings"].size() == 1);
+    CHECK(doc["warnings"][0] == "kicad_missing_sheet: sub/filt.kicad_sch");
+    CHECK_FALSE(refs_by_sheet(doc).count("R401"));
+    ki::assign_uuids(doc);
+    for (const auto& file : ki::write_kicad_sch_files(doc)) CHECK(file.path != "sub/filt.kicad_sch");
+}
+
+TEST_CASE("saving a hierarchical schematic session writes changed sub-sheets only") {
+    using namespace chudware::ecad;
+    HierarchyCopy copy;
+    const json opened = ecad_open(copy.root.u8string());
+    const std::string id = opened["doc_id"];
+    struct Close {
+        std::string id;
+        ~Close() { ecad_close(id); }
+    } close{id};
+    std::string r301;
+    for (const auto& symbol : opened["tree"]["symbols"]) if (symbol["ref"] == "R301") r301 = symbol["id"];
+    REQUIRE_FALSE(r301.empty());
+    const auto stamp = [&](const char* file) { return fs::last_write_time(copy.dir / file); };
+    ecad_save(id, "");  // the first save rewrites the hand-written files in Chudware's layout
+    const auto amp_before = stamp("amp.kicad_sch");
+    ecad_apply_ops(id, -1, json::array({{{"op", "sch_edit_symbol"}, {"id", r301}, {"value", "330"}}}));
+    ecad_save(id, "");
+    CHECK(stamp("amp.kicad_sch") == amp_before);  // unchanged sheets are not rewritten
+    const json psu = ki::import_kicad_sch(copy.root.u8string());
+    for (const auto& symbol : psu["symbols"]) if (symbol["ref"] == "R301") CHECK(symbol["value"] == "330");
+
+    // A sub-sheet changed in KiCad is seen, and not overwritten by a stale session.
+    ecad_apply_ops(id, -1, json::array({{{"op", "sch_edit_symbol"}, {"id", r301}, {"value", "470"}}}));
+    { std::ofstream out(copy.dir / "sub" / "psu.kicad_sch", std::ios::app); out << "\n"; }
+    CHECK(ecad_tree(id)["file_changed"] == true);
+    CHECK_THROWS(ecad_save(id, ""));
+
+    // A recovery snapshot carries its sub-sheets and reopens whole.
+    const fs::path recovery = copy.dir / "recovery";
+    fs::create_directories(recovery);
+    const json snapshot = ecad_save(id, "", json{{"recovery_dir", recovery.u8string()}});
+    const json restored = ecad_open(snapshot["path"].get<std::string>());
+    Close close_restored{restored["doc_id"]};
+    CHECK(restored["tree"]["sheets"].size() == 5);
+    bool found = false;
+    for (const auto& symbol : restored["tree"]["symbols"])
+        if (symbol["ref"] == "R301") found = symbol["value"] == "470";
+    CHECK(found);
 }
