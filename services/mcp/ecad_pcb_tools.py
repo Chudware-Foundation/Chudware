@@ -740,7 +740,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         tracks; signals cross it only in vias, and its pour nets stitch to it. The reply's
         ``plane_layers`` names them. ``layers=['F.Cu','B.Cu']`` routes on exactly the layers
         given instead. ``skip_nets=['VM', ...]`` leaves those nets unrouted (e.g. ones you
-        will serve with a pour or route by hand).
+        will serve with a pour or route by hand); a skipped pour net is not stitched either.
+        ``class_widths`` gives the track width each net class of its own was routed at.
 
         ``time_budget_s`` (default 20) bounds the routing; when it runs out the call returns what
         was routed with ``timed_out: true``. Only one autoroute runs per board at a time: a
@@ -970,6 +971,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "drc_removed": report.get("drc_removed") or [],
             "skipped_nets": report.get("skipped") or [],
             "power_nets": report.get("power_nets", {}),
+            "class_widths": report.get("class_widths") or {},
             "elapsed_s": report.get("elapsed_s"),
             "timed_out": timed_out,
             "diff_pair_stats": dp_stats,
