@@ -574,6 +574,31 @@ TEST_CASE("multi-segment wires get independent persistent KiCad UUIDs") {
     CHECK(ki::write_kicad_sch(again) == text);
 }
 
+TEST_CASE("a footprint's text fields are KiCad properties, read back as fields") {
+    // #383: KiCad's parity check reported "Missing symbol field 'LCSC' in footprint" for
+    // every part, because footprint fields were saved only inside Chudware.Fields.
+    json board = schema::new_board("Fields");
+    board["footprints"].push_back({
+        {"id", "fp1"}, {"fpid", "Test:NoPads"}, {"ref", "U1"}, {"value", "MCU"},
+        {"pos", {5, -5}}, {"angle", 0}, {"side", "top"}, {"pads", json::array()},
+        {"graphics", json::array()}, {"fields", {{"LCSC", "C2040"}, {"height", 1.6}}}});
+    ki::assign_uuids(board);
+    const std::string text = ki::write_kicad_pcb(board);
+    CHECK(text.find("(property \"LCSC\" \"C2040\"") != std::string::npos);
+    json reopened = ki::import_kicad_pcb(text);
+    REQUIRE(reopened["footprints"].size() == 1);
+    CHECK(reopened["footprints"][0]["fields"]["LCSC"] == "C2040");
+    CHECK(reopened["footprints"][0]["fields"]["height"] == 1.6);
+    CHECK_FALSE(reopened["footprints"][0]["fields"].contains("Reference"));
+
+    // A field taken away is taken out of the file; one changed is changed.
+    reopened["footprints"][0]["fields"] = {{"MPN", "RP2040"}};
+    const std::string again = ki::write_kicad_pcb(reopened);
+    CHECK(again.find("\"LCSC\"") == std::string::npos);
+    CHECK(again.find("Chudware.Fields") == std::string::npos);
+    CHECK(ki::import_kicad_pcb(again)["footprints"][0]["fields"] == json{{"MPN", "RP2040"}});
+}
+
 TEST_CASE("KiCad 10 named board nets remain editable and connected") {
     const std::string source = R"((kicad_pcb (version 20260206) (generator "pcbnew")
       (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
