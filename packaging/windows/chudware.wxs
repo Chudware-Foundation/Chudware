@@ -132,7 +132,7 @@
          deployment by the SYSTEM account skips this and the app does it at its first start,
          which also finishes anything left over; a failure never fails the install. -->
     <CustomAction Id="SetSetUpEverything" Property="WixQuietExecCmdLine"
-                  Value="&quot;[INSTALLFOLDER]chudware-worker.exe&quot; --module prewarm"
+                  Value="&quot;[INSTALLFOLDER]sidecars\chudware-worker.exe&quot; --module prewarm"
                   Execute="immediate" />
     <CustomAction Id="SetUpEverything" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="immediate" Return="ignore" />

@@ -47,8 +47,9 @@ KEY_ID="${CHUDWARE_RELEASE_KEY_ID:-}"
 FINALIZE_SIGNATURE=""
 RELEASE_PUBLIC_KEY="${CHUDWARE_RELEASE_PUBLIC_KEY:-}"
 RELEASE_PYTHON="${CHUDWARE_RELEASE_PYTHON:-}"
-# Sidecars unpack once into a per-build cache directory and reuse it; see
-# packaging/windows/build_sidecars.ps1 for why (killed MCP servers leaked ~1 GB each).
+# Sidecars unpack once into a per-build cache directory and reuse it. Nuitka's default fresh
+# temp directory per launch is only removed on a clean exit, and MCP clients kill their server,
+# so every session leaked ~1 GB. compiled_entry.py prunes older builds' directories.
 SIDECAR_BUILD_STAMP="$(date -u +%Y%m%d%H%M%S)"
 TRUSTED_BASE="${CHUDWARE_BASE_PYTHON:-${CHUDWARE_CI_BASE_PYTHON:-}}"
 PROTECTED_ASSETS_OUT=""

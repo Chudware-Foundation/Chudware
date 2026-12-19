@@ -70,9 +70,14 @@ def _default_repo() -> str:
     return str(here.parents[2])
 
 
+def _packaged_server(repo: str) -> Path:
+    """Where a release keeps the compiled MCP server: in the sidecars folder on Windows."""
+    name = Path("sidecars", "chudware-mcp.exe") if os.name == "nt" else "chudware-mcp"
+    return (Path(repo).expanduser().resolve() / name).resolve()
+
+
 def _env(repo: str, profile: str) -> dict:
-    name = "chudware-mcp.exe" if os.name == "nt" else "chudware-mcp"
-    compiled = os.environ.get("CHUDWARE_MCP_BIN") or (Path(repo).resolve() / name).is_file()
+    compiled = os.environ.get("CHUDWARE_MCP_BIN") or _packaged_server(repo).is_file()
     env = {} if compiled else {"PYTHONPATH": repo}
     # Always pin the profile explicitly so clients don't inherit a stale shell default.
     env["CHUDWARE_MCP_PROFILE"] = profile
@@ -102,8 +107,7 @@ def _env(repo: str, profile: str) -> dict:
 
 
 def _server_command(py: str, repo: str) -> tuple[str, list[str]]:
-    name = "chudware-mcp.exe" if os.name == "nt" else "chudware-mcp"
-    adjacent = (Path(repo).expanduser().resolve() / name).resolve()
+    adjacent = _packaged_server(repo)
     if compiled := os.environ.get("CHUDWARE_MCP_BIN"):
         if Path(compiled).expanduser().resolve() != adjacent:
             raise ValueError("CHUDWARE_MCP_BIN must name the adjacent packaged MCP binary")

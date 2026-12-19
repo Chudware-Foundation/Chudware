@@ -66,6 +66,13 @@ _REPOSITORY_PARTS = frozenset(
     }
 )
 _TEST_PARTS = frozenset({"test", "tests", "testing", "__tests__"})
+# The Windows sidecars are a standalone folder, sidecars/, that also holds the data files of
+# third-party packages: Playwright's Node driver, jedi's typeshed stubs and the like. Chudware's
+# own code is compiled into the program, so only Python source and debug files are refused there.
+_SIDECAR_PREFIX = "sidecars/"
+_SIDECAR_FORBIDDEN_SUFFIXES = frozenset(
+    {".py", ".pyc", ".pyo", ".pdb", ".dwo", ".dwp", ".dbg", ".sym", ".debug"}
+)
 
 
 class PayloadManifestError(RuntimeError):
@@ -202,6 +209,12 @@ def reject_forbidden_customer_files(root: Path) -> None:
             raise PayloadManifestError(
                 f"repository metadata is forbidden in customer payload: {relative}"
             )
+        if relative.startswith(_SIDECAR_PREFIX):
+            if suffix in _SIDECAR_FORBIDDEN_SUFFIXES:
+                raise PayloadManifestError(
+                    f"source/debug artifact is forbidden in customer payload: {relative}"
+                )
+            continue
         if any(
             part in _TEST_PARTS or part.startswith("test_") for part in folded_parts
         ):
@@ -243,7 +256,7 @@ def default_kind(relative: str) -> str:
         "chudware-mcp.exe",
     }:
         return "worker"
-    if suffix in {".dll", ".so", ".dylib"} or ".so." in name:
+    if suffix in {".dll", ".pyd", ".so", ".dylib"} or ".so." in name:
         return "library"
     if suffix in {".exe", ".ps1", ".bat", ".cmd"} or name in {"chudware", "appimage"}:
         return "executable"

@@ -1,5 +1,6 @@
-# Compile the two Windows Python sidecars from master as a release does, and run them
-# inside the latest release's payload (packaging/smoke_sidecars.py). Publishes nothing.
+# Compile the Windows Python sidecars from master as a release does, run them inside the
+# latest release's payload (packaging/smoke_sidecars.py) and time the payload checks with
+# them. Publishes nothing.
 name: windows-sidecars
 
 on:
@@ -84,10 +85,8 @@ jobs:
           if ('${{ inputs.runner }}' -eq 'windows-2025') { $env:NUITKA_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'nuitka-cache' }
           $out = Join-Path $env:RUNNER_TEMP 'smoke-sidecars'
           if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
-          foreach ($name in 'chudware-worker', 'chudware-mcp') {
-            powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
-              -OutputDir $out -CompileOnly $name -Version 0.0.1
-          }
+          powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
+            -OutputDir $out -CompileOnly -Version 0.0.1
 
       - name: Save Nuitka's compiler cache
         if: inputs.runner == 'windows-2025' && github.ref == 'refs/heads/master'
@@ -99,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-sidecars
-          path: ${{ runner.temp }}/smoke-sidecars/*.exe
+          path: ${{ runner.temp }}/smoke-sidecars
           if-no-files-found: error
           retention-days: 3
 
@@ -157,21 +156,80 @@ jobs:
           FRESH: ${{ inputs.sidecars != 'released' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          $sidecars = Join-Path $env:PAYLOAD 'sidecars'
           if ($env:FRESH -eq 'true') {
-            foreach ($name in 'chudware-worker.exe', 'chudware-mcp.exe') {
-              Move-Item -LiteralPath "$env:PAYLOAD\$name" -Destination "$env:PAYLOAD\..\$name" -Force
-            }
-            Copy-Item -Path (Join-Path $env:RUNNER_TEMP 'smoke-download\*.exe') -Destination $env:PAYLOAD -Force
+            if (Test-Path -LiteralPath $sidecars) { Move-Item -LiteralPath $sidecars -Destination "$env:PAYLOAD\..\sidecars" }
+            Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'smoke-download\sidecars') -Destination $sidecars -Recurse
           }
-          Get-Item "$env:PAYLOAD\chudware-worker.exe", "$env:PAYLOAD\chudware-mcp.exe" | Format-Table Name, Length, LastWriteTime
+          Get-Item "$sidecars\chudware-worker.exe", "$sidecars\chudware-mcp.exe" | Format-Table FullName, Length, LastWriteTime
           python packaging/smoke_sidecars.py --payload $env:PAYLOAD
+
+      # What the installed-payload checks cost hostd and the GUI, with the released sidecars
+      # and with these: the released manifest, then the same rows with this sidecars folder
+      # in place of the two programs, signed with the developer test key.
+      - name: Time the payload checks
+        if: always() && env.PAYLOAD != '' && inputs.sidecars != 'released'
+        timeout-minutes: 15
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+          $build = Join-Path $env:RUNNER_TEMP 'payload-timing'
+          if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }
+          New-Item -ItemType Directory -Path "$build\nlohmann" | Out-Null
+          $pin = [regex]::Match((Get-Content -Raw host/CMakeLists.txt), 'nlohmann/json\.git\s+([0-9a-f]{40})').Groups[1].Value
+          if (-not $pin) { throw 'no nlohmann/json pin in host/CMakeLists.txt' }
+          curl.exe -fsSL --retry 3 -o "$build\nlohmann\json.hpp" "https://raw.githubusercontent.com/nlohmann/json/$pin/single_include/nlohmann/json.hpp"
+          cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DCHUDWARE_DEVELOPER_BUILD /Icore "/I$build" "/Fo$build\" `
+            packaging/windows/time_payload_check.cpp core/security/integrity.cpp core/util/randombytes.cpp core/util/tweetnacl.c `
+            "/Fe$build\time_payload_check.exe" /link bcrypt.lib crypt32.lib advapi32.lib
+          python -m pip install --disable-pip-version-check --quiet cryptography
+          @'
+          import base64, json, sys
+          from pathlib import Path
+
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+          from services.installer import payload_manifest as pm
+
+          root, out = Path(sys.argv[1]), Path(sys.argv[2])
+          released = json.loads((root / pm.MANIFEST_NAME).read_bytes())
+          kinds = {row["path"]: row["kind"] for row in released["files"]
+                   if row["path"] not in ("chudware-worker.exe", "chudware-mcp.exe")}
+          kinds.update({path.relative_to(root).as_posix(): pm.default_kind(path.relative_to(root).as_posix())
+                        for path in (root / "sidecars").rglob("*") if path.is_file()})
+          rows = pm.snapshot_payload(root, kinds, kind_for_path=kinds.__getitem__)
+          manifest = {**released, "key_id": "dev-test-v1", "files": [row.manifest_row() for row in rows]}
+          canonical = pm.canonical_manifest_bytes(manifest)
+          signature = Ed25519PrivateKey.from_private_bytes(bytes(range(32))).sign(
+              pm.payload_signature_preimage("dev-test-v1", canonical))
+          (out / "manifest.json").write_bytes(canonical)
+          (out / "manifest.sig").write_bytes(base64.b64encode(signature) + b"\n")
+          '@ | Out-File -FilePath "$build\resign.py" -Encoding utf8
+          $env:PYTHONPATH = (Get-Location).Path
+          python "$build\resign.py" $env:PAYLOAD $build
+          # The first pass also reads the released files into the cache; the second is the one
+          # to compare with this sidecars folder, which was copied in just before.
+          foreach ($pass in 'released sidecars, first pass', 'released sidecars', 'this sidecars folder') {
+            "== $pass"
+            if ($pass -eq 'this sidecars folder') {
+              & "$build\time_payload_check.exe" $env:PAYLOAD "$build\manifest.json" "$build\manifest.sig"
+            } else {
+              & "$build\time_payload_check.exe" $env:PAYLOAD "$env:PAYLOAD\payload-manifest.v1.json" "$env:PAYLOAD\payload-manifest.v1.sig"
+            }
+          }
 
       - name: Restore the released sidecars
         if: always() && env.PAYLOAD != ''
+        env:
+          FRESH: ${{ inputs.sidecars != 'released' }}
         run: |
-          foreach ($name in 'chudware-worker.exe', 'chudware-mcp.exe') {
-            if (Test-Path -LiteralPath "$env:PAYLOAD\..\$name") {
-              Move-Item -LiteralPath "$env:PAYLOAD\..\$name" -Destination "$env:PAYLOAD\$name" -Force
+          if ($env:FRESH -eq 'true') {
+            Remove-Item -LiteralPath "$env:PAYLOAD\sidecars" -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath "$env:PAYLOAD\..\sidecars") {
+              Move-Item -LiteralPath "$env:PAYLOAD\..\sidecars" -Destination "$env:PAYLOAD\sidecars"
             }
           }
 

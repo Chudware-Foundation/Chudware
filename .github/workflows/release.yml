@@ -3,7 +3,7 @@
 #
 #   plan      derive the version from the tag; stop if the release already exists
 #   linux     AppImage, .deb and .rpm (fedora:44 container)
-#   windows-sidecars  the two compiled Python sidecars, one job each
+#   windows-sidecars  the compiled Python sidecars
 #   windows   Inno Setup installer, MSI, and optional Microsoft Store upload
 #   macos     Apple-silicon app zip (only when vars.CHUDWARE_RELEASE_MACOS is true)
 #   publish   signed update manifests, SHA256SUMS and the GitHub Release
@@ -373,25 +373,21 @@ jobs:
       - name: Install each package and build a part
         run: packaging/linux/smoke_distros.sh "${RUNNER_TEMP}/dist"
 
-  # The two Python sidecars are compiled by Nuitka. They need only the source tree,
-  # so on GitHub-hosted runners each is its own job, running beside the Windows job,
-  # which waits for both artifacts once its own build and tests are done. The owner's
+  # The Python sidecars are compiled by Nuitka. They need only the source tree, so on
+  # GitHub-hosted runners they are their own job, running beside the Windows job, which
+  # waits for the artifact once its own build and tests are done. The owner's
   # build machine is one runner, so there the Windows job compiles them itself.
   # Windows jobs run on the owner's own Windows build machine (yakub-pc), behind the
   # same owner-only runner gate as Linux (docs/reference/CI.md).
   windows-sidecars:
-    name: Windows sidecar (${{ matrix.sidecar }})
+    name: Windows sidecars
     needs: plan
     if: vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted'
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
-    # clean machine and the two sidecars compile side by side.
+    # clean machine and the sidecars compile beside the engine build.
     runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 350
-    strategy:
-      fail-fast: true
-      matrix:
-        sidecar: [chudware-worker, chudware-mcp]
     defaults:
       run:
         shell: pwsh
@@ -439,20 +435,21 @@ jobs:
           key: nuitka-windows-${{ github.run_id }}
           restore-keys: nuitka-windows-
 
-      - name: Compile ${{ matrix.sidecar }}.exe
+      - name: Compile the sidecars
         env:
           NUITKA_CACHE_DIR: ${{ runner.temp }}\nuitka-cache
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
-            -OutputDir (Join-Path $env:RUNNER_TEMP 'sidecar') -CompileOnly '${{ matrix.sidecar }}' `
+            -OutputDir (Join-Path $env:RUNNER_TEMP 'sidecar') -CompileOnly `
             -Version '${{ needs.plan.outputs.version }}'
 
-      - name: Upload the sidecar
+      - name: Upload the sidecars
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sidecar-windows-${{ matrix.sidecar }}
-          path: ${{ runner.temp }}/sidecar/${{ matrix.sidecar }}.exe
+          name: sidecar-windows
+          # The folder holding sidecars/, so the artifact keeps that folder.
+          path: ${{ runner.temp }}/sidecar
           if-no-files-found: error
           retention-days: 3
 
@@ -461,7 +458,7 @@ jobs:
     needs: plan
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
-    # clean machine and the two sidecars compile side by side.
+    # clean machine and the sidecars compile in a job of their own.
     runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 600
     outputs:
@@ -699,8 +696,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      # The sidecar jobs started with this one and take about as long as the build and
-      # tests above. Stop at once if either failed, since nothing can be packaged then.
+      # The sidecar job started with this one and takes about as long as the build and
+      # tests above. Stop at once if it failed, since nothing can be packaged then.
       - name: Wait for the compiled sidecars
         if: env.SIDECAR_JOBS == 'true'
         env:
@@ -711,15 +708,15 @@ jobs:
             $states = @()
             $reply = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs?filter=latest&per_page=100"
             if ($LASTEXITCODE -eq 0) {
-              $states = @(($reply | ConvertFrom-Json).jobs | Where-Object { $_.name -like 'Windows sidecar (*' } |
+              $states = @(($reply | ConvertFrom-Json).jobs | Where-Object { $_.name -eq 'Windows sidecars' } |
                 ForEach-Object { if ($_.conclusion) { $_.conclusion } else { $_.status } })
             }
-            Write-Host "sidecar jobs: $($states -join ', ')"
-            if ($states.Count -eq 2 -and -not ($states | Where-Object { $_ -ne 'success' })) { break }
+            Write-Host "sidecar job: $($states -join ', ')"
+            if ($states.Count -eq 1 -and -not ($states | Where-Object { $_ -ne 'success' })) { break }
             if ($states | Where-Object { $_ -in 'failure', 'cancelled', 'timed_out', 'skipped' }) {
-              throw "A sidecar compile did not succeed: $($states -join ', ')"
+              throw "The sidecar compile did not succeed: $($states -join ', ')"
             }
-            if ((Get-Date) -gt $deadline) { throw 'The sidecar compiles did not finish within five hours' }
+            if ((Get-Date) -gt $deadline) { throw 'The sidecar compile did not finish within five hours' }
             Start-Sleep -Seconds 30
           }
 
@@ -727,9 +724,8 @@ jobs:
         if: env.SIDECAR_JOBS == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: sidecar-windows-*
+          name: sidecar-windows
           path: ${{ runner.temp }}/prebuilt-sidecars
-          merge-multiple: true
 
       - name: Stage the sidecars
         run: |
@@ -757,7 +753,9 @@ jobs:
                             'libchudware.dll', 'libchudware_3dm.dll') {
             Copy-Item -LiteralPath "$env:HOST_BUILD_DIR/bin/$name" -Destination $unsigned
           }
-          Copy-Item -Path "$sidecars/*.exe" -Destination $unsigned
+          foreach ($name in 'chudware-worker', 'chudware-mcp') {
+            Copy-Item -LiteralPath "$sidecars/sidecars/$name.exe" -Destination $unsigned
+          }
 
       - name: Upload the programs for signing
         id: unsigned-programs
@@ -792,7 +790,7 @@ jobs:
             $status = (Get-AuthenticodeSignature -LiteralPath $replacement).Status
             if ($status -ne 'Valid') { throw "$($file.Name): signature is $status" }
             $target = if ($file.Name -in 'chudware-worker.exe', 'chudware-mcp.exe') {
-              Join-Path $env:RUNNER_TEMP 'sidecars'
+              Join-Path $env:RUNNER_TEMP 'sidecars/sidecars'
             } else { "$env:HOST_BUILD_DIR/bin" }
             Copy-Item -LiteralPath $replacement -Destination $target -Force
           }
@@ -814,8 +812,8 @@ jobs:
           & $python -m services.installer.build_release --prepare-signing --payload-only @browser `
             --key-id $env:CHUDWARE_RELEASE_KEY_ID --version $env:RELEASE_VERSION --out $out `
             --host-bin $hostBin --hostd-bin $hostdBin `
-            --worker-bin "$sidecars/chudware-worker.exe" `
-            --mcp-bin "$sidecars/chudware-mcp.exe" `
+            --worker-bin "$sidecars/sidecars/chudware-worker.exe" `
+            --mcp-bin "$sidecars/sidecars/chudware-mcp.exe" `
             --uninstall-helper-bin "$env:HOST_BUILD_DIR/bin/chudware-uninstall-helper.exe"
           $request = Get-ChildItem -Path $out -Recurse -Filter 'payload-manifest.v1.preimage' | Select-Object -First 1
           if (-not $request) { throw 'payload signing preimage missing' }

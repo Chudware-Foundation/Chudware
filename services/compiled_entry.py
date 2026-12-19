@@ -9,20 +9,32 @@ from pathlib import Path
 
 
 def _prune_stale_extractions() -> None:
-    """Remove the unpacked copies older builds of this sidecar left in the cache.
+    """Remove the unpacked copies older builds of the sidecars left in the cache.
 
-    The release build unpacks into <cache>/Chudware/sidecars/<name>/<build> (see
-    packaging/windows/build_sidecars.ps1), so each update leaves the previous build's
-    copy behind. A copy still in use by a running older process is skipped: on Windows
-    the rename fails while any of its files is open.
+    A Linux release unpacks into <cache>/Chudware/sidecars/<name>/<build> (see
+    packaging/linux/build_appimage.sh), so each update leaves the previous build's copy
+    behind. Windows releases before the standalone sidecars folder unpacked there too, about
+    1.2 GB each, and nothing unpacks there now. A copy still in use by a running older process
+    is skipped: on Windows the rename fails while any of its files is open.
     """
     if "__compiled__" not in globals():
         return
-    own = Path(__file__).resolve().parent
-    if own.parent.parent.name != "sidecars" or own.parent.parent.parent.name != "Chudware":
-        return
+    if os.name == "nt":
+        cache = Path(os.environ.get("LOCALAPPDATA", "")) / "Chudware" / "sidecars"
+        if not cache.is_absolute():
+            return
+        own = None
+        try:
+            folders = [p for p in cache.iterdir() if p.is_dir()]
+        except OSError:
+            return
+    else:
+        own = Path(__file__).resolve().parent
+        if own.parent.parent.name != "sidecars" or own.parent.parent.parent.name != "Chudware":
+            return
+        folders = [own.parent]
     try:
-        siblings = [p for p in own.parent.iterdir() if p.is_dir() and p != own]
+        siblings = [p for folder in folders for p in folder.iterdir() if p.is_dir() and p != own]
     except OSError:
         return
     for stale in siblings:
@@ -43,9 +55,11 @@ def _locate_engine() -> None:
     tell where the installation is: without this the in-app agent on Windows had no engine.
     Children inherit the answer.
     """
-    if "__compiled__" not in globals():
+    from services.reentry import install_dir
+
+    payload = install_dir()
+    if payload is None:
         return
-    payload = Path(__compiled__.containing_dir)  # noqa: F821 — defined by Nuitka
     for library in (payload / "libchudware.dll", payload.parent / "lib" / "libchudware.so"):
         if library.is_file():
             os.environ.setdefault("CHUDWARE_LIBCHUDWARE", str(library))

@@ -745,9 +745,10 @@ std::string adjacentWorkerBinary(std::string &err) {
     return {};
   }
 #ifdef _WIN32
-  constexpr const char *name = "chudware-worker.exe";
+  // In the sidecars folder it shares with the MCP server (packaging/windows/build_sidecars.ps1).
+  const auto name = std::filesystem::path("sidecars") / "chudware-worker.exe";
 #else
-  constexpr const char *name = "chudware-worker";
+  const std::filesystem::path name = "chudware-worker";
 #endif
   std::error_code ec;
   const std::filesystem::path candidate =

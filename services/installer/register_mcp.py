@@ -40,7 +40,8 @@ def default_mcp_bin() -> Path | None:
     return Path(value).expanduser().resolve() if value else None
 
 def adjacent_mcp_bin(cwd: Path) -> Path:
-    name = "chudware-mcp.exe" if os.name == "nt" else "chudware-mcp"
+    # A Windows release keeps it in its standalone sidecars folder.
+    name = Path("sidecars", "chudware-mcp.exe") if os.name == "nt" else "chudware-mcp"
     return (cwd.expanduser().resolve() / name).resolve()
 
 

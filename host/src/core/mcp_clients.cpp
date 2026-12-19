@@ -287,7 +287,8 @@ ServerSpec resolveServer(const std::string& exeDir, const std::string& python,
                          const std::string& appDir) {
     ServerSpec spec;
 #ifdef _WIN32
-    const char* mcpName = "chudware-mcp.exe";
+    // In the sidecars folder it shares with the worker (packaging/windows/build_sidecars.ps1).
+    const fs::path mcpName = fs::path("sidecars") / "chudware-mcp.exe";
     const char* hostdName = "chudware-hostd.exe";
     const char* engineName = "libchudware.dll";
     if (chudware::platform::packagedApp()) {
@@ -297,7 +298,7 @@ ServerSpec resolveServer(const std::string& exeDir, const std::string& python,
         return spec;
     }
 #else
-    const char* mcpName = "chudware-mcp";
+    const fs::path mcpName = "chudware-mcp";
     const char* hostdName = "chudware-hostd";
 #ifdef __APPLE__
     const char* engineName = "libchudware.dylib";
@@ -384,31 +385,77 @@ ClientStatus status(Client c, const ServerSpec& spec, const std::string& home) {
     return st;
 }
 
+namespace {
+
+bool connectTarget(const Target& t, const ServerSpec& spec, std::string& err) {
+    if (t.toml) {
+        std::string text;
+        if (isFile(t.path) && !readText(t.path, text)) {
+            err = "could not read " + toUtf8(t.path);
+            return false;
+        }
+        std::string next = tomlStripServer(text, kServer);
+        if (!next.empty()) next += "\n";
+        next += codexSection(spec);
+        return next == text || writeText(t.path, next, err);
+    }
+    Json cfg;
+    if (!loadJson(t.path, cfg, err)) return false;
+    if (!cfg.contains(t.key) || !cfg[t.key].is_object()) cfg[t.key] = Json::object();
+    const Json entry = entryFor(t, spec);
+    if (cfg[t.key].contains(kServer) && cfg[t.key][kServer] == entry) return true;
+    cfg[t.key][kServer] = entry;
+    return writeText(t.path, cfg.dump(2) + "\n", err);
+}
+
+#ifdef _WIN32
+// True when the target's chudware entry starts the server from `program`.
+bool startsServerFrom(const Target& t, const std::string& program) {
+    if (t.toml) {
+        std::string text;
+        return readText(t.path, text) && tomlHasServer(text, kServer) &&
+               text.find("command = " + tomlString(program)) != std::string::npos;
+    }
+    Json cfg;
+    std::string err;
+    if (!loadJson(t.path, cfg, err) || !cfg.contains(t.key) || !cfg[t.key].is_object() ||
+        !cfg[t.key].contains(kServer) || !cfg[t.key][kServer].is_object())
+        return false;
+    const Json& entry = cfg[t.key][kServer];
+    if (!entry.contains("command")) return false;
+    const Json& command = entry["command"];
+    if (t.openCode) return command.is_array() && !command.empty() && command[0] == program;
+    return command == program;
+}
+#endif
+
+}  // namespace
+
 bool connect(Client c, const ServerSpec& spec, const std::string& home, std::string& err) {
     if (!spec.unavailable.empty()) { err = spec.unavailable; return false; }
     if (home.empty()) { err = "no home directory"; return false; }
-    for (const Target& t : targets(c, toPath(home))) {
-        if (t.toml) {
-            std::string text;
-            if (isFile(t.path) && !readText(t.path, text)) {
-                err = "could not read " + toUtf8(t.path);
-                return false;
-            }
-            std::string next = tomlStripServer(text, kServer);
-            if (!next.empty()) next += "\n";
-            next += codexSection(spec);
-            if (next != text && !writeText(t.path, next, err)) return false;
-            continue;
-        }
-        Json cfg;
-        if (!loadJson(t.path, cfg, err)) return false;
-        if (!cfg.contains(t.key) || !cfg[t.key].is_object()) cfg[t.key] = Json::object();
-        const Json entry = entryFor(t, spec);
-        if (cfg[t.key].contains(kServer) && cfg[t.key][kServer] == entry) continue;
-        cfg[t.key][kServer] = entry;
-        if (!writeText(t.path, cfg.dump(2) + "\n", err)) return false;
-    }
+    for (const Target& t : targets(c, toPath(home)))
+        if (!connectTarget(t, spec, err)) return false;
     return true;
+}
+
+void updateMovedServer(const ServerSpec& spec, const std::string& exeDir,
+                       const std::string& home) {
+#ifdef _WIN32
+    if (!spec.unavailable.empty() || home.empty() || exeDir.empty()) return;
+    const std::string old = toUtf8(toPath(exeDir) / "chudware-mcp.exe");
+    if (spec.command == old) return;
+    for (Client c : kClients) {
+        for (const Target& t : targets(c, toPath(home))) {
+            std::string err;
+            if (startsServerFrom(t, old)) connectTarget(t, spec, err);
+        }
+    }
+#else
+    (void)spec;
+    (void)exeDir;
+    (void)home;
+#endif
 }
 
 bool disconnect(Client c, const std::string& home, std::string& err) {
