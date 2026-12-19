@@ -741,7 +741,8 @@ _FULL_INSTRUCTIONS = (
         "DELIVERABLES: make_report/make_presentation/make_workbook build real office files "
         "(cad_guide('deliverables')). RESEARCH: research_web_search/research_fetch_page "
         "for missing specs/datasheets/prices (tier='pricing' for a vendor page), never "
-        "recall a load-bearing number or a price from memory.\n"
+        "recall a load-bearing number or a price from memory; a long page or datasheet "
+        "comes in parts (offset/next_offset, or find='<section title>').\n"
         "DESIGN LEDGER: ledger_get(run_id, budget_tokens) / ledger_note(run_id, kind, "
         "payload) persist mission state (brief, decisions, dimensions, requirements, questions, "
         "stage_log, artifacts) across role handoffs — the anti-context-loss mechanism for "
@@ -1791,24 +1792,38 @@ def _default_project_dir_from_cwd() -> None:
     """
     if any((os.environ.get(k) or "").strip() for k in _PROJECT_ROOT_VARS):
         return
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        return
+    if _project_candidate(cwd):
+        _adopt_project_dir(str(cwd))
+
+
+def _project_candidate(path: str) -> bool:
+    """Whether a folder the client started us in, or reported as a root, can be the project.
+
+    A drive root, the home folder, this checkout (or a folder inside it) and the Windows
+    system dir are not projects: adopting the checkout autosaved user parts into the
+    Chudware git tree (#388, #389). An unwritable folder is an install dir, not a project:
+    Claude Desktop on Linux starts its servers in /usr/lib/claude-desktop-unofficial, and
+    adopting that made every new_part unpersistable and every relative path resolve into
+    the app (TBOT audit, 2026-11-17).
+    """
     from pathlib import Path
 
     from services.mcp import core_bridge as cb
 
     try:
-        cwd = Path.cwd().resolve()
+        folder = Path(path).resolve()
         repo = cb._repo_root().resolve()
         system = Path(os.environ.get("SystemRoot") or r"C:\Windows").resolve()
         home = Path.home().resolve()
     except OSError:
-        return
-    # An unwritable cwd is an install dir, not a project: Claude Desktop on Linux starts its
-    # servers in /usr/lib/claude-desktop-unofficial, and adopting that made every new_part
-    # unpersistable and every relative path resolve into the app (TBOT audit, 2026-11-17).
-    if (cwd == Path(cwd.anchor) or cwd == home or cwd == repo or repo in cwd.parents
-            or cwd == system or system in cwd.parents or not os.access(cwd, os.W_OK)):
-        return
-    _adopt_project_dir(str(cwd))
+        return False
+    return not (folder == Path(folder.anchor) or folder == home or folder == repo
+                or repo in folder.parents or folder == system or system in folder.parents
+                or not folder.is_dir() or not os.access(folder, os.W_OK))
 
 
 def _adopt_project_dir(path: str) -> None:
@@ -1820,7 +1835,8 @@ _roots_checked = False
 
 
 async def _default_project_dir_from_roots(server) -> None:
-    """Adopt the client's first writable file:// root when no project root is configured.
+    """Adopt the client's first file:// root that can be a project (_project_candidate) when
+    no project root is configured.
 
     Runs once, on the first tool call: a server the client launched outside the project
     (Claude Desktop's config, shared by its Code sessions) still learns the session's
@@ -1845,7 +1861,7 @@ async def _default_project_dir_from_roots(server) -> None:
     for root in roots:
         uri = urlparse(str(root.uri))
         path = unquote(uri.path) if uri.scheme == "file" else ""
-        if path and os.path.isdir(path) and os.access(path, os.W_OK):
+        if path and _project_candidate(path):
             _adopt_project_dir(os.path.normpath(path))
             return
 

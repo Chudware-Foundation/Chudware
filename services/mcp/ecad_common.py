@@ -283,8 +283,25 @@ class _SessionFacade:
         """Open a KiCad file, reusing a registered session for the same bound path."""
         target = _ecad_input_path(path)
         for session in self.iter_sessions():
-            if session.path and os.path.realpath(session.path) == os.path.realpath(target):
-                return self.get_session(session.doc_id)
+            if not (session.path and os.path.realpath(session.path) == os.path.realpath(target)):
+                continue
+            try:
+                s = self.get_session(session.doc_id)
+            except OpError as e:
+                if e.code != "unknown_doc":
+                    raise
+                # The engine restarted and forgot it: open the file afresh rather than answer
+                # with an id the caller never passed (#373).
+                self._by_id.pop(session.doc_id, None)
+                break
+            s.warnings = []
+            if s.file_changed and not s.dirty:
+                s._update(_rpc("ecad_reload", {"doc_id": s.doc_id}))
+                s.warnings.append(f"reloaded {s.path}: it changed on disk")
+            elif s.file_changed:
+                s.warnings.append(f"{s.path} changed on disk, and this session has unsaved "
+                                  "edits: save or discard them before editing")
+            return s
         return self._from_response(_rpc("ecad_open", {"path": target}))
 
     def preflight(self, session: EcadSession) -> dict:
@@ -649,7 +666,58 @@ def _next_fp_id(board: dict) -> str:
     return f"fp{n + 1}"
 
 
-def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict) -> list[str]:
+def _extent(points) -> tuple[float, float, float, float] | None:
+    xs, ys = [], []
+    for p in points:
+        if isinstance(p, (list, tuple)) and len(p) >= 2 and all(
+                isinstance(c, (int, float)) for c in p[:2]):
+            xs.append(float(p[0]))
+            ys.append(float(p[1]))
+    return (min(xs), min(ys), max(xs), max(ys)) if xs else None
+
+
+def _pack_beside(board: dict, new: list[dict]) -> None:
+    """Gather ``new`` footprints in a compact cluster beside the board and its other parts,
+    as core/ecad/sync.cpp::pack_cluster does for the ones it places (#371)."""
+    keys = ("p1", "p2", "pos", "center", "start", "end")
+    parts = _extent([fp.get("pos") for fp in board.get("footprints") or []
+                     if not any(fp is n for n in new)])
+    outline = _extent([s.get(k) for s in (board.get("outline") or {}).get("shapes") or []
+                       for k in keys])
+    origin = board.get("origin") if isinstance(board.get("origin"), list) else [0.0, 0.0]
+    ox, oy, max_row = float(origin[0]), float(origin[1]), 0.0
+    if outline and not parts:  # on the board, from a corner
+        ox, oy, max_row = outline[0] + 5.0, outline[1] + 5.0, outline[2] - outline[0] - 10.0
+    elif parts or outline:  # beside the board and its parts
+        boxes_ = [b for b in (parts, outline) if b]
+        ox, oy = max(b[2] for b in boxes_) + 5.0, min(b[1] for b in boxes_)
+    boxes = []
+    for fp in new:
+        pts = []
+        for pad in fp.get("pads") or []:
+            x, y = (list(pad.get("pos") or (0, 0)) + [0, 0])[:2]
+            w, h = (list(pad.get("size") or (1, 1)) + [1, 1])[:2]
+            pts += [(x - w / 2, y - h / 2), (x + w / 2, y + h / 2)]
+        pts += [g.get(k) for g in fp.get("graphics") or [] for k in keys]
+        boxes.append(_extent(pts) or (-1.0, -1.0, 1.0, 1.0))
+    gap = 1.0
+    area = sum((b[2] - b[0] + gap) * (b[3] - b[1] + gap) for b in boxes)
+    row_width = math.sqrt(area) * 1.2
+    if max_row > 0:
+        row_width = min(row_width, max_row)
+    row_width = max(max(b[2] - b[0] + gap for b in boxes), row_width)
+    x = y = row_height = 0.0
+    for fp, b in zip(new, boxes):
+        w, h = b[2] - b[0] + gap, b[3] - b[1] + gap
+        if x > 0 and x + w > row_width:
+            x, y, row_height = 0.0, y + row_height, 0.0
+        fp["pos"] = [ox + x - b[0], oy + y - b[1]]
+        x += w
+        row_height = max(row_height, h)
+
+
+def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict,
+                                  no_connect: frozenset = frozenset()) -> list[str]:
     """Add the footprints core/ecad/sync.cpp could not resolve, using the PYTHON library.
 
     Measured 2026-07-30: 20 of the 27 fpids ``_DEFAULT_FOOTPRINTS`` assigns are absent from
@@ -672,9 +740,7 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict)
     fps = board.setdefault("footprints", [])
     nets = board.setdefault("nets", [])
     known_nets = {n.get("name") for n in nets if isinstance(n, dict)}
-    origin = board.get("origin") if isinstance(board.get("origin"), list) else [0.0, 0.0]
-    ox, oy = float(origin[0]), float(origin[1])
-    grid_i = len(fps)
+    first_new = len(fps)
     rescued: list[str] = []
     still: list = []
     bound = 0
@@ -692,26 +758,28 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict)
         for pad in pads:
             key = str(pad.get("pin") or pad.get("number") or "")
             net = pins.get(key)
-            pad["net"] = net if isinstance(net, str) and net else None
+            pad["net"] = net if isinstance(net, str) and net and net not in no_connect else None
             if pad["net"]:
                 bound += 1
                 if pad["net"] not in known_nets:
                     nets.append({"name": pad["net"], "class": "default"})
                     known_nets.add(pad["net"])
-        # 25.4 mm grid, matching core/ecad/sync.cpp kGridPitch/kGridCols.
         fps.append({
             "id": _next_fp_id(board), "fpid": fpid, "ref": ref,
             "value": str(comp.get("value") or fpdef.get("value") or ""),
-            "pos": [ox + (grid_i % 6) * 25.4, oy + (grid_i // 6) * 25.4],
+            "pos": [0.0, 0.0],  # placed with the others below
             "angle": 0.0, "side": "top", "pads": pads,
             "graphics": copy.deepcopy(fpdef.get("graphics") or []),
             "attr": fpdef.get("attr", "smd"),
             **({"attr_flags": fpdef["attr_flags"]} if fpdef.get("attr_flags") else {}),
             "linked_symbol": str(comp.get("sym") or ""),
             "libid": str(comp.get("libid") or ""),
+            **({"fields": copy.deepcopy(comp["fields"])}
+               if isinstance(comp.get("fields"), dict) else {}),
         })
-        grid_i += 1
         rescued.append(ref)
+    if rescued:
+        _pack_beside(board, fps[first_new:])
     report["unresolved"] = still
     report["added"] = sorted(set(list(report.get("added") or []) + rescued))
     report["rescued"] = rescued
@@ -779,7 +847,8 @@ def _update_from_sch(board_session, sch_session, *, prune: bool = False,
         if fp.get("eng_overrides") is None and isinstance(comp.get("eng_overrides"), dict):
             fp["eng_overrides"] = comp["eng_overrides"]
 
-    _rescue_unresolved_footprints(mutated, report, comps_by_ref)
+    _rescue_unresolved_footprints(mutated, report, comps_by_ref,
+                                  frozenset(netlist.get("no_connect_nets") or []))
     report["no_footprint"] = no_footprint
 
     warnings: list[str] = []
@@ -794,6 +863,11 @@ def _update_from_sch(board_session, sch_session, *, prune: bool = False,
               "exist on the board, so DRC/autoroute cannot see them. Re-place each one with "
               "an explicit footprint (ecad_place_symbol(..., footprint='<fpid>')) or pick a "
               "library part that has one (ecad_find_part).")
+    if report.get("not_swapped"):
+        warnings.append(
+            "footprint NOT swapped, the schematic's footprint was not found in any library: "
+            + ", ".join(f"{s['ref']} keeps {s['from']} (schematic: {s['to']})"
+                        for s in report["not_swapped"]))
     if report.get("removed") and not prune:
         warnings.append("footprints no longer in schematic (not pruned): "
                         + ", ".join(report["removed"]))
@@ -1130,7 +1204,8 @@ def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = F
             if autosave:
                 _autosave_all_open_ecad()
             box["v"] = fn()
-            update = {"status": "done", "result": box["v"], "done_at": _time_ecad.time()}
+            update = {"status": "done", "result": _job_result(box["v"]),
+                      "done_at": _time_ecad.time()}
         except Exception as exc:  # noqa: BLE001
             box["e"] = exc
             update = {"status": "error", "error": str(exc), "done_at": _time_ecad.time()}
@@ -1160,6 +1235,18 @@ def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = F
     if "e" in box:
         return "error", box["e"]
     return "done", box.get("v")
+
+
+def _job_result(result):
+    """What get_job returns for a handed-off ECAD job. The whole document is left out: the
+    session and the file already hold it, and an autoroute of a 291-part board answered
+    26.9 MB with it (#377)."""
+    if not isinstance(result, dict) or not ({"tree", "id_map"} & result.keys()):
+        return result
+    slim = {k: v for k, v in result.items() if k not in ("tree", "id_map")}
+    slim["note"] = ("The board is in the session and saved; read it with ecad_status() or "
+                    "describe_board().")
+    return slim
 
 
 def _provider_reachable(provider, timeout_s: float = 0.6) -> bool:
@@ -1556,19 +1643,33 @@ def _erc_summary(violations: list[dict]) -> dict:
     for v in violations:
         rule = v.get("rule", "?")
         slot = by_rule.setdefault(rule, {"rule": rule, "severity": v.get("severity"),
-                                         "count": 0, "pins": [], "nets": [], "messages": []})
+                                         "count": 0, "pins": [], "nets": [], "messages": [],
+                                         "refs": {}})
         slot["count"] += 1
         for pr in v.get("pins", []) or []:
             if pr not in slot["pins"]:
                 slot["pins"].append(pr)
-        n = v.get("net")
-        if n and n not in slot["nets"]:
-            slot["nets"].append(n)
+        for n in [v.get("net")] + list(v.get("nets") or []):
+            if n and n not in slot["nets"]:
+                slot["nets"].append(n)
+        for ref in v.get("refs") or []:
+            slot["refs"][ref] = slot["refs"].get(ref, 0) + 1
         if len(slot["messages"]) < 3:
             slot["messages"].append(v.get("message", ""))
         # if any instance is an error, the rule group is an error
         if v.get("severity") == "error":
             slot["severity"] = "error"
+    for slot in by_rule.values():
+        # The parts a rule hits most, with how often: a board-scale run names hundreds.
+        refs = sorted(slot.pop("refs").items(), key=lambda kv: (-kv[1], kv[0]))
+        if refs:
+            slot["refs"] = [f"{ref} ({n})" if n > 1 else ref for ref, n in refs[:20]]
+            if len(refs) > 20:
+                slot["refs_more"] = len(refs) - 20
+        for key in ("pins", "nets"):
+            if len(slot[key]) > 20:
+                slot[f"{key}_more"] = len(slot[key]) - 20
+                slot[key] = slot[key][:20]
     groups = sorted(by_rule.values(), key=lambda g: (g["severity"] != "error", g["rule"]))
     return {"errors": len(errors), "warnings": len(warnings), "groups": groups}
 

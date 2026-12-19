@@ -17,6 +17,7 @@ Not modelled: bends, vias, plane resonance, dispersion, glass weave, a connector
 """
 from __future__ import annotations
 
+import copy
 import math
 
 import numpy as np
@@ -384,6 +385,35 @@ def net_loss(result: dict, freq_ghz: float, roughness_um: float = 0.0) -> dict:
         total["dielectric_db"] += per["dielectric_db_per_mm"] * g["length_mm"]
         total["conductor_db"] += per["conductor_db_per_mm"] * g["length_mm"]
     return {"freq_ghz": freq_ghz, **total, "total_db": sum(total.values())}
+
+
+def match_stackup(board: dict, house: str | None = None) -> str | None:
+    """Give a board whose stackup lists fewer copper layers than it has the stackup of a bundled
+    fab profile with that count (mutates ``board``). Returns what was done, or None.
+
+    pcbnew's API can raise the copper count without rewriting the file's stackup: such a board
+    read as 4 copper layers over F.Cu / one 1.53 mm core / B.Cu, and every In*.Cu role or figure
+    was refused (#374). The house's own profile is preferred (jlcpcb -> jlc_4layer_7628)."""
+    from services.ecad import stackup as stackup_mod
+
+    stack = board.setdefault("stackup", {})
+    count = int(stack.get("copper_layers") or 2)
+    listed = [l for l in stack.get("layers") or [] if isinstance(l, dict)
+              and l.get("type") == "copper"]
+    if len(listed) == count:
+        return None
+    profiles = stackup_mod.profiles_for_layers(count)
+    if not profiles:
+        raise ValueError(f"the board has {count} copper layers but its stackup lists "
+                         f"{len(listed)}, and no bundled fab profile builds {count}: enter the "
+                         "layers with ecad_stackup_solve(profile={...})")
+    prefix = (house or "").lower()[:3]
+    profile = next((p for p in profiles if prefix and p["name"].startswith(prefix)), profiles[0])
+    stack["layers"] = copy.deepcopy(profile["stackup_layers"])
+    stack["thickness"] = round(sum(float(l.get("thickness") or 0) for l in stack["layers"]), 4)
+    return (f"the stackup listed {len(listed)} copper layers for a {count}-layer board; it is "
+            f"now {profile['name']}'s ({stack['thickness']:g} mm): correct its figures with "
+            "layers={...} if your house's differ")
 
 
 def set_specs(board: dict, layers: dict | None = None, layer_roles: dict | None = None,
