@@ -671,6 +671,46 @@ def test_plan_pcb_section_replace_and_move():
     assert plan["n_ops"] >= 3, plan
 
 
+def test_plan_pcb_move_and_rotate_set_the_footprint_angle():
+    """#387: a move given "rotation" dropped it without a word, and there was no rotate op."""
+    board = _crossing_board()
+    rep = board_ascii_report(board, pitch_mm=2.0)
+    fid = {fp["ref"]: fp["id"] for fp in board["footprints"]}
+    plan = plan_ascii_edits(
+        "pcb",
+        [
+            {"op": "move", "ref": "R1", "to": [10.0, -5.0], "rotation": 180},
+            {"op": "move", "ref": "U1", "to": [20.0, -5.0], "orientation": 90, "side": "top"},
+            {"op": "rotate", "ref": "U2", "angle": 270},
+        ],
+        grid=rep["grid"], index=rep["index"], doc=board, layer="F.Cu",
+    )
+    assert not plan["errors"], plan
+    by_id = {o["id"]: o for o in plan["ops"]}
+    assert by_id[fid["R1"]]["angle"] == 180.0 and by_id[fid["R1"]]["pos"] == [10.0, -5.0]
+    assert by_id[fid["U1"]]["angle"] == 90.0 and by_id[fid["U1"]]["side"] == "top"
+    assert by_id[fid["U2"]] == {"op": "pcb_edit_footprint", "id": fid["U2"], "angle": 270.0}
+
+
+def test_plan_move_refuses_keys_it_does_not_read():
+    board = _crossing_board()
+    rep = board_ascii_report(board, pitch_mm=2.0)
+    plan = plan_ascii_edits(
+        "pcb",
+        [
+            {"op": "move", "ref": "R1", "to": [10.0, -5.0], "rot": 180},
+            {"op": "move", "ref": "U1", "to": [20.0, -5.0], "angle": 90, "rotation": 180},
+            {"op": "rotate", "ref": "U2"},
+        ],
+        grid=rep["grid"], index=rep["index"], doc=board, layer="F.Cu",
+    )
+    assert not plan["ops"], plan
+    assert len(plan["errors"]) == 3, plan
+    assert "does not take rot" in plan["errors"][0]
+    assert "disagree" in plan["errors"][1]
+    assert "rotate needs" in plan["errors"][2]
+
+
 def test_plan_sketch_add_line():
     sk = _open_sketch()
     rep = sketch_ascii_report(sk, pitch=1.0)
