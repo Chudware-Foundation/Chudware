@@ -272,7 +272,33 @@ struct Input {
             settings = kicad_project_settings(settings, doc);
             write_text(settings_path, settings.dump(2) + "\n");
         }
-        write_text(file, pcb ? kicad::write_kicad_pcb(doc) : kicad::write_kicad_sch(doc));
+        if (pcb) {
+            write_text(file, kicad::write_kicad_pcb(doc));
+        } else {
+            for (const auto& sheet : kicad::write_kicad_sch_files(doc)) {
+                const fs::path relative = path_of(sheet.path).lexically_normal();
+                if (!sheet.path.empty() && (relative.is_absolute() || relative.empty() ||
+                                            *relative.begin() == ".."))
+                    continue;  // a sheet outside the project folder is read where it is
+                const fs::path sheet_path = sheet.path.empty() ? file : project / relative;
+                // Staged folders are links to the original: make the ones on this sheet's
+                // path private copies, so the staged sheet is never written through a link.
+                fs::path folder = project;
+                for (const auto& part : relative.parent_path()) {
+                    folder /= part;
+                    std::error_code ec;
+                    if (fs::is_symlink(folder, ec)) {
+                        const fs::path from = fs::read_symlink(folder);
+                        fs::remove(folder);
+                        fs::copy(from, folder, fs::copy_options::recursive);
+                    }
+                    fs::create_directories(folder);
+                }
+                std::error_code ec;
+                if (fs::is_symlink(sheet_path, ec)) fs::remove(sheet_path);
+                write_text(sheet_path, sheet.text);
+            }
+        }
     }
 
     fs::path sibling_schematic() const {

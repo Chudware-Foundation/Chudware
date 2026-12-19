@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <functional>
 #include <map>
 #include <random>
 #include <set>
@@ -18,6 +20,7 @@
 
 namespace chudware::ecad::kicad {
 using nlohmann::json;
+namespace fs = std::filesystem;
 namespace {
 
 std::string uuid4() {
@@ -304,7 +307,148 @@ std::string power_libid(const json& object) {
     return libid;
 }
 
-json schematic_symbol(const json& object, bool power, const std::string& root_uuid) {
+const char* const kSchematicLists[] = {"symbols", "power", "wires", "buses", "bus_entries",
+                                       "junctions", "no_connect", "labels", "texts", "graphics",
+                                       "sheet_symbols"};
+
+// Which file holds each sheet. A sheet that a sheet symbol shows has a file of its own,
+// named by the sheet's `instances_of` (KiCad's Sheetfile, relative to the file holding the
+// symbol). The root, and a sheet no symbol shows, write into the root file as before.
+// Instances of one file form a group; the first in document order is the one written,
+// and the others add only their references and units.
+struct SheetPlan {
+    std::string root = "sh1";
+    std::map<std::string, const json*> sheets;     // id -> sheets entry
+    std::map<std::string, std::string> owner;      // any sheet -> instance sheet holding it
+    std::map<std::string, std::string> file;       // instance sheet -> path from the root folder
+    std::map<std::string, std::string> sheetfile;  // instance sheet -> its Sheetfile property
+    std::map<std::string, std::string> path;       // instance sheet -> KiCad instance path
+    std::vector<std::vector<std::string>> groups;  // root first
+
+    std::string holder(const std::string& sheet) const {
+        const auto found = owner.find(sheet);
+        return found == owner.end() ? root : found->second;
+    }
+    std::string instance_path(const std::string& sheet) const { return path.at(holder(sheet)); }
+    int page(const std::string& sheet) const {
+        int number = 1;
+        for (const auto& group : groups)
+            for (const auto& id : group) {
+                if (id == sheet) return number;
+                ++number;
+            }
+        return number;
+    }
+};
+
+SheetPlan sheet_plan(const json& doc) {
+    SheetPlan plan;
+    std::vector<std::string> order;
+    if (doc.contains("sheets") && doc["sheets"].is_array())
+        for (const auto& sheet : doc["sheets"]) {
+            if (!sheet.is_object()) continue;
+            const std::string id = string_at(sheet, "id");
+            if (id.empty() || plan.sheets.count(id)) continue;
+            plan.sheets[id] = &sheet;
+            order.push_back(id);
+        }
+    for (const auto& id : order)
+        if (!plan.sheets[id]->contains("parent") || (*plan.sheets[id])["parent"].is_null()) {
+            plan.root = id;
+            break;
+        }
+    std::map<std::string, const json*> symbol_of;
+    if (doc.contains("sheet_symbols") && doc["sheet_symbols"].is_array())
+        for (const auto& symbol : doc["sheet_symbols"]) {
+            const std::string child = string_at(symbol, "child");
+            if (child != plan.root && plan.sheets.count(child) && !symbol_of.count(child))
+                symbol_of[child] = &symbol;
+        }
+    const std::string root_uuid =
+        doc.contains("kicad") ? string_at(doc["kicad"], "uuid") : std::string();
+    plan.owner[plan.root] = plan.root;
+    plan.file[plan.root] = "";
+    plan.path[plan.root] = "/" + root_uuid;
+    plan.groups.push_back({plan.root});
+    std::map<std::string, std::size_t> group_of_file;
+    std::set<std::string> visiting;
+    std::function<std::string(const std::string&)> resolve = [&](const std::string& id) {
+        if (plan.owner.count(id)) return plan.owner[id];
+        const auto symbol = symbol_of.find(id);
+        if (symbol == symbol_of.end() || visiting.count(id)) return plan.owner[id] = plan.root;
+        visiting.insert(id);
+        const std::string parent = resolve(string_at(*symbol->second, "sheet", plan.root));
+        visiting.erase(id);
+        const json& sheet = *plan.sheets[id];
+        const fs::path folder = fs::u8path(plan.file[parent]).parent_path();
+        std::string name = string_at(sheet, "instances_of");
+        std::string relative;
+        if (!name.empty()) {
+            relative = (folder / fs::u8path(name)).lexically_normal().generic_u8string();
+        } else {
+            // A native sheet: name its file after the sheet, apart from every other file.
+            const std::string base = string_at(sheet, "name", "Sheet");
+            name = base + ".kicad_sch";
+            relative = (folder / fs::u8path(name)).lexically_normal().generic_u8string();
+            if (group_of_file.count(relative)) {
+                name = base + "_" + id + ".kicad_sch";
+                relative = (folder / fs::u8path(name)).lexically_normal().generic_u8string();
+            }
+        }
+        plan.owner[id] = id;
+        plan.file[id] = relative;
+        plan.sheetfile[id] = name;
+        plan.path[id] = plan.path[parent] + "/" + string_at(*symbol->second, "uuid");
+        const auto group = group_of_file.find(relative);
+        if (group == group_of_file.end()) {
+            group_of_file[relative] = plan.groups.size();
+            plan.groups.push_back({id});
+        } else {
+            plan.groups[group->second].push_back(id);
+        }
+        return id;
+    };
+    for (const auto& id : order) resolve(id);
+    return plan;
+}
+
+// A sub-sheet whose file was not read (missing, or inline text) stays as it is on disk,
+// unless it was given content.
+bool sheet_written(const json& doc, const SheetPlan& plan, const std::vector<std::string>& group) {
+    if (!plan.sheets.at(group[0])->value("kicad_missing", false)) return true;
+    for (const char* key : kSchematicLists)
+        if (doc.contains(key) && doc[key].is_array())
+            for (const auto& object : doc[key])
+                if (object.is_object() && plan.holder(string_at(object, "sheet")) == group[0])
+                    return true;
+    return false;
+}
+
+// Set one sheet instance's reference and unit in a symbol's
+// (instances (project .. (path "/root/sheet" (reference ..) (unit ..)))).
+void set_instance(json& n, const std::string& path, const std::string& ref, const json& unit) {
+    json entry = json::array({"path", path, json::array({"reference", ref}), json::array({"unit", unit})});
+    json* instances = child(n, "instances");
+    if (!instances) {
+        n.push_back(json::array({"instances", json::array({"project", "chudware", std::move(entry)})}));
+        return;
+    }
+    json* first = nullptr;
+    for (auto& project : *instances) {
+        if (node_tag(project) != "project") continue;
+        if (!first) first = &project;
+        for (auto& item : project)
+            if (node_tag(item) == "path" && item.size() > 1 && item[1] == path) {
+                replace_child(item, json::array({"reference", ref}));
+                replace_child(item, json::array({"unit", unit}));
+                return;
+            }
+    }
+    if (first) first->push_back(std::move(entry));
+    else instances->push_back(json::array({"project", "chudware", std::move(entry)}));
+}
+
+json schematic_symbol(const json& object, bool power, const std::string& instance_path) {
     json n = raw_node(object);
     const bool fresh = n.is_null();
     const std::string libid = power ? power_libid(object) : string_at(object, "libid", "Device:Unknown");
@@ -385,12 +529,18 @@ json schematic_symbol(const json& object, bool power, const std::string& root_uu
     if (fresh || object.value("kicad_copy", false)) {
         if (!fresh) remove_children(n, "instances");
         n.push_back(json::array({"instances", json::array({"project", "chudware",
-            json::array({"path", "/" + root_uuid, json::array({"reference", ref}),
+            json::array({"path", instance_path, json::array({"reference", ref}),
                          json::array({"unit", object.value("unit", 1)})})})}));
     } else if (changed(object, "ref") || changed(object, "unit")) {
+        // Only this instance's path when the file has one (a shared sheet keeps the other
+        // instances' references), else every path, as files from before instances did.
+        bool own_path = false;
         if (json* instances = child(n, "instances")) for (auto& project : *instances)
             if (node_tag(project) == "project") for (auto& path : project)
-                if (node_tag(path) == "path") {
+                if (node_tag(path) == "path" && path.size() > 1 && path[1] == instance_path) own_path = true;
+        if (json* instances = child(n, "instances")) for (auto& project : *instances)
+            if (node_tag(project) == "project") for (auto& path : project)
+                if (node_tag(path) == "path" && (!own_path || path[1] == instance_path)) {
                     if (changed(object, "ref")) replace_child(path, json::array({"reference", ref}));
                     if (changed(object, "unit")) replace_child(path, json::array({"unit", object.value("unit", 1)}));
                 }
@@ -422,10 +572,9 @@ json schematic_graphic(const json& object) {
     return n;
 }
 
-json schematic_object(const json& object, const std::string& category, const json& doc) {
-    const std::string root_uuid = string_at(doc.at("kicad"), "uuid");
+json schematic_object(const json& object, const std::string& category, const SheetPlan& plan) {
     if (category == "symbols" || category == "power")
-        return schematic_symbol(object, category == "power", root_uuid);
+        return schematic_symbol(object, category == "power", plan.instance_path(string_at(object, "sheet")));
     if (category == "graphics") return schematic_graphic(object);
     json n = raw_node(object);
     const bool fresh = n.is_null();
@@ -464,12 +613,12 @@ json schematic_object(const json& object, const std::string& category, const jso
             if (changed(object, "size")) replace_child(n, effects(number_at(object, "size", 1.27)));
         }
     } else if (category == "sheet_symbols") {
-        const json* sheet = nullptr;
-        if (doc.contains("sheets") && doc["sheets"].is_array())
-            for (const auto& item : doc["sheets"])
-                if (string_at(item, "id") == string_at(object, "child")) { sheet = &item; break; }
+        const auto found = plan.sheets.find(string_at(object, "child"));
+        const json* sheet = found == plan.sheets.end() ? nullptr : found->second;
         const std::string name = sheet ? string_at(*sheet, "name", "Sheet") : "Sheet";
-        const std::string file = sheet ? string_at(*sheet, "instances_of", name + ".kicad_sch") : name + ".kicad_sch";
+        const auto named = plan.sheetfile.find(string_at(object, "child"));
+        const std::string file = named != plan.sheetfile.end() ? named->second :
+            sheet ? string_at(*sheet, "instances_of", name + ".kicad_sch") : name + ".kicad_sch";
         if (fresh) n = json::array({"sheet", at(object, "pos", false), xy("size", object.value("size", json::array({100, 75})), false),
                                     stroke(), json::array({"fill", json::array({"color", 0, 0, 0, 0})})});
         else {
@@ -495,7 +644,8 @@ json schematic_object(const json& object, const std::string& category, const jso
         if (fresh || object.value("kicad_copy", false)) {
             if (!fresh) remove_children(n, "instances");
             n.push_back(json::array({"instances", json::array({"project", "chudware",
-                json::array({"path", "/" + root_uuid, json::array({"page", "2"})})})}));
+                json::array({"path", plan.instance_path(string_at(object, "sheet")),
+                             json::array({"page", std::to_string(plan.page(string_at(object, "child")))})})})}));
         }
     }
     set_uuid(n, object);
@@ -1110,6 +1260,24 @@ void assign_uuids(json& doc) {
                             definition["uuid"] = sheet["uuid"];
             }
         }
+        // Each sub-sheet file has its own uuid, shared by every instance of the file.
+        const SheetPlan plan = sheet_plan(doc);
+        std::vector<std::vector<std::string>> groups;
+        for (std::size_t i = 1; i < plan.groups.size(); ++i)
+            if (sheet_written(doc, plan, plan.groups[i])) groups.push_back(plan.groups[i]);
+        for (std::size_t i = 0; i < groups.size(); ++i) {
+            std::string file_uuid;
+            for (auto& sheet : doc["sheets"])
+                if (std::find(groups[i].begin(), groups[i].end(), string_at(sheet, "id")) != groups[i].end() &&
+                    sheet.contains("kicad") && file_uuid.empty())
+                    file_uuid = string_at(sheet["kicad"], "uuid");
+            if (file_uuid.empty()) file_uuid = uuid4();
+            for (auto& sheet : doc["sheets"])
+                if (std::find(groups[i].begin(), groups[i].end(), string_at(sheet, "id")) != groups[i].end()) {
+                    if (!sheet.contains("kicad") || !sheet["kicad"].is_object()) sheet["kicad"] = json::object();
+                    sheet["kicad"]["uuid"] = file_uuid;
+                }
+        }
         for (const char* key : {"wires", "buses"}) if (doc.contains(key) && doc[key].is_array()) {
             for (auto& wire : doc[key]) {
                 if (!wire.contains("pts") || !wire["pts"].is_array() || wire["pts"].size() <= 2) continue;
@@ -1164,30 +1332,93 @@ void assign_uuids(json& doc) {
     }
 }
 
-std::string write_kicad_sch(const json& doc) {
-    if (!schema::is_schematic(doc)) throw std::runtime_error("Expected aicad.sch/1 document");
-    if (!doc.contains("kicad") || !doc["kicad"].is_object() || string_at(doc["kicad"], "uuid").empty())
+namespace {
+
+// What an instance of a shared sheet may change on its own: its references and units.
+json instance_content(const json& object) {
+    json content = object.contains("kicad_original") ? object["kicad_original"] : json(nullptr);
+    if (content.is_object())
+        for (const char* key : {"id", "sheet", "child", "ref", "unit"}) content.erase(key);
+    return content;
+}
+
+json edited_content(const json& object) {
+    json content = object;
+    for (const char* key : {"id", "sheet", "child", "ref", "unit", "uuid", "kicad_extra",
+                            "kicad_tag", "kicad_original"})
+        content.erase(key);
+    return content;
+}
+
+// A later instance of a shared file is written through the first: refuse to drop its edits.
+void check_instances(const json& doc, const SheetPlan& plan, const std::vector<std::string>& group) {
+    for (std::size_t i = 1; i < group.size(); ++i) {
+        const std::string& copy = group[i];
+        std::string problem;
+        for (const char* key : kSchematicLists) {
+            if (!doc.contains(key) || !doc[key].is_array()) continue;
+            std::set<std::string> lead_uuids, copy_uuids;
+            for (const auto& object : doc[key]) {
+                if (!object.is_object()) continue;
+                const std::string holder = plan.holder(string_at(object, "sheet"));
+                if (holder == group[0] && object.contains("kicad_original"))
+                    lead_uuids.insert(string_at(object, "uuid"));
+                if (holder != copy) continue;
+                copy_uuids.insert(string_at(object, "uuid"));
+                const json original = instance_content(object);
+                if (original.is_null()) problem = "a new " + std::string(key) + " entry";
+                else if (edited_content(object) != original)
+                    problem = std::string(key) + " " + string_at(object, "id") + " was edited";
+            }
+            for (const auto& uuid : lead_uuids)
+                if (!copy_uuids.count(uuid)) problem = "an entry of " + std::string(key) + " was deleted";
+            if (!problem.empty()) break;
+        }
+        if (problem.empty()) continue;
+        const auto name = [&](const std::string& id) {
+            return string_at(*plan.sheets.at(id), "name", id) + " (" + id + ")";
+        };
+        throw std::runtime_error(
+            "Sheet " + name(copy) + " is another instance of " + plan.file.at(copy) +
+            ", which is saved from its first instance " + name(group[0]) + ": " + problem +
+            ". Edit the first instance; instances differ only in references and units.");
+    }
+}
+
+std::string write_sheet_file(const json& doc, const SheetPlan& plan, std::size_t index) {
+    const std::vector<std::string>& group = plan.groups[index];
+    const std::string& lead = group[0];
+    const bool root_file = index == 0;
+    const json meta = root_file ? doc["kicad"]
+        : plan.sheets.at(lead)->value("kicad", json::object());
+    const std::string file_uuid = string_at(meta, "uuid");
+    if (file_uuid.empty())
         throw std::runtime_error("KiCad document has unassigned UUIDs; call assign_uuids first");
-    const bool imported = doc["kicad"].contains("version") &&
-                          doc["kicad"]["version"].is_number() && doc["kicad"]["version"] != 0;
+    const bool imported = meta.contains("version") && meta["version"].is_number() && meta["version"] != 0;
     json root = json::array({"kicad_sch", json::array({"version", 20260306}),
         json::array({"generator", "chudware"}), json::array({"generator_version", "10.0"}),
-        json::array({"uuid", doc["kicad"]["uuid"]})});
-    json extra = root_extra(doc);
-    write_title(extra, doc);
-    bool sheet_instances = false;
-    for (const auto& node : extra) if (node_tag(node) == "sheet_instances") sheet_instances = true;
-    if (!sheet_instances && !imported)
-        extra.push_back(json::array({"sheet_instances", json::array({"path", "/", json::array({"page", "1"})})}));
+        json::array({"uuid", file_uuid})});
+    json extra = meta.contains("extra") && meta["extra"].is_array() ? meta["extra"] : json::array();
+    if (root_file) {
+        write_title(extra, doc);
+        bool sheet_instances = false;
+        for (const auto& node : extra) if (node_tag(node) == "sheet_instances") sheet_instances = true;
+        if (!sheet_instances && !imported)
+            extra.push_back(json::array({"sheet_instances", json::array({"path", "/", json::array({"page", "1"})})}));
+    }
     for (const auto& node : extra) root.push_back(node);
+    const auto in_file = [&](const json& object) {
+        return object.is_object() && plan.holder(string_at(object, "sheet")) == lead;
+    };
     json libs = json::array({"lib_symbols"});
     std::map<std::string, json> definitions;
-    if (doc["kicad"].contains("lib_symbols") && doc["kicad"]["lib_symbols"].is_object())
-        for (const auto& [id, node] : doc["kicad"]["lib_symbols"].items())
+    if (meta.contains("lib_symbols") && meta["lib_symbols"].is_object())
+        for (const auto& [id, node] : meta["lib_symbols"].items())
             if (node.is_array()) definitions[id] = node;
     for (const char* key : {"symbols", "power"}) {
         if (!doc.contains(key) || !doc[key].is_array()) continue;
         for (const auto& object : doc[key]) {
+            if (!in_file(object)) continue;
             const std::string id = std::string(key) == "power" ? power_libid(object) : string_at(object, "libid");
             if (id.empty() || definitions.count(id)) continue;
             const json* cached = doc.contains("lib_cache") && doc["lib_cache"].is_object() &&
@@ -1215,11 +1446,18 @@ std::string write_kicad_sch(const json& doc) {
     }
     for (const auto& [id, node] : definitions) libs.push_back(node);
     root.push_back(std::move(libs));
-    for (const std::string category : {"symbols", "power", "wires", "buses", "bus_entries",
-                                       "junctions", "no_connect", "labels", "texts", "graphics", "sheet_symbols"}) {
+    // The other instances' symbols by uuid, for their references.
+    std::vector<std::map<std::string, const json*>> copies(group.size());
+    for (const char* key : {"symbols", "power"})
+        if (doc.contains(key) && doc[key].is_array())
+            for (const auto& object : doc[key])
+                for (std::size_t i = 1; i < group.size(); ++i)
+                    if (object.is_object() && plan.holder(string_at(object, "sheet")) == group[i])
+                        copies[i][string_at(object, "uuid")] = &object;
+    for (const std::string category : kSchematicLists) {
         if (!doc.contains(category) || !doc[category].is_array()) continue;
         for (const auto& object : doc[category]) {
-            if (!object.is_object()) continue;
+            if (!in_file(object)) continue;
             if ((category == "wires" || category == "buses") && object.contains("pts") &&
                 object["pts"].is_array() && object["pts"].size() > 2 &&
                 (!object.contains("kicad_extra") || changed(object, "pts"))) {
@@ -1235,12 +1473,57 @@ std::string write_kicad_sch(const json& doc) {
                         segment.erase("kicad_tag");
                         segment.erase("kicad_original");
                     }
-                    root.push_back(schematic_object(segment, category, doc));
+                    root.push_back(schematic_object(segment, category, plan));
                 }
-            } else root.push_back(schematic_object(object, category, doc));
+                continue;
+            }
+            json node = schematic_object(object, category, plan);
+            if (category == "symbols" || category == "power")
+                for (std::size_t i = 1; i < group.size(); ++i) {
+                    const auto copy = copies[i].find(string_at(object, "uuid"));
+                    if (copy == copies[i].end()) continue;
+                    set_instance(node, plan.path.at(group[i]),
+                                 string_at(*copy->second, "ref", category == "power" ? "#PWR?" : "U?"),
+                                 copy->second->value("unit", json(1)));
+                }
+            root.push_back(std::move(node));
         }
     }
     return serialize(root);
+}
+
+}  // namespace
+
+std::vector<SheetFile> write_kicad_sch_files(const json& doc) {
+    if (!schema::is_schematic(doc)) throw std::runtime_error("Expected aicad.sch/1 document");
+    if (!doc.contains("kicad") || !doc["kicad"].is_object() || string_at(doc["kicad"], "uuid").empty())
+        throw std::runtime_error("KiCad document has unassigned UUIDs; call assign_uuids first");
+    const SheetPlan plan = sheet_plan(doc);
+    std::vector<SheetFile> files;
+    for (std::size_t i = 0; i < plan.groups.size(); ++i) {
+        const std::vector<std::string>& group = plan.groups[i];
+        if (i > 0) {
+            if (!sheet_written(doc, plan, group)) continue;
+            check_instances(doc, plan, group);
+        }
+        files.push_back({plan.file.at(group[0]), write_sheet_file(doc, plan, i)});
+    }
+    return files;
+}
+
+std::vector<std::string> schematic_sheet_files(const json& doc) {
+    std::vector<std::string> files;
+    if (!schema::is_schematic(doc)) return files;
+    const SheetPlan plan = sheet_plan(doc);
+    for (std::size_t i = 1; i < plan.groups.size(); ++i) files.push_back(plan.file.at(plan.groups[i][0]));
+    return files;
+}
+
+std::string write_kicad_sch(const json& doc) {
+    if (!schema::is_schematic(doc)) throw std::runtime_error("Expected aicad.sch/1 document");
+    if (!doc.contains("kicad") || !doc["kicad"].is_object() || string_at(doc["kicad"], "uuid").empty())
+        throw std::runtime_error("KiCad document has unassigned UUIDs; call assign_uuids first");
+    return write_sheet_file(doc, sheet_plan(doc), 0);
 }
 
 std::string write_kicad_pcb(const json& doc) {

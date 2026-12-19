@@ -1153,46 +1153,81 @@ json footprint_def(const json& node, const std::string& fpid) {
 // formats.py::import_kicad_sch
 // ---------------------------------------------------------------------------
 
-json import_kicad_sch(const std::string& source) {
-    std::string text, src_name;
-    if (raw_sexpr(source)) {
-        text = source;
-        src_name = "inline";
-    } else {
-        text = read_text(source);
-        src_name = path_stem(source);
-    }
+namespace {
 
+// A symbol's reference and unit on one sheet instance: KiCad keeps them per hierarchical
+// path in (instances (project ... (path "/root/sheet" (reference ..) (unit ..))))
+// and the Reference property holds only one of them.
+void instance_reference(const json& symbol, const std::string& instance_path,
+                        std::string& ref, long long& unit) {
+    const json* instances = find(symbol, "instances");
+    if (!instances) return;
+    for (const json* project : findall(*instances, "project"))
+        for (const json* path : findall(*project, "path")) {
+            if (path->size() < 2 || jstr((*path)[1]) != instance_path) continue;
+            if (const json* reference = find(*path, "reference");
+                reference && reference->size() > 1)
+                ref = jstr((*reference)[1]);
+            if (const json* value = find(*path, "unit"); value && value->size() > 1)
+                unit = static_cast<long long>(f64((*value)[1]));
+            return;
+        }
+}
+
+struct ChildSheet {
+    std::string id, file, instance_path;
+};
+
+// One hierarchical import: the native document and the counters every sheet shares.
+struct SchImport {
+    json doc;
+    json lib_cache = json::object();
+    int sym_counter = 0, wire_counter = 0, junction_counter = 0, label_counter = 0,
+        power_counter = 0, nc_counter = 0, bus_counter = 0, bus_entry_counter = 0,
+        text_counter = 0, graphic_counter = 0, child_sheet_counter = 0;
+    std::map<std::string, int> unsupported;
+    std::map<std::string, json> bus_aliases;
+    std::filesystem::path root_dir;  // empty for inline text: sub-sheets are not loaded
+    const SheetTexts* texts = nullptr;
+    std::vector<std::string> open_files;  // the files being read, root first, to stop cycles
+    std::vector<std::string> warnings;
+};
+
+json parse_schematic_tree(const std::string& text) {
     json tree = sexpr_parse(text);
     if (tag(tree) != "kicad_sch")
         throw std::runtime_error("Expected kicad_sch root, got '" + tag(tree) + "'");
     if (const json* version = find(tree, "version"); version && version->size() > 1 &&
         (*version)[1].is_number() && f64((*version)[1]) < 20260306)
         upgrade_schematic_sentinels(tree);
+    return tree;
+}
 
-    json doc = schema::new_schematic(src_name);
-    doc["bus_entries"] = json::array();
-    doc["texts"] = json::array();
-    doc["title_block"] = json{{"title", ""}, {"company", ""}, {"rev", ""},
-                              {"date", ""}, {"comment1", ""}, {"comment2", ""},
-                              {"comment3", ""}, {"comment4", ""}, {"paper", "A4"}};
-    doc["kicad"] = root_metadata(tree);
-    doc["kicad"]["lib_symbols"] = json::object();
-
-    json lib_cache = json::object();
-    int sym_counter = 0, wire_counter = 0, junction_counter = 0, label_counter = 0,
-        power_counter = 0, nc_counter = 0, bus_counter = 0, bus_entry_counter = 0,
-        text_counter = 0, graphic_counter = 0, child_sheet_counter = 0;
-    const std::string sheet_id = "sh1";
-    std::map<std::string, int> unsupported;
-    std::map<std::string, json> bus_aliases;
+// Import the content of one schematic file onto `sheet_id`. `meta` receives the file's
+// own KiCad nodes (lib_symbols, extra). Sub-sheet files load after this file's nodes, each
+// relative to this file's folder `file` (a path relative to the root file's folder).
+void import_sheet(SchImport& st, const json& tree, const std::string& sheet_id,
+                  const std::string& instance_path, const std::string& file, json& meta) {
+    json& doc = st.doc;
+    json& lib_cache = st.lib_cache;
+    int &sym_counter = st.sym_counter, &wire_counter = st.wire_counter,
+        &junction_counter = st.junction_counter, &label_counter = st.label_counter,
+        &power_counter = st.power_counter, &nc_counter = st.nc_counter,
+        &bus_counter = st.bus_counter, &bus_entry_counter = st.bus_entry_counter,
+        &text_counter = st.text_counter, &graphic_counter = st.graphic_counter,
+        &child_sheet_counter = st.child_sheet_counter;
+    std::map<std::string, int>& unsupported = st.unsupported;
+    std::map<std::string, json>& bus_aliases = st.bus_aliases;
+    std::vector<ChildSheet> children;
+    meta["lib_symbols"] = json::object();
+    if (!meta.contains("extra")) meta["extra"] = json::array();
 
     if (const json* lib_syms = find(tree, "lib_symbols")) {
         for (std::size_t i = 1; i < lib_syms->size(); ++i) {
             const json& child = (*lib_syms)[i];
             if (!child.is_array() || tag(child) != "symbol") continue;
             const std::string sym_name_raw = child.size() > 1 ? jstr(child[1]) : "";
-            if (!sym_name_raw.empty()) doc["kicad"]["lib_symbols"][sym_name_raw] = child;
+            if (!sym_name_raw.empty()) meta["lib_symbols"][sym_name_raw] = child;
             if (is_unit_name(sym_name_raw)) continue;
             const std::size_t colon = sym_name_raw.find(':');
             const std::string lib_nm =
@@ -1202,27 +1237,8 @@ json import_kicad_sch(const std::string& source) {
             json patched = child;
             patched[1] = raw_nm;
             const json sdef = parse_symbol(patched, lib_nm);
-            if (!sdef.is_null()) lib_cache[sdef["libid"].get<std::string>()] = sdef;
-        }
-    }
-    doc["lib_cache"] = lib_cache;
-
-    if (const json* paper = find(tree, "paper"); paper && paper->size() > 1)
-        doc["title_block"]["paper"] = jstr((*paper)[1]);
-    if (const json* title = find(tree, "title_block")) {
-        const auto assign = [&](const char* source_key, const char* dest_key) {
-            if (const json* n = find(*title, source_key); n && n->size() > 1)
-                doc["title_block"][dest_key] = jstr((*n)[1]);
-        };
-        assign("title", "title");
-        assign("company", "company");
-        assign("rev", "rev");
-        assign("date", "date");
-        for (const json* comment : findall(*title, "comment")) {
-            if (comment->size() < 3) continue;
-            const int number = static_cast<int>(f64((*comment)[1]));
-            if (number >= 1 && number <= 4)
-                doc["title_block"]["comment" + std::to_string(number)] = jstr((*comment)[2]);
+            if (!sdef.is_null() && !lib_cache.contains(sdef["libid"].get<std::string>()))
+                lib_cache[sdef["libid"].get<std::string>()] = sdef;
         }
     }
 
@@ -1275,7 +1291,8 @@ json import_kicad_sch(const std::string& source) {
                 return props.contains(key) ? props[key].get<std::string>()
                                            : std::string(dflt);
             };
-            const std::string ref = get_prop("Reference", "U?");
+            std::string ref = get_prop("Reference", "U?");
+            instance_reference(child, instance_path, ref, unit);
             const std::string value = get_prop("Value", "");
             const std::string footprint = get_prop("Footprint", "");
             const std::string datasheet = get_prop("Datasheet", "");
@@ -1301,7 +1318,15 @@ json import_kicad_sch(const std::string& source) {
             }
 
             const json pos = json::array({round6(x), round6(y)});
-            if (starts_with(lib_id, "power:") || starts_with(ref, "#PWR")) {
+            // A project library's power symbol (+12V in complex_hierarchy) is a global
+            // power port too. A KiCad 9 (power local) symbol names a sheet-local net, which
+            // the native model has no port for, so it stays a symbol.
+            bool library_power = false;
+            if (meta["lib_symbols"].contains(lib_id)) {
+                const json* flag = find(meta["lib_symbols"][lib_id], "power");
+                library_power = flag && !(flag->size() > 1 && jstr((*flag)[1]) == "local");
+            }
+            if (starts_with(lib_id, "power:") || starts_with(ref, "#PWR") || library_power) {
                 const std::string symbol = lib_id.find(':') != std::string::npos
                                                ? lib_id.substr(lib_id.find(':') + 1)
                                                : lib_id;
@@ -1486,6 +1511,9 @@ json import_kicad_sch(const std::string& source) {
                                {"size", size}, {"pins", pins}, {"fields", sheet_fields}};
             doc["sheets"].push_back(std::move(sheet_object));
             doc["sheet_symbols"].push_back(std::move(symbol_object));
+            const std::string file = prop("Sheetfile", "");
+            if (!file.empty())
+                children.push_back(ChildSheet{child_id, file, instance_path + "/" + sheet_uuid});
         } else if (!kMetadataNodes.count(ct)) {
             ++unsupported[ct.empty() ? "<malformed>" : ct];
         }
@@ -1520,8 +1548,111 @@ json import_kicad_sch(const std::string& source) {
         }
         if (!represented && ct != "version" && ct != "generator" &&
             ct != "generator_version" && ct != "uuid" && ct != "lib_symbols")
-            doc["kicad"]["extra"].push_back(child);
+            meta["extra"].push_back(child);
     }
+
+    for (const ChildSheet& sheet : children) {
+        const std::filesystem::path relative =
+            (std::filesystem::u8path(file).parent_path() / std::filesystem::u8path(sheet.file))
+                .lexically_normal();
+        const std::string key = relative.generic_u8string();
+        const auto unread = [&](const std::string& warning) {
+            if (!warning.empty()) st.warnings.push_back(warning + ": " + key);
+            for (json& item : doc["sheets"])
+                if (item.value("id", std::string()) == sheet.id) item["kicad_missing"] = true;
+        };
+        if (std::find(st.open_files.begin(), st.open_files.end(), key) != st.open_files.end()) {
+            unread("kicad_sheet_cycle");
+            continue;
+        }
+        std::string text;
+        if (st.texts && st.texts->count(key)) {
+            text = st.texts->at(key);
+        } else if (!st.root_dir.empty()) {
+            const std::filesystem::path path = st.root_dir / relative;
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(path, ec)) {
+                unread("kicad_missing_sheet");
+                continue;
+            }
+            text = read_text(path.u8string());
+        } else {
+            unread("");  // inline text has no folder to read sub-sheets from
+            continue;
+        }
+        json child_tree;
+        try {
+            child_tree = parse_schematic_tree(text);
+        } catch (const std::exception& exc) {
+            throw std::runtime_error("sub-sheet '" + key + "': " + exc.what());
+        }
+        json child_meta = root_metadata(child_tree);
+        st.open_files.push_back(key);
+        import_sheet(st, child_tree, sheet.id, sheet.instance_path, key, child_meta);
+        st.open_files.pop_back();
+        for (json& item : doc["sheets"])
+            if (item.value("id", std::string()) == sheet.id) item["kicad"] = std::move(child_meta);
+    }
+}
+
+}  // namespace
+
+json import_kicad_sch(const std::string& source, const SheetTexts* sheet_texts) {
+    SchImport st;
+    std::string text, src_name;
+    if (raw_sexpr(source)) {
+        text = source;
+        src_name = "inline";
+    } else {
+        text = read_text(source);
+        src_name = path_stem(source);
+        st.root_dir = std::filesystem::u8path(source).parent_path();
+        if (st.root_dir.empty()) st.root_dir = ".";
+    }
+    st.texts = sheet_texts;
+
+    const json tree = parse_schematic_tree(text);
+    st.doc = schema::new_schematic(src_name);
+    json& doc = st.doc;
+    doc["bus_entries"] = json::array();
+    doc["texts"] = json::array();
+    doc["title_block"] = json{{"title", ""}, {"company", ""}, {"rev", ""},
+                              {"date", ""}, {"comment1", ""}, {"comment2", ""},
+                              {"comment3", ""}, {"comment4", ""}, {"paper", "A4"}};
+    doc["kicad"] = root_metadata(tree);
+
+    if (const json* paper = find(tree, "paper"); paper && paper->size() > 1)
+        doc["title_block"]["paper"] = jstr((*paper)[1]);
+    if (const json* title = find(tree, "title_block")) {
+        const auto assign = [&](const char* source_key, const char* dest_key) {
+            if (const json* n = find(*title, source_key); n && n->size() > 1)
+                doc["title_block"][dest_key] = jstr((*n)[1]);
+        };
+        assign("title", "title");
+        assign("company", "company");
+        assign("rev", "rev");
+        assign("date", "date");
+        for (const json* comment : findall(*title, "comment")) {
+            if (comment->size() < 3) continue;
+            const int number = static_cast<int>(f64((*comment)[1]));
+            if (number >= 1 && number <= 4)
+                doc["title_block"]["comment" + std::to_string(number)] = jstr((*comment)[2]);
+        }
+    }
+
+    static const std::vector<std::string> object_lists{
+        "symbols", "power", "wires", "buses", "bus_entries", "junctions",
+        "no_connect", "labels", "texts", "graphics", "sheet_symbols"};
+    const std::string root_uuid = doc["kicad"].value("uuid", std::string());
+    st.open_files.push_back(std::filesystem::u8path(source).filename().generic_u8string());
+    {
+        json meta = std::move(doc["kicad"]);
+        import_sheet(st, tree, "sh1", "/" + root_uuid, "", meta);
+        doc["kicad"] = std::move(meta);
+    }
+    json& lib_cache = st.lib_cache;
+    const std::map<std::string, int>& unsupported = st.unsupported;
+    const std::map<std::string, json>& bus_aliases = st.bus_aliases;
 
     for (json& bus : doc["buses"]) {
         for (const json& label : doc["labels"]) {
@@ -1549,14 +1680,14 @@ json import_kicad_sch(const std::string& source) {
     }
 
     doc["warnings"] = json::array();
+    for (const std::string& warning : st.warnings) doc["warnings"].push_back(warning);
     for (const auto& [kind, count] : unsupported)
         doc["warnings"].push_back("kicad_unsupported_node: " + kind + " (x" +
                                   std::to_string(count) + ")");
     doc["lib_cache"] = lib_cache;
     for (const auto& key : object_lists) snapshot_objects(doc[key]);
-    return doc;
+    return std::move(st.doc);
 }
-
 
 nlohmann::json parse_kicad_sym_library(const std::string& text) {
     const json tree = sexpr_parse(text);

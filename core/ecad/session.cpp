@@ -84,6 +84,7 @@ struct Session {
     long revision = 0;
     std::string path;
     FileStamp stamp;
+    std::map<std::string, FileStamp> sheet_stamps;  // sub-sheet files, relative to `path`
     FileStamp project_stamp;
     FileStamp rules_stamp;
     json project_document = nullptr;
@@ -711,6 +712,22 @@ json import_file(const fs::path& path, kicad::BoardUpgrade* upgrade = nullptr) {
     }
 }
 
+// The stamps of a schematic's sub-sheet files beside its root file `path`.
+std::map<std::string, FileStamp> sheet_stamps(const fs::path& path, const json& doc) {
+    std::map<std::string, FileStamp> stamps;
+    for (const std::string& file : kicad::schematic_sheet_files(doc))
+        stamps[file] = file_stamp(path.parent_path() / fs::u8path(file));
+    return stamps;
+}
+
+bool sheets_changed(const Session& s) {
+    if (s.path.empty() || s.sheet_stamps.empty()) return false;
+    const fs::path root = fs::u8path(s.path).parent_path();
+    for (const auto& [file, stamp] : s.sheet_stamps)
+        if (file_stamp(root / fs::u8path(file)) != stamp) return true;
+    return false;
+}
+
 json save_locked(Session& s, const std::string& path, const json& recovery,
                  bool require_missing = false);
 
@@ -816,6 +833,7 @@ json reload_locked(Session& s) {
     const FileStamp after = file_stamp(path);
     if (before != after)
         throw OpError("external_change", "ECAD file changed while reloading", {{"path", s.path}});
+    std::map<std::string, FileStamp> sheets = sheet_stamps(path, doc);
     if (schema::doc_kind(doc) != schema::doc_kind(s.doc))
         throw OpError("invalid_op", "reloaded document kind does not match session");
     ProjectSnapshot project = read_project(path);
@@ -823,6 +841,7 @@ json reload_locked(Session& s) {
     doc["id"] = s.doc_id;
     s.doc = std::move(doc);
     s.stamp = after;
+    s.sheet_stamps = std::move(sheets);
     s.project_stamp = project.stamp;
     s.rules_stamp = project.rules_stamp;
     s.project_document = project.stamp.exists ? std::move(project.data) : json(nullptr);
@@ -950,7 +969,7 @@ json ecad_tree(const std::string& doc_id, int known_revision) {
     const bool project_changed = !s.path.empty() &&
         (file_stamp(companion_project(fs::u8path(s.path))) != s.project_stamp ||
          file_stamp(companion_rules(fs::u8path(s.path))) != s.rules_stamp);
-    const bool changed = !s.path.empty() && (current != s.stamp || project_changed);
+    const bool changed = !s.path.empty() && (current != s.stamp || project_changed || sheets_changed(s));
     if (changed && current.exists && !s.dirty) reload_locked(s);
     json resp = {{"revision", s.revision}, {"kind", schema::doc_kind(s.doc)}, {"path", s.path},
                  {"file_changed", changed}, {"kicad_locked", kicad_locked(fs::u8path(s.path))},
@@ -1305,8 +1324,53 @@ json save_locked(Session& s, const std::string& path, const json& recovery, bool
     kicad_libs::set_project_dir(fs::absolute(library_doc).parent_path().u8string());
     json document = s.doc;
     kicad::assign_uuids(document);
-    const std::string bytes = board ? kicad::write_kicad_pcb(document)
-                                    : kicad::write_kicad_sch(document);
+    std::vector<kicad::SheetFile> sheet_files;
+    std::string bytes;
+    if (board) {
+        bytes = kicad::write_kicad_pcb(document);
+    } else {
+        try {
+            sheet_files = kicad::write_kicad_sch_files(document);
+        } catch (const std::runtime_error& exc) {
+            throw OpError("invalid_op", std::string("ecad_save: ") + exc.what(), {{"path", target}});
+        }
+        bytes = std::move(sheet_files.front().text);
+        sheet_files.erase(sheet_files.begin());
+    }
+    // Sub-sheet files beside the root: write only those whose bytes change, never over a
+    // file this session did not read, and before the root so the root never names a
+    // sheet that is not on disk yet. A recovery snapshot keeps them in its metadata.
+    struct SheetWrite {
+        fs::path path;
+        const std::string* text;
+        FileStamp before;
+    };
+    std::vector<SheetWrite> sheet_writes;
+    if (!snapshot) {
+        for (const kicad::SheetFile& file : sheet_files) {
+            const fs::path sheet_path = target_path.parent_path() / fs::u8path(file.path);
+            if (same_path(sheet_path, target_path))
+                throw OpError("invalid_op", "ecad_save: a sub-sheet names the root file",
+                              {{"path", sheet_path.u8string()}});
+            const FileStamp before = file_stamp(sheet_path);
+            if (before.exists && before.size == file.text.size() &&
+                before.hash == content_hash(file.text))
+                continue;
+            const auto known = s.sheet_stamps.find(file.path);
+            const bool bound_file = !s.path.empty() &&
+                same_path(sheet_path, bound_path.parent_path() / fs::u8path(file.path));
+            if (before.exists && !(bound_file && known != s.sheet_stamps.end() && known->second == before))
+                throw OpError(same_target && known != s.sheet_stamps.end() ? "external_change" : "io_error",
+                              same_target && known != s.sheet_stamps.end()
+                                  ? "KiCad sub-sheet changed outside this session"
+                                  : "ecad_save: sub-sheet file already exists",
+                              {{"path", sheet_path.u8string()}});
+            if (kicad_locked(sheet_path))
+                throw OpError("kicad_locked", "KiCad has a sub-sheet file open",
+                              {{"path", sheet_path.u8string()}});
+            sheet_writes.push_back({sheet_path, &file.text, before});
+        }
+    }
     ProjectSnapshot target_project;
     json settings;
     json merged_project;
@@ -1385,6 +1449,17 @@ json save_locked(Session& s, const std::string& path, const json& recovery, bool
             }
         }
     }
+    check();
+    for (const SheetWrite& write : sheet_writes) {
+        atomic_write(write.path, *write.text, [&]() {
+            if (kicad_locked(write.path))
+                throw OpError("kicad_locked", "KiCad has a sub-sheet file open",
+                              {{"path", write.path.u8string()}});
+            if (file_stamp(write.path) != write.before)
+                throw OpError("external_change", "KiCad sub-sheet changed while saving",
+                              {{"path", write.path.u8string()}});
+        });
+    }
     atomic_write(target_path, bytes, check, require_new, require_new);
     const FileStamp written = file_stamp(target_path);
     if (!written.exists || written.size != bytes.size() || written.hash != content_hash(bytes))
@@ -1406,6 +1481,13 @@ json save_locked(Session& s, const std::string& path, const json& recovery, bool
         metadata["project_baseline"] = stamp_json(s.project_stamp);
         metadata["rules_baseline"] = stamp_json(s.rules_stamp);
         metadata["project_document"] = s.project_document;
+        if (!sheet_files.empty()) {
+            metadata["sheet_files"] = json::object();
+            for (const kicad::SheetFile& file : sheet_files) metadata["sheet_files"][file.path] = file.text;
+            metadata["sheet_baselines"] = json::object();
+            for (const auto& [file, stamp] : s.sheet_stamps)
+                metadata["sheet_baselines"][file] = stamp_json(stamp);
+        }
         if (s.rules_stamp.exists) metadata["custom_rules"] = s.custom_rules;
         if (board) {
             metadata["board_settings"] = board_settings(document);
@@ -1418,6 +1500,7 @@ json save_locked(Session& s, const std::string& path, const json& recovery, bool
         s.path = target;
         s.stamp = written;
         s.doc = std::move(document);
+        s.sheet_stamps = board ? std::map<std::string, FileStamp>{} : sheet_stamps(target_path, s.doc);
         s.dirty = true;
         if (bound_schematic) {
             // Saving a schematic does not write project settings or rules.
@@ -1547,6 +1630,18 @@ json ecad_open(const std::string& path) {
         load_warnings.push_back("Pad directions saved by an older Chudware were corrected; save the "
                                 "board so its file has them too.");
     const bool recovered = metadata.is_object() && metadata.value("human_dirty", false);
+    if (recovered && metadata.contains("sheet_files") && metadata["sheet_files"].is_object()) {
+        // The snapshot's sub-sheets are in its metadata, not beside it.
+        kicad::SheetTexts texts;
+        for (const auto& [file, text] : metadata["sheet_files"].items())
+            if (text.is_string()) texts[file] = text.get<std::string>();
+        try {
+            doc = kicad::import_kicad_sch(input.u8string(), &texts);
+        } catch (const std::exception& exc) {
+            throw OpError("io_error", std::string("import_kicad_sch failed for '") + path + "': " +
+                          exc.what(), {{"path", path}});
+        }
+    }
     ProjectSnapshot project;
     if (recovered && schema::is_board(doc) && metadata.contains("board_settings"))
         restore_board_settings(doc, metadata["board_settings"]);
@@ -1572,6 +1667,9 @@ json ecad_open(const std::string& path) {
             s.stamp = stamp_from_json(metadata.value("baseline", json::object()));
             s.project_stamp = stamp_from_json(metadata.value("project_baseline", json::object()));
             s.rules_stamp = stamp_from_json(metadata.value("rules_baseline", json::object()));
+            if (metadata.contains("sheet_baselines") && metadata["sheet_baselines"].is_object())
+                for (const auto& [file, stamp] : metadata["sheet_baselines"].items())
+                    s.sheet_stamps[file] = stamp_from_json(stamp);
             if (metadata.contains("project_document") && metadata["project_document"].is_object())
                 s.project_document = metadata["project_document"];
             if (metadata.contains("custom_rules") && metadata["custom_rules"].is_string())
@@ -1588,6 +1686,7 @@ json ecad_open(const std::string& path) {
     } else if (kicad_file) {
         s.path = path;
         s.stamp = stamp;
+        s.sheet_stamps = sheet_stamps(input, s.doc);
         s.project_stamp = project.stamp;
         s.rules_stamp = project.rules_stamp;
         s.project_document = project.stamp.exists ? std::move(project.data) : json(nullptr);

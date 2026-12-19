@@ -511,6 +511,8 @@ add_test(NAME kicad_import COMMAND test_kicad_import)
 add_executable(test_kicad_roundtrip tests/test_kicad_roundtrip.cpp)
 target_include_directories(test_kicad_roundtrip PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_kicad_roundtrip PRIVATE chudware_ecad)
+target_compile_definitions(test_kicad_roundtrip PRIVATE
+  CHUDWARE_ECAD_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/fixtures/ecad")
 set_target_properties(test_kicad_roundtrip PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME kicad_roundtrip COMMAND test_kicad_roundtrip)
