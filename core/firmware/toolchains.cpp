@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <sstream>
 
+#include "firmware/rp2.h"
 #include "firmware/subprocess.h"
 
 namespace chudware::firmware {
@@ -97,6 +98,27 @@ BuildResult run_build(const std::vector<std::string>& cmd, const fs::path& cwd,
     return r;
 }
 
+// `cmake <configure>` then `cmake --build <build_dir>`; artifacts are the caller's to find.
+// A failed configure comes back with cmd == configure.
+BuildResult configure_and_build(const std::vector<std::string>& configure, const fs::path& root,
+                                const fs::path& build_dir, double timeout_s,
+                                std::chrono::steady_clock::time_point t0) {
+    RunResult conf = run_capture(configure, root.string(), timeout_s);
+    std::string combined = conf.stdout_text + conf.stderr_text;
+    if (conf.not_found || conf.timed_out || conf.returncode != 0) {
+        BuildResult r;
+        r.success = false;
+        r.returncode = conf.returncode;
+        r.cmd = configure;
+        r.stderr_text = cap(combined);
+        r.warnings = parse_warnings(combined);
+        r.ms = elapsed_ms(t0);
+        return r;
+    }
+    std::vector<std::string> build = {"cmake", "--build", build_dir.string()};
+    return run_build(build, root, timeout_s, t0, combined);
+}
+
 BuildResult build_cmake(const Project& project, double timeout_s) {
     auto t0 = std::chrono::steady_clock::now();
     fs::path root = project.root_dir();
@@ -115,24 +137,84 @@ BuildResult build_cmake(const Project& project, double timeout_s) {
     if (fs::is_regular_file(tc_file, ec))
         configure.push_back("-DCMAKE_TOOLCHAIN_FILE=" + tc_file.string());
 
-    RunResult conf = run_capture(configure, root.string(), timeout_s);
-    std::string combined = conf.stdout_text + conf.stderr_text;
-    if (conf.not_found || conf.timed_out || conf.returncode != 0) {
-        BuildResult r;
-        r.success = false;
-        r.returncode = conf.returncode;
-        r.cmd = configure;
-        r.stderr_text = cap(combined);
-        r.warnings = parse_warnings(combined);
-        r.ms = elapsed_ms(t0);
-        return r;
-    }
-
-    std::vector<std::string> build = {"cmake", "--build", build_dir.string()};
-    BuildResult r = run_build(build, root, timeout_s, t0, combined);
+    BuildResult r = configure_and_build(configure, root, build_dir, timeout_s, t0);
+    if (r.cmd == configure) return r;  // the configure step failed
     r.elf_path = first_glob(build_dir, {".elf", ".bin", ".hex"});
     r.map_path = first_glob(build_dir, {".map"});
     r.success = (r.returncode == 0 && r.elf_path.has_value());
+    return r;
+}
+
+// RP2040 / RP2350 with the Raspberry Pi Pico SDK (contract §14). The SDK brings its own
+// arm-none-eabi toolchain file; picotool turns the ELF into the UF2.
+BuildResult build_pico(const Project& project, double timeout_s) {
+    auto t0 = std::chrono::steady_clock::now();
+    fs::path root = project.root_dir();
+    fs::path build_dir = project.build_path();
+    if (!rp2_board(project.mcu_family)) {
+        BuildResult r = not_found("pico-sdk", {"cmake"}, t0);
+        r.stderr_text = "invalid_project: mcu_family '" + project.mcu_family +
+                        "' is not an RP2 board (pico, pico_w, pico2, pico2_w, rp2350b, rp2040, rp2350)";
+        return r;
+    }
+    if (which("cmake").empty()) return not_found("cmake", {"cmake"}, t0);
+    if (which("arm-none-eabi-gcc").empty())
+        return not_found("arm-none-eabi-gcc", {"arm-none-eabi-gcc"}, t0);
+    if (which("arm-none-eabi-g++").empty())  // the SDK's toolchain file needs it
+        return not_found("arm-none-eabi-g++", {"arm-none-eabi-g++"}, t0);
+    const PicoSdk sdk = locate_pico_sdk();
+    if (sdk.sdk.empty()) {
+        BuildResult r = not_found("pico-sdk", {"cmake"}, t0);
+        r.stderr_text = "toolchain_not_found: the Raspberry Pi Pico SDK is not set up "
+                        "(Chudware's setup installs it; PICO_SDK_PATH can name a pico-sdk 2.x checkout)";
+        return r;
+    }
+
+    std::string generator = which("ninja").empty() ? "Unix Makefiles" : "Ninja";
+    std::vector<std::string> configure = {
+        "cmake", "-S", root.string(), "-B", build_dir.string(), "-G", generator,
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DPICO_SDK_PATH=" + sdk.sdk.generic_u8string(),
+    };
+    if (!sdk.tinyusb.empty())
+        configure.push_back("-DPICO_TINYUSB_PATH=" + sdk.tinyusb.generic_u8string());
+    if (!sdk.picotool_dir.empty())
+        configure.push_back("-Dpicotool_DIR=" + sdk.picotool_dir.generic_u8string());
+
+    BuildResult r = configure_and_build(configure, root, build_dir, timeout_s, t0);
+    r.artifacts = nlohmann::json::array();
+    // The project's own outputs sit at the top of the build folder; the SDK's boot stage 2
+    // ELF is further down and is not one of them.
+    std::vector<fs::path> elves;
+    std::error_code ec;
+    for (fs::directory_iterator it(build_dir, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == ".elf" && it->is_regular_file(ec)) elves.push_back(it->path());
+    std::sort(elves.begin(), elves.end());
+    if (r.returncode != 0 || elves.empty()) {
+        r.success = false;
+        return r;
+    }
+    const fs::path elf = elves.front();
+    fs::path stem = elf;
+    stem.replace_extension();
+    const std::pair<const char*, fs::path> outputs[] = {
+        {"elf", elf},
+        {"uf2", fs::path(stem).concat(".uf2")},
+        {"bin", fs::path(stem).concat(".bin")},
+        {"hex", fs::path(stem).concat(".hex")},
+        {"map", fs::path(elf).concat(".map")},
+    };
+    for (const auto& [kind, path] : outputs) {
+        if (!fs::is_regular_file(path, ec)) continue;
+        const auto bytes = fs::file_size(path, ec);
+        r.artifacts->push_back({{"kind", kind}, {"path", path.u8string()},
+                                {"bytes", ec ? nlohmann::json(nullptr) : nlohmann::json(bytes)}});
+    }
+    r.elf_path = elf.u8string();
+    if (fs::is_regular_file(outputs[1].second, ec)) r.uf2_path = outputs[1].second.u8string();
+    if (fs::is_regular_file(outputs[4].second, ec)) r.map_path = outputs[4].second.u8string();
+    if (!r.uf2_path)
+        r.warnings.push_back("warning: no UF2 image: picotool is missing, so only the ELF was built");
+    r.success = true;
     return r;
 }
 
@@ -175,7 +257,7 @@ BuildResult build_arduino(const Project& project, double timeout_s) {
 }  // namespace
 
 nlohmann::json BuildResult::to_dict() const {
-    return {
+    nlohmann::json out = {
         {"success", success},
         {"elf_path", elf_path ? nlohmann::json(*elf_path) : nlohmann::json(nullptr)},
         {"map_path", map_path ? nlohmann::json(*map_path) : nlohmann::json(nullptr)},
@@ -185,12 +267,18 @@ nlohmann::json BuildResult::to_dict() const {
         {"cmd", cmd},
         {"ms", std::round(ms * 100.0) / 100.0},
     };
+    if (artifacts) {
+        out["uf2_path"] = uf2_path ? nlohmann::json(*uf2_path) : nlohmann::json(nullptr);
+        out["artifacts"] = *artifacts;
+    }
+    return out;
 }
 
 BuildResult build(const Project& project, double timeout_s) {
     if (project.toolchain == "cmake") return build_cmake(project, timeout_s);
     if (project.toolchain == "espidf") return build_espidf(project, timeout_s);
     if (project.toolchain == "arduino") return build_arduino(project, timeout_s);
+    if (project.toolchain == "pico-sdk") return build_pico(project, timeout_s);
     // project.new_project validates the toolchain; a hand-edited sidecar is a
     // graceful toolchain_not_found rather than a crash.
     BuildResult r;

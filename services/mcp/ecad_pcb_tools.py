@@ -711,6 +711,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                        power_width: float = 0.4,
                        layers: Optional[Union[list, str]] = None,
                        skip_nets: Optional[Union[list, str]] = None,
+                       neckdown: bool = True,
                        dry_run: bool = False,
                        engine: str = "native",
                        passes: int = 100,
@@ -744,7 +745,13 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         tracks; signals cross it only in vias, and its pour nets stitch to it. The reply's
         ``plane_layers`` names them. ``layers=['F.Cu','B.Cu']`` routes on exactly the layers
         given instead. ``skip_nets=['VM', ...]`` leaves those nets unrouted (e.g. ones you
-        will serve with a pour or route by hand).
+        will serve with a pour or route by hand); a skipped pour net is not stitched either.
+        ``class_widths`` gives the track width each net class of its own was routed at.
+
+        A net-class track wider than a fine-pitch pad leaves the pad necked down to the pad's
+        width (or the board's minimum track width) and widens once clear of the neighbours.
+        ``neckdowns`` lists each such stub (net, layer, width, net_width, at, length) for the
+        DFM and current checks; ``neckdown=False`` keeps every track at its class width.
 
         ``time_budget_s`` (default 20) bounds the routing; when it runs out the call returns what
         was routed with ``timed_out: true``. Only one autoroute runs per board at a time: a
@@ -815,7 +822,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                     pitch=pitch, diff_pairs=diff_pairs, ripup_passes=ripup_passes,
                     min_clearance=min_clearance, doc_id=trial.doc_id,
                     clear_existing=clear_existing, time_budget_s=time_budget_s,
-                    power_width=power_width, layers=layers, skip_nets=skip_nets))
+                    power_width=power_width, layers=layers, skip_nets=skip_nets,
+                    neckdown=neckdown))
             finally:
                 if not reply.get("auto_backgrounded"):  # a running job still needs its copy
                     ecad_session.close_session(trial.doc_id)
@@ -830,6 +838,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         if pitch and pitch > 0:
             opts["pitch"] = float(pitch)
         opts["ripup_passes"] = max(0, int(ripup_passes))
+        opts["neckdown"] = bool(neckdown)
         opts["time_budget_s"] = min(600.0, max(1.0, float(time_budget_s or 20.0)))
         if power_width is not None and float(power_width) >= 0:
             opts["power_width"] = float(power_width)
@@ -996,6 +1005,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "drc_removed": report.get("drc_removed") or [],
             "skipped_nets": report.get("skipped") or [],
             "power_nets": report.get("power_nets", {}),
+            "neckdowns": report.get("neckdowns") or [],
+            "class_widths": report.get("class_widths") or {},
             "elapsed_s": report.get("elapsed_s"),
             "timed_out": timed_out,
             "diff_pair_stats": dp_stats,

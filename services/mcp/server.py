@@ -687,7 +687,7 @@ _FULL_INSTRUCTIONS = (
         "add_component/add_hose -> size_cylinder/size_pump/size_motor -> pump_drive_size "
         "(electric motor) -> hydraulic_simulate transient under a valve schedule -> bom, "
         "persisted per doc and reloaded with hydraulic_load — "
-        "cad_guide('hydraulic')), fw_* (firmware build/sim/flash — cad_guide('firmware')), "
+        "cad_guide('hydraulic')), fw_* (firmware build/sim/flash, RP2040/RP2350 via the Pico SDK — cad_guide('firmware')), "
         "struct_* (beam/frame analysis — cad_guide('structural')), "
         "code_check() (building-code compliance — cad_guide('code_compliance')).\n"
         "3D SKETCH + SKETCH PREVIEW: sketch3d_path_from_points (one-call routing path) -> "

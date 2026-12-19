@@ -18,6 +18,7 @@ const std::vector<std::pair<std::string, std::string>> kFamilyPatterns = {
     {R"(stm32f4)", "stm32f4"},
     {R"(stm32f1)", "stm32f1"},
     {R"(nrf52)", "nrf52"},
+    {R"(rp235|pico2)", "rp2350"},
     {R"(rp2040|pico)", "rp2040"},
     {R"(esp32)", "esp32"},
     {R"(cortex-m)", "cortex-m"},
@@ -58,6 +59,14 @@ nlohmann::json caps_table() {
         {"gpio_regmap", nullptr},
         {"notes", "Minimal local platform (stock Renode has no RP2040 model): Cortex-M0+ + PL011 "
                   "UART0/1 only. Bare-metal UART works; pico-sdk stdio / GPIO / other peripherals do not."},
+    };
+    t["rp2350"] = {
+        {"file", "cortex_m_generic.repl"}, {"emulation", "none"},
+        {"uart", false}, {"gpio", false}, {"gpio_observe", false},
+        {"adc", false}, {"i2c", false}, {"spi", false}, {"timers", false},
+        {"gpio_regmap", nullptr},
+        {"notes", "NO EMULATION — Renode has no RP2350 model. Build (pico-sdk: ELF + UF2) "
+                  "and flash only."},
     };
     t["esp32"] = {
         {"file", "esp32_stub.repl"}, {"emulation", "none"},

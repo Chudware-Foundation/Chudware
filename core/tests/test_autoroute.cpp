@@ -238,6 +238,37 @@ TEST_CASE("autoroute: a pour net is stitched to its pour, not routed pad to pad"
     CHECK(drc_errors(routed).empty());
 }
 
+TEST_CASE("autoroute: skip_nets leaves a pour net unstitched; sheet-path power names count") {
+    // #431: a skipped pour net still got stitch vias, and "/VM" (KiCad's name for VM on the
+    // root sheet) was not seen as a power net.
+    json b = chudware::ecad::schema::new_board("pour-skip");
+    b["outline"] = rect_outline(30.0, 20.0);
+    for (const char* n : {"/GND", "/VM"}) b["nets"].push_back(json{{"name", n}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("U1", 6.0, 10.0, json::array({smd_pad("g1", 0.0, -1.0, "/GND", 1.0, 1.0),
+                                         smd_pad("s1", 0.0, 1.5, "/VM", 1.0, 1.0)})),
+        fp("U2", 24.0, 10.0, json::array({smd_pad("g2", 0.0, -1.0, "/GND", 1.0, 1.0),
+                                          smd_pad("s2", 0.0, 1.5, "/VM", 1.0, 1.0)})),
+    });
+    b["zones"] = json::array({json{{"id", "z1"},
+                                   {"net", "/GND"},
+                                   {"layer", "B.Cu"},
+                                   {"clearance", 0.3},
+                                   {"polygon", json::array({json::array({0.5, 0.5}),
+                                                            json::array({29.5, 0.5}),
+                                                            json::array({29.5, 19.5}),
+                                                            json::array({0.5, 19.5})})}}});
+    const json res = autoroute(b, json{{"pitch", 0.25}, {"skip_nets", json::array({"/GND"})}});
+    const json& rep = res["report"];
+    INFO(rep.dump());
+    CHECK(rep["pour_stitches"].get<int>() == 0);
+    for (const char* k : {"tracks", "vias"})
+        for (const auto& t : res[k]) CHECK(t["net"] != "/GND");
+    CHECK(rep["routed"] == json::array({"/VM"}));
+    REQUIRE(rep["power_nets"].contains("/VM"));
+    CHECK(rep["power_nets"]["/VM"].get<double>() > 0.3);
+}
+
 TEST_CASE("autoroute: pads of two nets on top of each other are reported as placement") {
     json b = chudware::ecad::schema::new_board("overlap");
     b["outline"] = rect_outline(30.0, 20.0);
@@ -382,6 +413,46 @@ TEST_CASE("autoroute: a track keeps the larger clearance of a neighbour's net cl
     CHECK(res["report"]["routed"].size() == 2);
     const json routed = apply_route(b, res);
     CHECK_MESSAGE(clearance_errors(routed) == 0, run_drc(routed).dump());
+}
+
+TEST_CASE("autoroute: a wide class track necks down to leave a fine-pitch pad") {
+    // #433: a 0.5 mm motor track could not leave a 0.4 mm HTSSOP pad between two others at
+    // 0.65 mm pitch (0.5 width + 0.25 clearance > 0.45 space), so it failed pad_unreachable.
+    // It now leaves at the pad's width and widens once clear of the neighbours.
+    auto board = [] {
+        json b = chudware::ecad::schema::new_board("neck");
+        b["outline"] = rect_outline(30.0, 20.0);
+        b["net_classes"]["motor"] = json{{"clearance", 0.25}, {"track_width", 0.5}};
+        b["nets"].push_back(json{{"name", "OUT"}, {"class", "motor"}});
+        for (const char* n : {"GND", "VM"}) b["nets"].push_back(json{{"name", n}, {"class", "motor"}});
+        b["footprints"] = json::array({
+            fp("U1", 8.0, 10.0, json::array({smd_pad("p9", 0.0, -0.65, "GND", 1.5, 0.4),
+                                            smd_pad("p10", 0.0, 0.0, "OUT", 1.5, 0.4),
+                                            smd_pad("p11", 0.0, 0.65, "VM", 1.5, 0.4)})),
+            fp("M1", 24.0, 10.0, json::array({smd_pad("m1", 0.0, 0.0, "OUT", 2.0, 2.0)})),
+        });
+        return b;
+    };
+    const json b = board();
+    const json res = autoroute(b, json{{"pitch", 0.1}, {"only_nets", json::array({"OUT"})}});
+    const json& rep = res["report"];
+    INFO(rep.dump());
+    CHECK(rep["routed"] == json::array({"OUT"}));
+    REQUIRE_FALSE(rep["neckdowns"].empty());
+    double wide = 0.0;
+    for (const auto& t : res["tracks"]) wide = std::max(wide, t["width"].get<double>());
+    CHECK(wide == doctest::Approx(0.5));  // the route itself keeps the class width
+    for (const auto& n : rep["neckdowns"]) {
+        CHECK(n["width"].get<double>() <= 0.4 + 1e-9);
+        CHECK(n["length"].get<double>() < 3.0);
+    }
+    const json routed = apply_route(b, res);
+    CHECK_MESSAGE(clearance_errors(routed) == 0, run_drc(routed).dump());
+
+    // neckdown=false keeps the old answer
+    const json off = autoroute(b, json{{"pitch", 0.1}, {"only_nets", json::array({"OUT"})},
+                                       {"neckdown", false}});
+    CHECK(off["report"]["routed"].empty());
 }
 
 TEST_CASE("autoroute: an edge contact is reached on its own side") {

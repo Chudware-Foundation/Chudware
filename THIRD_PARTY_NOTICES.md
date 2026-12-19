@@ -208,6 +208,7 @@ the notices below, which the originals require. The full texts are in
 | PCG64 generator as shipped in NumPy | MIT | `core/sim/numpy_rng.cpp` |
 | ezdxf SAB tag table and DXF SAT decryption rule | MIT | `core/doc/acis_read.cpp` |
 | Jeffrey Walton's SHA-NI SHA-256 (`sha256-x86.c`) | public domain | `core/util/sha256.h` |
+| Raspberry Pi Pico SDK board header layout (`src/boards/include/boards/pico2.h`, Raspberry Pi Ltd) | BSD-3-Clause | `core/firmware/rp2.cpp` (the generic RP2350B board header of the pico-sdk template) |
 | Renode platform descriptions and STM32 bxCAN register conventions (Antmicro) | MIT | `core/firmware/templates_embedded.cpp`, `core/firmware/renode/TimedSTM32CAN.cs` (MIT text inline in both) |
 | GaussianSplats3D KSplat format algorithms (Mark Kellogg), https://github.com/mkkellogg/GaussianSplats3D | MIT | `services/formats/_splat_ksplat.py` |
 | Niantic SPZ (`affd0ecea7fbb4c265ee119475af7ee5b2997482`), https://github.com/nianticlabs/spz | MIT | `services/formats/_splat_spz.py` |
@@ -257,6 +258,9 @@ below are as published upstream.
 | OpenSCAD | GPL-2.0-or-later | setup on Windows, else user install |
 | CMake | BSD-3-Clause | setup on Windows, else user install |
 | Ninja | Apache-2.0 | setup on Windows, else user install |
+| Raspberry Pi Pico SDK 2.3.1 | BSD-3-Clause | setup on Windows and Linux, else `PICO_SDK_PATH`; source compiled only into the user's RP2040 / RP2350 firmware |
+| TinyUSB 0.18.0 | MIT | setup on Windows and Linux, else `PICO_TINYUSB_PATH`; source compiled only into the user's firmware |
+| picotool 2.3.1 | BSD-3-Clause (Windows build: libusb statically linked, LGPL-2.1-or-later) | setup on Windows and Linux, else user install |
 | Gmsh + GetDP, Elmer, Meep | GPL-2.0-or-later | detected only; no execution path exists yet |
 
 The openEMS and CSXCAD Python modules (GPL-3.0-or-later) are the one optional GPL component that
