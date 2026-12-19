@@ -27,6 +27,7 @@
 #include "cam/cut/nest.h"
 #include "cam/heightfield.h"
 #include "doc/byte_budget.h"
+#include "util/portable_ref.h"
 #include "miniz.h"
 
 namespace chudware {
@@ -1177,20 +1178,53 @@ json cam_audit(const std::string& doc_id, const json& params) {
 }
 
 // ── save / open (.cam+ ZIP via miniz) ──
-json cam_save(const std::string& doc_id, const std::string& path_in) {
+json cam_save(const std::string& doc_id, const std::string& path_in, const std::string& part_file) {
+    namespace fs = std::filesystem;
     std::lock_guard<std::mutex> lk(g_mtx);
     CamSession& s = must(doc_id);
     std::string path = path_in.empty() ? s.path : path_in;
     if (path.empty()) throw OpError("io_error", "no path for cam_save", json::object());
-    std::string data = s.job.to_json().dump();
+    // The bound part travels as a file reference relative to the job's folder; its doc_id
+    // names a session of this run only (contracts/doc_ops.md §45).
+    std::string part = part_file;
+    if (part.empty() && s.job.part.is_object() && s.job.part.contains("path") &&
+        s.job.part["path"].is_string() &&
+        fs::u8path(s.job.part["path"].get<std::string>()).is_absolute())
+        part = s.job.part["path"].get<std::string>();
+    json job = s.job.to_json();
+    if (!part.empty()) {
+        const auto file = fs::absolute(fs::u8path(part)).lexically_normal();
+        const auto folder = fs::absolute(fs::u8path(path)).parent_path().lexically_normal();
+        if (!job["part"].is_object()) job["part"] = json::object();
+        job["part"]["path"] = chudware::util::portableRef(file, folder);
+        job["part"].erase("doc_id");
+        job["part"].erase("found");
+        const auto root = chudware::util::findProjectRoot(folder);
+        if (const auto in_project = chudware::util::projectRef(file, root); !in_project.empty()) {
+            job["part"]["project_path"] = in_project;
+            job["part"]["project_root"] = chudware::util::projectClimb(folder, root);
+        }
+        if (!s.job.part.is_object()) s.job.part = json::object();
+        s.job.part["path"] = chudware::util::nativeUtf8(file);
+    }
+    std::string data = job.dump();
     mz_zip_archive zip;
     std::memset(&zip, 0, sizeof(zip));
-    if (!mz_zip_writer_init_file(&zip, path.c_str(), 0))
+    // A UTF-8 path on every OS: Windows narrow paths lose any name outside the code page.
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> out(
+#ifdef _WIN32
+        _wfopen(fs::u8path(path).c_str(), L"wb"), &std::fclose);
+#else
+        std::fopen(path.c_str(), "wb"), &std::fclose);
+#endif
+    if (!out || !mz_zip_writer_init_cfile(&zip, out.get(), 0))
         throw OpError("io_error", "cannot open file for write: " + path, json::object());
     bool ok = mz_zip_writer_add_mem(&zip, "job.json", data.data(), data.size(), MZ_BEST_COMPRESSION);
     ok = ok && mz_zip_writer_add_mem(&zip, "MANIFEST", "chudware-cam/1\n", 12, MZ_BEST_COMPRESSION);
-    mz_zip_writer_finalize_archive(&zip);
+    ok = mz_zip_writer_finalize_archive(&zip) && ok;
     mz_zip_writer_end(&zip);
+    ok = std::fflush(out.get()) == 0 && ok;
+    out.reset();
     if (!ok) throw OpError("io_error", "failed to write .cam+ archive", json::object());
     s.path = path;
     s.dirty = false;
@@ -1213,6 +1247,27 @@ json cam_open(const std::string& path) {
             throw OpError("parse_error", std::string("bad job.json: ") + e.what(), json::object());
         }
     }
+    // The stored part reference, read the way any OS wrote it, against the job's folder.
+    // With a file to go by, a stored doc_id (a session of the run that saved the job) is
+    // dropped: the caller binds the open document of that file instead.
+    if (s.job.part.is_object()) {
+        if (s.job.part.contains("path") && s.job.part["path"].is_string()) {
+            s.job.part.erase("doc_id");
+            namespace fs = std::filesystem;
+            const auto folder = fs::absolute(fs::u8path(path)).parent_path().lexically_normal();
+            const auto climb = s.job.part.find("project_root");
+            const auto found = chudware::util::resolveStoredRef(
+                s.job.part["path"].get<std::string>(), folder,
+                s.job.part.value("project_path", std::string()),
+                chudware::util::projectRootFor(
+                    climb != s.job.part.end() && climb->is_string()
+                        ? &climb->get_ref<const std::string&>() : nullptr, folder));
+            if (!found.path.empty()) s.job.part["path"] = chudware::util::nativeUtf8(found.path);
+            s.job.part["found"] = found.found;
+            s.job.part.erase("project_path");
+            s.job.part.erase("project_root");
+        }
+    }
     s.path = path;
     s.dirty = false;
     json result{{"revision", s.revision}, {"tree", tree_of(s.job)}};
@@ -1225,6 +1280,14 @@ json cam_open(const std::string& path) {
     result["doc_id"] = doc_id;
     g_store.emplace(doc_id, std::move(s));
     return result;
+}
+
+json cam_bind_part(const std::string& doc_id, const json& part) {
+    if (!part.is_object()) throw OpError("invalid_op", "cam_bind_part: part must be an object", part);
+    std::lock_guard<std::mutex> lk(g_mtx);
+    CamSession& s = must(doc_id);
+    s.job.part = part;
+    return json{{"revision", s.revision}, {"tree", tree_of(s.job)}};
 }
 
 json cam_sheet_setup(const json& params) {

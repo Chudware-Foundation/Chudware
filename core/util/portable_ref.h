@@ -231,6 +231,16 @@ inline std::string genericUtf8(const std::filesystem::path& p) {
 #endif
 }
 
+// The UTF-8 spelling of a path with this OS's separators.
+inline std::string nativeUtf8(const std::filesystem::path& p) {
+#if defined(__cpp_char8_t)
+    const auto text = p.u8string();
+    return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+#else
+    return p.u8string();
+#endif
+}
+
 // How a document in `base` should store a reference to `target` (both absolute). Relative
 // when they share a folder below the filesystem root (or the drive), else absolute; always
 // with '/' separators.

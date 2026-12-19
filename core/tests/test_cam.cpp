@@ -1447,6 +1447,57 @@ TEST_CASE("session: CAM archives reopen from a UTF-8 directory and filename") {
     CHECK(cam_close(reopened.at("doc_id").get<std::string>()));
 }
 
+TEST_CASE("session: a CAM job stores its part by file and finds it on another OS") {
+    // contracts/doc_ops.md §45: the part's session doc_id means nothing after a restart.
+    namespace fs = std::filesystem;
+    CamArchiveFixture fixture;
+    const auto proj = fixture.directory / "proj";
+    fs::create_directories(proj / "parts");
+    fs::create_directories(proj / "cam");
+    std::ofstream(proj / "parts" / "bracket.step+") << "x";
+    const auto job_file = proj / "cam" / "bracket.cam+";
+    const std::string doc = cam_new({{"name", "Bracket"},
+                                     {"part", {{"doc_id", "doc7"}, {"name", "Bracket"}}}})
+                                .at("doc_id");
+    REQUIRE(cam_save(doc, job_file.string(), (proj / "parts" / "bracket.step+").string())
+                .at("path") == job_file.string());
+    REQUIRE(cam_close(doc));
+    const json stored = json::parse(read_zip_member(job_file.string(), "job.json", "test"));
+    CHECK(stored.at("part").at("path") == "../parts/bracket.step+");
+    CHECK_FALSE(stored.at("part").contains("doc_id"));
+    CHECK(stored.at("part").at("name") == "Bracket");
+
+    // The project folder, saved on Windows, copied to another computer.
+    auto fixed = stored;
+    fixed["part"]["path"] = "..\\Parts\\Bracket.step+";
+    fixed["part"]["doc_id"] = "doc7";
+    {
+        mz_zip_archive zip;
+        std::memset(&zip, 0, sizeof(zip));
+        REQUIRE(mz_zip_writer_init_file(&zip, job_file.string().c_str(), 0));
+        const std::string data = fixed.dump();
+        REQUIRE(mz_zip_writer_add_mem(&zip, "job.json", data.data(), data.size(), 0));
+        REQUIRE(mz_zip_writer_finalize_archive(&zip));
+        mz_zip_writer_end(&zip);
+    }
+    const auto copy = fixture.directory / "Copy of proj";
+    fs::copy(proj, copy, fs::copy_options::recursive);
+    const json reopened = cam_open((copy / "cam" / "bracket.cam+").string());
+    const json part = reopened.at("tree").at("part");
+    CHECK(part.at("found") == true);
+    CHECK_FALSE(part.contains("doc_id"));
+    CHECK(fs::equivalent(fs::u8path(part.at("path").get<std::string>()),
+                         copy / "parts" / "bracket.step+"));
+    const std::string reopened_id = reopened.at("doc_id").get<std::string>();
+    // Saving again writes the portable form without the transient flag.
+    cam_save(reopened_id, (copy / "cam" / "bracket.cam+").string());
+    const json resaved =
+        json::parse(read_zip_member((copy / "cam" / "bracket.cam+").string(), "job.json", "test"));
+    CHECK(resaved.at("part").at("path") == "../parts/bracket.step+");
+    CHECK_FALSE(resaved.at("part").contains("found"));
+    CHECK(cam_close(reopened_id));
+}
+
 TEST_CASE("session: CAM archives admit metadata and bound actual inflate before publication") {
     CamArchiveFixture fixture;
     const json original = cam_new({{"name", "still open"}});

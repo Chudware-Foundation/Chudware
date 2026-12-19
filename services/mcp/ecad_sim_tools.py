@@ -8,6 +8,7 @@ import os
 import math
 import threading
 
+from services import portable_ref
 from .cad_common import coerce_json_or_repr, require_list, require_mapping
 from .ecad_common import (
     OpError,
@@ -540,8 +541,9 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
                     candidate_board = candidate.get("board") if isinstance(candidate, dict) else None
                     source_path = (candidate_board.get("source_path")
                                    if isinstance(candidate_board, dict) else None)
-                    same_board = (bool(session.path) and bool(source_path) and
-                                  os.path.realpath(source_path) == os.path.realpath(session.path))
+                    same_board = (bool(session.path) and isinstance(source_path, str) and
+                                  bool(source_path) and portable_ref.names_file(
+                                      source_path, os.path.dirname(existing), session.path))
                     if not source_path and isinstance(candidate_board, dict):
                         same_board = bool(doc.get("id")) and candidate_board.get("id") == doc.get("id")
                     identity_matches = (isinstance(candidate, dict) and
@@ -557,7 +559,9 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
                         "schema": "aicad.boardphys/1",
                         "generated_by": "services.ecad.pdn.solve_pdn",
                         "board": {"name": doc.get("name"), "id": doc.get("id"),
-                                  "source_path": os.path.realpath(session.path) if session.path else "",
+                                  "source_path": (portable_ref.to_ref(
+                                      os.path.realpath(session.path), str(out_dir))
+                                      if session.path else ""),
                                   "thickness_mm": doc.get("stackup", {}).get("thickness")},
                         "components": [],
                         "note": "PDN-only sidecar — run ecad_to_3d for the full "

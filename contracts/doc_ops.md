@@ -1346,3 +1346,11 @@ here is still reported unsupported, as before.
 
 A file name that holds `\` on Linux or macOS is read as two names; names meant to travel
 between OSes do not use `\`, `:`, or a trailing dot or space.
+
+**CAM jobs (2026-12-19).** A `.cam+` job stores its bound part by file: `cam_save` writes
+`part.path` relative to the job's folder in the written form above, with `project_path`/
+`project_root` inside a project, and no `doc_id`. A part with no file keeps its `doc_id`, as
+before. `cam_open` reads a stored path in any spelling, drops the `doc_id` stored beside it,
+and returns `tree.part.path` as the file found (absolute) with
+`found: true|false`. When that file is open, the job is bound to its document without an
+undo step or a change to save.
