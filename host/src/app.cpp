@@ -624,7 +624,9 @@ void ecadHubTick(AppState &st) {
   pending = true;
   next = pollNow + std::chrono::seconds(1);
   const std::string id = active.ecadDocId;
-  st.rpc.call("ecad_tree", {{"doc_id", id}}, [&st, id](const core::RpcResult &r) {
+  // The reply carries the whole document only when it moved past the revision this tab holds.
+  st.rpc.call("ecad_tree", {{"doc_id", id}, {"known_revision", active.ecadRevision}},
+              [&st, id](const core::RpcResult &r) {
     pending = false;
     if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
       if (!r.err.empty()) st.addLog("[ecad] live sync: " + r.err);
@@ -5787,8 +5789,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                               st.activeWorkspace == AppState::Workspace::Drawing) && !st.showWeb;
       const bool active = !modelling || !st.workerStarted || st.setupRunning.load() ||
                           st.anyRunActive() || (st.simClient && st.simClient->busy());
+      const ImGuiIO& idleIo = ImGui::GetIO();
+      const bool engaged = idleIo.WantTextInput || ImGui::IsAnyMouseDown() ||
+                           idleIo.KeyCtrl || idleIo.KeyShift || idleIo.KeyAlt || idleIo.KeySuper;
       const double ambientWait = ui::anim::consumeAmbientWait(ui::anim::idleWaitSeconds(
-          ImGui::GetIO().AppFocusLost, active, glfwGetTime() - lastInputAt));
+          idleIo.AppFocusLost, active, glfwGetTime() - lastInputAt, engaged));
 #endif
       const bool busy = wantFrames || postInputFrames > 0 || st.animActive ||
                         st.rebuildsInFlight > 0 || st.rpc.interactionBusy();
@@ -5901,18 +5906,22 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     }
 
 #ifndef __EMSCRIPTEN__
-    // The installed-payload check starts once the daemon connection has settled: a
-    // daemon this launch started hashes the same files before it listens, and both at
-    // once only slow each other and the first frames. Two seconds after the first frame
-    // it starts regardless.
+    // The installed-payload check waits for the daemon connection to settle. A daemon this
+    // launch started hashed the same Startup rows before it listened, seconds ago, so its
+    // verdict stands for this launch too and the files are not read twice. Otherwise (an
+    // already-running daemon, or the in-process engine) the GUI hashes them itself; a
+    // connection still unsettled after 20 s does not hold that back any longer. Anything
+    // that needs the verdict earlier calls payload_gate::require(), which starts it.
     if (!s_nativeStartup.payloadCheckStarted &&
         (shot || s_nativeStartup.firstFramePresented)) {
       const auto now = std::chrono::steady_clock::now();
       if (s_nativeStartup.payloadCheckDeadline == std::chrono::steady_clock::time_point{})
-        s_nativeStartup.payloadCheckDeadline = now + std::chrono::seconds(2);
-      if (!engine::connectionPending() || now >= s_nativeStartup.payloadCheckDeadline) {
+        s_nativeStartup.payloadCheckDeadline = now + std::chrono::seconds(20);
+      const bool settled = !engine::connectionPending();
+      if (settled || now >= s_nativeStartup.payloadCheckDeadline) {
         s_nativeStartup.payloadCheckStarted = true;
-        core::payload_gate::start();
+        if (settled && engine::daemonStartedThisLaunch()) core::payload_gate::passVerifiedByDaemon();
+        else core::payload_gate::start();
       }
     }
 #endif

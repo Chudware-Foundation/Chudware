@@ -104,6 +104,18 @@ void start() {
     }).detach();
 }
 
+void passVerifiedByDaemon() {
+    State& s = state();
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (!s.armed || s.started) return;
+        s.started = true;
+        s.passed = true;
+    }
+    startup_trace::mark("payload verified by the daemon this launch started");
+    s.passedCv.notify_all();
+}
+
 void require() {
     start();
     State& s = state();

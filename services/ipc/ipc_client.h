@@ -75,6 +75,9 @@ public:
 
     // The hello response: {proto, abi, engine_path, git_rev, daemon_pid, state, id_remap}.
     const nlohmann::json& serverInfo() const { return serverInfo_; }
+    // The last connectOrSpawn started the daemon it connected to. That daemon verified the
+    // installed payload (Startup mode) before it listened, moments ago.
+    bool spawnedDaemon() const { return spawnedDaemon_; }
 
     // The error object the daemon answered the last hello with, for example the
     // `daemon_draining` refusal of a draining hostd (Server::drainRefusal):
@@ -206,6 +209,7 @@ private:
     std::atomic<bool> pendingEvents_{false};
     bool pollLimited_ = false;
     nlohmann::json serverInfo_;
+    bool spawnedDaemon_ = false;
     mutable std::mutex helloErrMtx_;     // guards helloError_ only
     nlohmann::json helloError_;          // see helloError()
     std::string sockPath_;

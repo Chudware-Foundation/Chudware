@@ -408,7 +408,9 @@ bool EngineClient::hello(const std::string& kind, std::string& err, json& refusa
 bool EngineClient::connectOrSpawn(const Options& opts, std::string& err) {
     if (connectCancelled(opts.cancelled)) { err = "aborted"; return false; }
     bool spawned = false;
+    spawnedDaemon_ = false;
     if (!connectInner(opts, err, spawned)) return false;
+    spawnedDaemon_ = spawned;
     if (!opts.allowSpawn) return true;  // control clients (--stop/--status) never drain
     // This call just started the daemon from the binary on disk, so there is no older
     // build to report. The probe below only prints a notice (hostd's own stale-binary

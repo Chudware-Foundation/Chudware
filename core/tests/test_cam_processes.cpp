@@ -1076,6 +1076,64 @@ TEST_CASE("sheet metal: cam_sheet_setup creates a job and appends to an existing
     CHECK(cam_close(doc));
 }
 
+// The cutting setup left a laser's cut operations at power 0, so neither the GRBL mill post
+// (M3) nor the GRBL laser post (M4) wrote the S word that sets the beam: GRBL starts at S0.
+TEST_CASE("sheet metal: a laser setup fires the beam at full power") {
+    json flat = strip_blank(100, 80, {bend(0, 40, 100, 40)});
+    flat["holes"] = json::array({pts({{20, 10}, {30, 10}, {30, 20}, {20, 20}})});
+    const json laser = cam_sheet_setup(json{{"flat", flat}, {"process", "laser"}});
+    const std::string doc = laser["doc_id"];
+    cam_generate(doc, json::object());
+    for (const auto& [dialect, beam_on] : {std::pair<const char*, const char*>{"grbl", "M3 S1000"},
+                                           {"grbl_laser", "M4 S1000"}}) {
+        CAPTURE(dialect);
+        const json post = cam_post(doc, json{{"dialect", dialect}});
+        REQUIRE(post["ok"].get<bool>());
+        const std::string gcode = post["gcode"];
+        CHECK(gcode.find(beam_on) != std::string::npos);
+    }
+    CHECK(cam_close(doc));
+
+    // Plasma and waterjet heads set their own current / pressure: no power is written.
+    const auto blank = sheet::FlatBlank::from_json(flat);
+    for (const MachineKind kind : {MachineKind::Plasma, MachineKind::Waterjet}) {
+        sheet::CutOptions o;
+        o.process = kind;
+        for (const auto& op : sheet::cut_setup(blank, o).setup.operations) CHECK(op.power == 0);
+    }
+}
+
+// A new sheet-metal job kept the milling "grbl" default, which posted the laser with M3 spindle
+// words and Z moves and no warning. It now takes the process's cut-head dialect, and a milling
+// dialect on a cut head warns.
+TEST_CASE("sheet metal: a new cutting job posts with its process's cut-head dialect") {
+    const json flat = strip_blank(100, 80, {bend(0, 40, 100, 40)});
+    for (const auto& [process, dialect] : {std::pair<const char*, const char*>{"laser", "grbl_laser"},
+                                           {"plasma", "mach3_plasma"},
+                                           {"waterjet", "waterjet"}}) {
+        CAPTURE(process);
+        const json made = cam_sheet_setup(json{{"flat", flat}, {"process", process}});
+        CHECK(made["tree"]["post"] == dialect);
+        const std::string doc = made["doc_id"];
+        cam_generate(doc, json::object());
+        const json post = cam_post(doc, json::object());
+        REQUIRE(post["ok"].get<bool>());
+        CHECK(post["warnings"].empty());
+        const json milled = cam_post(doc, json{{"dialect", "grbl"}});
+        REQUIRE(milled["ok"].get<bool>());
+        REQUIRE(milled["warnings"].size() == 1);
+        CHECK(milled["warnings"][0].get<std::string>().rfind("post_dialect_not_cut_head", 0) == 0);
+        CHECK(cam_close(doc));
+    }
+    // An explicit post wins, and appending to a job keeps the job's post.
+    const json chosen = cam_sheet_setup(json{{"flat", flat}, {"process", "plasma"}, {"post", "qtplasmac"}});
+    const std::string doc = chosen["doc_id"];
+    CHECK(chosen["tree"]["post"] == "qtplasmac");
+    const json appended = cam_sheet_setup(json{{"flat", flat}, {"process", "laser"}, {"cam_doc_id", doc}});
+    CHECK(appended["tree"]["post"] == "qtplasmac");
+    CHECK(cam_close(doc));
+}
+
 TEST_CASE("sheet metal: an L bracket gets a die, a back gauge and an air-bend force") {
     const json plan = cam_bend_plan(json{
         {"flat", strip_blank(100, 80, {bend(0, 30, 100, 30)})}, {"uts_mpa", 400}});

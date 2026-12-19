@@ -304,6 +304,9 @@ void releaseKeyringTests() {
     require(chudware::security::release::findPqKey("dev-test-mldsa65-v1") == nullptr,
             "developer ML-DSA test key must not be trusted by packaged builds");
 #endif
+    require(chudware::security::release::findPqKey("release-ci-mldsa65-v1") != nullptr &&
+                chudware::security::release::hybridRequired(),
+            "every build must trust the production ML-DSA key and require hybrid signatures");
     require(chudware::security::release::findPqKey("") == nullptr,
             "the ML-DSA ring terminator must never match");
 }

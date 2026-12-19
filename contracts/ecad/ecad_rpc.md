@@ -188,6 +188,10 @@ without the field counts as unsaved.
 `ecad_tree` also returns `dirty`. When it reloads a changed clean file, it increments
 the revision and returns `file_changed:true` on the triggering read.
 
+`ecad_tree` accepts an optional `known_revision`. When it equals the session's
+`revision` and `file_changed` is false, the reply omits `tree` and `compile` and keeps
+every other field; pollers that already hold that revision use it.
+
 `ecad_open`, `ecad_new`, `ecad_reload` and `ecad_tree` additionally return `project`,
 the existing sibling `.kicad_pro` path, or an empty string when none exists.
 

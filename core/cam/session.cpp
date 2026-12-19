@@ -1288,7 +1288,10 @@ json cam_sheet_setup(const json& params) {
         op_ids.push_back(op.id);
     }
     s.job.setups.push_back(cut.setup);
+    // A new job would otherwise keep the milling "grbl" default, which gates the head with
+    // spindle words and writes Z moves a GRBL laser has no axis for.
     if (!post.empty()) s.job.post = post;
+    else if (created) s.job.post = sheet::default_post(options.process);
     s.dirty = true;
     s.revision += 1;
     s.stale = true;

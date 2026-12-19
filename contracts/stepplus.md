@@ -643,3 +643,20 @@ distinct parts, not with the number of components. `cache.json` records this as
   its own placement), as other CAD systems exchange an assembly. A reader that collects the
   solids of the file recovers the same placed solids as before. An assembly in which no solid
   repeats, and every part document, is written as before.
+
+## 43. Open write-back runs behind the reply (2026-12-18, additive)
+
+§17's `doc_open` write-back no longer delays the open. The checks that need no serialization
+still answer in the reply (`feature_failed`, `no_rebuild`, a read-only file's
+`io_error: file is read-only`, assembly `components`); a write-back that passes them is
+serialized and published in the background, and the reply reports
+`cache.writeback = {written: false, reason: "scheduled", …}` as §28 does for components.
+
+- The background write holds the file's path lock and keeps §17's guards: the size+mtime stamp
+  taken before the read and the authored `doc_hash`. A save that lands first wins
+  (`file_changed`, logged nowhere else); a later save, close or reopen of that file waits for it.
+- A reopen of the same file waits for its pending write-back and then reads the saved build.
+- On success every open session of the file takes the published stamp, so its next save sees
+  no outside change. Pending write-backs keep the engine active (`chudware_activity`) and are
+  joined by `chudware_drain_background_tasks`.
+- `doc_reload` stages its open synchronously, as before.

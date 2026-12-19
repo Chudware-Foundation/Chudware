@@ -23,6 +23,12 @@ def signer(monkeypatch):
     public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     monkeypatch.setitem(tool.RELEASE_PUBLIC_KEYS, "release-ci-v1", public)
     monkeypatch.setenv("CHUDWARE_RELEASE_SIGNING_KEY", base64.b64encode(seed).decode("ascii"))
+    # The production ML-DSA ring is non-empty, so every manifest also needs the
+    # hybrid half: stand in a throwaway ML-DSA-65 key for it.
+    pq = MLDSA65PrivateKey.generate()
+    monkeypatch.setitem(tool.RELEASE_PQ_PUBLIC_KEYS, "release-ci-mldsa65-v1",
+                        base64.b64encode(pq.public_key().public_bytes_raw()).decode("ascii"))
+    monkeypatch.setenv(tool.PQ_KEY_ENV, base64.b64encode(pq.private_bytes_raw()).decode("ascii"))
     return public
 
 

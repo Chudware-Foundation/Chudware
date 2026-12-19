@@ -158,7 +158,7 @@ void finishJob(const std::string &key, bool ok) {
 void startJob(AppState &st, const ThumbJob &job) {
   inFlight() = true;
   const std::string key = job.key;
-  st.rpc.call("doc_open", nlohmann::json{{"path", job.path}},
+  st.rpc.call("doc_open", nlohmann::json{{"path", job.path}, {"with_exact", false}},
               [&st, job, key](const core::RpcResult &r) {
                 const std::string docId =
                     (r.ok && r.result.is_object())

@@ -2246,11 +2246,13 @@ bool WorkerBridge::readLine(std::string& line, int timeoutMs, bool* malformed, s
         #ifdef _WIN32
         if (!childStdoutRd_ || !stdoutEvent_ || !process_) return false;
         if (!ResetEvent(stdoutEvent_)) return false;
-        char chunk[4096];
+        if (stdoutChunk_.empty()) stdoutChunk_.resize(65536);  // = the pipe's in-buffer
+        char* chunk = stdoutChunk_.data();
         DWORD received = 0;
         OVERLAPPED operation{};
         operation.hEvent = stdoutEvent_;
-        BOOL completed = ReadFile(childStdoutRd_, chunk, sizeof(chunk), &received, &operation);
+        BOOL completed = ReadFile(childStdoutRd_, chunk, static_cast<DWORD>(stdoutChunk_.size()),
+                                  &received, &operation);
         if (!completed && GetLastError() == ERROR_IO_PENDING) {
             const auto left = std::chrono::milliseconds(timeoutMs < 0 ? 0 : timeoutMs) -
                 (std::chrono::steady_clock::now() - start);
@@ -2264,7 +2266,7 @@ bool WorkerBridge::readLine(std::string& line, int timeoutMs, bool* malformed, s
                 completed = GetOverlappedResult(childStdoutRd_, &operation, &received, FALSE);
             } else {
                 // Cancellation is only a request. Drain completion before the
-                // stack buffer/OVERLAPPED or the lane's reusable event can retire.
+                // OVERLAPPED or the lane's reusable event can retire.
                 CancelIoEx(childStdoutRd_, &operation);
                 completed = GetOverlappedResult(childStdoutRd_, &operation, &received, TRUE);
                 if (completed && received) readBuf_.append(chunk, received);
@@ -2494,8 +2496,12 @@ bool WorkerBridge::callOnce(const std::string& method, const json& params, json&
         if (!spawn(err)) return false;
         if (first.owns_lock() && !firstWorkerAnswered.load(std::memory_order_acquire)) {
             json pong;
-            // Unpacking takes minutes on a slow disk, as in fetchControlInfo.
-            if (!callOnce("ping", json::object(), pong, err, 300000, {}, ctx)) return false;
+            // Unpacking takes minutes on a slow disk, as in fetchControlInfo. Any reply proves
+            // the worker is unpacked and serving: one without "ping" answers ok:false, which
+            // leaves `pong` set, while a dead or silent worker leaves it null.
+            if (!callOnce("ping", json::object(), pong, err, 300000, {}, ctx) && pong.is_null())
+                return false;
+            err.clear();
             firstWorkerAnswered.store(true, std::memory_order_release);
         }
     }

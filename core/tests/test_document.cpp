@@ -13413,6 +13413,7 @@ TEST_CASE("clean rebuild writes only guarded build state") {
     CHECK(stepplus_read_document(path.string()) == authored);
 }
 
+
 // ---------------------------------------------------------------------------------------
 // Op validation and the exact basis. The metadata / edit ops used to default every missing
 // or mistyped field and answer ok having done nothing (or the opposite of what was asked);
@@ -13692,7 +13693,8 @@ TEST_CASE("opens and imports skip exact statistics on request, and saves never f
                                   /*with_exact=*/false);
     CHECK(rebuilt.at("cache_hit") == false);
     CHECK_FALSE(rebuilt.contains("exact"));
-    CHECK(rebuilt.at("cache").at("writeback").at("written") == true);
+    CHECK(rebuilt.at("cache").at("writeback").at("reason") == "scheduled");
+    drain_background_tasks();
     auto written = stepplus_open(cold.string());
     REQUIRE(written.extra.count("cache.json") == 1);
     CHECK_FALSE(json::parse(written.extra.at("cache.json")).at("response").contains("exact"));
@@ -14185,3 +14187,50 @@ TEST_CASE("asm disk cache: round-trips, rejects corruption, evicts, and keys by 
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+TEST_CASE("a read-only file's build state is refused before it is written") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "ReadOnlyWriteback").at("doc_id");
+    const auto path = std::filesystem::temp_directory_path() / (id + "-read-only.step+");
+    std::string reopened;
+    struct Cleanup {
+        std::string id;
+        std::string& reopened;
+        std::filesystem::path path;
+        ~Cleanup() {
+            try { doc_close(id); } catch (...) {}
+            if (!reopened.empty()) try { doc_close(reopened); } catch (...) {}
+            SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } cleanup{id, reopened, path};
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"params",
+            {{"length", 10.0}, {"width", 10.0}, {"height", 10.0}, {"mode", "new"}}}}}}
+    }), false);
+    doc_save(id, path.string());
+    REQUIRE(doc_close(id));
+    // No build state in the file: the open rebuilds and would write it back.
+    stepplus_save(stepplus_open(path.string()).doc, path.string(), {});
+    REQUIRE(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_READONLY));
+    const auto stamp = stepplus_file_stamp(path.string());
+    CHECK(stamp.read_only);
+    const auto started = std::chrono::steady_clock::now();
+    const json opened = doc_open(path.string());
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    reopened = opened.at("doc_id").get<std::string>();
+    CHECK(opened.at("cache_hit") == false);
+    CHECK(opened.at("cache").at("writeback").at("written") == false);
+    CHECK(opened.at("cache").at("writeback").at("reason") == "io_error: file is read-only");
+    CHECK(stepplus_file_stamp(path.string()) == stamp);
+    // The publish retry for a briefly locked file used to wait out its full 2 s here.
+    CHECK(elapsed < std::chrono::milliseconds(1500));
+}
+#endif

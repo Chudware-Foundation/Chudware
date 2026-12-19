@@ -28,14 +28,21 @@ inline constexpr int kBackgroundLanes = 3;
 // omp_login is the one long call here (a whole browser OAuth flow, minutes): on the
 // primary socket it would park every other primary-socket call for that long.
 // The PLM reads list a project folder's branches/items/status (git on a cold worker
-// took 39 s and held a doc_open behind it); they take a path, never a document.
+// took 39 s and held a doc_open behind it); they take a path, never a document. The git_*
+// reads behind the same panel (status, log, branches, remotes, tree, file and diff views, and
+// the gh repo/PR/issue/auth lookups, which go over the network) are the same kind of call.
+// Git writes (stage, commit, push, pull, fetch, checkout, init, login) stay on the primary
+// client.
 // ai_roles_get reads the role assignments from config.json; the composer polls it every
 // 2 s and the first call cold-starts hostd's service worker (held a bootstrap ~1.4 s).
 inline BackgroundLane backgroundLane(const std::string& method) {
     static constexpr const char* general[] = {
         "ping", "daemon_status", "fw_projects", "fw_status", "em_status", "sim_caps",
         "topology_capabilities", "topology_dfam",
-        "plm_branch_list", "plm_item_list", "plm_status"
+        "plm_branch_list", "plm_item_list", "plm_status",
+        "git_status", "git_log", "git_branches", "git_remotes", "git_tree", "git_show",
+        "git_diff", "git_is_repo", "git_repo_info", "git_pr_list", "git_issue_list",
+        "git_gh_auth_status"
     };
     static constexpr const char* service[] = {
         "subscription_accounts", "subscription_status", "subscription_usage",

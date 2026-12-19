@@ -73,6 +73,15 @@ FileVerdict verifyInstalledManifestHandle(const std::filesystem::path& executabl
                                           std::string_view relativePath,
                                           std::string_view expectedKind,
                                           void* fileHandle);
+// verifyInstalledManifestHandle, done once per process for a file that stays put. The first
+// Ok verdict keeps a read handle on the file, shared for read and delete but never write,
+// until the process exits. A later call whose handle names that same NTFS file returns Ok
+// without re-authenticating the manifest or re-reading the file; anything else, a renamed-away
+// or replaced file included, gets the full check.
+FileVerdict verifyInstalledManifestHandleOnce(const std::filesystem::path& executable,
+                                              std::string_view relativePath,
+                                              std::string_view expectedKind,
+                                              void* fileHandle);
 #else
 FileVerdict verifyInstalledManifestFd(const std::filesystem::path& executable,
                                       std::string_view relativePath,

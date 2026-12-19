@@ -452,6 +452,12 @@ All errors use the CAM `OpError` envelope. Kinds accept singular or plural
   template's, else the first) fills `kerf_override`, `pierce_height`, `cut_height` and
   `pierce_delay` left at 0; an unknown consumable is `invalid_params`.
 
+`cam_library_search` `material` must be a cutting-data key (a material id, a material group or
+`default`), else `invalid_params`. It keeps tools and templates whose own `cutting_data` has
+that id, its group or `default`. When it alone leaves no results, `warnings` gains one entry
+naming how many entries matched the other filters (their feeds come from the cutting database
+when applied).
+
 ### 11.5 Format mapping
 
 Readers are clean-room implementations of the published file layouts. Every field without a
@@ -530,6 +536,15 @@ and `cut2d` operations in cutting order: `Cut holes` (comp right, when there are
 `power` 0.1, `extra.purpose: "bend_mark"`; only for heads with power control). The head
 tool reuses a tool of the same type in the job or takes the next free number. Without
 `cam_doc_id` a new CAM document is created (`created: true`).
+
+A CAM document `cam_sheet_setup` creates has `post` `grbl_laser`, `mach3_plasma` or
+`waterjet` for its process unless `post` is given; appending to a job leaves its `post`
+alone. Posting a laser, plasma or waterjet setup with a dialect that has no `process` (other
+than a `laser_mode` one such as `marlin`) adds a `post_dialect_not_cut_head: ...` warning.
+
+On a laser, `Cut holes` and `Cut outline` carry `power` 1, which posts write as the S word
+on the beam-on line (`S1000` on GRBL). Plasma and waterjet cuts leave `power` 0: their
+current or pressure is set at the head.
 
 ### 12.4 `aicad.bend_plan/1`
 

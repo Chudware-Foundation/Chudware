@@ -88,10 +88,13 @@ bool consumeFrameRequest();
 double consumeAmbientWait(double maxWaitSeconds = 0.05);
 
 // The longest an idle loop may sleep when nothing has requested a frame. Every wake rebuilds and
-// presents the whole UI, so a window the user has left, with no work running, uses the cadence of
-// a hidden one. Input, events and wakeLoop() still end the wait at once.
-inline double idleWaitSeconds(bool background, bool active, double secondsSinceInput) {
-    return background && !active && secondsSinceInput > 1.0 ? 0.25 : 0.05;
+// presents the whole UI (a full core under a software renderer), so once input has stopped for a
+// second and no work runs, the window uses the cadence of a hidden one. A focused window keeps
+// 50 ms while the user is `engaged` (a caret blinking, a key or button held). Input, events and
+// wakeLoop() still end the wait at once.
+inline double idleWaitSeconds(bool background, bool active, double secondsSinceInput,
+                              bool engaged) {
+    return !active && (background || !engaged) && secondsSinceInput > 1.0 ? 0.25 : 0.05;
 }
 void beginFrame();
 

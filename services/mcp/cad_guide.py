@@ -1447,6 +1447,10 @@ MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
   plus the user's own library. A user entry with a starter id overrides it.
     cam_library_search(query="ball", diameter=6)      words + kind/type/diameter/material filters
     cam_library_search(kind="template", material="steel_mild")
+                                                       material= keeps entries with their own
+                                                       cutting data; most starter tools have none
+                                                       (feeds come from the cutting database), so
+                                                       search tools without it
     cam_library_get("insert_cnmg_120408")             full record (insert ISO fields, nose radius)
     cam_library_apply("endmill_flat_6")                copy into the job (holder + cutting data);
                                                        identical job tools are reused
@@ -1475,6 +1479,9 @@ SHEET METAL (laser / plasma / waterjet blank + press brake)
      inner radius, allowance, deduction, k-factor), and adds a cutting setup: sheet stock
      = blank bbox + margin, holes cut inside-compensated, then the outline outside-
      compensated, then an optional low-power bend-line etch. Then cam_generate -> cam_post.
+     A job it creates posts with the process's cut-head dialect (grbl_laser, mach3_plasma,
+     waterjet); cam_post(dialect=...) picks another controller. A milling dialect on a cut
+     head posts with a post_dialect_not_cut_head warning.
      The contours also feed any cut2d op or a nesting call.
   cam_bend_plan(die={"v_opening": 16}, press={"max_force_kn": 1000})
      Press-brake sequence: short flanges first, fewer flips, each step checked for flange
@@ -2105,6 +2112,11 @@ _CHEATSHEET_ALIASES = {
     "weld_member": "weldment", "weld_members": "weldment", "weldments": "weldment",
     "weld_gusset": "weldment", "weld_end_cap": "weldment",
     "siemens_nx": "nx", "siemens": "nx", "nx_prt": "nx", "unigraphics": "nx",
+    # The sm_* feature types, and the spelling the cam_sheet_metal tool uses.
+    "sheet_metal": "sheetmetal", "sm_base_flange": "sheetmetal", "base_flange": "sheetmetal",
+    "sm_edge_flange": "sheetmetal", "edge_flange": "sheetmetal", "sm_hem": "sheetmetal",
+    "hem": "sheetmetal", "sm_jog": "sheetmetal", "jog": "sheetmetal",
+    "sm_flat_pattern": "sheetmetal", "flat_pattern": "sheetmetal",
 }
 
 
