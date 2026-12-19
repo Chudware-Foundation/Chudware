@@ -600,6 +600,30 @@ TEST_CASE("a footprint's text fields are KiCad properties, read back as fields")
     CHECK(ki::import_kicad_pcb(again)["footprints"][0]["fields"] == json{{"MPN", "RP2040"}});
 }
 
+TEST_CASE("a board an older Chudware saved gets its text fields as KiCad properties") {
+    // #422: an older writer kept LCSC inside Chudware.Fields. Reading it back gives a plain
+    // field, so nothing looked changed and the save never wrote (property "LCSC" ...).
+    const std::string source = R"((kicad_pcb (version 20260206) (generator "pcbnew")
+      (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (setup (pad_to_mask_clearance 0))
+      (footprint "Test:NoPads" (layer "F.Cu") (at 1 1)
+        (property "Reference" "J1") (property "Value" "MOTOR 1")
+        (property "Chudware.Fields" "{\"LCSC\":\"C495631\",\"height\":1.6}")))
+      )";
+    json board = ki::import_kicad_pcb(source);
+    REQUIRE(board["footprints"].size() == 1);
+    CHECK(board["footprints"][0]["fields"]["LCSC"] == "C495631");
+    ki::assign_uuids(board);
+    const std::string saved = ki::write_kicad_pcb(board);
+    CHECK(saved.find("(property \"LCSC\" \"C495631\"") != std::string::npos);
+    // The typed value stays in Chudware.Fields; the text one leaves it.
+    const auto at = saved.find("Chudware.Fields");
+    REQUIRE(at != std::string::npos);
+    CHECK(saved.substr(at, saved.find('\n', at) - at).find("LCSC") == std::string::npos);
+    CHECK(ki::import_kicad_pcb(saved)["footprints"][0]["fields"] ==
+          json{{"LCSC", "C495631"}, {"height", 1.6}});
+}
+
 TEST_CASE("KiCad 10 named board nets remain editable and connected") {
     const std::string source = R"((kicad_pcb (version 20260206) (generator "pcbnew")
       (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
