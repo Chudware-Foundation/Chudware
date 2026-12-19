@@ -290,6 +290,13 @@ private:
     // event outright when the doc is internal (see DocState::internal).
     void fanoutLocked(const std::string& docId, const nlohmann::json& evt, int exceptClient,
                       std::vector<PendingEvent>& out);
+    // The clients fanoutLocked would send an `eventName` event about `docId` to.
+    std::vector<int> fanoutTargetsLocked(const std::string& docId, const std::string& eventName,
+                                         int exceptClient) const;
+    // fanoutLocked for an event whose data is DocState::lastPush, serialized straight from
+    // it so a large payload is never copied under mtx_.
+    void fanoutLastPushLocked(const std::string& docId, const DocState& d, const char* eventName,
+                              int exceptClient, std::vector<PendingEvent>& out);
     void flush(std::vector<PendingEvent>& pending);
     // Expire the hold on `d` if past deadline; queues the lease_change event.
     void expireHoldLocked(const std::string& docId, DocState& d,
