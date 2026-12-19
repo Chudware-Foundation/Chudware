@@ -2134,6 +2134,7 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
     json summary = {{"zones", zones}, {"zones_filled", filled}, {"polygons", polys},
                     {"copper_area_mm2", rounded},
                     {"filler", kicad_zones.is_null() ? "native" : "kicad"}};
+    summary["pour_islands"] = pour_islands(filled_board, ratsnest(filled_board));
 
     json resp = swap_doc_locked(s, filled_board, base_revision, warnings, false);
     resp["fill_summary"] = summary;
