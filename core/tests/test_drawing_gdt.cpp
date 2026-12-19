@@ -595,11 +595,6 @@ TEST_CASE("Identical holes dedupe into one N x callout (D4)") {
     doc::drawing_close(did);
 }
 
-// D-B1: a full make_drawing with BOTH model_items AND hole_callouts ON must NOT emit a
-// DUPLICATED stacked pair of "N× ⌀d" callouts for the same hole group. model_items owns the
-// per-diameter auto callout; the hole_callouts pass must skip any diameter model_items already
-// covered. Verify each ortho view carries EXACTLY ONE auto diameter_dim group (the "2× ⌀10")
-// and that no manual hole_callout duplicates an auto diameter_dim of the same radius on a view.
 // A centred auto section cuts its parent view right where the overall dimensions put their
 // values: the cutting line ran through the width value below the view (and a horizontal cut
 // through the height value on its left). Those dimensions now sit beyond the cut's end. The
@@ -642,6 +637,11 @@ TEST_CASE("make_drawing keeps overall dimension values clear of a section cuttin
     }
 }
 
+// D-B1: a full make_drawing with BOTH model_items AND hole_callouts ON must NOT emit a
+// DUPLICATED stacked pair of "N× ⌀d" callouts for the same hole group. model_items owns the
+// per-diameter auto callout; the hole_callouts pass must skip any diameter model_items already
+// covered. Verify each ortho view carries EXACTLY ONE auto diameter_dim group (the "2× ⌀10")
+// and that no manual hole_callout duplicates an auto diameter_dim of the same radius on a view.
 TEST_CASE("make_drawing does not double-emit hole callouts (D-B1)") {
     const std::string src = make_two_hole_plate();
     REQUIRE_FALSE(src.empty());
