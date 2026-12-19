@@ -1299,6 +1299,7 @@ def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = F
         }
 
     def _worker() -> None:
+        _ECAD_BUDGET_LOCAL.job_id = jid
         try:
             # Recovery writes for every open board can take longer than the
             # solver itself. Keep them ahead of the operation, inside its
@@ -1337,6 +1338,18 @@ def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = F
     if "e" in box:
         return "error", box["e"]
     return "done", box.get("v")
+
+
+def _job_progress(**fields) -> None:
+    """Show *fields* as ``progress`` in get_job of the budgeted job running on this thread;
+    nothing outside such a job."""
+    jid = getattr(_ECAD_BUDGET_LOCAL, "job_id", None)
+    if not jid:
+        return
+    with _cad_jobs._JOB_LOCK:
+        job = _cad_jobs._JOBS.get(jid)
+        if job is not None:
+            job["progress"] = {**(job.get("progress") or {}), **fields}
 
 
 def _job_result(result):

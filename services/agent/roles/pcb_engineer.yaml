@@ -10,6 +10,7 @@ tool_allowlist:
   - tool: board_from_schematic
   - tool: ecad_make_board
   - tool: ecad_autoroute
+  - tool: ecad_import_ses
   - tool: ecad_run_drc
   - tool: ecad_fill_zones
   - tool: ecad_update_from_sch

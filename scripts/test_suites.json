@@ -461,6 +461,7 @@
       "services/mcp/test_antenna_tools.py",
       "services/mcp/test_ascii2d.py",
       "services/mcp/test_board_flow.py",
+      "services/mcp/test_ecad_freerouting.py",
       "services/mcp/test_ecad_hardening.py",
       "services/mcp/test_ecad_native_board.py",
       "services/mcp/test_ecad_packs.py",
