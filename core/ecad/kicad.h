@@ -58,6 +58,13 @@ nlohmann::json footprint_def(const nlohmann::json& node, const std::string& fpid
 // Returns {"symbols": {libid: SymbolDef, ...}, "warnings": [...]}.
 nlohmann::json parse_kicad_sym_library(const std::string& text);
 
+// A footprint property that is not one of its fields: KiCad's own and Chudware's. The rest
+// (LCSC, MPN, ...) are the symbol fields "Update PCB from Schematic" copied to it.
+inline bool footprint_own_property(const std::string& name) {
+    return name == "Reference" || name == "Value" || name == "Footprint" || name == "Datasheet" ||
+           name == "Description" || name.rfind("Chudware.", 0) == 0 || name.rfind("ki_", 0) == 0;
+}
+
 // What opening a board had to repair because an older Chudware saved it (kicad_frame.h).
 struct BoardUpgrade {
     bool changed = false;  // the document no longer matches its file until it is saved
