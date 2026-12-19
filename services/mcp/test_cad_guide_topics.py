@@ -19,6 +19,14 @@ def test_audit_topics_resolve():
     assert cad_guide_text("set_material") == cad_guide_text("material")
 
 
+def test_sheet_metal_spellings_resolve_to_the_sheetmetal_guide():
+    guide = cad_guide_text("sheetmetal")
+    assert not _missing(guide)
+    for topic in ("sheet_metal", "sheet-metal", "sm_base_flange", "sm_edge_flange", "sm_hem",
+                  "sm_jog", "sm_flat_pattern", "flat_pattern"):
+        assert cad_guide_text(topic) == guide, topic
+
+
 def test_topics_state_the_engine_conventions():
     planes = cad_guide_text("planes")
     assert "-Y" in planes and "offset:-1385" in planes and "NOT the top face" in planes
