@@ -323,6 +323,40 @@ TEST_CASE("autoroute: a track wider than its pad keeps clearance where it leaves
     CHECK(clearance_errors(apply_route(b, res)) == 0);
 }
 
+TEST_CASE("pour_islands: a track across a pour's layer splits it, and the open pads show") {
+    // #439: signals routed on a pour layer cut the pour into islands; say so per net.
+    json b = chudware::ecad::schema::new_board("islands");
+    b["outline"] = rect_outline(30.0, 20.0);
+    for (const char* n : {"GND", "SIG"}) b["nets"].push_back(json{{"name", n}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("U1", 5.0, 10.0, json::array({smd_pad("g1", 0.0, 0.0, "GND", 1.0, 1.0)})),
+        fp("U2", 25.0, 10.0, json::array({smd_pad("g2", 0.0, 0.0, "GND", 1.0, 1.0)})),
+    });
+    b["zones"] = json::array({json{{"id", "z1"},
+                                   {"net", "GND"},
+                                   {"layer", "F.Cu"},
+                                   {"clearance", 0.3},
+                                   {"polygon", json::array({json::array({0.5, 0.5}),
+                                                            json::array({29.5, 0.5}),
+                                                            json::array({29.5, 19.5}),
+                                                            json::array({0.5, 19.5})})}}});
+    json whole = chudware::ecad::fill_zones(b);
+    json one = chudware::ecad::pour_islands(whole, chudware::ecad::ratsnest(whole));
+    INFO(one.dump());
+    CHECK(one["GND"]["islands"] == 1);
+    CHECK(one["GND"]["airwires"] == 0);
+    CHECK(one["GND"]["pads_on_pour"] == 2);
+
+    b["tracks"].push_back(json{{"id", "t1"}, {"kind", "segment"}, {"net", "SIG"}, {"layer", "F.Cu"},
+                               {"width", 0.5}, {"p1", {15.0, 0.0}}, {"p2", {15.0, 20.0}}});
+    json cut = chudware::ecad::fill_zones(b);
+    json two = chudware::ecad::pour_islands(cut, chudware::ecad::ratsnest(cut));
+    INFO(two.dump());
+    CHECK(two["GND"]["islands"] == 2);
+    CHECK(two["GND"]["islands_without_pads"] == 0);
+    CHECK(two["GND"]["airwires"] == 1);
+}
+
 TEST_CASE("autoroute: pads of two nets on top of each other are reported as placement") {
     json b = chudware::ecad::schema::new_board("overlap");
     b["outline"] = rect_outline(30.0, 20.0);

@@ -92,4 +92,11 @@ nlohmann::json run_drc(const nlohmann::json& board, const nlohmann::json& airwir
 // ratsnest(board) -> deterministic list of {net, p1, p2} airwires.
 nlohmann::json ratsnest(const nlohmann::json& board);
 
+// pour_islands(filled_board, airwires) -> {net: {islands, islands_without_pads, pads_on_pour,
+// airwires}} for every net with filled copper: how many separate pieces its pours filled into,
+// how many of them hold none of the net's pads or vias (pads_on_pour counts a pad once per
+// pour layer it reaches), and how many of its connections are
+// still open (#439: signals routed across a pour layer cut it into islands).
+nlohmann::json pour_islands(const nlohmann::json& filled_board, const nlohmann::json& airwires);
+
 }  // namespace chudware::ecad

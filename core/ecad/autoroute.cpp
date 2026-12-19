@@ -2823,6 +2823,7 @@ json autoroute(const json& board, const json& opts_in) {
     }
     const json after = ratsnest(routed_board);
     out["report"]["airwires_after"] = (int)after.size();
+    if (has_zones) out["report"]["pour_islands"] = pour_islands(routed_board, after);
 
     if (out_tracks.empty()) {
         out["report"]["length_mm"] = 0;

@@ -1725,4 +1725,90 @@ json run_drc(const json& board, const json& airwires) {
     return out;
 }
 
+json pour_islands(const json& board, const json& airwires) {
+    auto inside = [](const json& poly, double x, double y) {
+        bool in = false;
+        const std::size_t n = poly.size();
+        for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
+            const double xi = poly[i][0].get<double>(), yi = poly[i][1].get<double>();
+            const double xj = poly[j][0].get<double>(), yj = poly[j][1].get<double>();
+            if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) in = !in;
+        }
+        return in;
+    };
+    // How far a pad's edge may sit from its pour and still be joined: a thermal relief leaves
+    // a gap that its spokes cross, and a filler that fractures holes (KiCad) leaves the pad's
+    // centre in a hole of the polygon.
+    auto edge_dist = [](const json& poly, double x, double y) {
+        double best = std::numeric_limits<double>::max();
+        const std::size_t n = poly.size();
+        for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
+            const double ax = poly[j][0].get<double>(), ay = poly[j][1].get<double>();
+            const double bx = poly[i][0].get<double>(), by = poly[i][1].get<double>();
+            const double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+            double t = l2 > 0 ? ((x - ax) * dx + (y - ay) * dy) / l2 : 0.0;
+            t = std::max(0.0, std::min(1.0, t));
+            best = std::min(best, std::hypot(x - ax - t * dx, y - ay - t * dy));
+        }
+        return best;
+    };
+    constexpr double kThermalReach = 1.0;  // mm past the pad's own extent
+    // the net's pads and vias, by where they sit and on which layers
+    struct Spot { double x, y; std::set<std::string> layers; bool all = false; double r = 0.0; };
+    std::map<std::string, std::vector<Spot>> spots;
+    if (board.contains("footprints") && board["footprints"].is_array())
+        for (const json& fp : board["footprints"]) {
+            if (!fp.contains("pads") || !fp["pads"].is_array()) continue;
+            const std::string side = fp.value("side", std::string("top"));
+            for (const json& pad : fp["pads"]) {
+                if (!pad.contains("net") || !pad["net"].is_string()) continue;
+                const auto [x, y] = schema::pad_world(fp, pad);
+                double r = 0.5;
+                if (pad.contains("size") && pad["size"].is_array() && pad["size"].size() >= 2)
+                    r = std::hypot(pad["size"][0].get<double>(), pad["size"][1].get<double>()) / 2.0;
+                Spot s{x, y, {}, false, r};
+                const std::string type = pad.value("type", std::string());
+                if (type == "tht" || type == "npth" || type == "thru_hole") s.all = true;
+                else s.layers.insert(side == "bottom" ? "B.Cu" : "F.Cu");
+                spots[pad["net"].get<std::string>()].push_back(s);
+            }
+        }
+    if (board.contains("vias") && board["vias"].is_array())
+        for (const json& v : board["vias"])
+            if (v.contains("net") && v["net"].is_string() && v.contains("at"))
+                spots[v["net"].get<std::string>()].push_back(
+                    {v["at"][0].get<double>(), v["at"][1].get<double>(), {}, true,
+                     v.contains("diameter") && v["diameter"].is_number()
+                         ? v["diameter"].get<double>() / 2.0
+                         : 0.3});
+    std::map<std::string, int> open;
+    for (const json& a : airwires)
+        if (a.contains("net") && a["net"].is_string()) ++open[a["net"].get<std::string>()];
+    json out = json::object();
+    if (!board.contains("zones") || !board["zones"].is_array()) return out;
+    for (const json& z : board["zones"]) {
+        if (!z.contains("net") || !z["net"].is_string() || z["net"] == "" ||
+            !z.contains("filled_polys") || !z["filled_polys"].is_array())
+            continue;
+        const std::string net = z["net"].get<std::string>();
+        const std::string layer = z.value("layer", std::string());
+        json& rec = out[net];
+        if (rec.is_null())
+            rec = {{"islands", 0}, {"islands_without_pads", 0}, {"pads_on_pour", 0},
+                   {"airwires", open.count(net) ? open[net] : 0}};
+        for (const json& poly : z["filled_polys"]) {
+            if (!poly.is_array() || poly.size() < 3) continue;
+            rec["islands"] = rec["islands"].get<int>() + 1;
+            int on = 0;
+            for (const Spot& s : spots[net])
+                if ((s.all || s.layers.count(layer)) &&
+                    (inside(poly, s.x, s.y) || edge_dist(poly, s.x, s.y) <= s.r + kThermalReach))
+                    ++on;
+            if (on == 0) rec["islands_without_pads"] = rec["islands_without_pads"].get<int>() + 1;
+            rec["pads_on_pour"] = rec["pads_on_pour"].get<int>() + on;
+        }
+    }
+    return out;
+}
+
 }  // namespace chudware::ecad

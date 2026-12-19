@@ -64,6 +64,20 @@ def _file_sizes(paths: dict) -> tuple[dict, int]:
 _JLC_PART_FIELDS = ("LCSC", "LCSC Part #", "LCSC Part", "JLCPCB Part #", "JLC", "LCSC#")
 
 
+def _pour_island_warnings(islands: dict) -> list[str]:
+    """One line per pour net whose filled copper is cut into pieces that leave pads apart (#439):
+    a signal routed across a pour layer can split the pour, so its stitches land on islands."""
+    out = []
+    for net, rec in sorted((islands or {}).items()):
+        n, bare, open_ = rec.get("islands", 0), rec.get("islands_without_pads", 0), rec.get("airwires", 0)
+        if n > 1 and open_:
+            out.append(f"{net}: its pours filled into {n} separate islands ({bare} with none of its "
+                       f"pads or vias) and {open_} of its connections are still open; tracks on a "
+                       f"pour layer may be cutting the pour apart (route them elsewhere, or join "
+                       f"the islands with vias or tracks)")
+    return out
+
+
 def _jlc_part(fields: dict) -> str:
     """The LCSC part number a footprint carries, under any of the names designs use."""
     by_name = {str(k).strip().lower(): v for k, v in (fields or {}).items()}
@@ -752,6 +766,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         width (or the board's minimum track width) and widens once clear of the neighbours.
         ``neckdowns`` lists each such stub (net, layer, width, net_width, at, length) for the
         DFM and current checks; ``neckdown=False`` keeps every track at its class width.
+        ``pour_islands`` gives, per pour net, how many islands its fill split into, how many
+        hold none of its pads or vias, and its open connections; a warning names a pour that
+        signals on its layer cut apart.
 
         ``time_budget_s`` (default 20) bounds the routing; when it runs out the call returns what
         was routed with ``timed_out: true``. Only one autoroute runs per board at a time: a
@@ -936,6 +953,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         before = report.get("airwires_before", 0)
         after = report.get("airwires_after", 0)
         warnings = list(resp.get("warnings", []))
+        pour_islands = report.get("pour_islands") or {}
+        warnings += _pour_island_warnings(pour_islands)
         ripup_iters = report.get("ripup_iterations", 0)
         dp_stats = report.get("diff_pairs", [])
         failed_detail = report.get("failed_detail", [])
@@ -1006,6 +1025,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "skipped_nets": report.get("skipped") or [],
             "power_nets": report.get("power_nets", {}),
             "neckdowns": report.get("neckdowns") or [],
+            "pour_islands": pour_islands,
             "class_widths": report.get("class_widths") or {},
             "elapsed_s": report.get("elapsed_s"),
             "timed_out": timed_out,
@@ -1571,7 +1591,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
         Computes each zone's copper polygons (outline clipped to the board, minus clearance around
         other-net copper, with thermal relief on same-net through-hole pads) and persists them — this
-        is the copper that gets exported to Gerber. Reports zones filled + total copper area. The
+        is the copper that gets exported to Gerber. Reports zones filled + total copper area, and
+        ``pour_islands`` per net (islands, islands_without_pads, pads_on_pour, airwires). The
         interactive rebuild already fills a coarse preview after each edit; call this before export
         for the precise fill. A board opened from KiCad is filled by KiCad itself, so its pour
         priorities and island rules hold.
@@ -1606,12 +1627,14 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         filled = summary.get("zones_filled", 0)
         total = summary.get("zones", 0)
         area = summary.get("copper_area_mm2", 0.0)
+        pour_islands = summary.get("pour_islands") or {}
         return _dumps({
             "ok": True, "doc_id": session.doc_id, "revision": resp.get("revision"),
             "zones": total, "zones_filled": filled,
             "polygons": summary.get("polygons", 0),
             "copper_area_mm2": area,
-            "warnings": list(resp.get("warnings", [])),
+            "pour_islands": pour_islands,
+            "warnings": list(resp.get("warnings", [])) + _pour_island_warnings(pour_islands),
             "hint": (f"Filled {filled}/{total} pour(s): {area} mm^2 of copper across "
                      f"{summary.get('polygons', 0)} polygon(s). This is the copper Gerber exports."),
             "next_actions": ["ecad_run_drc()  # check the pour respects clearance",
