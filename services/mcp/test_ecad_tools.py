@@ -3681,3 +3681,34 @@ def test_make_part_warns_when_fpid_equals_libid(tools: dict) -> None:
     assert len(resolve_footprint(libid)["pads"]) == 38, "the footprint must still resolve"
     print(f"  fpid == libid -> works, both resolve, and warns: {r['warnings'][0][:60]}...")
     print("  [make_part_warns_when_fpid_equals_libid] PASS")
+
+
+def test_board_takes_kicads_net_names_on_request(tools: dict) -> None:
+    """#383: KiCad names a local label /MID; a board for KiCad has to match, or its
+    schematic-parity DRC flags every pad. Chudware's short names stay the default, and a
+    board already in KiCad's style keeps it on the next sync."""
+    from services.mcp.ecad_common import ecad_session
+    from services.mcp.ecad_tools import _ECAD
+
+    if not _call(tools, "ecad_kicad_status")["found"]:
+        pytest.skip("kicad-cli names the nets")
+    _build_footprinted_divider(tools)
+
+    def nets(pcb_id):
+        return {n["name"] for n in ecad_session.get_session(pcb_id).doc["nets"]}
+
+    _call(tools, "ecad_new_pcb", name="short_names")
+    short = _ECAD["current_pcb"]
+    assert _call(tools, "ecad_update_from_sch")["ok"]
+    assert "MID" in nets(short) and "/MID" not in nets(short), nets(short)
+
+    _call(tools, "ecad_new_pcb", name="kicad_names")
+    kicad = _ECAD["current_pcb"]
+    up = _call(tools, "ecad_update_from_sch", net_names="kicad")
+    assert up["ok"], up
+    assert "/MID" in nets(kicad) and "MID" not in nets(kicad), nets(kicad)
+    # 'auto' (the default) sees KiCad's style on the board and keeps it.
+    assert _call(tools, "ecad_update_from_sch")["ok"]
+    assert "/MID" in nets(kicad) and "MID" not in nets(kicad), nets(kicad)
+    bad = _call(tools, "ecad_update_from_sch", net_names="eagle")
+    assert not bad["ok"] and bad["reason"] == "invalid_param"

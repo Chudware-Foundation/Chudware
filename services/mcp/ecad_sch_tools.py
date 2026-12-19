@@ -2531,7 +2531,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
     # ---------------------------------------------------------------- sync sch -> pcb
 
     @mcp.tool()
-    def ecad_update_from_sch(sch_doc_id: str = "", pcb_doc_id: str = "") -> str:
+    def ecad_update_from_sch(sch_doc_id: str = "", pcb_doc_id: str = "",
+                             net_names: str = "auto") -> str:
         """Populate the active PCB from the active schematic (KiCad 'Update PCB from Schematic').
 
         Adds a footprint for every schematic component that carries one, binds each pad to its
@@ -2540,6 +2541,12 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         position, angle and side (footprints_swapped). Sim-only parts (V/I sources) and power symbols are skipped (they have no
         footprint). Run this AFTER the schematic is wired and BEFORE routing: the typical flow is
         update_from_sch -> ecad_autoroute -> ecad_fill_zones.
+
+        net_names: 'chudware' gives nets Chudware's short names (a local label 3V3 is net 3V3,
+        an unlabelled net N$1). 'kicad' gives them KiCad's names (/3V3, /sheet/SIG,
+        Net-(R1-Pad2)), which a board going back into KiCad needs for KiCad's
+        schematic-parity DRC and Update PCB to agree with it. 'auto' (default) keeps the
+        style the board already has, so a board opened from a KiCad project stays in KiCad's.
 
         Check connectivity changes and layout findings before the next board edit.
         Use describe_board for details and ecad_run_drc before sign-off.
@@ -2554,8 +2561,11 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             return _err("no active board to sync INTO",
                         hint="Create a board first; it will be populated from the schematic.",
                         next_actions=["ecad_new_pcb('myboard')"])
+        if net_names not in ("auto", "kicad", "chudware"):
+            return _err(f"unknown net_names {net_names!r}", reason="invalid_param",
+                        hint="Use 'auto', 'kicad' or 'chudware'.")
         try:
-            resp = _update_from_sch(_get_pcb(pcb_id), _get_sch(sch_id))
+            resp = _update_from_sch(_get_pcb(pcb_id), _get_sch(sch_id), net_names=net_names)
         except OpError as e:
             return _err(f"update_from_sch failed: {e.message}", reason=e.code, hint=e.message,
                         next_actions=["ecad_status()"], detail=getattr(e, "detail", {}))
