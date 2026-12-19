@@ -2343,7 +2343,8 @@ constexpr std::chrono::seconds kDressValidityBudget{20};
 
 // `brep_checked`: the caller already found `shape` valid with a default BRepCheck_Analyzer,
 // which is all heal_brep_issues would re-run. With `source`, the body `shape` was made from,
-// only the faces the two do not share are checked for self-intersection (geom::changed_faces).
+// only the faces the two do not share are checked for zero area and self-intersection
+// (geom::changed_faces).
 std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out = nullptr,
                                      bool brep_checked = false,
                                      const TopoDS_Shape* source = nullptr) {
@@ -2357,9 +2358,11 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out 
         return reason;
     }
     try {
-        TopTools_IndexedMapOfShape faces;
+        TopTools_IndexedMapOfShape faces, kept;
         TopExp::MapShapes(shape, TopAbs_FACE, faces);
+        if (source) TopExp::MapShapes(*source, TopAbs_FACE, kept);
         for (int fi = 1; fi <= faces.Extent(); ++fi) {
+            if (kept.Contains(faces(fi))) continue;
             GProp_GProps area;
             BRepGProp::SurfaceProperties(faces(fi), area);
             if (!std::isfinite(area.Mass()) || area.Mass() <= Precision::SquareConfusion())
