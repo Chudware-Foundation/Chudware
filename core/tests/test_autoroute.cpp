@@ -269,6 +269,60 @@ TEST_CASE("autoroute: skip_nets leaves a pour net unstitched; sheet-path power n
     CHECK(rep["power_nets"]["/VM"].get<double>() > 0.3);
 }
 
+TEST_CASE("autoroute: a stitch to a plane is no wider than the pad it leaves") {
+    // #436: a 2.5 mm power class stitched its 0.4 mm pads to the plane with 2.5 mm tracks.
+    json b = chudware::ecad::schema::new_board("stitch-width");
+    b["outline"] = rect_outline(30.0, 20.0);
+    b["net_classes"]["power_12v"] = json{{"clearance", 0.15}, {"track_width", 2.5}};
+    b["nets"].push_back(json{{"name", "/VM"}, {"class", "power_12v"}});
+    b["nets"].push_back(json{{"name", "SIG"}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("U1", 6.0, 10.0, json::array({smd_pad("v1", 0.0, 0.0, "/VM", 1.5, 0.4),
+                                         smd_pad("s1", 0.0, 0.65, "SIG", 1.5, 0.4)})),
+        fp("U2", 24.0, 10.0, json::array({smd_pad("v2", 0.0, 0.0, "/VM", 1.5, 0.4),
+                                          smd_pad("s2", 0.0, 0.65, "SIG", 1.5, 0.4)})),
+    });
+    b["zones"] = json::array({json{{"id", "z1"},
+                                   {"net", "/VM"},
+                                   {"layer", "B.Cu"},
+                                   {"clearance", 0.3},
+                                   {"polygon", json::array({json::array({0.5, 0.5}),
+                                                            json::array({29.5, 0.5}),
+                                                            json::array({29.5, 19.5}),
+                                                            json::array({0.5, 19.5})})}}});
+    const json res = autoroute(b, json{{"pitch", 0.1}});
+    const json& rep = res["report"];
+    INFO(rep.dump());
+    CHECK(rep["pour_stitches"].get<int>() == 2);
+    CHECK(rep["drc_removed"].empty());
+    for (const auto& t : res["tracks"])
+        if (t["net"] == "/VM") CHECK(t["width"].get<double>() <= 0.4 + 1e-9);
+    const json routed = chudware::ecad::fill_zones(apply_route(b, res));
+    CHECK(clearance_errors(routed) == 0);
+}
+
+TEST_CASE("autoroute: a track wider than its pad keeps clearance where it leaves the pad's centre") {
+    // #436: a cell on the pad was taken as the route's end, and the stub from the pad's centre
+    // to it was never checked: a 2.5 mm track's end at a 1 mm pad's centre overlapped a
+    // neighbouring net's track by 0.35 mm.
+    json b = chudware::ecad::schema::new_board("wide-stub");
+    b["outline"] = rect_outline(30.0, 20.0);
+    b["net_classes"]["power_12v"] = json{{"clearance", 0.15}, {"track_width", 2.5}};
+    b["nets"].push_back(json{{"name", "VM"}, {"class", "power_12v"}});
+    b["nets"].push_back(json{{"name", "SIG"}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("C1", 6.0, 10.0, json::array({smd_pad("a", 0.0, 0.0, "VM", 1.0, 1.45)})),
+        fp("C2", 24.0, 10.0, json::array({smd_pad("b", 0.0, 0.0, "VM", 1.0, 1.45)})),
+    });
+    // another net's track passing 1.1 mm above the first pad's centre: clear of the pad, and
+    // of its far side, but not of a 2.5 mm track's end at the centre
+    b["tracks"].push_back(json{{"id", "t1"}, {"kind", "segment"}, {"net", "SIG"}, {"layer", "F.Cu"},
+                               {"width", 0.2}, {"p1", {1.0, 8.9}}, {"p2", {11.0, 8.9}}});
+    const json res = autoroute(b, json{{"pitch", 0.25}, {"drc_check", false}});
+    INFO(res["report"].dump());
+    CHECK(clearance_errors(apply_route(b, res)) == 0);
+}
+
 TEST_CASE("autoroute: pads of two nets on top of each other are reported as placement") {
     json b = chudware::ecad::schema::new_board("overlap");
     b["outline"] = rect_outline(30.0, 20.0);
