@@ -1152,7 +1152,8 @@ def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = F
             if autosave:
                 _autosave_all_open_ecad()
             box["v"] = fn()
-            update = {"status": "done", "result": box["v"], "done_at": _time_ecad.time()}
+            update = {"status": "done", "result": _job_result(box["v"]),
+                      "done_at": _time_ecad.time()}
         except Exception as exc:  # noqa: BLE001
             box["e"] = exc
             update = {"status": "error", "error": str(exc), "done_at": _time_ecad.time()}
@@ -1182,6 +1183,18 @@ def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = F
     if "e" in box:
         return "error", box["e"]
     return "done", box.get("v")
+
+
+def _job_result(result):
+    """What get_job returns for a handed-off ECAD job. The whole document is left out: the
+    session and the file already hold it, and an autoroute of a 291-part board answered
+    26.9 MB with it (#377)."""
+    if not isinstance(result, dict) or not ({"tree", "id_map"} & result.keys()):
+        return result
+    slim = {k: v for k, v in result.items() if k not in ("tree", "id_map")}
+    slim["note"] = ("The board is in the session and saved; read it with ecad_status() or "
+                    "describe_board().")
+    return slim
 
 
 def _provider_reachable(provider, timeout_s: float = 0.6) -> bool:
