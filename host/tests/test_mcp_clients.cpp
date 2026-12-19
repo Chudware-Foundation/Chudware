@@ -220,7 +220,7 @@ static void test_packaged_server_pins_daemon_and_engine() {
     for (const char* name : names) write(bin / fs::u8path(name), "x");
     const ServerSpec s = resolveServer(utf8(bin), "", "");
     CHECK(s.unavailable.empty());
-    CHECK(s.command == utf8(bin / fs::u8path(names[0])));
+    CHECK(fs::u8path(s.command) == bin / fs::u8path(names[0]));  // compared as paths: the separators differ on Windows
     CHECK(s.env.count("CHUDWARE_HOSTD_BIN") == 1);
     CHECK(s.env.count("CHUDWARE_LIBCHUDWARE") == 1);
     if (s.env.count("CHUDWARE_LIBCHUDWARE"))
