@@ -28,4 +28,8 @@ struct OpError : std::runtime_error {
 // {"id_map":{...}, "warnings":[...], "doc": <mutated working copy>}.
 nlohmann::json apply_ops(const nlohmann::json& doc, const nlohmann::json& ops);
 
+// Put a footprint's pads and graphics on the layers of its `side`, as KiCad's flip does,
+// when its copper is on the other side (a library definition is drawn on the front).
+void match_side_layers(nlohmann::json& fp);
+
 }  // namespace chudware::ecad

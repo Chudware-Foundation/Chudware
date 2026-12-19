@@ -1966,6 +1966,17 @@ void swap_sides(json& items, const char* key) {
     }
 }
 
+}  // namespace
+
+void match_side_layers(json& fp) {
+    if (copper_on_back(fp, false) != (fp.value("side", std::string()) == "bottom")) {
+        swap_sides(fp["pads"], "layers");
+        swap_sides(fp["graphics"], "layer");
+    }
+}
+
+namespace {
+
 void op_pcb_add_footprint(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_pcb(doc, index);
     if (!op.contains("fpid") || !op["fpid"].is_string() || op["fpid"].get<std::string>().empty())
@@ -1992,10 +2003,7 @@ void op_pcb_add_footprint(json& doc, const json& op, int index, schema::IdAlloca
     // Copied pads no longer sit in the part their snapshot describes.
     if (fp["pads"].is_array())
         for (json& pad : fp["pads"]) if (pad.is_object()) pad.erase("kicad_original");
-    if (copper_on_back(fp, false) != (fp["side"] == "bottom")) {
-        swap_sides(fp["pads"], "layers");
-        swap_sides(fp["graphics"], "layer");
-    }
+    match_side_layers(fp);
     if (op.contains("linked_symbol") && !op["linked_symbol"].is_null())
         fp["linked_symbol"] = resolve_placeholder(op["linked_symbol"], id_map, index);
     doc["footprints"].push_back(fp);
