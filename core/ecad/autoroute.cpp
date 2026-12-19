@@ -2631,6 +2631,63 @@ json autoroute(const json& board, const json& opts_in) {
     std::vector<json> out_vias = ctx.reg.all_vias();
     for (const auto& t : fine_tracks) out_tracks.push_back(t);
     for (const auto& v : fine_vias) out_vias.push_back(v);
+    // The grid model can still be wrong about a pad shape or a corner, and a route KiCad's DRC
+    // calls a short is worse than no route (#376): check the result as DRC does, and take out
+    // the new copper of a net it puts too close to another's. That net is reported failed.
+    std::map<std::string, std::string> drc_dropped;  // net -> why
+    if (only.empty() && opts.value("drc_check", true) && (!out_tracks.empty() || !out_vias.empty())) {
+        const std::set<std::string> copper_rules = {"clearance", "hole_to_hole", "edge_clearance",
+                                                    "keepout", "zone_clearance"};
+        std::map<std::string, std::string> new_net;  // new item id -> net
+        std::map<std::string, double> net_len;
+        for (const auto& t : out_tracks) {
+            const std::string n = t.value("net", std::string());
+            new_net[t.value("id", std::string())] = n;
+            net_len[n] += std::hypot(getf(t["p2"][0]) - getf(t["p1"][0]),
+                                     getf(t["p2"][1]) - getf(t["p1"][1]));
+        }
+        for (const auto& v : out_vias) new_net[v.value("id", std::string())] = v.value("net", std::string());
+        for (int pass = 0; pass < 3; ++pass) {
+            json check = board;
+            for (const char* k : {"tracks", "vias"})
+                if (!check.contains(k) || !check[k].is_array()) check[k] = json::array();
+            for (const auto& t : out_tracks) check["tracks"].push_back(t);
+            for (const auto& v : out_vias) check["vias"].push_back(v);
+            if (has_zones) check = fill_zones(check);
+            std::set<std::string> drop;
+            for (const auto& v : run_drc(check)) {
+                const std::string rule = v.value("rule", std::string());
+                if (!copper_rules.count(rule) || v.value("severity", std::string()) != "error")
+                    continue;
+                std::string worst;  // the new net to give up: the one with less new copper
+                for (const auto& id : v.value("items", json::array())) {
+                    auto it = new_net.find(id.is_string() ? id.get<std::string>() : "");
+                    if (it == new_net.end() || drop.count(it->second)) continue;
+                    if (worst.empty() || net_len[it->second] < net_len[worst]) worst = it->second;
+                }
+                if (worst.empty()) continue;  // only old copper: not the router's doing
+                drop.insert(worst);
+                drc_dropped.emplace(worst, rule + ": " + v.value("message", std::string()));
+            }
+            if (drop.empty()) break;
+            auto gone = [&](const json& item) { return drop.count(item.value("net", std::string())) > 0; };
+            out_tracks.erase(std::remove_if(out_tracks.begin(), out_tracks.end(), gone), out_tracks.end());
+            out_vias.erase(std::remove_if(out_vias.begin(), out_vias.end(), gone), out_vias.end());
+        }
+        if (!drc_dropped.empty()) {
+            json all = board;
+            for (const char* k : {"tracks", "vias"})
+                if (!all.contains(k) || !all[k].is_array()) all[k] = json::array();
+            for (const auto& t : out_tracks) all["tracks"].push_back(t);
+            for (const auto& v : out_vias) all["vias"].push_back(v);
+            routed_board = has_zones ? fill_zones(all) : all;
+        }
+    }
+    {
+        json removed = json::array();
+        for (const auto& [net, why] : drc_dropped) removed.push_back(net);
+        out["report"]["drc_removed"] = removed;
+    }
     const json after = ratsnest(routed_board);
     out["report"]["airwires_after"] = (int)after.size();
 
@@ -2663,6 +2720,10 @@ json autoroute(const json& board, const json& opts_in) {
             why = it->second.front().second;
         json d = {{"net", net}, {"airwires", n}, {"code", fail_code(why)},
                   {"reason", fail_reason(why)}};
+        if (auto dit = drc_dropped.find(net); dit != drc_dropped.end()) {
+            d["code"] = "drc";
+            d["reason"] = "its route broke a design rule, so it was taken out (" + dit->second + ")";
+        }
         auto cit = crowded.find(net);
         if (cit != crowded.end() && why != Fail::time_budget) {
             // placement, not routing: a pad of this net is closer to another net's copper

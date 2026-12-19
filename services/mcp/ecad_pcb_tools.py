@@ -643,7 +643,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         and reroute. Honest about limits: failed nets are reported by name in ``failed_nets``,
         and ``failed_detail`` says why each failed (``pad_unreachable`` at this pitch,
         ``blocked`` by parts/outline, ``congested`` by other nets, ``placement`` when a pad
-        overlaps another net's copper, or ``time_budget``).
+        overlaps another net's copper, ``drc`` when its route broke a clearance rule and was
+        taken out again, or ``time_budget``). The result is checked as ecad_run_drc checks
+        it: no route it returns shorts or crowds another net, and a net is in
+        ``routed_nets`` only when every pad of it is joined.
 
         ``pitch`` (mm) overrides the grid resolution (default 0.25); finer threads tighter gaps
         but is slower. Run ecad_update_from_sch first so there is a ratsnest to route.
@@ -750,7 +753,18 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                     except OpError as e:
                         raise OpError(e.code, f"could not clear the old routing: {e.message}",
                                       e.detail) from e
-                return ecad_session.mutate_rpc(session, "ecad_autoroute", {"opts": opts})
+                resp = ecad_session.mutate_rpc(session, "ecad_autoroute", {"opts": opts})
+                if session.doc.get("zones"):
+                    # The pours were filled around the old copper; a file saved with that fill
+                    # has every new track crossing a pour as a short in KiCad's DRC (#376).
+                    try:
+                        filled = ecad_session.mutate_rpc(session, "ecad_fill_zones", {})
+                        resp["revision"] = filled.get("revision", resp.get("revision"))
+                    except OpError as e:
+                        resp.setdefault("warnings", []).append(
+                            f"the pours were not refilled after routing ({e.message}); run "
+                            "ecad_fill_zones() before ecad_run_drc")
+                return resp
             finally:
                 with _AUTOROUTE_LOCK:
                     if _AUTOROUTE_RUNNING.get(key) is mine:
@@ -849,6 +863,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "failed_detail": failed_detail,
             "pour_stitches": report.get("pour_stitches", 0),
             "plane_layers": report.get("plane_layers") or {},
+            "drc_removed": report.get("drc_removed") or [],
             "skipped_nets": report.get("skipped") or [],
             "power_nets": report.get("power_nets", {}),
             "elapsed_s": report.get("elapsed_s"),

@@ -1710,8 +1710,10 @@ json import_kicad_pcb(const std::string& source, BoardUpgrade* upgrade) {
             const json& entry = (*layers_node)[i];
             if (!entry.is_array() || entry.size() < 3) continue;
             const std::string lname = jstr(entry[1]);
-            const std::string ltype = entry.size() > 2 ? lower(jstr(entry[2])) : "";
-            if (ltype == "signal" || lname == "F.Cu" || lname == "B.Cu" ||
+            // Only *.Cu layers are copper. KiCad also types its User.1..User.9 layers
+            // "signal", and counting them made a 2-layer demo board a 12-layer one, which
+            // the autorouter then routed on In1.Cu..In10.Cu, layers KiCad has disabled (#376).
+            if (lname == "F.Cu" || lname == "B.Cu" ||
                 (starts_with(lname, "In") && ends_with(lname, ".Cu")))
                 copper_layers.push_back(lname);
         }

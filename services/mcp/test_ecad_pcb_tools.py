@@ -636,7 +636,8 @@ def _crossing_four_layer_board() -> dict:
     prof = stackup.profiles_for_layers(4)[0]
     fps, nets = [], []
     pad = lambda i, x, y, net: {"id": f"p{i}", "number": "1", "pos": [0, 0], "size": [1.2, 1.2],
-        "type": "tht", "drill": 0.6, "shape": "circle", "layers": ["*.Cu"], "net": net}
+        "type": "tht", "drill": 0.6, "shape": "circle",
+        "layers": ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], "net": net}
     k = 0
     for i in range(8):
         for (x, y, net) in ((2, 4 + i * 2.5, f"H{i}"), (38, 4 + i * 2.5, f"H{i}"),
@@ -679,3 +680,24 @@ def test_autoroute_keeps_signal_tracks_out_of_a_plane_layer() -> None:
     assert set(layers) <= {"F.Cu", "B.Cu"}, layers
     r, _ = route(skip_nets=["H0"])
     assert r["skipped_nets"] == ["H0"] and "H0" not in r["routed_nets"] + r["failed_nets"], r
+
+
+def test_autoroute_refills_the_pours_around_its_tracks(monkeypatch) -> None:
+    """#376: the board was saved with the pours filled around the old copper, so KiCad's DRC
+    called every new track and via that crossed a pour a short."""
+    from services.mcp.ecad_common import ecad_session
+
+    tools = _tools()
+    s = ecad_session.open_session(_crossing_four_layer_board())
+    calls = []
+    real = ecad_session.mutate_rpc
+
+    def spy(session, method, params):
+        calls.append(method)
+        return real(session, method, params)
+
+    monkeypatch.setattr(ecad_session, "mutate_rpc", spy)
+    r = _call(tools, "ecad_autoroute", doc_id=s.doc_id)
+    assert r["ok"] and r["routed_nets"], r
+    assert calls == ["ecad_autoroute", "ecad_fill_zones"], calls
+    assert r["revision"] == ecad_session.get_session(s.doc_id).revision

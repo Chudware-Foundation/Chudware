@@ -1115,3 +1115,13 @@ TEST_CASE("boards saved by an older Chudware open with correct pads") {
         check_library_frame(chudware::ecad::ecad_open(file.u8string())["tree"]["footprints"][0]);
     }
 }
+
+TEST_CASE("KiCad's signal-typed User layers are not copper layers") {
+    // #376: KiCad types User.1..User.9 "signal"; counting them made a 2-layer board 12 layers.
+    const std::string text =
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\") (general (thickness 1.6))\n"
+        " (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user)\n"
+        "  (39 \"User.1\" signal) (41 \"User.2\" signal) (43 \"User.3\" signal))\n"
+        " (net 0 \"\"))\n";
+    CHECK(chudware::ecad::kicad::import_kicad_pcb(text)["stackup"]["copper_layers"] == 2);
+}
