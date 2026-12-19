@@ -2464,6 +2464,16 @@ bool WorkerBridge::activityLocked(std::uint64_t& active, int timeoutMs) {
     }
 }
 
+namespace {
+// A packaged worker is a onefile program that unpacks itself into one per-build folder on its
+// first start. Lanes starting together all unpack into that folder at once, and the losers
+// exit ("failed to open ... for writing"): the Store check's first start lost three or four
+// workers that way. So until one worker of this process has answered, a lane's start waits
+// for the one before it to answer a ping, which it can only do once unpacking is done.
+std::mutex firstWorkerMutex;
+std::atomic<bool> firstWorkerAnswered{false};
+}  // namespace
+
 bool WorkerBridge::callOnce(const std::string& method, const json& params, json& result,
                             std::string& err, int timeoutMs, const EventFn& onEvent,
                             const json& ctx) {
@@ -2472,7 +2482,15 @@ bool WorkerBridge::callOnce(const std::string& method, const json& params, json&
         return false;
     }
     if (!running_) {
+        std::unique_lock<std::mutex> first(firstWorkerMutex, std::defer_lock);
+        if (identity_.empty() && !firstWorkerAnswered.load(std::memory_order_acquire)) first.lock();
         if (!spawn(err)) return false;
+        if (first.owns_lock() && !firstWorkerAnswered.load(std::memory_order_acquire)) {
+            json pong;
+            // Unpacking takes minutes on a slow disk, as in fetchControlInfo.
+            if (!callOnce("ping", json::object(), pong, err, 300000, {}, ctx)) return false;
+            firstWorkerAnswered.store(true, std::memory_order_release);
+        }
     }
 
     const int id = nextId_++;
