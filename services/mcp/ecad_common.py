@@ -283,8 +283,25 @@ class _SessionFacade:
         """Open a KiCad file, reusing a registered session for the same bound path."""
         target = _ecad_input_path(path)
         for session in self.iter_sessions():
-            if session.path and os.path.realpath(session.path) == os.path.realpath(target):
-                return self.get_session(session.doc_id)
+            if not (session.path and os.path.realpath(session.path) == os.path.realpath(target)):
+                continue
+            try:
+                s = self.get_session(session.doc_id)
+            except OpError as e:
+                if e.code != "unknown_doc":
+                    raise
+                # The engine restarted and forgot it: open the file afresh rather than answer
+                # with an id the caller never passed (#373).
+                self._by_id.pop(session.doc_id, None)
+                break
+            s.warnings = []
+            if s.file_changed and not s.dirty:
+                s._update(_rpc("ecad_reload", {"doc_id": s.doc_id}))
+                s.warnings.append(f"reloaded {s.path}: it changed on disk")
+            elif s.file_changed:
+                s.warnings.append(f"{s.path} changed on disk, and this session has unsaved "
+                                  "edits: save or discard them before editing")
+            return s
         return self._from_response(_rpc("ecad_open", {"path": target}))
 
     def preflight(self, session: EcadSession) -> dict:
