@@ -11,6 +11,7 @@
 
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -848,6 +849,20 @@ void Renderer::cacheUniformLocations() {
 
 // ---- Adaptive quality ladder ----
 namespace {
+#ifndef __EMSCRIPTEN__
+// True when GL_RENDERER names a CPU rasterizer. Needs the current GL context.
+bool softwareRasterizer() {
+    const char* name = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    if (!name) return false;
+    std::string lower(name);
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* tell : {"llvmpipe", "softpipe", "swrast", "swiftshader",
+                             "basic render"})
+        if (lower.find(tell) != std::string::npos) return true;
+    return false;
+}
+#endif
+
 struct QualitySpec { int msaa; float scale; int blur; };
 QualitySpec qualitySpecFor(Renderer::QualityStep s) {
     switch (s) {
@@ -877,8 +892,12 @@ void Renderer::initQualityPolicy() {
     adaptiveQuality_ = true;
     qualityStep_ = QualityStep::Med;
 #else
-    // Native desktop: pinned FULL — zero behavior change unless explicitly overridden.
-    adaptiveQuality_ = false;
+    // Native desktop: pinned FULL on a GPU. A software rasterizer (Mesa llvmpipe/softpipe
+    // in a VM, over remote desktop or without GPU drivers; SwiftShader; Windows' Basic
+    // Render Driver) draws the 3x supersampled frame on the CPU: about 33 ms a frame while
+    // sketching. The ladder brings that to about 18 ms. The screenshot harness keeps FULL
+    // so its captures do not depend on how fast the machine renders.
+    adaptiveQuality_ = softwareRasterizer() && !std::getenv("CHUDWARE_SHOT");
     qualityStep_ = QualityStep::Full;
 #endif
     if (const char* e = std::getenv("CHUDWARE_QUALITY_ADAPTIVE")) {
