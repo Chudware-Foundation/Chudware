@@ -8230,12 +8230,15 @@ _OPS_FILE_MAX_BYTES = 2 * 1024 * 1024
 
 def _read_ops_file(raw_path: str) -> list:
     """The ops list of an add_features(ops_file=) JSON file, read under fs_read's jail."""
-    from services.mcp.fs_tools import _canonical_target  # noqa: PLC0415
+    from services.mcp.fs_tools import _canonical_target, _project_root  # noqa: PLC0415
 
-    path, blocked = _canonical_target(str(raw_path), read=True)
+    # The jail is CHUDWARE_FS_ROOT, else the turn's project folder (#441): a plain MCP session
+    # with a project folder and no FS root refused every ops_file.
+    path, blocked = _canonical_target(str(raw_path), read=True, root=_project_root())
     if blocked:
         raise ValueError(f"add_features(ops_file={raw_path!r}) refused: {blocked.get('reason')}"
-                         f" ({blocked.get('hint') or 'see fs_read'}). Pass ops inline instead.")
+                         f" ({blocked.get('hint') or 'see fs_read'}). Pass ops inline, or "
+                         "give a path inside the project folder.")
     if not path.is_file():
         raise ValueError(f"add_features(ops_file={raw_path!r}): not a file")
     if path.stat().st_size > _OPS_FILE_MAX_BYTES:

@@ -5485,5 +5485,24 @@ def test_ops_file_reads_a_batch_inside_the_project_root(monkeypatch, tmp_path):
     finally:
         outside.unlink()
     monkeypatch.delenv("CHUDWARE_FS_ROOT")
+    monkeypatch.delenv("CHUDWARE_PROJECT_DIR", raising=False)
     with pytest.raises(ValueError, match="workspace_root_unavailable"):
         M._read_ops_file("batch.json")
+
+
+def test_ops_file_falls_back_to_the_project_folder(monkeypatch, tmp_path):
+    # #441: a plain MCP session has a project folder and no CHUDWARE_FS_ROOT
+    batch = [_CANON_BOX]
+    (tmp_path / "ops").mkdir()
+    (tmp_path / "ops" / "part.json").write_text(json.dumps(batch), encoding="utf-8")
+    monkeypatch.delenv("CHUDWARE_FS_ROOT", raising=False)
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    assert M._read_ops_file("ops/part.json") == batch
+    assert M._read_ops_file(str(tmp_path / "ops" / "part.json")) == batch
+    outside = tmp_path.parent / f"outside-{uuid.uuid4().hex}.json"
+    outside.write_text(json.dumps(batch), encoding="utf-8")
+    try:
+        with pytest.raises(ValueError, match="outside_workspace_root"):
+            M._read_ops_file(str(outside))
+    finally:
+        outside.unlink()
