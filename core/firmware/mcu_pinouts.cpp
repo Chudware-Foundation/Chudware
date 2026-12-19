@@ -17,6 +17,10 @@ const std::vector<std::pair<std::string, std::string>> kFamilyPrefixes = {
     {"stm32f1", "stm32f1"},
     {"nrf52", "nrf52"},
     {"rp2040", "rp2040"},
+    {"rp2350b", "rp2350b"},  // QFN-80, 48 GPIOs; before the plain chip name
+    {"rp2354b", "rp2350b"},
+    {"rp2350", "rp2350"},
+    {"rp2354", "rp2350"},
     {"stm32", "cortex-m4"},
     {"esp32", "xtensa-lx6"},
     {"atmega", "avr"},

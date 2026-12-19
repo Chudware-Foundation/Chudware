@@ -7,6 +7,7 @@
 #include "firmware/private_storage.h"
 #include "firmware/mcu_pinouts.h"
 #include "firmware/pinmap.h"
+#include "firmware/rp2.h"
 #include "firmware/templates.h"
 
 namespace chudware::firmware {
@@ -17,7 +18,7 @@ namespace fs = std::filesystem;
 // Source extensions the toolchains compile (mirrors project._SRC_EXTS).
 const std::set<std::string> kSrcExts = {".c", ".cpp", ".cc", ".cxx", ".S", ".s"};
 
-const char* kValidToolchains[] = {"cmake", "espidf", "arduino"};
+const char* kValidToolchains[] = {"cmake", "espidf", "arduino", "pico-sdk"};
 
 void require_project_id(const std::string& id) {
     if (id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != std::string::npos)
@@ -132,7 +133,8 @@ Project new_project(const std::optional<std::string>& board_doc_ref,
     for (const char* t : kValidToolchains) valid = valid || toolchain == t;
     if (!valid) {
         throw std::invalid_argument(
-            "toolchain must be one of ('cmake', 'espidf', 'arduino'), got '" + toolchain + "'");
+            "toolchain must be one of ('cmake', 'espidf', 'arduino', 'pico-sdk'), got '" +
+            toolchain + "'");
     }
 
     std::string mcu = mcu_in;
@@ -145,9 +147,20 @@ Project new_project(const std::optional<std::string>& board_doc_ref,
         if (mcu.empty()) {
             throw std::invalid_argument(
                 "new_project: no `mcu` given and none derivable from the ECAD BOM "
-                "(need an STM32*/ESP32*/ATmega* MCU component in board_doc_ref, or pass mcu "
-                "explicitly)");
+                "(need an STM32*/ESP32*/ATmega*/RP2040/RP2350 MCU component in board_doc_ref, "
+                "or pass mcu explicitly)");
         }
+    }
+
+    // An RP2 board builds with the Pico SDK, itself CMake-based, so the default toolchain
+    // means it there.
+    const std::optional<Rp2Board> rp2 = rp2_board(mcu);
+    std::string chosen = toolchain;
+    if (rp2 && chosen == "cmake") chosen = "pico-sdk";
+    if (chosen == "pico-sdk" && !rp2) {
+        throw std::invalid_argument(
+            "toolchain 'pico-sdk' needs an RP2 board as mcu_family (pico, pico_w, pico2, "
+            "pico2_w, rp2350b, or the chip rp2040 / rp2350), got '" + mcu + "'");
     }
 
     Project p;
@@ -155,16 +168,18 @@ Project new_project(const std::optional<std::string>& board_doc_ref,
     p.project_id = p.root.filename().string();
     p.name = name.empty() ? ("firmware-" + p.project_id.substr(0, 6)) : name;
     p.mcu_family = mcu;
-    p.toolchain = toolchain;
+    p.toolchain = chosen;
     p.board_doc_ref = board_doc_ref;
     p.build_dir = "build";
     p.created_at = std::chrono::duration<double>(
                        std::chrono::system_clock::now().time_since_epoch())
                        .count();
 
-    // Install the embedded template (engine_oracle/firmware/templates/cmake_arm).
-    for (const auto& tf : cmake_arm_template_files()) write_text(p.root / tf.relpath, tf.contents);
-    for (const auto& tf : cmake_arm_template_files()) {
+    // Install the embedded template: the pico-sdk tree for an RP2 board, else cmake_arm.
+    const std::vector<TemplateFile> files =
+        chosen == "pico-sdk" ? pico_template_files(*rp2) : cmake_arm_template_files();
+    for (const auto& tf : files) write_text(p.root / tf.relpath, tf.contents);
+    for (const auto& tf : files) {
         fs::path rel(tf.relpath);
         std::string ext = rel.extension().string();
         if (kSrcExts.count(ext)) p.src_paths.push_back(tf.relpath);

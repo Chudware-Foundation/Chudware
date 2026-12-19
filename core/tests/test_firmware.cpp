@@ -19,6 +19,7 @@
 #include "firmware/platform_db.h"
 #include "firmware/powerprofile.h"
 #include "firmware/project.h"
+#include "firmware/rp2.h"
 #include "firmware/scenario.h"
 #include "firmware/sensor_models.h"
 #include "firmware/sim_sensor_bridge.h"
@@ -549,7 +550,7 @@ TEST_CASE("fw_status: doctor payload shape (tools may or may not be installed)")
         CHECK(r["tools"][t].contains("unlocks"));
     }
     REQUIRE(r.contains("families"));
-    for (const char* f : {"cortex-m", "esp32", "avr"}) {
+    for (const char* f : {"cortex-m", "esp32", "avr", "rp2"}) {
         REQUIRE(r["families"].contains(f));
         CHECK(r["families"][f].contains("can_build"));
         CHECK(r["families"][f].contains("can_emulate"));
@@ -566,6 +567,35 @@ TEST_CASE("fw_status: doctor payload shape (tools may or may not be installed)")
     CHECK(r["platforms"]["esp32"].value("emulation", "") == "none");
     CHECK(r.contains("banners"));
     CHECK(r.contains("missing"));
+}
+
+TEST_CASE("rp2: boards, BOM detection and the pico-sdk template") {
+    using namespace chudware::firmware;
+    CHECK(rp2_board("pico")->chip == "RP2040");
+    CHECK(rp2_board("RP2040")->board == "pico");
+    CHECK(rp2_board("rp2350")->pico_board == "pico2");
+    CHECK(rp2_board("Pico2-W")->pico_board == "pico2_w");
+    CHECK(rp2_board("rp2350b")->own_header);
+    CHECK_FALSE(rp2_board("stm32f4").has_value());
+    CHECK(mpn_to_family("RP2350B").value_or("") == "rp2350b");
+    CHECK(mpn_to_family("RP2354A").value_or("") == "rp2350");
+    CHECK(mpn_to_family("RP2040").value_or("") == "rp2040");
+    CHECK(canonical_family("pico2_w") == "rp2350");
+    CHECK(canonical_family("pico_w") == "rp2040");
+    CHECK(get_capabilities("rp2350b").value("emulation", "") == "none");
+    CHECK(sdk_major("2.3.1") == 2);
+    CHECK(sdk_major("") == -1);
+
+    std::map<std::string, std::string> files;
+    for (const auto& tf : pico_template_files(*rp2_board("rp2350b"))) files[tf.relpath] = tf.contents;
+    REQUIRE(files.count("CMakeLists.txt"));
+    CHECK(files["CMakeLists.txt"].find("set(PICO_BOARD chudware_rp2350b)") != std::string::npos);
+    CHECK(files["CMakeLists.txt"].find("PICO_BOARD_HEADER_DIRS") != std::string::npos);
+    CHECK(files["boards/chudware_rp2350b.h"].find("#define PICO_RP2350A 0") != std::string::npos);
+    CHECK(files["src/main.c"].find("pico/stdlib.h") != std::string::npos);
+    CHECK(files.count("include/chudware_trace.h"));
+    for (const auto& tf : pico_template_files(*rp2_board("pico")))
+        CHECK(tf.relpath.rfind("boards/", 0) != 0);
 }
 
 TEST_CASE("fw_projects: lists sidecars newest-first, skips corrupt ones") {

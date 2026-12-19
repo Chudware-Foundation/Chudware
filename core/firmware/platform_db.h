@@ -11,7 +11,7 @@
 namespace chudware::firmware {
 
 // Map a free-form mcu_family string to a canonical capability key
-// (stm32f4/stm32f1/nrf52/rp2040/esp32/cortex-m — unknown → cortex-m).
+// (stm32f4/stm32f1/nrf52/rp2350/rp2040/esp32/cortex-m — unknown → cortex-m).
 std::string canonical_family(const std::string& mcu_family);
 
 // The capability entry for mcu_family (PLATFORM_CAPS keys + "family" +

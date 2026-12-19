@@ -409,3 +409,155 @@ def test_direct_emulator_tools_refuse_invalid_setup_before_rpc(simulation_calls,
 def test_genuinely_unknown_arguments_are_still_refused(tools, tool_name):
     with pytest.raises(TypeError):
         tools[tool_name](project_id="p", definitely_not_a_real_arg=1)
+
+
+# ------------------------------------------------------------------ RP2040 / RP2350 (pico-sdk)
+
+def _fake_program(folder, name, text):
+    path = folder / name
+    path.write_text(f"#!/bin/sh\necho '{text}'\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _fake_sdk(root, version=(2, 3, 1)):
+    root.mkdir(parents=True)
+    (root / "pico_sdk_init.cmake").write_text("# fake\n", encoding="utf-8")
+    (root / "pico_sdk_version.cmake").write_text(
+        "".join(f"    set(PICO_SDK_VERSION_{part} {number})\n"
+                for part, number in zip(("MAJOR", "MINOR", "REVISION"), version)),
+        encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def fake_rp2(tools, tmp_path, monkeypatch):
+    """A tools folder as setup leaves it and a PATH with only fake cmake / Arm compiler."""
+    if os.name == "nt":
+        pytest.skip("the fake programs are shell scripts")
+    for key in ("APPDATA", "PICO_SDK_PATH", "PICO_TINYUSB_PATH"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    managed = tmp_path / "data" / "Chudware" / "tools"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _fake_program(bin_dir, "cmake", "cmake version 4.5.1")
+    _fake_program(bin_dir, "arm-none-eabi-gcc", "arm-none-eabi-gcc 15.2.1")
+    _fake_program(bin_dir, "arm-none-eabi-g++", "arm-none-eabi-g++ 15.2.1")
+    monkeypatch.setenv("PATH", str(bin_dir))
+    return managed
+
+
+def _rp2(tools):
+    return _call(tools, "fw_status")["families"]["rp2"]
+
+
+def test_rp2_can_build_once_the_sdk_tinyusb_and_picotool_are_set_up(tools, fake_rp2, tmp_path):
+    rp2 = _rp2(tools)
+    assert rp2["can_build"] is False
+    assert {"pico-sdk", "picotool"} <= set(rp2["missing"])
+    assert rp2["sdk"]["found"] is False and rp2["sdk"]["source"] is None
+    assert {b["board"] for b in rp2["boards"]} >= {"pico", "pico_w", "pico2", "rp2350b"}
+    assert {"board": "rp2350b", "chip": "RP2350B", "pico_board": "chudware_rp2350b"} in rp2["boards"]
+
+    _fake_sdk(fake_rp2 / "pico-sdk")
+    (fake_rp2 / "tinyusb" / "src").mkdir(parents=True)
+    (fake_rp2 / "tinyusb" / "src" / "tusb.h").write_text("", encoding="utf-8")
+    (fake_rp2 / "picotool" / "picotool").mkdir(parents=True)
+    (fake_rp2 / "picotool" / "picotool" / "picotoolConfig.cmake").write_text("", encoding="utf-8")
+    rp2 = _rp2(tools)
+    assert rp2["can_build"] is True, rp2
+    assert not {"pico-sdk", "picotool"} & set(rp2["missing"])
+    assert rp2["sdk"] == {
+        "found": True, "path": str(fake_rp2 / "pico-sdk"), "version": "2.3.1", "source": "setup",
+        "tinyusb": str(fake_rp2 / "tinyusb"), "picotool_dir": str(fake_rp2 / "picotool" / "picotool")}
+    assert rp2["usb_stdio"] is True
+
+
+def test_pico_sdk_path_is_the_fallback_and_must_be_sdk_2(tools, fake_rp2, tmp_path, monkeypatch):
+    own = _fake_sdk(tmp_path / "checkout")
+    (own / "lib" / "tinyusb" / "src").mkdir(parents=True)
+    (own / "lib" / "tinyusb" / "src" / "tusb.h").write_text("", encoding="utf-8")
+    monkeypatch.setenv("PICO_SDK_PATH", str(own))
+    sdk = _rp2(tools)["sdk"]
+    assert (sdk["source"], sdk["path"], sdk["tinyusb"]) == ("PICO_SDK_PATH", str(own), str(own / "lib" / "tinyusb"))
+
+    old = _fake_sdk(tmp_path / "old", version=(1, 5, 1))
+    monkeypatch.setenv("PICO_SDK_PATH", str(old))
+    rp2 = _rp2(tools)
+    assert rp2["sdk"]["found"] is False and rp2["sdk"]["version"] == "1.5.1"
+    assert rp2["can_build"] is False and "pico-sdk" in rp2["missing"]
+
+    _fake_sdk(fake_rp2 / "pico-sdk")  # the copy setup installed comes first
+    assert _rp2(tools)["sdk"]["source"] == "setup"
+
+
+@pytest.mark.parametrize("family, toolchain, pico_board", [
+    ("pico", "pico-sdk", "pico"), ("pico_w", "pico-sdk", "pico_w"), ("pico2", "pico-sdk", "pico2"),
+    ("Pico2-W", "pico-sdk", "pico2_w"), ("rp2350b", "pico-sdk", "chudware_rp2350b"),
+    ("rp2040", "pico-sdk", "pico"), ("RP2350", "pico-sdk", "pico2")])
+def test_rp2_boards_scaffold_a_pico_sdk_project(tools, family, toolchain, pico_board):
+    created = _call(tools, "fw_new_project", name="rp2", mcu_family=family)
+    assert created["project"]["toolchain"] == toolchain
+    root = created["root_dir"]
+    with open(os.path.join(root, "CMakeLists.txt"), encoding="utf-8") as fh:
+        cmake = fh.read()
+    assert f"set(PICO_BOARD {pico_board})" in cmake and "pico_sdk_init()" in cmake
+    assert created["project"]["src_paths"] == ["src/main.c"]
+    header = os.path.join(root, "boards", "chudware_rp2350b.h")
+    assert os.path.isfile(header) == (pico_board == "chudware_rp2350b")
+    # Authored sources join the pico-sdk add_executable() like any other project's.
+    out = _call(tools, "fw_sources", project_id=created["project_id"],
+                write={"src/motors.c": "void motors(void) {}\n"})
+    assert out["cmake_sources_added"] == ["src/motors.c"]
+
+
+def test_pico_sdk_toolchain_refuses_a_non_rp2_family(tools):
+    out = _call(tools, "fw_new_project", mcu_family="stm32f4", toolchain="pico-sdk")
+    assert out["code"] == "invalid_request" and "RP2" in out["message"]
+
+
+def test_fw_build_without_the_sdk_says_so(tools, fake_rp2):
+    pid = _call(tools, "fw_new_project", mcu_family="pico2")["project_id"]
+    build = _call(tools, "fw_build", project_id=pid)
+    assert build["success"] is False and build["returncode"] == -1
+    assert "Pico SDK" in build["stderr"] and "PICO_SDK_PATH" in build["stderr"]
+
+
+HELLO_USB_C = """#include <stdio.h>
+#include "pico/stdlib.h"
+
+int main(void)
+{
+    stdio_init_all();
+    for (;;) {
+        printf("hello over USB\\n");
+        sleep_ms(1000);
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("family", ["pico", "pico2", "rp2350b"])
+def test_real_pico_sdk_build_returns_elf_and_uf2(tools, family):
+    """Live leg: the Pico SDK, Arm compiler and picotool this machine has (setup's copies or
+    PICO_SDK_PATH). Skipped when any is missing."""
+    rp2 = _rp2(tools)
+    if not rp2["can_build"]:
+        pytest.skip(f"RP2 build not provisioned here: missing {rp2['missing']}")
+    created = _call(tools, "fw_new_project", name=f"hello-{family}", mcu_family=family)
+    pid = created["project_id"]
+    if rp2["usb_stdio"]:
+        _call(tools, "fw_sources", project_id=pid, write={"src/main.c": HELLO_USB_C})
+    build = _call(tools, "fw_build", project_id=pid)
+    assert build["success"] is True, build["stderr"][-2000:]
+    kinds = {a["kind"]: a for a in build["artifacts"]}
+    assert {"elf", "uf2", "bin", "map"} <= set(kinds)
+    assert all(a["bytes"] > 0 and os.path.isfile(a["path"]) for a in build["artifacts"])
+    assert build["elf_path"] == kinds["elf"]["path"] and build["uf2_path"] == kinds["uf2"]["path"]
+    with open(build["uf2_path"], "rb") as fh:
+        image = fh.read()
+    blocks = [image[at:at + 512] for at in range(0, len(image), 512)]
+    assert all(block[:8] == bytes.fromhex("5546320a57515d9e") for block in blocks)  # UF2 magic
+    # The payload's family id: RP2040, or RP2350 Arm secure.
+    families = {int.from_bytes(block[28:32], "little") for block in blocks}
+    assert (0xE48BFF56 if family == "pico" else 0xE48BFF59) in families

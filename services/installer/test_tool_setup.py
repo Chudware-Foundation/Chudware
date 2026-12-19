@@ -152,6 +152,23 @@ def test_pausing_stops_and_a_time_limit_leaves_the_rest_for_the_app(world):
     assert tool_setup.run()["state"] == "ready"
 
 
+def test_a_source_tree_is_checked_by_reading_it_and_goes_nowhere_on_path(world):
+    tool = world.add("sdk", member="top/version.cmake")
+    # Running the file would print "tool 1.0"; only reading it finds the source text.
+    tool.update(data=True, bin=[], commands=[], check=["version.cmake"], check_ok="print('tool 1.0')")
+    assert tool_setup.run()["state"] == "ready"
+    assert tool_setup.installed(tool) and tool_setup.managed("sdk", "version.cmake")
+    assert tool_setup.bin_dirs() == []
+
+
+def test_the_pinned_source_trees_name_a_file_to_check():
+    tools = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
+    trees = [tool for tool in tools if tool.get("data")]
+    assert {tool["name"] for tool in trees} == {"pico-sdk", "tinyusb"}
+    for tool in trees:
+        assert tool["bin"] == [] and tool["commands"] == [] and len(tool["check"]) == 1
+
+
 def test_the_release_gate_catches_a_program_nobody_installs():
     import importlib.util
 
