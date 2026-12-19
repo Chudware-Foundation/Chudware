@@ -92,9 +92,11 @@ the platform publisher policy still use Ed25519 alone.
 | `release-ci-mldsa65-v1` | `CHUDWARE_RELEASE_PQ_SIGNING_KEY` repository secret | `release.yml` publish job, through `packaging/github_release_manifest.py` |
 
 The secret is the canonical base64 encoding of the 32-byte FIPS 204 seed (the
-`ξ` from which ML-DSA.KeyGen derives the key pair), not a PEM file. Until a
-production key is listed, the trust ring holds only a developer test key, packaged
-builds verify Ed25519 alone, and the publish job writes Ed25519-only manifests.
+`ξ` from which ML-DSA.KeyGen derives the key pair), not a PEM file. The scheme
+is on: `release-ci-mldsa65-v1` was generated on 2026-12-18 and is listed in both
+trust rings, so every release from then on writes hybrid manifests and requires
+the secret. Builds from before that release trust no
+production key and verify Ed25519 alone.
 
 ### Turning it on
 
