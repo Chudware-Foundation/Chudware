@@ -922,7 +922,8 @@ struct Geometry {
 Geometry path_to_geometry(const Grid& grid, const std::vector<int>& path, const json& net,
                           double width, IdCounter& tcnt, IdCounter& vcnt, double via_dia,
                           double via_drill, const std::vector<Point>& head,
-                          const std::vector<Point>& tail) {
+                          const std::vector<Point>& tail, double head_w = 0.0,
+                          double tail_w = 0.0) {
     Geometry out;
     out.cells = path;
     const int N = grid.cells();
@@ -933,9 +934,22 @@ Geometry path_to_geometry(const Grid& grid, const std::vector<int>& path, const 
         int j = i + 1;
         while (j < n && path[j] / N == layer) ++j;
         std::vector<Point> pts;
-        if (i == 0) pts.insert(pts.end(), head.begin(), head.end());
+        // a necked-down stub (head_w / tail_w) is a run of its own at its narrower width
+        if (i == 0 && head_w > 0.0 && !head.empty()) {
+            std::vector<Point> stub = head;
+            stub.push_back(grid.node_xy(path[0]));
+            emit_run(stub, grid.layers[layer], net, head_w, out.tracks, tcnt);
+        } else if (i == 0) {
+            pts.insert(pts.end(), head.begin(), head.end());
+        }
         for (int k = i; k < j; ++k) pts.push_back(grid.node_xy(path[k]));
-        if (j >= n) pts.insert(pts.end(), tail.begin(), tail.end());
+        if (j >= n && tail_w > 0.0 && !tail.empty()) {
+            std::vector<Point> stub{grid.node_xy(path[n - 1])};
+            stub.insert(stub.end(), tail.begin(), tail.end());
+            emit_run(stub, grid.layers[layer], net, tail_w, out.tracks, tcnt);
+        } else if (j >= n) {
+            pts.insert(pts.end(), tail.begin(), tail.end());
+        }
         emit_run(pts, grid.layers[layer], net, width, out.tracks, tcnt);
         if (j < n) {
             const Point v = grid.node_xy(path[j]);
@@ -988,6 +1002,7 @@ bool segment_clear(const Grid& grid, const std::vector<const Shape*>& shapes, co
 struct Terminals {
     std::vector<int> nodes;
     std::map<int, Point> corner;
+    double neck = 0.0;  // the stubs' narrower width when they neck down (#433), else 0
     bool has(int node) const { return std::find(nodes.begin(), nodes.end(), node) != nodes.end(); }
 };
 
@@ -996,7 +1011,11 @@ constexpr int MAX_STUB_CHECKS = 160;
 
 Terminals terminal_nodes(const Grid& grid, const Layers& blocked, const Point& at,
                          const json& net, double halo,
-                         const std::vector<std::vector<const Shape*>>* obstacles = nullptr) {
+                         const std::vector<std::vector<const Shape*>>* obstacles = nullptr,
+                         double stub_halo = -1.0) {
+    // `stub_halo` is the clearance a stub keeps when it is narrower than the route (a
+    // neckdown); the cells it may end on still keep `halo`.
+    const double sh = stub_halo < 0.0 ? halo : stub_halo;
     Terminals out;
     const auto shapes = terminal_shapes(grid, at, net);
     bool any_shape = false;
@@ -1060,14 +1079,14 @@ Terminals terminal_nodes(const Grid& grid, const Layers& blocked, const Point& a
             ++checks;
             const Point c = grid.cell_xy(cell % grid.nx, cell / grid.nx);
             const int node = li * grid.cells() + cell;
-            if (segment_clear(grid, near, at, c, net, halo)) {
+            if (segment_clear(grid, near, at, c, net, sh)) {
                 out.nodes.push_back(node);
                 ++taken;
                 continue;
             }
             for (const Point& bend : {Point{at.first, c.second}, Point{c.first, at.second}}) {
-                if (segment_clear(grid, near, at, bend, net, halo) &&
-                    segment_clear(grid, near, bend, c, net, halo)) {
+                if (segment_clear(grid, near, at, bend, net, sh) &&
+                    segment_clear(grid, near, bend, c, net, sh)) {
                     out.nodes.push_back(node);
                     out.corner[node] = bend;
                     ++taken;
@@ -1118,8 +1137,9 @@ const char* fail_code(Fail f) {
 const char* fail_reason(Fail f) {
     switch (f) {
         case Fail::no_terminal:
-            return "a pad cannot be left at this grid pitch without breaking clearance to its "
-                   "neighbours: try a finer pitch";
+            return "a pad cannot be left without breaking clearance to its neighbours, even "
+                   "with the track necked down to the board's minimum width: try a finer "
+                   "pitch, a smaller net-class clearance, or move the neighbours";
         case Fail::blocked:
             return "no path even with no other net routed: parts, the outline or clearances wall "
                    "it in; move parts or give it room";
@@ -1140,6 +1160,8 @@ struct Ctx {
     IdCounter tcnt, vcnt;
     double via_cost, bend_cost;
     Deadline dl;
+    bool neckdown = true;    // a wide track may leave a fine-pitch pad narrower (#433)
+    double neck_min = 0.15;  // the board's minimum track width
     AStar astar;
     std::vector<float> history;  // negotiated-congestion history cost per node
     // Layers no signal track may use: a plane keeps only its own pour nets' copper.
@@ -1332,6 +1354,26 @@ Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
     auto ends = [&](const Point& at) {
         Terminals t = terminal_nodes(ctx.grid, blocked, at, jn, halo, &m.obstacles);
         if (t.nodes.empty() && ro.soft) t = terminal_nodes(ctx.grid, blocked, at, jn, halo);
+        if (!t.nodes.empty() || !ctx.neckdown) return t;
+        // As a person routing by hand does: leave the pad at the pad's own width, or at the
+        // board's minimum, and widen to the route's width once clear of the neighbours.
+        double pad_w = ro.width;
+        for (const Shape* s : terminal_shapes(ctx.grid, at, jn))
+            if (s) {
+                double x0, y0, x1, y1;
+                shape_bbox(*s, x0, y0, x1, y1);
+                pad_w = std::min(pad_w, std::min(x1 - x0, y1 - y0));
+                break;
+            }
+        for (double w : {std::max(ctx.neck_min, pad_w), ctx.neck_min}) {
+            if (w >= ro.width - 1e-9) continue;
+            t = terminal_nodes(ctx.grid, blocked, at, jn, halo, &m.obstacles,
+                               rule.clearance + w / 2.0);
+            if (!t.nodes.empty()) {
+                t.neck = w;
+                return t;
+            }
+        }
         return t;
     };
     const Terminals ta = ends(a);
@@ -1370,7 +1412,7 @@ Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
         return ctx.dl.hit ? Fail::time_budget : Fail::blocked;
     geom = path_to_geometry(grid, path, jn, ro.width, ctx.tcnt, ctx.vcnt, rule.via_dia,
                             rule.via_drill, stub_head(ta, path.front(), a),
-                            stub_tail(tb, path.back(), b));
+                            stub_tail(tb, path.back(), b), ta.neck, tb.neck);
     return Fail::none;
 }
 
@@ -2354,6 +2396,10 @@ json autoroute(const json& board, const json& opts_in) {
     const double budget_s =
         opts.contains("time_budget_s") ? getf(opts["time_budget_s"]) : DEFAULT_TIME_BUDGET_S;
     ctx.dl.set(budget_s);
+    ctx.neckdown = opts.value("neckdown", true);
+    if (board.contains("rules") && board["rules"].is_object() &&
+        board["rules"].contains("track_width_min"))
+        ctx.neck_min = std::max(0.05, getf(board["rules"]["track_width_min"], 0.15));
     const int ripup_passes = std::max(
         0, opts.contains("ripup_passes") ? (int)getf(opts["ripup_passes"]) : DEFAULT_RIPUP_PASSES);
     const double power_width =
@@ -2764,6 +2810,19 @@ json autoroute(const json& board, const json& opts_in) {
         power[net] = round4(w);
     }
     out["report"]["power_nets"] = power;
+    // stubs that left a pad narrower than the net's width (#433), for DFM and current checks
+    json necks = json::array();
+    for (const auto& t : out_tracks) {
+        const std::string n = t.value("net", std::string());
+        const double w = getf(t["width"]);
+        if (w >= rules.of(n).width - 1e-6) continue;
+        necks.push_back({{"net", n}, {"layer", t.value("layer", std::string())},
+                         {"width", round4(w)}, {"net_width", round4(rules.of(n).width)},
+                         {"at", t["p1"]},
+                         {"length", round4(std::hypot(getf(t["p2"][0]) - getf(t["p1"][0]),
+                                                      getf(t["p2"][1]) - getf(t["p1"][1])))}});
+    }
+    out["report"]["neckdowns"] = necks;
     // the width each net class of its own was routed at (#431: class widths were invisible)
     json class_widths = json::object();
     if (board.contains("nets") && board["nets"].is_array())
