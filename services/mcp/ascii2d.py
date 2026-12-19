@@ -3633,6 +3633,11 @@ def _index_hits(index: dict, col: int, row: int,
     return hits
 
 
+# Keys a move/rotate edit reads; "rotation" and "orientation" are names for "angle".
+_MOVE_KEYS = frozenset({"op", "action", "ref", "id", "target", "to_cell", "to", "cell", "pos",
+                        "from_cell", "angle", "rotation", "orientation", "side"})
+
+
 def plan_ascii_edits(kind: str, edits: Sequence[dict], *,
                      grid: Optional[dict] = None,
                      index: Optional[dict] = None,
@@ -3643,7 +3648,9 @@ def plan_ascii_edits(kind: str, edits: Sequence[dict], *,
 
     Edit object shapes (all fields optional except ``op``)::
 
-        {"op": "move", "ref"|"id": "...", "to_cell": [col,row] | "to": [x,y]}
+        {"op": "move", "ref"|"id": "...", "to_cell": [col,row] | "to": [x,y],
+         "angle": deg, "side": "top"|"bottom"}       # angle absolute; pcb only for side
+        {"op": "rotate", "ref"|"id": "...", "angle": deg}   # absolute angle, keeps position
         {"op": "swap", "a": "R1", "b": "R2"}          # swap positions (and angles)
         {"op": "delete", "ref"|"id": "..." | "cell": [c,r], "kinds": ["track"]}
         {"op": "place_symbol", "libid": "Device:R", "cell": [c,r], "ref": "R3", "value": "10k"}
@@ -3834,6 +3841,50 @@ def plan_ascii_edits(kind: str, edits: Sequence[dict], *,
                 errors.append(f"edit[{i}]: swap not supported for kind={kind}")
             continue
 
+        if eop in ("move", "move_to", "relocate", "rotate"):
+            # A key nobody reads must not vanish: a move given "rotation" left 12 board
+            # connectors at 0 deg with no word in the reply (#387).
+            unknown = sorted(set(raw) - _MOVE_KEYS)
+            if unknown:
+                errors.append(f"edit[{i}]: {eop} does not take {', '.join(unknown)}; it takes "
+                              f"{', '.join(sorted(_MOVE_KEYS - {'op'}))}")
+                continue
+            given = [k for k in ("angle", "rotation", "orientation") if k in raw]
+            try:
+                angles = {float(raw[k]) for k in given}
+            except (TypeError, ValueError):
+                errors.append(f"edit[{i}]: {', '.join(given)} must be a number of degrees")
+                continue
+            if len(angles) > 1:
+                errors.append(f"edit[{i}]: {', '.join(given)} disagree; give one angle")
+                continue
+            angle = float(raw[given[0]]) if given else None
+        if eop == "rotate":
+            token = raw.get("ref") or raw.get("id") or raw.get("target")
+            if not token or angle is None:
+                errors.append(f"edit[{i}]: rotate needs ref/id + angle (absolute degrees)")
+                continue
+            if kind == "schematic":
+                s = find_symbol(str(token))
+                if not s:
+                    errors.append(f"edit[{i}]: no symbol {token!r}")
+                    continue
+                ops.append({"op": "sch_edit_symbol", "id": s.get("id"), "angle": angle})
+            elif kind == "pcb":
+                fp = find_footprint(str(token))
+                if not fp:
+                    errors.append(f"edit[{i}]: no footprint {token!r}")
+                    continue
+                op = {"op": "pcb_edit_footprint", "id": fp.get("id"), "angle": angle}
+                if "side" in raw:
+                    op["side"] = raw["side"]
+                ops.append(op)
+            else:
+                errors.append(f"edit[{i}]: rotate not supported for sketch entities")
+                continue
+            planned.append({"edit": i, "op": "rotate", "target": token, "angle": angle})
+            continue
+
         if eop in ("move", "move_to", "relocate"):
             token = raw.get("ref") or raw.get("id") or raw.get("target")
             pos = world_of(raw, "to_cell", "to")
@@ -3857,8 +3908,8 @@ def plan_ascii_edits(kind: str, edits: Sequence[dict], *,
                     errors.append(f"edit[{i}]: no symbol {token!r}")
                     continue
                 op = {"op": "sch_edit_symbol", "id": s.get("id"), "pos": pos}
-                if "angle" in raw:
-                    op["angle"] = float(raw["angle"])
+                if angle is not None:
+                    op["angle"] = angle
                 ops.append(op)
             elif kind == "pcb":
                 fp = find_footprint(str(token))
@@ -3866,8 +3917,8 @@ def plan_ascii_edits(kind: str, edits: Sequence[dict], *,
                     errors.append(f"edit[{i}]: no footprint {token!r}")
                     continue
                 op = {"op": "pcb_edit_footprint", "id": fp.get("id"), "pos": pos}
-                if "angle" in raw:
-                    op["angle"] = float(raw["angle"])
+                if angle is not None:
+                    op["angle"] = angle
                 if "side" in raw:
                     op["side"] = raw["side"]
                 ops.append(op)
@@ -3875,7 +3926,8 @@ def plan_ascii_edits(kind: str, edits: Sequence[dict], *,
                 errors.append(f"edit[{i}]: move not supported for sketch entities "
                               "(delete+add, or sketch_edit_entity via add_features)")
                 continue
-            planned.append({"edit": i, "op": "move", "target": token, "pos": pos})
+            planned.append({"edit": i, "op": "move", "target": token, "pos": pos,
+                            **({"angle": angle} if angle is not None else {})})
             continue
 
         if eop in ("delete", "remove", "del"):
@@ -4809,6 +4861,8 @@ def register_ascii2d_tools(mcp: FastMCP) -> None:
 
             [
               {"op": "move", "ref": "R1", "to_cell": [12, 4]},
+              {"op": "move", "ref": "J1", "to": [138.5, -166.0], "angle": 180},
+              {"op": "rotate", "ref": "J2", "angle": 90},
               {"op": "swap", "a": "R1", "b": "R2"},
               {"op": "delete", "cell": [3, 5], "kinds": ["track"]},
               {"op": "replace_section", "cell_min": [0,0], "cell_max": [8,6],
