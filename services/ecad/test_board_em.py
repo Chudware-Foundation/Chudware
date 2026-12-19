@@ -275,3 +275,22 @@ def test_voltage_and_current_rules():
     assert [v["rule"] for v in fab_check.check_fab(board)["violations"]] == ["current_width"]
     board["net_classes"]["fast"]["clearance"] = 0.25
     assert "voltage_clearance" in [v["rule"] for v in fab_check.check_fab(board)["violations"]]
+
+
+def test_voltage_clearance_never_drops_below_the_board_clearance():
+    """#384: a 16 V class got 0.1 mm on a board whose default clearance was 0.15 mm."""
+    from services.ecad import si_rules
+
+    board = _board(net_class={})
+    board["rules"]["clearance"] = 0.12
+    board["net_classes"]["default"] = {"clearance": 0.15, "track_width": 0.25}
+    res = si_rules.set_net_class(board, "motor", {"voltage_v": 16, "current_a": 1}, ["M1"])
+    assert board["net_classes"]["motor"]["clearance"] == 0.15
+    assert res["clearance_from"] == {"clearance": 0.15, "board_clearance": 0.15, "given": None,
+                                     "voltage_spacing": fab_check.voltage_spacing_mm(16)}
+    assert fab_check.voltage_spacing_mm(16) < 0.15
+    # A higher voltage still wins, and a larger explicit clearance is kept.
+    si_rules.set_net_class(board, "hv", {"voltage_v": 120})
+    assert board["net_classes"]["hv"]["clearance"] == 0.6
+    si_rules.set_net_class(board, "wide", {"voltage_v": 16, "clearance": 0.3})
+    assert board["net_classes"]["wide"]["clearance"] == 0.3

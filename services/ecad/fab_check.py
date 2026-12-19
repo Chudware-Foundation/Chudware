@@ -119,8 +119,21 @@ def dfm_rules(board: dict) -> dict:
     return {rule: limits[key] for key, rule in _DFM_RULES.items() if key in limits}
 
 
-def apply_voltage(board: dict, name: str, coated: bool = False) -> float | None:
-    """Raise a class's clearance to its ``voltage_v`` spacing (mutates ``board``).
+def board_clearance(board: dict, name: str = "") -> float:
+    """The clearance every net gets without a class of its own: the board rule and the
+    default class (KiCad's Default netclass), whichever is larger; ``name`` itself excluded."""
+    floor = float((board.get("rules") or {}).get("clearance") or 0.0)
+    for key, entry in (board.get("net_classes") or {}).items():
+        if key != name and str(key).lower() == "default" and isinstance(entry, dict):
+            floor = max(floor, float(entry.get("clearance") or 0.0))
+    return floor
+
+
+def apply_voltage(board: dict, name: str, coated: bool = False) -> dict | None:
+    """Raise a class's clearance to its ``voltage_v`` spacing (mutates ``board``), never below
+    the board's own clearance: a class clearance under the Default netclass loosens spacing in
+    KiCad's DRC (a 16 V class got 0.1 mm on a 0.15 mm board, #384). Returns where the clearance
+    came from: ``{clearance, voltage_spacing, board_clearance, given}``.
 
     The spacing is for the class's voltage against ground, held against every other net: two
     nets of one class get more than they need, two classes of opposite polarity may need more
@@ -129,8 +142,11 @@ def apply_voltage(board: dict, name: str, coated: bool = False) -> float | None:
     if entry.get("voltage_v") is None:
         return None
     need = voltage_spacing_mm(entry["voltage_v"], coated=coated)
-    entry["clearance"] = max(float(entry.get("clearance") or 0.0), need)
-    return need
+    given = entry.get("clearance")
+    floor = board_clearance(board, name)
+    entry["clearance"] = max(float(given or 0.0), need, floor)
+    return {"clearance": entry["clearance"], "voltage_spacing": need, "board_clearance": floor,
+            "given": given}
 
 
 def _v(rule, severity, locs, items, message) -> dict:
