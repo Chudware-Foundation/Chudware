@@ -1365,6 +1365,20 @@ json save_locked(Session& s, const std::string& path, const json& recovery, bool
                                   ? "KiCad sub-sheet changed outside this session"
                                   : "ecad_save: sub-sheet file already exists",
                               {{"path", sheet_path.u8string()}});
+            // A file the save would create comes from a sheet's Sheetfile, which the
+            // schematic names: keep it a .kicad_sch inside the root file's folder, so an
+            // opened file cannot make a save write anywhere else.
+            if (!before.exists) {
+                const fs::path relative = fs::u8path(file.path).lexically_normal();
+                const bool escapes = relative.empty() || relative.is_absolute() ||
+                                     relative.has_root_name() ||
+                                     *relative.begin() == fs::path("..");
+                if (escapes || relative.extension() != ".kicad_sch")
+                    throw OpError("invalid_op",
+                                  "ecad_save: a new sub-sheet file must be a .kicad_sch in the "
+                                  "root file's folder or below it",
+                                  {{"path", file.path}});
+            }
             if (kicad_locked(sheet_path))
                 throw OpError("kicad_locked", "KiCad has a sub-sheet file open",
                               {{"path", sheet_path.u8string()}});

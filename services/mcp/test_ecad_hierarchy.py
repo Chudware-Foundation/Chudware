@@ -118,3 +118,22 @@ def test_an_edit_on_a_sub_sheet_is_saved_to_its_file(tmp_path: Path) -> None:
     psu = (root.parent / "sub" / "psu.kicad_sch").read_text(encoding="utf-8")
     assert '"330"' in psu
     assert '"330"' not in root.read_text(encoding="utf-8")
+
+
+
+def test_a_save_creates_no_sheet_file_outside_the_project(tmp_path: Path) -> None:
+    """A sheet's Sheetfile comes from the document: one that climbs above the root file's
+    folder must not make a save create a file there."""
+    import copy
+
+    from services.mcp.ecad_common import OpError, ecad_session
+
+    doc = copy.deepcopy(ecad_session.open_path(str(_project(tmp_path))).doc)
+    for sheet in doc["sheets"]:
+        if sheet.get("instances_of") == "sub/psu.kicad_sch":
+            sheet["instances_of"] = "../escape.kicad_sch"
+    trial = ecad_session.open_session(doc)
+    (tmp_path / "copy").mkdir()
+    with pytest.raises(OpError, match="sub-sheet file must be a .kicad_sch"):
+        ecad_session.save(trial, str(tmp_path / "copy" / "root.kicad_sch"))
+    assert not (tmp_path / "escape.kicad_sch").exists()
