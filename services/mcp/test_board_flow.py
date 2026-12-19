@@ -432,3 +432,41 @@ def test_a_header_symbol_now_has_a_default_footprint_and_lands() -> None:
     placed = {fp.get("ref") for fp in
               (ecad_session.get_session(pcb_id).doc.get("footprints") or [])}
     assert "J1" in placed, f"the header did not reach the board: {sorted(placed)}"
+
+
+def test_a_changed_schematic_footprint_is_swapped_in_place() -> None:
+    """#386: a part whose schematic footprint changed was reported updated but kept the old
+    footprint. Sync swaps it, keeping id, position, angle, side and nets."""
+    from services.mcp.ecad_common import ecad_session
+    from services.mcp.ecad_tools import _ECAD
+
+    tools = _tools()
+    sch_id = _build_divider_schematic(tools, name="bf_swap")
+    _call(tools, "ecad_new_pcb", name="swap_board")
+    pcb_id = _ECAD["current_pcb"]
+    assert _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)["ok"]
+
+    def r1() -> dict:
+        fps = ecad_session.get_session(pcb_id).doc.get("footprints") or []
+        return next(fp for fp in fps if fp.get("ref") == "R1")
+
+    before = r1()
+    pcb = ecad_session.get_session(pcb_id)
+    ecad_session.apply_ops(pcb, pcb.revision, [
+        {"op": "pcb_edit_footprint", "id": before["id"], "pos": [31.0, 17.0], "angle": 90.0}])
+    edit = _call(tools, "ecad_edit_symbol", ref_or_id="R1",
+                 footprint="Resistor_SMD:R_0805_2012Metric", doc_id=sch_id)
+    assert edit.get("ok"), edit
+    up = _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)
+    assert up.get("ok"), up
+    assert up["footprints_swapped"] == [{"ref": "R1", "from": "Resistor_SMD:R_0603_1608Metric",
+                                         "to": "Resistor_SMD:R_0805_2012Metric"}], up
+    after = r1()
+    assert after["fpid"] == "Resistor_SMD:R_0805_2012Metric"
+    assert after["id"] == before["id"]
+    assert after["pos"] == [31.0, 17.0] and after["angle"] == 90.0
+    assert sorted(p.get("net") or "" for p in after["pads"]) == \
+        sorted(p.get("net") or "" for p in before["pads"])
+    assert after["pads"] != before["pads"]  # the 0805's pads, not the 0603's
+    refs = [fp.get("ref") for fp in ecad_session.get_session(pcb_id).doc["footprints"]]
+    assert refs.count("R1") == 1
