@@ -610,3 +610,19 @@ def test_set_board_specs_gives_a_four_layer_board_a_four_layer_stackup() -> None
     assert r["specs"]["layer_roles"] == {"In1.Cu": "plane_gnd", "In2.Cu": "plane_pwr"}
     again = _call(tools, "ecad_set_board_specs", etch_mm=0.01)
     assert again["ok"] and not again["warnings"], again
+
+
+def test_ecad_new_pcb_makes_a_four_layer_board(tmp_path) -> None:
+    """#369: ecad_new_pcb had no way to ask for 4 copper layers."""
+    from services.mcp.ecad_common import _rpc
+
+    tools = _tools()
+    path = tmp_path / "four.kicad_pcb"
+    r = _call(tools, "ecad_new_pcb", name="four", path=str(path), copper_layers=4)
+    assert r["ok"] and r["copper_layers"] == 4 and r["stackup_profile"] == "jlc_4layer_7628", r
+    reread = _rpc("ecad_open", {"path": str(path)})["tree"]  # what the file on disk says
+    assert reread["stackup"]["copper_layers"] == 4
+    copper = [l["id"] for l in reread["stackup"]["layers"] if l["type"] == "copper"]
+    assert copper == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], reread["stackup"]
+    bad = _call(tools, "ecad_new_pcb", name="odd", copper_layers=3)
+    assert not bad["ok"] and "2, 4 or 6" in bad["hint"], bad

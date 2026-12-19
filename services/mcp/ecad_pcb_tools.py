@@ -290,13 +290,26 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def ecad_new_pcb(name: str = "Board1", path: str = "") -> str:
+    def ecad_new_pcb(name: str = "Board1", path: str = "", copper_layers: int = 2) -> str:
         """Create a KiCad PCB and make it the active board.
 
         By default the board is created in a named project under the active working
         directory, with a numeric suffix if that board already exists. An existing
         explicit .kicad_pcb path must be opened with ecad_open instead.
+
+        ``copper_layers`` is 2, 4 or 6. A 4- or 6-layer board starts with a bundled fab
+        stackup (jlc_4layer_7628 / jlc_6layer_3313); correct its figures with
+        ecad_set_board_specs(layers=...), or solve one with ecad_stackup_solve.
         """
+        from services.ecad import stackup as stackup_mod  # STAYS: bundled fab profiles
+
+        profile = None
+        if copper_layers != 2:
+            profiles = stackup_mod.profiles_for_layers(copper_layers)
+            if not profiles:
+                return _err(f"copper_layers={copper_layers!r} is not a count Chudware builds",
+                            hint="Use 2, 4 or 6.", next_actions=["ecad_new_pcb(name, copper_layers=4)"])
+            profile = profiles[0]
         try:
             s = ecad_session.new_session("pcb", name, path or None, unique=True)
         except OpError as e:
@@ -305,6 +318,20 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                               if e.code == "already_exists" else "Choose a writable KiCad PCB path."))
         except ValueError as e:
             return _err(str(e), code="invalid_path", hint="Choose a valid KiCad PCB path.")
+        if profile is not None:
+            import copy as _copy
+
+            board = _copy.deepcopy(s.doc)
+            layers = _copy.deepcopy(profile["stackup_layers"])
+            board["stackup"] = {**(board.get("stackup") or {}), "copper_layers": copper_layers,
+                                "layers": layers,
+                                "thickness": round(sum(float(l.get("thickness") or 0)
+                                                       for l in layers), 4)}
+            try:
+                ecad_session.swap_doc(s, board)
+            except OpError as e:
+                return _err(f"ecad_new_pcb: setting {copper_layers} layers failed: {e.message}",
+                            code=e.code, detail=e.detail, hint="Inspect with ecad_status().")
         _ECAD["current_pcb"] = s.doc_id
         _ECAD["current"] = s.doc_id
         n_cu = s.doc.get("stackup", {}).get("copper_layers", 2)
@@ -313,8 +340,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "path": s.path, "revision": s.revision, "copper_layers": n_cu, "footprints": 0,
             "nets": [n.get("name") for n in s.doc.get("nets", [])],
             "warnings": [],
-            "hint": f"Empty {n_cu}-layer board. Find and place KiCad footprints, then route "
-                    "tracks and run ecad_run_drc.",
+            **({"stackup_profile": profile["name"]} if profile else {}),
+            "hint": f"Empty {n_cu}-layer board"
+                    + (f" on the {profile['name']} stackup" if profile else "")
+                    + ". Find and place KiCad footprints, then route tracks and run ecad_run_drc.",
             "next_actions": [
                 "ecad_find_footprint('0603')  # discover footprint fpids",
                 "ecad_run_drc()  # at any time, see clearance/width violations",
