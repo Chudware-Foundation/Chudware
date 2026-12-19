@@ -1177,7 +1177,9 @@ TEST_CASE("stale fillet epoch rebuilds once without rewriting authored archive m
     CHECK(cold.at("cache_hit") == false);
     CHECK(cold.at("cache_miss_reason") == "engine_key");
     CHECK(cold.at("cache").at("checkpoints").at("reason") == "engine_key");
-    CHECK(cold.at("cache").at("writeback").at("written") == true);
+    // The build is written back behind the reply (contracts/stepplus.md §17).
+    CHECK(cold.at("cache").at("writeback").at("reason") == "scheduled");
+    drain_background_tasks();
     CHECK(executed_since(before) > 0);
     const double effective = feature_with_id(cold.at("tree"), fid).at("params").at("radius")
                                  .at("value").get<double>();
@@ -1574,7 +1576,8 @@ TEST_CASE("failed rebuild retains full saved state without certifying it as curr
     stepplus_save(valid, path.string(), {{"future/source-evidence", "keep"}});
     const json initial = doc_open(path.string());
     REQUIRE(initial.at("rebuild").at("ok") == true);
-    REQUIRE(initial.at("cache").at("writeback").at("written") == true);
+    REQUIRE(initial.at("cache").at("writeback").at("reason") == "scheduled");
+    drain_background_tasks();
     REQUIRE(doc_close(initial.at("doc_id")));
     auto entries = zip_members(path);
     for (const char* name : {"geometry.step", "cache.json", "cache.aicm", "cache.brep", "cache.ckpt"})
@@ -1938,7 +1941,8 @@ TEST_CASE("persisted build state: an open that rebuilds a stale cache saves the 
     INFO(opened.at("cache").dump());
     CHECK(opened.at("cache_miss_reason") == "engine_key");
     CHECK(executed_since(before) == 3);
-    CHECK(opened.at("cache").at("writeback").at("written") == true);
+    CHECK(opened.at("cache").at("writeback").at("reason") == "scheduled");
+    drain_background_tasks();
     REQUIRE(doc_close(opened.at("doc_id").get<std::string>()));
 
     // Only build state changed: the document, its metadata and every other member keep
@@ -2019,7 +2023,7 @@ TEST_CASE("persisted assembly cache: a rebuilt component saves its build and the
     INFO(opened.at("cache").dump());
     CHECK(opened.at("cache_miss_reason") == "engine_key");
     const json& wb = opened.at("cache").at("writeback");
-    CHECK(wb.at("written") == true);
+    CHECK(wb.at("reason") == "scheduled");
     REQUIRE(wb.at("components").size() == 1);
     CHECK(wb.at("components")[0].at("build_state").at("reason") == "scheduled");
     REQUIRE(doc_close(opened.at("doc_id").get<std::string>()));
