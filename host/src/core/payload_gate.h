@@ -15,6 +15,12 @@ void arm(const std::filesystem::path& executable, bool tellUser);
 // refusal and ends the process with kIntegrityFailureExitCode from that thread.
 void start();
 
+// For a launch whose GUI just started the daemon itself: that daemon is built from this
+// install (its rendezvous key is its own executable path) and verified the same Startup rows
+// before it listened, so hashing them again here only doubles the disk reads. Passes the gate
+// without hashing unless a verification has already started.
+void passVerifiedByDaemon();
+
 // Starts the verification if it has not started, then returns once it has passed; after a
 // failure it never returns. Everything that runs or loads another payload file without
 // verifying that file itself calls this first, and so does every exit path, so a launch

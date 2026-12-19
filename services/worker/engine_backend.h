@@ -92,6 +92,8 @@ private:
 // Nonblocking; the worker's final backend verdict is required before spawning a
 // Python worker, so both processes get the same CHUDWARE_ENGINE_DAEMON pin.
 bool connectionPending();
+// The GUI's first connection started the daemon it reached (see EngineClient::spawnedDaemon).
+bool daemonStartedThisLaunch();
 #endif
 // True iff the daemon backend was selected at startup (resolved once, thread-safe),
 // including a draining daemon that refuses this client. A pending GuiConnection

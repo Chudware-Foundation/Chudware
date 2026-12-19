@@ -5901,18 +5901,22 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     }
 
 #ifndef __EMSCRIPTEN__
-    // The installed-payload check starts once the daemon connection has settled: a
-    // daemon this launch started hashes the same files before it listens, and both at
-    // once only slow each other and the first frames. Two seconds after the first frame
-    // it starts regardless.
+    // The installed-payload check waits for the daemon connection to settle. A daemon this
+    // launch started hashed the same Startup rows before it listened, seconds ago, so its
+    // verdict stands for this launch too and the files are not read twice. Otherwise (an
+    // already-running daemon, or the in-process engine) the GUI hashes them itself; a
+    // connection still unsettled after 20 s does not hold that back any longer. Anything
+    // that needs the verdict earlier calls payload_gate::require(), which starts it.
     if (!s_nativeStartup.payloadCheckStarted &&
         (shot || s_nativeStartup.firstFramePresented)) {
       const auto now = std::chrono::steady_clock::now();
       if (s_nativeStartup.payloadCheckDeadline == std::chrono::steady_clock::time_point{})
-        s_nativeStartup.payloadCheckDeadline = now + std::chrono::seconds(2);
-      if (!engine::connectionPending() || now >= s_nativeStartup.payloadCheckDeadline) {
+        s_nativeStartup.payloadCheckDeadline = now + std::chrono::seconds(20);
+      const bool settled = !engine::connectionPending();
+      if (settled || now >= s_nativeStartup.payloadCheckDeadline) {
         s_nativeStartup.payloadCheckStarted = true;
-        core::payload_gate::start();
+        if (settled && engine::daemonStartedThisLaunch()) core::payload_gate::passVerifiedByDaemon();
+        else core::payload_gate::start();
       }
     }
 #endif

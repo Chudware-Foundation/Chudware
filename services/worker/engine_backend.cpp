@@ -53,6 +53,7 @@ bool g_daemon = false;
 bool g_daemonUnavailable = false;
 std::once_flag g_once;
 std::atomic<bool> g_initialized{false};
+std::atomic<bool> g_daemonStartedThisLaunch{false};
 std::atomic<bool> g_connectionCancelled{false};
 std::mutex g_startupClientMutex;
 chudware_ipc::EngineClient* g_startupClient = nullptr;
@@ -390,6 +391,7 @@ void initOnce() {
                      spentMs, err.c_str());
         return;
     }
+    g_daemonStartedThisLaunch.store(c->spawnedDaemon(), std::memory_order_release);
     g_client = owned.release();
     g_daemon = true;
     std::fprintf(stderr, "[engine] daemon mode: connected to chudware-hostd (state=%s)\n",
@@ -820,6 +822,10 @@ DaemonConnState maintainConnection() {
 #ifndef __EMSCRIPTEN__
 bool connectionPending() {
     return !g_initialized.load(std::memory_order_acquire);
+}
+
+bool daemonStartedThisLaunch() {
+    return g_daemonStartedThisLaunch.load(std::memory_order_acquire);
 }
 
 GuiConnection::GuiConnection(void (*wake)()) {
