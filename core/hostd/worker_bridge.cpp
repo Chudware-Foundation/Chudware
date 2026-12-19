@@ -2489,8 +2489,12 @@ bool WorkerBridge::callOnce(const std::string& method, const json& params, json&
         if (!spawn(err)) return false;
         if (first.owns_lock() && !firstWorkerAnswered.load(std::memory_order_acquire)) {
             json pong;
-            // Unpacking takes minutes on a slow disk, as in fetchControlInfo.
-            if (!callOnce("ping", json::object(), pong, err, 300000, {}, ctx)) return false;
+            // Unpacking takes minutes on a slow disk, as in fetchControlInfo. Any reply proves
+            // the worker is unpacked and serving: one without "ping" answers ok:false, which
+            // leaves `pong` set, while a dead or silent worker leaves it null.
+            if (!callOnce("ping", json::object(), pong, err, 300000, {}, ctx) && pong.is_null())
+                return false;
+            err.clear();
             firstWorkerAnswered.store(true, std::memory_order_release);
         }
     }
