@@ -25,7 +25,6 @@ void check(bool ok, const char* what) {
 
 int main() {
     const int foreground = framesPerMinute(false, false);
-    const int typing = framesPerMinute(false, false, true);
     const int background = framesPerMinute(true, false);
     const int working = framesPerMinute(true, true);
     const int typing = framesPerMinute(false, false, true);
