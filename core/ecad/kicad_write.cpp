@@ -805,8 +805,22 @@ json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
     }
     // Text fields are KiCad properties, as "Update PCB from Schematic" writes the symbol's
     // (LCSC, MPN): KiCad's parity check reports each one missing otherwise (#383). Others
-    // keep their type in Chudware.Fields.
-    if (fresh || changed(object, "fields")) {
+    // keep their type in Chudware.Fields. A file an older Chudware wrote kept text fields
+    // in Chudware.Fields too; opening it reads them back as plain fields, so nothing looks
+    // changed and they never became KiCad properties (#422): upgrade such a node on save.
+    const auto legacy_text_fields = [&n]() {
+        for (std::size_t i = 1; i < n.size(); ++i) {
+            const json& p = n[i];
+            if (node_tag(p) != "property" || p.size() < 3 || p[1] != "Chudware.Fields" ||
+                !p[2].is_string()) continue;
+            const json values = json::parse(p[2].get<std::string>(), nullptr, false);
+            if (values.is_object())
+                for (const auto& [name, value] : values.items())
+                    if (value.is_string() && !kicad::footprint_own_property(name)) return true;
+        }
+        return false;
+    };
+    if (fresh || changed(object, "fields") || legacy_text_fields()) {
         const json none = json::object();
         const json& fields = object.contains("fields") && object["fields"].is_object() ? object["fields"] : none;
         if (object.contains("kicad_original") && object["kicad_original"].contains("fields") &&

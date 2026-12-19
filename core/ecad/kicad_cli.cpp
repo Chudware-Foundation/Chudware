@@ -729,7 +729,9 @@ json ecad_export(const json& params) {
     bool spice_output = false;
     json warnings = json::array();
     if (kind == "gerber") {
-        args = {"pcb", "export", "gerbers", "--layers", selected_layers(opts, "*.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"), "-o", text_path(outdir) + "/"};
+        // --check-zones: a fill saved before footprints moved would ship stale copper, while
+        // DRC (which refills) passed (#422); KiCad refills it for the plot only.
+        args = {"pcb", "export", "gerbers", "--check-zones", "--layers", selected_layers(opts, "*.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts"), "-o", text_path(outdir) + "/"};
     } else if (kind == "drill") {
         args = {"pcb", "export", "drill", "--excellon-separate-th", "--generate-map", "-o", text_path(outdir) + "/"};
         define = false;
@@ -757,6 +759,7 @@ json ecad_export(const json& params) {
         args = {"pcb", "export", "step", "--subst-models", "--force", "-o", text_path(outfile)};
     } else if (kind == "odb" || kind == "ipc2581") {
         args = {"pcb", "export", kind, "-o", text_path(outfile)};
+        if (kind == "odb") args.insert(args.begin() + 3, "--check-zones");  // as for Gerbers
     } else if (kind == "render") {
         args = {"pcb", "render", "-o", text_path(outfile)};
     } else if (kind == "svg" || kind == "pdf") {
