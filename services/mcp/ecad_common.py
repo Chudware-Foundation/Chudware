@@ -787,8 +787,92 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict,
     return rescued
 
 
+_KICAD_NET_PREFIXES = ("/", "Net-(", "unconnected-(")
+
+
+def _wants_kicad_net_names(board: dict, net_names: str) -> bool:
+    """'kicad' or 'chudware' as asked; 'auto' keeps whichever style the board already has."""
+    if net_names in ("kicad", "chudware"):
+        return net_names == "kicad"
+    return any(str(n.get("name", "")).startswith(_KICAD_NET_PREFIXES)
+               for n in board.get("nets") or [] if isinstance(n, dict))
+
+
+def _kicad_net_names(sch_session, netlist: dict) -> list[str]:
+    """Rename a schematic's nets to the names KiCad itself gives them (#383).
+
+    KiCad prefixes a local label with its sheet path (``/3V3``, ``/sub/SIG``) and names an
+    unlabelled net after one of its pins (``Net-(R1-Pad2)``); Chudware's compiler names
+    those ``3V3`` and ``N$1``, the short names tools and agents use. A board headed back
+    into KiCad needs KiCad's names, or KiCad's schematic-parity DRC flags every pad.
+    KiCad's own netlist export is the authority, matched by ref and pin. Returns
+    warnings; the netlist is renamed in place.
+    """
+    try:
+        from .ecad_sch_tools import _export_text
+        text = _export_text(sch_session, "netlist", opts={"format": "kicadsexpr"})
+    except Exception as e:  # noqa: BLE001 - names are a nicety; the sync itself stands
+        return [f"kept Chudware's net names: KiCad's netlist export failed ({e})"]
+    # The S-expression netlist keeps KiCad's escaping (a '/' typed in a label is
+    # '{slash}'), which is how the board file must spell the name; the XML one does not.
+    import re
+    kicad_of_pin: dict[tuple[str, str], str] = {}
+    for block in re.split(r'\(net\s+\(code\s', text.split("(nets", 1)[-1])[1:]:
+        name = re.search(r'\(name\s+"((?:[^"\\]|\\.)*)"', block)
+        if not name:
+            continue
+        for ref, pin in re.findall(r'\(node\s+\(ref\s+"((?:[^"\\]|\\.)*)"\)\s*'
+                                   r'\(pin\s+"((?:[^"\\]|\\.)*)"\)', block):
+            kicad_of_pin[(ref, pin)] = name.group(1).replace('\\"', '"')
+    rename: dict[str, str] = {}
+    for comp in netlist.get("components") or []:
+        for pin, net in (comp.get("pins") or {}).items():
+            target = kicad_of_pin.get((str(comp.get("ref")), str(pin)))
+            if isinstance(net, str) and target:
+                rename.setdefault(net, target)
+    # KiCad gives each unconnected pin a net of its own, which the board pad carries too.
+    lone: dict[str, dict[str, str]] = {}
+    for (ref, pin), name in kicad_of_pin.items():
+        if name.startswith("unconnected-("):
+            lone.setdefault(ref, {})[pin] = name
+    for comp in netlist.get("components") or []:
+        pins = comp.get("pins")
+        if isinstance(pins, dict):
+            for pin, name in lone.get(str(comp.get("ref")), {}).items():
+                if pins.get(pin) is None:
+                    pins[pin] = name
+    # Two Chudware nets KiCad would merge stay apart under their own names.
+    taken: dict[str, str] = {}
+    for old, new in list(rename.items()):
+        if new in taken or (new in (netlist.get("nets") or {}) and new not in rename):
+            del rename[old]
+        else:
+            taken[new] = old
+    rename = {old: new for old, new in rename.items() if old != new}
+    if not rename:
+        return []
+    def _r(name):
+        return rename.get(name, name) if isinstance(name, str) else name
+    for comp in netlist.get("components") or []:
+        if isinstance(comp.get("pins"), dict):
+            comp["pins"] = {pin: _r(net) for pin, net in comp["pins"].items()}
+    for key in ("nets", "net_info"):
+        if isinstance(netlist.get(key), dict):
+            netlist[key] = {_r(name): value for name, value in netlist[key].items()}
+    for key in ("by_pin", "by_object"):
+        if isinstance(netlist.get(key), dict):
+            netlist[key] = {k: _r(v) for k, v in netlist[key].items()}
+    if isinstance(netlist.get("no_connect_nets"), list):
+        # A pad on KiCad's own unconnected-(...) net has nothing to route either way.
+        netlist["no_connect_nets"] = [
+            _r(n) for n in netlist["no_connect_nets"]
+            if not str(_r(n)).startswith("unconnected-(")]
+    return []
+
+
 def _update_from_sch(board_session, sch_session, *, prune: bool = False,
-                     place_origin=None, base_revision: int | None = None) -> dict:
+                     place_origin=None, base_revision: int | None = None,
+                     net_names: str = "auto") -> dict:
     """engine.ecad.rpc._ecad_update_from_sch, composed over the inline C++ sync RPC.
 
     The STATEFUL C++ ecad_update_from_sch builds its netlist server-side WITHOUT the Bug-E6
@@ -806,6 +890,8 @@ def _update_from_sch(board_session, sch_session, *, prune: bool = False,
                       "ecad_update_from_sch: sch_doc_id is not a sch document",
                       {"reason": "wrong doc kind", "doc_id": sch_session.doc_id})
     netlist = dict(netlist_mod.build_netlist(sch_session.doc))
+    name_warnings = (_kicad_net_names(sch_session, netlist)
+                     if _wants_kicad_net_names(board_session.doc, net_names) else [])
     no_footprint: list = []
     for comp in netlist.get("components", []) or []:
         fpid = comp.get("footprint")
@@ -851,7 +937,7 @@ def _update_from_sch(board_session, sch_session, *, prune: bool = False,
                                   frozenset(netlist.get("no_connect_nets") or []))
     report["no_footprint"] = no_footprint
 
-    warnings: list[str] = []
+    warnings: list[str] = list(name_warnings)
     if report.get("unresolved"):
         warnings.append("unresolved footprints (no def found): "
                         + ", ".join(f"{ref}({fpid})" for ref, fpid in report["unresolved"]))
