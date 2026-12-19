@@ -1746,6 +1746,9 @@ if(CHUDWARE_WITH_OCCT)
   # component appears, first is fixed, second is floating).
   chudware_doc_test(insert_component)
   set_tests_properties(insert_component PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+  # --- Portable file references: projects open across machines and OSes ---
+  chudware_doc_test(portable_refs)
+  set_tests_properties(portable_refs PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- simulate_motion: assembly kinematic sweep smoke test -------------------
   # Exercises doc_simulate_motion end-to-end: assembly + angle mate + sweep 0->90 deg.

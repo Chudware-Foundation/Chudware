@@ -1,0 +1,329 @@
+// File references stay valid across machines and operating systems (contracts/doc_ops.md §45).
+//
+// A project saved on Windows ("..\Parts\Block.step+", "C:\Users\...") must open on Linux and
+// macOS and the other way round, after the project folder is copied, renamed or moved, and
+// after an assembly moves within its project. Every save writes the portable spelling back.
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "doc/drawing_session.h"
+#include "doc/session.h"
+#include "doc/stepplus.h"
+#include "util/portable_ref.h"
+
+using nlohmann::json;
+namespace fs = std::filesystem;
+namespace doc = chudware::doc;
+using chudware::util::StoredRef;
+
+namespace {
+
+struct TempRoot {
+    fs::path dir;
+    std::vector<std::string> docs;
+    explicit TempRoot(const std::string& name)
+        : dir(fs::temp_directory_path() / ("chudware-portable-" + name)) {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir);
+    }
+    ~TempRoot() {
+        for (const auto& id : docs) try { doc::doc_close(id); } catch (...) {}
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    std::string keep(const std::string& id) { docs.push_back(id); return id; }
+    void close(const std::string& id) {
+        doc::doc_close(id);
+        docs.erase(std::remove(docs.begin(), docs.end(), id), docs.end());
+    }
+};
+
+void touch(const fs::path& p) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p) << "x";
+}
+
+void mark_project(const fs::path& root) {
+    fs::create_directories(root / ".plm");
+    std::ofstream(root / ".plm" / "manifest.json") << R"({"schema":"aicad.plm/1","items":[]})";
+}
+
+std::string make_block(TempRoot& t, const fs::path& path) {
+    const std::string part = t.keep(doc::doc_new("part", "Block").at("doc_id"));
+    doc::doc_apply_ops(part, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", 10.0}, {"width", 10.0}, {"height", 10.0}}}}}}
+    }), false);
+    fs::create_directories(path.parent_path());
+    doc::doc_save(part, path.string());
+    return part;
+}
+
+std::string make_assembly(TempRoot& t, const fs::path& part_path, const fs::path& path,
+                          const std::string& project_dir = {}) {
+    const std::string assembly =
+        t.keep(doc::doc_new("assembly", "Top", false, project_dir).at("doc_id"));
+    doc::doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", part_path.string()}}}, {"fixed", true}}
+    }), false);
+    fs::create_directories(path.parent_path());
+    doc::doc_save(assembly, path.string());
+    return assembly;
+}
+
+json stored_source(const fs::path& assembly) {
+    return doc::stepplus_open(assembly.string()).doc.at("components")[0].at("source");
+}
+
+// Rewrite the stored reference the way another machine or OS would have saved it.
+void store_reference(const fs::path& assembly, const std::string& path) {
+    auto stored = doc::stepplus_open(assembly.string());
+    stored.doc["components"][0]["source"]["path"] = path;
+    doc::stepplus_save(stored.doc, assembly.string(), stored.extra);
+}
+
+std::size_t bodies_after_open(TempRoot& t, const fs::path& assembly) {
+    const std::string id = t.keep(doc::doc_open(assembly.string()).at("doc_id"));
+    const auto n = doc::doc_asm_world_bodies(id).at("bodies").size();
+    t.close(id);
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("stored references parse the same whichever OS wrote them") {
+    auto r = chudware::util::parseStoredRef("..\\Parts\\Block.step+");
+    CHECK(r.kind == StoredRef::Kind::Relative);
+    CHECK(r.parts == std::vector<std::string>{"..", "Parts", "Block.step+"});
+    r = chudware::util::parseStoredRef("../parts//./block.step+");
+    CHECK(r.parts == std::vector<std::string>{"..", "parts", "block.step+"});
+    r = chudware::util::parseStoredRef("c:\\Users\\Me\\proj\\a.step+");
+    CHECK(r.kind == StoredRef::Kind::Drive);
+    CHECK(r.root == "C:");
+    CHECK(r.parts.size() == 4);
+    r = chudware::util::parseStoredRef("D:/work/a.step+");
+    CHECK(r.kind == StoredRef::Kind::Drive);
+    CHECK(r.root == "D:");
+    r = chudware::util::parseStoredRef("\\\\server\\share\\proj\\a.step+");
+    CHECK(r.kind == StoredRef::Kind::Unc);
+    CHECK(r.root == "server/share");
+    CHECK(r.parts == std::vector<std::string>{"proj", "a.step+"});
+    r = chudware::util::parseStoredRef("/home/me/proj/a.step+");
+    CHECK(r.kind == StoredRef::Kind::RootedNoDrive);
+    CHECK(chudware::util::parseStoredRef("").kind == StoredRef::Kind::Empty);
+    CHECK(chudware::util::parseStoredRef("./").kind == StoredRef::Kind::Empty);
+}
+
+TEST_CASE("references are written relative with forward slashes") {
+#if defined(_WIN32)
+    const fs::path base = "C:\\work\\proj\\asm";
+    CHECK(chudware::util::portableRef("C:\\work\\proj\\parts\\a.step+", base) == "../parts/a.step+");
+    CHECK(chudware::util::portableRef("D:\\other\\a.step+", base) == "D:/other/a.step+");
+    CHECK(chudware::util::projectRef("C:\\work\\proj\\parts\\a.step+", "C:\\work\\proj") ==
+          "parts/a.step+");
+#else
+    const fs::path base = "/work/proj/asm";
+    CHECK(chudware::util::portableRef("/work/proj/parts/a.step+", base) == "../parts/a.step+");
+    CHECK(chudware::util::portableRef("/work/proj/asm/sub/a.step+", base) == "sub/a.step+");
+    // Only the filesystem root in common: the absolute path says more.
+    CHECK(chudware::util::portableRef("/other/a.step+", base) == "/other/a.step+");
+    CHECK(chudware::util::projectRef("/work/proj/parts/a.step+", "/work/proj") == "parts/a.step+");
+    CHECK(chudware::util::projectRef("/elsewhere/a.step+", "/work/proj").empty());
+    CHECK(chudware::util::projectClimb("/work/proj/asm/sub", "/work/proj") == "../..");
+    CHECK(chudware::util::projectClimb("/work/proj", "/work/proj") == ".");
+    CHECK(chudware::util::projectClimb("/elsewhere", "/work/proj").empty());
+#endif
+}
+
+TEST_CASE("a missing reference is found by spelling, case, project folder and move") {
+    TempRoot t("resolve");
+    const auto proj = t.dir / "Proj";
+    touch(proj / "parts" / "block.step+");
+    fs::create_directories(proj / "asm" / "deep");
+    const auto want = proj / "parts" / "block.step+";
+    const auto base = proj / "asm";
+    auto same = [](const fs::path& a, const fs::path& b) {
+        return fs::weakly_canonical(a) == fs::weakly_canonical(b);
+    };
+
+    auto r = chudware::util::resolveStoredRef("../parts/block.step+", base);
+    CHECK(r.found);
+    CHECK(std::string(r.how) == "exact");
+    r = chudware::util::resolveStoredRef("..\\parts\\block.step+", base);
+    CHECK(r.found);
+    CHECK(same(r.path, want));
+    r = chudware::util::resolveStoredRef("..\\PARTS\\Block.STEP+", base);
+    CHECK(r.found);
+    CHECK(same(r.path, want));
+    // The assembly moved deeper; its folder-relative path is stale, the project path is not.
+    r = chudware::util::resolveStoredRef("../parts/block.step+", base / "deep", "parts/block.step+", proj);
+    CHECK(r.found);
+    CHECK(std::string(r.how) == "project");
+    CHECK(same(r.path, want));
+    // Another machine's absolute path, on either OS.
+    for (const char* other : {"C:\\Users\\Someone\\Desktop\\PROJ\\parts\\block.step+",
+                              "/home/someone/proj/parts/block.step+",
+                              "\\\\nas\\cad\\proj\\parts\\block.step+"}) {
+        r = chudware::util::resolveStoredRef(other, base);
+        CHECK_MESSAGE(r.found, other);
+        CHECK_MESSAGE(same(r.path, want), other);
+    }
+    // A bare name is never matched in a parent folder.
+    touch(t.dir / "lonely.step+");
+    CHECK_FALSE(chudware::util::resolveStoredRef("/x/lonely.step+", base).found);
+    CHECK_FALSE(chudware::util::resolveStoredRef("missing/nothing.step+", base).found);
+}
+
+TEST_CASE("a letter-case match is taken only when it is the only one") {
+    TempRoot t("case");
+    touch(t.dir / "parts" / "bolt.step+");
+    std::error_code ec;
+    // A case-insensitive disk (Windows, macOS) cannot hold both spellings: nothing to test.
+    if (fs::exists(t.dir / "parts" / "BOLT.step+", ec)) return;
+    CHECK(chudware::util::resolveStoredRef("Parts/Bolt.step+", t.dir).found);
+    touch(t.dir / "parts" / "Bolt.STEP+");
+    CHECK_FALSE(chudware::util::resolveStoredRef("parts/BOLT.step+", t.dir).found);
+}
+
+TEST_CASE("an assembly saved in a project stores folder- and project-relative paths") {
+    TempRoot t("save");
+    const auto proj = t.dir / "proj";
+    mark_project(proj);
+    make_block(t, proj / "parts" / "block.step+");
+    const auto top = proj / "asm" / "top.step+";
+    make_assembly(t, proj / "parts" / "block.step+", top);
+    const json source = stored_source(top);
+    CHECK(source.at("path") == "../parts/block.step+");
+    CHECK(source.at("project_path") == "parts/block.step+");
+    CHECK(doc::stepplus_open(top.string()).doc.at("project_root") == "..");
+}
+
+TEST_CASE("the project folder the app passes is used without a PLM project") {
+    TempRoot t("given");
+    const auto proj = t.dir / "proj";
+    make_block(t, proj / "lib" / "block.step+");
+    const auto top = proj / "work" / "cell" / "top.step+";
+    make_assembly(t, proj / "lib" / "block.step+", top, proj.string());
+    const json stored = doc::stepplus_open(top.string()).doc;
+    CHECK(stored.at("components")[0].at("source").at("project_path") == "lib/block.step+");
+    CHECK(stored.at("project_root") == "../..");
+}
+
+TEST_CASE("an assembly saved on Windows opens on any OS and is saved back portable") {
+    TempRoot t("windows");
+    const auto proj = t.dir / "proj";
+    make_block(t, proj / "parts" / "block.step+");
+    const auto top = proj / "asm" / "top.step+";
+    const std::string assembly = make_assembly(t, proj / "parts" / "block.step+", top);
+    t.close(assembly);
+
+    SUBCASE("backslash relative path") {
+        store_reference(top, "..\\parts\\block.step+");
+        CHECK(bodies_after_open(t, top) == 1);
+    }
+    SUBCASE("backslashes and another letter case") {
+        store_reference(top, "..\\Parts\\BLOCK.step+");
+        CHECK(bodies_after_open(t, top) == 1);
+    }
+    SUBCASE("another computer's drive path") {
+        store_reference(top, "C:\\Users\\Someone\\OneDrive\\proj\\parts\\block.step+");
+        CHECK(bodies_after_open(t, top) == 1);
+    }
+    SUBCASE("a network share path") {
+        store_reference(top, "\\\\nas\\cad\\proj\\parts\\block.step+");
+        CHECK(bodies_after_open(t, top) == 1);
+    }
+    SUBCASE("a Linux or macOS absolute path") {
+        store_reference(top, "/Users/someone/proj/parts/block.step+");
+        CHECK(bodies_after_open(t, top) == 1);
+    }
+    const std::string reopened = t.keep(doc::doc_open(top.string()).at("doc_id"));
+    doc::doc_save(reopened, top.string());
+    CHECK(stored_source(top).at("path") == "../parts/block.step+");
+}
+
+TEST_CASE("an assembly moved within its project finds its parts from the project folder") {
+    TempRoot t("moved-within");
+    const auto proj = t.dir / "proj";
+    mark_project(proj);
+    make_block(t, proj / "parts" / "block.step+");
+    const auto top = proj / "asm" / "top.step+";
+    t.close(make_assembly(t, proj / "parts" / "block.step+", top));
+    const auto moved = proj / "archive" / "2026" / "top.step+";
+    fs::create_directories(moved.parent_path());
+    fs::rename(top, moved);
+    CHECK(bodies_after_open(t, moved) == 1);
+    const std::string id = t.keep(doc::doc_open(moved.string()).at("doc_id"));
+    doc::doc_save(id, moved.string());
+    const json stored = doc::stepplus_open(moved.string()).doc;
+    CHECK(stored.at("components")[0].at("source").at("path") == "../../parts/block.step+");
+    CHECK(stored.at("project_root") == "../..");
+}
+
+TEST_CASE("a copied project with nested sub-assemblies opens on another OS") {
+    TempRoot t("nested");
+    const auto proj = t.dir / "proj";
+    make_block(t, proj / "parts" / "block.step+");
+    const auto sub = proj / "sub" / "sub.step+";
+    t.close(make_assembly(t, proj / "parts" / "block.step+", sub));
+    const auto top = proj / "top.step+";
+    t.close(make_assembly(t, sub, top));
+    // Windows wrote both levels.
+    store_reference(sub, "..\\parts\\block.step+");
+    store_reference(top, "sub\\sub.step+");
+    const auto copy = t.dir / "Copied Project";
+    fs::copy(proj, copy, fs::copy_options::recursive);
+    fs::remove_all(proj);
+    CHECK(bodies_after_open(t, copy / "top.step+") == 1);
+}
+
+TEST_CASE("a standalone drawing finds its model after the project moves to another OS") {
+    TempRoot t("drawing");
+    const auto proj = t.dir / "proj";
+    const auto model = proj / "parts" / "block.step+";
+    const std::string part = make_block(t, model);
+    const json created = doc::drawing_new(json::object(), json::object(), "Block drawing", part);
+    const std::string drawing = created.at("doc_id").get<std::string>();
+    const auto sheet = proj / "drawings" / "block.draw+";
+    fs::create_directories(sheet.parent_path());
+    doc::drawing_save_standalone(drawing, sheet.string());
+    doc::drawing_close(drawing);
+    t.close(part);
+    CHECK(doc::editable_container_open(sheet.string(), "aicad.draw+/", ".draw+")
+              .doc.at("source").at("step_plus_rel_path") == "../parts/block.step+");
+
+    // Saved on Windows with another letter case, then the project folder was copied.
+    auto archive = doc::editable_container_open(sheet.string(), "aicad.draw+/", ".draw+");
+    archive.doc["source"]["step_plus_rel_path"] = "..\\Parts\\Block.step+";
+    doc::editable_container_save(archive.doc, sheet.string(), archive.extra, "aicad.draw+/1",
+                                 "drawing", ".draw+");
+    const auto copy = t.dir / "copy";
+    fs::copy(proj, copy, fs::copy_options::recursive);
+    const std::string opened = t.keep(doc::doc_open((copy / "parts" / "block.step+").string()).at("doc_id"));
+    const json reopened = doc::drawing_open_standalone((copy / "drawings" / "block.draw+").string());
+    CHECK(reopened.at("source_state") == "live");
+    CHECK(reopened.at("source_doc_id") == opened);
+    doc::drawing_close(reopened.at("drawing_id").get<std::string>());
+}
+
+TEST_CASE("native file inspection reads another OS's reference and can relocate it") {
+    TempRoot t("inspect");
+    const auto proj = t.dir / "proj";
+    make_block(t, proj / "parts" / "block.step+");
+    const auto top = proj / "asm" / "top.step+";
+    t.close(make_assembly(t, proj / "parts" / "block.step+", top));
+    store_reference(top, "..\\parts\\block.step+");
+    const json inspected = doc::native_file_operations(
+        {{"action", "inspect"}, {"paths", json::array({top.string()})}});
+    REQUIRE_MESSAGE(inspected.at("ok") == true, inspected.dump());
+    const json& dep = inspected.at("files")[0].at("dependencies")[0];
+    CHECK(dep.at("supported") == true);
+    CHECK(dep.at("exists") == true);
+    CHECK(dep.at("rewrite") == true);
+}

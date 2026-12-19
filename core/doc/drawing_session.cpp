@@ -3,6 +3,8 @@
 
 #include "doc/drawing_session.h"
 
+#include "doc/native_policy.h"
+#include "util/portable_ref.h"
 #include <algorithm>
 #include <limits>
 #include <array>
@@ -3526,12 +3528,17 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
             if (live.is_object() && live.contains("path") && live["path"].is_string()) {
                 const std::string source_path = live["path"].get<std::string>();
                 if (!source_path.empty()) {
+                    // Portable across machines and OSes (contracts/doc_ops.md §45).
                     namespace fs = std::filesystem;
-                    std::error_code ec;
-                    fs::path rel = fs::relative(fs::path(source_path),
-                                                fs::path(path).parent_path(), ec);
-                    source_ref["step_plus_rel_path"] =
-                        (!ec && !rel.empty()) ? rel.generic_string() : source_path;
+                    const auto model = fs::absolute(fs::u8path(source_path)).lexically_normal();
+                    const auto folder = fs::absolute(fs::u8path(path)).parent_path().lexically_normal();
+                    source_ref["step_plus_rel_path"] = chudware::util::portableRef(model, folder);
+                    const auto root = chudware::util::findProjectRoot(folder);
+                    if (const auto in_project = chudware::util::projectRef(model, root);
+                        !in_project.empty()) {
+                        source_ref["project_path"] = in_project;
+                        source_ref["project_root"] = chudware::util::projectClimb(folder, root);
+                    }
                 }
             }
             source_env = live.is_object() ? live.value("env", json::object()) : s.source_env;
@@ -3591,10 +3598,17 @@ json drawing_open_standalone(const std::string& path) {
     std::string source_path;
     if (source_ref.contains("step_plus_rel_path") &&
         source_ref["step_plus_rel_path"].is_string()) {
+        // Any OS's spelling, a moved project (contracts/doc_ops.md §45).
         namespace fs = std::filesystem;
-        fs::path p(source_ref["step_plus_rel_path"].get<std::string>());
-        if (p.is_relative()) p = fs::path(path).parent_path() / p;
-        source_path = p.lexically_normal().string();
+        const auto folder = fs::absolute(fs::u8path(path)).parent_path().lexically_normal();
+        const auto climb = source_ref.find("project_root");
+        const auto found = chudware::util::resolveStoredRef(
+            source_ref["step_plus_rel_path"].get<std::string>(), folder,
+            source_ref.value("project_path", std::string()),
+            chudware::util::projectRootFor(
+                climb != source_ref.end() && climb->is_string()
+                    ? &climb->get_ref<const std::string&>() : nullptr, folder));
+        source_path = chudware::doc::native_policy::path_utf8(found.path);
     }
 
     std::string source_doc_id;

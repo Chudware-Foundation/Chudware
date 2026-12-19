@@ -1298,3 +1298,51 @@ on, as it did before §43: the compiler takes that feature's live body and runs 
 query on it, so an edge can be picked on a body other than the running one. There the key
 chooses the body and is not passed on as a query condition, so §43's refusal does not apply to
 these slots.
+
+## 45. Portable file references (append-only, 2026-12-19)
+
+A saved document that names another file reads the same on Windows, Linux and macOS, after
+its project folder is copied, renamed or moved to another computer, and after the document
+moves within its project. One reader and writer serves every such reference
+(`core/util/portable_ref.h`): component `source.path`, a standalone drawing's
+`source.step_plus_rel_path`, the GUI explorer's thumbnails and `doc_file_operations`.
+
+**Written form.** Folders are separated by `/` on every OS. A target that shares a folder
+with the document below the filesystem root (or drive) is written relative to the
+document's folder (`parts/a.step+`, `../parts/a.step+`); any other target stays absolute,
+written with `/`. When the document is saved inside a project folder, two optional keys are
+added (old readers ignore them, §7 of doc_schema.md):
+
+- `project_root` on the assembly (on a drawing, in `source`): the climb from the document's
+  folder up to the project folder, `..` steps only (`"../.."`, or `"."` for the same folder).
+- `project_path` on each component `source` (on a drawing, in `source`) inside that folder:
+  its path relative to the project folder, `/`-separated, never with `..`.
+
+The project folder is, in order: the absolute `project_dir` `doc_save` received (the GUI
+sends its open project folder, MCP the turn's `CHUDWARE_PROJECT_DIR`), the `project_dir`
+`doc_new` received, else the nearest folder at or above the document holding
+`.plm/manifest.json`. A save outside all of them removes both keys. A hosted (rooted) cell
+keeps its workspace-relative rules and writes neither key.
+
+**Read form.** `/` and `\` both separate folders, so `..\parts\a.step+` saved on Windows
+means `../parts/a.step+`. `C:\…` or `C:/…`, `\\server\share\…` and `/…` are absolute on
+every OS and used as they are only where they name something (a drive path on Windows, a
+`/` path on Linux and macOS). A target that is not found is then looked for, in order:
+
+1. the stored path, relative to the document's folder;
+2. the same path matched without regard to letter case on a case-sensitive disk, taken
+   only when exactly one entry of each folder matches;
+3. `project_path` against the project folder: the nearest `.plm/manifest.json` folder, else
+   the folder `project_root` climbs to;
+4. the project moved as a whole: the stored path's tails, longest first, without its `..`
+   steps and drive or share, against the document's folder and up to 8 of its ancestors. A
+   bare file name is tried only in the document's own folder.
+
+The next save writes the reference back in the written form, pointing at the file it was
+found as. `doc_file_operations` inspection reports such a reference as supported, with the
+file found as `resolved_path` and, when it was not the stored path itself, `resolved_by`
+(`case`, `project` or `moved`). An absolute reference from another OS that names no file
+here is still reported unsupported, as before.
+
+A file name that holds `\` on Linux or macOS is read as two names; names meant to travel
+between OSes do not use `\`, `:`, or a trailing dot or space.

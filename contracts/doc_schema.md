@@ -26,6 +26,12 @@
 > byte-identical to a pre-CONFIG rebuild — so every existing document remains valid and unchanged,
 > and the schema string stays `aicad.part/1` / `aicad.asm/1`. This is the SECOND additive doc-schema
 > version bump of the SolidWorks-class overhaul (the first being the C35-overhaul fields above).
+>
+> **Portable references migration (additive, no schema-string bump, 2026-12-19).** Two OPTIONAL
+> fields are added to `aicad.asm/1`: top-level `project_root` (the `..` climb from the assembly's
+> folder to its project folder) and `components[].source.project_path` (the component's path
+> relative to that folder). `source.path` is always written with `/` separators and read with
+> either separator. Absent, an assembly resolves exactly as before. See doc_ops.md §45.
 
 ## 0. Conventions
 
@@ -405,7 +411,8 @@ Normative geometry (Z-up, matching the existing engine/render conventions):
 ```
 
 - `transform` is 16 floats, **row-major**, rotation+translation only (no scale/shear).
-- `source.path` is relative to the assembly file's directory when possible; `.step+` preferred,
+- `source.path` is relative to the assembly file's directory when possible, `/`-separated, with
+  optional `source.project_path` relative to the project folder (doc_ops.md §45); `.step+` preferred,
   STEP accepted (frozen geometry). `source.embedded` (string doc id) reserved for embedded parts
   inside a `.step+` container.
 - Mate `type` ∈ `coincident | parallel | perpendicular | tangent | concentric | distance | angle

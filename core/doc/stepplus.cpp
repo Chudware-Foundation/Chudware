@@ -12,6 +12,7 @@
 #define _CRT_RAND_S
 #endif
 #include "doc/stepplus.h"
+#include "util/portable_ref.h"
 #include "doc/formats.h"
 
 #include <algorithm>
@@ -1285,22 +1286,18 @@ void native_reference(NativeReferences& refs, const json& value,
             row["supported"] = false;
             row["reason"] = "unsupported URI or foreign-platform path";
         } else if (supported) {
-            const auto path = fs::u8path(literal);
-#if defined(_WIN32)
-            // Drive-qualified/UNC absolute paths and backslash separators are
-            // native here. Drive-relative or root-only paths lack a stable base.
-            const bool foreign = path.has_root_path() && !path.is_absolute();
-#else
-            const bool foreign = literal.find('\\') != std::string::npos ||
-                                 (literal.size() > 1 && literal[1] == ':');
-#endif
-            if (foreign) {
+            // Any OS's spelling (contracts/doc_ops.md §45): "..\\parts\\a.step+" and
+            // "../parts/a.step+" are the same reference. Another OS's absolute path is
+            // supported where the file it names is found here (a moved project).
+            const auto found = chudware::util::resolveStoredRef(literal, parent);
+            if (found.path.empty()) {
                 row["supported"] = false;
                 row["reason"] = "unsupported URI or foreign-platform path";
             } else {
-                const auto resolved = native_canonical(path.is_absolute() ? path : parent / path);
+                const auto resolved = native_canonical(found.path);
                 row["resolved_path"] = native_policy::path_utf8(resolved);
                 row["exists"] = fs::exists(resolved);
+                if (found.found && std::string(found.how) != "exact") row["resolved_by"] = found.how;
                 row["format"] = "filesystem";
                 row["rewrite"] = true;
             }

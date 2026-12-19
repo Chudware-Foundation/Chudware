@@ -597,6 +597,11 @@ TabSaveResult saveCadDocument(AppState& st, const std::string& docId,
     if (done) pending.callbacks.push_back(std::move(done));
     s_pendingCadSaves.emplace(docId, std::move(pending));
     nlohmann::json params = {{"doc_id", docId}, {"path", path}};
+    // An assembly saved inside the open project also stores its parts' paths relative to
+    // the project folder, so the project opens anywhere (contracts/doc_ops.md §45).
+    if (const std::string project = st.plmProjectPath();
+        !project.empty() && std::filesystem::u8path(project).is_absolute())
+        params["project_dir"] = project;
     if (automatic) params["if_no_human_dirty"] = true;
     if (overwriteChanged) {
         params["overwrite_changed"] = true;

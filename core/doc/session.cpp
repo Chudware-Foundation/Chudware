@@ -19,7 +19,7 @@
 #include "util/resource_governor.h"
 #include "util/process_isolation.h"
 #include "util/thread_pool.h"
-#include "util/component_ref.h"  // absolutize_component_paths: re-root moved projects
+#include "util/portable_ref.h"  // component references across machines and OSes
 
 #include <algorithm>
 #include <array>
@@ -11130,74 +11130,96 @@ static void seed_cached_scratch(Session& scratch, const Session& live) {
     scratch.ckpt_memo_doc_hash = live.ckpt_memo_doc_hash;
 }
 
+// The project folder a saved assembly's `project_path` references are relative to.
+static std::filesystem::path stored_project_root(const json& doc, const std::filesystem::path& base) {
+    const auto it = doc.find("project_root");
+    return chudware::util::projectRootFor(
+        it != doc.end() && it->is_string() ? &it->get_ref<const std::string&>() : nullptr, base);
+}
+
+// The file a component reference names on this computer, read the way every OS writes it
+// (contracts/doc_ops.md §45). Not found: the stored path as read here, or empty.
+static std::filesystem::path component_target(const json& source, const std::filesystem::path& base,
+                                              const std::filesystem::path& project_root) {
+    const std::string stored = source["path"].get<std::string>();
+    const std::string project_path = source.value("project_path", std::string());
+    return chudware::util::resolveStoredRef(stored, base, project_path, project_root).path;
+}
+
 static void absolutize_component_paths(json& doc, const std::filesystem::path& base) {
     if (!doc.is_object() || !doc.contains("components")) return;
+    const auto project_root = stored_project_root(doc, base);
     for (json& component : doc["components"]) {
         if (!component.contains("source") || !component["source"].is_object()) continue;
         json& source = component["source"];
         if (!source.contains("path") || !source["path"].is_string()) continue;
-        const std::string stored = source["path"].get<std::string>();
-        const auto ref = std::filesystem::u8path(stored);
-        if (ref.empty()) continue;
-        // "/home/..." has no root name on Windows, so it is relative there; either way a
-        // reference that no longer exists (a project copied from another machine) is
-        // re-rooted against this assembly's folders before it is reported missing.
-        const auto resolved = ref.is_relative() ? (base / ref).lexically_normal() : ref;
-        std::error_code ec;
-        if (!base.empty() && !std::filesystem::exists(resolved, ec)) {
-            const auto moved = chudware::util::relocateComponentRef(stored, base);
-            if (!moved.empty()) {
-                source["path"] = native_policy::path_utf8(moved);
-                continue;
-            }
-        }
-        if (ref.is_relative()) source["path"] = native_policy::path_utf8(resolved);
+        if (source["path"].get_ref<const std::string&>().empty()) continue;
+        const auto target = component_target(source, base, project_root);
+        if (!target.empty()) source["path"] = native_policy::path_utf8(target);
     }
 }
 
 // The document's references are interpreted relative to its current location. Rebase
 // them for a save-as, and write paths that share a folder with the destination assembly
-// as portable POSIX-relative paths ("parts/a.step+", "../parts/a.step+") so a project
-// folder opens on another machine or OS. A reference whose only common ancestor is the
-// filesystem root or another drive stays absolute; a rooted (workspace) cell refuses
-// "..", so there only the destination's own subtree is written relative.
+// as portable '/'-separated relative paths ("parts/a.step+", "../parts/a.step+") so a
+// project folder opens on another machine or OS. A reference whose only common ancestor
+// is the filesystem root or another drive stays absolute. When the assembly is saved
+// inside a project folder (`project_dir`, else the nearest PLM project), the climb to it
+// is stored as `project_root` and each component inside it also as `project_path`, so a
+// part is found from the project folder after the assembly moves within the project. A
+// rooted (workspace) cell refuses "..", so there only the destination's own subtree is
+// written relative.
 static void rebase_component_paths(json& doc, const std::filesystem::path& old_base,
-                                   const std::filesystem::path& target_base) {
+                                   const std::filesystem::path& target_base,
+                                   const std::filesystem::path& project_dir = {}) {
     if (!doc.is_object() || !doc.contains("components")) return;
     const auto dest = std::filesystem::absolute(target_base).lexically_normal();
+    const bool rooted = native_policy::rooted();
+    const auto old_root = old_base.empty() || rooted ? std::filesystem::path()
+                                                     : stored_project_root(doc, old_base);
+    std::filesystem::path new_root;
+    if (!rooted) {
+        const auto given = project_dir.empty() ? std::filesystem::path()
+            : std::filesystem::absolute(project_dir).lexically_normal();
+        new_root = !given.empty() && !chudware::util::projectClimb(dest, given).empty()
+                       ? given : chudware::util::findProjectRoot(dest);
+    }
+    const std::string climb = chudware::util::projectClimb(dest, new_root);
+    if (climb.empty()) doc.erase("project_root");
+    else doc["project_root"] = climb;
     for (json& component : doc["components"]) {
         if (!component.contains("source") || !component["source"].is_object()) continue;
         json& source = component["source"];
         if (!source.contains("path") || !source["path"].is_string()) continue;
-        const auto ref = std::filesystem::u8path(source["path"].get<std::string>());
+        const std::string stored = source["path"].get<std::string>();
+        const auto ref = chudware::util::parseStoredRef(stored);
+        const bool relative = ref.kind == chudware::util::StoredRef::Kind::Relative;
         // No base folder (unsaved, no project): keep the stored text, never guess the cwd.
-        if (ref.empty() || (ref.is_relative() && old_base.empty())) continue;
-        auto absolute = std::filesystem::absolute(
-            ref.is_absolute() ? ref : old_base / ref).lexically_normal();
-        // A reference saved on another machine is written back as the file it resolves to.
-        std::error_code missing;
-        if (!old_base.empty() && !native_policy::rooted() &&
-            !std::filesystem::exists(absolute, missing)) {
-            const auto moved = chudware::util::relocateComponentRef(
-                source["path"].get<std::string>(), old_base);
-            if (!moved.empty()) absolute = std::filesystem::absolute(moved).lexically_normal();
-        }
-        const auto relative = absolute.lexically_relative(dest);
-        const auto first = relative.begin();
-        // Count the ".." steps: climbing every folder of `dest` means the only shared
-        // ancestor is the root, where an absolute path says more than a relative one.
-        std::size_t up = 0, depth = 0;
-        for (const auto& part : relative) if (part == "..") ++up;
-        for (const auto& part : dest.relative_path()) if (!part.empty()) ++depth;
-        const bool shares_folder = up < depth;
-        if (!relative.empty() && first != relative.end() && *first != "." &&
-            (*first != ".." || (shares_folder && !native_policy::rooted())))
-            source["path"] = native_policy::generic_path_utf8(relative);
-        else
-            source["path"] = native_policy::path_utf8(absolute);
-        if (native_policy::rooted())
+        if (stored.empty() || (relative && old_base.empty())) continue;
+        if (rooted) {
+            const auto p = std::filesystem::u8path(stored);
+            const auto absolute = std::filesystem::absolute(
+                p.is_absolute() ? p : old_base / p).lexically_normal();
+            const auto rel = absolute.lexically_relative(dest);
+            const auto first = rel.begin();
+            if (!rel.empty() && first != rel.end() && *first != "." && *first != "..")
+                source["path"] = native_policy::generic_path_utf8(rel);
+            else
+                source["path"] = native_policy::path_utf8(absolute);
             native_policy::resolve_reference(source["path"].get<std::string>(),
                                              native_policy::path_utf8(dest));
+            continue;
+        }
+        // A reference saved on another machine or OS is written back as the file it
+        // resolves to here. A missing one keeps the place it names; another OS's absolute
+        // path that names no place here keeps its text.
+        const auto target = component_target(source, old_base, old_root);
+        if (target.empty()) continue;
+        const auto absolute = std::filesystem::absolute(target).lexically_normal();
+        source["path"] = chudware::util::portableRef(absolute, dest);
+        const std::string project_path = chudware::util::projectRef(absolute, new_root);
+        if (project_path.empty()) source.erase("project_path");
+        else source["project_path"] = project_path;
     }
 }
 
@@ -26023,7 +26045,12 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
 
 
 json doc_save(const std::string& doc_id, const std::string& path, bool preserve_path, bool force,
-              bool overwrite_changed, const json& expected_disk_stamp) {
+              bool overwrite_changed, const json& expected_disk_stamp,
+              const std::string& project_dir) {
+    if (!project_dir.empty() && !std::filesystem::u8path(project_dir).is_absolute())
+        throw OpError("invalid_op",
+                      "doc_save: project_dir '" + project_dir + "' is not an absolute path.",
+                      {{"project_dir", project_dir}, {"reason", "relative project_dir"}});
     // Lock both the destination and the doc's current file (a save-as rebinds it away);
     // a concurrent rebind between the read and the lock retries on the new file.
     std::optional<PathLocks> paths;
@@ -26114,7 +26141,9 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         saved_doc = s.doc;
         const auto old_base = std::filesystem::u8path(component_source_base(s));
         rebase_component_paths(saved_doc, old_base,
-                               std::filesystem::absolute(std::filesystem::u8path(target)).parent_path());
+                               std::filesystem::absolute(std::filesystem::u8path(target)).parent_path(),
+                               std::filesystem::u8path(project_dir.empty() ? s.project_dir
+                                                                           : project_dir));
         if (s.recovery_sources && s.asm_source_versions)
             capture_recovery_assembly_sources(s, old_source_base, *s.asm_source_versions);
     }

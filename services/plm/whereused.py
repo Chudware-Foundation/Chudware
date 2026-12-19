@@ -20,6 +20,7 @@ grows into the Hub.
 from __future__ import annotations
 
 import json
+import posixpath
 from typing import Any
 
 from services.plm import manifest as manifest_mod
@@ -47,7 +48,8 @@ def build_index(m: dict[str, Any],
         # component edges (assemblies)
         counts: dict[str, int] = {}
         for comp in doc.get("components", []) or []:
-            target = _resolve_ref(m, _component_ref(comp))
+            target = _resolve_ref(m, _component_ref(comp), consumer["path"],
+                                  _component_project_path(comp))
             if target is not None and target["item_id"] != consumer["item_id"]:
                 counts[target["item_id"]] = counts.get(target["item_id"], 0) + 1
         for tid, n in counts.items():
@@ -58,7 +60,7 @@ def build_index(m: dict[str, Any],
             if isinstance(ref, dict):
                 ref = ref.get("path") or ref.get("doc_id")
             if isinstance(ref, str) and ref:
-                target = _resolve_ref(m, ref)
+                target = _resolve_ref(m, ref, consumer["path"])
                 if target is not None and target["item_id"] != consumer["item_id"]:
                     index.setdefault(target["item_id"], []).append(
                         _record(consumer, "source", 1))
@@ -125,15 +127,62 @@ def _component_ref(comp: dict[str, Any]) -> str:
     return str(comp.get("ref") or "")  # tolerate legacy/test fixtures
 
 
-def _resolve_ref(m: dict[str, Any], ref: str) -> dict[str, Any] | None:
-    """Resolve a path / doc-uuid / bare-name reference to a manifest item."""
-    if not ref:
+def _component_project_path(comp: dict[str, Any]) -> str:
+    """The component's path relative to the project folder, when the assembly stored one
+    (contracts/doc_ops.md §45)."""
+    src = comp.get("source")
+    return str(src.get("project_path") or "") if isinstance(src, dict) else ""
+
+
+def _portable(path: str) -> str:
+    """A stored reference with '/' separators, as any OS may have written it."""
+    out = path.replace("\\", "/")
+    while out.startswith("./"):
+        out = out[2:]
+    return out
+
+
+def _is_absolute(path: str) -> bool:
+    return path.startswith("/") or (len(path) > 1 and path[1] == ":" and path[0].isalpha())
+
+
+def _resolve_ref(m: dict[str, Any], ref: str, consumer_path: str | None = None,
+                 project_path: str = "") -> dict[str, Any] | None:
+    """Resolve a path / doc-uuid / bare-name reference to a manifest item.
+
+    Manifest paths are relative to the project folder. A component path is relative to the
+    consuming assembly's folder (``consumer_path``), in either OS's spelling; its
+    ``project_path``, when stored, is tried first. An absolute path from another computer
+    matches the item whose path is its longest tail."""
+    if not ref and not project_path:
         return None
-    for it in m["items"]:
-        if ref == it["path"] or ref == it.get("doc_uuid"):
+    items = m["items"]
+    candidates: list[str] = []
+    if project_path:
+        candidates.append(posixpath.normpath(_portable(project_path)))
+    norm = _portable(ref) if ref else ""
+    if norm and consumer_path and not _is_absolute(norm):
+        candidates.append(posixpath.normpath(
+            posixpath.join(posixpath.dirname(_portable(consumer_path)), norm)))
+    if norm:
+        candidates.append(norm)
+    for wanted in candidates:
+        for it in items:
+            if wanted == it["path"]:
+                return it
+        folded = [it for it in items if wanted.lower() == it["path"].lower()]
+        if len(folded) == 1:
+            return folded[0]
+    for it in items:
+        if ref and ref == it.get("doc_uuid"):
             return it
+    if norm and _is_absolute(norm):
+        tails = [it for it in items if norm.lower().endswith("/" + it["path"].lower())]
+        if tails:
+            return max(tails, key=lambda it: len(it["path"]))
+    for it in items:
         stem = _stem(it["path"])
-        if ref == stem or _stem(ref) == stem:
+        if ref == stem or (norm and _stem(norm) == stem):
             return it
     return None
 
