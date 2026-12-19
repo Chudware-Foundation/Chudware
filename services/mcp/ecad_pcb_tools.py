@@ -60,6 +60,70 @@ def _file_sizes(paths: dict) -> tuple[dict, int]:
     sizes = {k: (os.path.getsize(p) if os.path.exists(p) else 0) for k, p in paths.items()}
     return sizes, sum(sizes.values())
 
+_JLC_PART_FIELDS = ("LCSC", "LCSC Part #", "LCSC Part", "JLCPCB Part #", "JLC", "LCSC#")
+
+
+def _jlc_part(fields: dict) -> str:
+    """The LCSC part number a footprint carries, under any of the names designs use."""
+    by_name = {str(k).strip().lower(): v for k, v in (fields or {}).items()}
+    for name in _JLC_PART_FIELDS:
+        value = by_name.get(name.lower())
+        if isinstance(value, (str, int)) and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def _ref_order(ref: str) -> tuple:
+    return tuple(int(t) if t.isdigit() else t for t in re.split(r"(\d+)", ref or ""))
+
+
+def _jlc_bom_rows(board: dict) -> tuple[list[list[str]], list[str]]:
+    """JLCPCB's BOM: Comment, Designator, Footprint, LCSC Part #, one row per part kind (#381)."""
+    groups: dict[tuple, list[str]] = {}
+    for fp in board.get("footprints") or []:
+        flags = {str(f).lower() for f in fp.get("attr_flags") or []}
+        if flags & {"dnp", "exclude_from_bom"} or fp.get("dnp"):
+            continue
+        ref = str(fp.get("ref") or "")
+        if not ref or ref.startswith("#"):
+            continue
+        footprint = str(fp.get("fpid") or "").split(":")[-1]
+        key = (str(fp.get("value") or ""), footprint, _jlc_part(fp.get("fields") or {}))
+        groups.setdefault(key, []).append(ref)
+    rows = [["Comment", "Designator", "Footprint", "LCSC Part #"]]
+    missing = []
+    for (value, footprint, part), refs in sorted(groups.items(),
+                                                 key=lambda kv: _ref_order(min(kv[1], key=_ref_order))):
+        refs.sort(key=_ref_order)
+        rows.append([value, ",".join(refs), footprint, part])
+        if not part:
+            missing += refs
+    warnings = []
+    if missing:
+        warnings.append(f"{len(missing)} part(s) have no LCSC part number field "
+                        f"({', '.join(missing[:12])}{' ...' if len(missing) > 12 else ''}); "
+                        "JLCPCB will ask you to match them")
+    return rows, warnings
+
+
+def _jlc_cpl_rewrite(path: str) -> None:
+    """KiCad's position CSV under JLCPCB's CPL headers: Designator, Mid X, Mid Y, Layer,
+    Rotation (#381)."""
+    import csv
+
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        out = csv.writer(fh)
+        out.writerow(["Designator", "Mid X", "Mid Y", "Layer", "Rotation"])
+        for r in rows:
+            side = str(r.get("Side") or "top").strip().lower()
+            out.writerow([r.get("Ref", ""), f"{float(r.get('PosX') or 0):.4f}mm",
+                          f"{float(r.get('PosY') or 0):.4f}mm",
+                          "Bottom" if side.startswith("b") else "Top",
+                          f"{float(r.get('Rot') or 0):g}"])
+
+
 def _fab_out_dir(session) -> str:
     """Fabrication artifacts belong beside the KiCad project."""
     board_path = session.path or _default_ecad_path(
@@ -1458,6 +1522,12 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         when the user has accepted those errors.
 
         Kinds: gerber, drill, cpl, bom, step, odb, ipc2581, svg, pdf, render.
+        ``opts={'format': 'jlcpcb'}`` writes bom and cpl the way JLCPCB's assembly upload
+        takes them: a BOM of Comment, Designator, Footprint, LCSC Part # with one row per
+        part kind (the LCSC number from each part's LCSC field), and a CPL of Designator,
+        Mid X, Mid Y, Layer, Rotation. It is the default when the board's fab
+        (ecad_set_board_specs) is a JLC profile. JLC's per-package rotation offsets are not
+        applied; check the placement preview on upload.
         Outputs default to the KiCad project's fab directory. Pass a directory for
         gerber, drill or svg, or a file or directory for the remaining kinds. Optional
         opts are passed to KiCad's export RPC. The additional constraints kind
@@ -1526,9 +1596,16 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                              "render, or constraints.",
                         next_actions=["ecad_export('gerber')"])
         try:
-            export_opts = require_mapping(opts, "opts") if opts is not None else {}
+            export_opts = dict(require_mapping(opts, "opts")) if opts is not None else {}
         except ValueError as e:
             return _err(str(e), hint="Pass opts as an object of KiCad export options.")
+        fab_name = str(((session.doc.get("rules") or {}).get("fab") or {}).get("name") or "")
+        out_format = str(export_opts.pop("format", "") or
+                         ("jlcpcb" if fab_name.lower().startswith("jlc") else "")).lower()
+        if out_format not in ("", "kicad", "jlcpcb", "jlc"):
+            return _err(f"unknown export format {out_format!r}",
+                        hint="Use opts={'format': 'jlcpcb'} or leave it out for KiCad's.")
+        jlc = out_format in ("jlcpcb", "jlc") and kind in ("bom", "cpl")
         prefab = None
         if kind in ("gerber", "drill", "odb", "ipc2581"):
             prefab = _prefab_check(session)
@@ -1549,6 +1626,25 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             # A folder: name the file by its kind. The engine named both a BOM and a CPL
             # <board>.csv there, so the second overwrote the first (#380).
             destination = os.path.join(destination, own_name)
+        if jlc and kind == "bom":
+            import csv
+
+            rows, warnings = _jlc_bom_rows(session.doc)
+            try:
+                os.makedirs(os.path.dirname(destination) or ".", exist_ok=True)
+                with open(destination, "w", newline="", encoding="utf-8") as fh:
+                    csv.writer(fh).writerows(rows)
+            except OSError as e:
+                return _err(f"export bom failed: {e}", hint="Choose a writable output path.")
+            _ECAD["out_dir"] = os.path.dirname(destination)
+            return _dumps({
+                "ok": True, "exists": True, "kind": "bom", "format": "jlcpcb",
+                "doc_id": session.doc_id, "path": destination, "paths": [destination],
+                "bytes": os.path.getsize(destination), "parts": len(rows) - 1,
+                "warnings": warnings,
+                "hint": f"Wrote a JLCPCB BOM of {len(rows) - 1} part kind(s) to {destination}.",
+                "next_actions": ["ecad_export('cpl', opts={'format': 'jlcpcb'})"],
+            })
         try:
             if kind in directory_kinds:
                 os.makedirs(destination, exist_ok=True)
@@ -1590,6 +1686,14 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             return _err(f"export {kind} failed: {e}",
                         hint="Choose a writable output path.")
         paths = result.get("paths") or []
+        if jlc and kind == "cpl":
+            try:
+                for p in paths:
+                    _jlc_cpl_rewrite(p)
+                result["format"] = "jlcpcb"
+            except (OSError, ValueError) as e:
+                return _err(f"export cpl: KiCad wrote {paths} but it could not be put in "
+                            f"JLCPCB's columns: {e}", hint="Export it with opts={'format': 'kicad'}.")
         file_sizes, total_bytes = _file_sizes({p: p for p in paths})
         exists = bool(paths) and all(os.path.isfile(p) for p in paths)
         out_dir = destination if os.path.isdir(destination) else os.path.dirname(destination)

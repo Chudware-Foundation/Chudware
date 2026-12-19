@@ -720,3 +720,39 @@ def test_autoroute_dry_run_leaves_the_board_and_its_file_alone(tmp_path) -> None
     assert len(ecad_session.iter_sessions()) == open_before  # the trial copy was closed
     r = _call(tools, "ecad_autoroute", doc_id=s.doc_id)
     assert r["ok"] and ecad_session.get_session(s.doc_id).doc["tracks"]
+
+
+def test_jlcpcb_bom_and_cpl_columns(tmp_path) -> None:
+    """#381: the BOM had a row per part and no LCSC column, so JLCPCB could not take it."""
+    import csv
+
+    from services.mcp.ecad_common import ecad_session
+    from services.mcp.ecad_pcb_tools import _jlc_cpl_rewrite
+
+    board = _crossing_four_layer_board()
+    for i, fp in enumerate(board["footprints"][:5]):
+        fp.update(ref=f"C{10 - i}", value="100n", fpid="Capacitor_SMD:C_0402_1005Metric",
+                  fields={"LCSC": "C1525"})
+    board["footprints"][5].update(ref="R1", value="10k", fpid="Resistor_SMD:R_0402_1005Metric")
+    board["footprints"][6].update(ref="R2", attr_flags=["dnp"])
+    board["footprints"] = board["footprints"][:7]
+    s = ecad_session.open_session(board)
+    out = tmp_path / "bom.csv"
+    r = _call(_tools(), "ecad_export", kind="bom", path=str(out), doc_id=s.doc_id,
+              opts={"format": "jlcpcb"})
+    assert r["ok"] and r["format"] == "jlcpcb", r
+    rows = list(csv.reader(out.open()))
+    assert rows[0] == ["Comment", "Designator", "Footprint", "LCSC Part #"]
+    assert ["100n", "C6,C7,C8,C9,C10", "C_0402_1005Metric", "C1525"] in rows, rows
+    assert not any("R2" in row[1] for row in rows)  # do-not-populate stays off the BOM
+    assert any("R1" in w for w in r["warnings"]), r["warnings"]  # no LCSC number
+
+    pos = tmp_path / "pos.csv"
+    pos.write_text('Ref,Val,Package,PosX,PosY,Rot,Side\n'
+                   '"C1","100n","C_0402",10.5,-3.25,90.000000,top\n'
+                   '"U1","MCU","QFN",1,2,180,bottom\n')
+    _jlc_cpl_rewrite(str(pos))
+    assert list(csv.reader(pos.open())) == [
+        ["Designator", "Mid X", "Mid Y", "Layer", "Rotation"],
+        ["C1", "10.5000mm", "-3.2500mm", "Top", "90"],
+        ["U1", "1.0000mm", "2.0000mm", "Bottom", "180"]]
