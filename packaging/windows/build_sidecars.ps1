@@ -196,7 +196,8 @@ function Build-PythonSidecars {
     # apart in Task Manager and in MCP client settings. A Nuitka multidist build (several
     # --main) also makes one program, and picks its main by the name it was started under,
     # which would fail for a launcher that passes another argv[0].
-    $dist = Join-Path $work "sidecars"
+    # --output-folder-name=sidecars makes Nuitka's folder sidecars.dist.
+    $dist = Join-Path $work "sidecars.dist"
     $built = Join-Path $dist "chudware-worker.exe"
     if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "Nuitka did not produce $built" }
     Copy-Item -LiteralPath $built -Destination (Join-Path $dist "chudware-mcp.exe")
