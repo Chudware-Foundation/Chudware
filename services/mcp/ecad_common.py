@@ -794,6 +794,11 @@ def _update_from_sch(board_session, sch_session, *, prune: bool = False,
               "exist on the board, so DRC/autoroute cannot see them. Re-place each one with "
               "an explicit footprint (ecad_place_symbol(..., footprint='<fpid>')) or pick a "
               "library part that has one (ecad_find_part).")
+    if report.get("not_swapped"):
+        warnings.append(
+            "footprint NOT swapped, the schematic's footprint was not found in any library: "
+            + ", ".join(f"{s['ref']} keeps {s['from']} (schematic: {s['to']})"
+                        for s in report["not_swapped"]))
     if report.get("removed") and not prune:
         warnings.append("footprints no longer in schematic (not pruned): "
                         + ", ".join(report["removed"]))
