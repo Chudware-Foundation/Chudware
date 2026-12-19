@@ -238,6 +238,37 @@ TEST_CASE("autoroute: a pour net is stitched to its pour, not routed pad to pad"
     CHECK(drc_errors(routed).empty());
 }
 
+TEST_CASE("autoroute: skip_nets leaves a pour net unstitched; sheet-path power names count") {
+    // #431: a skipped pour net still got stitch vias, and "/VM" (KiCad's name for VM on the
+    // root sheet) was not seen as a power net.
+    json b = chudware::ecad::schema::new_board("pour-skip");
+    b["outline"] = rect_outline(30.0, 20.0);
+    for (const char* n : {"/GND", "/VM"}) b["nets"].push_back(json{{"name", n}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("U1", 6.0, 10.0, json::array({smd_pad("g1", 0.0, -1.0, "/GND", 1.0, 1.0),
+                                         smd_pad("s1", 0.0, 1.5, "/VM", 1.0, 1.0)})),
+        fp("U2", 24.0, 10.0, json::array({smd_pad("g2", 0.0, -1.0, "/GND", 1.0, 1.0),
+                                          smd_pad("s2", 0.0, 1.5, "/VM", 1.0, 1.0)})),
+    });
+    b["zones"] = json::array({json{{"id", "z1"},
+                                   {"net", "/GND"},
+                                   {"layer", "B.Cu"},
+                                   {"clearance", 0.3},
+                                   {"polygon", json::array({json::array({0.5, 0.5}),
+                                                            json::array({29.5, 0.5}),
+                                                            json::array({29.5, 19.5}),
+                                                            json::array({0.5, 19.5})})}}});
+    const json res = autoroute(b, json{{"pitch", 0.25}, {"skip_nets", json::array({"/GND"})}});
+    const json& rep = res["report"];
+    INFO(rep.dump());
+    CHECK(rep["pour_stitches"].get<int>() == 0);
+    for (const char* k : {"tracks", "vias"})
+        for (const auto& t : res[k]) CHECK(t["net"] != "/GND");
+    CHECK(rep["routed"] == json::array({"/VM"}));
+    REQUIRE(rep["power_nets"].contains("/VM"));
+    CHECK(rep["power_nets"]["/VM"].get<double>() > 0.3);
+}
+
 TEST_CASE("autoroute: pads of two nets on top of each other are reported as placement") {
     json b = chudware::ecad::schema::new_board("overlap");
     b["outline"] = rect_outline(30.0, 20.0);

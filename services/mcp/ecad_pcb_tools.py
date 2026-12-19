@@ -741,7 +741,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         tracks; signals cross it only in vias, and its pour nets stitch to it. The reply's
         ``plane_layers`` names them. ``layers=['F.Cu','B.Cu']`` routes on exactly the layers
         given instead. ``skip_nets=['VM', ...]`` leaves those nets unrouted (e.g. ones you
-        will serve with a pour or route by hand).
+        will serve with a pour or route by hand); a skipped pour net is not stitched either.
+        ``class_widths`` gives the track width each net class of its own was routed at.
 
         A net-class track wider than a fine-pitch pad leaves the pad necked down to the pad's
         width (or the board's minimum track width) and widens once clear of the neighbours.
@@ -978,6 +979,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "skipped_nets": report.get("skipped") or [],
             "power_nets": report.get("power_nets", {}),
             "neckdowns": report.get("neckdowns") or [],
+            "class_widths": report.get("class_widths") or {},
             "elapsed_s": report.get("elapsed_s"),
             "timed_out": timed_out,
             "diff_pair_stats": dp_stats,

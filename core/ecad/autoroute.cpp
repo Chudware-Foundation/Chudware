@@ -186,7 +186,11 @@ double diff_gap_of(const json& board, const json& net, const json& override_) {
 
 // Supply and return rails by name: they carry the board's current, so they get a wider
 // track than the signal default when there is room for it.
-bool is_power_name(const std::string& name) {
+bool is_power_name(const std::string& full) {
+    // KiCad names a net by its sheet path ("/VM", "/power/3V3"): the last part is the name
+    const std::string name = full.substr(full.find_last_of('/') == std::string::npos
+                                             ? 0
+                                             : full.find_last_of('/') + 1);
     static const std::regex pat(
         R"(^(\+.*|-?\d+V\d*\w*|V(CC|DD|EE|SS|IN|BUS|USB|BAT|SYS|OUT|MOT|LED|PWR|REG|CORE|DC)\w*|[ADPS]?GND\w*|PWR\w*|VM)$)",
         std::regex::icase);
@@ -2411,8 +2415,9 @@ json autoroute(const json& board, const json& opts_in) {
 
     // 2) every other connection, net by net, shortest span first. Pour nets wait for their
     // pour; a net that is ripped up later is rerouted with all its connections.
-    const std::set<std::string> pours =
+    std::set<std::string> pours =
         stitch ? pour_nets(board, grid.layers) : std::set<std::string>{};
+    for (const auto& n : skip) pours.erase(n);  // skip_nets leaves a pour net alone too (#431)
     std::map<std::string, std::vector<Air>> all_by_net, by_net;
     for (size_t i = 0; i < airwires.size(); ++i) {
         all_by_net[airwires[i].net].push_back(airwires[i]);
@@ -2660,18 +2665,34 @@ json autoroute(const json& board, const json& opts_in) {
         }
     }
 
-    // why each failed connection failed: would it route on a board with nothing else routed?
-    for (auto& [net, f] : failed)
-        for (auto& [a, why] : f) {
-            if ((why != Fail::blocked && why != Fail::no_terminal) || ctx.dl.expired()) continue;
-            Registry saved = std::move(ctx.reg);
-            ctx.reg = Registry{};
-            ctx.reg.n_cu = saved.n_cu;
-            Geometry g;
-            const Fail alone = connect(ctx, net, a.p1, a.p2, RouteOpts{rules.of(net).width}, g);
-            why = alone == Fail::none ? Fail::congested : alone;
-            ctx.reg = std::move(saved);
-        }
+    // why each failed connection failed: would it route on a board with nothing else routed
+    // (no other net's tracks, vias or pour stitches)? Only that test may say "blocked"; a
+    // route that found no way past other nets' copper is congested. The test has a budget of
+    // its own, so a run that used up time_budget_s still checks before it blames placement
+    // (#431); a connection it has no time left to test is reported congested.
+    {
+        const bool was_hit = ctx.dl.hit;
+        Deadline routed_dl = ctx.dl;
+        ctx.dl = Deadline{};
+        ctx.dl.set(std::clamp(budget_s > 0 ? 0.15 * budget_s : 30.0, 5.0, 30.0));
+        Registry saved = std::move(ctx.reg);
+        ctx.reg = Registry{};
+        ctx.reg.n_cu = saved.n_cu;
+        for (auto& [net, f] : failed)
+            for (auto& [a, why] : f) {
+                if (why != Fail::blocked && why != Fail::no_terminal) continue;
+                if (ctx.dl.expired()) {
+                    if (why == Fail::blocked) why = Fail::congested;
+                    continue;
+                }
+                Geometry g;
+                const Fail alone = connect(ctx, net, a.p1, a.p2, RouteOpts{rules.of(net).width}, g);
+                why = alone == Fail::none || alone == Fail::time_budget ? Fail::congested : alone;
+            }
+        ctx.reg = std::move(saved);
+        ctx.dl = routed_dl;
+        ctx.dl.hit = was_hit;
+    }
 
     std::vector<json> out_tracks = ctx.reg.all_tracks();
     std::vector<json> out_vias = ctx.reg.all_vias();
@@ -2802,6 +2823,19 @@ json autoroute(const json& board, const json& opts_in) {
                                                       getf(t["p2"][1]) - getf(t["p1"][1])))}});
     }
     out["report"]["neckdowns"] = necks;
+    // the width each net class of its own was routed at (#431: class widths were invisible)
+    json class_widths = json::object();
+    if (board.contains("nets") && board["nets"].is_array())
+        for (const auto& n : board["nets"]) {
+            if (!n.is_object()) continue;
+            const std::string name = n.value("name", std::string());
+            const std::string cls = n.value("class", std::string());
+            auto it = ctx.reg.nets.find(name);
+            if (cls.empty() || cls == "default" || it == ctx.reg.nets.end()) continue;
+            for (const auto& t : it->second.tracks)
+                class_widths[cls] = std::max(class_widths.value(cls, 0.0), round4(getf(t["width"])));
+        }
+    out["report"]["class_widths"] = class_widths;
     out["report"]["elapsed_s"] = py_round_n(ctx.dl.elapsed(), 2);
     out["report"]["timed_out"] = ctx.dl.hit;
 
