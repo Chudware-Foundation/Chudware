@@ -901,7 +901,7 @@ static void applyNestedMaterialOnDisk(AppState& st, const std::string& absPath,
     if (!st.workerStarted || absPath.empty()) return;
     nlohmann::json openRes;
     std::string err;
-    if (!st.worker.call("doc_open", nlohmann::json{{"path", absPath}}, openRes, err)) {
+    if (!st.worker.call("doc_open", nlohmann::json{{"path", absPath}, {"with_exact", false}}, openRes, err)) {
         st.addLog("[material] open component failed: " + err);
         st.toast(ui::ToastLevel::Error, "Assign Material: open failed");
         return;
@@ -4074,7 +4074,9 @@ static const std::string& handoffTabId(const AppState::DocTab& tab) {
 // an elapsed-time readout in the tree + status line until the mesh is on screen. Non-modal: tabs
 // already open keep switching from their local snapshots while the engine builds.
 static void startAsyncOpen(AppState& st, const std::string& path, bool asSolid) {
-    nlohmann::json params = {{"path", path}, {"display_quality", st.settings.displayQuality}};
+    // The GUI never reads the B-rep statistics; on a cache-miss open they cost a full integration.
+    nlohmann::json params = {{"path", path}, {"display_quality", st.settings.displayQuality},
+                             {"with_exact", false}};
     if (asSolid) params["as_solid"] = true;
     std::string ext = std::filesystem::u8path(path).extension().string();
     for (char& ch : ext) ch = (char)std::tolower((unsigned char)ch);
