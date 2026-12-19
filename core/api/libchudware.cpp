@@ -3865,6 +3865,21 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 json result;
                 json warnings = json::array();
                 bool native = engine == "native";
+                // KiCad without its 3D model package exports a bare board and calls it a
+                // success; auto builds the native board (a body per component) instead (#424).
+                if (engine == "auto") {
+                    const auto install = chudware::ecad::kicad_libs::detect();
+                    std::error_code ec;
+                    if (!install.cli.empty() &&
+                        (install.model_dir.empty() ||
+                         !std::filesystem::is_directory(std::filesystem::u8path(install.model_dir), ec) ||
+                         std::filesystem::is_empty(std::filesystem::u8path(install.model_dir), ec))) {
+                        native = true;
+                        warnings.push_back(
+                            "KiCad's 3D model library is not installed, so the board was built "
+                            "natively: outline, drill holes and a box envelope per component");
+                    }
+                }
                 if (!native) {
                     json kicad_opts = opts;
                     kicad_opts.erase("engine");
@@ -3872,6 +3887,50 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                         result = chudware::ecad::ecad_kicad_step(doc_id, kicad_opts,
                                                                  params.value("path", std::string()));
                         result["engine"] = "kicad";
+                        // One "Could not add 3D model for R33." and one "File not found: ..."
+                        // per part is noise at 291 parts: count them, name a few (#424).
+                        json kept = json::array(), missing = json::array();
+                        std::string example;
+                        const std::string prefix = "Could not add 3D model for ";
+                        for (const auto& w : result.value("warnings", json::array())) {
+                            const std::string text = w.is_string() ? w.get<std::string>() : w.dump();
+                            if (text.rfind(prefix, 0) == 0) {
+                                std::string ref = text.substr(prefix.size());
+                                while (!ref.empty() && (ref.back() == '.' || ref.back() == ' '))
+                                    ref.pop_back();
+                                missing.push_back(ref);
+                            } else if (text.rfind("File not found:", 0) == 0) {
+                                if (example.empty()) example = text;
+                            } else {
+                                kept.push_back(w);
+                            }
+                        }
+                        const json board = chudware::ecad::ecad_session_doc(doc_id);
+                        std::size_t parts = 0;
+                        for (const auto& fp : board.value("footprints", json::array()))
+                            if (!fp.value("ref", std::string()).empty() &&
+                                fp.value("ref", std::string())[0] != '#') ++parts;
+                        result["models_missing"] = missing;
+                        result["models_found"] = parts > missing.size() ? parts - missing.size() : 0;
+                        if (!missing.empty()) {
+                            std::string names;
+                            for (std::size_t i = 0; i < missing.size() && i < 8; ++i)
+                                names += (i ? ", " : "") + missing[i].get<std::string>();
+                            kept.push_back(std::to_string(missing.size()) + " of " +
+                                           std::to_string(parts) + " component(s) have no 3D model (" +
+                                           names + (missing.size() > 8 ? ", ..." : "") + ")" +
+                                           (example.empty() ? "" : "; e.g. " + example));
+                        }
+                        result["warnings"] = kept;
+                        if (engine == "auto" && parts > 0 && missing.size() * 2 >= parts) {
+                            native = true;
+                            warnings.push_back(
+                                std::to_string(missing.size()) + " of " + std::to_string(parts) +
+                                " component 3D models were missing from KiCad's export, so the "
+                                "board was built natively: outline, drill holes and a box "
+                                "envelope per component");
+                            result = json::object();
+                        }
                     } catch (const chudware::ecad::OpError& error) {
                         if (engine == "kicad" ||
                             (error.code != "kicad_unavailable" && error.code != "needs_path"))

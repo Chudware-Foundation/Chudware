@@ -1740,7 +1740,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         board-physics sidecar (component power and thermal metadata).
 
         engine "auto" (default): KiCad's STEP export with the real component 3D models when
-        KiCad 10 is installed and the board is saved; otherwise the NATIVE build. "native":
+        KiCad 10 and its 3D model library are installed and the board is saved; otherwise,
+        or when KiCad finds models for fewer than half the components, the NATIVE build.
+        A KiCad export reports models_found and models_missing (refs). "native":
         always Chudware's own build — the Edge.Cuts outline (arcs, cutouts) extruded to the
         stackup thickness with every pad and via hole drilled, plus one coloured box body per
         component (its fab outline / courtyard at a package-typical height; ``bodies`` lists
@@ -1833,11 +1835,18 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                         f"drilled board and one envelope per component) and wrote {step_path}; "
                         f"it is open as part {part_id}.")
             else:
-                hint = (f"KiCad exported the board and available component models to "
-                        f"{step_path}; it is open as part {part_id}.")
+                missing = result.get("models_missing") or []
+                hint = (f"KiCad exported the board with {result.get('models_found', 0)} "
+                        f"component model(s) to {step_path}"
+                        + (f"; {len(missing)} component(s) have no 3D model, so they are "
+                           "absent from the STEP (engine='native' gives every part a box)"
+                           if missing else "")
+                        + f"; it is open as part {part_id}.")
             return {
                 "ok": exists, "doc_id": session.doc_id, "kind": "step", "engine": used,
                 "part_doc_id": part_id, "bodies": result.get("bodies"),
+                "models_found": result.get("models_found"),
+                "models_missing": result.get("models_missing"),
                 "step_path": step_path, "exists": exists,
                 "bytes": os.path.getsize(step_path) if exists else 0,
                 "boardphys_path": sidecar_path,
