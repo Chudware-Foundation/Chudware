@@ -47,8 +47,8 @@ env:
   # Public half of release-ci-v1 (base64). Signing tools check the secret
   # against it before signing, and the verifiers below use it.
   CHUDWARE_RELEASE_PUBLIC_KEY: 10NNxn9NbhHNTIztm167zPLhR3tZSdUtdoW2ykOgEPY=
-  # ML-DSA-65 half of the hybrid update-manifest signature. Used once the key is
-  # listed in core/security/release_pq_keys.h and github_release_manifest.py.
+  # ML-DSA-65 half of the hybrid update-manifest signature; the key is listed in
+  # core/security/release_pq_keys.h and github_release_manifest.py.
   CHUDWARE_RELEASE_PQ_KEY_ID: release-ci-mldsa65-v1
   PYTHON_VERSION: '3.13'
   # Pinned sources such as doctest hold paths past 260 characters under the self-hosted
