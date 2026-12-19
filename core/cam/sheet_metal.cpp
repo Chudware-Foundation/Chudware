@@ -220,6 +220,9 @@ CutSetup cut_setup(const FlatBlank& blank, const CutOptions& o) {
         op.cut_height = cut_h;
         op.pierce_delay = pierce_s;
         op.coolant = "off";
+        // A laser cuts at full power. Posts write it as the S word on the beam-on line; GRBL
+        // starts at S0, so without one the beam fires at zero power and cuts nothing.
+        if (o.process == MachineKind::Laser) op.power = 1.0;
         json contours = json::array();
         for (const auto& p : paths) contours.push_back(cam::to_json(p));
         op.geometry["contours"] = contours;

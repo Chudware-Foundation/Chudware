@@ -531,6 +531,10 @@ and `cut2d` operations in cutting order: `Cut holes` (comp right, when there are
 tool reuses a tool of the same type in the job or takes the next free number. Without
 `cam_doc_id` a new CAM document is created (`created: true`).
 
+On a laser, `Cut holes` and `Cut outline` carry `power` 1, which posts write as the S word
+on the beam-on line (`S1000` on GRBL). Plasma and waterjet cuts leave `power` 0: their
+current or pressure is set at the head.
+
 ### 12.4 `aicad.bend_plan/1`
 
 ```

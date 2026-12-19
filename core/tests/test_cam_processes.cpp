@@ -1076,6 +1076,33 @@ TEST_CASE("sheet metal: cam_sheet_setup creates a job and appends to an existing
     CHECK(cam_close(doc));
 }
 
+// The cutting setup left a laser's cut operations at power 0, so neither the GRBL mill post
+// (M3) nor the GRBL laser post (M4) wrote the S word that sets the beam: GRBL starts at S0.
+TEST_CASE("sheet metal: a laser setup fires the beam at full power") {
+    json flat = strip_blank(100, 80, {bend(0, 40, 100, 40)});
+    flat["holes"] = json::array({pts({{20, 10}, {30, 10}, {30, 20}, {20, 20}})});
+    const json laser = cam_sheet_setup(json{{"flat", flat}, {"process", "laser"}});
+    const std::string doc = laser["doc_id"];
+    cam_generate(doc, json::object());
+    for (const auto& [dialect, beam_on] : {std::pair<const char*, const char*>{"grbl", "M3 S1000"},
+                                           {"grbl_laser", "M4 S1000"}}) {
+        CAPTURE(dialect);
+        const json post = cam_post(doc, json{{"dialect", dialect}});
+        REQUIRE(post["ok"].get<bool>());
+        const std::string gcode = post["gcode"];
+        CHECK(gcode.find(beam_on) != std::string::npos);
+    }
+    CHECK(cam_close(doc));
+
+    // Plasma and waterjet heads set their own current / pressure: no power is written.
+    const auto blank = sheet::FlatBlank::from_json(flat);
+    for (const MachineKind kind : {MachineKind::Plasma, MachineKind::Waterjet}) {
+        sheet::CutOptions o;
+        o.process = kind;
+        for (const auto& op : sheet::cut_setup(blank, o).setup.operations) CHECK(op.power == 0);
+    }
+}
+
 TEST_CASE("sheet metal: an L bracket gets a die, a back gauge and an air-bend force") {
     const json plan = cam_bend_plan(json{
         {"flat", strip_blank(100, 80, {bend(0, 30, 100, 30)})}, {"uts_mpa", 400}});
