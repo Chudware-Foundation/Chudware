@@ -4352,6 +4352,40 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
         const double dist = reach + 7.0;
         return json::array({cx + dist * std::cos(rad), cy + dist * std::sin(rad)});
     };
+    // A label half over the view's outline is crossed by it: slide the leader's knee out along
+    // its own direction until the value (drawn level from the knee, as compile_leader_dim
+    // lays it out) clears the view's bbox. Labels wholly inside or outside stay put.
+    auto clear_of_outline = [&](json& a) {
+        if (!has_bb) return;
+        const double cx = a["center"][0].get<double>(), cy = a["center"][1].get<double>();
+        double px = a["pos"][0].get<double>(), py = a["pos"][1].get<double>();
+        const double dl = std::hypot(px - cx, py - cy);
+        if (dl < 1e-9) return;
+        const double ux = (px - cx) / dl, uy = (py - cy) / dl;
+        const double tw = annot_text_width(a.value("text", std::string()), 3.5);
+        constexpr double kLanding = 5.0;   // SHOULDER + the 1 mm text gap
+        constexpr double kHalfH = 2.25;    // half the 3.5 mm text height + 0.5 mm
+        constexpr double kClear = 1.5;
+        auto label = [&](double x, double y) {
+            const bool right = x >= cx;
+            const double x0 = right ? x + kLanding : x - kLanding - tw;
+            return std::array<double, 4>{x0, y - kHalfH, x0 + tw, y + kHalfH};
+        };
+        auto inside = [&](const std::array<double, 4>& l) {
+            return l[0] >= bb[0] && l[1] >= bb[1] && l[2] <= bb[2] && l[3] <= bb[3];
+        };
+        auto clear = [&](const std::array<double, 4>& l) {
+            return l[2] <= bb[0] - kClear || l[0] >= bb[2] + kClear || l[3] <= bb[1] - kClear ||
+                   l[1] >= bb[3] + kClear;
+        };
+        const std::array<double, 4> l0 = label(px, py);
+        if (inside(l0) || clear(l0)) return;
+        for (int step = 0; step < 400 && !clear(label(px, py)); ++step) {
+            px += 0.5 * ux;
+            py += 0.5 * uy;
+        }
+        a["pos"] = json::array({px, py});
+    };
     for (const DiaGroup& g : groups) {
         const int count = (int)g.members.size();
         char key[64];
@@ -4375,6 +4409,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
         ann["count"] = count > 1 ? count : 0;
         ann["pos"] = place_leader(anchor.cx, anchor.cy, reach);
         ann["text"] = compose_disp(ann, units);
+        clear_of_outline(ann);
         view["annotations"].push_back(ann);
         ++added;
 
@@ -4414,6 +4449,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
                 pd["count"] = 0;
                 pd["pos"] = place_leader(px, py, std::max(R, centres[pci].rmax));
                 pd["text"] = compose_disp(pd, units);
+                clear_of_outline(pd);
                 view["annotations"].push_back(pd);
                 ++added;
             }
