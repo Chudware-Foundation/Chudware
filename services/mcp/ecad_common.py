@@ -922,20 +922,36 @@ def _update_from_sch(board_session, sch_session, *, prune: bool = False,
     # (engine/ecad/sync.py:230-241 parity gap) — backfill them from the netlist so
     # board-side metadata resolution (engine.ecad.metadata) works from the board alone.
     comps_by_ref = {c.get("ref"): c for c in netlist.get("components", []) or []}
+    fields_set: dict[str, list[str]] = {}
+    fields_before = {f.get("ref"): (f.get("fields") if isinstance(f.get("fields"), dict) else {})
+                     for f in board_session.doc.get("footprints") or [] if isinstance(f, dict)}
     for fp in mutated.get("footprints", []) or []:
         comp = comps_by_ref.get(fp.get("ref"))
         if not comp:
             continue
         if not fp.get("libid"):
             fp["libid"] = comp.get("libid", "")
-        if not isinstance(fp.get("fields"), dict) and isinstance(comp.get("fields"), dict):
-            fp["fields"] = comp["fields"]
+        if isinstance(comp.get("fields"), dict):
+            # Every user field the schematic sets reaches the footprint, as KiCad's
+            # "Update PCB from Schematic" does; an engine that skipped them, or a
+            # footprint that already had other fields, must not drop LCSC (#422).
+            fields = fp["fields"] if isinstance(fp.get("fields"), dict) else {}
+            for name, value in comp["fields"].items():
+                if isinstance(value, str) and not name.startswith("ki_"):
+                    fields[name] = value
+            fp["fields"] = fields
+        before = fields_before.get(fp.get("ref"))
+        changed = sorted(name for name, value in (fp.get("fields") or {}).items()
+                         if isinstance(value, str) and (before or {}).get(name) != value)
+        if changed:
+            fields_set[str(fp.get("ref"))] = changed
         if fp.get("eng_overrides") is None and isinstance(comp.get("eng_overrides"), dict):
             fp["eng_overrides"] = comp["eng_overrides"]
 
     _rescue_unresolved_footprints(mutated, report, comps_by_ref,
                                   frozenset(netlist.get("no_connect_nets") or []))
     report["no_footprint"] = no_footprint
+    report["fields_set"] = fields_set
 
     warnings: list[str] = list(name_warnings)
     if report.get("unresolved"):

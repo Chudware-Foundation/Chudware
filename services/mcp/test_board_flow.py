@@ -580,3 +580,48 @@ def test_rescued_parts_are_packed_beside_the_board_too() -> None:
     assert min(xs) >= 55.0 - 1e-9 + 1.5, min(xs)  # 5 mm past the outline, bbox edge there
     assert max(ys) - min(ys) < 3 * (max(xs) - min(xs))
     assert len({tuple(fp["pos"]) for fp in new}) == 40
+
+
+def test_sync_carries_every_symbol_field_and_pcb_set_field_edits_one() -> None:
+    """#422: re-added and updated footprints came back without the schematic's LCSC field,
+    and no PCB edit could set one."""
+    import json as _json
+    from services.mcp.ascii2d import apply_ascii_edits
+    from services.mcp.ecad_common import ecad_session
+    from services.mcp.ecad_tools import _ECAD
+
+    tools = _tools()
+    _call(tools, "ecad_new_schematic", name="bf_fields")
+    sch_id = _ECAD["current_sch"]
+    s = ecad_session.get_session(sch_id)
+    ecad_session.apply_ops(s, s.revision, [
+        {"op": "sch_add_symbol", "libid": "Device:R", "ref": f"R{i}", "value": "1k",
+         "pos": [i * 15.24, 0], "footprint": "Resistor_SMD:R_0603_1608Metric",
+         "fields": {"LCSC": "C21190"}} for i in (1, 2)])
+    _call(tools, "ecad_new_pcb", name="fields_board")
+    pcb_id = _ECAD["current_pcb"]
+    up = _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)
+    assert up["ok"] and up["fields_set"] == {"R1": ["LCSC"], "R2": ["LCSC"]}, up["fields_set"]
+
+    def lcsc():
+        return {fp["ref"]: (fp.get("fields") or {}).get("LCSC")
+                for fp in ecad_session.get_session(pcb_id).doc["footprints"]}
+
+    # A footprint that lost the field (an older engine, a hand edit) gets it back on sync.
+    pcb = ecad_session.get_session(pcb_id)
+    r1 = next(fp for fp in pcb.doc["footprints"] if fp["ref"] == "R1")
+    ecad_session.apply_ops(pcb, pcb.revision, [
+        {"op": "pcb_edit_footprint", "id": r1["id"], "fields": {"LCSC": None}}])
+    assert lcsc()["R1"] is None
+    again = _call(tools, "ecad_update_from_sch", sch_doc_id=sch_id, pcb_doc_id=pcb_id)
+    assert again["fields_set"] == {"R1": ["LCSC"]}, again["fields_set"]
+    assert lcsc() == {"R1": "C21190", "R2": "C21190"}
+
+    # And a PCB edit sets one by hand.
+    out = apply_ascii_edits("pcb", [{"op": "set_field", "ref": "R2", "field": "LCSC",
+                                     "value": "C25804"}], doc_id=pcb_id)
+    assert out.get("ok"), out
+    assert lcsc()["R2"] == "C25804"
+    bad = apply_ascii_edits("pcb", [{"op": "set_field", "ref": "R2", "field": "LCSC"}],
+                            doc_id=pcb_id)
+    assert not bad.get("ok")
