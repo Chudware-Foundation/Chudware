@@ -308,7 +308,8 @@ backend without swapping; neither warm-up geometry nor luminance reaches the UI.
 ### Frame pacing and redraw rules
 
 The loop renders on demand. It idles in `glfwWaitEventsTimeout` (50 ms floor; 250 ms while
-iconified/hidden, or while Model or Drawing sits unfocused with no input and no work running)
+iconified/hidden, or once Model or Drawing has had no input for a second with no work running
+and, in a focused window, no caret or held key or button: `ui::anim::idleWaitSeconds`)
 unless something declares work; presented FPS therefore varies with activity by design. Judge performance by work-time ms, not by FPS.
 
 - Interactive tweens call `ui::anim::requestFrames()` while moving. Decorative motion (brand

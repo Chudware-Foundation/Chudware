@@ -5789,8 +5789,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                               st.activeWorkspace == AppState::Workspace::Drawing) && !st.showWeb;
       const bool active = !modelling || !st.workerStarted || st.setupRunning.load() ||
                           st.anyRunActive() || (st.simClient && st.simClient->busy());
+      const ImGuiIO& idleIo = ImGui::GetIO();
+      const bool engaged = idleIo.WantTextInput || ImGui::IsAnyMouseDown() ||
+                           idleIo.KeyCtrl || idleIo.KeyShift || idleIo.KeyAlt || idleIo.KeySuper;
       const double ambientWait = ui::anim::consumeAmbientWait(ui::anim::idleWaitSeconds(
-          ImGui::GetIO().AppFocusLost, active, glfwGetTime() - lastInputAt));
+          idleIo.AppFocusLost, active, glfwGetTime() - lastInputAt, engaged));
 #endif
       const bool busy = wantFrames || postInputFrames > 0 || st.animActive ||
                         st.rebuildsInFlight > 0 || st.rpc.interactionBusy();
