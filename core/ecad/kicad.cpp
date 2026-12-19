@@ -1846,6 +1846,12 @@ json import_kicad_pcb(const std::string& source, BoardUpgrade* upgrade) {
                 json value = json::parse(property->second, nullptr, false);
                 if (!value.is_discarded()) doc["footprints"].back()[mapping.second] = std::move(value);
             }
+            for (const auto& [name, value] : fp_props) {
+                if (footprint_own_property(name)) continue;
+                json& fields = doc["footprints"].back()["fields"];
+                if (!fields.is_object()) fields = json::object();
+                fields[name] = value;
+            }
             auto& graphics = doc["footprints"].back()["graphics"];
             std::size_t graphic_index = 0;
             for (const json& part : child) {

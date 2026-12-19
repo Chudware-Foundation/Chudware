@@ -1388,3 +1388,35 @@ TEST_CASE("acid traps are acute joints on one layer, not stacked or crossing-lay
     b["tracks"].push_back(straight("t_acute", "A", 0.0, 0.0, 5.0, 1.0, 0.2, "F.Cu"));
     CHECK(has_rule(run_dfm(b, json(nullptr)), "acid_trap"));
 }
+
+TEST_CASE("DFM names thin silk once per library footprint and pads as REF.PAD") {
+    // #385: 1584 silk_min_width warnings for KiCad stock footprints (0.12 mm silk), and
+    // mask_sliver "between pads 'p1' and 'p2'" with no part named.
+    json b = schema::new_board("dfm");
+    const json silk = {{"type", "line"}, {"layer", "F.SilkS"}, {"width", 0.12},
+                       {"p1", {0, 0}}, {"p2", {1, 0}}};
+    auto smd = [](const std::string& id, const std::string& number, double x) {
+        return json{{"id", id}, {"number", number}, {"shape", "rect"}, {"pos", {x, 0}},
+                    {"size", {0.5, 0.5}}, {"layers", {"F.Cu", "F.Mask", "F.Paste"}}};
+    };
+    for (int i = 0; i < 3; ++i)
+        b["footprints"].push_back({
+            {"id", "fp" + std::to_string(i)}, {"fpid", "Resistor_SMD:R_0402"},
+            {"ref", "R" + std::to_string(i + 1)}, {"pos", {i * 10.0, 0}}, {"angle", 0},
+            {"side", "top"}, {"graphics", {silk, silk}},
+            {"pads", {smd("p" + std::to_string(2 * i), "1", -0.29),
+                      smd("p" + std::to_string(2 * i + 1), "2", 0.29)}}});
+    const json found = run_dfm(b, json(nullptr));
+    std::vector<json> thin, sliver;
+    for (const json& v : found) {
+        if (v["rule"] == "silk_min_width") thin.push_back(v);
+        if (v["rule"] == "mask_sliver") sliver.push_back(v);
+    }
+    REQUIRE(thin.size() == 1);
+    const std::string message = thin[0]["message"];
+    CHECK(message.find("Resistor_SMD:R_0402: 2 silk stroke(s)") != std::string::npos);
+    CHECK(message.find("on 3 part(s): R1, R2, R3") != std::string::npos);
+    REQUIRE(sliver.size() == 3);
+    CHECK(sliver[0]["message"].get<std::string>().find("between pads R1.1 and R1.2") !=
+          std::string::npos);
+}

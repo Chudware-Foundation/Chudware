@@ -562,6 +562,36 @@ if __name__ == "__main__":
     main()
 
 
+def test_ecad_open_of_a_path_survives_a_forgotten_session_and_reloads_a_changed_file(
+        tmp_path) -> None:
+    """#373: ecad_open(path) answered "no open ECAD document 'ecadcpp00000002'" (an id the
+    caller never passed) after the engine forgot the session bound to that path."""
+    import shutil
+
+    from services.mcp.ecad_common import _rpc, ecad_session
+
+    tools = _tools()
+    path = tmp_path / "board.kicad_pcb"
+    first = ecad_session.new_session("pcb", "board", path=str(path))
+    _rpc("ecad_close", {"doc_id": first.doc_id})  # the engine forgets; the handle stays
+    r = _call(tools, "ecad_open", path=str(path))
+    assert r["ok"] and r["doc_id"] != first.doc_id, r
+
+    # pcbnew rewrites the file while it is open here: opening it again reloads it.
+    other = ecad_session.new_session("pcb", "other", path=str(tmp_path / "other.kicad_pcb"))
+    pts = [(0, 0), (30, 0), (30, 20), (0, 20)]
+    board = other.doc
+    board["outline"] = {"closed": True, "shapes": [
+        {"type": "line", "p1": list(pts[i]), "p2": list(pts[(i + 1) % 4])} for i in range(4)]}
+    ecad_session.swap_doc(other, board)
+    ecad_session.save(other)
+    shutil.copyfile(tmp_path / "other.kicad_pcb", path)
+    again = _call(tools, "ecad_open", path=str(path))
+    assert again["ok"] and again["doc_id"] == r["doc_id"], again
+    assert any("changed on disk" in w for w in again["warnings"]), again
+    assert ecad_session.get_session(again["doc_id"]).doc["outline"]["shapes"], again
+
+
 def test_set_board_specs_gives_a_four_layer_board_a_four_layer_stackup() -> None:
     """#374: a board pcbnew had raised to 4 copper layers kept a 2-layer stackup, so its
     In1.Cu/In2.Cu roles were refused."""
