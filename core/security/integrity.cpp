@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <atomic>
 #include <map>
+#include <tuple>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -512,6 +513,59 @@ FileVerdict verifyInstalledManifestHandle(const fs::path& executable,
             if (hex(digest) != expectedHash) { v.reason = IntegrityReason::HashMismatch; v.detail = "sha256 mismatch"; return v; }
             v.ok = true; v.reason = IntegrityReason::Ok; return v;
         });
+}
+
+namespace {
+// The files verifyInstalledManifestHandleOnce has verified, by (executable, path, kind), each
+// with the handle kept on it. The handle reads, so share modes apply to it, and never shares
+// write: from the moment the file was verified no process can open it for writing, and NTFS
+// refuses that deny-write open while a user-writable mapping of the file exists, so the file
+// keeps the bytes that were verified. A later handle that names the same file -- same volume,
+// same 128-bit file ID, read live from both handles -- therefore has those bytes. The handle
+// shares delete, so the file can still be renamed away and replaced; the replacement has
+// another ID and is checked in full. Kept in this process's memory only.
+struct VerifiedOnce {
+    std::mutex mutex;
+    std::map<std::tuple<std::wstring, std::string, std::string>, HANDLE> files;
+};
+// Never destroyed: a fillet may still be starting its worker while statics are torn down.
+VerifiedOnce& verifiedOnce() { static auto* once = new VerifiedOnce; return *once; }
+}  // namespace
+
+FileVerdict verifyInstalledManifestHandleOnce(const fs::path& executable,
+                                              std::string_view relativePath,
+                                              std::string_view expectedKind,
+                                              void* fileHandle) {
+    const HANDLE h = static_cast<HANDLE>(fileHandle);
+    if (!h || h == INVALID_HANDLE_VALUE)
+        return verifyInstalledManifestHandle(executable, relativePath, expectedKind, h);
+    const auto key = std::make_tuple(executable.lexically_normal().wstring(),
+                                     std::string(relativePath), std::string(expectedKind));
+    auto& once = verifiedOnce();
+    // Held across a first check too, so concurrent fillets verify the worker once, not each.
+    std::lock_guard<std::mutex> lock(once.mutex);
+    const auto it = once.files.find(key);
+    if (it != once.files.end() && sameFile(it->second, h))
+        return {true, IntegrityReason::Ok, std::string(relativePath),
+                "verified earlier in this process"};
+    FileVerdict v =
+        verifyInstalledManifestHandle(executable, relativePath, expectedKind, fileHandle);
+    // Developer builds verify nothing, and keep nothing open over a binary being rebuilt.
+    if (!v.ok || v.reason != IntegrityReason::Ok || !pinnableVolume(h)) return v;
+    // The caller's handle denies writing, renaming and deleting, so the path still names the
+    // file just verified: keep a handle of our own on it.
+    const fs::path path = installedPayloadRoot(executable) / fs::path(std::string(relativePath));
+    const HANDLE kept = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (kept == INVALID_HANDLE_VALUE) return v;
+    if (!sameFile(kept, h)) {
+        CloseHandle(kept);
+        return v;
+    }
+    HANDLE& slot = once.files[key];
+    if (slot) CloseHandle(slot);
+    slot = kept;
+    return v;
 }
 #else
 FileVerdict verifyInstalledManifestFd(const fs::path& executable,
