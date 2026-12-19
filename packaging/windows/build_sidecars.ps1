@@ -177,6 +177,10 @@ function Build-PythonSidecars {
         "--assume-yes-for-downloads",
         "--output-dir=$work", "--output-folder-name=sidecars", "--output-filename=chudware-worker.exe",
         "--nofollow-import-to=*.tests", "--nofollow-import-to=*.test_*",
+        # The source of python-docx's default.docx, never read at run time. Its
+        # [Content_Types].xml is the one name an MSIX (an OPC package) keeps for itself, so
+        # MakeAppx stopped with 0x8007007b on it.
+        "--noinclude-data-files=docx/templates/default-docx-template",
         "--product-name=Chudware", "--company-name=Chudware contributors",
         "--file-description=Chudware services", "--product-version=$productVersion",
         "--file-version=$productVersion",
@@ -201,6 +205,9 @@ function Build-PythonSidecars {
     $built = Join-Path $dist "chudware-worker.exe"
     if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "Nuitka did not produce $built" }
     Copy-Item -LiteralPath $built -Destination (Join-Path $dist "chudware-mcp.exe")
+    # Fail here, not an hour later in MakeAppx: the Store package cannot hold this name.
+    $reserved = @(Get-ChildItem -LiteralPath $dist -Recurse -Force -File | Where-Object Name -eq "[Content_Types].xml")
+    if ($reserved.Count) { throw "the Store package cannot hold $($reserved[0].FullName)" }
     $destination = Join-Path $OutputDir "sidecars"
     if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
     Copy-Item -LiteralPath $dist -Destination $destination -Recurse
