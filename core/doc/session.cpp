@@ -8344,6 +8344,11 @@ const json& exact_geometry_stats(const CompileResult& r,
         solids += solid_map.Extent();
         const bool surface = i < r.bodies_info.size() && r.bodies_info[i].kind == "surface";
         if (surface) continue;
+        // Same integral (exact geometry, defaults) as the compile's VolumeMemo.
+        if (const double* known = r.known_volumes.Seek(shape)) {
+            volume += *known;
+            continue;
+        }
         try {
             GProp_GProps props;
             BRepGProp::VolumeProperties(shape, props, /*OnlyClosed=*/Standard_False,

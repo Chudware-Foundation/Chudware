@@ -40,6 +40,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <NCollection_DataMap.hxx>
 #include <TopoDS_Shape.hxx>
 
 #include "geom/tessellate.h"  // geom::DisplayQuality (display tessellation tier)
@@ -129,6 +130,10 @@ struct CompileResult {
     // they never enter this array, the body order, booleans, BOM, or exports.
     // Lets a caller describe a picked body's topology (doc_resolve_pick).
     std::vector<TopoDS_Shape> shapes;
+    // Exact volumes the compile already integrated, for the entries of `shapes` it measured
+    // (keyed by shape, so later edits to `shapes` cannot misalign them). The reply's
+    // exact_geometry_stats used to integrate the same final body a second time.
+    NCollection_DataMap<TopoDS_Shape, double> known_volumes;
     // Owner (solid id: a feature id, or "<fid>#k" for a split piece) per 1-based TopExp
     // face/edge index of shapes[i]. Filled only by a `with_owners` compile (the
     // geometry-only component path, which has no owner_map) — assembly pick resolution.

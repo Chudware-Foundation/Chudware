@@ -1195,6 +1195,9 @@ public:
         return props.Mass();
     }
 
+    // The volume if this memo already measured `shape`, else null; never integrates.
+    const double* known(const TopoDS_Shape& shape) const { return known_.Seek(shape); }
+
     // heal_volume's contract: 0.0 for a null shape or a failed integral.
     double mass_or_zero(const TopoDS_Shape& shape) {
         if (shape.IsNull()) return 0.0;
@@ -11885,6 +11888,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             // A tessellation failure must not crash the rebuild; skip this body.
         }
     }
+    for (const TopoDS_Shape& shape : result.shapes)
+        if (!shape.IsNull())
+            if (const double* v = volumes.known(shape)) result.known_volumes.Bind(shape, *v);
     if (bc) {
         // Truncated compiles (rollback_after / compile_through) only tessellate the
         // active prefix. Merge those bodies into the prior cache so independent
