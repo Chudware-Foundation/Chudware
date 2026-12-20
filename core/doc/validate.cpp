@@ -2544,8 +2544,9 @@ KeySet join(KeySet base, const KeySet& more) {
 // and session.cpp kPrimitiveKeys). `axis_dir` is what normalize_feature writes for refs.axis.
 // `body` is the explicit mode:"cut" target (document.cpp cut_target), as on the sketched
 // solid features below.
+// `redundant` ("fail"|"keep") lets a boss that lies inside the body stay as a warning.
 const KeySet PRIMITIVE_KEYS = {"at", "at_offset", "axis", "axis_dir", "centered", "mode", "merge",
-                               "body"};
+                               "body", "redundant"};
 
 // hole and bolt_circle share the bore description. The synonym rows are the ones
 // normalize_feature turns into `diameter` (dia/d/... , a radius, or a fastener

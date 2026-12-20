@@ -5711,6 +5711,32 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                    << xb << "," << yb << "," << zb << "]";
                                 return os.str();
                             };
+                            // A cut goes to the current body only. When the tool does reach
+                            // another live body (a palm whose chain broke off a fragment that
+                            // became "current"), name it: body:"fN" is then the fix.
+                            std::string elsewhere;
+                            for (const std::string& other : solid_order) {
+                                if (consumed.count(other) || other == ptgt) continue;
+                                const TopoDS_Shape& ob = require_solid(results, other, "body");
+                                Bnd_Box obb, tbb;
+                                BRepBndLib::Add(ob, obb);
+                                BRepBndLib::Add(solid, tbb);
+                                if (obb.IsOut(tbb)) continue;
+                                if (std::abs(volumes.mass(::geom::cut(ob, solid)) -
+                                             volumes.mass(ob)) < 1e-9)
+                                    continue;
+                                elsewhere += (elsewhere.empty() ? "" : ", ") +
+                                             std::string("'") + other + "' (bbox " +
+                                             box_of(ob) + ")";
+                            }
+                            if (!elsewhere.empty())
+                                throw std::runtime_error(
+                                    type + " cut removed no material from the current body '" +
+                                    ptgt + "' (bbox " + box_of(target) + "), but the tool does "
+                                    "overlap " + elsewhere + ". A cut without `body` goes to "
+                                    "the current (most recent) body only: give body:\"<id>\" "
+                                    "to cut that one, or find why the current body is a "
+                                    "separate fragment (a refused boss earlier in its chain).");
                             throw std::runtime_error(
                                 type + " cut removed no material — the tool and the body "
                                 "do not overlap. Body bbox " + box_of(target) +
@@ -5732,7 +5758,20 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // three calls deep fixing something that was never wrong).
                         const double gb = volumes.mass(target);
                         const double ga = volumes.mass(out);
-                        if (ga <= gb + 1e-9)
+                        const std::string redundant = feat.value("redundant", std::string("fail"));
+                        if (redundant != "fail" && redundant != "keep")
+                            throw std::runtime_error(type + ": redundant must be \"fail\" or "
+                                                     "\"keep\" (got \"" + redundant + "\")");
+                        if (ga <= gb + 1e-9 && redundant == "keep") {
+                            // CSG-style recipes (OpenSCAD unions) put a boss on every segment
+                            // and some land inside material already there. Refusing one left
+                            // the next boss of its chain detached, and every later cut went to
+                            // that fragment: one buried boss cascaded into 987 failures on a
+                            // 1302-op palm. Opted in, it stays in the tree as a no-op.
+                            const std::string w = type + " boss added no material (it lies "
+                                "inside the body); kept because redundant:\"keep\"";
+                            st.warning = st.warning.empty() ? w : st.warning + "; " + w;
+                        } else if (ga <= gb + 1e-9)
                             throw std::runtime_error(
                                 type + " boss added no material — the fuse with the current "
                                 "body gained zero volume, so this primitive lies entirely "

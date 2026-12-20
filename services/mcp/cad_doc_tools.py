@@ -7426,6 +7426,28 @@ def _native_report_path(value: str) -> str:
     return path
 
 
+def _apply_redundant(ops: list, redundant: Any, interpreted: list) -> list:
+    """Give every primitive boss in the batch redundant=<value> unless it sets its own."""
+    if redundant not in ("keep", "fail"):
+        raise ValueError(f'add_features: redundant must be "keep" or "fail" (got {redundant!r})')
+    tagged = 0
+    for op in ops:
+        if not isinstance(op, dict) or _slug(op.get("op")) != "add_feature":
+            continue
+        feature = op.get("feature")
+        if not isinstance(feature, dict) or feature.get("type") not in _PRIMITIVE_TYPES:
+            continue
+        params = feature.get("params") if isinstance(feature.get("params"), dict) else {}
+        mode = feature.get("mode", params.get("mode", "boss"))
+        if mode == "cut" or "redundant" in feature or "redundant" in params:
+            continue
+        feature["redundant"] = redundant
+        tagged += 1
+    if tagged and redundant == "keep":
+        interpreted.append(f'redundant="keep" on {tagged} primitive boss(es)')
+    return ops
+
+
 def _native_file_reply(result: dict, output_path: Optional[str] = None) -> str:
     """Keep native outcomes intact in an artifact; bound only the chat projection."""
     text = json.dumps(result, ensure_ascii=True, indent=2)
@@ -8942,6 +8964,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
     def add_features(ops: Optional[list] = None, doc_id: Optional[str] = None,
                      background: bool = False, auto_define: bool = True,
                      expect_revision: Optional[int] = None, ops_file: Optional[str] = None,
+                     redundant: Optional[str] = None,
                      **extra: Annotated[Any, Field(default=None)]) -> str:
         """Apply an atomic list of document ops to build or edit a part.
 
@@ -9003,6 +9026,13 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         project-root jail as fs_read (CHUDWARE_FS_ROOT; relative paths are root-relative), so
         without a project folder it is refused and ops must be passed inline.
 
+        redundant="keep": a primitive boss that lies inside material already there (it adds
+        no volume) stays in the tree with a warning instead of failing the batch. Use it for
+        CSG-style recipes that union overlapping segments; a refused buried boss otherwise
+        detaches the next boss of its chain, and later cuts then go to that fragment. Set
+        per feature with "redundant":"keep" on a box/cylinder/sphere/cone/torus; an explicit
+        per-feature value wins. Cuts are unaffected.
+
         RETRYING SAFELY: expect_revision=<revision> applies the batch only if the document
         is still at that revision (read it from get_part/list_parts or the previous reply's
         `revision`). A call that timed out or was cancelled mid-run may still have landed;
@@ -9058,6 +9088,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # message that taught the model nothing. Decode once, here, before any pass
             # touches the batch; anything that does not parse is left exactly as it came.
             ops = _decode_embedded_structures(ops, interpreted)
+            if redundant is not None:
+                ops = _apply_redundant(ops, redundant, interpreted)
             # Model-robustness: `new_part` is a top-level TOOL, not a batch op — but models
             # reliably open a build batch with {"op":"new_part","name":…} (or the bare
             # {"type":"new_part",…} — a real rejected batch from the field) because that

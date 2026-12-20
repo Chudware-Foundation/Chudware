@@ -2059,6 +2059,7 @@ void op_add_feature(json& doc, const json& op, std::size_t idx, IdGen& gen, json
             "type", "name", "id", "suppressed", "params", "refs", "folder",
             // placement / boolean options
             "at", "at_offset", "axis", "axis_dir", "centered", "mode", "merge", "body",
+            "redundant",
             // dimensions (params is merged into the feature, so these may appear either way)
             "length", "width", "height", "radius", "r1", "r2", "major_r", "minor_r",
         };
@@ -2090,7 +2091,8 @@ void op_add_feature(json& doc, const json& op, std::size_t idx, IdGen& gen, json
             if (is_primitive)
                 msg += ". A " + ftype_early + " accepts: params (length/width/height, radius, "
                        "r1/r2, major_r/minor_r), at, at_offset, axis, centered, mode, merge, "
-                       "body (cut target), plus name/refs/folder/suppressed.";
+                       "body (cut target), redundant (\"keep\": a boss inside the body is a "
+                       "warning), plus name/refs/folder/suppressed.";
             msg += " Unknown keys are rejected, never ignored, so a typo can't build "
                    "silently-wrong geometry.";
             throw OpError("invalid_op", msg);
