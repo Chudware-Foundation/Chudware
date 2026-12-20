@@ -8146,8 +8146,10 @@ def _open_bores(cuts: dict, faces: list, lines: list) -> list:
             ring = [[f + mid * a + radius * 1.02 * (math.cos(t) * p + math.sin(t) * q)
                      for f, a, p, q in zip(foot, axis, u, v)]
                     for t in (math.radians(k * 10) for k in range(36))]
+            # The ring's points in the opening, which faces away from the wall (k = 18).
+            gap = [ring[k] for k in range(36) if abs(180 - k * 10) <= (360 - wall) / 2]
             found.append({"feature": fid, "diameter_mm": round(2 * radius, 3),
-                          "wall_deg": round(wall), "_ring": ring})
+                          "wall_deg": round(wall), "_ring": ring, "_gap": gap})
     return found
 
 
@@ -8161,11 +8163,11 @@ def _number(v: Any) -> Optional[float]:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def _inside_cut_tool(point: list, feature: dict) -> bool:
-    """`point` lies inside a primitive box or cylinder cut's tool (simple placement only)."""
+def _inside_cut_tool(point: list, feature: dict, mode: str = "cut") -> bool:
+    """`point` lies inside a primitive box or cylinder tool of `mode` (simple placement only)."""
     params = feature.get("params") if isinstance(feature.get("params"), dict) else {}
     get = lambda key: params.get(key, feature.get(key))  # noqa: E731
-    if get("mode") != "cut" or get("at_offset") is not None:
+    if get("mode") != mode or get("at_offset") is not None:
         return False
     at = get("at") if get("at") is not None else [0, 0, 0]
     if not (isinstance(at, list) and len(at) == 3 and all(_number(c) is not None for c in at)):
@@ -8219,8 +8221,15 @@ def _open_bore_warning(doc_id: str, ops: list, id_map: dict, tree: dict) -> Opti
     bores = [b for b in bores if not any(
         f.get("id") != b["feature"] and _inside_cut_tool(point, f)
         for f in features for point in b["_ring"])]
+    # Nor is one whose opening a LATER boss fills: a D-bore made as a round cut and then a
+    # box boss across its flat (the hand session's motor bore, about 260 degrees of wall).
+    order = {f.get("id"): i for i, f in enumerate(features)}
+    bores = [b for b in bores if not (b["_gap"] and all(any(
+        order.get(f.get("id"), -1) > order.get(b["feature"], len(features))
+        and _inside_cut_tool(point, f, "boss") for f in features) for point in b["_gap"]))]
     for b in bores:
         b.pop("_ring", None)
+        b.pop("_gap", None)
     if not bores:
         return None
     names = {f.get("id"): f.get("name") for f in tree.get("features") or []}

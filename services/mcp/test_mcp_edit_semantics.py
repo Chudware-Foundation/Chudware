@@ -323,6 +323,22 @@ def test_round_ends_of_a_primitive_slot_do_not_warn_as_open_bores():
 
 
 @live
+def test_a_d_bore_whose_flat_a_later_boss_fills_does_not_warn():
+    # The hand session's motor-shaft bore: a round cut, then a box boss across its flat. The
+    # cut's wall covers about 260 degrees, and the boss closes the rest.
+    doc = _call("new_part", {"name": "d_bore", "fresh": True})["doc_id"]
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        {"op": "add_feature", "feature": {"type": "cylinder", "name": "Hub", "at": [0, 0, 0],
+                                          "centered": False, "params": {"radius": 2.5, "height": 6.5}}},
+        _round_cut("ShaftBore", 1.55, 6.5, [0, 0, 0], "+z"),
+        {"op": "add_feature", "feature": {"type": "box", "name": "Flat", "at": [1.5, 0, 3.25],
+                                          "params": {"length": 1.0, "width": 2.6, "height": 6.5,
+                                                     "mode": "boss"}}}]})
+    assert r["ok"] and "open_bores" not in (r.get("cut_warnings") or {}), r
+    _call("close_part", {"doc_id": doc, "discard": True})
+
+
+@live
 def test_a_slab_of_overlapping_rods_that_breaks_out_does_not_warn_per_rod():
     # Seven r 1.8 rods at 1.2 mm pitch make one slab, which opens through the top face (a
     # seat). Each middle rod keeps one strip of wall, and the rods' shared edges on its
