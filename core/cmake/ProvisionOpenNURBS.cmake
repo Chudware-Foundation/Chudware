@@ -94,14 +94,13 @@ if(NOT TARGET opennurbsStatic)
   # 3.5's floor, which CMake 4.x rejects outright. Relax the minimum for this subtree — set as
   # a normal variable before add_subdirectory so it propagates into the added scope only.
   set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-  # opennurbs precompiles opennurbs.h. CMake's wrapper for it names opennurbs.h by its
-  # absolute path, so no other checkout's compiler cache could ever hit it, and ccache
-  # caches a compile using it only with sloppiness set. Compiled plainly, every
-  # file is cacheable in every checkout.
-  set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
   # opennurbs builds with /W4; do NOT let a parent -DWERROR turn its warnings fatal.
   add_subdirectory("${_on_dir}" "${CMAKE_BINARY_DIR}/opennurbs-build" EXCLUDE_FROM_ALL)
-  unset(CMAKE_DISABLE_PRECOMPILE_HEADERS)
+  # The generated PCH embeds this checkout's absolute paths. Keep it for
+  # uncached builds, especially MSVC, where it saves most of the cold cost.
+  if(_chudware_uses_ccache)
+    set_property(TARGET opennurbsStatic PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
+  endif()
 endif()
 
 # Match the dynamic CRT the rest of core + the libchudware DLL use, so opennurbs's

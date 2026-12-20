@@ -14,6 +14,8 @@ project(CHUDWARE_Host
         LANGUAGES C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/Ccache.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/CompilePools.cmake")
+chudware_limit_heavy_compiles(src/ui/scenarios.cpp src/app.cpp src/ui/sketch_mode.cpp)
 
 # MSVC: <windows.h> defines min()/max() macros that clobber std::min, std::max and
 # std::numeric_limits<>::max. core/CMakeLists.txt already suppresses this
@@ -449,9 +451,11 @@ if(EMSCRIPTEN)
   # camera / glad / native IPC / bootstrap are added only on the native branch.
   add_executable(Chudware ${CHUDWARE_WASM_SOURCES})
 else()
-  set(CHUDWARE_NATIVE_SOURCES ${CHUDWARE_CORE_SOURCES})
-  list(APPEND CHUDWARE_NATIVE_SOURCES
-    src/ui/scenarios.cpp   # native screenshot/test scenarios
+  # Queue the longest compile early. On a fresh tree Ninja has no timings
+  # yet and would otherwise leave scenarios.cpp running alone at the end.
+  set(CHUDWARE_NATIVE_SOURCES
+    src/ui/scenarios.cpp
+    ${CHUDWARE_CORE_SOURCES}
     src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
     src/ui/docstall_scenario.cpp  # CHUDWARE_SHOT=docstall open + undo/redo frame stalls
     src/ui/sketchstall_scenario.cpp  # CHUDWARE_SHOT=sketchstall sketch + form-pick frame stalls

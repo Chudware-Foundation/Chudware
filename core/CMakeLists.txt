@@ -15,6 +15,11 @@ project(chudware_core VERSION ${CHUDWARE_VERSION_MAJOR}.${CHUDWARE_VERSION_MINOR
                                      # tolerates an implicit C, but Ninja/Make + GCC/Clang need it explicit.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/Ccache.cmake)
+include(cmake/CompilePools.cmake)
+chudware_limit_heavy_compiles(
+  doc/session.cpp doc/document.cpp tests/test_document.cpp
+  solver/nsolve.cpp mate/mate.cpp sim/fea_static.cpp sim/fea_run.cpp sim/spice.cpp
+  api/libchudware.cpp tests/test_appearance.cpp tests/test_cam.cpp)
 include(cmake/EmbedFirmwareBuses.cmake)
 
 # The new pure-C++ engine (libchudware). Wave 1 = the constraint solver core; later
