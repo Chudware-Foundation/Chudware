@@ -11853,6 +11853,20 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                                         /*SkipShared=*/Standard_False,
                                                         /*UseTriangulation=*/Standard_True);
                             vol = gp.Mass();
+                            // OCCT's mesher can leave nodes it never wrote in a face's
+                            // triangulation (BRepMesh_BaseMeshAlgo::collectTriangles), and a
+                            // finger-boss palm then reported -nan and 5.7e139 mm^3. A volume
+                            // the bounding box cannot hold is recomputed from the geometry.
+                            Bnd_Box box;  // from the geometry: the mesh is what is in doubt
+                            BRepBndLib::Add(shape, box, /*useTriangulation=*/Standard_False);
+                            double x0, y0, z0, x1, y1, z1;
+                            const double cap = box.IsVoid() ? 0.0 : (box.Get(x0, y0, z0, x1, y1, z1),
+                                                                    (x1 - x0) * (y1 - y0) * (z1 - z0));
+                            if (!std::isfinite(vol) || std::abs(vol) > cap) {
+                                GProp_GProps exact;
+                                BRepGProp::VolumeProperties(shape, exact);
+                                vol = exact.Mass();
+                            }
                         } else {
                             area = ::geom::shape_area(shape);
                         }
