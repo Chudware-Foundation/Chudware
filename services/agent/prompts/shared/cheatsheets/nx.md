@@ -8,8 +8,16 @@ IMPORT `import_part(path)` (.prt). Lanes, best first:
    come from the part's partition; sheet bodies only when the part has no solid.
    `nx_source.nx.display_areas_mm2` is NX's saved display (JT) area, a cross-check on the
    exact body. `nx_source.uncertaintyMM` is the fit tolerance of the exact export (0.001 mm,
-   0.01 mm for a few blend surfaces). Recon feature recognition then rebuilds an editable
-   tree (`feature_recovery`); NX's own feature history is not read.
+   0.01 mm for a few blend surfaces). With `resolve_features=True` Recon rebuilds an
+   editable tree (`feature_recovery`), seeded with what NX recorded about the part
+   (`nx_source.feature_hints`: each face's NX feature, NX's chamfer setbacks, the NX feature
+   type names): the features are named the NX way ("Extrude 1", "Simple Hole 2",
+   "Chamfer 1") and verified against the exact body; the rebuild replaces the import only at
+   a 99.9% match. Machined blocks (base or stock, pockets, steps, holes with drill points,
+   patterns, chamfers, fillets) and turned parts are recognized; modelled threads, sheet-metal
+   bends and multi-body parts keep the exact import; recognition on import stops trying
+   after 60 s (run reverse_engineer on the doc for an unbounded pass). NX feature
+   parameters are not read.
 2. NX ASSEMBLY .prt: the components are read from the assembly and each child .prt is
    loaded from the assembly's folder (then from the folder NX recorded), placed at its NX
    position (nested sub-assemblies compose). `nx_source.components` lists them,

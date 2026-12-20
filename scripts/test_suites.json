@@ -497,6 +497,7 @@
       "services/mcp/test_office_oxide.py",
       "services/mcp/test_office_tools.py",
       "services/mcp/test_recon_native_features.py",
+      "services/mcp/test_recon_nx.py",
       "services/mcp/test_sw_feature_import.py",
       "services/sim/test_aicm.py",
       "services/sw_export",
