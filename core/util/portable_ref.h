@@ -10,7 +10,8 @@
 // "/home/..." are recognised as absolute on every OS, and only used as they are where they
 // mean something. A missing target is then looked for, in this order:
 //   1. the stored path as written (relative to the base folder);
-//   2. the same path matched without regard to letter case, on a case-sensitive disk;
+//   2. the same path matched without regard to letter case, on a case-sensitive disk
+//      (not on Windows, whose own lookup already ignores letter case);
 //   3. the project-relative path, against the project folder;
 //   4. the file moved together with the project: the stored path's tails (longest first)
 //      against the base folder and its ancestors. A bare file name is only tried in the
@@ -123,6 +124,12 @@ inline std::filesystem::path joinIgnoringCase(const std::filesystem::path& dir,
         const fs::path exact = at / fs::u8path(parts[i]);
         std::error_code ec;
         if (fs::exists(exact, ec)) { at = exact; continue; }
+#if defined(_WIN32)
+        // Windows already matched it in any letter case: listing the folder finds nothing
+        // more, and a moved-project search does that for every tail of the path in every
+        // ancestor, ~2.8 ms per missing reference on a local disk (0.5 ms without).
+        return {};
+#else
         const std::string want = fold(parts[i]);
         fs::path match;
         int matches = 0;
@@ -138,6 +145,7 @@ inline std::filesystem::path joinIgnoringCase(const std::filesystem::path& dir,
         }
         if (matches != 1) return {};
         at = match;
+#endif
     }
     return at;
 }
