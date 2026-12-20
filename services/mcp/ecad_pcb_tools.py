@@ -23,6 +23,7 @@ from .ecad_common import (
     _compile_of,
     _default_ecad_path,
     _default_out_dir,
+    _ecad_scratch_dir,
     _default_outline_shapes,
     _dumps,
     _erc_lines,
@@ -828,22 +829,31 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                                           passes=passes, threads=threads, timeout_s=timeout_s,
                                           clear_existing=clear_existing, dry_run=dry_run)
         if dry_run:
-            # The copy is an unbound session: nothing it does reaches the board's file (#378).
+            # The copy is bound to a file in the cache, so nothing it does reaches the board's
+            # file (#378) or the project: an unbound copy got its own <project>/<board>-N/.
             import copy as _copy
+            import shutil
+            import tempfile
 
             board_id, board_revision = session.doc_id, session.revision
-            trial = ecad_session.open_session(_copy.deepcopy(session.doc))
+            work = tempfile.mkdtemp(prefix="dry-run-", dir=_ecad_scratch_dir())
             reply: dict = {}
             try:
-                reply = json.loads(ecad_autoroute(
-                    pitch=pitch, diff_pairs=diff_pairs, ripup_passes=ripup_passes,
-                    min_clearance=min_clearance, doc_id=trial.doc_id,
-                    clear_existing=clear_existing, time_budget_s=time_budget_s,
-                    power_width=power_width, layers=layers, skip_nets=skip_nets,
-                    neckdown=neckdown))
+                trial = ecad_session.open_session(
+                    _copy.deepcopy(session.doc), os.path.join(work, "trial.kicad_pcb"))
+                try:
+                    reply = json.loads(ecad_autoroute(
+                        pitch=pitch, diff_pairs=diff_pairs, ripup_passes=ripup_passes,
+                        min_clearance=min_clearance, doc_id=trial.doc_id,
+                        clear_existing=clear_existing, time_budget_s=time_budget_s,
+                        power_width=power_width, layers=layers, skip_nets=skip_nets,
+                        neckdown=neckdown))
+                finally:
+                    if not reply.get("auto_backgrounded"):  # a running job still needs it
+                        ecad_session.close_session(trial.doc_id)
             finally:
-                if not reply.get("auto_backgrounded"):  # a running job still needs its copy
-                    ecad_session.close_session(trial.doc_id)
+                if not reply.get("auto_backgrounded"):
+                    shutil.rmtree(work, ignore_errors=True)
             reply.update(dry_run=True, board_changed=False, doc_id=board_id,
                          revision=board_revision)
             if reply.get("ok"):
