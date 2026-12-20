@@ -22126,6 +22126,16 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
         if (tool_volumes[k] < 0.0) tool_volumes[k] = eval_vol_or_zero(r.tool_recs[k].tool);
         return tool_volumes[k];
     };
+    // Tools whose boxes are apart cannot overlap, so the pair needs no boolean. Every pair
+    // was intersected before: a 489-feature batch made 119k BRepAlgoAPI_Common calls, 71 s.
+    // The boxes come from the exact geometry (not a mesh) and include the tolerances, so
+    // they can only be larger than the tool.
+    std::vector<Bnd_Box> tool_boxes(n);
+    for (std::size_t k = 0; k < n; ++k)
+        if (!r.tool_recs[k].tool.IsNull())
+            BRepBndLib::Add(r.tool_recs[k].tool, tool_boxes[k], /*useTriangulation=*/false);
+    // The pairs to intersect, in the order they are reported.
+    std::vector<std::pair<std::size_t, std::size_t>> candidates;
     for (std::size_t i = 0; i < n; ++i) {
         const ToolRec& a = r.tool_recs[i];
         for (std::size_t j = i + 1; j < n; ++j) {
@@ -22134,17 +22144,36 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
             if (has_filter && !filter.count(a.feature_id) && !filter.count(b.feature_id)) continue;
             if ((a.role != "add" && a.role != "cut") ||
                 (b.role != "add" && b.role != "cut")) continue;
-
-            bool ov_ok = false;
-            double vol = 0.0;
-            try {
-                BRepAlgoAPI_Common common(a.tool, b.tool);
-                if (common.IsDone()) {
-                    vol = eval_vol_or_zero(common.Shape());
-                    ov_ok = true;
-                }
-            } catch (const Standard_Failure&) {
-            }
+            if (!tool_boxes[i].IsVoid() && !tool_boxes[j].IsVoid() &&
+                tool_boxes[i].IsOut(tool_boxes[j])) continue;
+            candidates.emplace_back(i, j);
+        }
+    }
+    // The pairs are independent, so their booleans run on the pool. NonDestructive keeps
+    // each one from editing the tools (shared by every pair and by the compile cache).
+    std::vector<double> common_volumes(candidates.size(), -1.0);  // -1: the boolean failed
+    chudware::pool::shared().parallel_for(static_cast<int>(candidates.size()), [&](int k) {
+        try {
+            BRepAlgoAPI_Common common;
+            TopTools_ListOfShape args, tools;
+            args.Append(r.tool_recs[candidates[k].first].tool);
+            tools.Append(r.tool_recs[candidates[k].second].tool);
+            common.SetArguments(args);
+            common.SetTools(tools);
+            common.SetNonDestructive(Standard_True);
+            common.SetRunParallel(Standard_False);
+            common.Build();
+            if (common.IsDone()) common_volumes[k] = eval_vol_or_zero(common.Shape());
+        } catch (const Standard_Failure&) {
+        }
+    });
+    for (std::size_t k = 0; k < candidates.size(); ++k) {
+        const std::size_t i = candidates[k].first, j = candidates[k].second;
+        const ToolRec& a = r.tool_recs[i];
+        const ToolRec& b = r.tool_recs[j];
+        {
+            const bool ov_ok = common_volumes[k] >= 0.0;
+            const double vol = ov_ok ? common_volumes[k] : 0.0;
             if (!ov_ok) {
                 failed_pairs.push_back({{"a", a.feature_id}, {"b", b.feature_id},
                                         {"reason", "tool_intersection_failed"}});
@@ -22612,13 +22641,29 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 if (f->contains("type")) e["type"] = (*f)["type"];
             if (instances.size() > 1) e["instance"] = inst;
 
-            BRepExtrema_DistShapeShape dss(X, Y);
-            const bool dist_ok = dss.IsDone() && dss.NbSolution() > 0;
-            const double gap = dist_ok ? dss.Value() : 0.0;
+            // X and Y come from one PaveFiller, so where they meet they share its vertices:
+            // a shared vertex means they touch, and the exact distance (every face of X
+            // against every face of the rest of the part, half of this check's time on a
+            // 950-face palm) is only needed when they share none.
+            bool touching = false;
+            gp_Pnt touch_point;
+            {
+                TopTools_IndexedMapOfShape x_vertices;
+                TopExp::MapShapes(X, TopAbs_VERTEX, x_vertices);
+                for (TopExp_Explorer ex(Y, TopAbs_VERTEX); ex.More() && !touching; ex.Next())
+                    if (x_vertices.Contains(ex.Current())) {
+                        touching = true;
+                        touch_point = BRep_Tool::Pnt(TopoDS::Vertex(ex.Current()));
+                    }
+            }
+            std::optional<BRepExtrema_DistShapeShape> dss;
+            if (!touching) dss.emplace(X, Y);
+            const bool dist_ok = touching || (dss->IsDone() && dss->NbSolution() > 0);
+            const double gap = touching ? 0.0 : dist_ok ? dss->Value() : 0.0;
             char buf[512];
             const std::string who = tr.feature_id + " \"" + e["name"].get<std::string>() + "\"";
             if (dist_ok && gap > gap_tol) {
-                const gp_Pnt a = dss.PointOnShape1(1), b = dss.PointOnShape2(1);
+                const gp_Pnt a = dss->PointOnShape1(1), b = dss->PointOnShape2(1);
                 e["verdict"] = "floating";
                 e["gap_mm"] = gap;
                 e["location"] = centroid_of(X);
@@ -22717,7 +22762,8 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             for (FaceSupport& fs : faces)
                 if (fs.sup_area >= min_contact) cands.push_back(&fs);
             if (cands.empty()) {
-                const gp_Pnt a = dist_ok ? dss.PointOnShape1(1) : gp_Pnt();
+                const gp_Pnt a = touching ? touch_point
+                                 : dist_ok ? dss->PointOnShape1(1) : gp_Pnt();
                 e["verdict"] = "barely_touching";
                 e["supported_area_mm2"] = base_sup;
                 e["location"] = pt_json(a);
