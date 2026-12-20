@@ -8135,13 +8135,19 @@ def _open_bores(cuts: dict, faces: list, lines: list) -> list:
             continue
         wall = 2 * max(sides)
         if 185 < wall < 330:
-            # The middle of the opening, just outside the wall, on the bore's mid-height.
+            # A ring just outside the wall, on the bore's mid-height, all the way round: the
+            # rim edges this finds are any straight edges on the circle, so on a slab of
+            # overlapping rods the opening it implies can point the wrong way.
             mid = sum(sum(c * a for c, a in zip(face["centroid"], axis)) * face["area_or_len"]
                       for face, _a, _f in parts) / area
-            gap = [f + mid * a - radius * 1.02 * m / size
-                   for f, a, m in zip(foot, axis, mean)]
+            u = [m / size for m in mean]
+            v = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2],
+                 axis[0] * u[1] - axis[1] * u[0]]
+            ring = [[f + mid * a + radius * 1.02 * (math.cos(t) * p + math.sin(t) * q)
+                     for f, a, p, q in zip(foot, axis, u, v)]
+                    for t in (math.radians(k * 10) for k in range(36))]
             found.append({"feature": fid, "diameter_mm": round(2 * radius, 3),
-                          "wall_deg": round(wall), "_gap": gap})
+                          "wall_deg": round(wall), "_ring": ring})
     return found
 
 
@@ -8206,13 +8212,15 @@ def _open_bore_warning(doc_id: str, ops: list, id_map: dict, tree: dict) -> Opti
         "of": "edge", "surf": "line"}}) or {}).get("matches") or []
     bores = _open_bores(cuts, faces, lines)
     # A bore that opens into another cut of the part (the round ends of a slot made from two
-    # cylinders and a box between them) is the designed shape, not a breakout.
+    # cylinders and a box between them, the rods of a slab of overlapping round cuts) is the
+    # designed shape, not a breakout.
     features = [f for f in tree.get("features") or []
                 if isinstance(f, dict) and not f.get("suppressed")]
     bores = [b for b in bores if not any(
-        f.get("id") != b["feature"] and _inside_cut_tool(b["_gap"], f) for f in features)]
+        f.get("id") != b["feature"] and _inside_cut_tool(point, f)
+        for f in features for point in b["_ring"])]
     for b in bores:
-        b.pop("_gap", None)
+        b.pop("_ring", None)
     if not bores:
         return None
     names = {f.get("id"): f.get("name") for f in tree.get("features") or []}

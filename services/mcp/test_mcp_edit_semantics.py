@@ -323,6 +323,19 @@ def test_round_ends_of_a_primitive_slot_do_not_warn_as_open_bores():
 
 
 @live
+def test_a_slab_of_overlapping_rods_that_breaks_out_does_not_warn_per_rod():
+    # Seven r 1.8 rods at 1.2 mm pitch make one slab, which opens through the top face (a
+    # seat). Each middle rod keeps one strip of wall, and the rods' shared edges on its
+    # circle made it read as a bore about 320 degrees closed.
+    doc = _housing("rod_slab", 55)
+    rods = [_round_cut(f"Seat{k}", 1.8, 57, [40 + 1.2 * k, 70.8, -1], [0.3, 0, 0.954])
+            for k in range(7)]
+    r = _call("add_features", {"doc_id": doc, "ops": rods})
+    assert r["ok"] and "open_bores" not in (r.get("cut_warnings") or {}), r
+    _call("close_part", {"doc_id": doc, "discard": True})
+
+
+@live
 def test_sketched_bore_that_breaks_out_warns_and_a_rounded_slot_does_not():
     doc = _housing("open_bore_sketch", 55)
 
