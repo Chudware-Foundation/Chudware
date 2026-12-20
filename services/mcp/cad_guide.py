@@ -1248,7 +1248,9 @@ check_feature_overlap lists them. `attachment_warnings` flags floating, edge-tou
 overhanging features; a foot wider than its support on opposite sides (a cap on a shaft
 end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
 (info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
-file inside the fs_read project root instead of inline ops.
+file inside the fs_read project root instead of inline ops. When workspace_status shows the
+wrong project_dir (the client listed several folders), set_project(path="/abs/folder") sets
+this session's project folder; it never moves another session's.
 """
 
 _INTAKE_GUIDE = """\
