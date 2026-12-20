@@ -431,6 +431,32 @@ TEST_CASE("autoroute: a signal with no other way still crosses a pour's inner la
     CHECK(tracks_on(res, "SIG", "In2.Cu") > 0);
 }
 
+TEST_CASE("autoroute: a stub across its own pad keeps clear of a via beside the pad") {
+    // #439: a stub no wider than its pad was not checked, as if it stayed on the pad. To a
+    // cell at the pad's edge its own edge reaches past the pad: on HandCtl a 0.2 mm stitch
+    // stub came 0.147 mm from another net's via that kept 0.15 mm from the pad, and the DRC
+    // check took the stitch out again. Here the straight stub to the cell nearest the goal
+    // passes 0.135 mm from the via.
+    json b = chudware::ecad::schema::new_board("stub");
+    b["outline"] = rect_outline(30.0, 20.0);
+    b["rules"]["clearance"] = 0.15;
+    b["net_classes"]["default"] = json{{"clearance", 0.15}, {"track_width", 0.2},
+                                       {"via_diameter", 0.6}, {"via_drill", 0.3}};
+    for (const char* n : {"SIG", "GND"}) b["nets"].push_back(json{{"name", n}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("U1", 10.0, 10.0, json::array({smd_pad("a", 0.0, 0.0, "SIG", 1.6, 0.5)})),
+        fp("U2", 20.0, 12.0, json::array({smd_pad("b", 0.0, 0.0, "SIG", 1.0, 1.0)})),
+    });
+    // another net's via 0.151 mm off the pad's top edge
+    b["vias"] = json::array({json{{"id", "g1"}, {"net", "GND"}, {"at", {10.41, 10.701}},
+                                  {"diameter", 0.6}, {"drill", 0.3}, {"layers", {"F.Cu", "B.Cu"}},
+                                  {"type", "through"}}});
+    const json res = autoroute(b, json{{"pitch", 0.25}, {"drc_check", false}, {"fine_pass", false}});
+    INFO(res.dump());
+    CHECK(res["report"]["routed"].size() == 1);
+    CHECK(clearance_errors(apply_route(b, res)) == 0);
+}
+
 TEST_CASE("autoroute: pads of two nets on top of each other are reported as placement") {
     json b = chudware::ecad::schema::new_board("overlap");
     b["outline"] = rect_outline(30.0, 20.0);

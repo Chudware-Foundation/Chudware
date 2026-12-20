@@ -52,7 +52,7 @@ constexpr int STALE_ROUNDS = 5;  // negotiation rounds without a better legal st
 // low enough that the pour layer takes the routes the outer layers have no room for.
 constexpr double DEFAULT_POUR_COST = 0.5;
 constexpr double POUR_REPAIR_FACTOR = 10.0;  // the cost when nets are rerouted off a split pour
-constexpr int POUR_REPAIR_ROUNDS = 3;        // each round triples it
+constexpr int POUR_REPAIR_ROUNDS = 2;  // the second at 3x; a third won 3 airwires in 28 s
 
 // Floor applied on top of net-class / rules clearance (opts min_clearance /
 // min_clearance_mm). Scoped to one autoroute() / route_diff_pair() call.
@@ -1042,9 +1042,10 @@ constexpr int MAX_STUB_CHECKS = 160;
 Terminals terminal_nodes(const Grid& grid, const Layers& blocked, const Point& at,
                          const json& net, double halo, double width,
                          const std::vector<std::vector<const Shape*>>* obstacles = nullptr,
-                         double stub_halo = -1.0) {
+                         double stub_halo = -1.0, bool loose_stubs = false) {
     // `stub_halo` is the clearance a stub keeps when it is narrower than the route (a
-    // neckdown); the cells it may end on still keep `halo`.
+    // neckdown); the cells it may end on still keep `halo`. `loose_stubs` (priced routing)
+    // leaves a stub no wider than its pad unchecked.
     const double sh = stub_halo < 0.0 ? halo : stub_halo;
     Terminals out;
     const auto shapes = terminal_shapes(grid, at, net);
@@ -1081,14 +1082,54 @@ Terminals terminal_nodes(const Grid& grid, const Layers& blocked, const Point& a
             // and a wide track's end there can reach past the pad: the stub keeps clearance
             // too, not only the cell (#436: a 2.5 mm stub from a 1 mm pad's centre overlapped
             // its neighbours by 0.35 mm).
-            // A stub no wider than the pad stays on it; only a wider one needs the check.
+            // Only the part of a stub that leaves the pad can come near other copper: a piece
+            // whose ends both lie half the stub's width inside the pad's edge stays on it (pads
+            // are convex); every other piece keeps the clearance. A stub no wider than the pad
+            // is no exception: to a cell near the edge its own edge reaches past the pad (#439:
+            // a 0.2 mm stitch stub came 0.147 mm from another net's via 0.15 mm off the pad).
             const bool wider = width > std::min(px1 - px0, py1 - py0) + 1e-9;
+            const double r = width / 2.0 / std::cos(M_PI / 8.0);
+            auto deep = [&](const Point& c) {
+                for (int k = 0; k < 8; ++k) {
+                    const double a = k * M_PI / 4.0;
+                    if (shape_dist(*pad, {c.first + r * std::cos(a), c.second + r * std::sin(a)}) > 1e-9)
+                        return false;
+                }
+                return true;
+            };
+            auto stub_ok = [&](const Point& from, const Point& c) {
+                if (segment_clear(grid, near, from, c, net, sh)) return true;
+                const int n = std::max(1, (int)std::ceil(dist(from, c) / 0.02));
+                Point q = from;
+                bool q_deep = deep(q);
+                for (int k = 1; k <= n; ++k) {
+                    const Point p{from.first + (c.first - from.first) * k / n,
+                                  from.second + (c.second - from.second) * k / n};
+                    const bool p_deep = deep(p);
+                    if (!(q_deep && p_deep) && !segment_clear(grid, near, q, p, net, sh)) return false;
+                    q = p;
+                    q_deep = p_deep;
+                }
+                return true;
+            };
             for (int iy = iy0; iy <= iy1; ++iy)
                 for (int ix = ix0; ix <= ix1; ++ix) {
                     const Point c = grid.cell_xy(ix, iy);
-                    if (!blocked[li][grid.idx(ix, iy)] && shape_dist(*pad, c) <= 1e-9 &&
-                        (!wider || segment_clear(grid, near, at, c, net, sh))) {
-                        out.nodes.push_back(grid.node(li, ix, iy));
+                    if (blocked[li][grid.idx(ix, iy)] || shape_dist(*pad, c) > 1e-9) continue;
+                    const int node = grid.node(li, ix, iy);
+                    // priced (negotiated) routing may cross other nets' copper anyway; its
+                    // result is made legal by a strict reroute, which checks the stub
+                    bool ok = loose_stubs && !wider ? true : stub_ok(at, c);
+                    // a straight stub that leaves the pad may still fit as two legs along it
+                    for (const Point& bend : {Point{at.first, c.second}, Point{c.first, at.second}}) {
+                        if (ok) break;
+                        if (stub_ok(at, bend) && stub_ok(bend, c)) {
+                            out.corner[node] = bend;
+                            ok = true;
+                        }
+                    }
+                    if (ok) {
+                        out.nodes.push_back(node);
                         found = true;
                     }
                 }
@@ -1399,8 +1440,10 @@ Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
     // Stubs keep clear of other nets' routed copper even when the route itself may cross it
     // at a price: a stub is never priced. Only a pad with no other way out ignores it.
     auto ends = [&](const Point& at) {
-        Terminals t = terminal_nodes(ctx.grid, blocked, at, jn, halo, ro.width, &m.obstacles);
-        if (t.nodes.empty() && ro.soft) t = terminal_nodes(ctx.grid, blocked, at, jn, halo, ro.width);
+        Terminals t =
+            terminal_nodes(ctx.grid, blocked, at, jn, halo, ro.width, &m.obstacles, -1.0, ro.soft);
+        if (t.nodes.empty() && ro.soft)
+            t = terminal_nodes(ctx.grid, blocked, at, jn, halo, ro.width, nullptr, -1.0, true);
         if (!t.nodes.empty() || !ctx.neckdown) return t;
         // As a person routing by hand does: leave the pad at the pad's own width, or at the
         // board's minimum, and widen to the route's width once clear of the neighbours.
@@ -1415,7 +1458,7 @@ Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
         for (double w : {std::max(ctx.neck_min, pad_w), ctx.neck_min}) {
             if (w >= ro.width - 1e-9) continue;
             t = terminal_nodes(ctx.grid, blocked, at, jn, halo, w, &m.obstacles,
-                               rule.clearance + w / 2.0);
+                               rule.clearance + w / 2.0, ro.soft);
             if (!t.nodes.empty()) {
                 t.neck = w;
                 return t;
@@ -2803,6 +2846,7 @@ json autoroute(const json& board, const json& opts_in) {
                     if (const int n = in_split(c)) cutters.push_back({-n, net});
             if (cutters.empty()) break;
             std::sort(cutters.begin(), cutters.end());
+            const double t0 = ctx.dl.elapsed();
             const Registry saved = ctx.reg;
             const auto saved_failed = failed;
             const int saved_stitches = stitches;
@@ -2847,7 +2891,8 @@ json autoroute(const json& board, const json& opts_in) {
                               {"nets_rerouted", moved},
                               {"kept", keep},
                               {"airwires", json::array({(int)airs_now.size(), (int)airs_after.size()})},
-                              {"islands", json::array({split_now.second, islands_after})}});
+                              {"islands", json::array({split_now.second, islands_after})},
+                              {"seconds", py_round_n(ctx.dl.elapsed() - t0, 1)}});
             if (!keep) {
                 ctx.reg = saved;
                 failed = saved_failed;
@@ -2933,6 +2978,7 @@ json autoroute(const json& board, const json& opts_in) {
     // calls a short is worse than no route (#376): check the result as DRC does, and take out
     // the new copper of a net it puts too close to another's. That net is reported failed.
     std::map<std::string, std::string> drc_dropped;  // net -> why
+    std::map<std::string, std::pair<int, int>> drc_items;  // net -> (items taken out, new items)
     if (only.empty() && opts.value("drc_check", true) && (!out_tracks.empty() || !out_vias.empty())) {
         const std::set<std::string> copper_rules = {"clearance", "hole_to_hole", "edge_clearance",
                                                     "keepout", "zone_clearance"};
@@ -2945,6 +2991,7 @@ json autoroute(const json& board, const json& opts_in) {
                                      getf(t["p2"][1]) - getf(t["p1"][1]));
         }
         for (const auto& v : out_vias) new_net[v.value("id", std::string())] = v.value("net", std::string());
+        for (const auto& [id, n] : new_net) ++drc_items[n].second;
         for (int pass = 0; pass < 3; ++pass) {
             json check = board;
             for (const char* k : {"tracks", "vias"})
@@ -3007,6 +3054,7 @@ json autoroute(const json& board, const json& opts_in) {
                 drc_dropped.emplace(new_net[worst], rule + ": " + v.value("message", std::string()));
             }
             if (drop.empty()) break;
+            for (const auto& id : drop) ++drc_items[new_net[id]].first;
             auto gone = [&](const json& item) { return drop.count(item.value("id", std::string())) > 0; };
             out_tracks.erase(std::remove_if(out_tracks.begin(), out_tracks.end(), gone), out_tracks.end());
             out_vias.erase(std::remove_if(out_vias.begin(), out_vias.end(), gone), out_vias.end());
@@ -3060,7 +3108,12 @@ json autoroute(const json& board, const json& opts_in) {
                   {"reason", fail_reason(why)}};
         if (auto dit = drc_dropped.find(net); dit != drc_dropped.end()) {
             d["code"] = "drc";
-            d["reason"] = "its route broke a design rule, so it was taken out (" + dit->second + ")";
+            const auto [cut, made] = drc_items[net];
+            d["reason"] = cut < made ? std::to_string(cut) + " of its " + std::to_string(made) +
+                                           " new tracks and vias broke a design rule, so that branch "
+                                           "was taken out and the rest kept (" + dit->second + ")"
+                                     : "its route broke a design rule, so it was taken out (" +
+                                           dit->second + ")";
         }
         auto cit = crowded.find(net);
         if (cit != crowded.end() && why != Fail::time_budget) {
