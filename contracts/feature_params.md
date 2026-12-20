@@ -1238,3 +1238,25 @@ are not checked, as before 2026-12-16, so saved lofts that used the template
 pick `{"centroid":[0,0],"hint_index":0}` for sections away from the origin keep
 rebuilding. An explicit `index`, and any sketch with several loops, still
 resolves and validates the pick.
+
+## NX feature journal export (append-only, 2026-12-19)
+
+Adds the NX export contract (`services/nx_export/`, MCP `export_nx`):
+
+- `export_nx` takes a part and writes `<stem>.nx.py`, ONE NXOpen Python journal, and
+  `<stem>.step`, Chudware's exact solid, side by side. Chudware never runs it (`verified`
+  null, `run_in_nx` false). Run in NX, the journal saves `<stem>.prt` beside itself and
+  `<stem>.report.json` (`ok`, `fidelity` = `feature_tree` | `imported_body` | `failed`,
+  `built_features`, `expected_features`, `nx_feature_count`, `volume_mm3`, `com_mm`,
+  `body_count`, `volume_rel_error`, `com_error_mm`, `checks`, `verified`, `close`, `expected`,
+  and on a fallback `feature_error` + `failed_step`).
+- The journal is built from the SolidWorks export's build plan (`build_plan`), the same
+  strictness and body policy; points and directions are in NX/engine axes (engine
+  `(x, y, z)` = plan `(x_sw, -z_sw, y_sw)`). Steps without an NX writer are `unsupported`.
+  `build_plan(hole_bores=...)` adds `hole` steps (bore mouths and drill directions read from
+  the hole's cylinder faces); without it a `hole` stays unsupported, as for SolidWorks.
+- Each feature runs in its own try/except. The first one NX refuses ends the rebuild: the
+  part is closed and the STEP imported into a new `<stem>.prt` (`fidelity: imported_body`).
+  The checks are volume 1e-4 relative, centre of mass 0.01 mm and exact body count against
+  `eval_mass` at `density_g_cm3: 1.0`; a rebuild outside 100x those (`close: false`) is
+  replaced by the STEP the same way.

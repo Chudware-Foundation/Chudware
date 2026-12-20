@@ -500,6 +500,7 @@
       "services/mcp/test_sw_feature_import.py",
       "services/sim/test_aicm.py",
       "services/sw_export",
+      "services/nx_export",
       "services/sw_import"
     ],
     "render": [

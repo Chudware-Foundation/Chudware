@@ -345,3 +345,20 @@ is not readable natively and needs the NX lane.
 writes STEP and has NX import it into a new `.prt` (`Step242Importer`); the result is re-read
 and checked like an ACIS export. Without NX, export fails with that reason: send STEP, which NX
 opens directly.
+
+**NX feature export** (`export_nx`, `services/nx_export/`; no NX needed to write it). A part's
+feature tree becomes one NXOpen Python journal, `<stem>.nx.py`, with the exact solid as
+`<stem>.step` beside it. It is written from the same CAD-neutral build plan as the SolidWorks
+export (`services/sw_export/plan.py`), converted back to NX's Z-up axes (engine = `(x_sw,
+-z_sw, y_sw)`). The journal builds sketches (lines, arcs, circles, splines) on datum planes,
+extrude and revolve (new, join and cut booleans), edge blend, chamfer, shell, linear and
+circular feature patterns, mirror feature and general holes, each in its own try/except. The
+first feature NX refuses ends the rebuild and the STEP is imported instead; at the end the
+journal compares volume, centre of mass and body count with Chudware's (the tolerances of the
+SolidWorks check), replaces a rebuild that is not close the same way, and writes
+`<stem>.report.json`. Every NXOpen call lives in `services/nx_export/journal_lib.py`.
+
+The journal has **not yet been run in real NX**. Its tests pin golden journals, compile every
+journal and run them against `services/nx_export/nxopen_stub.py`, a recording model of the
+NXOpen classes it uses (members, argument types, required builder inputs), not against NX.
+The first runs in NX may show API differences; each one costs that feature, not the part.

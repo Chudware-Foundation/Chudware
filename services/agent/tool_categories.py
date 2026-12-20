@@ -62,6 +62,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "import_part",
         "export_part",
         "export_solidworks",
+        "export_nx",
         "inspect_native_files",
         "read_native_file",
         "scad_status",
