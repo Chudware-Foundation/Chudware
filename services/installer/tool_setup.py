@@ -700,10 +700,15 @@ def run(*, deadline: float | None = None,
         return result
 
 
+# Whether start_background() imports the tool registry on its caller's thread (see there).
+PRELOAD_REGISTRY = os.name == "nt"
+
+
 def start_background() -> threading.Thread | None:
     """Do or finish setup on a daemon thread, the copilot runtime first. Does nothing in a web
     cell, when switched off, or in a worker other than the one that claimed setup. Call it
-    before the process starts other threads: it loads the tool registry on the calling thread."""
+    before the process starts other threads: on Windows it loads the tool registry on the calling
+    thread."""
     global _stacks
     from services.agent import request_context
 
@@ -744,8 +749,10 @@ def start_background() -> threading.Thread | None:
     # Load the tool registry's native libraries here, on the caller's thread, before any other
     # thread starts. The worker's prompt warm-up imports them too, and the Store version's
     # first-start setup hung for good when two threads loaded them at once: Windows runs a
-    # DLL's start-up code under its loader lock.
-    import services.mcp.server  # noqa: F401
+    # DLL's start-up code under its loader lock. Elsewhere this cost the worker's first
+    # reply about 0.9 s at every app start, so the warm-up's thread loads it there.
+    if PRELOAD_REGISTRY:
+        import services.mcp.server  # noqa: F401
 
     thread = threading.Thread(target=work, name="chudware-tool-setup", daemon=True)
     thread.start()
