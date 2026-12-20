@@ -2315,6 +2315,7 @@ if(CHUDWARE_WITH_OCCT)
   # #ifdef _WIN32 / #ifndef _WIN32, so there is one source list to maintain.
   add_executable(chudware-hostd
     hostd/main.cpp
+    hostd/build_info.cpp
     hostd/server.cpp
     hostd/worker_bridge.cpp           # lazy python worker for engine-unknown RPCs (web PLM/AI roles)
     hostd/child_supervisor.cpp        # POSIX: fork/PDEATHSIG/execvpe
