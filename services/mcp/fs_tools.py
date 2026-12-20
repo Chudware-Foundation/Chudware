@@ -82,6 +82,7 @@ from pathlib import Path
 from typing import Any, Optional
 from services.agent.request_context import in_cell, root_value, sandbox_argv
 from services.mcp._envelopes import reason_err
+from services.packaged import packaged
 from services.reentry import module_argv
 
 # --------------------------------------------------------------------------- scoping
@@ -1300,7 +1301,7 @@ def register_fs_tools(mcp) -> None:
         try:
             # Source runs start the stdlib-only worker file isolated; a release has no
             # interpreter and re-enters its own sidecar.
-            worker = (module_argv("services.mcp.fs_grep_worker") if "__compiled__" in globals() else
+            worker = (module_argv("services.mcp.fs_grep_worker") if packaged() else
                       [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("fs_grep_worker.py"))])
             argv = sandbox_argv(worker, "ro")
             env = {"PATH": os.defpath, "LANG": "C.UTF-8"}

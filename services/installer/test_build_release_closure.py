@@ -130,6 +130,32 @@ def test_sidecar_folders_still_refuse_python_source_and_debug_files(
         payload_manifest.reject_forbidden_customer_files(tmp_path)
 
 
+@pytest.mark.parametrize("runtime", ["sidecars/python", "usr/lib/chudware-python"])
+def test_bundled_python_runtime_ships_python_files_but_only_bytecode_of_chudware(
+    tmp_path: Path, runtime: str
+) -> None:
+    # The standard library and installed packages as published, test helpers included.
+    for relative in ("Lib/json/__init__.py", "Lib/__pycache__/os.cpython-314.pyc",
+                     "Lib/site-packages/numpy/testing/__init__.py",
+                     "Lib/site-packages/langchain_core/prompts/base.py",
+                     "Lib/site-packages/playwright/driver/package/cli.js",
+                     "app/services/worker_main.pyc", "app/services/data.json"):
+        path = tmp_path / runtime / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture")
+    payload_manifest.reject_forbidden_customer_files(tmp_path)
+    for relative, refusal in (("app/services/worker_main.py", "source/debug artifact"),
+                              ("app/services/__pycache__/x.pyc", "source/debug artifact"),
+                              ("python314.pdb", "source/debug artifact"),
+                              ("app/services/agent/prompts/system.md", "prompt/role source")):
+        stray = tmp_path / runtime / relative
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_text("fixture")
+        with pytest.raises(payload_manifest.PayloadManifestError, match=refusal):
+            payload_manifest.reject_forbidden_customer_files(tmp_path)
+        stray.unlink()
+
+
 @pytest.mark.parametrize("swap", ["worker_bin", "mcp_bin"])
 def test_both_sidecar_programs_must_share_one_folder(tmp_path: Path, swap: str) -> None:
     runtime = _runtime(tmp_path)

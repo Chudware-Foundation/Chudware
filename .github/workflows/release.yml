@@ -3,7 +3,6 @@
 #
 #   plan      derive the version from the tag; stop if the release already exists
 #   linux     AppImage, .deb and .rpm (fedora:44 container)
-#   windows-sidecars  the compiled Python sidecars
 #   windows   Inno Setup installer, MSI, and optional Microsoft Store upload
 #   windows-installers  install, start, use and uninstall Setup.exe and the MSI on clean machines
 #   macos     Apple-silicon app zip (only when vars.CHUDWARE_RELEASE_MACOS is true)
@@ -51,7 +50,7 @@ env:
   # ML-DSA-65 half of the hybrid update-manifest signature; the key is listed in
   # core/security/release_pq_keys.h and github_release_manifest.py.
   CHUDWARE_RELEASE_PQ_KEY_ID: release-ci-mldsa65-v1
-  PYTHON_VERSION: '3.13'
+  PYTHON_VERSION: '3.14'
   # Pinned sources such as doctest hold paths past 260 characters under the self-hosted
   # Windows runner's work directory; Git refuses them unless core.longpaths is set.
   GIT_CONFIG_COUNT: '1'
@@ -188,7 +187,7 @@ jobs:
           venv="${RUNNER_TEMP}/release-python"
           # --clear: a self-hosted runner can leave an emptied venv skeleton behind, which
           # makes ensurepip believe pip is already installed.
-          python3.13 -m venv --clear "${venv}"
+          python3.14 -m venv --clear "${venv}"
           "${venv}/bin/python" -m pip install --disable-pip-version-check \
             -r requirements.txt -r packaging/requirements-release.txt
           echo "CHUDWARE_RELEASE_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
@@ -238,11 +237,13 @@ jobs:
           cp "${RUNNER_TEMP}/test-results/"* "${out}/"
           mkdir -p "${out}/packaging"
           cp CMakePresets.json "${out}/CMakePresets.json"
-          cp packaging/requirements-release.txt "${out}/packaging/requirements-release.txt"
+          cp packaging/requirements-release.txt packaging/requirements-sidecar.txt \
+            packaging/python-runtime.lock.json "${out}/packaging/"
           python3 - "${out}" <<'PY'
           import hashlib, json, os, pathlib, sys
           root = pathlib.Path(sys.argv[1])
           names = ('CMakePresets.json', 'packaging/requirements-release.txt',
+                   'packaging/requirements-sidecar.txt', 'packaging/python-runtime.lock.json',
                    'test-results.json', 'core-junit.xml', 'host-junit.xml', 'core-ctest.log', 'host-ctest.log')
           handoff = {
               'schema': 'chudware-offline-handoff-v1',
@@ -374,93 +375,15 @@ jobs:
       - name: Install each package and build a part
         run: packaging/linux/smoke_distros.sh "${RUNNER_TEMP}/dist"
 
-  # The Python sidecars are compiled by Nuitka. They need only the source tree, so on
-  # GitHub-hosted runners they are their own job, running beside the Windows job, which
-  # waits for the artifact once its own build and tests are done. The owner's
-  # build machine is one runner, so there the Windows job compiles them itself.
   # Windows jobs run on the owner's own Windows build machines (label chudware-windows),
   # behind the same owner-only runner gate as Linux (docs/reference/CI.md). The repository
   # variable WINDOWS_RUNNER_LABEL picks one of them by its own label instead.
-  windows-sidecars:
-    name: Windows sidecars
-    needs: plan
-    if: vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted'
-    # SignPath signs only what GitHub-hosted runners built, so setting its organization id
-    # moves the Windows jobs there. Store builds always run there: the package comes from a
-    # clean machine and the sidecars compile beside the engine build.
-    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
-    timeout-minutes: 350
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - name: Check out the tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: refs/tags/${{ needs.plan.outputs.tag }}
-          fetch-depth: 0
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Enter the MSVC x64 developer environment
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsPath) { throw 'No Visual Studio installation with the x64 C++ toolset' }
-          $before = @{}
-          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
-          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
-          Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value } |
-            ForEach-Object { "$($_.Name)=$($_.Value)" } | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Provision the release Python
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $venv = Join-Path $env:RUNNER_TEMP 'release-python'
-          python -m venv --clear $venv
-          $python = Join-Path $venv 'Scripts\python.exe'
-          & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
-          "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      # Nuitka turns each sidecar into about 800 C files, and compiling them is most of
-      # this job. Its compiler cache skips the ones that did not change. A tag's run can
-      # only read caches saved on master: windows-sidecars.yml saves this one there.
-      - name: Restore Nuitka's compiler cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\nuitka-cache
-          key: nuitka-windows-${{ github.run_id }}
-          restore-keys: nuitka-windows-
-
-      - name: Compile the sidecars
-        env:
-          NUITKA_CACHE_DIR: ${{ runner.temp }}\nuitka-cache
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
-            -OutputDir (Join-Path $env:RUNNER_TEMP 'sidecar') -CompileOnly `
-            -Version '${{ needs.plan.outputs.version }}'
-
-      - name: Upload the sidecars
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sidecar-windows
-          # The folder holding sidecars/, so the artifact keeps that folder.
-          path: ${{ runner.temp }}/sidecar
-          if-no-files-found: error
-          retention-days: 3
-
   windows:
     name: Windows x86_64
     needs: plan
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
-    # clean machine and the sidecars compile in a job of their own.
+    # clean machine.
     runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
     timeout-minutes: 600
     outputs:
@@ -473,8 +396,8 @@ jobs:
       CORE_PRESET: windows-occt
       # The LTO link alone takes most of a hosted runner's six hours.
       WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && needs.plan.outputs.channel != 'store' && vars.RELEASE_RUNNERS == 'self-hosted' && 'ON' || 'OFF' }}
-      # Whether the sidecars compile in their own jobs (the windows-sidecars condition).
-      SIDECAR_JOBS: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted' }}
+      # Whether this runs on a GitHub-hosted machine (the runs-on condition above).
+      HOSTED_RUNNER: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted' }}
       HOST_BUILD_DIR: host/build-win
       WIX_VERSION: 5.0.2
     defaults:
@@ -502,7 +425,7 @@ jobs:
         # A self-hosted runner keeps its temp directory between jobs, and the packaging
         # steps refuse to overwrite earlier outputs. Toolchain caches there stay.
         run: |
-          foreach ($name in 'dist', 'installer', 'sidecars', 'prebuilt-sidecars', 'unsigned-programs', 'payload.sig', 'test-results') {
+          foreach ($name in 'dist', 'installer', 'sidecars', 'unsigned-programs', 'payload.sig', 'test-results') {
             Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP $name) -Recurse -Force -ErrorAction SilentlyContinue
           }
 
@@ -597,7 +520,7 @@ jobs:
       # dependencies, and every file the release definitions do not reach) come from it.
       # CMake finds ccache on PATH (core/cmake/Ccache.cmake).
       - name: Install ccache
-        if: env.SIDECAR_JOBS == 'true'
+        if: env.HOSTED_RUNNER == 'true'
         run: |
           choco install ccache --yes --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -606,7 +529,7 @@ jobs:
           "CCACHE_MAXSIZE=4G" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Restore the gate's compiler cache
-        if: env.SIDECAR_JOBS == 'true'
+        if: env.HOSTED_RUNNER == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\ccache
@@ -663,7 +586,7 @@ jobs:
           if (-not $header.Contains("`"$env:RELEASE_VERSION`"")) { throw "generated version header does not contain $env:RELEASE_VERSION" }
 
       - name: Compiler cache statistics
-        if: env.SIDECAR_JOBS == 'true'
+        if: env.HOSTED_RUNNER == 'true'
         run: ccache --show-stats
 
       # Failing tests are reported, not fatal: the package is still built and checked,
@@ -698,49 +621,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      # The sidecar job started with this one and takes about as long as the build and
-      # tests above. Stop at once if it failed, since nothing can be packaged then.
-      - name: Wait for the compiled sidecars
-        if: env.SIDECAR_JOBS == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $deadline = (Get-Date).AddHours(5)
-          while ($true) {
-            $states = @()
-            $reply = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs?filter=latest&per_page=100"
-            if ($LASTEXITCODE -eq 0) {
-              $states = @(($reply | ConvertFrom-Json).jobs | Where-Object { $_.name -eq 'Windows sidecars' } |
-                ForEach-Object { if ($_.conclusion) { $_.conclusion } else { $_.status } })
-            }
-            Write-Host "sidecar job: $($states -join ', ')"
-            if ($states.Count -eq 1 -and -not ($states | Where-Object { $_ -ne 'success' })) { break }
-            if ($states | Where-Object { $_ -in 'failure', 'cancelled', 'timed_out', 'skipped' }) {
-              throw "The sidecar compile did not succeed: $($states -join ', ')"
-            }
-            if ((Get-Date) -gt $deadline) { throw 'The sidecar compile did not finish within five hours' }
-            Start-Sleep -Seconds 30
-          }
-
-      - name: Download the compiled sidecars
-        if: env.SIDECAR_JOBS == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: sidecar-windows
-          path: ${{ runner.temp }}/prebuilt-sidecars
-
       - name: Stage the sidecars
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
           $hostBin = "$env:HOST_BUILD_DIR/bin/chudware.exe"
           $hostdBin = "build/$env:CORE_PRESET/bin/chudware-hostd.exe"
-          # Without prebuilt sidecars the script compiles them here, at the release version.
-          $source = @('-Version', $env:RELEASE_VERSION)
-          if ($env:SIDECAR_JOBS -eq 'true') { $source = @('-PrebuiltDir', (Join-Path $env:RUNNER_TEMP 'prebuilt-sidecars')) }
+          # The bundled Python runtime and its launchers (packaging/stage_python_runtime.py).
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
             -OutputDir $sidecars -HostBinary $hostBin -HostdBinary $hostdBin `
-            -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll" @source
+            -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll" -Version $env:RELEASE_VERSION
 
       - name: Collect the programs for signing
         # Only Chudware's own. Third-party DLLs ship as their authors built them.

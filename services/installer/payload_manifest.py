@@ -66,13 +66,18 @@ _REPOSITORY_PARTS = frozenset(
     }
 )
 _TEST_PARTS = frozenset({"test", "tests", "testing", "__tests__"})
-# The Windows sidecars are a standalone folder, sidecars/, that also holds the data files of
-# third-party packages: Playwright's Node driver, jedi's typeshed stubs and the like. Chudware's
-# own code is compiled into the program, so only Python source and debug files are refused there.
+# The Windows sidecars are a standalone folder, sidecars/: the two launchers, the DLLs beside
+# them and the bundled Python runtime (packaging/stage_python_runtime.py).
 _SIDECAR_PREFIX = "sidecars/"
 _SIDECAR_FORBIDDEN_SUFFIXES = frozenset(
     {".py", ".pyc", ".pyo", ".pdb", ".dwo", ".dwp", ".dbg", ".sym", ".debug"}
 )
+# The bundled Python runtime, on Windows and Linux. It holds the standard library and the
+# installed packages as they are published, Python files, test helpers and data such as
+# Playwright's Node driver included, and Chudware's own modules (<runtime>/app) as bytecode
+# only, so no Chudware source ships.
+_PYTHON_RUNTIME_PREFIXES = ("sidecars/python/", "usr/lib/chudware-python/")
+_DEBUG_SUFFIXES = frozenset({".pdb", ".dwo", ".dwp", ".dbg", ".sym", ".debug"})
 
 
 class PayloadManifestError(RuntimeError):
@@ -209,6 +214,21 @@ def reject_forbidden_customer_files(root: Path) -> None:
             raise PayloadManifestError(
                 f"repository metadata is forbidden in customer payload: {relative}"
             )
+        runtime = next((prefix for prefix in _PYTHON_RUNTIME_PREFIXES
+                        if relative.startswith(prefix)), None)
+        if runtime is not None:
+            app = relative.startswith(runtime + "app/")
+            if (suffix in _DEBUG_SUFFIXES or any(part.endswith(".dsym") for part in folded_parts)
+                    or (app and (suffix in _SOURCE_SUFFIXES_FOLDED - {".pyc"}
+                                 or "__pycache__" in folded_parts))):
+                raise PayloadManifestError(
+                    f"source/debug artifact is forbidden in customer payload: {relative}"
+                )
+            if app and any(part in {"prompts", "roles", "cheatsheets"} for part in folded_parts):
+                raise PayloadManifestError(
+                    f"built-in prompt/role source is forbidden in customer payload: {relative}"
+                )
+            continue
         if relative.startswith(_SIDECAR_PREFIX):
             if suffix in _SIDECAR_FORBIDDEN_SUFFIXES:
                 raise PayloadManifestError(

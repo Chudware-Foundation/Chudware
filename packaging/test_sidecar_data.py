@@ -9,10 +9,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "packaging"))
 
-import nuitka_bytecode_flags as flags  # noqa: E402
+import sidecar_data as flags  # noqa: E402
 
 # Tracked services/ files a release sidecar does not need. A new data file must be listed
-# here or in nuitka_bytecode_flags._DATA.
+# here or in sidecar_data._DATA.
 _NOT_SHIPPED = (
     "*/AGENTS.md", "*/README.md", "*/test_*", "*/tests/*", "*/fixtures/*", "*/testdata/*",
     "services/installer/*",

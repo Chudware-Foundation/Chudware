@@ -95,6 +95,7 @@ at run time are listed in the next table.
 
 | dependency | license | role | posture |
 |---|---|---|---|
+| CPython 3.14 (python-build-standalone builds) | PSF-2.0 (CPython); built-in libraries: OpenSSL 3 Apache-2.0, libffi MIT, SQLite public domain, zlib/zlib-ng Zlib, bzip2 bzip2-1.0.6, liblzma 0BSD, zstd BSD-3-Clause, mpdecimal BSD-2-Clause, expat MIT, libuuid BSD-3-Clause, libedit BSD-3-Clause, ncurses X11 | the interpreter the release sidecars embed (`packaging/python-runtime.lock.json`, `packaging/launcher/`) | in-process; the unmodified upstream build, pinned by SHA-256. Tk (`_tkinter`) and Berkeley DB (`_dbm`, Sleepycat) are removed when it is staged. Texts in `packaging/licenses/python-runtime/` |
 | build123d | Apache-2.0 | parametric modelling API over OCCT | in-process |
 | cadquery-ocp-novtk (+ cadquery-ocp-proxy) | Apache-2.0 (bindings); bundled OCCT libraries: LGPL-2.1-only WITH OCCT-exception-1.0 | Python bindings for OCCT | in-process; OCCT inside the wheel is a dynamic library (same posture as the native OCCT row) |
 | ocpsvg | Apache-2.0 (upstream repository; not stated in the package metadata) | SVG import/export over OCP | in-process |
@@ -108,7 +109,7 @@ at run time are listed in the next table.
 | pillow | MIT-CMU | image ingestion and resizing | in-process |
 | pyvista / vtk | MIT / BSD-3-Clause | headless contact-sheet rendering | in-process |
 | opencv-python-headless | Apache-2.0 (wheels bundle FFmpeg under LGPL-2.1-or-later, per upstream) | ChArUco/ArUco fiducial detection and pixel-to-millimetre homography; OpenCV core only, no contrib modules | in-process; optional at run time (vision tools degrade when absent) |
-| pycolmap (Linux x86-64, Windows, macOS arm64) | BSD-3-Clause | sparse structure-from-motion for reverse engineering | in-process; also force-included in the compiled sidecars by `packaging/requirements-release.txt` |
+| pycolmap (Linux x86-64, Windows, macOS arm64) | BSD-3-Clause | sparse structure-from-motion for reverse engineering | in-process; installed into the release sidecars by `packaging/requirements-sidecar.txt` |
 | mcp | MIT | MCP server and tool schemas | in-process |
 | omp-rpc 0.1.0 | MIT | official typed RPC client for the optional native online-agent runtime | in-process; built from the SHA-256-pinned upstream source archive at commit `67e3ac158b31c811b126d7e0e201ce62c60001b7`; browser container omits this optional SDK. |
 | anthropic / openai / httpx | MIT / Apache-2.0 / BSD-3-Clause | model-provider SDKs and HTTP | in-process |
@@ -149,7 +150,7 @@ at run time are listed in the next table.
 
 | dependency | license | role | posture |
 |---|---|---|---|
-| Nuitka | AGPL-3.0-or-later with the Nuitka Runtime Library Exception 1.0 (per upstream) | compiles the Python sidecars for releases (`packaging/requirements-release.txt`) | build tool. The compiler runs only on build machines and is never shipped. Its runtime library is linked into the compiled sidecars under the runtime exception, which lets the output be distributed under Chudware's own terms. The sidecars also contain the runtime packages listed above. |
+| Nuitka | AGPL-3.0-or-later with the Nuitka Runtime Library Exception 1.0 (per upstream) | compiles the macOS Python sidecars (`packaging/requirements-release.txt`); the Linux and Windows releases embed CPython instead | build tool. The compiler runs only on build machines and is never shipped. Its runtime library is linked into the compiled sidecars under the runtime exception, which lets the output be distributed under Chudware's own terms. The sidecars also contain the runtime packages listed above. |
 | ordered-set | MIT | Nuitka dependency | build tool |
 | zstandard / PyYAML / cryptography | BSD-3-Clause / MIT / Apache-2.0 OR BSD-3-Clause | release-build helpers and signing (Ed25519 and ML-DSA-65 release signatures; the updater verifies ML-DSA-65 with the first-party `core/security/mldsa65.cpp`, so no ML-DSA library is shipped) | build tool |
 | patchelf | GPL-3.0-or-later | rewrites ELF run paths during Linux release builds | build tool only; never shipped |
