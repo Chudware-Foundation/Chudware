@@ -259,6 +259,12 @@ TEST_CASE("selected face finish: body defaults, physics, caches and native nesti
     };
     check_compiled(tree, true);
     check_compiled(tree, true); // whole-result hit
+    // The same finish saved by a build whose sid hash differs (older Windows builds used
+    // MSVC's std::hash): the rest of the selector still finds the face.
+    json foreign = tree;
+    for (auto& [body, records] : foreign.at("face_appearances").items())
+        for (auto& [name, record] : records.items()) record["selector"]["sid"] = "F0badid";
+    check_compiled(foreign, true);
     auto path = files.dir / "face_finish.step+";
     doc_save(id, path.string());
     const std::string reopened = doc_open(path.string()).at("doc_id");

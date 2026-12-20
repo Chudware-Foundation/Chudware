@@ -251,6 +251,18 @@ def _commit_files(
     return c.id
 
 
+def _case_insensitive(folder: Path) -> bool:
+    """Whether ``folder``'s filesystem folds letter case (Windows, macOS defaults)."""
+    real = Path(folder).resolve()
+    alt = real.with_name(real.name.swapcase())
+    if not real.name or alt.name == real.name:
+        return os.name == "nt"
+    try:
+        return alt.exists() and os.path.samefile(real, alt)
+    except OSError:
+        return os.name == "nt"
+
+
 def _materialize_working_tree(project_dir: Path, repo: Repo, commit_id: bytes) -> None:
     """Write working containers from a shadow-tree commit (like Vault.restore)."""
     commit = repo[commit_id]
@@ -260,6 +272,16 @@ def _materialize_working_tree(project_dir: Path, repo: Repo, commit_id: bytes) -
         return
     m = manifest.loads(m_raw)
     # Reject the entire incoming manifest before touching any working file.
+    if _case_insensitive(project_dir):
+        seen: dict[str, str] = {}
+        for it in m.get("items", []):
+            path = it.get("path") or ""
+            other = seen.setdefault(path.casefold(), path)
+            if path and other != path:
+                raise VaultError(
+                    "case_collision",
+                    f"{path!r} and {other!r} differ only in letter case and would "
+                    "overwrite each other in this folder; rename one where they were made")
     for it in m.get("items", []):
         if it.get("path"):
             dest = generic_snapshot.contained_path(project_dir, it["path"])

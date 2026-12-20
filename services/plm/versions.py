@@ -32,7 +32,7 @@ def _read_meta(vault: Vault) -> dict[str, Any]:
 def _write_meta(vault: Vault, data: dict[str, Any]) -> None:
     path = _meta_path(vault)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", "utf-8")
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", "utf-8", newline="\n")
 
 
 def list_versions(vault: Vault) -> list[dict[str, Any]]:

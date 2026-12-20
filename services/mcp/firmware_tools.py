@@ -230,9 +230,11 @@ def _ensure_cmake_sources(root: Path, rel_paths: list[str]) -> list[str]:
     """
     cml = root / "CMakeLists.txt"
     try:
-        text = cml.read_text(encoding="utf-8")
+        with cml.open(encoding="utf-8", newline="") as fh:
+            text = fh.read()
     except Exception:  # noqa: BLE001
         return []
+    eol = "\r\n" if "\r\n" in text else "\n"
     m = _ADD_EXECUTABLE_RE.search(text)
     if not m:
         return []
@@ -243,10 +245,11 @@ def _ensure_cmake_sources(root: Path, rel_paths: list[str]) -> list[str]:
     if not added:
         return []
     indent = "    "
-    new_block = block.rstrip() + "\n" + "".join(f"{indent}{r}\n" for r in added)
+    new_block = block.rstrip() + eol + "".join(f"{indent}{r}{eol}" for r in added)
     updated = text[:m.start(1)] + new_block + text[m.end(1):]
     try:
-        cml.write_text(updated, encoding="utf-8")
+        # Keep the file's own line endings on every OS (no newline translation).
+        cml.write_text(updated, encoding="utf-8", newline="")
     except Exception:  # noqa: BLE001
         return []
     return added

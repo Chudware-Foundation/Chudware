@@ -151,6 +151,15 @@ def find_item_by_path(manifest: dict[str, Any], path: str) -> dict[str, Any] | N
     return None
 
 
+def case_collision(manifest: dict[str, Any], path: str) -> dict[str, Any] | None:
+    """The item whose path equals ``path`` except for letter case, if any."""
+    folded = path.casefold()
+    for it in manifest["items"]:
+        if it["path"] != path and it["path"].casefold() == folded:
+            return it
+    return None
+
+
 def next_part_number(manifest: dict[str, Any]) -> str:
     """Return the next auto-assigned ``<prefix>-NNNN`` (unique in project)."""
     prefix = manifest["part_number_prefix"]
@@ -172,6 +181,14 @@ def register_item(manifest: dict[str, Any], *, kind: str, path: str,
     """
     if kind not in ITEM_KINDS:
         kind = "part"
+    clash = case_collision(manifest, path)
+    if clash is not None:
+        from services.plm.vault import VaultError
+        raise VaultError(
+            "case_collision",
+            f"{path!r} differs from the tracked {clash['path']!r} only in letter case; "
+            "Windows and macOS keep one file for both, so a teammate there would lose one",
+        )
     item = {
         "item_id": new_item_id(),
         "doc_uuid": doc_uuid,

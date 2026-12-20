@@ -2786,9 +2786,12 @@ MeshData shape_triangulations_to_mesh(const TopoDS_Shape& shape) {
 // OCCT 7.9.3 has no non-XCAF OBJ/PLY *writer* (only the CAF writers, which would drag
 // the assembly stack). A flat triangle soup is trivial + byte-deterministic to emit, so
 // we write OBJ/PLY ourselves; trimesh (the oracle) reads both robustly for the gate.
+// Binary mode and the classic locale keep the bytes the same on Windows and Linux.
 
 void write_obj(const MeshData& mesh, const std::string& path) {
-    std::ofstream os(std::filesystem::u8path(path), std::ios::out | std::ios::trunc);
+    std::ofstream os(std::filesystem::u8path(path),
+                     std::ios::out | std::ios::trunc | std::ios::binary);
+    os.imbue(std::locale::classic());
     if (!os) throw OpError("export_failed", "OBJ: cannot open output", {{"path", path}});
     os << "# chudware OBJ export\n";
     os.setf(std::ios::fixed);
@@ -2805,7 +2808,9 @@ void write_obj(const MeshData& mesh, const std::string& path) {
 }
 
 void write_ply(const MeshData& mesh, const std::string& path) {
-    std::ofstream os(std::filesystem::u8path(path), std::ios::out | std::ios::trunc);
+    std::ofstream os(std::filesystem::u8path(path),
+                     std::ios::out | std::ios::trunc | std::ios::binary);
+    os.imbue(std::locale::classic());
     if (!os) throw OpError("export_failed", "PLY: cannot open output", {{"path", path}});
     const std::size_t nv = mesh.vertex_count();
     const std::size_t nt = mesh.triangle_count();

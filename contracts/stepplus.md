@@ -660,3 +660,22 @@ serialized and published in the background, and the reply reports
   no outside change. Pending write-backs keep the engine active (`chudware_activity`) and are
   joined by `chudware_drain_background_tasks`.
 - `doc_reload` stages its open synchronously, as before.
+
+## 44. Cross-OS cache keys (2026-12-19, additive)
+
+The same file opened on Windows or Linux, or after a fresh clone, keys its derived state the
+same way.
+
+- Assembly `components` fingerprint rows for non-native sources (STEP, STL, BREP, IGES, …)
+  also carry `sha256`, the SHA-256 of the file's bytes. When both rows carry one, it decides
+  with `size`; `mtime` is not compared. `mtime` is a local file-clock count whose epoch and
+  units differ between standard libraries and which every checkout resets, so it only decides
+  for rows saved before this amendment. Native rows keep §17's `doc_hash` rule.
+- The OpenSCAD runtime identity in checkpoint chains and display headers is
+  `sha256:<executable digest>` without the executable's path, so the same binary installed
+  elsewhere still matches. Caches written with the old `<path>:sha256:<digest>` form miss
+  once (`scad_runtime`) and are rebuilt.
+- Selector `sid` values are a fixed hash of their fingerprint string (`core/util/stable_hash.h`,
+  the algorithm the Linux builds already used), no longer `std::hash`, which differs between
+  standard libraries. Linux-written sids are unchanged. A saved face finish whose sid no
+  build computes still applies when the rest of its selector matches exactly one face.
