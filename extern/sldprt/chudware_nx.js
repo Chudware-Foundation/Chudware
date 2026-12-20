@@ -428,4 +428,118 @@ function assembly(files) {
   }));
 }
 
-module.exports = { isNX, directory, transmits, displayAreas, selectBodies, components, placements, assembly, UG_PART, FASTLOAD_JT };
+// NX feature records in UG_PART's own object data: each names its feature type ("EXTRUDE",
+// "SIMPLE HOLE", "CHAMFER", "BLEND", "Pattern Feature", ...) as a text frame (03, length,
+// text, 00) at most ten bytes after the scalar atom run 2f a4 7a e1 47 ae 14 7b, which follows
+// cd 01 04 01 (NX 8 on) or 04 01 80 cd (NX 1-7); other objects carry that atom run after other
+// bytes. Listed in the order NX serialized them (not creation order). Their parameters are not
+// decoded. Unigraphics parts frame their features differently and yield none.
+const FEATURE_RECORD = Buffer.from('2fa47ae147ae147b', 'hex');
+const FEATURE_LEADS = ['cd010401', '040180cd'];
+function featureTypes(ug) {
+  const out = [];
+  if (!ug) return out;
+  for (let at = ug.indexOf(FEATURE_RECORD); at >= 0; at = ug.indexOf(FEATURE_RECORD, at + 1)) {
+    if (at < 4 || !FEATURE_LEADS.includes(ug.toString('hex', at - 4, at))) continue;
+    for (let p = at + FEATURE_RECORD.length; p < at + FEATURE_RECORD.length + 10 && p + 2 < ug.length; p++) {
+      if (ug[p] !== 0x03) continue;
+      const t = textFrame(ug, p);
+      if (t && /^[A-Za-z][A-Za-z0-9_ ]{1,47}$/.test(t[0])) { out.push(t[0]); break; }
+    }
+  }
+  return out;
+}
+
+// What NX recorded about the faces of the kept bodies, for feature recognition to seed and name
+// its features with (Chudware reads no NX feature parameters):
+//   faces    every face: its surface in millimetres (plane point + outward normal, cylinder/cone
+//            axis + radius, sphere/torus centre + radii), the mean of its vertices, and the NX
+//            features that made it: UG2/CMOD_FACR_ATTRIBUTE holds (feature tag, face label) pairs,
+//            several when later features split or merged the face
+//   groups   Parasolid FEATURE groups of faces NX tagged with one feature (UG2/CMOD_FEAT_ATTRIBUTE)
+//   chamfers NX's chamfer groups (FEATURE type 9 with PVM/25_1): the two setback distances, the
+//            chamfer face (the member whose plane carries SDL/TYSA_BLEND_ID) and its two sides
+// Faces are named by their index in `faces`. NX writes metres; everything here is in mm.
+const SURFACE_KIND = { 50: 'plane', 51: 'cylinder', 52: 'cone', 53: 'sphere', 54: 'torus' };
+function faceHints(parsed, keepBodies) {
+  const by = new Map(parsed.nodes.map(n => [n.index, n]));
+  const str = i => {
+    const n = by.get(i);
+    const v = n && (n.values.string ?? n.values.values);
+    return Array.isArray(v) ? v.join('') : v;
+  };
+  const defName = new Map(parsed.nodes.filter(n => n.type === 80).map(n => [n.index, str(n.values.identifier)]));
+  const attrs = new Map();  // owner -> [[definition name, [value arrays]]]
+  for (const a of parsed.nodes) {
+    if (a.type !== 81) continue;
+    const vals = (a.values.fields || []).map(i => by.get(i)).filter(Boolean).map(n => n.values.values ?? n.values.string);
+    if (!attrs.has(a.values.owner)) attrs.set(a.values.owner, []);
+    attrs.get(a.values.owner).push([defName.get(a.values.definition), vals]);
+  }
+  const attr = (owner, name) => (attrs.get(owner) || []).filter(x => x[0] === name).map(x => x[1]);
+  const keep = new Set(keepBodies);
+  const shellBody = new Map(parsed.nodes.filter(n => n.type === 13).map(n => [n.index, n.values.body]));
+  const faceNodes = parsed.nodes.filter(n => n.type === 14 &&
+    keep.has(shellBody.get(n.values.shell) ?? shellBody.get(n.values.front_shell)));
+  const ordinal = new Map(faceNodes.map((f, k) => [f.index, k]));
+  const loopFace = new Map(parsed.nodes.filter(n => n.type === 15).map(l => [l.index, l.values.face]));
+  const sums = new Map();
+  for (const fin of parsed.nodes) {
+    if (fin.type !== 17) continue;
+    const f = loopFace.get(fin.values.loop), v = by.get(fin.values.vertex), pt = v && by.get(v.values.point);
+    if (!ordinal.has(f) || !pt || !pt.values.pvec) continue;
+    const s = sums.get(f) || [0, 0, 0, 0];
+    for (let k = 0; k < 3; k++) s[k] += pt.values.pvec[k];
+    s[3]++;
+    sums.set(f, s);
+  }
+  const mm = v => v.map(x => +(x * 1000).toFixed(6));
+  const unit = v => v.map(x => +x.toFixed(9));
+  const faces = faceNodes.map(f => {
+    const s = by.get(f.values.surface), kind = s && SURFACE_KIND[s.type];
+    const out = { surf: kind || (s ? 'other' : 'none') };
+    const sgn = f.values.sense === '-' ? -1 : 1;
+    if (kind === 'plane') Object.assign(out, { point: mm(s.values.pvec), normal: unit(s.values.normal.map(x => sgn * x)) });
+    else if (kind === 'cylinder') Object.assign(out, { point: mm(s.values.pvec), axis: unit(s.values.axis), radius: +(s.values.radius * 1000).toFixed(6) });
+    else if (kind === 'cone') Object.assign(out, { point: mm(s.values.pvec), axis: unit(s.values.axis), radius: +(s.values.radius * 1000).toFixed(6),
+      half_angle_deg: +(Math.atan2(s.values.sin_half_angle, s.values.cos_half_angle) * 180 / Math.PI).toFixed(6) });
+    else if (kind === 'sphere') Object.assign(out, { centre: mm(s.values.centre), radius: +(s.values.radius * 1000).toFixed(6) });
+    else if (kind === 'torus') Object.assign(out, { centre: mm(s.values.centre), axis: unit(s.values.axis),
+      major_radius: +(s.values.major_radius * 1000).toFixed(6), minor_radius: +(s.values.minor_radius * 1000).toFixed(6) });
+    const vs = sums.get(f.index);
+    if (vs && vs[3]) out.vertex_mean = mm(vs.slice(0, 3).map(x => x / vs[3]));
+    const made = attr(f.index, 'UG2/CMOD_FACR_ATTRIBUTE').map(v => [v[0] && v[0][0], v[1] && v[1][0]])
+      .filter(p => Number.isInteger(p[0]));
+    if (made.length) out.nx = made;
+    return out;
+  });
+  const members = g => {
+    const out = [];
+    for (let k = g.values.first_member, guard = 0; k && guard < 1e6; guard++) {
+      const m = by.get(k);
+      if (!m || m.type !== 91) break;
+      out.push(m.values.owner);
+      k = m.values.next_member;
+    }
+    return out;
+  };
+  const groups = [], chamfers = [];
+  for (const g of parsed.nodes) {
+    if (g.type !== 90) continue;
+    const fs_ = members(g).filter(o => ordinal.has(o)).map(o => ordinal.get(o));
+    const tag = attr(g.index, 'UG2/CMOD_FEAT_ATTRIBUTE')[0];
+    if (tag && fs_.length) groups.push({ nx: tag[0][0], faces: fs_ });
+    const pvm = attr(g.index, 'PVM/25_1')[0];
+    if (pvm && fs_.length === 3 && Array.isArray(pvm[0]) && pvm[0].length === 2) {
+      const own = members(g).filter(o => ordinal.has(o));
+      let k = own.findIndex(o => attr(by.get(o).values.surface, 'SDL/TYSA_BLEND_ID').length);
+      if (k < 0) k = 0;
+      chamfers.push({ distances_mm: pvm[0].map(x => +(x * 1000).toFixed(6)), face: fs_[k],
+        sides: fs_.filter((_, j) => j !== k) });
+    }
+  }
+  return { faces, groups, chamfers };
+}
+
+module.exports = { isNX, directory, transmits, displayAreas, selectBodies, components, placements, assembly,
+  featureTypes, faceHints, UG_PART, FASTLOAD_JT };

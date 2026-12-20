@@ -43,6 +43,7 @@ import os
 import json
 import tempfile
 from collections import defaultdict
+from contextvars import ContextVar
 from typing import Optional, Union
 
 from mcp.server.fastmcp import FastMCP
@@ -50,6 +51,12 @@ from mcp.server.fastmcp import FastMCP
 from services.mcp import core_bridge as cb
 from services.mcp.cad_tools import _CUR, _doc, _dumps, _err, _publish_current, _read_prompt
 from services.mcp.gsl_tools import _axis_order
+from services.mcp import recon_nx_hints
+
+# What the source CAD file itself recorded about its features (recon_nx_hints, an NX part's
+# chudware.nx_hints/1 document): set by import_part around its reverse_engineer call, never an
+# agent-facing parameter.
+NATIVE_HINTS: ContextVar = ContextVar("recon_native_hints", default=None)
 
 # ---------------------------------------------------------------------------
 # Hypothesis-ranker hook (flag-gated, default OFF)
@@ -549,6 +556,65 @@ def _ring_fit(centers: list, axis) -> Optional[dict]:
 
 # ---------------------------------------------------------------- the 5-pass recognizer
 
+def _cone_groups(curved: list) -> list:
+    """Cone face cards (split halves merged): axis line, axial centroid, total area, sids."""
+    out: list = []
+    for f in curved:
+        if f.get("surf") != "cone":
+            continue
+        ax, ap, c = _f3(f, "axis"), _f3(f, "axis_point"), _f3(f, "centroid")
+        area = float(f.get("area_or_len") or 0.0)
+        if ax is None or ap is None or c is None or area <= 0:
+            continue
+        a = _unit(ax)
+        if max(a, key=abs) < 0:
+            a = _scale(a, -1.0)
+        t = _dot(c, a)
+        for g in out:
+            if (abs(_dot(g["a"], a) - 1.0) < 1e-6 and abs(g["t"] - t) < 1e-3 and
+                    _norm(_perp(_sub(ap, g["ap"]), a)) < 1e-3):
+                g["area"] += area
+                g["sids"].append(f.get("sid"))
+                break
+        else:
+            out.append({"a": a, "ap": ap, "t": t, "area": area, "sids": [f.get("sid")]})
+    return out
+
+
+def _cone_beyond(cones: list, e, out, r: float, claimed: dict) -> Optional[dict]:
+    """The coaxial cone continuing a bore of radius r past its end `e` (direction `out`): an
+    edge chamfer widening to a cap ({kind: "chamfer", depth = axial = radial setback}) or a
+    drill point closing on the axis ({kind: "tip", angle_deg}). None when there is none, or
+    when the cone is neither (an unequal-setback chamfer stays unclaimed)."""
+    te = _dot(e, out)
+    for g in cones:
+        if any(s in claimed for s in g["sids"]):
+            continue
+        if abs(abs(_dot(g["a"], out)) - 1.0) > 1e-6:
+            continue
+        if _norm(_perp(_sub(g["ap"], e), g["a"])) > 1e-3:
+            continue
+        delta = _dot(g["a"], out) * g["t"] - te  # axial centroid past the bore end
+        if delta <= 1e-6 or delta > 2.0 * r + 1.0:
+            continue
+        A = g["area"]
+        # drill point: lateral area pi r s, centroid L/3 from the base
+        s_tip = A / (math.pi * r)
+        if s_tip > r:
+            L = math.sqrt(s_tip * s_tip - r * r)
+            if abs(L / 3.0 - delta) <= max(1e-3, 0.02 * L):
+                return {"kind": "tip", "angle_deg": math.degrees(2.0 * math.atan2(r, L)),
+                        "sids": g["sids"]}
+        # 45 degree edge chamfer of setback d: frustum r -> r + d over axial d, area
+        # pi (2r + d) d sqrt 2, centroid (3r + 2d) d / (3 (2r + d)) past the end
+        d = (-2.0 * r + math.sqrt(4.0 * r * r + 4.0 * A / (math.pi * math.sqrt(2.0)))) / 2.0
+        if d > 0:
+            cen = (3.0 * r + 2.0 * d) * d / (3.0 * (2.0 * r + d))
+            if abs(cen - delta) <= max(1e-3, 0.02 * d):
+                return {"kind": "chamfer", "depth": d, "sids": g["sids"]}
+    return None
+
+
 def _recognize(ref_doc_id: str) -> dict:
     """Run the 5 deterministic recognition passes over `ref_doc_id`'s active body.
 
@@ -899,8 +965,22 @@ def _recognize(ref_doc_id: str) -> dict:
                                     for sid in inner_sids:
                                         claimed[sid] = "shell"
 
-    # ---- pass 3: holes — bore-concavity cylinders entered from a planar cap.
+    # ---- pass 3: holes — bore-concavity cylinders entered from a planar cap, directly or
+    # through a coaxial edge chamfer (cone), with an optional drill-point cone at a blind end.
     caps = [(f, _unit(_f3(f, "normal"))) for f in planar if _f3(f, "normal")]
+    cones = _cone_groups(curved)
+
+    def cap_at(pt, a, outward) -> Optional[tuple]:
+        for q, nq in caps:
+            if abs(abs(_dot(nq, a)) - 1.0) > 1e-3:
+                continue
+            if abs(_dot(_sub(_f3(q, "centroid"), pt), nq)) > 0.2:
+                continue
+            if _dot(nq, outward) <= 0:
+                continue  # cap's outward normal must point away from the bore interior
+            return q, nq
+        return None
+
     for f in curved:
         if f.get("surf") != "cylinder" or f.get("concavity") != "bore":
             continue
@@ -918,38 +998,64 @@ def _recognize(ref_doc_id: str) -> dict:
         a = _unit(ax)
         h = area / (2.0 * math.pi * r)
         ends = [_add(c, _scale(a, h / 2.0)), _sub(c, _scale(a, h / 2.0))]
-        openings = []
+        openings, edge_chamfers, tip = [], [], None
         for e in ends:
-            for q, nq in caps:
-                if abs(abs(_dot(nq, a)) - 1.0) > 1e-3:
-                    continue
-                if abs(_dot(_sub(_f3(q, "centroid"), e), nq)) > 0.2:
-                    continue
-                if _dot(nq, _sub(e, c)) <= 0:
-                    continue  # cap's outward normal must point away from the bore interior
-                openings.append((e, q, nq))
-                break
+            out = _unit(_sub(e, c))
+            hit = cap_at(e, a, out)
+            if hit:
+                openings.append((e, hit[0], hit[1]))
+                continue
+            cone = _cone_beyond(cones, e, out, r, claimed)
+            if cone is None:
+                continue
+            if cone["kind"] == "tip":
+                tip = cone
+                continue
+            e_cap = _add(e, _scale(out, cone["depth"]))
+            hit = cap_at(e_cap, a, out)
+            if not hit:
+                continue
+            openings.append((e_cap, hit[0], hit[1]))
+            edge_chamfers.append((e_cap, cone))
         if not openings:
             plan["notes"].append(f"bore {f.get('sid')} (r{r:.3g}) has no planar opening face "
                                  "— left unclaimed")
             continue
         e_entry, q_entry, n_entry = openings[0]
         through = len(openings) >= 2
+        # blind depth runs from the entry cap (past any entry chamfer) to the bore's floor
+        depth = None if through else round(h + _norm(_sub(e_entry, min(
+            ends, key=lambda x: _norm(_sub(x, e_entry))))), 6)
         hole = {
             "sid": f.get("sid"), "face": f, "diameter": round(2.0 * r, 6),
             "radius": round(r, 6), "center": [round(x, 6) for x in c],
-            "axis": [round(x, 6) for x in a], "depth": None if through else round(h, 6),
+            "axis": [round(x, 6) for x in a], "depth": depth,
             "through": through,
             "entry": {"point": [round(x, 6) for x in e_entry],
                       "face_centroid": list(_f3(q_entry, "centroid")),
                       "normal": [round(x, 6) for x in n_entry],
                       "sid": q_entry.get("sid")},
         }
+        if tip is not None and not through:
+            hole["tip_angle"] = round(tip["angle_deg"], 4)
+            for sid in tip["sids"]:
+                claimed[sid] = "hole"
         plan["holes"].append(hole)
         claimed[f.get("sid")] = "hole"
-        if not through:
+        for e_cap, cone in edge_chamfers:
+            # the rim the chamfer broke: radius r on the cap plane, off the principal
+            # directions (a drilled bore's seam line runs along one and would resolve instead)
+            u = _unit(_perp((0.8, 0.5, 0.33) if abs(a[0]) < 0.9 else (0.5, 0.8, 0.33), a))
+            near = _add(e_cap, _scale(u, r))
+            plan["chamfer_candidates"].append({
+                "kind": "chamfer", "sids": list(cone["sids"]), "length": round(cone["depth"], 4),
+                "near": [round(x, 4) for x in near], "on": "hole_rim"})
+            for sid in cone["sids"]:
+                claimed[sid] = "chamfer_candidate"
+        if not through and tip is None:
             # claim the flat bottom disc of a blind bore, if present
-            bottom = ends[1] if openings and ends[0] == e_entry else ends[0]
+            bottom = ends[1] if _norm(_sub(ends[0], e_entry)) < _norm(_sub(ends[1], e_entry)) \
+                else ends[0]
             for q, nq in caps:
                 if (abs(abs(_dot(nq, a)) - 1.0) < 1e-3 and
                         _norm(_sub(_f3(q, "centroid"), bottom)) < max(0.2, r) and
@@ -961,7 +1067,7 @@ def _recognize(ref_doc_id: str) -> dict:
     for idx, hl in enumerate(plan["holes"]):
         key = (round(hl["radius"], 3), hl["through"],
                None if hl["depth"] is None else round(hl["depth"], 2),
-               _principal_axis(hl["axis"]) or "?")
+               _principal_axis(hl["axis"]) or "?", hl.get("tip_angle"))
         groups[key].append(idx)
     for key, idxs in groups.items():
         if len(idxs) < 3:
@@ -1647,6 +1753,12 @@ def register_recon_tools(mcp: FastMCP) -> None:
 
             plan = _recognize(ref_doc)
             notes.extend(plan["notes"])
+            native = NATIVE_HINTS.get()
+            if native:
+                fmap = recon_nx_hints.face_map(ref_faces, native)
+                notes.append(f"NX feature hints: {len(fmap)}/{len(ref_faces)} face(s) matched "
+                             "to NX's own face records")
+                notes.extend(recon_nx_hints.seed_chamfers(plan, ref_faces, native, fmap))
 
             # A mesh source never satisfies the exact-surface prismatic pass (its faces
             # are triangles), so when the deterministic passes claimed no base, fall back
@@ -1902,7 +2014,8 @@ def register_recon_tools(mcp: FastMCP) -> None:
                     hl = plan["holes"][i]
                     gkey = ("seed", i) if i in seeds else (
                         key, round(hl["diameter"], 6), hl["through"],
-                        None if hl["depth"] is None else round(hl["depth"], 4))
+                        None if hl["depth"] is None else round(hl["depth"], 4),
+                        hl.get("tip_angle"))
                     if gkey in grouped:
                         k = grouped[gkey]
                         drill_ops[k]["feature"]["params"]["positions"].append(pos)
@@ -1914,6 +2027,8 @@ def register_recon_tools(mcp: FastMCP) -> None:
                               "positions": [pos]}
                     if not hl["through"]:
                         params["depth"] = _dim(hl["depth"])
+                    if hl.get("tip_angle"):
+                        params["tip_angle"] = _dim(hl["tip_angle"])
                     grouped[gkey] = len(drill_ops)
                     drill_ops.append({"op": "add_feature", "feature": {
                         "type": "hole", "name": f"Hole{len(drill_ops) + 1}",
@@ -2144,6 +2259,15 @@ def register_recon_tools(mcp: FastMCP) -> None:
                                        "note": f"hint {spec['mode']} did not build or "
                                                "regressed the match — reverted "
                                                "(see rejected)"})
+
+            # ---------------- NX names (cosmetic: renaming changes no geometry)
+            if native and applied:
+                ren = recon_nx_hints.renames(applied, native)
+                if ren:
+                    try:
+                        cb.call("doc_apply_ops", {"doc_id": new_doc, "ops": ren})
+                    except Exception as e:  # noqa: BLE001
+                        notes.append(f"NX feature names not applied: {e}")
 
             # ---------------- final verification + report
             has_body = bool(applied) and bool(

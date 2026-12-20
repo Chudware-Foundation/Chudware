@@ -31,6 +31,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <BRepAdaptor_Surface.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <gp_Cone.hxx>
+
 #include "doc/document.h"
 #include "doc/selectors.h"
 #include "geom/features.h"
@@ -383,4 +388,31 @@ TEST_CASE("make_hole_tool rejects non-positive shaft dims") {
     tool = geom::make_hole_tool(Eigen::Vector3d::Zero(), Eigen::Vector3d::UnitZ(),
                                 geom::HoleStyle::Simple, dims);
     CHECK(tool.IsNull());
+}
+
+TEST_CASE("make_hole_tool drill point opens along its own axis") {
+    // A drill point built from the shaft end had a negative semi-angle; a boolean against an
+    // imported copy of the same cone (positive semi-angle, the STEP/Parasolid form) crashed in
+    // OCCT's face-face intersection. The tip cone must open toward the mouth.
+    geom::HoleDims dims;
+    dims.diameter = 12.0;
+    dims.depth = 20.0;
+    dims.tip_angle_deg = 118.0;
+    const TopoDS_Shape tool = geom::make_hole_tool(Eigen::Vector3d(0, 0, 100),
+                                                   -Eigen::Vector3d::UnitZ(),
+                                                   geom::HoleStyle::Simple, dims);
+    REQUIRE_FALSE(tool.IsNull());
+    int cones = 0;
+    for (TopExp_Explorer ex(tool, TopAbs_FACE); ex.More(); ex.Next()) {
+        BRepAdaptor_Surface s(TopoDS::Face(ex.Current()));
+        if (s.GetType() != GeomAbs_Cone) continue;
+        ++cones;
+        const gp_Cone c = s.Cone();
+        CHECK(c.SemiAngle() > 0.0);
+        CHECK(c.SemiAngle() == doctest::Approx(59.0 * PI / 180.0).epsilon(1e-9));
+        CHECK(c.Axis().Direction().Z() == doctest::Approx(1.0));  // apex below, opening up
+        const double tip_h = 6.0 / std::tan(59.0 * PI / 180.0);
+        CHECK(c.Apex().Z() == doctest::Approx(80.0 - tip_h).epsilon(1e-9));
+    }
+    CHECK(cones == 1);
 }

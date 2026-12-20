@@ -186,8 +186,9 @@ json sldprt_native_export_step(const std::string& src_path) {
     std::vector<std::string> argv = {rt->exe.u8string(), driver.u8string(), src_path,
                                      out.u8string()};
     // A part also gets its feature provenance (face -> SolidWorks feature ids, KeyWords), which
-    // the services-side feature-tree reader uses; a Parasolid file has none.
-    const bool part = lower_ext(src_path) == ".sldprt";
+    // the services-side feature-tree reader uses; an NX part its feature hints (NX feature types,
+    // face -> NX feature tags, chamfer setbacks) for feature recognition; a Parasolid file none.
+    const bool part = lower_ext(src_path) == ".sldprt" || is_nx_part_file(src_path);
     fs::path prov = out;
     prov.replace_extension(".provenance.json");
     if (part) {
@@ -478,6 +479,10 @@ SolidWorksSource resolve_nx_source(const std::string& path) {
                 for (const char* k : {"uncertaintyMM", "faces", "bodies", "surfaces"})
                     if (r["report"].contains(k)) src.provenance[k] = r["report"][k];
             if (r.contains("nx")) src.provenance["nx"] = r["nx"];
+            if (r.contains("provenance") && r["provenance"].is_string())
+                src.provenance["feature_hints"] = r["provenance"];
+            if (r.contains("provenance_error") && r["provenance_error"].is_string())
+                src.provenance["feature_hints_error"] = r["provenance_error"];
             // An assembly copied without its component files: its own cached solids were read.
             if (r.contains("nx") && r["nx"].contains("assembly_fallback")) {
                 src.notes.push_back("NX assembly: " + r["nx"]["assembly_fallback"].get<std::string>());

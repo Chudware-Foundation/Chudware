@@ -51,9 +51,12 @@ def _recover_native_features(payload: dict, ref_doc: str, path: str,
     stem = os.path.splitext(os.path.basename(path))[0]
     # The exact import keeps the file's name; a trailing-digit stem would otherwise be
     # renumbered by the engine's unique document naming.
-    res = _call_reverse_engineer(ref_doc, name=f"{stem}-features")
+    from services.mcp import recon_nx_hints  # noqa: PLC0415
+    native = recon_nx_hints.load((payload.get("nx_source") or {}).get("feature_hints"))
+    res = _call_reverse_engineer(ref_doc, name=f"{stem}-features", native_hints=native)
     rec = {"ok": bool(res.get("ok")), "ref_doc_id": ref_doc}
-    for k in ("doc_id", "match_pct", "features", "rejected", "unexplained", "error"):
+    for k in ("doc_id", "match_pct", "features", "rejected", "candidates", "unexplained",
+              "notes", "error"):
         if k in res:
             rec[k] = res[k]
     if com_reason:
