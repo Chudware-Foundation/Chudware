@@ -697,6 +697,10 @@ struct CompileCache {
     // Bounded by count, oldest dropped first; memory only, never persisted.
     std::unordered_map<uint64_t, std::shared_ptr<const CompileCkpt>> branch_snaps;
     std::deque<uint64_t> branch_order;
+    // Exact volumes the last compile measured or looked up, keyed by shape. The next
+    // compile's boolean guards start from them: an appended feature's target is the
+    // previous compile's result, already measured. Memory only, never persisted.
+    NCollection_DataMap<TopoDS_Shape, double> volumes;
 };
 
 namespace {
@@ -1186,8 +1190,16 @@ double heal_volume(const TopoDS_Shape& shape) {
 // inverted-solid check and the cut warnings; the integral walks every face each time.
 class VolumeMemo {
 public:
+    // `prior`: the volumes an earlier compile kept (CompileCache::volumes), or null.
+    explicit VolumeMemo(const NCollection_DataMap<TopoDS_Shape, double>* prior = nullptr)
+        : prior_(prior) {}
+
     double mass(const TopoDS_Shape& shape) {
         if (const double* known = known_.Seek(shape)) return *known;
+        if (const double* earlier = prior_ ? prior_->Seek(shape) : nullptr) {
+            known_.Bind(shape, *earlier);
+            return *earlier;
+        }
         GProp_GProps props;
         BRepGProp::VolumeProperties(shape, props);
         g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
@@ -1208,9 +1220,13 @@ public:
         }
     }
 
+    // Everything this compile measured or looked up, for the next compile to start from.
+    NCollection_DataMap<TopoDS_Shape, double> take() { return std::move(known_); }
+
 private:
     // Keyed by geometry, location and orientation; holding the shape keeps the key valid.
     NCollection_DataMap<TopoDS_Shape, double> known_;
+    const NCollection_DataMap<TopoDS_Shape, double>* prior_;
 };
 
 // Total surface area of a shape. Unlike the volume integral this is INDEPENDENT of
@@ -3830,7 +3846,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         return best;
     };
 
-    VolumeMemo volumes;
+    // A volume belongs to its shape, so any earlier compile's is valid to start from.
+    VolumeMemo volumes(cache ? &cache->volumes : nullptr);
 
     // --- post-compile solid sanity (Bug N2) -------------------------------------
     // A deep feature tree could silently commit a B-rep with INVERTED shell
@@ -12089,6 +12106,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         cache->chain = std::move(chain);
         cache->snaps = std::move(new_snaps);
+        cache->volumes = volumes.take();
         if (!truncated && bc) {
             // Rebase slices on this result so a few surviving bodies do not pin
             // an older, much larger AICM packet.
