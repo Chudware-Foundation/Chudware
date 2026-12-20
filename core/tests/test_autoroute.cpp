@@ -357,6 +357,80 @@ TEST_CASE("pour_islands: a track across a pour's layer splits it, and the open p
     CHECK(two["GND"]["airwires"] == 1);
 }
 
+namespace {
+json tht_pad(const std::string& pid, const std::string& net) {
+    return json{{"id", pid},       {"number", "1"},          {"pos", json::array({0.0, 0.0})},
+                {"angle", 0.0},    {"shape", "circle"},      {"size", json::array({1.6, 1.6})},
+                {"type", "tht"},   {"layers", {"*.Cu"}},     {"drill", {{"diameter", 0.8}}},
+                {"net", net}};
+}
+
+// A 4-layer board whose In2.Cu carries a VM pour in a band from top to bottom edge, with a VM
+// pad at each end of it, and a SIG net to route across the band.
+json band_pour_board(double band_w) {
+    json b = chudware::ecad::schema::new_board("band");
+    b["stackup"]["copper_layers"] = 4;
+    b["outline"] = rect_outline(30.0, 20.0);
+    for (const char* n : {"VM", "SIG"}) b["nets"].push_back(json{{"name", n}, {"class", "default"}});
+    b["footprints"] = json::array({fp("J1", 4.0, 10.0, json::array({tht_pad("s1", "SIG")})),
+                                   fp("J2", 26.0, 10.0, json::array({tht_pad("s2", "SIG")})),
+                                   fp("J3", 15.0, 2.0, json::array({tht_pad("v1", "VM")})),
+                                   fp("J4", 15.0, 18.0, json::array({tht_pad("v2", "VM")}))});
+    const double x0 = 15.0 - band_w / 2.0, x1 = 15.0 + band_w / 2.0;
+    b["zones"] = json::array({json{{"id", "z1"},
+                                   {"net", "VM"},
+                                   {"layer", "In2.Cu"},
+                                   {"clearance", 0.3},
+                                   {"polygon", json::array({json::array({x0, 0.5}),
+                                                            json::array({x1, 0.5}),
+                                                            json::array({x1, 19.5}),
+                                                            json::array({x0, 19.5})})}}});
+    return b;
+}
+
+int tracks_on(const json& res, const std::string& net, const std::string& layer) {
+    int n = 0;
+    for (const auto& t : res["tracks"]) n += t["net"] == net && t["layer"] == layer;
+    return n;
+}
+}  // namespace
+
+TEST_CASE("autoroute: a signal on a pour's inner layer keeps off the pour when it can (#439)") {
+    // HandCtl: with In2.Cu (the VM and 3V3 pours) opened to signals, the tracks there cut the
+    // pours into islands and the pour nets' stitched pads were left apart. B.Cu costs a
+    // horizontal route a little more than In2.Cu, so without a price on the pour SIG cuts
+    // straight across it.
+    const json b = band_pour_board(20.0);
+    const json opts = {{"pitch", 0.25}, {"layers", {"In2.Cu", "B.Cu"}}};
+    const json res = autoroute(b, opts);
+    INFO(res["report"].dump());
+    CHECK(res["report"]["routed"].size() == 2);
+    CHECK(res["report"]["open_pours"] == json{{"In2.Cu", {"VM"}}});
+    CHECK(tracks_on(res, "SIG", "In2.Cu") == 0);
+    const json filled = chudware::ecad::fill_zones(apply_route(b, res));
+    const json isl = chudware::ecad::pour_islands(filled, chudware::ecad::ratsnest(filled));
+    INFO(isl.dump());
+    CHECK(isl["VM"]["islands"] == 1);
+    CHECK(isl["VM"]["airwires"] == 0);
+
+    // pour_cost=0 is the old behaviour: across the pour, which splits in two
+    json old_opts = opts;
+    old_opts["pour_cost"] = 0.0;
+    const json old = autoroute(b, old_opts);
+    CHECK(tracks_on(old, "SIG", "In2.Cu") > 0);
+    const json old_filled = chudware::ecad::fill_zones(apply_route(b, old));
+    CHECK(chudware::ecad::pour_islands(old_filled, chudware::ecad::ratsnest(old_filled))["VM"]["islands"] == 2);
+}
+
+TEST_CASE("autoroute: a signal with no other way still crosses a pour's inner layer") {
+    // The pour cost only steers: a connection that can only be made across the pour is made.
+    const json b = band_pour_board(20.0);
+    const json res = autoroute(b, json{{"pitch", 0.25}, {"layers", {"In2.Cu"}}});
+    INFO(res["report"].dump());
+    CHECK(res["report"]["failed"].empty());
+    CHECK(tracks_on(res, "SIG", "In2.Cu") > 0);
+}
+
 TEST_CASE("autoroute: pads of two nets on top of each other are reported as placement") {
     json b = chudware::ecad::schema::new_board("overlap");
     b["outline"] = rect_outline(30.0, 20.0);

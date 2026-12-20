@@ -675,7 +675,10 @@ def test_autoroute_keeps_signal_tracks_out_of_a_plane_layer() -> None:
     assert "In1.Cu" not in layers and layers, layers
     # naming the layers routes on exactly those, plane or not
     r, layers = route(layers=["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"])
-    assert r["plane_layers"] == {} and "In1.Cu" in layers, (r["plane_layers"], layers)
+    assert r["plane_layers"] == {} and r["open_pours"] == {"In1.Cu": ["GND"]}, r
+    # an opened pour layer is used where the other layers are full (#439)
+    r, layers = route(layers=["F.Cu", "In1.Cu"])
+    assert "In1.Cu" in layers and not r["failed_nets"], (r, layers)
     r, layers = route(layers=["F.Cu", "B.Cu"])
     assert set(layers) <= {"F.Cu", "B.Cu"}, layers
     r, _ = route(skip_nets=["H0"])

@@ -46,6 +46,13 @@ constexpr double DEFAULT_POWER_WIDTH = 0.4;
 constexpr int STITCH_ROUNDS = 3;
 constexpr double MIN_FINE_PITCH = 0.08;  // the fine pass stops halving below this
 constexpr int STALE_ROUNDS = 5;  // negotiation rounds without a better legal state before stopping
+// Extra cost per cell of a track in another net's pour on an inner signal layer (#439): the
+// pour is that net's only copper there, and tracks across it cut it into islands. Above
+// HV_BIAS, so a run on an outer layer against its preferred direction still costs less;
+// low enough that the pour layer takes the routes the outer layers have no room for.
+constexpr double DEFAULT_POUR_COST = 0.5;
+constexpr double POUR_REPAIR_FACTOR = 10.0;  // the cost when nets are rerouted off a split pour
+constexpr int POUR_REPAIR_ROUNDS = 3;        // each round triples it
 
 // Floor applied on top of net-class / rules clearance (opts min_clearance /
 // min_clearance_mm). Scoped to one autoroute() / route_diff_pair() call.
@@ -756,6 +763,13 @@ struct SearchSpec {
     const std::vector<float>* via_soft = nullptr;  // the same for a via there, per layer
     double via_cost = VIA_COST;
     double bend_cost = BEND_COST;
+    // another net's pour on an inner signal layer: entering one of its cells costs pour_cost
+    const std::vector<std::vector<short>>* pour_owner = nullptr;
+    int pour_self = -1;
+    float pour_cost = 0.f;
+    // a via keeps this far (in cells, centre to centre) from the path's previous via: two
+    // drills closer than the hole-to-hole gap are a DRC error, and the route is taken out
+    double via_gap_cells = 0.0;
     // heuristic target: the goal nodes' bounding box and layers
     int gx0 = 0, gy0 = 0, gx1 = 0, gy1 = 0;
     unsigned goal_layers = 0;
@@ -833,6 +847,10 @@ bool astar(const Grid& grid, AStar& st, const SearchSpec& sp, const std::vector<
             else if (layer == L - 1 && dx != 0)
                 step += (float)HV_BIAS;
             if (sp.soft) step += (*sp.soft)[nb];
+            if (sp.pour_owner && !(*sp.pour_owner)[layer].empty()) {
+                const short o = (*sp.pour_owner)[layer][ncell];
+                if (o != -1 && o != sp.pour_self) step += sp.pour_cost;
+            }
             const float ng = g + step;
             if (st.seen[nb] != st.epoch || ng < st.g[nb]) {
                 st.seen[nb] = st.epoch;
@@ -851,6 +869,18 @@ bool astar(const Grid& grid, AStar& st, const SearchSpec& sp, const std::vector<
                     via_ok = false;
                     break;
                 }
+        if (via_ok && sp.via_gap_cells > 0) {
+            // walk back to the path's last via, as far as the gap reaches
+            const int reach = (int)std::ceil(sp.via_gap_cells);
+            int n = node;
+            for (int k = 0; k <= reach && n >= 0 && st.prev[n] >= 0; ++k, n = st.prev[n]) {
+                if (st.dir[n] != -1) continue;
+                const int c = n % N;
+                const double dx = c % grid.nx - ix, dy = c / grid.nx - iy;
+                if (dx * dx + dy * dy < sp.via_gap_cells * sp.via_gap_cells) via_ok = false;
+                break;
+            }
+        }
         if (!via_ok) continue;
         float via_soft = 0.f;
         if (sp.via_soft)
@@ -1176,6 +1206,12 @@ struct Ctx {
     // Empty when every layer is a signal layer.
     std::vector<char> plane;
     std::vector<std::set<std::string>> plane_nets;
+    // Inner signal layers that carry a pour (#439): per layer, which pour net's outline each
+    // cell lies in (an index into pour_names; -1 none, -2 more than one net). Empty rows for
+    // the other layers; empty when there is no such pour.
+    std::vector<std::vector<short>> pour_owner;
+    std::vector<std::string> pour_names;
+    double pour_cost = DEFAULT_POUR_COST;
 
     Ctx(const json& b, Rules& r, Grid& g, double vc, double bc)
         : board(b), rules(r), grid(g), tcnt(b, "t", "tracks"), vcnt(b, "v", "vias"),
@@ -1209,12 +1245,15 @@ struct Ctx {
 
     // Keep a new via of `net` a hole-to-hole gap from the net's own drills: its routed vias
     // and its plated pads that go through every layer.
-    void mark_own_holes(const std::string& net, Layers& via_blocked) {
-        const NetRule& rule = rules.of(net);
-        double h2h = 0.25;
+    double hole_gap() const {
         if (board.contains("rules") && board["rules"].is_object() &&
             board["rules"].contains("hole_to_hole_min"))
-            h2h = getf(board["rules"]["hole_to_hole_min"], 0.25);
+            return getf(board["rules"]["hole_to_hole_min"], 0.25);
+        return 0.25;
+    }
+    void mark_own_holes(const std::string& net, Layers& via_blocked) {
+        const NetRule& rule = rules.of(net);
+        const double h2h = hole_gap();
         std::vector<std::pair<Point, double>> holes;  // centre, keep-out radius
         auto it = reg.nets.find(net);
         if (it != reg.nets.end())
@@ -1398,9 +1437,16 @@ Fail connect(Ctx& ctx, const std::string& net, const Point& a, const Point& b,
     sp.via_blocked = &m.via_blocked;
     sp.via_cost = ctx.via_cost;
     sp.bend_cost = ctx.bend_cost;
+    sp.via_gap_cells = (rule.via_drill + ctx.hole_gap()) / ctx.grid.pitch;
     if (ro.soft) {
         sp.soft = &m.soft;
         sp.via_soft = &m.via_soft;
+    }
+    if (ctx.pour_cost > 0 && !ctx.pour_owner.empty()) {
+        sp.pour_owner = &ctx.pour_owner;
+        sp.pour_cost = (float)ctx.pour_cost;
+        const auto it = std::find(ctx.pour_names.begin(), ctx.pour_names.end(), net);
+        sp.pour_self = it == ctx.pour_names.end() ? -1 : (int)(it - ctx.pour_names.begin());
     }
     ctx.astar.ensure((size_t)N * grid.n_layers());
     ctx.astar.new_goals();
@@ -2167,6 +2213,7 @@ int stitch_to_pour(Ctx& ctx, const std::string& net, const json& filled_board,
         sp.via_blocked = &m.via_blocked;
         sp.via_cost = ctx.via_cost;
         sp.bend_cost = ctx.bend_cost;
+        sp.via_gap_cells = (rule.via_drill + ctx.hole_gap()) / grid.pitch;
         sp.use_heuristic = false;
         std::vector<int> path;
         if (!astar(grid, ctx.astar, sp, term.nodes, ctx.dl, path)) continue;
@@ -2346,6 +2393,50 @@ json mark_planes(Ctx& ctx, const json& board, const json& opts) {
     return out;
 }
 
+// The pours on inner signal layers (an inner layer opened to signals with `layers`, #439):
+// their nets connect only through them, and a track across one can cut it into islands
+// whose stitched pads no longer reach each other. Records each pour's outline cells for the
+// router's pour cost; returns {layer: [pour nets]}.
+json mark_open_pours(Ctx& ctx, const json& board) {
+    const Grid& grid = ctx.grid;
+    const int L = grid.n_layers();
+    json out = json::object();
+    if (!board.contains("zones") || !board["zones"].is_array() || L < 3) return out;
+    std::vector<std::vector<short>> owner(L);
+    std::vector<std::string> names;
+    for (const auto& z : board["zones"]) {
+        if (!z.contains("net") || !z["net"].is_string() || z["net"].get<std::string>().empty() ||
+            z.value("keepout", false) || z.value("rule_area", false) || !z.contains("polygon") ||
+            !z["polygon"].is_array() || z["polygon"].size() < 3)
+            continue;
+        const std::string net = z["net"].get<std::string>();
+        std::vector<std::string> zl;
+        if (z.contains("layer") && z["layer"].is_string()) zl.push_back(z["layer"].get<std::string>());
+        if (z.contains("layers") && z["layers"].is_array())
+            for (const auto& l : z["layers"])
+                if (l.is_string()) zl.push_back(l.get<std::string>());
+        std::vector<char> cells;  // the outline, rasterised once per zone
+        for (const auto& l : zl) {
+            const int li = grid.layer_index(l);
+            if (li <= 0 || li + 1 >= L || ((size_t)li < ctx.plane.size() && ctx.plane[li])) continue;
+            auto it = std::find(names.begin(), names.end(), net);
+            const short id = (short)(it - names.begin());
+            if (it == names.end()) names.push_back(net);
+            if (cells.empty()) cells = polygon_cells(grid, z["polygon"], 0.0);
+            if (owner[li].empty()) owner[li].assign(grid.cells(), -1);
+            for (int c = 0; c < grid.cells(); ++c)
+                if (cells[c]) owner[li][c] = owner[li][c] == -1 || owner[li][c] == id ? id : -2;
+            auto& listed = out[grid.layers[li]];
+            if (!listed.is_array()) listed = json::array();
+            if (std::find(listed.begin(), listed.end(), json(net)) == listed.end()) listed.push_back(net);
+        }
+    }
+    if (names.empty()) return out;
+    ctx.pour_owner = std::move(owner);
+    ctx.pour_names = std::move(names);
+    return out;
+}
+
 struct FloorGuard {
     double prev;
     explicit FloorGuard(const json& opts) : prev(g_clearance_floor) {
@@ -2420,6 +2511,11 @@ json autoroute(const json& board, const json& opts_in) {
     Ctx ctx(board, rules, grid, opts.contains("via_cost") ? getf(opts["via_cost"]) : VIA_COST,
             opts.contains("bend_cost") ? getf(opts["bend_cost"]) : BEND_COST);
     out["report"]["plane_layers"] = mark_planes(ctx, board, opts);
+    if (opts.contains("pour_cost")) ctx.pour_cost = std::max(0.0, getf(opts["pour_cost"]));
+    if (ctx.pour_cost > 0) {
+        const json open_pours = mark_open_pours(ctx, board);
+        if (!open_pours.empty()) out["report"]["open_pours"] = open_pours;
+    }
     const double budget_s =
         opts.contains("time_budget_s") ? getf(opts["time_budget_s"]) : DEFAULT_TIME_BUDGET_S;
     ctx.dl.set(budget_s);
@@ -2628,7 +2724,7 @@ json autoroute(const json& board, const json& opts_in) {
     const bool has_zones = routed_board.contains("zones") && routed_board["zones"].is_array() &&
                            !routed_board["zones"].empty();
     if (has_zones) routed_board = fill_zones(routed_board);
-    if (!pours.empty()) {
+    auto stitch_pours = [&]() {
         for (int round = 0; round < STITCH_ROUNDS && !ctx.dl.expired(); ++round) {
             std::map<std::string, std::vector<Air>> open;
             for (const auto& a : ratsnest(routed_board))
@@ -2649,13 +2745,121 @@ json autoroute(const json& board, const json& opts_in) {
             routed_board = fill_zones(with_routing(board, ctx.reg));
             if (!last && placed == 0) round = STITCH_ROUNDS - 2;  // straight to routing
         }
-    }
-    out["report"]["pour_stitches"] = stitches;
+    };
+    if (!pours.empty()) stitch_pours();
     if (!pours.empty() && !failed.empty() && !ctx.dl.expired()) {
         targeted_ripup();
         routed_board = with_routing(board, ctx.reg);
         if (has_zones) routed_board = fill_zones(routed_board);
     }
+
+    // 4b) a pour on an inner signal layer that the tracks still cut into islands, while its
+    // net has connections open (#439): reroute the nets with tracks in it at a much higher
+    // pour cost, each keeping its old route unless the new one connects as much and runs less
+    // in the pour, then stitch the pour nets again. A round is kept only when fewer
+    // connections are left open (or as many, with fewer islands); the next one triples the cost.
+    if (!ctx.pour_names.empty() && !pours.empty() && has_zones) {
+        const int N = grid.cells();
+        // the pours on open-pour layers that fill into more than one island while their net
+        // has connections open, as (layer, owner index); and all their islands
+        auto split_pours = [&](const json& filled, const json& airs) {
+            std::set<std::string> open_set;
+            for (const auto& a : airs) open_set.insert(a["net"].get<std::string>());
+            std::set<std::pair<int, short>> out_split;
+            int islands = 0;
+            for (const auto& z : filled["zones"]) {
+                if (!z.contains("net") || !z["net"].is_string() || !z.contains("filled_polys")) continue;
+                const std::string zn = z["net"].get<std::string>();
+                const int li = grid.layer_index(z.value("layer", std::string()));
+                const auto it = std::find(ctx.pour_names.begin(), ctx.pour_names.end(), zn);
+                if (li < 0 || ctx.pour_owner[li].empty() || it == ctx.pour_names.end()) continue;
+                const int n = (int)z["filled_polys"].size();
+                islands += n;
+                if (n > 1 && open_set.count(zn))
+                    out_split.insert({li, (short)(it - ctx.pour_names.begin())});
+            }
+            return std::make_pair(out_split, islands);
+        };
+        json repair = json::array();
+        json airs_now = ratsnest(routed_board);
+        double factor = POUR_REPAIR_FACTOR;
+        for (int round = 0; round < POUR_REPAIR_ROUNDS && !ctx.dl.expired(); ++round, factor *= 3.0) {
+            const auto split_now = split_pours(routed_board, airs_now);
+            const auto& split = split_now.first;
+            if (split.empty()) break;
+            // cells of `c` inside a split pour of another net
+            auto in_split = [&](const NetCopper& c) {
+                int n = 0;
+                for (int node : c.cells) {
+                    const int li = node / N;
+                    const short o = ctx.pour_owner[li].empty() ? -1 : ctx.pour_owner[li][node % N];
+                    if (o >= 0) n += (int)split.count({li, o});
+                }
+                return n;
+            };
+            std::vector<std::pair<int, std::string>> cutters;  // -(cells in a split pour), net
+            for (const auto& [net, c] : ctx.reg.nets)
+                if (!pours.count(net) && !fixed.count(net))
+                    if (const int n = in_split(c)) cutters.push_back({-n, net});
+            if (cutters.empty()) break;
+            std::sort(cutters.begin(), cutters.end());
+            const Registry saved = ctx.reg;
+            const auto saved_failed = failed;
+            const int saved_stitches = stitches;
+            const json saved_board = routed_board;
+            const double cost = ctx.pour_cost;
+            ctx.pour_cost = cost * factor;
+            int moved = 0;
+            for (const auto& [neg, net] : cutters) {
+                if (ctx.dl.expired()) break;
+                const NetCopper old = ctx.reg.nets[net];
+                const size_t open_before = failed.count(net) ? failed[net].size() : 0;
+                ctx.reg.pop(net);
+                auto f = route_net_best(ctx, net, all_by_net[net], power_width, false, 0.0);
+                auto now = ctx.reg.nets.find(net);
+                if (f.size() <= open_before && now != ctx.reg.nets.end() &&
+                    in_split(now->second) < -neg) {
+                    ++moved;
+                    failed.erase(net);
+                    if (!f.empty()) failed[net] = std::move(f);
+                } else {
+                    ctx.reg.nets[net] = old;
+                }
+            }
+            ctx.pour_cost = cost;
+            json airs_after = airs_now;
+            if (moved > 0) {
+                // stitch the pour nets again, onto the pours as they fill now
+                for (const auto& pn : pours) {
+                    ctx.reg.nets.erase(pn);
+                    failed.erase(pn);
+                }
+                routed_board = fill_zones(with_routing(board, ctx.reg));
+                stitches = 0;
+                stitch_pours();
+                airs_after = ratsnest(routed_board);
+            }
+            const int islands_after = split_pours(routed_board, airs_after).second;
+            const bool keep = moved > 0 && (airs_after.size() < airs_now.size() ||
+                                            (airs_after.size() == airs_now.size() &&
+                                             islands_after < split_now.second));
+            repair.push_back({{"nets_in_pour", (int)cutters.size()},
+                              {"nets_rerouted", moved},
+                              {"kept", keep},
+                              {"airwires", json::array({(int)airs_now.size(), (int)airs_after.size()})},
+                              {"islands", json::array({split_now.second, islands_after})}});
+            if (!keep) {
+                ctx.reg = saved;
+                failed = saved_failed;
+                stitches = saved_stitches;
+                routed_board = saved_board;
+                break;
+            }
+            airs_now = std::move(airs_after);
+        }
+        if (!repair.empty()) out["report"]["pour_repair"] = repair;
+    }
+    out["report"]["pour_stitches"] = stitches;
     out["report"]["ripup_iterations"] = iterations;
 
     // 5) what is still open gets one more try on a grid twice as fine, with everything routed
