@@ -10754,6 +10754,15 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
     # Document edit jobs: their work is one engine rebuild, unlike a long simulation solve.
     _DOC_REBUILD_JOBS = frozenset({"add_features", "simplify_part"})
+
+    def _rebuild_progress() -> Optional[list]:
+        """The engine's rebuilds in flight; None when the engine cannot say (older build)."""
+        try:
+            reply = cb.call("prof_compile_progress", {})
+        except Exception:
+            return None
+        compiles = reply.get("compiles") if isinstance(reply, dict) else None
+        return compiles if isinstance(compiles, list) else None
     _DOC_REBUILD_OVERDUE_S = 300.0
 
     @mcp.tool()
@@ -10763,6 +10772,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
         Returns {status: "running"|"done"|"error", elapsed_s}; when done, the solve `result`
         is included. A document edit job still running after 5 min sets overdue:true.
+        A running add_features/simplify_part job reports rebuild: the engine's live position
+        in each rebuild in flight (feature_index of feature_count, feature id/type/name,
+        feature_elapsed_s on that feature and compile_elapsed_s).
         "done" means execution finished, not that it succeeded: a result with ok:false
         also sets this reply's ok:false and exposes its error, code, reason and detail.
         Polling a long solve this way never trips the per-call transport timeout that would
@@ -10809,6 +10821,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     "behind it. Tell the user which edit is stuck (restarting Chudware ends "
                     "it); meanwhile work on another document, e.g. import_part(copy=True) of "
                     "the last saved file.")
+        if snap["status"] == "running" and snap["kind"] in _DOC_REBUILD_JOBS:
+            rebuild = _rebuild_progress()
+            if rebuild is not None:
+                out["rebuild"] = rebuild
         if snap.get("progress"):
             progress = dict(snap["progress"])  # retain the final phase on done/error, too
             # LBM reports progress via a file the engine writes each checkpoint — fold it in so the

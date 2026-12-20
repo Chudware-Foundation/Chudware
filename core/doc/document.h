@@ -209,6 +209,10 @@ std::shared_ptr<CompileCache> copy_compile_cache(const CompileCache& source);
 // Global compile-cache counters for the profiler: compiles, full_hits, features_reused,
 // features_executed, bodies_reused, bodies_tessellated and volume_integrals, since engine start.
 nlohmann::json compile_cache_stats();
+// Compiles in flight right now, one row each: doc_name, feature_index (1-based) of
+// feature_count, the feature's id/type/name, feature_elapsed_s and compile_elapsed_s.
+// Lock-free with respect to sessions, so it answers while a rebuild holds one.
+nlohmann::json compile_progress();
 
 // --- persisted build state (the `.step+` `cache.ckpt` entry; contracts/stepplus.md §4) ---
 // Serialize the per-feature checkpoints of `cache` that still match `doc`'s compile chain

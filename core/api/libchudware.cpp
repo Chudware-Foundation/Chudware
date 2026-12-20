@@ -1559,6 +1559,12 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         // The on-CPU sampler above sees only the ONE thread holding the lock; this reveals the
         // time OTHER threads spend BLOCKED on it — the dominant cost when many subagents drive
         // one engine. reset=true zeroes the counters + restarts the window (call before a run).
+        // prof_compile_progress {} -> {compiles:[{doc_name, feature_index, feature_count,
+        // feature_id, feature_type, feature_name, feature_elapsed_s, compile_elapsed_s}]}.
+        // Takes no session lock: it answers while a long rebuild holds one.
+        if (m == "prof_compile_progress") {
+            return emit(chudware::doc::compile_progress(), out_json, 0);
+        }
         if (m == "prof_contention") {
             return emit(chudware::doc::contention_report(params.value("reset", false)), out_json, 0);
         }
