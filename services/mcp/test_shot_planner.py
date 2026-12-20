@@ -732,6 +732,33 @@ def test_sid_chip_keepout_includes_its_bottom_and_right_outline_pixels():
     assert not forbidden[y0:y1 + 1, x0:x1 + 1].any()
 
 
+def test_labels_sit_off_the_model_on_a_leader_or_are_omitted():
+    from PIL import Image, ImageDraw
+    from services.mcp import cad_common as cc
+
+    W, H = 512, 400
+    # A part filling the frame but for a 40 px margin on the right, as in a tight iso shot.
+    src = np.full((H, W, 3), 245, dtype=np.uint8)
+    src[30:370, 20:470] = (60, 80, 120)
+    keepout = cc._label_keepout(src)
+    assert keepout[200, 250] and keepout[30 - cc._LABEL_CLEARANCE_PX, 250]
+    assert not keepout[5, 5]
+    image = Image.fromarray(src)
+    taken = []
+    for name in ("f22 RibPattern", "f2 CenterBody", "f9 ArmPattern"):
+        rect = cc._place_label(ImageDraw.Draw(image), cc._annot_font(13), (250, 200), name,
+                               cc._CALLOUT_RGB, W, H, taken, forbidden=keepout)
+        assert rect is not None, name
+        x0, y0, x1, y1 = rect
+        assert not keepout[y0:y1 + 1, x0:x1 + 1].any(), (name, rect)
+    # No clear background left: the label is dropped, never painted over the part.
+    full = np.ones((H, W), dtype=bool)
+    before = image.tobytes()
+    assert cc._place_label(ImageDraw.Draw(image), cc._annot_font(13), (250, 200), "f3 Bore",
+                           cc._CALLOUT_RGB, W, H, taken, forbidden=full) is None
+    assert image.tobytes() == before
+
+
 def test_sid_chips_that_cannot_fit_inside_the_tile_are_omitted():
     from PIL import Image, ImageDraw
     from services.mcp import cad_common as cc

@@ -14894,9 +14894,42 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
     }
 
     // ---- annotation overlay (drawn ON TOP of the shaded mesh) ----------------------------
-    // (a) named-face CALLOUTS: a coloured dot + leader + text at each visible principal face's
-    //     screen position, using the SAME words the model addresses geometry with (TOP/FRONT
-    //     /RIGHT/...). Back-facing labels (normal pointing away from the camera) are culled.
+    // (a) named-face CALLOUTS: a coloured dot on each visible principal face, a leader line out
+    //     to its word (TOP/FRONT/RIGHT/..., the SAME words the model addresses geometry with)
+    //     set in clear background. Text never covers the model: the word takes the free spot
+    //     nearest its dot that keeps kLabelClear px off every model pixel (depth, section cap,
+    //     ghost), the header, the triad and the words already placed; with no such spot the
+    //     callout is left out. Back-facing labels (normal pointing away from the camera) are culled.
+    constexpr int kLabelClear = 3;
+    std::vector<int> busy_sat;   // summed-area table of model pixels, built on first use
+    std::vector<std::array<int, 4>> label_taken;   // [x0, y0, x1, y1) of placed text / fixtures
+    auto model_px = [&](size_t pi) {
+        return zbuf[pi] > -1e29 || (!cap_mask.empty() && cap_mask[pi]) ||
+               (!ghost_depth.empty() && ghost_depth[pi] > -1e29);
+    };
+    auto build_busy = [&]() {
+        busy_sat.assign((size_t)(W + 1) * (H + 1), 0);
+        for (int y = 0; y < H; ++y) {
+            int row = 0;
+            for (int x = 0; x < W; ++x) {
+                row += model_px((size_t)y * W + x) ? 1 : 0;
+                busy_sat[(size_t)(y + 1) * (W + 1) + x + 1] =
+                    busy_sat[(size_t)y * (W + 1) + x + 1] + row;
+            }
+        }
+        if (!header.empty())
+            label_taken.push_back({0, 0, 10 + 12 * (int)sanitize_label(header).size(), 24});
+        if (annotate) label_taken.push_back({0, H - 74, 84, H});
+    };
+    auto rect_clear = [&](int x0, int y0, int x1, int y1) {   // [x0,x1) x [y0,y1), in frame
+        const int a0 = std::max(0, x0 - kLabelClear), b0 = std::max(0, y0 - kLabelClear);
+        const int a1 = std::min(W, x1 + kLabelClear), b1 = std::min(H, y1 + kLabelClear);
+        auto S = [&](int x, int y) { return busy_sat[(size_t)y * (W + 1) + x]; };
+        if (S(a1, b1) - S(a0, b1) - S(a1, b0) + S(a0, b0) != 0) return false;
+        for (const auto& t : label_taken)
+            if (x0 < t[2] + 3 && t[0] < x1 + 3 && y0 < t[3] + 3 && t[1] < y1 + 3) return false;
+        return true;
+    };
     for (const RenderLabel& lb : labels) {
         if (rdot(lb.normal, d) < 0.15) continue;  // face points away from camera -> skip
         // A face whose anchor lies in the sectioned-away half is no longer there to label.
@@ -14915,12 +14948,30 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
         // A label whose anchor projects OUTSIDE the frame is a lie: the text below is clamped
         // back inside, so a close-up used to sprout a giant "R" belonging to a face metres away.
         if (ix < 0 || ix >= W || iy < 0 || iy >= H) continue;
+        if (busy_sat.empty()) build_busy();
+        // Text box incl. the 1 px halo blit_text paints around each glyph.
+        const int tw = 12 * (int)lb.text.size(), th = 16;
+        const int step = std::max(2, std::min(W, H) / 120);
+        long best = -1;
+        int bx = 0, by = 0;
+        for (int y = 2; y + th + 2 <= H; y += step)
+            for (int x = 2; x + tw + 2 <= W; x += step) {
+                const long dx = std::max({0, x - ix, ix - (x + tw)});
+                const long dy = std::max({0, y - iy, iy - (y + th)});
+                const long cost = dx * dx + dy * dy;
+                if ((best >= 0 && cost >= best) || !rect_clear(x, y, x + tw, y + th)) continue;
+                best = cost;
+                bx = x;
+                by = y;
+            }
+        if (best < 0) continue;   // no clear background left: omit rather than cover the part
+        label_taken.push_back({bx, by, bx + tw, by + th});
+        const int lx = std::clamp(ix, bx, bx + tw - 1), ly = std::clamp(iy, by, by + th - 1);
+        draw_line(img, W, H, ix - 1, iy - 1, lx - 1, ly - 1, 20, 20, 20, 3);
+        draw_line(img, W, H, ix, iy, lx, ly, lb.col[0], lb.col[1], lb.col[2], 1);
         fill_disc(img, W, H, ix, iy, 4, 20, 20, 20);
         fill_disc(img, W, H, ix, iy, 3, lb.col[0], lb.col[1], lb.col[2]);
-        // place the text just up-right of the dot, nudged inside the frame
-        int tx = std::min(ix + 7, W - (int)lb.text.size() * 12 - 2);
-        int ty = std::max(2, iy - 8);
-        blit_text(img, W, H, tx, ty, lb.text, 2, lb.col[0], lb.col[1], lb.col[2]);
+        blit_text(img, W, H, bx + 1, by + 1, lb.text, 2, lb.col[0], lb.col[1], lb.col[2]);
     }
     // (b) ORIENTATION GIZMO bottom-left: the three world axes drawn through the SAME camera so
     //     the model can read which way is +X/+Y/+Z (and thus right/back/top). Fixed screen
