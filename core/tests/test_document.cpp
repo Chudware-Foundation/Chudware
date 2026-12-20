@@ -1767,6 +1767,25 @@ TEST_CASE("compile_progress is empty when no rebuild is running") {
     CHECK(p.at("compiles").empty());
 }
 
+// A 504-op palm carried four sliver voids (1e-6 to 3e-3 mm^3) left by earlier booleans; every
+// cut after them came back as the slivers alone and UnifySameDomain ran the engine out of
+// memory. A feature that leaves one gets it removed, with a warning.
+TEST_CASE("a sliver void left inside a body is removed with a warning") {
+    using chudware::doc::doc_new;
+    using chudware::doc::doc_apply_ops;
+    const json r = doc_apply_ops(doc_new("part", "Sliver").at("doc_id").get<std::string>(), -1,
+        json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"Base","params":{"length":10,"width":10,"height":10}}},
+          {"op":"add_feature","feature":{"type":"box","name":"Speck","params":{"length":0.1,"width":0.1,"height":0.1},"at":[1,1,1],"mode":"cut"}},
+          {"op":"add_feature","feature":{"type":"box","name":"Pocket","params":{"length":2,"width":2,"height":2},"at":[0,0,5],"mode":"cut"}}])"),
+        false);
+    const std::string dump = r.dump();
+    INFO(dump.substr(0, 2500));
+    CHECK(dump.find("sliver void(s) inside the body") != std::string::npos);
+    CHECK(r["exact"].value("solid_count", 0) == 1);
+    CHECK(r.value("volume", 0.0) == doctest::Approx(1000.0 - 4.0).epsilon(1e-6));
+}
+
 // c259: a batch deleting a sketch and the extrude that uses it, sketch first, refused the
 // sketch as "referenced by other features" although the same batch deleted the extrude;
 // the agent's cleanup silently failed and left the extra features in the tree.

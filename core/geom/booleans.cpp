@@ -132,6 +132,10 @@ TopoDS_Shape fuse(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 }
 
 TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    return fuse_unify(a, b, BooleanAccept());
+}
+
+TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept) {
     // Run fuse with the deferred API so we can inspect SectionEdges
     // before paying for UnifySameDomain (no-op / expensive walk when disjoint).
     if (b.IsNull()) return a;
@@ -159,6 +163,7 @@ TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     const TopTools_ListOfShape& se = op.SectionEdges();
     const bool merged = solid_count(out) < solid_count(a) + solid_count(b);
     if (se.IsEmpty() && !merged) return out;
+    if (accept && !accept(out)) return out;
     return unify_same_domain(out);
 }
 
@@ -200,11 +205,16 @@ TopoDS_Shape cut(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 }
 
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    return cut_unify(a, b, BooleanAccept());
+}
+
+TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept) {
     // A cut tool flush with an existing face (a pocket floor level with a step, a slot
     // through a wall joint) leaves the survivors of that face split along the tool's
     // boundary; build123d's BuildPart subtract runs clean() for the same reason.
     const TopoDS_Shape out = cut(a, b);
-    return out.IsNull() ? out : unify_same_domain(out);
+    if (out.IsNull() || (accept && !accept(out))) return out;
+    return unify_same_domain(out);
 }
 
 // Multi-argument fuse/cut. The modern BRepAlgoAPI_BooleanOperation API takes the operands

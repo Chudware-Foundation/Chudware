@@ -22,6 +22,7 @@
 // tessellator handles an empty shape gracefully.
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include <Bnd_Box.hxx>
@@ -100,6 +101,13 @@ bool has_unsafe_merge(const TopoDS_Shape& input);
 // section-edge list — UnifySameDomain is pure overhead there. Intersecting or
 // flush-touching fuses keep the clean() face-merge. Empty on kernel failure.
 TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);
+// The same, but unify only a raw boolean result that `accept` passes; a refused result comes
+// back as it is, not unified. UnifySameDomain on a garbage result that BRepCheck still calls
+// valid (a cut into a palm with enclosed voids came back as 3 solids of ~0 volume) can run
+// until the process is out of memory, so a caller that can judge the result (its volume)
+// checks it first.
+using BooleanAccept = std::function<bool(const TopoDS_Shape&)>;
+TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept);
 
 // Fuse solids that only touch, sharing a face but no volume (a sweep started from another
 // body's end cap). There the exact fuse can misclassify a coincident boundary on curved faces
@@ -111,5 +119,6 @@ TopoDS_Shape fuse_touching(const TopoDS_Shape& a, const TopoDS_Shape& b, double 
 // Cut then UnifySameDomain: the feature-level material-removal counterpart of
 // fuse_unify, so a flush cut leaves no coplanar seam faces. Empty on kernel failure.
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);
+TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept);
 
 }  // namespace geom
