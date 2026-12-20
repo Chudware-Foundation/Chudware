@@ -336,6 +336,19 @@ def test_a_d_bore_whose_flat_a_later_boss_fills_does_not_warn():
                                                      "mode": "boss"}}}]})
     assert r["ok"] and "open_bores" not in (r.get("cut_warnings") or {}), r
     _call("close_part", {"doc_id": doc, "discard": True})
+    # The hand's recipe gives the flat no mode at all, which adds material as a boss does.
+    doc = _call("new_part", {"name": "d_bore_default_mode", "fresh": True})["doc_id"]
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        {"op": "add_feature", "feature": {"type": "cylinder", "name": "Flange", "at": [0, 0, 2.5],
+                                          "params": {"radius": 6, "height": 5}}},
+        {"op": "add_feature", "feature": {"type": "cylinder", "name": "Hub", "at": [0, 0, 7.45],
+                                          "params": {"radius": 2.5, "height": 4.9}}},
+        {"op": "add_feature", "feature": {"type": "cylinder", "name": "ShaftBore", "at": [0, 0, 3.25],
+                                          "params": {"radius": 1.55, "height": 6.5}, "mode": "cut"}},
+        {"op": "add_feature", "feature": {"type": "box", "name": "Flat", "at": [1.5, 0, 3.25],
+                                          "params": {"length": 1, "width": 2.6, "height": 6.5}}}]})
+    assert r["ok"] and "open_bores" not in (r.get("cut_warnings") or {}), r
+    _call("close_part", {"doc_id": doc, "discard": True})
 
 
 @live

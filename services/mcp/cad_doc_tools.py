@@ -8167,7 +8167,8 @@ def _inside_cut_tool(point: list, feature: dict, mode: str = "cut") -> bool:
     """`point` lies inside a primitive box or cylinder tool of `mode` (simple placement only)."""
     params = feature.get("params") if isinstance(feature.get("params"), dict) else {}
     get = lambda key: params.get(key, feature.get(key))  # noqa: E731
-    if get("mode") != mode or get("at_offset") is not None:
+    # A primitive with no mode adds material, as the engine builds it.
+    if (get("mode") or "boss") != mode or get("at_offset") is not None:
         return False
     at = get("at") if get("at") is not None else [0, 0, 0]
     if not (isinstance(at, list) and len(at) == 3 and all(_number(c) is not None for c in at)):
