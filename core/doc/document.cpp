@@ -5472,6 +5472,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // the rotation is skipped outright so every pre-existing primitive keeps
                 // bit-identical topology. A sphere is rotation-invariant, so it accepts
                 // `axis` as a documented geometric no-op rather than erroring.
+                Eigen::Vector3d tool_at(0, 0, 0), tool_axis(0, 0, 1);  // the placed axis line
                 {
                     // (1) The requested axis. `axis` is the canonical feature-level key
                     // (session.cpp hoists it into params, normalize_feature merges params
@@ -5586,6 +5587,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         placed = true;
                     }
                     if (placed) solid = ::geom::translate_copy(solid, at);
+                    tool_at = at;
+                    tool_axis = paxis;
                 }
 
                 const std::string pmode = solid_mode(feat, "boss");
@@ -5610,7 +5613,24 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                                  " produced an empty shape");
                     if (pmode == "cut") {
                         const double gb = volumes.mass(target);
-                        const double ga = volumes.mass(out);
+                        double ga = volumes.mass(out);
+                        // A round tool whose seam lies on an earlier same-radius channel's
+                        // seam (a bent channel continuing the last one, #443) can leave
+                        // OCCT's cut with nothing removed. The tool is symmetric about its
+                        // axis: turn it about that axis, which moves only its seam, and cut
+                        // again.
+                        if (std::abs(ga - gb) < 1e-9 &&
+                            (type == "cylinder" || type == "cone" || type == "torus")) {
+                            const TopoDS_Shape spun =
+                                ::geom::rotate_copy(solid, tool_at, tool_axis, 1.0);
+                            const TopoDS_Shape again =
+                                spun.IsNull() ? TopoDS_Shape() : ::geom::cut_unify(target, spun);
+                            if (!again.IsNull() && std::abs(volumes.mass(again) - gb) >= 1e-9) {
+                                solid = spun;
+                                out = again;
+                                ga = volumes.mass(out);
+                            }
+                        }
                         if (std::abs(ga - gb) < 1e-9) {
                             // Bare "primitive cut removed no material" told the model
                             // WHAT happened and nothing about WHY. Live 2026-08-04

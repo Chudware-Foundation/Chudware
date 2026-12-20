@@ -1667,6 +1667,30 @@ TEST_CASE("add_feature hoists a top-level option into params -> cut is not dropp
     CHECK(vol == doctest::Approx(40212.0).epsilon(0.02));  // real tube, not a fused stub
 }
 
+// #443: a channel cut continuing an earlier same-radius channel (a bent tendon channel) was
+// refused as "removed no material": the two cylinders' seams met, and OCCT's cut removed
+// nothing. The tool is turned about its own axis and cut again.
+TEST_CASE("a cylinder cut that starts inside an earlier channel still cuts") {
+    using chudware::doc::doc_new;
+    using chudware::doc::doc_apply_ops;
+    const json ops = json::parse(R"([
+      {"op":"add_feature","feature":{"type":"cone","name":"Shaft","params":{"r1":6.5,"r2":4.42,"height":9.5},"at":[0,10.7,0],"axis":[0,1,0],"centered":false}},
+      {"op":"add_feature","feature":{"type":"box","name":"Collar","params":{"length":16,"width":2.5,"height":13},"at":[0,9.65,0]}},
+      {"op":"add_feature","feature":{"type":"cylinder","name":"OwnFlexor","params":{"radius":0.6,"height":3},"at":[0,7.4,-5.2],"mode":"cut","axis":[0,1,0],"centered":false}},
+      {"op":"add_feature","feature":{"type":"cylinder","name":"Loop","params":{"radius":0.6,"height":1.6575},"at":[0,10.2513,-5.2196],"mode":"cut","axis":[0,0.991444,0.130533],"centered":false}}])");
+    json without = ops;
+    without.erase(2);
+    const json a = doc_apply_ops(doc_new("part", "LoopOnly").at("doc_id").get<std::string>(), -1,
+                                 without, false);
+    const json b = doc_apply_ops(doc_new("part", "LoopAfterFlexor").at("doc_id").get<std::string>(),
+                                 -1, ops, false);
+    REQUIRE(a.value("volume", 0.0) > 0.0);
+    INFO(b.dump().substr(0, 2000));
+    REQUIRE(b.value("volume", 0.0) > 0.0);
+    // the flexor channel takes its own part (about 2.27 mm^3) out on top of the loop
+    CHECK(a.value("volume", 0.0) - b.value("volume", 0.0) == doctest::Approx(2.27).epsilon(0.05));
+}
+
 // c259: a batch deleting a sketch and the extrude that uses it, sketch first, refused the
 // sketch as "referenced by other features" although the same batch deleted the extrude;
 // the agent's cleanup silently failed and left the extra features in the tree.
