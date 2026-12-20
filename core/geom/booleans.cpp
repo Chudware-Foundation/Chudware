@@ -39,6 +39,11 @@
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
+#include <mutex>
+#ifndef _WIN32
+#include <OSD.hxx>
+#include <signal.h>
+#endif
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <gp_Lin.hxx>
@@ -586,6 +591,23 @@ bool enclosing_box(const TopoDS_Shape& shape, Bnd_Box& box) {
         tolerance = std::max(tolerance, BRep_Tool::Tolerance(vertex));
     }
     return grow(box, tolerance + Precision::Confusion());
+}
+
+void install_kernel_signal_handlers() {
+#ifndef _WIN32
+    static std::once_flag once;
+    std::call_once(once, [] {
+        // OSD::SetSignal also claims these; they stay the process's own.
+        const int keep[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTRAP, SIGABRT,
+                            SIGSYS, SIGXCPU, SIGXFSZ, SIGPIPE};
+        struct sigaction saved[sizeof keep / sizeof keep[0]];
+        for (std::size_t i = 0; i < sizeof keep / sizeof keep[0]; ++i)
+            sigaction(keep[i], nullptr, &saved[i]);
+        OSD::SetSignal(OSD_SignalMode_SetUnhandled, Standard_False);
+        for (std::size_t i = 0; i < sizeof keep / sizeof keep[0]; ++i)
+            sigaction(keep[i], &saved[i], nullptr);
+    });
+#endif
 }
 
 }  // namespace geom
