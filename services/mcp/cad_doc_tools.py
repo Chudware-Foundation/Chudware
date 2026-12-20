@@ -79,6 +79,9 @@ from .cad_common import (
     claim_process_doc,
     normalize_geom_query,
     note_harness_saved_path,
+    forget_minted_scratch_file,
+    note_new_part_doc,
+    remove_minted_scratch_file,
     placement_warnings,
     rollback_hidden_features,
     pose_to_transform16,
@@ -8707,10 +8710,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         Follow with add_features(...) to build geometry. Each part is a real parametric feature
         tree (undo/redo, editable parameters), not a one-shot mesh.
 
-        A minted part is saved into the project folder when one is configured
-        (persisted:true, saved_path). Without one the reply carries persisted:false and a
-        one-line `warning`; the part is still live and editable — save_part(path="….step+")
-        writes it to a file when you need one.
+        A minted part is still empty, so no file is written yet: the reply carries
+        persisted:false and a `persistence_note`, and the first add_features that gives it
+        content saves it into the project folder when one is configured (persisted:true,
+        saved_path). Without a project folder the reply carries a one-line `warning`; the
+        part is still live and editable — save_part(path="….step+") writes it to a file
+        when you need one. That auto-saved project file is scratch until it is saved on
+        purpose: close_part(doc_id, discard=True) deletes it again (removed_files) unless
+        it was saved by save_part/export_part or the app, or the document stays open.
         """
         try:
             # The name is minted VERBATIM: the engine's resume_if_open keys on it as given,
@@ -8779,8 +8786,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     f'plm_timeline')
                 out["note"] = (f'{out["note"]}; {collision_note}'
                                if out.get("note") else collision_note)
-            # Land the (still empty) part in the user's project folder immediately so it
-            # exists as a real, openable file; add_features refreshes it as geometry grows.
+            # An empty part gets no project file yet (persisted:false, persistence_note):
+            # the first add_features that gives it content writes <project>/<name>.step+.
+            note_new_part_doc(did)
             persist_result(did, out, actual)
             if (out.get("persist_error") or {}).get("code") == "no_project_save_dir":
                 # Expected without a configured project folder, not a failure: one short
@@ -9104,6 +9112,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                         "name": head_name, **_doc_new_scope()})
                 created = r.get("doc_id")
                 minted = not r.get("reused")
+                if minted:
+                    note_new_part_doc(created)
                 _CUR["doc_id"] = created
                 claim_process_doc(created)
                 if fresh and (r.get("name") or head_name) != head_name:
@@ -10324,6 +10334,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         stays open, frozen, and is listed under kept_drawings. doc_id may also name one
         drawing (a dwg-cpp… id) to close just it; discard=True closes it even with
         unsaved edits. A scratch copy (import_part(copy=True)) is always discarded.
+
+        discard=True also deletes the .step+ file new_part created and auto-saved for this
+        document in the project folder, listed in removed_files, when the document really
+        closed and nothing else wrote that file: a file that existed before, or that
+        save_part, export_part or the app saved, is never deleted, and a
+        document_still_open reply keeps it.
         """
         try:
             if isinstance(doc_id, str) and doc_id.strip().lower().startswith("dwg"):
@@ -10355,6 +10371,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             (type(rev) is int and type(saved_rev) is int and rev > saved_rev)):
                         return _dumps({"ok": False, "code": "unsaved_changes", "doc_id": d,
                                        "dirty": True, "message": "Document changed during save."})
+            bound_path = None
+            if discard:
+                bound_path = next((e.get("path") for e in
+                                   (cb.call("doc_list", {}) or {}).get("docs", [])
+                                   if isinstance(e, dict) and e.get("doc_id") == d), None)
             drawings_before = open_drawings(d)
             method = "doc_discard" if discard and cb.active_daemon_mode() else "doc_close"
             r = cb.call(method, {"doc_id": d})
@@ -10367,6 +10388,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             forget_touched_doc(d)
             forget_scratch_doc(d)
             if r.get("detached"):
+                forget_minted_scratch_file(d)  # still open elsewhere: its file stays
                 _unpublish(d)
                 if _CUR["doc_id"] == d:
                     _CUR["doc_id"] = None
@@ -10400,6 +10422,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 _DOC_ALIASES.pop(k, None)
             out = {"ok": True, "closed": r.get("closed", True), "doc_id": d,
                    **({"discarded": r.get("discarded", True)} if discard else {})}
+            removed = (remove_minted_scratch_file(d, bound_path)
+                       if discard and out["closed"] is not False else [])
+            forget_minted_scratch_file(d)
+            if removed:
+                out["removed_files"] = removed
             out.update(_release_drawings_of(drawings_before))
             return _dumps(out)
         except Exception as e:  # noqa: BLE001
@@ -10691,6 +10718,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             retired = None
             if ok:
                 _note_session_saved(d, written)
+                forget_minted_scratch_file(d)  # saved on purpose: the file is kept
                 if path:
                     # An explicit destination supersedes a copy the harness placed itself —
                     # only the file THIS doc lived in until now (doc ids are reused across

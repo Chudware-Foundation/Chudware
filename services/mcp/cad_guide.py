@@ -984,6 +984,11 @@ PRESENTATION & SAVE DISCIPLINE
   is unchanged; conflicts are retained for agent recovery. External file rewrites refresh open documents unless
   human edits require conflict resolution. Use save_part for an explicit destination;
   close_part(discard=True), also close_part(save=False), discards scratch docs.
+  A part new_part made gets no file while it is empty (persisted:false with a
+  persistence_note); its first feature writes it into the project folder. When a discard
+  closes the document it also deletes that auto-saved .step+ (removed_files); a file
+  that existed before, or that save_part, export_part or the app saved, is kept, and so
+  is the file of a document another holder keeps open.
   close_part replies ok:true only when the document closed. ok:false with
   code "document_still_open" means you detached but a holder keeps it open (held_by:
   other_writer, unsaved_human_edits, user_document or agent_run_or_edit_hold; list_parts

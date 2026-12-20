@@ -22,6 +22,7 @@ from .cad_common import (
     _dumps,
     _err,
     _note_session_saved,
+    forget_minted_scratch_file,
     _part_has_mesh_references,
     _publish_current,
     note_drawing_file_written,
@@ -593,6 +594,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                     return _dumps(r)
                 written = r.get("path", out)
                 _note_session_saved(d, written)
+                forget_minted_scratch_file(d)  # saved on purpose: the file is kept
                 res = {"ok": os.path.exists(written), "format": "step+",
                        "native": True, "doc_id": d, "path": written,
                        "exists": os.path.exists(written)}
