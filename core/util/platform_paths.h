@@ -60,4 +60,11 @@ std::filesystem::path developerSourceRoot();
 bool replaceFile(const std::filesystem::path& from, const std::filesystem::path& to,
                  std::error_code& ec);
 
+// `p` with each existing folder and file named the way the disk spells it, and the drive
+// letter upper case. Windows opens "..\Parts\BLOCK.step+" for parts\block.step+, so a
+// path the user typed can differ from the disk in letter case; written into a document
+// unchanged, it names nothing on a case-sensitive Linux or macOS disk. The first missing
+// part and everything after it keep their spelling. Other OSes: `p` unchanged.
+std::filesystem::path onDiskSpelling(const std::filesystem::path& p);
+
 }  // namespace chudware::platform

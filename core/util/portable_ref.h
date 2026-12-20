@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cwctype>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -140,6 +141,45 @@ inline std::filesystem::path joinIgnoringCase(const std::filesystem::path& dir,
     }
     return at;
 }
+// `target` relative to `base`, as lexically_relative, except that on Windows folder names
+// match whatever their letter case: "c:\\proj\\parts" and "C:\\Proj" are the same folder
+// there, and MSVC's lexically_relative calls them unrelated, so a path the user typed in
+// another case was written absolute and lost its project_path.
+inline std::filesystem::path relativeTo(const std::filesystem::path& target,
+                                        const std::filesystem::path& base) {
+    namespace fs = std::filesystem;
+    const fs::path a = target.lexically_normal();
+    const fs::path b = base.lexically_normal();
+#if defined(_WIN32)
+    auto same = [](const fs::path& x, const fs::path& y) {
+        const auto& s = x.native();
+        const auto& t = y.native();
+        return s.size() == t.size() &&
+               std::equal(s.begin(), s.end(), t.begin(), [](wchar_t c, wchar_t d) {
+                   return std::towupper(c) == std::towupper(d);
+               });
+    };
+    if (!same(a.root_name(), b.root_name()) || a.has_root_directory() != b.has_root_directory())
+        return {};
+    const fs::path ar = a.relative_path(), br = b.relative_path();
+    auto ai = ar.begin(), bi = br.begin();
+    while (ai != ar.end() && bi != br.end() && same(*ai, *bi)) { ++ai; ++bi; }
+    if (ai == ar.end() && bi == br.end()) return ".";
+    long n = 0;
+    for (auto it = bi; it != br.end(); ++it) {
+        if (*it == "..") --n;
+        else if (!it->empty() && *it != ".") ++n;
+    }
+    if (n < 0) return {};
+    if (n == 0 && ai == ar.end()) return ".";
+    fs::path out;
+    for (long i = 0; i < n; ++i) out /= "..";
+    for (; ai != ar.end(); ++ai) out /= *ai;
+    return out;
+#else
+    return a.lexically_relative(b);
+#endif
+}
 }  // namespace portable_ref_detail
 
 // Step 4 above, on its own: the file a reference names after its project was moved or
@@ -247,7 +287,7 @@ inline std::string nativeUtf8(const std::filesystem::path& p) {
 inline std::string portableRef(const std::filesystem::path& target, const std::filesystem::path& base) {
     const auto abs_target = target.lexically_normal();
     const auto dest = base.lexically_normal();
-    const auto relative = abs_target.lexically_relative(dest);
+    const auto relative = portable_ref_detail::relativeTo(abs_target, dest);
     std::size_t up = 0, depth = 0;
     for (const auto& part : relative) if (part == "..") ++up;
     for (const auto& part : dest.relative_path()) if (!part.empty()) ++depth;
@@ -260,7 +300,7 @@ inline std::string portableRef(const std::filesystem::path& target, const std::f
 // `target` relative to `root`, '/'-separated, or empty when it is not inside `root`.
 inline std::string projectRef(const std::filesystem::path& target, const std::filesystem::path& root) {
     if (root.empty()) return {};
-    const auto relative = target.lexically_normal().lexically_relative(root.lexically_normal());
+    const auto relative = portable_ref_detail::relativeTo(target, root);
     if (relative.empty()) return {};
     for (const auto& part : relative) if (part == ".." || part == ".") return {};
     return genericUtf8(relative);
@@ -305,7 +345,7 @@ inline std::filesystem::path projectRootFor(const std::string* climb,
 // `base` is not inside `root`.
 inline std::string projectClimb(const std::filesystem::path& base, const std::filesystem::path& root) {
     if (root.empty()) return {};
-    const auto down = base.lexically_normal().lexically_relative(root.lexically_normal());
+    const auto down = portable_ref_detail::relativeTo(base, root);
     if (down.empty()) return {};
     std::string climb;
     for (const auto& part : down) {
