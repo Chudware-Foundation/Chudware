@@ -5759,18 +5759,19 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     // A raw result whose volume the operands rule out is not unified (that
                     // can run out of memory) and goes to the retry below. A cut removes at
                     // most the tool; a fuse keeps at least the larger operand and at most both.
-                    // Checked only when the result's solid count changed (the palm's broken
-                    // cut turned one solid into three slivers), so the common boolean costs no
-                    // extra volume integral.
+                    // Checked when the result's solid count changed (the palm's broken cut
+                    // turned one solid into three slivers) or the boolean warned (a crossing
+                    // cut into a finger part left one solid of 76 of 5841 mm^3), so a clean
+                    // boolean costs no extra volume integral.
                     bool sane = true;
                     double raw_volume = -1.0;
-                    const auto accept = [&](const TopoDS_Shape& raw) {
+                    const auto accept = [&](const TopoDS_Shape& raw, bool warned) {
                         auto solids = [](const TopoDS_Shape& s) {
                             int n = 0;
                             for (TopExp_Explorer e(s, TopAbs_SOLID); e.More(); e.Next()) ++n;
                             return n;
                         };
-                        if (solids(raw) == solids(target)) return true;
+                        if (!warned && solids(raw) == solids(target)) return true;
                         const double vt = volumes.mass_or_zero(target);
                         const double vs = volumes.mass_or_zero(solid);
                         raw_volume = volumes.mass_or_zero(raw);

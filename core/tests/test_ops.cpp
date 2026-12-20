@@ -290,12 +290,15 @@ TEST_CASE("cut_unify leaves a result its caller refuses un-unified") {
     const TopoDS_Shape base = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
     const TopoDS_Shape tool = BRepPrimAPI_MakeBox(gp_Pnt(2, 2, 5), 2, 2, 5).Shape();
     int calls = 0;
-    const TopoDS_Shape refused = geom::cut_unify(base, tool, [&](const TopoDS_Shape&) {
+    bool warned = true;
+    const TopoDS_Shape refused = geom::cut_unify(base, tool, [&](const TopoDS_Shape&, bool w) {
         ++calls;
+        warned = w;
         return false;
     });
-    const TopoDS_Shape unified = geom::cut_unify(base, tool, [](const TopoDS_Shape&) { return true; });
+    const TopoDS_Shape unified = geom::cut_unify(base, tool, [](const TopoDS_Shape&, bool) { return true; });
     CHECK(calls == 1);
+    CHECK_FALSE(warned);  // a clean cut reports no warnings, so callers can skip their check
     REQUIRE_FALSE(refused.IsNull());
     auto faces = [](const TopoDS_Shape& s) {
         int n = 0;

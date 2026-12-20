@@ -105,8 +105,9 @@ TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);
 // back as it is, not unified. UnifySameDomain on a garbage result that BRepCheck still calls
 // valid (a cut into a palm with enclosed voids came back as 3 solids of ~0 volume) can run
 // until the process is out of memory, so a caller that can judge the result (its volume)
-// checks it first.
-using BooleanAccept = std::function<bool(const TopoDS_Shape&)>;
+// checks it first. `warned` is true when the boolean reported warnings: a crossing cut into a
+// finger part came back as one solid of 76 of 5841 mm^3 with only a warning to show for it.
+using BooleanAccept = std::function<bool(const TopoDS_Shape&, bool warned)>;
 TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept);
 
 // Fuse solids that only touch, sharing a face but no volume (a sweep started from another
