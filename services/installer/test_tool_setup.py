@@ -164,9 +164,17 @@ def test_a_source_tree_is_checked_by_reading_it_and_goes_nowhere_on_path(world):
 def test_the_pinned_source_trees_name_a_file_to_check():
     tools = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
     trees = [tool for tool in tools if tool.get("data")]
-    assert {tool["name"] for tool in trees} == {"pico-sdk", "tinyusb"}
+    assert {tool["name"] for tool in trees} == {"pico-sdk", "tinyusb", "mesa"}
     for tool in trees:
         assert tool["bin"] == [] and tool["commands"] == [] and len(tool["check"]) == 1
+
+
+def test_a_run_for_some_tools_sets_up_only_those_and_leaves_the_state_to_the_full_run(world):
+    """The window's software-graphics fallback sets up Mesa alone (host/src/platform/software_gl.h)."""
+    alpha, beta = world.add("alpha"), world.add("beta")
+    assert tool_setup.run(only={"beta"}) == {"state": "ready", "installed": 1, "failed": {}}
+    assert not tool_setup.installed(alpha) and tool_setup.installed(beta)
+    assert tool_setup.status().get("state") != "ready"
 
 
 def test_the_release_gate_catches_a_program_nobody_installs():

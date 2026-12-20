@@ -50,6 +50,33 @@
       "feature": "Unpacks the other helper programs during setup."
     },
     {
+      "name": "mesa",
+      "title": "Mesa software graphics",
+      "platform": "windows-x86_64",
+      "version": "26.3.1",
+      "license": "MIT",
+      "homepage": "https://www.mesa3d.org/",
+      "source": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+      "url": "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z",
+      "sha256": "64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1",
+      "size": 66270373,
+      "unpacked": 61867520,
+      "archive": "7z",
+      "include": [
+        "x64/opengl32.dll",
+        "x64/libgallium_wgl.dll"
+      ],
+      "strip": 1,
+      "data": true,
+      "bin": [],
+      "check": [
+        "libgallium_wgl.dll"
+      ],
+      "check_ok": "Mesa 26.3.1",
+      "commands": [],
+      "feature": "Draws the window in software where the graphics driver has no OpenGL 3.3, as in virtual machines and remote sessions."
+    },
+    {
       "name": "ninja",
       "title": "Ninja",
       "platform": "windows-x86_64",

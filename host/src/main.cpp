@@ -47,6 +47,9 @@
 #include "worker_client.h"
 #include "util/managed_tools.h"
 #include "util/platform_paths.h"  // executablePath (one spelling per OS)
+#ifdef _WIN32
+#include "platform/software_gl.h"
+#endif
 #include "update/updater.h"
 #include "security/integrity.h"
 #include "update/windows_update_helper.h"
@@ -593,6 +596,7 @@ int main(int argc, char** argv) {
 #else
 #ifdef _WIN32
     attachParentConsole();
+    chudware::platform::prepareSoftwareGl();
 #endif
     const std::filesystem::path executable = chudware::platform::executablePath();
     if (argc == 4 && std::strcmp(argv[1], "--verify-payload-manifest") == 0) {
