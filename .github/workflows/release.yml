@@ -315,9 +315,23 @@ jobs:
             echo '::error::extracted payload is missing executable shape build worker'; exit 1; }
 
           # Every shipped ELF file must resolve all of its libraries from the bundle or the base system.
-          mapfile -t elves < <(find "${root}/usr/bin" "${root}/usr/lib" -type f -exec sh -c 'file -b "$1" | grep -q ELF' _ {} \; -print)
+          runtime="${root}/usr/lib/chudware-python"
+          mapfile -t elves < <(find "${root}/usr/bin" "${root}/usr/lib" -path "${runtime}" -prune -o \
+            -type f -exec sh -c 'file -b "$1" | grep -q ELF' _ {} \; -print)
           [ "${#elves[@]}" -gt 0 ] || { echo '::error::extracted payload has no ELF binaries'; exit 1; }
           unresolved="$(LD_LIBRARY_PATH="${root}/usr/lib" ldd "${elves[@]}" 2>/dev/null | awk '/not found/' || true)"
+          # The bundled Python runtime's libraries, each resolved as the dynamic loader does at
+          # run time: a wheel's vendored libraries (numpy.libs, scipy.libs, ...) sit beside the
+          # library that needs them and are found through its RPATH, which ldd's view of a
+          # library on its own does not follow.
+          runtime_libraries=0
+          while IFS= read -r -d '' library; do
+            runtime_libraries=$((runtime_libraries + 1))
+            missing="$(LD_LIBRARY_PATH="$(dirname "${library}"):${runtime}/lib:${root}/usr/lib" \
+              ldd "${library}" 2>/dev/null | awk '/not found/' || true)"
+            [ -z "${missing}" ] || unresolved+=$'\n'"${library}:"$'\n'"${missing}"
+          done < <(find "${runtime}" -type f \( -name '*.so' -o -name '*.so.*' \) -print0)
+          [ "${runtime_libraries}" -gt 0 ] || { echo '::error::the bundled Python runtime has no libraries'; exit 1; }
           if [ -n "${unresolved}" ]; then
             printf '%s\n' "${unresolved}"
             echo '::error::extracted AppImage has unresolved libraries'; exit 1

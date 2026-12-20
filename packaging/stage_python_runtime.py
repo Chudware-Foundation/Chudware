@@ -62,6 +62,9 @@ _TEST_DIRS = {"tests", "test"}
 # The source of python-docx's default.docx, never read at run time. Its
 # [Content_Types].xml is the one name an MSIX (an OPC package) keeps for itself.
 _UNUSED_PACKAGE_DATA = ("docx/templates/default-docx-template",)
+# Python 2 modules that installed packages still carry, as a pattern over their paths:
+# olefile's legacy olefile2.py, which nothing imports.
+_PYTHON2_MODULES = r"[\\/]olefile[\\/]olefile2\.py$"
 
 
 def log(text: str) -> None:
@@ -216,15 +219,16 @@ def remove_build_tools(runtime: Path) -> None:
 def precompile(python: Path, runtime: Path) -> None:
     """Precompile the standard library and the installed packages.
 
-    A file that does not compile cannot be imported under this interpreter either, such as
-    olefile's Python 2 module olefile2.py, so it is reported and left as it is.
+    _PYTHON2_MODULES are skipped: they cannot be imported under this interpreter either.
+    Any other file that does not compile is reported and left as it is.
     """
     log("precompiling the standard library and packages")
     run([str(python), "-I", "-c", (
-        "import compileall,py_compile,sys\n"
+        "import compileall,py_compile,re,sys\n"
         "compileall.compile_dir(sys.argv[1], quiet=1, force=True, workers=0,\n"
+        "    rx=re.compile(sys.argv[2]),\n"
         "    invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)\n"
-    ), str(stdlib(runtime))])
+    ), str(stdlib(runtime)), _PYTHON2_MODULES])
 
 
 def write_protected_assets_header(python: Path, source: Path, header: Path) -> None:
