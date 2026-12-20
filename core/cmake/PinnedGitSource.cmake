@@ -57,24 +57,27 @@ function(chudware_materialize_pinned_git directory commit destination)
   endif()
   file(GLOB_RECURSE _old LIST_DIRECTORIES TRUE RELATIVE "${destination}" "${destination}/*")
   foreach(_file IN LISTS _old)
-    list(FIND _files "${_file}" _found)
-    if(IS_SYMLINK "${destination}/${_file}" OR (NOT IS_DIRECTORY "${destination}/${_file}" AND _found EQUAL -1))
+    # The freshly exported tree is the index. Scanning _files once per existing
+    # path makes a warm configure quadratic in the number of dependency files.
+    if(IS_SYMLINK "${destination}/${_file}" OR
+       (NOT IS_DIRECTORY "${destination}/${_file}" AND
+        (NOT EXISTS "${_staging}/${_file}" OR IS_DIRECTORY "${_staging}/${_file}")))
       file(REMOVE "${destination}/${_file}")
     endif()
   endforeach()
   foreach(_file IN LISTS _files)
     get_filename_component(_parent "${destination}/${_file}" DIRECTORY)
     file(MAKE_DIRECTORY "${_parent}")
-    if(EXISTS "${destination}/${_file}" AND NOT IS_DIRECTORY "${destination}/${_file}")
-      file(SHA256 "${_staging}/${_file}" _expected)
-      file(SHA256 "${destination}/${_file}" _existing)
-      if(_existing STREQUAL _expected)
-        continue()
-      endif()
-    endif()
-    # Avoid starting a separate cmake.exe for every header on a clean build.
-    # Keep the subprocess fallback for the project's minimum CMake (3.20).
+    # COPY_FILE compares bytes itself. Only the 3.20 fallback needs to
+    # pre-check unchanged files to avoid a subprocess per header.
     if(CMAKE_VERSION VERSION_LESS 3.21)
+      if(EXISTS "${destination}/${_file}" AND NOT IS_DIRECTORY "${destination}/${_file}")
+        file(SHA256 "${_staging}/${_file}" _expected)
+        file(SHA256 "${destination}/${_file}" _existing)
+        if(_existing STREQUAL _expected)
+          continue()
+        endif()
+      endif()
       execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${_staging}/${_file}" "${destination}/${_file}" RESULT_VARIABLE _copy_rc)
     else()
@@ -112,9 +115,9 @@ function(chudware_populate_pinned_git name repository commit)
       set(_cached "${_legacy}")
     endif()
   endif()
-  if(EXISTS "${_cached}")
-    chudware_require_pinned_git("${_cached}" "${commit}")
-  else()
+  # chudware_materialize_pinned_git verifies both cached and new checkouts
+  # before export, including a full fsck.
+  if(NOT EXISTS "${_cached}")
     execute_process(COMMAND "${GIT_EXECUTABLE}" init "${_cached}" RESULT_VARIABLE _rc)
     if(_rc EQUAL 0)
       execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${_cached}"
