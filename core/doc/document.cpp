@@ -5762,25 +5762,54 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         if (redundant != "fail" && redundant != "keep")
                             throw std::runtime_error(type + ": redundant must be \"fail\" or "
                                                      "\"keep\" (got \"" + redundant + "\")");
-                        if (ga <= gb + 1e-9 && redundant == "keep") {
-                            // CSG-style recipes (OpenSCAD unions) put a boss on every segment
-                            // and some land inside material already there. Refusing one left
-                            // the next boss of its chain detached, and every later cut went to
-                            // that fragment: one buried boss cascaded into 987 failures on a
-                            // 1302-op palm. Opted in, it stays in the tree as a no-op.
-                            const std::string w = type + " boss added no material (it lies "
-                                "inside the body); kept because redundant:\"keep\"";
-                            st.warning = st.warning.empty() ? w : st.warning + "; " + w;
-                        } else if (ga <= gb + 1e-9)
-                            throw std::runtime_error(
-                                type + " boss added no material — the fuse with the current "
-                                "body gained zero volume, so this primitive lies entirely "
-                                "inside it. Plausible causes: (a) it is smaller than, and "
-                                "sits inside, the body it merged into; (b) primitives are "
-                                "CENTRED on the origin, so it needs placing on the surface, "
-                                "e.g. at:{\"of\":\"face\",\"side\":\"top\"}, or "
-                                "centered:false; (c) mode:\"cut\" was meant instead of a "
-                                "boss. Check the placement before changing anything else.");
+                        if (ga <= gb + 1e-9) {
+                            // No volume gained has two readings: the primitive really lies
+                            // inside the body, or the kernel's fuse failed (often an exact
+                            // or near tangency with existing material).
+                            // Their common volume tells them apart.
+                            const double vs = volumes.mass(solid);
+                            double vc = -1.0;
+                            try {
+                                BRepAlgoAPI_Common common(target, solid);
+                                if (common.IsDone()) vc = volumes.mass(common.Shape());
+                            } catch (const Standard_Failure&) {
+                            }
+                            const bool buried =
+                                vs > 0.0 && std::abs(vc - vs) <= 1e-4 * std::max(1.0, vs);
+                            if (buried && redundant == "keep") {
+                                // CSG-style recipes (OpenSCAD unions) put a boss on every
+                                // segment and some land inside material already there.
+                                // Refusing one left the next boss of its chain detached, and
+                                // every later cut went to that fragment (987 failures on a
+                                // 1302-op palm). Opted in, it stays as a no-op on the target
+                                // unchanged: the fuse of a buried sphere can come back with no
+                                // faces at all, which must not be committed.
+                                out = target;
+                                const std::string w = type + " boss added no material (it "
+                                    "lies inside the body); kept because redundant:\"keep\"";
+                                st.warning = st.warning.empty() ? w : st.warning + "; " + w;
+                            } else if (buried) {
+                                throw std::runtime_error(
+                                    type + " boss added no material — the fuse with the "
+                                    "current body gained zero volume, so this primitive lies "
+                                    "entirely inside it. Plausible causes: (a) it is smaller "
+                                    "than, and sits inside, the body it merged into; (b) "
+                                    "primitives are CENTRED on the origin, so it needs placing "
+                                    "on the surface, e.g. at:{\"of\":\"face\",\"side\":\"top\"}, "
+                                    "or centered:false; (c) mode:\"cut\" was meant instead of a "
+                                    "boss. Check the placement before changing anything else. "
+                                    "In a CSG-style recipe, redundant:\"keep\" keeps it.");
+                            } else {
+                                throw std::runtime_error(
+                                    type + " boss: the fuse with the current body came back "
+                                    "with no added material, but the primitive is not inside "
+                                    "the body (" + std::to_string(vc < 0 ? 0.0 : vc) + " of " +
+                                    std::to_string(vs) + " mm^3 overlaps it). The geometry "
+                                    "kernel failed on this placement, often an exact or "
+                                    "near tangency with existing material: nudge the primitive "
+                                    "(e.g. its radius by 0.01 mm) and apply it again.");
+                            }
+                        }
                     }
                     record_tool(id, pmode == "cut" ? "cut" : "add", solid);
                     consumed.insert(targets.ids.begin(), targets.ids.end());

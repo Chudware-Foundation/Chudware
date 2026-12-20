@@ -1725,6 +1725,18 @@ TEST_CASE("redundant:keep keeps a buried boss, and a missed cut names the body i
           {"op":"add_feature","feature":{"type":"cylinder","name":"Hole","params":{"radius":1,"height":30},"at":[10,0,0],"mode":"cut"}}])"),
         false);
     CHECK(frag.dump().find("but the tool does overlap 'f1'") != std::string::npos);
+
+    // A kept boss leaves the body exactly as it was (a buried sphere's fuse came back with no
+    // faces and was committed as an empty body).
+    const json sphere = doc_apply_ops(doc_new("part", "Sphere").at("doc_id").get<std::string>(), -1,
+        json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"Base","params":{"length":20,"width":20,"height":20}}},
+          {"op":"add_feature","feature":{"type":"sphere","name":"Ball","params":{"radius":1.5},"at":[2,3,-4],"redundant":"keep"}}])"),
+        false);
+    INFO(sphere.dump().substr(0, 1500));
+    CHECK(sphere["exact"].value("solid_count", 0) == 1);
+    CHECK(sphere.value("volume", 0.0) == doctest::Approx(8000.0));
+    CHECK(sphere.dump().find("kept because redundant") != std::string::npos);
 }
 
 // c259: a batch deleting a sketch and the extrude that uses it, sketch first, refused the
