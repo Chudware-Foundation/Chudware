@@ -7,7 +7,9 @@
  *
  * Each fixture is a minimal SPLMSSTR container holding only the streams the reader uses, copied
  * byte for byte from the NIST file: the Parasolid text header and one compressed transmit for a
- * part, the external-reference stream and the placement frames for the assembly.
+ * part, the external-reference stream and the placement frames for the assembly. The polycarb
+ * part also keeps NX's feature records (each one's type name, as NX wrote it), which feature
+ * recognition names the rebuilt features from.
  *
  * "legacy two bodies.prt" lays NIST transmits out the way Unigraphics and NX 1-7 parts do: an OLE2
  * compound file whose UG_PART stream holds the text header and then the part transmits of two
@@ -99,11 +101,32 @@ function partStream(file, kind) {
   throw Error('no ' + kind + ' transmit in ' + file);
 }
 
+// NX's feature records in a UG_PART stream, each cut from its lead bytes to the end of its type
+// name: the bytes chudware_nx.featureTypes reads, and nothing else of the record.
+function featureRecords(file) {
+  const ug = nx.directory(fs.readFileSync(file))[nx.UG_PART];
+  const out = [];
+  const rec = Buffer.from('2fa47ae147ae147b', 'hex');
+  for (let at = ug.indexOf(rec); at >= 0; at = ug.indexOf(rec, at + 1)) {
+    if (at < 4 || !['cd010401', '040180cd'].includes(ug.toString('hex', at - 4, at))) continue;
+    for (let p = at + rec.length; p < at + rec.length + 10 && p + 2 < ug.length; p++) {
+      if (ug[p] !== 0x03 || ug[p + ug[p + 1]] !== 0x00) continue;
+      out.push(ug.subarray(at - 4, p + ug[p + 1] + 1));
+      break;
+    }
+  }
+  const got = nx.featureTypes(Buffer.concat(out));
+  if (got.join() !== nx.featureTypes(ug).join()) throw Error('feature records do not round-trip');
+  return Buffer.concat(out);
+}
+
 const src = process.argv[2];
 if (!src) throw Error('usage: build_fixtures.js <NIST-MTC-Assembly/NX folder>');
 const out = __dirname;
 fs.writeFileSync(path.join(out, 'NIST mtc crada polycarb.prt'),
-  container({ [nx.UG_PART]: partStream(path.join(src, 'NIST mtc crada polycarb.prt'), '(partition)') }));
+  container({ [nx.UG_PART]: Buffer.concat([
+    partStream(path.join(src, 'NIST mtc crada polycarb.prt'), '(partition)'),
+    featureRecords(path.join(src, 'NIST mtc crada polycarb.prt'))]) }));
 fs.writeFileSync(path.join(out, '90591A141 HEX NUT.prt'),
   container({ [nx.UG_PART]: partStream(path.join(src, '90591A141 HEX NUT.prt'), 'TRANSMIT FILE created') }));
 const asm = nx.directory(fs.readFileSync(path.join(src, 'NIST mtc crada assembly.prt')));

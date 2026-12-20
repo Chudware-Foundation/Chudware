@@ -23,11 +23,15 @@ The recognizer (`_recognize`) runs 5 deterministic passes over the doc_query fac
                        profile pulled from doc_face_wires (outer wire, fillet arcs un-rounded
                        and blend-setback cap edges pushed back onto their walls so dress-ups
                        stay separate features). A constant-wall box hollow adds a shell.
+     When the laterals fall short, the base is the STOCK (the biggest cap outline over the
+     full extent) and pockets, steps and through openings are cut extrudes, one per floor
+     level (`_level_cuts`).
   2. turned body     — every curved face coaxial on a principal axis through the origin ->
                        ANALYTIC revolve profile from the face params (radius + span from
                        area/(2*pi*r)); no sectioning.
   3. holes           — bore-concavity cylinders -> hole {d=2r, depth|through} entered from the
-                       planar cap the bore opens onto.
+                       planar cap the bore opens onto (directly or through a 45 deg rim
+                       chamfer cone), with a drill-point cone as tip_angle.
   4. patterns        — an exact ring fit (any axis line) over same-radius hole groups -> ONE
                        seed hole + circular pattern (a collinear equal-spacing fallback ->
                        linear pattern).
@@ -42,6 +46,7 @@ import math
 import os
 import json
 import tempfile
+import time
 from collections import defaultdict
 from contextvars import ContextVar
 from typing import Optional, Union
@@ -57,6 +62,9 @@ from services.mcp import recon_nx_hints
 # chudware.nx_hints/1 document): set by import_part around its reverse_engineer call, never an
 # agent-facing parameter.
 NATIVE_HINTS: ContextVar = ContextVar("recon_native_hints", default=None)
+# Seconds after which reverse_engineer tries no further batch (None: no limit). An import that
+# recognizes features on the way in sets it, so a part no pass explains cannot hold the import.
+BATCH_BUDGET_S: ContextVar = ContextVar("recon_batch_budget_s", default=None)
 
 # ---------------------------------------------------------------------------
 # Hypothesis-ranker hook (flag-gated, default OFF)
@@ -615,6 +623,229 @@ def _cone_beyond(cones: list, e, out, r: float, claimed: dict) -> Optional[dict]
     return None
 
 
+def _face_loops(ref_doc_id: str, f: dict, res: dict) -> Optional[list]:
+    """A planar face's wires as [(outer, entities in the reserved frame `res`)], or None when
+    the wires cannot be read exactly: an edge the reserved frame cannot hold, or a spline edge
+    face_wires can only sample into a polyline (`approx`), whose walls would come out as
+    facets."""
+    try:
+        fw = cb.call("doc_face_wires", {"doc_id": ref_doc_id, "face": {"sid": f.get("sid")}})
+    except Exception:  # noqa: BLE001
+        return None
+    if fw.get("approx"):
+        return None
+    frame = _frame_of(fw.get("plane_frame"))
+    if not frame:
+        return None
+    ents_by_id = {e["id"]: e for e in fw.get("entities", [])}
+    loops = []
+    for wr in fw.get("wires", []):
+        ents = [ents_by_id[i] for i in wr.get("entity_ids") or [] if i in ents_by_id]
+        e2 = _entities_to_reserved(ents, frame, res)
+        if not e2:
+            return None
+        loops.append((bool(wr.get("outer")), e2))
+    return loops
+
+
+def _loop_bbox(ents: list) -> tuple:
+    """(umin, vmin, umax, vmax) of a loop; arcs count their whole circle (conservative)."""
+    us, vs = [], []
+    for e in ents:
+        if e["type"] == "line":
+            for p in (e["p1"], e["p2"]):
+                us.append(p[0])
+                vs.append(p[1])
+        else:
+            c, r = e["center"], float(e.get("radius") or max(e.get("rx", 0), e.get("ry", 0)))
+            us += [c[0] - r, c[0] + r]
+            vs += [c[1] - r, c[1] + r]
+    return min(us), min(vs), max(us), max(vs)
+
+
+def _loop_circle(ents: list) -> Optional[tuple]:
+    """(centre (u, v), radius) when the loop is one full circle, possibly split into arcs."""
+    if not ents or any(e["type"] not in ("circle", "arc") for e in ents):
+        return None
+    c, r = ents[0]["center"], float(ents[0]["radius"])
+    for e in ents[1:]:
+        if abs(float(e["radius"]) - r) > 1e-6 or \
+                math.hypot(e["center"][0] - c[0], e["center"][1] - c[1]) > 1e-6:
+            return None
+    return (c[0], c[1]), r
+
+
+def _is_drilled(circle: tuple, t: float, res: dict, w, curved: list) -> bool:
+    """True when this circle is a hole's: coaxial with a full bore cylinder along w and no
+    smaller than it (the bore itself, or its chamfered, countersunk or counterbored mouth).
+    It is the hole pass's material, so pocket and through-opening profiles leave it out."""
+    (cu, cv), r = circle
+    p = _add(_add(_scale(res["u"], cu), _scale(res["v"], cv)), _scale(w, t))
+    for f in curved:
+        if f.get("surf") != "cylinder" or f.get("concavity") != "bore":
+            continue
+        ax, ap = _f3(f, "axis"), _f3(f, "axis_point") or _f3(f, "centroid")
+        if ax is None or ap is None or abs(abs(_dot(_unit(ax), w)) - 1.0) > 1e-6:
+            continue
+        if r < float(f.get("radius") or 0.0) - 1e-3:
+            continue
+        if _norm(_perp(_sub(p, ap), w)) < 1e-3 and _is_full_cylinder(f):
+            return True
+    return False
+
+
+def _stock_base(plan: dict, planar: list, bbox: dict, ref_doc_id: str) -> None:
+    """Base extrude from the stock: the outer wire of the cap with the largest outline,
+    extruded over the body's whole extent along that cap's normal. Pockets, steps and through
+    openings are then `_level_cuts` of it, so their walls need no lateral gate."""
+    f_big = max(planar, key=lambda f: float(f.get("area_or_len") or 0.0))
+    n_big = _f3(f_big, "normal")
+    letter = _principal_axis(n_big) if n_big else None
+    if letter is None:
+        return
+    w, res = _AXES[letter], _RESERVED[letter]
+    size, center = bbox.get("size") or [0.0] * 3, bbox.get("center") or [0.0] * 3
+    t0 = _dot(center, w) - 0.5 * _dot(size, w)
+    t1 = _dot(center, w) + 0.5 * _dot(size, w)
+    if t1 - t0 < 1e-6:
+        return
+    best = None
+    for f in planar:
+        n, c = _f3(f, "normal"), _f3(f, "centroid")
+        if n is None or c is None or abs(abs(_dot(_unit(n), w)) - 1.0) > 1e-6:
+            continue
+        t = _dot(c, w)
+        if min(abs(t - t0), abs(t - t1)) > 1e-3:
+            continue
+        loops = _face_loops(ref_doc_id, f, res)
+        outer = next((le for o, le in loops or [] if o), None)
+        if outer is None:
+            continue
+        u0, v0, u1, v1 = _loop_bbox(outer)
+        key = ((u1 - u0) * (v1 - v0), float(f.get("area_or_len") or 0.0))
+        if best is None or key > best[0]:
+            best = (key, f, outer, (u0, v0, u1, v1))
+    if best is None:
+        return
+    _key, f, outer, (u0, v0, u1, v1) = best
+    s = _dot(res["n"], w)
+    plan["kind"] = "prismatic"
+    plan["base"] = {
+        "type": "extrude", "axis": letter, "plane": res["plane"],
+        "offset": round(t0 if s > 0 else -t1, 6), "depth": round(t1 - t0, 6),
+        "t0": t0, "t1": t1, "entities": _reid(outer), "stock": True,
+        "region_centroid": [round(0.5 * (u0 + u1), 4), round(0.5 * (v0 + v1), 4)],
+    }
+    plan["claimed"].setdefault(f.get("sid"), "base")
+    plan["notes"].append(f"stock base: the outline of cap {f.get('sid')} over the full "
+                         f"{t1 - t0:g} mm along {letter}; pockets and steps are cut from it")
+
+
+# A part with more cut levels than this is modelled by features no level cut explains (ribs,
+# lettering, knurls): its stock-and-cuts tree is not tried, the exact import stands.
+_MAX_CUT_LEVELS = 12
+
+
+def _level_cuts(plan: dict, planar: list, curved: list, ref_doc_id: str) -> None:
+    """Cut-extrudes that carve a prismatic base down to its pockets, steps and openings.
+
+    The planar floors perpendicular to the base axis, strictly between the base's caps, are
+    grouped by level and side: each group is ONE cut whose sketch holds every floor's outline
+    at that level (islands kept, drilled circles left to the hole pass), cut through
+    everything on its open side. Inner loops of the caps that no floor closes are through
+    openings, one cut per cap. Each cut is its own verified batch."""
+    base = plan["base"]
+    letter, t0, t1 = base["axis"], base["t0"], base["t1"]
+    w, res = _AXES[letter], _RESERVED[letter]
+    claimed = plan["claimed"]
+    s_w = _dot(w, res["n"])
+    levels = []
+    for f in planar:
+        n, c = _f3(f, "normal"), _f3(f, "centroid")
+        if n is None or c is None or abs(abs(_dot(_unit(n), w)) - 1.0) > 1e-6:
+            continue
+        levels.append((f, _unit(n), c, _dot(c, w)))
+    groups: dict = {}
+    for f, n, c, t in levels:
+        if not (t0 + 1e-3 < t < t1 - 1e-3) or claimed.get(f.get("sid")) not in (None, "base"):
+            continue
+        groups.setdefault((round(t, 3), _dot(n, w) > 0), []).append((f, n, c, t))
+    if len(groups) > _MAX_CUT_LEVELS:
+        plan["notes"].append(f"{len(groups)} floor levels along {letter} (more than "
+                             f"{_MAX_CUT_LEVELS}) — no pocket cuts tried")
+        return
+    cuts = []
+    for (_tk, _up), members in groups.items():
+        ents, regions, sids = [], [], []
+        for f, n, c, t in members:
+            loops = _face_loops(ref_doc_id, f, res)
+            if not loops:
+                plan["notes"].append(f"floor {f.get('sid')}: wires not re-authorable — "
+                                     "left out of its pocket cut")
+                continue
+            outer = next((le for o, le in loops if o), None)
+            circ = _loop_circle(outer) if outer else None
+            if circ and _is_drilled(circ, t, res, w, curved):
+                continue  # the flat bottom of a blind hole: the hole pass drills it
+            for outer, le in loops:
+                circ = None if outer else _loop_circle(le)
+                if circ and _is_drilled(circ, t, res, w, curved):
+                    continue
+                ents += le
+            regions.append([round(_dot(res["u"], c), 4), round(_dot(res["v"], c), 4)])
+            sids.append(f.get("sid"))
+        if not sids:
+            continue
+        f, n, c, t = members[0]
+        cuts.append({"kind": "floor", "sids": sids, "t": round(t, 6),
+                     "offset": round(t * s_w, 6), "flip": _dot(n, res["n"]) < 0,
+                     "entities": _reid(ents), "regions": regions,
+                     "area": sum(float(m[0].get("area_or_len") or 0.0) for m in members)})
+        for sid in sids:
+            claimed[sid] = "pocket"
+    floors2d = [(n, (_dot(res["u"], c), _dot(res["v"], c))) for f, n, c, t in levels
+                if t0 + 1e-3 < t < t1 - 1e-3]
+    seen = []
+    for f, n, c, t in levels:
+        if min(abs(t - t0), abs(t - t1)) > 1e-3:
+            continue
+        ents, regions = [], []
+        for outer, le in _face_loops(ref_doc_id, f, res) or []:
+            if outer:
+                continue
+            circ = _loop_circle(le)
+            if circ and _is_drilled(circ, t, res, w, curved):
+                continue
+            u0, v0, u1, v1 = _loop_bbox(le)
+            # a floor facing the same way inside the opening closes it: a blind pocket, cut
+            # by that floor's own batch, not a through opening
+            if any(_dot(nf, n) > 0.999 and u0 < p[0] < u1 and v0 < p[1] < v1
+                   for nf, p in floors2d):
+                continue
+            if any(max(abs(a - b) for a, b in zip(sb, (u0, v0, u1, v1))) < 1e-3
+                   for sb in seen):
+                continue  # the same opening seen from the other cap
+            seen.append((u0, v0, u1, v1))
+            ents += le
+            regions.append([round(0.5 * (u0 + u1), 4), round(0.5 * (v0 + v1), 4)])
+        if not ents:
+            continue
+        into = _scale(n, -1.0)
+        cuts.append({"kind": "through", "sids": [f.get("sid")], "t": round(t, 6),
+                     "offset": round(t * s_w, 6), "flip": _dot(into, res["n"]) < 0,
+                     "entities": _reid(ents), "regions": regions,
+                     "area": float(f.get("area_or_len") or 0.0)})
+    if not cuts:
+        return
+    plan["level_cuts"] = sorted(cuts, key=lambda k: -k["area"])
+    # partial bores along w are pocket corners and slot ends: the cuts' outlines carry them
+    for f in curved:
+        ax = _f3(f, "axis")
+        if f.get("surf") == "cylinder" and f.get("concavity") == "bore" and ax is not None \
+                and abs(abs(_dot(_unit(ax), w)) - 1.0) < 1e-6 and not _is_full_cylinder(f):
+            claimed.setdefault(f.get("sid"), "pocket")
+
+
 def _recognize(ref_doc_id: str) -> dict:
     """Run the 5 deterministic recognition passes over `ref_doc_id`'s active body.
 
@@ -636,7 +867,8 @@ def _recognize(ref_doc_id: str) -> dict:
     dims = sorted(float(s) for s in size)
     diag = _norm(size)
 
-    plan: dict = {"kind": None, "base": None, "shell": None, "holes": [], "patterns": [],
+    plan: dict = {"kind": None, "base": None, "shell": None, "level_cuts": [], "holes": [],
+                  "patterns": [],
                   "fillet_candidates": [], "chamfer_candidates": [],
                   "claimed": {}, "unclaimed": [], "notes": [],
                   "face_count": len(raw_faces), "bbox_mm": [round(s, 3) for s in size]}
@@ -947,7 +1179,7 @@ def _recognize(ref_doc_id: str) -> dict:
                                 plan["base"] = {
                                     "type": "extrude", "axis": letter,
                                     "plane": res["plane"], "offset": round(offset, 6),
-                                    "depth": round(t1 - t0, 6),
+                                    "depth": round(t1 - t0, 6), "t0": t0, "t1": t1,
                                     "entities": _reid(prof2),
                                     "region_centroid": [round(_dot(res["u"], cen), 4),
                                                         round(_dot(res["v"], cen), 4)],
@@ -964,6 +1196,14 @@ def _recognize(ref_doc_id: str) -> dict:
                                     plan["shell"] = shell
                                     for sid in inner_sids:
                                         claimed[sid] = "shell"
+
+    # ---- pass 2: pockets, steps and through openings of a prismatic part. When the lateral
+    # gate refused the base (pocket walls are laterals of no single extrude), the base is the
+    # STOCK instead: the outline of the biggest cap, over the part's whole extent along w.
+    if plan["kind"] is None and base_planar and not shell:
+        _stock_base(plan, base_planar, bbox, ref_doc_id)
+    if plan["kind"] == "prismatic" and not shell:
+        _level_cuts(plan, planar, curved, ref_doc_id)
 
     # ---- pass 3: holes — bore-concavity cylinders entered from a planar cap, directly or
     # through a coaxial edge chamfer (cone), with an optional drill-point cone at a blind end.
@@ -1145,67 +1385,6 @@ def _compare(ref_doc: str, new_doc: str) -> dict:
     """eval_compare with the SOURCE as A: `missing` = source material the rebuild lacks,
     `extra` = rebuild material the source never had."""
     return cb.call("eval_compare", {"doc_a": ref_doc, "doc_b": new_doc})
-
-
-def _calibrate_face_frame(doc_id: str, face_query: dict, origin) -> Optional[dict]:
-    """Recover the hole-position frame of a planar face EMPIRICALLY: hole `positions` are
-    [u,v] mm in the face's OCCT surface-parameter axes (gp_Pln XAxis/YAxis) about the area
-    centroid — axes that are not analytically derivable from the query face card. So: drill a
-    tiny 2-position probe hole, locate the two probe bores, derive the u/v unit directions,
-    and delete only the probe. Deterministic and self-verifying; returns {"o", "xhat", "yhat"}
-    or None when the probe can't run (the caller then degrades those holes to candidates)."""
-    try:
-        fw = cb.call("doc_face_wires", {"doc_id": doc_id, "face": face_query})
-        pts = [p for e in fw.get("entities", []) for p in
-               (e.get("p1"), e.get("p2"), e.get("center"))
-               if isinstance(p, list) and len(p) >= 2]
-        for e in fw.get("entities", []):  # a circle/arc spans its radius, not its centre
-            c, rr = e.get("center"), e.get("radius")
-            if isinstance(c, list) and len(c) >= 2 and rr:
-                pts += [[c[0] - rr, c[1] - rr], [c[0] + rr, c[1] + rr]]
-        if not pts:
-            return None
-        half = min(max(p[0] for p in pts) - min(p[0] for p in pts),
-                   max(p[1] for p in pts) - min(p[1] for p in pts)) / 2.0
-        d1, d2 = 0.5 * half, 0.3 * half
-        if d2 < 1.0:
-            return None
-        before = {f.get("sid") for f in _query_faces(doc_id)}
-        probe_id = None
-        probe_r = 0.4
-        try:
-            r = cb.call("doc_apply_ops", {"doc_id": doc_id, "ops": [{
-                "op": "add_feature", "feature": {
-                    "type": "hole", "name": "_re_probe",
-                    "params": {"style": "simple", "standard": "custom",
-                               "diameter": _dim(2 * probe_r), "end": "through_all",
-                               "positions": [[d1, 0.0], [0.0, d2]]},
-                    "refs": {"face": face_query}}}]})
-            if not r.get("rejected_tree"):
-                probe_id = (r.get("id_map") or {}).get("$0")
-            ok, _bad = _feature_ok(r)
-            if not ok:
-                return None
-            bores = [f for f in _query_faces(doc_id)
-                     if f.get("sid") not in before and f.get("concavity") == "bore"
-                     and abs(float(f.get("radius") or 0.0) - probe_r) < 0.05]
-            if len(bores) != 2:
-                return None
-            got = {}
-            for b in bores:
-                c = _perp(_sub(_f3(b, "centroid"), origin), _unit(_f3(b, "axis")))
-                dist = _norm(c)
-                which = "x" if abs(dist - d1) < abs(dist - d2) else "y"
-                got[which] = _scale(c, 1.0 / dist)
-            if "x" not in got or "y" not in got or abs(_dot(got["x"], got["y"])) > 0.05:
-                return None
-            return {"o": origin, "xhat": got["x"], "yhat": got["y"]}
-        finally:
-            if probe_id:
-                cb.call("doc_apply_ops", {"doc_id": doc_id, "ops": [
-                    {"op": "delete_feature", "id": probe_id}]})
-    except Exception:  # noqa: BLE001
-        return None
 
 
 # ------------------------------------------------------- RE-14: fitted-primitive hints
@@ -1794,8 +1973,20 @@ def register_recon_tools(mcp: FastMCP) -> None:
             candidates: list = []
             applied: list = []
 
+            budget = BATCH_BUDGET_S.get()
+            deadline = None if budget is None else time.monotonic() + float(budget)
+
             def apply_batch(label: str, ops: list) -> Optional[dict]:
                 """Checkpoint -> apply -> verify (eval_compare) -> keep or revert."""
+                if deadline is not None and applied and time.monotonic() > deadline:
+                    if "out_of_time" not in state:
+                        state["out_of_time"] = {"batch": label, "reason": "time budget spent",
+                                                "batches_not_tried": 0}
+                        rejected.append(state["out_of_time"])
+                        notes.append(f"time budget of {budget:g} s spent — the remaining "
+                                     "batches were not tried")
+                    state["out_of_time"]["batches_not_tried"] += 1
+                    return None
                 try:
                     ck = cb.call("doc_checkpoint", {"doc_id": new_doc})
                 except Exception:  # noqa: BLE001
@@ -1946,6 +2137,40 @@ def register_recon_tools(mcp: FastMCP) -> None:
                                        "open": shell["open"],
                                        "note": "shell batch was rejected — see rejected"})
 
+            # ---------------- batch 1c: pockets, steps and through openings, one cut each
+            if applied and plan["base"] and plan["base"]["type"] == "extrude":
+                plane = plan["base"]["plane"]
+                n_cut = 0
+                for cut in plan.get("level_cuts") or []:
+                    label = "Pocket" if cut["kind"] == "floor" else "Opening"
+                    params = {"mode": "cut", "end": "through_all", "one_sided": True}
+                    if cut["flip"]:
+                        params["flip"] = True
+                    ops = [
+                        {"op": "add_feature", "feature": {
+                            "type": "sketch", "name": f"{label}Profile{n_cut + 1}",
+                            "params": {"entities": cut["entities"], "constraints": [],
+                                       "offset": _dim(cut["offset"])},
+                            "refs": {"plane": plane}}},
+                        {"op": "add_feature", "feature": {
+                            "type": "extrude", "name": f"{label}{n_cut + 1}",
+                            "params": params,
+                            "refs": {"profile": [{"kind": "region", "sketch": "$0",
+                                                  "centroid": rc}
+                                                 for rc in cut["regions"]]}}},
+                    ]
+                    r = apply_batch(f"{cut['kind']} cut at {cut['t']:g}", ops)
+                    if r:
+                        n_cut += 1
+                        applied.append({"id": (r.get("id_map") or {}).get("$1"),
+                                        "type": "extrude", "name": f"{label}{n_cut}",
+                                        "role": "pocket" if cut["kind"] == "floor"
+                                        else "opening", "sids": cut["sids"]})
+                    else:
+                        candidates.append({"kind": "pocket", "t": cut["t"],
+                                           "sids": cut["sids"],
+                                           "note": "cut batch was rejected — see rejected"})
+
             # ---------------- batch 2: holes (pattern seeds + singles)
             hole_ids: dict = {}
             if plan["holes"] and applied:
@@ -1955,7 +2180,6 @@ def register_recon_tools(mcp: FastMCP) -> None:
                             if i not in pattern_holes or i in seeds]
 
                 new_faces = _query_faces(new_doc)
-                frames: dict = {}     # entry key -> calibration/None
                 entry_face: dict = {}  # entry key -> (query, rebuilt centroid)
                 specs: list = []      # (hole idx, entry key, positions)
                 skipped: list = []
@@ -1988,25 +2212,12 @@ def register_recon_tools(mcp: FastMCP) -> None:
                     if entry_face[key] is None:
                         skipped.append((i, "entry face not found on the rebuilt body"))
                         continue
-                    q, o = entry_face[key]
-                    off = _perp(_sub(tuple(hl["center"]), o), _unit(a))
-                    if _norm(off) < 0.05:
-                        positions = [[0.0, 0.0]]
-                    else:
-                        if key not in frames:
-                            frames[key] = _calibrate_face_frame(new_doc, q, o)
-                        fr = frames[key]
-                        if fr is None:
-                            skipped.append((i, "hole-position frame calibration failed"))
-                            continue
-                        positions = [[round(_dot(off, fr["xhat"]), 4),
-                                      round(_dot(off, fr["yhat"]), 4)]]
-                    specs.append((i, key, positions[0]))
+                    # the bore axis as a world point on the entry plane: no face-frame
+                    # calibration, and the cuts and holes before it cannot move it
+                    specs.append((i, key, [round(x, 6) for x in e_pt]))
                 # ONE hole feature per (entry face, diameter, end/depth) with all its
-                # positions: the engine measures positions from the face's LIVE area centroid
-                # at compile time, so drilling siblings as separate features would shift the
-                # centroid under later ones. Pattern SEEDS stay solo features so the pattern
-                # repeats exactly one bore.
+                # positions, the way a designer drills a hole pattern on one face. Pattern
+                # SEEDS stay solo features so the pattern repeats exactly one bore.
                 drill_ops: list = []
                 op_hole_idxs: list = []  # per op: the hole indices it drills
                 grouped: dict = {}
@@ -2018,13 +2229,13 @@ def register_recon_tools(mcp: FastMCP) -> None:
                         hl.get("tip_angle"))
                     if gkey in grouped:
                         k = grouped[gkey]
-                        drill_ops[k]["feature"]["params"]["positions"].append(pos)
+                        drill_ops[k]["feature"]["params"]["world_points"].append(pos)
                         op_hole_idxs[k].append(i)
                         continue
                     params = {"style": "simple", "standard": "custom",
                               "diameter": _dim(hl["diameter"]),
                               "end": "through_all" if hl["through"] else "blind",
-                              "positions": [pos]}
+                              "world_points": [pos]}
                     if not hl["through"]:
                         params["depth"] = _dim(hl["depth"])
                     if hl.get("tip_angle"):
@@ -2040,29 +2251,45 @@ def register_recon_tools(mcp: FastMCP) -> None:
                                        "center": hl["center"], "axis": hl["axis"],
                                        "through": hl["through"], "depth": hl["depth"],
                                        "sids": [hl["sid"]], "note": why})
+                def drilled(r: dict, ks: list) -> None:
+                    id_map = r.get("id_map") or {}
+                    for j, k in enumerate(ks):
+                        fid = id_map.get(f"${j}")
+                        idxs = op_hole_idxs[k]
+                        hl = plan["holes"][idxs[0]]
+                        for i in idxs:
+                            hole_ids[i] = fid
+                        applied.append({"id": fid, "type": "hole",
+                                        "name": f"Hole{k + 1}", "role": "hole",
+                                        "diameter_mm": hl["diameter"],
+                                        "through": hl["through"],
+                                        "positions": len(idxs)})
+
                 if drill_ops:
                     r = apply_batch("holes", drill_ops)
                     if r:
-                        id_map = r.get("id_map") or {}
-                        for k, idxs in enumerate(op_hole_idxs):
-                            fid = id_map.get(f"${k}")
-                            hl = plan["holes"][idxs[0]]
-                            for i in idxs:
-                                hole_ids[i] = fid
-                            applied.append({"id": fid, "type": "hole",
-                                            "name": f"Hole{k + 1}", "role": "hole",
-                                            "diameter_mm": hl["diameter"],
-                                            "through": hl["through"],
-                                            "positions": len(idxs)})
-                    else:
-                        for idxs in op_hole_idxs:
-                            for i in idxs:
-                                hl = plan["holes"][i]
-                                candidates.append({"kind": "hole",
-                                                   "diameter": hl["diameter"],
-                                                   "center": hl["center"],
-                                                   "sids": [hl["sid"]],
-                                                   "note": "holes batch was rejected"})
+                        drilled(r, list(range(len(drill_ops))))
+                    # one refused hole must not cost the others: drill them one by one
+                    for k in (range(len(drill_ops)) if not r and len(drill_ops) > 1 else ()):
+                        rk = apply_batch(f"hole {k + 1}", [drill_ops[k]])
+                        if rk:
+                            drilled(rk, [k])
+                            continue
+                        for i in op_hole_idxs[k]:
+                            hl = plan["holes"][i]
+                            candidates.append({"kind": "hole",
+                                               "diameter": hl["diameter"],
+                                               "center": hl["center"],
+                                               "sids": [hl["sid"]],
+                                               "note": "hole batch was rejected"})
+                    if not r and len(drill_ops) == 1:
+                        for i in op_hole_idxs[0]:
+                            hl = plan["holes"][i]
+                            candidates.append({"kind": "hole",
+                                               "diameter": hl["diameter"],
+                                               "center": hl["center"],
+                                               "sids": [hl["sid"]],
+                                               "note": "holes batch was rejected"})
 
             # ---------------- batch 3: patterns (each references its drilled seed)
             for p in plan["patterns"]:

@@ -12,6 +12,7 @@
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <TopoDS_Shape.hxx>
+#include <nlohmann/json.hpp>
 
 #include "doc/formats.h"
 #include "doc/session.h"
@@ -70,6 +71,37 @@ TEST_CASE("an NX part's partition solid imports as exact B-rep") {
     REQUIRE(bodies.size() == 1);
     // the window as NX keeps it (OCCT on the converted STEP, cross-checked on the NIST file)
     CHECK(volume(bodies[0].second) == doctest::Approx(17025.668).epsilon(1e-6));
+}
+
+TEST_CASE("an NX part carries NX's own feature records for recognition") {
+    if (!native_lane()) return;
+    const SolidWorksSource src = resolve_nx_source(fixture("NIST mtc crada polycarb.prt").u8string());
+    REQUIRE(src.provenance.contains("feature_hints"));
+    std::ifstream in(fs::u8path(src.provenance.at("feature_hints").get<std::string>()));
+    REQUIRE(in);
+    const nlohmann::json h = nlohmann::json::parse(in);
+    CHECK(h.at("format") == "chudware.nx_hints/1");
+    // NX's feature tree, as the type names its UG_PART records carry
+    std::map<std::string, int> types;
+    for (const auto& t : h.at("feature_types")) ++types[t.get<std::string>()];
+    CHECK(types["EXTRUDE"] == 1);
+    CHECK(types["SIMPLE HOLE"] == 2);
+    CHECK(types["CHAMFER"] == 1);
+    CHECK(types["Pattern Feature"] == 2);
+    // every face of the window names the NX feature that made it, and its surface in mm
+    const auto& faces = h.at("faces");
+    REQUIRE(faces.size() == 35);  // Parasolid faces; OCCT splits the periodic ones
+    for (const auto& f : faces) {
+        CHECK_FALSE(f.at("nx").empty());
+        CHECK(f.contains("surf"));
+    }
+    // the chamfer NX applied: 0.25 mm both ways, on one face between two sides
+    REQUIRE_FALSE(h.at("chamfers").empty());
+    for (const auto& c : h.at("chamfers")) {
+        CHECK(c.at("distances_mm")[0].get<double>() == doctest::Approx(0.25));
+        CHECK(c.at("distances_mm")[1].get<double>() == doctest::Approx(0.25));
+        CHECK(c.at("sides").size() == 2);
+    }
 }
 
 TEST_CASE("an NX part stored only as a part transmit imports") {

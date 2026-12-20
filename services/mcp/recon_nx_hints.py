@@ -27,6 +27,8 @@ _NX_TYPES = {
     "base_extrude": ("EXTRUDE", "BLOCK", "PF_BLOCK", "BOSS", "Base Tab"),
     "base_revolve": ("REVOLVED", "REVOLVE", "CYLINDER", "BOSS"),
     "shell": ("SHELL",),
+    "pocket": ("RECT_POCKET", "POCKET", "EXTRUDE"),
+    "opening": ("EXTRUDE", "RECT_POCKET", "POCKET"),
     "hole": ("SIMPLE HOLE", "CBORE_HOLE", "CSUNK_HOLE", "HOLE PACKAGE", "CYLINDER"),
     "pattern": ("Pattern Feature", "INSTANCE", "CIRCULAR_ISET", "LINEAR_ISET"),
     "fillet": ("BLEND",),

@@ -38,6 +38,9 @@ _PART_FORMATS = ("step", "step+", "draw+", "stl", "3mf", "iges", "brep", "obj", 
 # A recognized rebuild of a natively imported SolidWorks part replaces the exact body only when
 # it reproduces the source solid (Recon's match_pct = common volume / max volume, in %).
 _RECOGNIZED_MATCH_PCT = 99.9
+# Recognition on the way in gives up trying batches after this long, so an import never waits
+# minutes on a part no pass explains; reverse_engineer itself has no such limit.
+_RECOGNIZE_BUDGET_S = 60.0
 
 
 def _recover_native_features(payload: dict, ref_doc: str, path: str,
@@ -52,11 +55,24 @@ def _recover_native_features(payload: dict, ref_doc: str, path: str,
     # The exact import keeps the file's name; a trailing-digit stem would otherwise be
     # renumbered by the engine's unique document naming.
     from services.mcp import recon_nx_hints  # noqa: PLC0415
+    try:
+        cards = cb.call("doc_query", {"doc_id": ref_doc, "query": {"of": "face"}}).get(
+            "matches") or []
+    except CoreError:
+        cards = []
+    bodies = {c.get("body") for c in cards if c.get("body") is not None}
+    if len(bodies) > 1:
+        # one rebuilt solid cannot stand in for several: the exact bodies stay
+        _publish_current(ref_doc)
+        return {**payload, "feature_resolved": False, "feature_recovery": {
+            "ok": False, "ref_doc_id": ref_doc,
+            "error": f"{len(bodies)} solid bodies: feature recognition rebuilds single-body "
+                     "parts; the exact bodies stay current"}}
     native = recon_nx_hints.load((payload.get("nx_source") or {}).get("feature_hints"))
-    res = _call_reverse_engineer(ref_doc, name=f"{stem}-features", native_hints=native)
+    res = _call_reverse_engineer(ref_doc, name=f"{stem}-features", native_hints=native,
+                                 budget_s=_RECOGNIZE_BUDGET_S)
     rec = {"ok": bool(res.get("ok")), "ref_doc_id": ref_doc}
-    for k in ("doc_id", "match_pct", "features", "rejected", "candidates", "unexplained",
-              "notes", "error"):
+    for k in ("doc_id", "match_pct", "features", "rejected", "unexplained", "notes", "error"):
         if k in res:
             rec[k] = res[k]
     if com_reason:
@@ -925,7 +941,9 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         own Parasolid bodies as exact B-rep (`import_fidelity="exact_native_brep"`, provenance in `nx_source`: which transmit,
         bodies kept, surface census, `uncertaintyMM`); with `resolve_features=True` Recon then
         recognizes an editable feature tree exactly as for a native SolidWorks part
-        (`feature_recovery`). An NX assembly imports its components from the .prt files beside
+        (`feature_recovery`), seeded with NX's own face records (`nx_source.feature_hints`):
+        NX's chamfer setbacks, and feature names after NX's types ("Simple Hole 2"). An NX
+        assembly imports its components from the .prt files beside
         it (or in the folder NX recorded), placed and named per occurrence
         (`component_names`); missing or unreadable component files are listed in `warnings` and
         `nx_source.missing`/`failed`. Assembly positions are taken as millimetres

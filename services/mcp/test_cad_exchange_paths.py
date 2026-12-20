@@ -412,7 +412,7 @@ def test_solidworks_native_exact_import_adopts_only_a_matching_recognition(
     monkeypatch.setattr(M.cb, "call", _native_exact_core(calls))
     seen = []
     monkeypatch.setattr(reveng_common, "_call_reverse_engineer",
-                        lambda src, name=None, hints=None: seen.append((src, name)) or {
+                        lambda src, name=None, hints=None, **_kw: seen.append((src, name)) or {
                             "ok": True, "doc_id": "doc-rebuilt", "match_pct": match,
                             "features": [{"type": "extrude"}]})
     out = json.loads(tools["import_part"](str(source)))
