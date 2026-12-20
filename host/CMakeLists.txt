@@ -157,6 +157,7 @@ target_include_directories(chudware_host_miniz PUBLIC "${miniz_SOURCE_DIR}" "${m
 # stripped or swapped below for the web target.
 set(CHUDWARE_CORE_SOURCES
   src/main.cpp
+  src/core/product_version.cpp
   src/app.cpp
   src/app_commands.cpp   # ribbon command router + family handlers (extracted from app.cpp)
   src/platform/kicad_launch.cpp

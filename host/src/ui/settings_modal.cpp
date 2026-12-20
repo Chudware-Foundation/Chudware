@@ -21,8 +21,6 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // FindWindowByName: clamp the saved dialog position before Begin
 
-#include "api/chudware_version.h"  // CHUDWARE_VERSION / _GIT_SHA in the About modal
-
 #include "settings_modal.h"
 #include "tool_panel_tables.h"  // generated offline fallback tool catalog (tools/gen_tool_panel_tables.py)
 #include "config_panel.h"
@@ -30,6 +28,7 @@
 
 #include "../core/app_state.h"
 #include "../core/engine_events.h"
+#include "../core/product_version.h"
 #ifdef __EMSCRIPTEN__
 #include "../core/jobs.h"
 #else
@@ -10137,10 +10136,8 @@ void drawSettingsModal(AppState& st, bool busy) {
         // Product version + short sha: the first thing a support request needs, and
         // the only place a GUI-only user can read it. Same string `chudware --version`
         // prints (api/chudware_version.h, generated at configure time).
-        ImGui::Text("Version %s (%s)", CHUDWARE_VERSION, CHUDWARE_GIT_SHA);
-#if CHUDWARE_BUILD_DIRTY
-        dimText("built from a modified working tree");
-#endif
+        ImGui::Text("Version %s (%s)", chudware::product::version, chudware::product::gitSha);
+        if (chudware::product::dirty) dimText("built from a modified working tree");
 #ifndef __EMSCRIPTEN__
         {
             const auto update = chudware::update::globalUpdater().snapshot();
