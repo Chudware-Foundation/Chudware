@@ -1860,6 +1860,10 @@ async def _default_project_dir_from_roots(server) -> None:
     if _roots_checked:
         return
     _roots_checked = True
+    from services.mcp import workspace_tools  # noqa: PLC0415
+
+    if workspace_tools.restore_set_project():  # a reloaded worker keeps the session's choice
+        return
     if any((os.environ.get(k) or "").strip() for k in _PROJECT_ROOT_VARS):
         return
     from urllib.parse import unquote, urlparse

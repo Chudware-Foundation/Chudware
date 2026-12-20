@@ -39,3 +39,24 @@ def test_set_project_warns_when_an_fs_root_still_jails_elsewhere(monkeypatch, tm
     monkeypatch.setenv("CHUDWARE_FS_ROOT", str(other))
     out = W._set_project_dir(str(tmp_path))
     assert out["ok"] is True and "CHUDWARE_FS_ROOT" in out["warning"]
+
+
+def test_a_reloaded_worker_keeps_the_set_project_choice(monkeypatch, tmp_path):
+    import asyncio
+
+    monkeypatch.setenv("CHUDWARE_MCP_WORKER", "1")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    (tmp_path / "run").mkdir()
+    project = tmp_path / "hand"
+    project.mkdir()
+    assert W._set_project_dir(str(project))["ok"] is True
+    # reload_server: a fresh worker process under the same supervisor
+    monkeypatch.delenv("CHUDWARE_PROJECT_DIR")
+    monkeypatch.delenv("CHUDWARE_PROJECT_SAVE_DIR")
+    monkeypatch.setattr(srv, "_roots_checked", False)
+    asyncio.run(srv._default_project_dir_from_roots(None))
+    assert os.environ["CHUDWARE_PROJECT_DIR"] == os.path.realpath(project)
+    # another connection (another supervisor) does not inherit it
+    monkeypatch.delenv("CHUDWARE_PROJECT_DIR")
+    monkeypatch.setattr(os, "getppid", lambda: 1)
+    assert W.restore_set_project() is False
