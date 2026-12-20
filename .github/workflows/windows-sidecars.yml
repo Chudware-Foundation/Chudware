@@ -197,12 +197,24 @@ jobs:
           python "$build\resign.py" $env:PAYLOAD $build
           # The first pass also reads the released files into the cache; the second is the one
           # to compare with this sidecars folder, which was copied in just before.
+          # The released passes put the released sidecars folder (moved aside by "Run the
+          # sidecars") back in place for as long as they take.
+          $sidecars = Join-Path $env:PAYLOAD 'sidecars'
+          $released = Join-Path $env:PAYLOAD '..\sidecars'
+          $staged = Join-Path $env:PAYLOAD '..\sidecars-staged'
           foreach ($pass in 'released sidecars, first pass', 'released sidecars', 'this sidecars folder') {
             "== $pass"
             if ($pass -eq 'this sidecars folder') {
               & "$build\time_payload_check.exe" $env:PAYLOAD "$build\manifest.json" "$build\manifest.sig"
-            } else {
+              continue
+            }
+            Move-Item -LiteralPath $sidecars -Destination $staged
+            Move-Item -LiteralPath $released -Destination $sidecars
+            try {
               & "$build\time_payload_check.exe" $env:PAYLOAD "$env:PAYLOAD\payload-manifest.v1.json" "$env:PAYLOAD\payload-manifest.v1.sig"
+            } finally {
+              Move-Item -LiteralPath $sidecars -Destination $released
+              Move-Item -LiteralPath $staged -Destination $sidecars
             }
           }
 
