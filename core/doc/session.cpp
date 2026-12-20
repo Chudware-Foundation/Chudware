@@ -68,6 +68,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepTools.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <BndLib_AddSurface.hxx>
@@ -21366,7 +21367,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                          const std::vector<std::string>& component_ids = {},
                          bool include_overlap_mesh = true, bool classify_threshold = false,
                          InterferenceSweepCache* sweep_cache = nullptr,
-                         const InterferenceBooleanOverrides* overrides = nullptr) {
+                         const InterferenceBooleanOverrides* overrides = nullptr,
+                         std::vector<TopoDS_Shape>* overlap_shapes = nullptr) {
     const std::size_t n = members.size();
     // The cache is deliberately confined to motion's fixed, scalar threshold request.
     if (!classify_threshold || include_overlap_mesh || sweep_cache == nullptr ||
@@ -21515,8 +21517,10 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                     json reused = cached->result;
                     reused.update(pair);
                     reused["reused"] = true;
-                    if (cached->kind == InterferenceSweepCache::Kind::interference)
+                    if (cached->kind == InterferenceSweepCache::Kind::interference) {
                         interferences.push_back(std::move(reused));
+                        if (overlap_shapes) overlap_shapes->emplace_back();
+                    }
                     else if (cached->kind == InterferenceSweepCache::Kind::contact)
                         contacts.push_back(std::move(reused));
                     else
@@ -21690,6 +21694,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                     pair["overlap_centroid"] = json::array({centre.X(), centre.Y(), centre.Z()});
                 if (include_overlap_mesh) pair["overlap_mesh"] = eval_overlap_mesh(common_shape);
                 interferences.push_back(std::move(pair));
+                if (overlap_shapes) overlap_shapes->push_back(common_shape);
             } else if (classify_threshold &&
                        (min_clearance_mm <= 0.0 || gap_lb > min_clearance_mm + kClearanceTol) &&
                        (!include_coincident || gap_lb > kCoincidentTol)) {
@@ -22002,6 +22007,67 @@ json doc_eval_envelope_clearance(const std::string& doc_id, const json& params) 
 //                    s.is_assembly branch — without it an assembly always reported "no interference"
 //                    because compile_document(asm).shapes is empty.
 // `params` (B4): see the interference_report doc comment for include_coincident/min_clearance_mm.
+namespace {
+
+// A point inside `face` (not on its boundary), from a few UV samples; false if none is.
+bool interference_face_point(const TopoDS_Face& face, gp_Pnt& out) {
+    try {
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        if (!std::isfinite(u0) || !std::isfinite(u1) || !std::isfinite(v0) || !std::isfinite(v1))
+            return false;
+        BRepAdaptor_Surface surface(face);
+        static constexpr double kFractions[] = {0.5, 0.25, 0.75, 0.1, 0.9};
+        for (double fu : kFractions)
+            for (double fv : kFractions) {
+                const gp_Pnt2d uv(u0 + fu * (u1 - u0), v0 + fv * (v1 - v0));
+                BRepClass_FaceClassifier classifier(face, uv, Precision::Confusion());
+                if (classifier.State() != TopAbs_IN) continue;
+                out = surface.Value(uv.X(), uv.Y());
+                return true;
+            }
+    } catch (const Standard_Failure&) {
+    }
+    return false;
+}
+
+// 1-based TopExp indices of the faces of `member` that the overlap `common` lies on: each
+// face of the common solid is part of a face of one operand (or both, where they touch).
+std::set<int> interference_bounding_faces(const TopoDS_Shape& member, const TopoDS_Shape& common) {
+    std::set<int> found;
+    if (member.IsNull() || common.IsNull()) return found;
+    try {
+        Bnd_Box overlap_box;
+        BRepBndLib::Add(common, overlap_box);
+        overlap_box.Enlarge(1e-3);
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(member, TopAbs_FACE, faces);
+        std::vector<std::pair<int, Bnd_Box>> near;
+        for (int k = 1; k <= faces.Extent(); ++k) {
+            Bnd_Box box;
+            BRepBndLib::Add(faces.FindKey(k), box);
+            box.Enlarge(1e-3);
+            if (!box.IsOut(overlap_box)) near.emplace_back(k, box);
+        }
+        TopTools_IndexedMapOfShape common_faces;
+        TopExp::MapShapes(common, TopAbs_FACE, common_faces);
+        for (int c = 1; c <= common_faces.Extent(); ++c) {
+            gp_Pnt point;
+            if (!interference_face_point(TopoDS::Face(common_faces.FindKey(c)), point)) continue;
+            const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(point);
+            for (const auto& [k, box] : near) {
+                if (found.count(k) || box.IsOut(point)) continue;
+                BRepExtrema_DistShapeShape distance(vertex, faces.FindKey(k));
+                if (distance.IsDone() && distance.Value() <= 1e-4) found.insert(k);
+            }
+        }
+    } catch (const Standard_Failure&) {
+    }
+    return found;
+}
+
+}  // namespace
+
 json doc_eval_interference(const std::string& doc_id, const json& params) {
     DocLock lk;
     Session& s = require_session(doc_id);
@@ -22016,6 +22082,9 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
 
     std::vector<std::pair<std::string, TopoDS_Shape>> members;
     std::vector<std::string> component_ids;
+    // Per member: its index in asm_result->bodies or the compile's shapes (npos: none).
+    constexpr std::size_t kNoSource = static_cast<std::size_t>(-1);
+    std::vector<std::size_t> sources;
     json source_failures = json::array();
     if (s.is_assembly()) {
         ensure_assembly_current(s);
@@ -22031,6 +22100,7 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
                 }
                 members.emplace_back(body.name, eval_interference_member_shape(world));
                 component_ids.push_back(body.component_id);
+                sources.push_back(static_cast<std::size_t>(&body - ares->bodies.data()));
             }
             for (const auto& status : ares->component_status) {
                 if (status.ok) continue;
@@ -22044,6 +22114,7 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
                     component_ids.end()) {
                     members.emplace_back(name, TopoDS_Shape());
                     component_ids.push_back(status.id);
+                    sources.push_back(kNoSource);
                 }
             }
             for (const auto& status : ares->feature_status)
@@ -22057,6 +22128,7 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
             const std::string id = "b" + std::to_string(i + 1);
             members.emplace_back(id, eval_interference_member_shape(r.shapes[i]));
             component_ids.push_back(id);
+            sources.push_back(i);
         }
         for (const auto& status : r.statuses)
             if (!status.ok)
@@ -22095,14 +22167,17 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
             scope["requested_members"] = requested;
             std::vector<std::pair<std::string, TopoDS_Shape>> filtered;
             std::vector<std::string> filtered_ids;
+            std::vector<std::size_t> filtered_sources;
             filtered.reserve(members.size());
             for (std::size_t i = 0; i < members.size(); ++i) {
                 if (!keep.count(members[i].first)) continue;
                 filtered.push_back(std::move(members[i]));
                 filtered_ids.push_back(std::move(component_ids[i]));
+                filtered_sources.push_back(sources[i]);
             }
             members.swap(filtered);
             component_ids.swap(filtered_ids);
+            sources.swap(filtered_sources);
             json filtered_failures = json::array();
             for (auto& failure : source_failures)
                 if (!failure.contains("name") || keep.count(failure["name"].get<std::string>()))
@@ -22142,9 +22217,74 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
     const bool include_overlap_mesh = !params.contains("include_overlap_mesh") ||
                                       !params["include_overlap_mesh"].is_boolean() ||
                                       params["include_overlap_mesh"].get<bool>();
+    std::vector<TopoDS_Shape> overlap_shapes;
     json report = interference_report(members, include_coincident, min_clearance_mm, quick,
                                       component_ids, include_overlap_mesh,
-                                      clearance_mode == "threshold");
+                                      clearance_mode == "threshold", nullptr, nullptr,
+                                      &overlap_shapes);
+    // The features on each side whose faces bound each overlap, so a clash names the two
+    // bosses to move. Interfering pairs only; a member without owners (an imported body,
+    // a non-native component) has no list.
+    if (report.contains("interferences") && report["interferences"].is_array() &&
+        report["interferences"].size() == overlap_shapes.size()) {
+        std::map<std::string, std::size_t> by_name;
+        for (std::size_t i = 0; i < members.size(); ++i)
+            if (!by_name.emplace(members[i].first, i).second) by_name[members[i].first] = kNoSource;
+        std::map<std::pair<int, int>, std::string> part_owner;  // (body ordinal, face) -> feature
+        const CompileResult* part = s.is_assembly() ? nullptr : &ensure_compiled(s);
+        if (part && part->owner_map.is_object())
+            for (auto it = part->owner_map.begin(); it != part->owner_map.end(); ++it) {
+                if (!it.value().is_object() || !it.value().contains("faces") ||
+                    !it.value()["faces"].is_array()) continue;
+                for (const json& f : it.value()["faces"])
+                    if (f.is_array() && f.size() == 2 && f[0].is_number_integer() &&
+                        f[1].is_number_integer())
+                        part_owner[{f[0].get<int>(), f[1].get<int>()}] = it.key();
+            }
+        const AssemblyResult* ares = s.is_assembly() ? s.asm_result.get() : nullptr;
+        const std::string base_dir = ares ? component_source_base(s) : std::string();
+        auto owners_of = [&](const std::string& name, const TopoDS_Shape& common) {
+            json ids = json::array();
+            const auto found = by_name.find(name);
+            if (found == by_name.end() || found->second == kNoSource) return ids;
+            const std::size_t src = sources[found->second];
+            if (src == kNoSource) return ids;
+            TopoDS_Shape shape;
+            if (part && src < part->shapes.size()) {
+                shape = part->shapes[src];
+            } else if (ares && src < ares->bodies.size()) {
+                try {
+                    shape = placed_world_shape(ares->bodies[src], std::nullopt);
+                } catch (const Standard_Failure&) {
+                    return ids;
+                }
+            }
+            std::set<std::string> features;
+            for (int face : interference_bounding_faces(shape, common)) {
+                std::string owner;
+                if (part) {
+                    const auto it = part_owner.find({static_cast<int>(src) + 1, face});
+                    if (it != part_owner.end()) owner = it->second;
+                } else {
+                    owner = component_pick_owner(s.doc, base_dir, ares->bodies[src], "face", face);
+                }
+                owner = owner.substr(0, owner.find('#'));  // a split piece -> its feature
+                if (!owner.empty()) features.insert(owner);
+            }
+            for (const std::string& f : features) ids.push_back(f);
+            return ids;
+        };
+        json& rows = report["interferences"];
+        for (std::size_t k = 0; k < rows.size(); ++k) {
+            json& row = rows[k];
+            if (overlap_shapes[k].IsNull() || !row.is_object() || !row.contains("a") ||
+                !row.contains("b") || !row["a"].is_string() || !row["b"].is_string()) continue;
+            json a = owners_of(row["a"].get<std::string>(), overlap_shapes[k]);
+            json b = owners_of(row["b"].get<std::string>(), overlap_shapes[k]);
+            if (!a.empty()) row["a_features"] = std::move(a);
+            if (!b.empty()) row["b_features"] = std::move(b);
+        }
+    }
     report["scope"] = std::move(scope);
     if (!source_failures.empty()) {
         report["ok"] = false;

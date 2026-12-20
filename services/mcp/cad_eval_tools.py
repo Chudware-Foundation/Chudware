@@ -2332,7 +2332,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         include_coincident= as coincident= / include_contacts= (echoed in `interpreted`).
 
         Returns {ok, clear, complete, clearance_mode, summary, pairs_checked, pairs_total,
-        parts:[{name,bbox,volume}], interferences:[{a,b,volume,overlap_bbox,overlap_centroid}] (where, world mm), clearances, contacts,
+        parts:[{name,bbox,volume}], interferences:[{a,b,volume,overlap_bbox,overlap_centroid,a_features,b_features}] (where, world mm; the owner feature ids bounding the overlap on each side), clearances, contacts,
         clearance_violations, clearances_total, parts_total}.
         Pairs resolved with a fuzzy Boolean fallback have method="fallback_fuzzy_common",
         "fallback_fuzzy_cut", or "fallback_fuzzy_common_and_cut", approximate=true and
