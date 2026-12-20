@@ -192,9 +192,26 @@ jobs:
             -r requirements.txt -r packaging/requirements-release.txt
           echo "CHUDWARE_RELEASE_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
 
+      # The container starts empty, so its compiler cache lives in the runner's temp
+      # directory, which the owner's runner keeps between jobs (a GitHub machine starts
+      # it empty). CMake compiles through ccache when it is installed
+      # (core/cmake/Ccache.cmake). The version reaches only chudware_version.h, so a new
+      # tag recompiles just the files that include it; LTO's link still runs in full.
+      - name: Keep the compiler cache between releases
+        run: |
+          {
+            echo "CCACHE_DIR=${RUNNER_TEMP}/ccache"
+            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
+            echo "CCACHE_NOHASHDIR=true"
+            # Every run installs the compiler afresh, so its mtime says nothing.
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_MAXSIZE=12G"
+          } >> "$GITHUB_ENV"
+
       - name: Build core and host at the release version
         run: |
           set -euo pipefail
+          ccache --zero-stats >/dev/null
           protected_assets="${HOST_BUILD_DIR}/generated/protected-assets"
           "${CHUDWARE_RELEASE_PYTHON}" packaging/embed_protected_assets.py --source-root . --output-dir "${protected_assets}"
           release_flags=(
@@ -212,6 +229,7 @@ jobs:
 
           grep -Fq "\"${RELEASE_VERSION}\"" "${HOST_BUILD_DIR}/generated/api/chudware_version.h" || {
             echo "::error::generated version header does not contain ${RELEASE_VERSION}"; exit 1; }
+          ccache --show-stats
 
       - name: Run the core and host test suites
         run: |
@@ -529,18 +547,46 @@ jobs:
           "CHUDWARE_SIGN_IDENTITY=$subject" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      # On a GitHub machine every build starts from nothing. The Windows gate saves its
-      # compiler cache on master; objects whose preprocessed source and flags match (the
-      # dependencies, and every file the release definitions do not reach) come from it.
-      # CMake finds ccache on PATH (core/cmake/Ccache.cmake).
+      # CMake compiles through ccache when it is on PATH (core/cmake/Ccache.cmake). On a
+      # GitHub machine every build starts from nothing, so it restores the Windows gate's
+      # cache, saved on master: the dependencies, and every file the release definitions
+      # do not reach, come from it. The owner's machines keep their own cache in the
+      # runner account's profile, which outlives the job, and their release builds with
+      # LTO (/GL objects cache like any other). Their account is no administrator, so
+      # ccache comes from its own release, pinned here, instead of Chocolatey.
       - name: Install ccache
-        if: env.HOSTED_RUNNER == 'true'
+        env:
+          CCACHE_VERSION: 4.14.4
+          CCACHE_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
         run: |
-          choco install ccache --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "CCACHE_DIR=$env:RUNNER_TEMP\ccache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:HOSTED_RUNNER -eq 'true') {
+            choco install ccache --yes --no-progress
+            $cache = Join-Path $env:RUNNER_TEMP 'ccache'
+            $size = '4G'
+          } else {
+            $root = Join-Path $env:LOCALAPPDATA 'Chudware-CI'
+            $tool = Join-Path $root "ccache-$env:CCACHE_VERSION"
+            if (-not (Test-Path -LiteralPath (Join-Path $tool 'ccache.exe') -PathType Leaf)) {
+              $zip = Join-Path $env:RUNNER_TEMP "ccache-$env:CCACHE_VERSION.zip"
+              curl.exe -fsSL --retry 3 -o $zip "https://github.com/ccache/ccache/releases/download/v$env:CCACHE_VERSION/ccache-$env:CCACHE_VERSION-windows-x86_64.zip"
+              if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $env:CCACHE_SHA256) { throw "ccache $env:CCACHE_VERSION does not match its pinned SHA-256" }
+              $unpacked = Join-Path $env:RUNNER_TEMP "ccache-$env:CCACHE_VERSION"
+              if (Test-Path -LiteralPath $unpacked) { Remove-Item -LiteralPath $unpacked -Recurse -Force }
+              Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+              $exe = Get-ChildItem -LiteralPath $unpacked -Recurse -Filter ccache.exe | Select-Object -First 1
+              if (-not $exe) { throw "the ccache $env:CCACHE_VERSION archive holds no ccache.exe" }
+              New-Item -ItemType Directory -Force -Path $tool | Out-Null
+              Copy-Item -LiteralPath $exe.FullName -Destination $tool
+            }
+            $tool | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $cache = Join-Path $root 'ccache'
+            $size = '12G'
+          }
+          "CCACHE_DIR=$cache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CCACHE_BASEDIR=$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "CCACHE_COMPILERCHECK=content" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "CCACHE_MAXSIZE=4G" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CCACHE_MAXSIZE=$size" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Restore the gate's compiler cache
         if: env.HOSTED_RUNNER == 'true'
@@ -600,7 +646,6 @@ jobs:
           if (-not $header.Contains("`"$env:RELEASE_VERSION`"")) { throw "generated version header does not contain $env:RELEASE_VERSION" }
 
       - name: Compiler cache statistics
-        if: env.HOSTED_RUNNER == 'true'
         run: ccache --show-stats
 
       # Failing tests are reported, not fatal: the package is still built and checked,
