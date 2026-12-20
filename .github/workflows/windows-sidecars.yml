@@ -148,8 +148,8 @@ jobs:
           python packaging/smoke_sidecars.py --payload $env:PAYLOAD
 
       # What the installed-payload checks cost hostd and the GUI, with the released sidecars
-      # and with these: the released manifest, then the same rows with this sidecars folder
-      # in place of the two programs, signed with the developer test key.
+      # and with these: the released manifest, then its rows outside sidecars\ plus this
+      # sidecars folder, signed with the developer test key.
       - name: Time the payload checks
         if: always() && env.PAYLOAD != '' && inputs.sidecars != 'released'
         timeout-minutes: 15
@@ -179,8 +179,10 @@ jobs:
 
           root, out = Path(sys.argv[1]), Path(sys.argv[2])
           released = json.loads((root / pm.MANIFEST_NAME).read_bytes())
+          # The released sidecars folder's rows go: this one holds other files.
           kinds = {row["path"]: row["kind"] for row in released["files"]
-                   if row["path"] not in ("chudware-worker.exe", "chudware-mcp.exe")}
+                   if row["path"] not in ("chudware-worker.exe", "chudware-mcp.exe")
+                   and not row["path"].startswith("sidecars/")}
           kinds.update({path.relative_to(root).as_posix(): pm.default_kind(path.relative_to(root).as_posix())
                         for path in (root / "sidecars").rglob("*") if path.is_file()})
           rows = pm.snapshot_payload(root, kinds, kind_for_path=kinds.__getitem__)
