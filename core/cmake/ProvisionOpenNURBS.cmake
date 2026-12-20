@@ -94,15 +94,14 @@ if(NOT TARGET opennurbsStatic)
   # 3.5's floor, which CMake 4.x rejects outright. Relax the minimum for this subtree — set as
   # a normal variable before add_subdirectory so it propagates into the added scope only.
   set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-  # opennurbs precompiles opennurbs.h, and ccache only caches a compile that uses a
-  # precompiled header when told to ignore __DATE__/__TIME__ and macros defined inside it.
-  set(_on_launcher "${CMAKE_CXX_COMPILER_LAUNCHER}")
-  if(MSVC AND _on_launcher MATCHES "ccache(\\.exe)?$")
-    set(CMAKE_CXX_COMPILER_LAUNCHER "${_on_launcher};sloppiness=pch_defines,time_macros")
-  endif()
+  # opennurbs precompiles opennurbs.h. CMake's wrapper for it names opennurbs.h by its
+  # absolute path, so no other checkout's compiler cache could ever hit it, and ccache
+  # caches a compile using it only with sloppiness set. Compiled plainly, every
+  # file is cacheable in every checkout.
+  set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
   # opennurbs builds with /W4; do NOT let a parent -DWERROR turn its warnings fatal.
   add_subdirectory("${_on_dir}" "${CMAKE_BINARY_DIR}/opennurbs-build" EXCLUDE_FROM_ALL)
-  set(CMAKE_CXX_COMPILER_LAUNCHER "${_on_launcher}")
+  unset(CMAKE_DISABLE_PRECOMPILE_HEADERS)
 endif()
 
 # Match the dynamic CRT the rest of core + the libchudware DLL use, so opennurbs's
