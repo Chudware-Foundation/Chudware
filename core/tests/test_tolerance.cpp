@@ -4,7 +4,6 @@
 // every case in tests/data/tolerance.json was generated from the live oracle
 // (core/tests/data/gen_r4e6_fixtures.py) at the MCP-envelope level and must deep-
 // equal the C++ dispatch output exactly.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "util/source_paths.h"
 

@@ -1,7 +1,6 @@
 // Smoke-load every core/mate/corpus/*.json fixture through solve_mates_json.
 // Python parity is checked by the differential harness; here we only prove the C++
 // solver accepts the full fixture set without throwing and returns the expected schema.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "util/source_paths.h"
 

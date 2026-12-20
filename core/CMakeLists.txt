@@ -152,6 +152,11 @@ chudware_populate_pinned_git(spectra https://github.com/yixuan/spectra.git
 chudware_populate_pinned_git(doctest https://github.com/doctest/doctest.git
   ae7a13539fb71f270b87eb2e874fbac80bc8dda2)
 
+# Compile the doctest implementation once. Each test still links its own
+# executable, and tests with custom entry points keep their own main.
+add_library(chudware_doctest_main STATIC tests/doctest_main.cpp)
+target_include_directories(chudware_doctest_main PUBLIC ${doctest_SOURCE_DIR})
+
 # Only this small object should depend on the absolute checkout path. In
 # particular, ccache can make __FILE__ relative to the build directory, which
 # need not be the working directory when a test binary is run directly.
@@ -424,8 +429,7 @@ endif()
 
 # mega-28 E28: autorouter min-clearance (pad/track spacing) — pure JSON, OCCT-free.
 add_executable(test_autoroute tests/test_autoroute.cpp)
-target_include_directories(test_autoroute PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_autoroute PRIVATE chudware_ecad chudware_source_paths)
+target_link_libraries(test_autoroute PRIVATE chudware_ecad chudware_source_paths chudware_doctest_main)
 set_target_properties(test_autoroute PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME autoroute COMMAND test_autoroute)
@@ -469,8 +473,7 @@ if(MSVC)
 endif()
 
 add_executable(test_firmware tests/test_firmware.cpp)
-target_include_directories(test_firmware PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_firmware PRIVATE chudware_firmware chudware_source_paths)
+target_link_libraries(test_firmware PRIVATE chudware_firmware chudware_source_paths chudware_doctest_main)
 set_target_properties(test_firmware PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME firmware COMMAND test_firmware)
@@ -512,8 +515,7 @@ set_target_properties(test_kicad_import PROPERTIES
 add_test(NAME kicad_import COMMAND test_kicad_import)
 
 add_executable(test_kicad_roundtrip tests/test_kicad_roundtrip.cpp)
-target_include_directories(test_kicad_roundtrip PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_kicad_roundtrip PRIVATE chudware_ecad chudware_source_paths)
+target_link_libraries(test_kicad_roundtrip PRIVATE chudware_ecad chudware_source_paths chudware_doctest_main)
 set_target_properties(test_kicad_roundtrip PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME kicad_roundtrip COMMAND test_kicad_roundtrip)
@@ -578,8 +580,7 @@ target_include_directories(chudware_structural PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(chudware_structural PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json)
 
 add_executable(test_structural tests/test_structural.cpp)
-target_include_directories(test_structural PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_structural PRIVATE chudware_structural chudware_source_paths)
+target_link_libraries(test_structural PRIVATE chudware_structural chudware_source_paths chudware_doctest_main)
 set_target_properties(test_structural PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME structural COMMAND test_structural)
@@ -665,8 +666,7 @@ add_test(NAME spice_sweep COMMAND test_spice_sweep)
 add_executable(test_cam
   tests/test_cam.cpp
   tests/test_cam_library.cpp)
-target_include_directories(test_cam PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_cam PRIVATE chudware_cam chudware_source_paths)
+target_link_libraries(test_cam PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cam COMMAND test_cam)
@@ -1029,15 +1029,13 @@ target_include_directories(chudware_dfm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_dfm PUBLIC chudware_materials nlohmann_json::nlohmann_json)
 
 add_executable(test_tolerance tests/test_tolerance.cpp)
-target_include_directories(test_tolerance PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_tolerance PRIVATE chudware_tolerance chudware_source_paths)
+target_link_libraries(test_tolerance PRIVATE chudware_tolerance chudware_source_paths chudware_doctest_main)
 set_target_properties(test_tolerance PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME tolerance COMMAND test_tolerance)
 
 add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp)
-target_include_directories(test_mechanical PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_mechanical PRIVATE chudware_mechanical chudware_source_paths)
+target_link_libraries(test_mechanical PRIVATE chudware_mechanical chudware_source_paths chudware_doctest_main)
 set_target_properties(test_mechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME mechanical COMMAND test_mechanical)
@@ -1424,10 +1422,9 @@ if(CHUDWARE_WITH_OCCT)
       ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     add_executable(test_mesher_advanced tests/test_mesher_advanced.cpp)
-    target_include_directories(test_mesher_advanced PRIVATE
-      ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+    target_include_directories(test_mesher_advanced PRIVATE ${OpenCASCADE_INCLUDE_DIR})
     target_link_libraries(test_mesher_advanced PRIVATE
-      chudware_mesh chudware_geom_occt chudware_source_paths)
+      chudware_mesh chudware_geom_occt chudware_source_paths chudware_doctest_main)
     set_target_properties(test_mesher_advanced PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     # The bore contract's full-size success case needs the supernodal solver; scalar-LDLT
@@ -1576,11 +1573,9 @@ if(CHUDWARE_WITH_OCCT)
   # Same wiring as test_profile_extrude (chudware_geom_occt now carries TKBO/TKFillet).
   add_executable(test_ops
     tests/test_ops.cpp)
-  target_include_directories(test_ops PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
+  target_include_directories(test_ops PRIVATE ${OpenCASCADE_INCLUDE_DIR})
   target_link_libraries(test_ops PRIVATE
-    chudware_geom_occt chudware_sketch chudware_geom chudware_host_aicm_loader chudware_source_paths)
+    chudware_geom_occt chudware_sketch chudware_geom chudware_host_aicm_loader chudware_source_paths chudware_doctest_main)
   set_target_properties(test_ops PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME ops COMMAND test_ops)
@@ -1686,18 +1681,14 @@ if(CHUDWARE_WITH_OCCT)
     endif()
     if(NOT TARGET ${target})
       add_executable(${target})
-      target_include_directories(${target} PRIVATE
-        ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+      target_include_directories(${target} PRIVATE ${OpenCASCADE_INCLUDE_DIR})
       target_link_libraries(${target} PRIVATE
-        chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
+        chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_doctest_main)
       set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
       # Each case's name and time as it ends, written at once on Windows too, so a suite
       # killed at its timeout names the case after the last one listed.
-      target_sources(${target} PRIVATE tests/doc_test_unbuffered.cpp)
-      if(target STREQUAL "test_doc_suites")
-        target_sources(${target} PRIVATE tests/doc_test_main.cpp)
-      else()
-        target_compile_definitions(${target} PRIVATE DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN)
+      if(WIN32)
+        target_sources(${target} PRIVATE tests/doc_test_unbuffered.cpp)
       endif()
     endif()
     target_sources(${target} PRIVATE tests/test_${name}.cpp)
@@ -2543,8 +2534,7 @@ if(TARGET test_nsolve)
   # spot checks: peg-in-hole DOF, chain convergence, over-defined/redundant/suppressed).
   add_executable(test_mate_corpus
     tests/test_mate_corpus.cpp)
-  target_include_directories(test_mate_corpus PRIVATE ${doctest_SOURCE_DIR})
-  target_link_libraries(test_mate_corpus PRIVATE chudware_mate chudware_source_paths)
+  target_link_libraries(test_mate_corpus PRIVATE chudware_mate chudware_source_paths chudware_doctest_main)
   set_target_properties(test_mate_corpus PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME mate_corpus COMMAND test_mate_corpus)
@@ -2645,8 +2635,7 @@ set_target_properties(test_mfg_foundation PROPERTIES
 add_test(NAME test_mfg_foundation COMMAND test_mfg_foundation)
 
 add_executable(test_grbl_protocol tests/test_grbl_protocol.cpp)
-target_include_directories(test_grbl_protocol PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_grbl_protocol PRIVATE chudware_manufacturing chudware_source_paths)
+target_link_libraries(test_grbl_protocol PRIVATE chudware_manufacturing chudware_source_paths chudware_doctest_main)
 set_target_properties(test_grbl_protocol PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_grbl_protocol COMMAND test_grbl_protocol)
@@ -2670,7 +2659,7 @@ foreach(_mfg_test test_device_lane test_mfg_authorization test_twin test_print_m
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME ${_mfg_test} COMMAND ${_mfg_test})
 endforeach()
-target_link_libraries(test_device_lane PRIVATE chudware_manufacturing chudware_source_paths)
+target_link_libraries(test_device_lane PRIVATE chudware_manufacturing chudware_source_paths chudware_doctest_main)
 target_link_libraries(test_mfg_authorization PRIVATE chudware_manufacturing)
 target_link_libraries(test_twin PRIVATE chudware_twin chudware_source_paths)
 target_link_libraries(test_print_model PRIVATE chudware_print)
@@ -2680,8 +2669,7 @@ target_link_libraries(test_transport_net PRIVATE chudware_manufacturing)
 
 # Turning + laser/plasma/waterjet process models. Reads the checked-in fixtures directly.
 add_executable(test_cam_processes tests/test_cam_processes.cpp)
-target_include_directories(test_cam_processes PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_cam_processes PRIVATE chudware_cam chudware_source_paths)
+target_link_libraries(test_cam_processes PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam_processes PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cam_processes COMMAND test_cam_processes)

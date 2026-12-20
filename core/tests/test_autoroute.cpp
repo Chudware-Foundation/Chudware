@@ -1,6 +1,5 @@
 // mega-28 E28 — autorouter honours min clearance (no sub-clearance pad/track pairs).
 // Pure JSON, OCCT-free; links chudware_ecad only.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "ecad/autoroute.h"
 #include "ecad/drc.h"
 #include "ecad/schema.h"

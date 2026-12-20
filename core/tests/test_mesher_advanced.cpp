@@ -10,7 +10,6 @@
 // same mesh_step + fea_run_static path as the desktop application. Each has
 // flat, known fixture and load faces so boundary-condition sampling reliably
 // lands on mesh nodes.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "util/source_paths.h"
 

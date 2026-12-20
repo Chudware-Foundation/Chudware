@@ -14,7 +14,6 @@
 // Case 6 is the payoff: extrude a base block, CUT a through-hole, then FILLET the
 // outer vertical edges — three ops composing into one part with both the hole's
 // cylinder face and the fillet cylinder faces present in the final tessellation.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "util/source_paths.h"
 

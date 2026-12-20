@@ -3,7 +3,6 @@
 // worked examples, validation errors) plus a GOLDEN parity replay of
 // tests/data/mechanical.json (generated from the live oracle by
 // core/tests/data/gen_r4e6_fixtures.py at the MCP-envelope level).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "util/source_paths.h"
 

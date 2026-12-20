@@ -1,7 +1,6 @@
 // Unit tests for the CAM suite (chudware::cam). OCCT-free; links chudware_cam
 // (+ Clipper2 + miniz). Grows with each CAM wave: model serialization, geometry
 // (offset/boolean/pocket/raster), feeds, operation generators, post, sim.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "util/source_paths.h"
 

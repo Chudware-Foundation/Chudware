@@ -7,7 +7,6 @@
 // when the binary is absent — the missing-tool path IS the testable behavior
 // (graceful toolchain_not_found / tool_not_found degradation, contract §1/§5),
 // and when the tool IS present we skip the live leg instead of faking a pass.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "environment_test_support.h"
 #include "ecad/session.h"
 #include "firmware/bus_models.h"
