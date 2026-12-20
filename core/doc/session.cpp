@@ -21541,6 +21541,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             bool boundary_distance_safe = classify_threshold && gap_lb > 0.0;
             double overlap = 0.0;
             TopoDS_Shape common_shape;
+            gp_XYZ overlap_moment(0.0, 0.0, 0.0);  // volume-weighted centroid sum
             if (gap_lb <= 0.0) {
                 InterferenceFallbackBudget fallback;
                 if (overrides) fallback.seconds_left = overrides->retry_seconds;
@@ -21619,7 +21620,9 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                     for (const InterferenceSolid& piece : occupied) {
                         GProp_GProps props;
                         BRepGProp::VolumeProperties(piece.shape, props);
-                        overlap += std::abs(props.Mass());
+                        const double mass = std::abs(props.Mass());
+                        overlap += mass;
+                        overlap_moment += props.CentreOfMass().XYZ() * mass;
                     }
                     if (!std::isfinite(overlap)) {
                         fail("overlap_volume_nonfinite", phase);
@@ -21642,7 +21645,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                         if (!pair.contains("method")) pair["method"] = "clipped_common";
                         pair["clipped_common"] = true;
                     }
-                    if (include_overlap_mesh && overlap > INTERFERENCE_EPS) {
+                    if (overlap > INTERFERENCE_EPS) {
                         if (occupied.size() == 1) {
                             common_shape = occupied.front().shape;
                         } else {
@@ -21672,12 +21675,20 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             if (overlap > INTERFERENCE_EPS) {
                 pair["volume"] = overlap;
                 pair["overlap_volume_mm3"] = overlap;
-                if (include_overlap_mesh) {
+                // Remembered without the overlap's world location: motion reuses a pair at
+                // another pose of the same relative placement, where the location moves.
+                remember(InterferenceSweepCache::Kind::interference);
+                // Where the overlap is, so a clash list says which rods or bosses to move
+                // without the caller rebuilding both recipes (the hand assembly's 0.13 mm3
+                // ring/little metacarpal clash had only a volume).
+                if (!common_shape.IsNull()) {
                     json bbox = eval_overlap_bbox(common_shape);
                     if (bbox.size() == 2) pair["overlap_bbox"] = std::move(bbox);
-                    pair["overlap_mesh"] = eval_overlap_mesh(common_shape);
                 }
-                remember(InterferenceSweepCache::Kind::interference);
+                const gp_XYZ centre = overlap_moment / overlap;
+                if (std::isfinite(centre.X()) && std::isfinite(centre.Y()) && std::isfinite(centre.Z()))
+                    pair["overlap_centroid"] = json::array({centre.X(), centre.Y(), centre.Z()});
+                if (include_overlap_mesh) pair["overlap_mesh"] = eval_overlap_mesh(common_shape);
                 interferences.push_back(std::move(pair));
             } else if (classify_threshold &&
                        (min_clearance_mm <= 0.0 || gap_lb > min_clearance_mm + kClearanceTol) &&
