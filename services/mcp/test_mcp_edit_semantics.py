@@ -308,6 +308,21 @@ def test_bearing_bore_that_breaks_out_of_the_body_warns():
 
 
 @live
+def test_round_ends_of_a_primitive_slot_do_not_warn_as_open_bores():
+    # Two end cylinders and a narrower box between them: each end's wall covers about 254
+    # degrees and opens into the box, which is the slot, not a breakout.
+    doc = _housing("primitive_slot", 55)
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        _round_cut("SlotEndA", 5, 57, [40, 36, -1], "+z"),
+        _round_cut("SlotEndB", 5, 57, [60, 36, -1], "+z"),
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "SlotMid", "at": [50, 36, 27.5],
+            "params": {"length": 20, "width": 8, "height": 57, "mode": "cut"}}}]})
+    assert r["ok"] and "open_bores" not in (r.get("cut_warnings") or {}), r
+    _call("close_part", {"doc_id": doc, "discard": True})
+
+
+@live
 def test_sketched_bore_that_breaks_out_warns_and_a_rounded_slot_does_not():
     doc = _housing("open_bore_sketch", 55)
 
