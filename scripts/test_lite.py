@@ -39,7 +39,13 @@ WINDOWS = os.name == 'nt'
 # A developer checkout may keep an OCCT tree beside the gate's tree; a testbox slot
 # configures only core/build-linux (the same CHUDWARE_WITH_OCCT=ON engine). Native
 # Windows runs suites against the windows-occt preset tree and the CI host tree.
-CORE_TREES = ('build/windows-occt',) if WINDOWS else ('core/build-occt-linux', 'core/build-linux')
+if WINDOWS:
+    CORE_TREES = ('build/windows-occt',)
+elif os.environ.get('CHUDWARE_TESTBOX') == '1':
+    # A custom command or an older slot can leave a second, stale tree behind.
+    CORE_TREES = ('core/build-linux',)
+else:
+    CORE_TREES = ('core/build-occt-linux', 'core/build-linux')
 HOST_TREE = 'host/build-windows' if WINDOWS else 'host/build-linux'
 RUNTIME_TARGETS = ('chudware', 'chudware-hostd', 'chudware-shape-build-worker')
 
@@ -347,7 +353,7 @@ def configured(root: Path, build_dir: str) -> bool:
 
 
 def python_runtime_tree(root: Path) -> str:
-    for build_dir in CORE_TREES if WINDOWS else ('core/build-linux', 'core/build-occt-linux'):
+    for build_dir in reversed(CORE_TREES):
         if configured(root, build_dir):
             return build_dir
     raise ValueError('Python tests need a configured core Ninja tree for libchudware and chudware-hostd')
@@ -479,6 +485,20 @@ def running_runtime_users(root: Path, build_dir: str, proc: Path = Path('/proc')
 
 def has_xdist() -> bool:
     return importlib.util.find_spec('xdist') is not None
+
+
+def ninja_environment(env: dict[str, str]) -> dict[str, str]:
+    # A fresh test HOME/XDG_CACHE_HOME would otherwise throw away the default
+    # compiler cache on every run. Query ccache with the caller's environment
+    # and expose its directory only to the build, never to sandboxed tests.
+    if 'CCACHE_DIR' in env:
+        return env
+    try:
+        cache = subprocess.check_output(['ccache', '--get-config', 'cache_dir'],
+                                        stderr=subprocess.DEVNULL, text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return env
+    return {**env, 'CCACHE_DIR': cache} if cache else env
 
 
 def parallel_jobs() -> int:
@@ -794,9 +814,13 @@ def main(argv: list[str] | None = None) -> int:
             value = Path(sandbox) / directory
             value.mkdir(exist_ok=True)
             env[key] = str(value)
+        # Standalone CTest otherwise runs serially. Allow one process per
+        # four CPUs for the threaded native tests. Testbox sets its own limit.
+        env.setdefault('CTEST_PARALLEL_LEVEL', str(max(1, parallel_jobs() // 4)))
         env.setdefault('OMP_NUM_THREADS', '4')
         env.setdefault('OPENBLAS_NUM_THREADS', '1')
         env.setdefault('MKL_NUM_THREADS', '1')
+        build_env = ninja_environment(env) if any(cmd[0] == 'ninja' for _, cmd, _ in stages) else env
         for label, command, test in stages:
             remaining = None if selection.suites else args.budget - (time.monotonic() - started)
             reason = ''
@@ -824,7 +848,8 @@ def main(argv: list[str] | None = None) -> int:
                 incomplete = True
                 continue
             print(f'Running {label}...', flush=True)
-            result, elapsed, output = run_command(command, ROOT, env, remaining, test is not None)
+            command_env = build_env if command[0] == 'ninja' else env
+            result, elapsed, output = run_command(command, ROOT, command_env, remaining, test is not None)
             records.append((label, result, elapsed, ''))
             if result not in {'PASS', 'NO TESTS'}:
                 failed = True
