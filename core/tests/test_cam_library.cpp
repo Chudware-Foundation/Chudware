@@ -22,7 +22,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
-std::string fixture(const std::string& rel) { return chudware::source::path("testdata/fixtures/mfg/tool_library/" + rel); }
+std::string fixture(const std::string& rel) {
+    return chudware::source::path("testdata/fixtures/mfg/tool_library/" + rel);
+}
 
 std::string slurp(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);

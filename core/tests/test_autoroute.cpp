@@ -152,7 +152,7 @@ double thread_cpu_s() {
 // layers, GND pours on both. One capacitor that sat on three other parts was moved aside.
 json led_board() {
     std::ifstream f(chudware::source::path("core/tests/data/autoroute_led_board.json"));
-    REQUIRE_MESSAGE(f.good(), "autoroute_led_board.json not found at CHUDWARE_TEST_DATA_DIR");
+    REQUIRE_MESSAGE(f.good(), "autoroute_led_board.json not found in core/tests/data");
     std::stringstream ss;
     ss << f.rdbuf();
     return json::parse(ss.str());

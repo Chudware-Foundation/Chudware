@@ -16,10 +16,12 @@ project(chudware_core VERSION ${CHUDWARE_VERSION_MAJOR}.${CHUDWARE_VERSION_MINOR
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/Ccache.cmake)
 include(cmake/CompilePools.cmake)
+# Large native sources measured at roughly 1-3 GiB per compiler on GCC -O3.
 chudware_limit_heavy_compiles(
-  doc/session.cpp doc/document.cpp tests/test_document.cpp
-  solver/nsolve.cpp mate/mate.cpp sim/fea_static.cpp sim/fea_run.cpp sim/spice.cpp
-  api/libchudware.cpp tests/test_appearance.cpp tests/test_cam.cpp)
+  doc/session.cpp doc/document.cpp api/libchudware.cpp
+  solver/nsolve.cpp mate/mate.cpp sketch/sketch.cpp
+  sim/fea_static.cpp sim/fea_modal.cpp sim/fea_run.cpp
+  tests/test_document.cpp tests/test_topopt_model.cpp)
 include(cmake/EmbedFirmwareBuses.cmake)
 
 # The new pure-C++ engine (libchudware). Wave 1 = the constraint solver core; later
@@ -2543,7 +2545,10 @@ if(TARGET test_nsolve)
   target_link_libraries(test_mate_corpus PRIVATE chudware_mate chudware_source_paths chudware_doctest_main)
   set_target_properties(test_mate_corpus PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME mate_corpus COMMAND test_mate_corpus)
+  # Run outside the compilation directory to catch fixture lookups that
+  # assume __FILE__ is absolute when ccache has made it relative.
+  add_test(NAME mate_corpus COMMAND test_mate_corpus
+    WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_mate_corpus>")
 
   # Release cross-platform parity corpus: compile the same 12 canonical documents on every
   # native architecture, then emit a JSON dump for scripts/platform_parity.py. The target
