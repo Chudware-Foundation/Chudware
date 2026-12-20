@@ -916,6 +916,34 @@ TEST_CASE("repeat save uses only matching build members of the current part") {
     CHECK(doc_close(reopened_id));
 }
 
+// A 504-feature palm saved 105 MB of checkpoints into a 121 MB file, over GitHub's file limit.
+// doc_save(cache="result") leaves them out, and the choice holds for the next save.
+TEST_CASE("doc_save cache policy leaves the rebuild caches out and the part reopens") {
+    using namespace chudware::doc;
+    const std::string id = make_three_box_part();
+    AppearanceFiles files(id);
+    const auto path = files.dir / "lean.step+";
+    doc_save(id, path.string(), false, false, false, nullptr, {}, "result");
+    auto members = zip_members(path);
+    CHECK(members.count("cache.ckpt") == 0);
+    CHECK(members.count("geometry.step") == 1);
+    CHECK(members.count("cache.aicm") == 1);
+    doc_save(id, path.string());  // no cache given: the part keeps its choice
+    CHECK(zip_members(path).count("cache.ckpt") == 0);
+    doc_save(id, path.string(), false, false, false, nullptr, {}, "none");
+    members = zip_members(path);
+    CHECK(members.count("cache.ckpt") == 0);
+    CHECK(members.count("cache.aicm") == 0);
+    CHECK_THROWS(doc_save(id, path.string(), false, false, false, nullptr, {}, "some"));
+    doc_close(id);
+    const std::string reopened = doc_open(path.string()).at("doc_id");
+    CHECK(doc_tree(reopened).at("tree").at("features").size() == 3);
+    CHECK(doc_apply_ops(reopened, -1, json::array(), false).value("volume", 0.0) ==
+          Approx(kThreeBoxVolume));
+    doc_save(reopened, path.string(), false, false, false, nullptr, {}, "full");
+    CHECK(zip_members(path).count("cache.ckpt") == 1);
+}
+
 TEST_CASE("fillet correction is one undoable literal edit with matching saved geometry") {
     using namespace chudware::doc;
     const std::string id = make_box_doc();

@@ -2694,7 +2694,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                  params.value("force", false),
                                                  params.value("overwrite_changed", false),
                                                  params.value("expected_disk_stamp", json(nullptr)),
-                                                 params.value("project_dir", std::string())),
+                                                 params.value("project_dir", std::string()),
+                                                 params.value("cache", std::string())),
                             out_json, 0);
             if (m == "doc_open")
                 return emit(chudware::doc::doc_open(params.value("path", std::string()),
