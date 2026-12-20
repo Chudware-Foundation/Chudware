@@ -679,3 +679,26 @@ same way.
   the algorithm the Linux builds already used), no longer `std::hash`, which differs between
   standard libraries. Linux-written sids are unchanged. A saved face finish whose sid no
   build computes still applies when the rest of its selector matches exactly one face.
+
+## 45. Another machine's cache is kept locally, not re-signed into the file (2026-12-19)
+
+Supersedes §19's "writes fresh authenticated state into the unchanged source file" for a
+file whose cache another key signed, and the matching component update of §27. Opening a
+shared file no longer modifies it: a project kept in git or on a file share shows no change
+after a teammate opens it, whatever their OS.
+
+- When a build-state write-back (§17, §19 verification, §28 component write-back) finds that
+  the file's current `cache.provenance` is a well-formed envelope signed by another key for
+  this same document (`doc_hash`) and engine, the file is left as it is and the report says
+  `{written: false, reason: "kept_locally"}`. The rebuilt `cache.json/.aicm/.brep/.ckpt`,
+  signed with the local key, are stored under the provenance state directory in
+  `cache-local/<id>/`, where `<id>` is the local-key MAC of that file's signed manifest.
+- Later reads of the file (`stepplus_open`, component reads) whose provenance is still that
+  foreign manifest use the local members in place of the file's, so the open reports
+  `cache_trust: "verified"` and runs no background verification. A changed file (new
+  members, document or engine) has another manifest and is verified again.
+- The local store keeps the 64 most recently used builds and at most 2 GiB; the oldest go
+  first. A missing or evicted build only means one more background verification.
+- Trust is unchanged: the file's own foreign members are never trusted, and only members this
+  machine built and signed are. A file with no cache, an unsigned one, or one signed with the
+  local key is written back as before; a save always writes the file.

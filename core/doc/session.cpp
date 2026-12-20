@@ -26953,7 +26953,8 @@ CompileResult compile_component_with_build_state(const std::string& path, const 
                 }
                 if (report.value("written", false))
                     acknowledge_cache_writeback(path, stamp, part->file_stamp);
-                else if (report.value("reason", std::string()) != "file_changed")
+                else if (const std::string why = report.value("reason", std::string());
+                         why != "file_changed" && why != "kept_locally")
                     std::fprintf(stderr, "component build-state writeback failed for %s: %s\n",
                                  path.c_str(), report.dump().c_str());
             } catch (const std::exception& e) {
