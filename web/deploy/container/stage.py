@@ -115,7 +115,7 @@ def stage_payload(root: Path, build: Path, output: Path) -> None:
     # BLAS configuration, license texts or package/source identification. Include
     # the interpreter in this closure; both image stages use Fedora 44.
     seeds = [binary / "chudware-hostd", binary / "chudware-shape-build-worker",
-             binary / "polymesh", Path("/usr/bin/python3.13")]
+             binary / "polymesh", Path("/usr/bin/python3.14")]
     seeds.extend(binary.glob("*.so*"))
     packages = dependency_packages(seeds, binary, root)
     (output / "runtime-packages.txt").write_text("\n".join(sorted(packages)) + "\n")
