@@ -118,6 +118,13 @@ TEST_CASE("stored references parse the same whichever OS wrote them") {
     CHECK(r.parts == std::vector<std::string>{"proj", "a.step+"});
     r = chudware::util::parseStoredRef("/home/me/proj/a.step+");
     CHECK(r.kind == StoredRef::Kind::RootedNoDrive);
+    // A drive-relative path names no fixed folder on any OS.
+    r = chudware::util::parseStoredRef("c:parts\\a.step+");
+    CHECK(r.kind == StoredRef::Kind::DriveRelative);
+    CHECK(r.root == "C:");
+    CHECK(r.parts == std::vector<std::string>{"parts", "a.step+"});
+    CHECK(chudware::util::parseStoredRef("C:").kind == StoredRef::Kind::DriveRelative);
+    CHECK(chudware::util::resolveStoredRef("C:a.step+", fs::temp_directory_path()).path.empty());
     CHECK(chudware::util::parseStoredRef("").kind == StoredRef::Kind::Empty);
     CHECK(chudware::util::parseStoredRef("./").kind == StoredRef::Kind::Empty);
 }

@@ -8,7 +8,8 @@
 // Read form: whatever any OS wrote. Both '/' and '\' separate folders, so "..\parts\a.step+"
 // saved on Windows means the same thing on Linux. "C:\...", "\\server\share\..." and
 // "/home/..." are recognised as absolute on every OS, and only used as they are where they
-// mean something. A missing target is then looked for, in this order:
+// mean something. A drive-relative "C:a.step+" names no fixed place on any OS and is never
+// resolved. A missing target is then looked for, in this order:
 //   1. the stored path as written (relative to the base folder);
 //   2. the same path matched without regard to letter case, on a case-sensitive disk
 //      (not on Windows, whose own lookup already ignores letter case);
@@ -32,9 +33,9 @@
 namespace chudware::util {
 
 struct StoredRef {
-    enum class Kind { Empty, Relative, RootedNoDrive, Drive, Unc };
+    enum class Kind { Empty, Relative, RootedNoDrive, Drive, Unc, DriveRelative };
     Kind kind = Kind::Empty;
-    std::string root;                // "C:" for Drive, "server/share" for Unc
+    std::string root;                // "C:" for Drive and DriveRelative, "server/share" for Unc
     std::vector<std::string> parts;  // folders and file name, "." dropped, ".." kept
 };
 
@@ -55,12 +56,19 @@ inline StoredRef parseStoredRef(const std::string& text) {
     if (!cur.empty()) pieces.push_back(std::move(cur));
     std::size_t first = 0;
     const bool lead_sep = sep(text[0]);
-    if (text.size() >= 2 && sep(text[0]) && sep(text[1]) && pieces.size() >= 2) {
+    const bool drive_letter =
+        !lead_sep && text.size() >= 2 && text[1] == ':' && std::isalpha(static_cast<unsigned char>(text[0]));
+    if (drive_letter && (text.size() == 2 || !sep(text[2]))) {
+        // "C:a.step+": relative to whatever folder drive C: was in when it was written.
+        ref.kind = StoredRef::Kind::DriveRelative;
+        ref.root = std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])))) + ":";
+        pieces[0].erase(0, 2);
+        if (pieces[0].empty()) first = 1;
+    } else if (text.size() >= 2 && sep(text[0]) && sep(text[1]) && pieces.size() >= 2) {
         ref.kind = StoredRef::Kind::Unc;
         ref.root = pieces[0] + "/" + pieces[1];
         first = 2;
-    } else if (!lead_sep && !pieces.empty() && pieces[0].size() == 2 && pieces[0][1] == ':' &&
-               std::isalpha(static_cast<unsigned char>(pieces[0][0]))) {
+    } else if (drive_letter) {
         ref.kind = StoredRef::Kind::Drive;
         ref.root = std::string(1, static_cast<char>(std::toupper(
                                       static_cast<unsigned char>(pieces[0][0])))) + ":";
@@ -78,12 +86,13 @@ inline StoredRef parseStoredRef(const std::string& text) {
 
 // The stored reference as a path on this OS: relative ones joined to `base`. Empty when it
 // is an absolute path that means nothing here (a drive or share path on Linux or macOS, a
-// drive-less root path on Windows), or a relative one with no base.
+// drive-less root path on Windows), a drive-relative one, or a relative one with no base.
 inline std::filesystem::path storedRefHere(const StoredRef& ref, const std::filesystem::path& base) {
     namespace fs = std::filesystem;
     fs::path out;
     switch (ref.kind) {
-    case StoredRef::Kind::Empty: return {};
+    case StoredRef::Kind::Empty:
+    case StoredRef::Kind::DriveRelative: return {};
     case StoredRef::Kind::Relative:
         if (base.empty()) return {};
         out = base;
@@ -197,6 +206,7 @@ inline std::filesystem::path relocateComponentRef(const std::string& stored,
     namespace fs = std::filesystem;
     if (baseDir.empty()) return {};
     StoredRef ref = parseStoredRef(stored);
+    if (ref.kind == StoredRef::Kind::DriveRelative) return {};
     // "../parts/a.step+": the climbing steps say where the file was, not what it is.
     std::vector<std::string> parts;
     for (const auto& p : ref.parts) if (p != "..") parts.push_back(p);
@@ -230,6 +240,7 @@ inline ResolvedRef resolveStoredRef(const std::string& stored, const std::filesy
     namespace fs = std::filesystem;
     ResolvedRef out;
     const StoredRef ref = parseStoredRef(stored);
+    if (ref.kind == StoredRef::Kind::DriveRelative) return out;
     out.path = storedRefHere(ref, base);
     if (!out.path.empty() && portable_ref_detail::isFile(out.path)) {
         out.found = true;
