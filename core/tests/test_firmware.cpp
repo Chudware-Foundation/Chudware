@@ -43,6 +43,7 @@
 
 #include <nlohmann/json.hpp>
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 using nlohmann::json;
 #ifndef _WIN32
@@ -66,11 +67,7 @@ struct EnvironmentGuard {
     }
 };
 
-#ifndef CHUDWARE_TEST_DATA
-#define CHUDWARE_TEST_DATA "tests/data/firmware"
-#endif
-
-const fs::path kData = fs::path(CHUDWARE_TEST_DATA);
+const fs::path kData = chudware::source::path("core/tests/data/firmware");
 
 json read_json(const fs::path& p) {
     std::ifstream in(p);

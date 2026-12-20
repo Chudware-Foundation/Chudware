@@ -3,6 +3,7 @@
 // (offset/boolean/pocket/raster), feeds, operation generators, post, sim.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <cmath>
 #include <cctype>
@@ -262,10 +263,9 @@ TEST_CASE("feeds: merge_cam overwrites only the feeds fields, preserves identity
     CHECK(db.material_ids().size() == before);
 }
 
-#ifdef CHUDWARE_TEST_REGISTRY
 TEST_CASE("feeds: registry cam fold-in reproduces the in-code table byte-identically") {
-    std::ifstream fh(CHUDWARE_TEST_REGISTRY);
-    REQUIRE_MESSAGE(fh.good(), "registry.json not found at CHUDWARE_TEST_REGISTRY");
+    std::ifstream fh(chudware::source::materialsRegistry);
+    REQUIRE_MESSAGE(fh.good(), "registry.json not found in core/data/materials");
     json doc = json::parse(fh, nullptr, /*allow_exceptions=*/false);
     REQUIRE_FALSE(doc.is_discarded());
 
@@ -289,7 +289,6 @@ TEST_CASE("feeds: registry cam fold-in reproduces the in-code table byte-identic
         CHECK(a->to_json() == b->to_json());
     }
 }
-#endif
 
 TEST_CASE("feeds: rigid tap feed equals rpm times pitch") {
     Machine m;
@@ -2044,10 +2043,9 @@ TEST_CASE("session: cam_feeds aluminum/endmill nonzero and unknown material erro
     cam_close(doc);
 }
 
-#ifdef CHUDWARE_TEST_MACHINES
 TEST_CASE("MachineDB: five built-ins match machines.json (wave 2)") {
-    std::ifstream fh(CHUDWARE_TEST_MACHINES);
-    REQUIRE_MESSAGE(fh.good(), "machines.json not found at CHUDWARE_TEST_MACHINES");
+    std::ifstream fh(chudware::source::path("services/research/data/machines.json"));
+    REQUIRE_MESSAGE(fh.good(), "machines.json not found in services/research/data");
     json doc = json::parse(fh, nullptr, /*allow_exceptions=*/false);
     REQUIRE_FALSE(doc.is_discarded());
     REQUIRE(doc.contains("machines"));
@@ -2087,7 +2085,6 @@ TEST_CASE("MachineDB: five built-ins match machines.json (wave 2)") {
                   doctest::Approx(expect["travel_mm"][i].get<double>()));
     }
 }
-#endif
 
 // ── Wave 5: rest stock from_sim, tool re-change warnings ─────────────────────
 TEST_CASE("session: set_stock from_sim carries remaining mesh to second setup (wave 5)") {

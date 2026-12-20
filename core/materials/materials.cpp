@@ -2,6 +2,7 @@
 // engine_oracle/materials/registry.py: the alias index (key/name/aliases, lower-cased,
 // later rows overwrite), the FEA legacy-shape seam and the CAM fold-in seam.
 #include "materials/materials.h"
+#include "util/source_paths.h"
 
 #include <cctype>
 #include <cmath>
@@ -47,11 +48,7 @@ std::filesystem::path resolve_registry_path() {
     // The installed seed, which chudware-hostd exports from its own install directory.
     if (const char* seed = std::getenv("CHUDWARE_BUNDLED_MATERIALS_REGISTRY"); seed && seed[0])
         return fs::path(seed);
-#ifdef CHUDWARE_BUNDLED_MATERIALS_REGISTRY
-    return fs::path(CHUDWARE_BUNDLED_MATERIALS_REGISTRY);  // bundled repo seed (last resort)
-#else
-    return {};
-#endif
+    return fs::path(source::materialsRegistry);  // bundled repo seed (last resort)
 }
 
 std::string lower(const std::string& s) {

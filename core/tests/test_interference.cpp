@@ -13,6 +13,7 @@
 // ("boss"/"cut") and `params.merge` (false -> a standalone new body) drive the ADD/CUT
 // ToolRec role that doc_eval_feature_overlap classifies pairs on (session.cpp ~L6712).
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <string>
 #include <algorithm>
@@ -1467,9 +1468,8 @@ TEST_CASE("solid health: adjacent fillet skins are invariant under rigid placeme
     // and -6mm Z shift, but not in the identical TShape's authoring coordinates.
     TopoDS_Shape skin;
     BRep_Builder builder;
-    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
-                         "fixtures/placed_fillet_skin.brep";
-    REQUIRE(BRepTools::Read(skin, fixture.string().c_str(), builder));
+    const auto fixture = chudware::source::path("core/tests/fixtures/placed_fillet_skin.brep");
+    REQUIRE(BRepTools::Read(skin, fixture.c_str(), builder));
     const json local = imported_shape_health(skin);
     REQUIRE(local["faces"] == 2);
     REQUIRE(local["self_intersection"]["checked"] == true);

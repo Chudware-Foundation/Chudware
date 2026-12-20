@@ -3,9 +3,10 @@
 // ambiguity-gate rules, the fit math) plus a GOLDEN parity replay of
 // tests/data/dfm.json (generated from the live oracle by
 // core/tests/data/gen_r4e6_fixtures.py). The material-density defaults read the
-// source-tree registry.json (CHUDWARE_TEST_REGISTRY), same as the oracle.
+// source-tree registry.json, same as the oracle.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -18,7 +19,7 @@ using nlohmann::json;
 
 int main(int argc, char** argv) {
     chudware::test::setEnvironment("CHUDWARE_MATERIALS_REGISTRY",
-                                    CHUDWARE_TEST_REGISTRY);
+                                    chudware::source::materialsRegistry);
     doctest::Context ctx(argc, argv);
     return ctx.run();
 }
@@ -167,8 +168,8 @@ TEST_CASE("dispatch: ownership + envelope") {
 }
 
 TEST_CASE("golden parity: legacy oracle fields (tests/data/dfm.json)") {
-    std::ifstream f(std::string(CHUDWARE_TEST_DATA_DIR) + "/dfm.json");
-    REQUIRE_MESSAGE(f.good(), "dfm.json golden not found at CHUDWARE_TEST_DATA_DIR");
+    std::ifstream f(chudware::source::path("core/tests/data/dfm.json"));
+    REQUIRE_MESSAGE(f.good(), "dfm.json golden not found in core/tests/data");
     const json cases = json::parse(f);
     for (const json& c : cases) {
         CAPTURE(c["name"]);

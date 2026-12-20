@@ -12,6 +12,7 @@
 // lands on mesh nodes.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <atomic>
 #include <chrono>
@@ -1309,9 +1310,7 @@ TEST_CASE("camera cradle: the automatic size puts about two elements through its
 // 2.8 mm also lands the lattice on a coincident skin at the jaw plates, and
 // its coarser 17/16 retry loses a plate.
 TEST_CASE("prop guard: the full ring meshes at the sizes that folded, and solves") {
-    const std::string step =
-        (std::filesystem::path(__FILE__).parent_path() / "fixtures/prop_guard_ring.brep")
-            .string();
+    const std::string step = chudware::source::path("core/tests/fixtures/prop_guard_ring.brep");
     REQUIRE(std::filesystem::exists(step));
     for (const double h : {2.1, 2.8}) {
         MeshOptions options;

@@ -12,6 +12,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include "structural/checks.h"
 #include "structural/estimate.h"
@@ -26,7 +27,7 @@ using namespace chudware::structural;
 namespace {
 
 std::string fixture_path(const std::string& name) {
-    return std::string(CHUDWARE_TEST_DATA) + "/" + name;
+    return chudware::source::path("core/tests/data/structural/" + name);
 }
 
 json load_fixture(const std::string& name) {

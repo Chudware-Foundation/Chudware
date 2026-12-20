@@ -8,6 +8,7 @@
 // extension map to the registry. If formats.py's registry changes, regenerate
 // the oracle dump below.
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <cctype>
 #include <algorithm>
@@ -435,9 +436,8 @@ TEST_CASE("STL refusal identifies the source solid and serialized offending edge
 TEST_CASE("STL meshes a near-tangent sliver face that fails at the default deflection") {
     TopoDS_Shape sliver;
     BRep_Builder builder;
-    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
-                         "fixtures/stl_sliver_face.brep";
-    REQUIRE(BRepTools::Read(sliver, fixture.string().c_str(), builder));
+    const auto fixture = chudware::source::path("core/tests/fixtures/stl_sliver_face.brep");
+    REQUIRE(BRepTools::Read(sliver, fixture.c_str(), builder));
     BRepTools::Clean(sliver);
     BRepMesh_IncrementalMesh(sliver, chudware::doc::TessOptions{}.lin_deflection, Standard_False,
                              chudware::doc::TessOptions{}.ang_deflection, Standard_True);

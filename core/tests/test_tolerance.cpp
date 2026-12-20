@@ -6,6 +6,7 @@
 // equal the C++ dispatch output exactly.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <cmath>
 #include <fstream>
@@ -90,8 +91,8 @@ TEST_CASE("dispatch: method ownership, mode scoping, error envelopes") {
 }
 
 TEST_CASE("golden parity: every oracle fixture deep-equals (tests/data/tolerance.json)") {
-    std::ifstream f(std::string(CHUDWARE_TEST_DATA_DIR) + "/tolerance.json");
-    REQUIRE_MESSAGE(f.good(), "tolerance.json golden not found at CHUDWARE_TEST_DATA_DIR");
+    std::ifstream f(chudware::source::path("core/tests/data/tolerance.json"));
+    REQUIRE_MESSAGE(f.good(), "tolerance.json golden not found in core/tests/data");
     const json cases = json::parse(f);
     for (const json& c : cases) {
         CAPTURE(c["name"]);

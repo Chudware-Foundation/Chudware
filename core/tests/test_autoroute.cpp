@@ -28,6 +28,7 @@
 
 #include <nlohmann/json.hpp>
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 using nlohmann::json;
 using chudware::ecad::autoroute;
@@ -151,7 +152,7 @@ double thread_cpu_s() {
 // protection, buck and LDO, a level shifter and four LED arm connectors on 28 x 28 mm, two
 // layers, GND pours on both. One capacitor that sat on three other parts was moved aside.
 json led_board() {
-    std::ifstream f(std::string(CHUDWARE_TEST_DATA_DIR) + "/autoroute_led_board.json");
+    std::ifstream f(chudware::source::path("core/tests/data/autoroute_led_board.json"));
     REQUIRE_MESSAGE(f.good(), "autoroute_led_board.json not found at CHUDWARE_TEST_DATA_DIR");
     std::stringstream ss;
     ss << f.rdbuf();

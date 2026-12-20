@@ -1,6 +1,7 @@
 // core/cam/library.cpp — the machining library store, its open-format readers/writers and
 // the cam_library_* RPCs (contracts/cam.md §11). See library.h for the layering.
 #include "cam/library.h"
+#include "util/source_paths.h"
 
 #include <algorithm>
 #include <cctype>
@@ -132,11 +133,7 @@ fs::path user_path() {
 }
 fs::path starter_path() {
     if (const char* env = std::getenv("CHUDWARE_BUNDLED_CAM_LIBRARY"); env && env[0]) return fs::u8path(env);
-#ifdef CHUDWARE_BUNDLED_CAM_LIBRARY
-    return fs::u8path(CHUDWARE_BUNDLED_CAM_LIBRARY);
-#else
-    return {};
-#endif
+    return fs::u8path(source::camLibrary);
 }
 
 std::string read_file(const fs::path& p, const std::string& what) {

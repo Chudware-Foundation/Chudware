@@ -1,6 +1,7 @@
 // Tests for the machining library (core/cam/library.*, contracts/cam.md §11): the starter
 // library, the user store, search, open-format readers/writers and applying entries to a job.
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <cmath>
 #include <filesystem>
@@ -16,19 +17,12 @@
 #include "cam/session.h"
 #include "environment_test_support.h"
 
-#ifndef CHUDWARE_TEST_CAM_LIBRARY
-#define CHUDWARE_TEST_CAM_LIBRARY "core/data/cam/library.json"
-#endif
-#ifndef CHUDWARE_TOOL_LIBRARY_FIXTURES
-#define CHUDWARE_TOOL_LIBRARY_FIXTURES "testdata/fixtures/mfg/tool_library"
-#endif
-
 using namespace chudware::cam;
 namespace fs = std::filesystem;
 
 namespace {
 
-std::string fixture(const std::string& rel) { return std::string(CHUDWARE_TOOL_LIBRARY_FIXTURES) + "/" + rel; }
+std::string fixture(const std::string& rel) { return chudware::source::path("testdata/fixtures/mfg/tool_library/" + rel); }
 
 std::string slurp(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
@@ -49,7 +43,7 @@ struct LibraryEnv {
         fs::create_directories(dir);
         user = dir / "user" / "library.json";
         chudware::test::setEnvironment("CHUDWARE_CAM_LIBRARY", user.u8string().c_str());
-        chudware::test::setEnvironment("CHUDWARE_BUNDLED_CAM_LIBRARY", CHUDWARE_TEST_CAM_LIBRARY);
+        chudware::test::setEnvironment("CHUDWARE_BUNDLED_CAM_LIBRARY", chudware::source::camLibrary);
     }
     ~LibraryEnv() {
         chudware::test::unsetEnvironment("CHUDWARE_CAM_LIBRARY");
@@ -139,7 +133,7 @@ TEST_CASE("cam library: starter library lists every kind and validates as user e
 
     // Every starter entry passes the same validation a user save does.
     for (const char* kind : {"holders", "tools", "templates"}) {
-        json raw = json::parse(slurp(CHUDWARE_TEST_CAM_LIBRARY));
+        json raw = json::parse(slurp(chudware::source::camLibrary));
         for (const auto& e : raw[kind]) {
             json r = cam_library_save(json{{"kind", kind}, {"entry", e}});
             CHECK_MESSAGE(r["origin"] == "user", e["id"]);
