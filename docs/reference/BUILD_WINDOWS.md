@@ -36,10 +36,10 @@ changing your Git settings.
   ```powershell
   winget install Ccache.Ccache
   ```
-- **Python 3.13 x64** for the services and developer checks (use the same version as CI):
+- **Python 3.14 x64** for the services and developer checks (use the same version as CI):
   ```powershell
-  winget install --id Python.Python.3.13 --exact --scope user
-  py -3.13 --version
+  winget install --id Python.Python.3.14 --exact --scope user
+  py -3.14 --version
   ```
 
 ## 2. Build trees

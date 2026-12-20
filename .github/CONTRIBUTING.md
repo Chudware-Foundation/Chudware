@@ -45,7 +45,7 @@ screenshots go.
 Follow [Building from source](../README.md#building-from-source) to create the Python service
 environment (`.venv-mcp`) and build the native targets. Requirements in short: CMake 3.24+,
 Ninja, a C++20 toolchain (GCC/Clang on Linux, AppleClang on macOS, Visual Studio 2022 on
-Windows), OCCT 7.9, and Python 3.13 (3.12 also works). C++17 is the baseline; the mesh,
+Windows), OCCT 7.9, and Python 3.14 (3.12 and 3.13 also work). C++17 is the baseline; the mesh,
 manufacturing, twin, and print layers require C++20. CUDA is an optional LBM backend
 (`CHUDWARE_WITH_CUDA`, default OFF). Windows specifics are in
 [docs/reference/BUILD_WINDOWS.md](../docs/reference/BUILD_WINDOWS.md).
