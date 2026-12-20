@@ -13,7 +13,7 @@ ENV CMAKE_BUILD_PARALLEL_LEVEL=${BUILD_JOBS} \
 # GLFW/Wayland/AppIndicator/CEF GUI dependencies. No engine feature is cut out.
 RUN dnf -y install --setopt=install_weak_deps=False \
         gcc-c++ cmake ninja-build git make pkgconf-pkg-config binutils \
-        python3 python3.13 opencascade-devel suitesparse-devel libcurl-devel \
+        python3 opencascade-devel suitesparse-devel libcurl-devel \
         gperftools-devel tar xz bzip2 zstd zip unzip curl file which findutils \
     && dnf clean all
 WORKDIR /src
@@ -77,23 +77,23 @@ RUN python3 web/deploy/container/stage.py wasm-notices /src/host/build-wasm /out
 
 FROM ${FEDORA_IMAGE} AS runtime-base
 RUN dnf -y install --setopt=install_weak_deps=False \
-        python3 python3.13 bubblewrap ca-certificates tar gzip \
+        python3 bubblewrap ca-certificates tar gzip \
         ngspice ffmpeg-free mesa-libGL mesa-libEGL mesa-dri-drivers libX11 libXrender libXext \
     && dnf clean all
 
 FROM runtime-base AS python-runtime
 RUN dnf -y install --setopt=install_weak_deps=False \
-        python3.13-devel python3-pip gcc-c++ make pkgconf-pkg-config \
+        python3-devel python3-pip gcc-c++ make pkgconf-pkg-config \
     && dnf clean all
 WORKDIR /src
 COPY requirements.txt ./requirements.txt
 COPY web/gateway/requirements.txt ./gateway-requirements.txt
 COPY web/deploy/container/stage.py ./stage.py
 # Install the same immutable official client used by native and browser cells.
-RUN python3.13 -m venv --copies /opt/chudware/venv \
+RUN python3.14 -m venv --copies /opt/chudware/venv \
     && /opt/chudware/venv/bin/python -m pip install --no-cache-dir \
         -r requirements.txt -r gateway-requirements.txt
-RUN python3.13 stage.py python-packages /opt/chudware/venv /python-packages.txt
+RUN python3.14 stage.py python-packages /opt/chudware/venv /python-packages.txt
 
 # Independent target: building the authenticated TLS proxy never builds CAD.
 FROM ${CADDY_IMAGE} AS https-proxy
