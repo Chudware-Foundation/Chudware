@@ -3672,6 +3672,8 @@ def cad_guide_text(topic: str = "") -> str:
             "WHEN TO USE: only when you want a proposed repair. A failed add_features reply already\n"
             "  carries the native per-feature reasons (error/failed_features) and model-free\n"
             "  structural_findings; add_features never calls a model. regen_diagnose calls one.\n"
+            "  For a fillet isolation or transport failure, follow the runtime hint first.\n"
+            "  Preserve the radius and selection until the worker returns a geometric result.\n"
             "WORKFLOW: add_features fails → read error/failed_features/structural_findings → fix the\n"
             "  ops yourself; if stuck, regen_diagnose → apply the proposed fix-ops → re-run\n"
             "  add_features → verify_battery."
