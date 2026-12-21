@@ -1739,6 +1739,34 @@ TEST_CASE("redundant:keep keeps a buried boss, and a missed cut names the body i
     CHECK(sphere.dump().find("kept because redundant") != std::string::npos);
 }
 
+// A 1082-op palm: one boss whose cylinder passed 0.3 um from a parallel channel's left 9
+// non-manifold edges, and the 158 bosses after it each failed as "added no material". A boss
+// that gains nothing on such a body names the one that broke it, and is never kept.
+TEST_CASE("a boss that gains nothing on a non-manifold body names the feature that made it so") {
+    using chudware::doc::doc_new;
+    using chudware::doc::doc_apply_ops;
+    const json r = doc_apply_ops(doc_new("part", "Tangent").at("doc_id").get<std::string>(), -1,
+        json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"A","params":{"length":10,"width":10,"height":10}}},
+          {"op":"add_feature","feature":{"type":"box","name":"Edge","params":{"length":10,"width":10,"height":10},"at":[10,10,0]}},
+          {"op":"add_feature","feature":{"type":"box","name":"Inside","params":{"length":2,"width":2,"height":2},"at":[12,12,0],"redundant":"keep"}}])"),
+        false);
+    const std::string dump = r.dump();
+    INFO(dump.substr(0, 2000));
+    CHECK(dump.find("non-manifold edge(s)") != std::string::npos);
+    CHECK(dump.find("non-manifold since f2 (Edge)") != std::string::npos);
+    // Before, a box buried in that two-solid body was put at its surface distance and became
+    // a separate body overlapping it.
+    CHECK(r["exact"].value("solid_count", -1) == 0);
+}
+
+// get_job reads the live position of a long rebuild from another thread.
+TEST_CASE("compile_progress is empty when no rebuild is running") {
+    const json p = chudware::doc::compile_progress();
+    CHECK(p.at("ok").get<bool>());
+    CHECK(p.at("compiles").empty());
+}
+
 // c259: a batch deleting a sketch and the extrude that uses it, sketch first, refused the
 // sketch as "referenced by other features" although the same batch deleted the extrude;
 // the agent's cleanup silently failed and left the extra features in the tree.

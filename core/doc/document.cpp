@@ -718,6 +718,73 @@ std::shared_ptr<CompileCache> copy_compile_cache(const CompileCache& source) {
     return std::make_shared<CompileCache>(source);
 }
 
+namespace {
+// Live compile progress, read by compile_progress() from another engine thread while a long
+// rebuild holds the session lock (get_job on a background add_features). One row per compile
+// in flight; a tiny mutex of its own, never the session lock.
+struct CompileProgressRow {
+    std::string doc_name;
+    std::size_t index = 0, count = 0;
+    std::string feature_id, feature_type, feature_name;
+    std::chrono::steady_clock::time_point started, feature_started;
+};
+std::mutex g_progress_mtx;
+std::map<uint64_t, CompileProgressRow> g_progress;
+std::atomic<uint64_t> g_progress_next{1};
+
+class CompileProgressScope {
+public:
+    CompileProgressScope(std::string doc_name, std::size_t count)
+        : token_(g_progress_next.fetch_add(1, std::memory_order_relaxed)) {
+        CompileProgressRow row;
+        row.doc_name = std::move(doc_name);
+        row.count = count;
+        row.started = row.feature_started = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(g_progress_mtx);
+        g_progress.emplace(token_, std::move(row));
+    }
+    ~CompileProgressScope() {
+        std::lock_guard<std::mutex> lock(g_progress_mtx);
+        g_progress.erase(token_);
+    }
+    CompileProgressScope(const CompileProgressScope&) = delete;
+    CompileProgressScope& operator=(const CompileProgressScope&) = delete;
+    void feature(std::size_t index, const std::string& id, const std::string& type,
+                 const std::string& name) {
+        std::lock_guard<std::mutex> lock(g_progress_mtx);
+        auto it = g_progress.find(token_);
+        if (it == g_progress.end()) return;
+        it->second.index = index;
+        it->second.feature_id = id;
+        it->second.feature_type = type;
+        it->second.feature_name = name;
+        it->second.feature_started = std::chrono::steady_clock::now();
+    }
+
+private:
+    uint64_t token_;
+};
+}  // namespace
+
+nlohmann::json compile_progress() {
+    const auto now = std::chrono::steady_clock::now();
+    auto secs = [&](std::chrono::steady_clock::time_point t) {
+        return std::round(std::chrono::duration<double>(now - t).count() * 10.0) / 10.0;
+    };
+    nlohmann::json rows = nlohmann::json::array();
+    std::lock_guard<std::mutex> lock(g_progress_mtx);
+    for (const auto& [token, row] : g_progress)
+        rows.push_back({{"doc_name", row.doc_name},
+                        {"feature_index", row.index},
+                        {"feature_count", row.count},
+                        {"feature_id", row.feature_id},
+                        {"feature_type", row.feature_type},
+                        {"feature_name", row.feature_name},
+                        {"feature_elapsed_s", secs(row.feature_started)},
+                        {"compile_elapsed_s", secs(row.started)}});
+    return {{"ok", true}, {"compiles", rows}};
+}
+
 nlohmann::json compile_cache_stats() {
     return {{"compiles", g_cc_compiles.load(std::memory_order_relaxed)},
             {"full_hits", g_cc_full_hits.load(std::memory_order_relaxed)},
@@ -3056,6 +3123,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     // input solid id). Empty/absent for a CREATING feature (extrude boss/revolve/
     // sweep/loft/primitive build a fresh body). Drives the owner-map topology diff.
     std::map<std::string, std::string> source_of;
+    // Body id -> the feature that first left it non-manifold ("f114 (Name)"), carried along
+    // source_of. A fuse into such a body gains no volume, so a "boss added no material" there
+    // names the feature that broke the body rather than blaming each later boss. Not
+    // checkpointed: an incremental compile that starts past the culprit says the generic thing.
+    std::map<std::string, std::string> nonmanifold_since;
 
     // The TOOL BODY + boolean OP each patternable feature contributed (the C++
     // analogue of the oracle's ctx.tool_bodies / feature_ops — engine/doc/compiler.py).
@@ -3139,6 +3211,17 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 "\"f3\"); omit it to cut the current body '" + current_solid_id() + "'");
         return id;
     };
+    // A vertex of `inner` lies strictly inside one of `outer`'s solids.
+    auto point_inside_solids = [](const TopoDS_Shape& outer, const TopoDS_Shape& inner) {
+        TopExp_Explorer vertex(inner, TopAbs_VERTEX);
+        if (!vertex.More()) return false;
+        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(vertex.Current()));
+        for (TopExp_Explorer solid(outer, TopAbs_SOLID); solid.More(); solid.Next()) {
+            BRepClass3d_SolidClassifier classify(solid.Current(), p, Precision::Confusion());
+            if (classify.State() == TopAbs_IN) return true;
+        }
+        return false;
+    };
     auto solid_targets = [&](const TopoDS_Shape& tool, const std::string& mode,
                              const json& feat) {
         BodyTargets targets;
@@ -3168,7 +3251,13 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             BRepExtrema_DistShapeShape distance(body, tool);
             if (!distance.IsDone())
                 throw std::runtime_error("add: could not determine contact with body '" + id + "'");
-            if (distance.Value() > Precision::Confusion()) continue;
+            // The distance only counts a solid's inside when its first shape IS one solid. A
+            // body that came back as a compound (two solids meeting on an edge) put every
+            // boss buried in it at its surface distance, so each became a separate body
+            // overlapping it. Classify one point of each shape inside the other's solids.
+            if (distance.Value() > Precision::Confusion() && !point_inside_solids(body, tool) &&
+                !point_inside_solids(tool, body))
+                continue;
             targets.ids.push_back(id);
             if (targets.shape.IsNull()) {
                 targets.shape = body;
@@ -4393,6 +4482,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     };
 
     const auto _loop_t0 = std::chrono::steady_clock::now();
+    CompileProgressScope progress(doc.value("name", std::string()), active_features);
     for (std::size_t _fi = start_at; _fi < active_features; ++_fi) {
         const json& raw = features[_fi];
         // Accept the host's canonical {params,refs} shape OR the simplified flat
@@ -4401,6 +4491,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         const json feat = normalize_feature(raw);
         const std::string id = feat.value("id", std::string("?"));
         const std::string type = feat.value("type", std::string(""));
+        progress.feature(_fi + 1, id, type, feat.value("name", std::string()));
 
         if (!raw.value("suppressed", false) && !feat.value("suppressed", false) &&
             reuse_independent(raw, feat, id, type)) {
@@ -5796,9 +5887,22 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                                      "\"keep\" (got \"" + redundant + "\")");
                         if (ga <= gb + 1e-9) {
                             // No volume gained has two readings: the primitive really lies
-                            // inside the body, or the kernel's fuse failed (often an exact
-                            // or near tangency with existing material).
-                            // Their common volume tells them apart.
+                            // inside the body, or the kernel's fuse failed (a body left
+                            // non-manifold by an earlier near-tangent boss makes every later
+                            // fuse come back empty: 158 failures after one boss on a palm).
+                            // Their common volume tells them apart, except on a body that
+                            // is already non-manifold: there the common is no more
+                            // trustworthy than the fuse (it reported every later channel boss
+                            // of the palm as buried), so name the boss that broke the body.
+                            if (auto bad = nonmanifold_since.find(ptgt);
+                                bad != nonmanifold_since.end())
+                                throw std::runtime_error(
+                                    type + " boss added no material: the body it fuses into "
+                                    "has been non-manifold since " + bad->second + ", and the "
+                                    "kernel's fuses into such a body come back empty, so the "
+                                    "bosses after that one fail the same way (redundant:"
+                                    "\"keep\" does not apply). Fix " + bad->second + " first: "
+                                    "overlap or separate the geometry it touches by ~0.05 mm.");
                             const double vs = volumes.mass(solid);
                             double vc = -1.0;
                             try {
@@ -11786,17 +11890,28 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         // exactly tangent bores or two boxes meeting on one edge leave an edge shared by four
         // faces: a valid B-rep that STEP keeps, but no mesh export (STL/3MF/OBJ/…) can write
         // it as a closed surface, so say it on the feature that made it.
-        if (st.ok && results.count(id) && std::holds_alternative<SolidResult>(*results.at(id)) &&
-            st.warning.find("non-manifold") == std::string::npos) {
+        if (st.ok && results.count(id) && std::holds_alternative<SolidResult>(*results.at(id))) {
             int before = 0;
-            if (auto src = source_of.find(id); src != source_of.end()) {
+            const auto src = source_of.find(id);
+            if (src != source_of.end()) {
                 auto it = results.find(src->second);
                 if (it != results.end() && std::holds_alternative<SolidResult>(*it->second))
                     before = count_non_manifold_edges(std::get<SolidResult>(*it->second).shape);
             }
-            const int added =
-                count_non_manifold_edges(std::get<SolidResult>(*results.at(id)).shape) - before;
-            if (added > 0) {
+            const int after = count_non_manifold_edges(std::get<SolidResult>(*results.at(id)).shape);
+            const int added = after - before;
+            if (after > 0) {
+                const auto inherited = src == source_of.end()
+                                           ? nonmanifold_since.end()
+                                           : nonmanifold_since.find(src->second);
+                if (inherited != nonmanifold_since.end())
+                    nonmanifold_since[id] = inherited->second;
+                else if (added > 0) {
+                    const std::string name = feat.value("name", std::string());
+                    nonmanifold_since[id] = name.empty() ? id : id + " (" + name + ")";
+                }
+            }
+            if (added > 0 && st.warning.find("non-manifold") == std::string::npos) {
                 const std::string w = type + " leaves " + std::to_string(added) +
                     " non-manifold edge(s): material meets itself along a line with zero "
                     "thickness (e.g. exactly tangent bores, or solids touching on one edge). "
