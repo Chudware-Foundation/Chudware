@@ -1,7 +1,7 @@
 # Continuous integration
 
 All workflows live in `.github/workflows/` and run on GitHub-hosted runners, except
-the `linux`, `windows-sidecars` and `windows` jobs of `release.yml` (see
+the `linux` and `windows` jobs of `release.yml` (see
 [Release build machines](#release-build-machines)).
 Heavy native Linux jobs run in a `fedora:44` container because the core needs
 OCCT 7.9.x, which Fedora packages as `opencascade-devel`;
@@ -186,7 +186,7 @@ requirements. Native payload/update signing remains unchanged.
 
 ## Reproducing a job locally
 
-Source audits (any OS, Python 3.13):
+Source audits (any OS, Python 3.14):
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -223,17 +223,16 @@ and use `macos-arm64`. CI runs native-platform tests on its GitHub Actions runne
 local isolated suite runs use testbox.
 
 The gates build Windows without LTO; only `release.yml` links the Windows engine
-with LTO, on the owner's build machine. On GitHub-hosted runners
-`release.yml` compiles the two Windows Python sidecars as their own jobs beside the
-Windows job, which waits for them after its build and tests and then stages them; on
-the owner's build machine, a single runner, the Windows job compiles them itself.
+with LTO, on the owner's build machine. The Windows and Linux jobs stage the Python
+sidecars themselves, in a minute or two: the pinned CPython runtime with the packages
+installed and Chudware's modules as bytecode (`packaging/stage_python_runtime.py`).
 Microsoft Store tags (`v*-store.N`) are the exception: their Windows jobs run on
 `windows-2025` without LTO, and `store-check.yml` then tests the package.
 
 ## Release build machines
 
 Release builds run on GitHub-hosted runners by default: Windows on `windows-2025` without
-LTO, with the sidecars as their own jobs, and Linux on `ubuntu-24.04` in the `fedora:44`
+LTO, and Linux on `ubuntu-24.04` in the `fedora:44`
 container. With the repository variable `RELEASE_RUNNERS=self-hosted` they run on the owner's
 own machines instead, Windows with LTO:
 `hunter-pc` (Fedora, runner label `chudware-linux`, user `chudci`, rootless podman for

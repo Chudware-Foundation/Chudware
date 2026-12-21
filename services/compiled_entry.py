@@ -1,38 +1,45 @@
 #!/usr/bin/env python3
-"""Release-only entrypoint for the compiled worker and MCP sidecars."""
+"""Release-only entrypoint for the worker and MCP sidecars (services/packaged.py)."""
 from __future__ import annotations
 
 import argparse
 import os
 import shutil
+import sys
 from pathlib import Path
+
+from services.packaged import packaged
 
 
 def _prune_stale_extractions() -> None:
     """Remove the unpacked copies older builds of the sidecars left in the cache.
 
-    A Linux release unpacks into <cache>/Chudware/sidecars/<name>/<build> (see
-    packaging/linux/build_appimage.sh), so each update leaves the previous build's copy
-    behind. Windows releases before the standalone sidecars folder unpacked there too, about
-    1.2 GB each, and nothing unpacks there now. A copy still in use by a running older process
-    is skipped: on Windows the rename fails while any of its files is open.
+    Releases built with Nuitka's onefile mode unpacked each sidecar into
+    <cache>/Chudware/sidecars/<name>/<build>, about 1.2 GB each, and every update left the
+    previous build's copy behind. A release on the bundled runtime unpacks nothing, so all of
+    them go; the macOS bundle, still a Nuitka onefile, keeps its own running copy. A copy still
+    in use by a running older process is skipped: on Windows the rename fails while any of its
+    files is open.
     """
-    if "__compiled__" not in globals():
+    if not packaged():
         return
-    if os.name == "nt":
-        cache = Path(os.environ.get("LOCALAPPDATA", "")) / "Chudware" / "sidecars"
+    own = Path(__file__).resolve().parent if "__compiled__" in globals() else None
+    if own is not None and sys.platform == "darwin":
+        if own.parent.parent.name != "sidecars" or own.parent.parent.parent.name != "Chudware":
+            return
+        folders = [own.parent]
+    else:
+        if os.name == "nt":
+            base = Path(os.environ.get("LOCALAPPDATA", ""))
+        else:
+            base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        cache = base / "Chudware" / "sidecars"
         if not cache.is_absolute():
             return
-        own = None
         try:
             folders = [p for p in cache.iterdir() if p.is_dir()]
         except OSError:
             return
-    else:
-        own = Path(__file__).resolve().parent
-        if own.parent.parent.name != "sidecars" or own.parent.parent.parent.name != "Chudware":
-            return
-        folders = [own.parent]
     try:
         siblings = [p for folder in folders for p in folder.iterdir() if p.is_dir() and p != own]
     except OSError:
@@ -133,14 +140,14 @@ def _prewarm(*, skip_tools: bool = False) -> int:
 
 
 def main() -> None:
-    # Nuitka's onefile wrapper leaves its pid here. On Windows a child that inherits it is
-    # interrupted when that wrapper exits, and simulation jobs outlive the sidecar's turn.
+    # The macOS bundle's Nuitka onefile wrapper leaves its pid here. A child that inherits it
+    # is interrupted when that wrapper exits, and simulation jobs outlive the sidecar's turn.
     os.environ.pop("NUITKA_ONEFILE_PARENT", None)
     _locate_engine()
     _prune_stale_extractions()
     from services.installer import tool_setup
 
-    if "__compiled__" in globals():
+    if packaged():
         # An MCP client starts this process itself, so PATH may not name the tools yet.
         tool_setup.expose()
     parser = argparse.ArgumentParser(description="Start a compiled Chudware service sidecar.")
@@ -187,7 +194,7 @@ def main() -> None:
     if args.module == "worker":
         from services.worker_main import serve
 
-        if "__compiled__" in globals():
+        if packaged():
             # Start OpenSSL before any thread does. Its first use resolves delay-loaded Windows
             # functions under the loader lock, and the Store version's first-start setup hung
             # for good when that met a thread running OpenBLAS's start-up code in the same lock.

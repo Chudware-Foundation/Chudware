@@ -82,14 +82,14 @@ To build from source on Fedora (for other platforms see the
 ```bash
 git clone https://github.com/Chudware-Foundation/Chudware.git && cd Chudware
 sudo .github/scripts/install-fedora-deps.sh
-PYTHON=python3.13 scripts/provision_venv.sh pytest
+PYTHON=python3.14 scripts/provision_venv.sh pytest
 cmake -S core -B core/build-occt-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON
 cmake -S host -B host/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_ENABLE_CEF=OFF
 ./build.sh all
 CHUDWARE_PYTHON="$PWD/.venv-mcp/bin/python" CHUDWARE_REPO="$PWD" ./host/build-linux/bin/chudware
 ```
 
-You'll need a C++20 toolchain, CMake 3.24+, Ninja, OCCT 7.9.x and Python 3.13.
+You'll need a C++20 toolchain, CMake 3.24+, Ninja, OCCT 7.9.x and Python 3.14.
 
 To connect an external agent, use **Settings > AI > Connect** in the app, or from a source
 checkout (check the dry run first, since it edits client config files):

@@ -14,14 +14,17 @@ from the same generated version header.
 - **Host GUI** — `host\build-win\bin\chudware.exe` plus the CMake-staged runtime beside it
   (CEF files, `assets\`, `locales\`, `chudware-uninstall-helper.exe`). `release.yml` builds
   into `host\build-win`.
-- **Compiled sidecars** — `packaging/windows/build_sidecars.ps1` Nuitka-compiles
-  `chudware-worker.exe` and `chudware-mcp.exe` from `services/compiled_entry.py` into one
-  standalone `sidecars\` folder (one Nuitka program under both names, beside the
-  Python runtime and libraries they share), stages the
-  trusted `omp_extension.ts`, and generates the protected prompt/role assets. It needs a
-  release Python with `packaging/requirements-release.txt` installed (Nuitka, PyYAML,
-  cryptography, and the runtime packages the sidecars must bundle, e.g. pycolmap/numpy) and
-  host/hostd trees configured with `-DCHUDWARE_DEVELOPER_BUILD=OFF`.
+- **Sidecars** — `packaging/windows/build_sidecars.ps1` stages one `sidecars\` folder:
+  `chudware-worker.exe` and `chudware-mcp.exe` (one small launcher, `packaging/launcher/`,
+  under both names) beside the CPython DLLs, and `sidecars\python`, the pinned
+  python-build-standalone runtime (`packaging/python-runtime.lock.json`) with
+  `requirements.txt` and `packaging/requirements-sidecar.txt` installed and Chudware's own
+  modules as bytecode only (`packaging/stage_python_runtime.py`). The launcher embeds the
+  interpreter and runs `services/compiled_entry.py`. The script also stages the trusted
+  `omp_extension.ts` and generates the protected prompt/role assets. It needs a release
+  Python with `packaging/requirements-release.txt` installed (PyYAML, cryptography), CMake
+  and the MSVC x64 toolset, and host/hostd trees configured with
+  `-DCHUDWARE_DEVELOPER_BUILD=OFF`.
 - **`services/installer/build_release.py`** — copies the GUI runtime tree (rejecting source,
   `.pdb`, test binaries and symlinks), the required `chudware-hostd.exe`, the `sidecars\`
   folder,

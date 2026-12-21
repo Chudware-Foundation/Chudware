@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -153,8 +154,11 @@ def _elf64_dynamic_object(soname: str, needed: list[str], glibc_versions: list[s
 # -------------------------------------------------------------------------- fixtures
 
 
-def _make_appdir(root: Path, version: str) -> Path:
-    """A minimal AppDir with the shape build_appimage.sh produces."""
+def _make_appdir(root: Path, version: str, *, bulk: int = 0) -> Path:
+    """A minimal AppDir with the shape build_appimage.sh produces.
+
+    `bulk` adds a data file of that many bytes, enough to give xz several blocks.
+    """
     (root / "usr/bin").mkdir(parents=True)
     (root / "usr/lib").mkdir(parents=True)
 
@@ -200,6 +204,13 @@ def _make_appdir(root: Path, version: str) -> Path:
         os.chmod(root / name, 0o644)
     (root / "README").write_text("Chudware AppImage\n", encoding="utf-8")
     os.chmod(root / "README", 0o644)
+    if bulk:
+        # Half noise, half repeats: compressible, but not trivially.
+        noise = random.Random(0)
+        chunks = (noise.randbytes(4096) if i % 2 else bytes([i % 251]) * 4096
+                  for i in range(bulk // 4096))
+        (root / "usr/lib/bulk.bin").write_bytes(b"".join(chunks))
+        os.chmod(root / "usr/lib/bulk.bin", 0o644)
 
     _, canonical, _ = build_manifest(
         root, version=version, platform="linux", arch="x86_64", key_id="release-ci-v1"
@@ -220,14 +231,19 @@ def _require_linux() -> None:
         pytest.skip("builds Linux packages")
 
 
-def _build(appdir: Path, out: Path, fmt: str, *extra: str) -> Path:
+def _build(appdir: Path, out: Path, fmt: str, *extra: str, threads: int | None = None) -> Path:
     _require_linux()
     out.mkdir(parents=True, exist_ok=True)
+    env = None
+    if threads is not None:
+        # GNU nproc, which sets the compressors' thread count, honours OMP_NUM_THREADS.
+        env = {**os.environ, "OMP_NUM_THREADS": str(threads)}
     result = subprocess.run(
         ["bash", str(SCRIPT), "--appdir", str(appdir), "--out", str(out), "--format", fmt, *extra],
         cwd=REPO,
         capture_output=True,
         text=True,
+        env=env,
     )
     assert result.returncode == 0, f"build failed:\n{result.stdout}\n{result.stderr}"
     return out
@@ -554,6 +570,23 @@ def test_two_builds_from_one_appdir_are_byte_identical(
         second_bytes = (second / name).read_bytes()
         assert first_bytes == second_bytes, f"{fmt} is not reproducible"
         assert len(first_bytes) > 0
+
+
+def test_packages_do_not_depend_on_the_compressor_thread_count(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """The compressors use every core of the release machine, so the thread count must not
+    reach the bytes: a single thread (raised to two for xz) and five give the same
+    packages, on a payload large enough for several xz blocks."""
+    appdir = _make_appdir(tmp_path_factory.mktemp("bulk-appdir"), PRERELEASE, bulk=56 << 20)
+    builds = [_build(appdir, tmp_path_factory.mktemp(f"threads{n}") / "packages", "all",
+                     threads=n)
+              for n in (1, 5)]
+    formats = ["deb", "tar"] + (["rpm"] if shutil.which("rpmbuild") else [])
+    for fmt in formats:
+        name = artifact_names.canonical_artifact(PRERELEASE, "linux", "x86_64", fmt)
+        assert (builds[0] / name).read_bytes() == (builds[1] / name).read_bytes(), (
+            f"{fmt} changes with the compressor thread count")
 
 
 def test_source_date_epoch_defaults_to_the_manifest(appdir: Path, deb: Path) -> None:

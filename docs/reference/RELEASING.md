@@ -208,8 +208,9 @@ is the single source of those names. Each platform job:
    geometry helper listed in the signed manifest, which a build tree lacks. The gates run
    those tests, and the finished packages must round an edge: Windows with
    `packaging/smoke_sidecars.py`, Linux in the `linux-distros` job;
-3. stages the payload (host, engine, `chudware-hostd`, the Nuitka-compiled
-   `chudware-worker` and `chudware-mcp` sidecars and the trusted OMP extension),
+3. stages the payload (host, engine, `chudware-hostd`, the `chudware-worker` and
+   `chudware-mcp` sidecars with the Python runtime they embed
+   (`packaging/stage_python_runtime.py`) and the trusted OMP extension),
    writes `payload-manifest.v1.json` and signs it with the release key;
 4. seals the payload into the platform package and verifies the result: every
    library resolves inside the bundle, `chudware-hostd --status` reports the

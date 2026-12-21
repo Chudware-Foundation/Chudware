@@ -122,7 +122,7 @@ jobs:
           venv="${RUNNER_TEMP}/gate-venv"
           # pytest-xdist: gate.sh spreads each unit's files over the runner's CPUs, as in
           # testbox (tools/testbox/Containerfile pins the same versions).
-          VENV_DIR="${venv}" PYTHON=python3.13 bash scripts/provision_venv.sh pytest==9.1.1 \
+          VENV_DIR="${venv}" PYTHON=python3.14 bash scripts/provision_venv.sh pytest==9.1.1 \
             pytest-xdist==3.8.0 execnet==2.1.2
           {
             echo "CHUDWARE_GATE_PYTHON=${venv}/bin/python"
@@ -178,7 +178,7 @@ jobs:
         run: |
           set -euo pipefail
           venv="${RUNNER_TEMP}/gateway-venv"
-          python3.13 -m venv "${venv}"
+          python3.14 -m venv "${venv}"
           "${venv}/bin/python" -m pip install --disable-pip-version-check -r web/gateway/requirements.txt pytest==9.1.1
           cd web/gateway
           "${venv}/bin/python" -m pytest tests -q
