@@ -27,6 +27,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "an unknown method) — never for ordinary retry-and-fix errors."
         ),
     },
+    "set_project": {
+        "prompt_note": (
+            "External MCP sessions only. In the app the project folder comes from the workspace."
+        ),
+    },
     "reload_server": {
         "prompt_note": (
             "Only after the Chudware Python tools changed on disk mid-session; "

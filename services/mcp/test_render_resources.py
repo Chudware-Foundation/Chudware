@@ -84,3 +84,22 @@ def test_face_attribution_agrees_for_packed_and_rpc_points():
     matches = [{"surf": "cylinder"}, {"surf": "plane"}, {"surf": "plane", "area_or_len": 7.}]
     for points in ([wall, wall, outside], list(map(np.asarray, [wall, wall, outside]))):
         assert cc._cut_axis_survivors(matches, points, (0., 0., 1.)) == ({0, 1}, 7.)
+
+
+def test_depth_pair_uses_linear_camera_depth_excluding_background():
+    from PIL import Image
+
+    # Same 0, 2, 4 mm relief in world coordinates and reciprocal eye depth.
+    for mode in ("gray", "color"):
+        palette = cc._depth_palette(mode)
+        assert np.all(np.diff(palette[::8] @ [0.2126, 0.7152, 0.0722]) < 0)
+        for projection, z in (("ortho", [3, 1, -1]), ("perspective", [1/4, 1/6, 1/8])):
+            shaded = Image.new("RGB", (512, 1))
+            faces = np.full((1, 512), -1, dtype=int)
+            faces[0, :3] = [0, 1, 2]
+            buffer = np.full(faces.shape, -1e30)
+            buffer[0, :3] = z
+            pair, caption = cc._depth_pair(shaded, buffer, faces, {"projection": projection}, mode)
+            assert "span 4 mm" in caption
+            np.testing.assert_array_equal(np.asarray(pair)[0, 512:515], palette[[0, 128, 255]])
+            assert pair.getpixel((515, 0)) == (0, 0, 0)

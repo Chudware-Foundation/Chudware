@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from mcp.server.fastmcp import Image
-from typing import Callable, Optional
+from typing import Callable, Literal, Optional
 from typing import Union
 from contextlib import contextmanager
 import difflib
@@ -541,7 +541,7 @@ def _closeup(d: str, matches: list, target_bb: dict, view_dir, *, label: str,
              projection: str = "perspective", fov_deg: Optional[float] = None,
              distance: Optional[float] = None, scene_bbox: Optional[dict] = None,
              point: Optional[tuple] = None, defect: Optional[dict] = None,
-             section: Optional[dict] = None) -> tuple:
+             section: Optional[dict] = None, depth: Optional[str] = None) -> tuple:
     """ONE idealized close-up: engine-framed render + exact-mask emphasis overlay.
 
     This is the single close-up implementation every inspect/render tool goes through.
@@ -588,7 +588,7 @@ def _closeup(d: str, matches: list, target_bb: dict, view_dir, *, label: str,
                 if palette is not None else None)
     png, info = _annotate_render(png, d, view_dir, highlight=highlight,
                                  edges=not section, callouts=False, scale=True,
-                                 frame=frame, emphasis=emphasis,
+                                 frame=frame, emphasis=emphasis, depth=depth,
                                  out_png=render_output_path(stem, ".png"))
     if palette is not None and not (info.get("emphasis") or {}).get("palette"):
         info["emphasis"] = dict(info.get("emphasis") or {},
@@ -818,7 +818,7 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
         draw.text((7, y), line, font=font, fill=rgb)
         y += th + 6
     if show_text and camera and frame is not None and frame.get("r"):
-        _sp.draw_triad(draw, frame, im.size[1])
+        _sp.draw_triad(draw, frame, frame["H"])
     if point is not None and frame is not None:
         _draw_crosshair(draw, frame, point)
     im.save(png, format="PNG")
@@ -1409,6 +1409,13 @@ def _exploded_view(doc_id: str, tool: str):
         cb.call("doc_set_render_explode", {"doc_id": doc_id, "on": False})
 
 
+def _depth_caption(info: dict) -> str:
+    if not info.get("available") or not info.get("depth_caption"):
+        reason = info.get("note") or "no usable surface depth"
+        raise ValueError(f"render_part: depth unavailable ({reason}). Retry without depth.")
+    return " " + info["depth_caption"]
+
+
 def register_cad_render_tools(mcp: FastMCP) -> None:
     """CAD render + close-up inspection MCP tools (split out of cad_tools.py): render_part, contact_sheet, render_views, inspect_part, look_around, inspect_feature."""
 
@@ -1425,7 +1432,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     background: Optional[Union[list, str]] = None,
                     save_path: Optional[str] = None,
                     section: Optional[Union[str, dict]] = None,
-                    exploded: bool = False) -> list:
+                    exploded: bool = False,
+                    depth: Optional[Literal["color", "gray"]] = None) -> list:
         """Render one annotated four-view image with a caption, or pass view for one shot.
 
         A PCB board doc_id (or the active board when no part is open) renders top, bottom,
@@ -1437,14 +1445,18 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         Verify critical dimensions with measure_between. Confirm ambiguous IDs with query_geometry.
 
         target frames and paints a feature ID/name, component ID, face/edge SID, geometry query,
-        [x,y,z] or {"point":[x,y,z],"radius":mm}. A list frames several targets. emphasize
-        is an alias, so pass only one. highlight paints without reframing. Structured targets
+        [x,y,z] or {"point":[x,y,z],"radius":mm}. A list frames several targets.
+        highlight paints without reframing. Structured targets
         also accept JSON strings. Use emphasis_mode="per_face" for distinct face colours.
 
         view selects one camera. Use "auto", "front", "back", "top", "bottom", "left",
         "right", "iso", {"azimuth":deg,"elevation":deg} (0 front, 90 right), or
         {"dir":[x,y,z]} (scene to camera). Optional camera keys are distance in mm
         (0/null auto-fits), fov in degrees (default 30) and projection ("ortho" or "perspective").
+
+        depth="color" or "gray" pairs one shaded view (default iso) with a
+        visible-surface depth map in mm. Use a face-on view for steps and recesses.
+        Use section for hidden interiors and wall_thickness for thickness.
 
         section cuts every requested view. Use "top"/"front"/"right" (XY/XZ/YZ through
         world origin), {"plane":name,"offset":mm} or {"origin":[x,y,z],"normal":[nx,ny,nz]}.
@@ -1462,6 +1474,14 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         exploded=True (assemblies) renders the exploded view: the authored explode steps
         (asm_explode_step / asm_explode_auto), else the automatic plan, on top of the solved
         poses. Mates and the document are unchanged."""
+        if depth is not None:
+            if depth not in ("color", "gray"):
+                raise ValueError("render_part: depth must be 'color' or 'gray'.")
+            if section is not None:
+                raise ValueError("render_part: depth requires an unsectioned view. "
+                                 "Use section alone for interiors.")
+            if view is None:
+                view = "iso"
         if exploded:
             d = _doc(doc_id)
             with _exploded_view(d, "render_part"):
@@ -1469,7 +1489,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                                    emphasis_mode=emphasis_mode, highlight=highlight,
                                    annotate=annotate, display_quality=display_quality,
                                    background=background, save_path=save_path,
-                                   section=section)
+                                   section=section, depth=depth)
         # Validate the destination BEFORE any engine work: a refused path must not cost a
         # render (and must be reported as the argument error it is, not as a render failure).
         try:
@@ -1481,7 +1501,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             return _render_board(board, view, save_to,
                                  {"target": target, "emphasize": emphasize,
                                   "highlight": highlight, "section": section,
-                                  "display_quality": display_quality})
+                                  "display_quality": display_quality, "depth": depth})
         target, emphasize, highlight = map(_normalize_target, (target, emphasize, highlight))
         if target is not None and emphasize is not None:
             raise ValueError(
@@ -1592,6 +1612,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 view_label = view_spec if isinstance(view_spec, str) else "custom"
                 defect = None if sec is not None else _attachment_defect(d, resolved)
                 clip = internal and sec is None
+            if depth and section:
+                raise ValueError("render_part: auto chose a section. For depth choose "
+                                 "a direction such as view='top' or 'iso'.")
             projection = cam_opts["projection"] or "perspective"
             label = str(resolved.get("label") or "target")
             png, ann_info = _closeup(
@@ -1601,7 +1624,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 clip_near=clip, annotate=bool(annotate), highlight=highlight,
                 background=bg, projection=projection, fov_deg=cam_opts["fov"],
                 distance=cam_opts["distance"], scene_bbox=part_bb, point=point,
-                defect=defect, section=section)
+                defect=defect, section=section, depth=depth)
             cam = ann_info.get("camera") or {}
             size = target_bb.get("size") or (0, 0, 0)
             caption_extra = (
@@ -1627,6 +1650,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                                   f"{_section_numbers(d, section)}.")
             caption_extra += _palette_caption_block(
                 ((ann_info.get("emphasis") or {}).get("palette")) if ann_info else None)
+            if depth:
+                caption_extra += _depth_caption(ann_info)
             result = _captioned_render(png, d, [f"closeup-{view_label}"],
                                        annotations=ann_info, extra=caption_extra.strip())
             return _with_save_note(result, _render_save_note(png, save_to))
@@ -1653,6 +1678,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     auto_note = (f" Auto view: the shot planner's best single camera "
                                  f"({best.get('label') or 'auto'}), dir "
                                  f"[{view_dir[0]:.2f}, {view_dir[1]:.2f}, {view_dir[2]:.2f}].")
+            elif depth:
+                raise ValueError("render_part: depth requires a 3D model.")
             elif sec is not None:
                 raise ValueError("render_part: section= cuts a 3D part, and this document has "
                                  "no solid to cut (it is a drawing or empty).")
@@ -1682,16 +1709,18 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         # engine just rendered — its own echoed frame when it gave us one. Degrades to a
         # no-op if the tessellation or numpy is unavailable. A section skips the Python edge
         # overlay: the engine already draws the ghost's edges.
-        if annotate or highlight is not None:
+        if annotate or highlight is not None or depth:
             render_dir = view_dir if view_dir is not None else _vnorm((1.0, 1.0, 0.8))
             png, ann_info = _annotate_render(
                 png, d, render_dir, highlight=highlight, frame=frame,
                 edges=bool(annotate) and sec is None, callouts=bool(annotate),
-                scale=bool(annotate),
+                scale=bool(annotate), depth=depth,
                 out_png=render_output_path(_render_stem(d, view_name), ".png"))
 
         extra = auto_note + (_section_caption(d, sec, sec_desc, view_dir)
                              if sec is not None else "")
+        if depth:
+            extra += _depth_caption(ann_info)
         result = _captioned_render(png, d, [view_name], annotations=ann_info,
                                    extra=extra.strip())
         return _with_save_note(result, _render_save_note(png, save_to))

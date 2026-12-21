@@ -268,7 +268,7 @@ runtime, so they cannot change the provider prefix or cost a cache hit. Sub-agen
 [agent events](../../contracts/agent_events.md#omp-activity-surface-append-only-2026-11-05).
 
 OMP's `todo` is the only task-list tool online; Chudware's `task_list` is not advertised
-to this lane (`omp_tools.OMP_SUPERSEDED_TOOLS`). Settings → "Task list preference" becomes
+to this lane (`omp_tools._OMP_EXCLUDED`). Settings → "Task list preference" becomes
 the conversation process's todo policy in its `--config` overlay: Off sets
 `todo.enabled: false` and drops the tool; the other three set `todo.enabled: true` (the
 preference outranks a user's own `todo.enabled: false`, which would stop OMP from starting
@@ -278,6 +278,25 @@ after compaction). Like the memory backend, a change applies when the chat's pro
 next starts.
 
 Registration and activation are separate. The full authorized CAD catalog remains registered, but only the core/meta bootstrap and explicitly enabled categories are initially active. The online main chat's bootstrap also holds the everyday modelling loop (`tool_categories.MAIN_CHAT_MODELING_TOOLS`: create, import, `add_features`, save, `render_part`/`render_sketch`, measure, query and health checks, job waits) as direct provider tools, because a tool loaded later needs an `enable_tools` round trip and then runs as a `bash` command whose schema the model reads only through `--help`; other domains still load on request. Inactive tools must appear in neither provider tool schemas nor the system prompt's `# Tool Commands` catalog. Merely marking a tool discoverable is insufficient: OMP lists mounted tools in that catalog. `enable_tools` republishes the active subset and waits for the calling root or child factory to apply the new generation before returning; tool availability must not depend on a later frame or another agent's refresh.
+
+Online discovery counts and pages the host bindings published for the session.
+The external MCP lifecycle tools `set_project`, `restart_engine` and `reload_server`
+have no in-app implementation. The online schemas omit aliases, inert `resume` and
+the refused geometry repair flags. Native `import_part(path=...)` opens in place.
+Use `copy=True` for independent scratch work. Keep the first paragraphs of the
+tools in `_OMP_BRIEF` and their curated notes sufficient for everyday calls.
+Detailed references remain in `cad_guide` and the external registry. Main chat
+starts with `check_model_history` and `verify_battery` and can load `inspect_feature`
+for follow-up inspection. Listing or inspecting parts no longer injects the
+part authoring workflow.
+
+For a step or recess, `render_part(view="top", depth="color")` sends one PNG
+with the shaded view and a depth map. Use `depth="gray"` for grayscale. The
+legend spans the visible mesh in mm along the camera axis, relative to the
+nearest visible sample. A perspective camera needs reciprocal depth converted
+back to mm before normalization. Black marks misses. Use a section for hidden
+geometry, and confirm dimensions against the B-rep. The depth view requires the
+camera frame and a successful mesh depth pass within the existing triangle budget.
 
 The bridge retains each CAD tool's original runtime presentation across root
 and child factories. Tools initially inactive, or registered after startup,

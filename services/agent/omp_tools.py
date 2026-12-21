@@ -1010,8 +1010,8 @@ def _effective_names(context: Any, available: Sequence[str], *, discover_all: bo
 
         expanded, _unknown = resolve_tool_requests(categories)
         if names is None:
-            from services.agent.tool_categories import MAIN_CHAT_CORE_TOOLS
-            names = list(MAIN_CHAT_CORE_TOOLS)
+            # Loading a category must not drop the unrestricted modeling tools.
+            names = list(available)
             restricted = True
         names = _ordered_unique([*names, *sorted(META_TOOLS), *sorted(expanded)])
     if discover_all:
@@ -1436,10 +1436,24 @@ def _meta_handler(name: str) -> Callable[..., Any] | None:
 
 # --------------------------------------------------------------------------- public API
 
-#: Chudware tools an OMP built-in replaces in this lane, never advertised to it. OMP's
-#: ``todo`` is the task list: its frames feed the Tasks panel, and Settings → "Task
-#: list preference" drives it through the session overlay (``todo.eager``).
-OMP_SUPERSEDED_TOOLS: frozenset[str] = frozenset({"task_list"})
+# OMP owns todo. The app owns the workspace and daemon, and has no MCP supervisor.
+# External clients still have their own lifecycle controls.
+_OMP_EXCLUDED = frozenset({"task_list", "set_project", "restart_engine", "reload_server"})
+
+# Keep the canonical spelling for aliases. Never offer a no-op or a repair flag
+# the diagnostic refuses. Existing MCP callers retain the full signatures.
+_OMP_OMIT_PARAMS = {
+    "import_part": ("resume",),
+    "check_geometry_health": ("body_id", "repair", "fill_holes", "fix_normals", "fix_winding"),
+    "render_part": ("emphasize",),
+}
+
+# For these long references the opening paragraph and curated tool note carry
+# the call contract. Keep examples and recovery in add_features as well.
+_OMP_BRIEF = frozenset({
+    "cad_guide", "new_part", "import_part", "save_part", "check_geometry_health",
+    "sketch_health", "check_sketch", "measure_between", "query_geometry", "add_features",
+})
 
 
 def build_host_tools(context: Any) -> list[HostToolBinding]:
@@ -1486,9 +1500,10 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
     if call_records is None:
         call_records = []
     out: list[HostToolBinding] = []
+    summaries: dict[str, str] = {}
     for name in names:
         entry = entries.get(name)
-        if name in AGENT_DENIED_TOOLS or name in OMP_SUPERSEDED_TOOLS:
+        if name in AGENT_DENIED_TOOLS or name in _OMP_EXCLUDED:
             continue
         if not _collision_allowed(name, entry, context):
             continue
@@ -1527,6 +1542,15 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
             if not callable(fn) or inspect.iscoroutinefunction(fn):
                 continue
         description = _entry_description(entry, fn)
+        schema = _entry_schema(entry, fn)
+        if injected is _MISSING:
+            for key in _OMP_OMIT_PARAMS.get(name, ()):
+                if key not in schema.get("required", ()):
+                    schema.get("properties", {}).pop(key, None)
+            if name in _OMP_BRIEF:
+                body, marker, contract = description.partition("\n\nResult: ")
+                paragraphs = 2 if name == "add_features" else 1
+                description = "\n\n".join(body.split("\n\n", paragraphs)[:paragraphs]) + marker + contract
         load_mode = _entry_load_mode(name, entry) if name in selected else "discoverable"
         description = render_tool_description(
             name, description,
@@ -1536,11 +1560,12 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
             from services.agent.role_catalog import format_delegate_specialists
 
             description += "\n\n" + format_delegate_specialists()
+        summaries[name] = description.split("\n", 1)[0].strip()
         out.append(
             HostToolBinding(
                 name=name,
                 description=description,
-                input_schema=_entry_schema(entry, fn),
+                input_schema=schema,
                 load_mode=load_mode,
                 active=name in selected,
                 handler=fn,
@@ -1549,6 +1574,9 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
                 save_root=save_root,
                 metadata={
                     "registry_entry": entry,
+                    # Reference the same table as it fills with active and inactive
+                    # bindings. Never serialize it into a provider definition.
+                    **({"catalog": summaries} if name in {"list_tool_categories", "enable_tools"} else {}),
                     "tool_call_counts": call_counts,
                     "tool_call_recovery": recovery,
                     "tool_calls": call_records,
@@ -1691,7 +1719,7 @@ def _dispatch_meta(binding: HostToolBinding, args: dict[str, Any]) -> Any:
     if binding.name == "list_tool_categories":
         from services.agent.agent_turn import _tool_category_catalog_result
 
-        return _tool_category_catalog_result(**args)
+        return _tool_category_catalog_result(**args, available=binding.metadata.get("catalog"))
     if binding.name != "enable_tools":
         return _MISSING
     tokens = _enable_tokens(args)
@@ -1713,9 +1741,13 @@ def _dispatch_meta(binding: HostToolBinding, args: dict[str, Any]) -> Any:
     from services.agent.tool_categories import resolve_tool_requests
 
     added, unknown = resolve_tool_requests(tokens)
+    available = binding.metadata.get("catalog")
+    if available is not None:
+        unknown.extend(token for token in tokens if token in added and token not in available)
+        added.intersection_update(available)
     return {
         "ok": True,
-        "enabled": tokens,
+        "enabled": [token for token in tokens if token not in unknown],
         "added": sorted(added),
         "unknown": unknown,
     }

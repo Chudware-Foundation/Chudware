@@ -171,7 +171,8 @@ def _soft_tail_for_profile() -> str:
 
 
 _TOOL_CALL_GUIDANCE = (
-    "\nTOOL CALL CONTRACTS: discover with list_tool_categories. Running an inactive CAD "
+    "\nTOOL CALL CONTRACTS: In the app, list_tool_categories searches the tools available "
+    "to this runtime, including inactive tools. Running an inactive CAD "
     "tool (as a bash command or Eval tool.<name>()) enables it for the conversation, subject "
     "to tool policy; then run it again. When explicitly calling enable_tools, wait for it to "
     "succeed before running that tool in another call; do not batch them together. "
@@ -226,6 +227,9 @@ _TOOL_CALL_GUIDANCE = (
     "crosshairs, not face queries (cad_guide('gsl')). "
     "render_part targets may be assembly component IDs (a suppressed or unknown ID is "
     "refused by name); view.distance 0 or null auto-fits. "
+    "For visible steps and recesses use render_part(view='top', depth='color') for "
+    "shading beside sampled depth in mm. Use depth='gray' for grayscale or section for interiors. "
+    "See cad_guide('review') for visual and numeric checks. "
     "A plain render_part is read-risk; save_path or display_quality makes that call "
     "write-risk. inspect_native_files is write-risk because it can write output_path. "
     "Render save_path (render_part, contact_sheet, render_views, render_study_setup, "
@@ -362,7 +366,7 @@ _LITE_INSTRUCTIONS = (
     "leaves it in view instead of its assembly: end with what the user asked for on screen, "
     "calling show_in_app(doc_id) if it is not. "
     "Live turns retain their opened or attached documents between tool calls. A doc_not_found "
-    "may give an exact import_part(path=..., resume=True) for a verified saved file; otherwise "
+    "may give an exact import_part(path=...) for a verified saved file; otherwise "
     "check recover_parts(all=True) before reopening a possibly older native file. "
     "User-opened documents receive live edits and refresh after external file rewrites "
     "unless pending human edits require conflict resolution.\n"
@@ -491,7 +495,7 @@ _FULL_INSTRUCTIONS = (
         "leaves it in view instead of its assembly: end with what the user asked for on screen, "
         "calling show_in_app(doc_id) if it is not. "
         "Live turns retain their opened or attached documents between tool calls. A doc_not_found "
-        "may give an exact import_part(path=..., resume=True) for a verified saved file; otherwise "
+        "may give an exact import_part(path=...) for a verified saved file; otherwise "
         "check recover_parts(all=True) before reopening a possibly older native file. "
         "User-opened documents receive live edits and refresh after external file rewrites "
         "unless pending human edits require conflict resolution.\n"

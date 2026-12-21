@@ -125,7 +125,7 @@ def test_missing_touched_part_only_names_a_proven_saved_path(
         cad_common._doc(did)
     hint = exc.value.detail["hint"]
     if state == "saved":
-        assert f"import_part(path={str(path)!r}, resume=True)" in hint
+        assert f"import_part(path={str(path)!r})" in hint
         assert repr(str(path)) in str(exc.value)
     else:
         assert str(path) not in hint

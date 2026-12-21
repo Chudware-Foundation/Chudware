@@ -4,7 +4,7 @@ description: Build or edit a single solid part with human-editable features, tar
 inject: auto
 triggers:
   keywords: [part, solid, extrude, revolve, fillet, boss, pocket, shell, edit part, modify part, existing part, model a, model an, model me a, design a, design an, design me a, make a, make an, make me a, build a, build an, build me a, create a, create an, create me a, 3d print a, machine a]
-  tools: [new_part, list_parts, import_part, get_part, add_features, save_part, render_part, describe_part]
+  tools: [new_part, add_features, check_model_history]
   phases: [feature, part_verify]
 ---
 
@@ -55,7 +55,7 @@ How to model one solid part in Chudware. Prefer standard editable features over 
   intentional, state the rollback and every hidden feature ID in the summary.
 - **Rejected rebuild** → read the reply's `error`, `failed_features` and
   `structural_findings` (no model is called); call `regen_diagnose` only for a
-  proposed repair; undo when the failure says the approach is wrong.
+  proposed repair. A rejected atomic batch needs no reversal.
 
 ## Deeper docs
 

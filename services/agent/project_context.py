@@ -168,9 +168,8 @@ def project_context_block(root: str | Path | None, *, max_files: int = 40) -> st
             f"Project folder (absolute): {rp}",
             "The files below already exist on disk. Decide from this list and act",
             "in the SAME reply - never stop to deliberate or ask which to do:",
-            "- request clearly refers to one of these -> use import_part(path=...,",
-            "  resume=True) for an existing native .step+ you intend to edit in place;",
-            "  import other formats normally. Work on THAT file, not a new model.",
+            "- request clearly refers to one of these -> use import_part(path=...).",
+            "  Native .step+ opens in place. Use copy=True only for a scratch copy.",
             "- request does not match any of them -> create the new part as usual.",
             "  That is expected; it is saved into this folder automatically.",
         ]

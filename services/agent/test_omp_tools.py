@@ -2916,3 +2916,91 @@ def test_mission_search_attaches_preview_for_category_only(tmp_path, monkeypatch
     disabled = MissionDispatch.part_search(None, domain="bearing", previews=False, include_live=False)
     assert disabled["ok"] and "images" not in disabled
     assert disabled["preview_sheet"]["reason"] == "previews_disabled"
+
+
+def test_online_catalog_only_advertises_callable_tools_and_current_parameters():
+    from services.mcp.server import mcp
+
+    bindings = {b.name: b for b in build_host_tools({})}
+    entries = mcp._tool_manager._tools
+    excluded = {"task_list", "set_project", "reload_server", "restart_engine"}
+    assert not excluded.intersection(bindings)
+    assert excluded.issubset(entries)
+    assert bindings["check_model_history"].active and bindings["verify_battery"].active
+    assert not bindings["inspect_feature"].active
+    for name, hidden in {
+        "import_part": {"resume"},
+        "render_part": {"emphasize"},
+        "check_geometry_health": {"body_id", "repair", "fill_holes", "fix_normals", "fix_winding"},
+    }.items():
+        assert not hidden.intersection(bindings[name].input_schema["properties"])
+        assert hidden.issubset(entries[name].parameters["properties"])
+    assert "depth" in bindings["render_part"].input_schema["properties"]
+    assert "copy=True" in bindings["import_part"].description
+    assert "auto_rollback" in bindings["add_features"].description
+    assert len(bindings["add_features"].description) < len(entries["add_features"].description)
+    assert "resume=" not in bindings["import_part"].description
+
+
+def test_online_search_counts_pages_and_activation_match_the_projection():
+    from types import SimpleNamespace
+    from services.agent.omp_roles import _register_category_refresh
+
+    entries = {n: _entry(_beta, n) for n in (
+        "measure_part", "measure_between", "query_geometry", "task_list",
+        "set_project", "render_part", "asm_mate",
+    )}
+    entries["coordinate_release"] = _entry(_alpha, "Release shared work notices")
+    ctx = _context(entries, policy_registry=_Policy({"measure_between"}), categories=[])
+    bindings = build_host_tools(ctx)
+    tools = {b.name: b for b in bindings}
+    search = tools["list_tool_categories"]
+    catalog = dispatch_host_tool(search, {}, None, None)
+    counts = {row["name"]: row["count"] for row in catalog["categories"]}
+    assert counts["measure"] == 2 and counts["assembly"] == 1
+    assert counts["handoff"] == 1
+    group = dispatch_host_tool(search, {"category": "handoff"}, None, None)
+    assert [row["name"] for row in group["tools"]] == ["coordinate_release"]
+    result = dispatch_host_tool(search, {"query": "work notices"}, None, None)
+    assert [row["name"] for row in result["tools"]] == ["coordinate_release"]
+    result = dispatch_host_tool(search, {"query": "measure_between task_list set_project"}, None, None)
+    assert result["total"] == 0
+    result = dispatch_host_tool(search, {"query": "measure_part asm_mate", "limit": 1}, None, None)
+    assert result["total"] == 2 and result["next_offset"] == 1
+    assert not tools["asm_mate"].active
+    published = []
+    client = SimpleNamespace(_omp_bridge=SimpleNamespace(publish_tools=published.append))
+    _register_category_refresh(ctx, bindings)(client)
+    result = ctx["enable_categories"](["task_list", "asm_mate", "not_a_tool"])
+    assert set(result["unknown"]) == {"task_list", "not_a_tool"}
+    assert result["enabled"] == ["asm_mate"]
+    assert result["added"] == ["asm_mate"]
+    assert ctx["enable_categories"](["coordinate_release"])["added"] == ["coordinate_release"]
+    assert {"asm_mate", "measure_part", "render_part"} <= {
+        row["name"] for row in published[-1] if row["active"]
+    }
+
+
+def test_general_agent_can_page_through_every_bound_tool():
+    from services.agent.mission_dispatch import MissionDispatch, role_prompt
+
+    _, allowed = role_prompt("general_agent")
+    bindings = build_host_tools({
+        "allowed_tools": allowed,
+        "mission_dispatch": MissionDispatch(run_id="", coordination_board=object()),
+    })
+    search = next(b for b in bindings if b.name == "list_tool_categories")
+    catalog = dispatch_host_tool(search, {}, None, None)
+    found = set()
+    for category in catalog["categories"]:
+        names = set()
+        offset = 0
+        while offset is not None:
+            args = {"category": category["name"], "offset": offset, "limit": 20}
+            page = dispatch_host_tool(search, args, None, None)
+            names.update(tool["name"] for tool in page["tools"])
+            assert page["next_offset"] is None or page["next_offset"] > offset
+            offset = page["next_offset"]
+        assert len(names) == category["count"], category["name"]
+        found.update(names)
+    assert found == {b.name for b in bindings}
