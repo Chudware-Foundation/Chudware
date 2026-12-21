@@ -17,9 +17,10 @@ function(chudware_require_pinned_git directory commit)
     message(FATAL_ERROR "Managed Git replacement refs are forbidden: ${directory}")
   endif()
   execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${directory}" fsck --full --no-reflogs
-    RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
+    RESULT_VARIABLE _rc OUTPUT_VARIABLE _fsck_out ERROR_VARIABLE _fsck_err
+    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_STRIP_TRAILING_WHITESPACE)
   if(NOT _rc EQUAL 0)
-    message(FATAL_ERROR "Corrupt Git source objects: ${directory}")
+    message(FATAL_ERROR "Git fsck failed for ${directory} (exit ${_rc})\n${_fsck_err}\n${_fsck_out}")
   endif()
 endfunction()
 
