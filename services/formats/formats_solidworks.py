@@ -251,9 +251,7 @@ def _modern_streams(path: str | os.PathLike, assembly: bool) -> dict[str, bytes]
     def wanted(name: str) -> bool:
         if not assembly:
             return name == "Contents/DisplayLists"
-        return (name == "swXmlContents/COMPINSTANCETREE" or
-                (name.startswith("FaceTessellations/") and
-                 name != "FaceTessellations/Directory"))
+        return name == "swXmlContents/COMPINSTANCETREE" or name.startswith("FaceTessellations/")
 
     streams: dict[str, bytes] = {}
     expanded_bytes = 0
@@ -426,6 +424,111 @@ def _tag(element) -> str:
     return element.tag.rsplit("}", 1)[-1]
 
 
+def _directory_bindings(data: bytes, blocks: list[tuple[str, int, int, Any]],
+                        root_id: str, models: dict[str, ET.Element],
+                        parts: set[str]) -> tuple[dict[str, Any], int]:
+    """Match v2 saved-display records to the selected configuration by instance path."""
+    pos = 0
+
+    def take(size: int) -> int:
+        nonlocal pos
+        if size > len(data) - pos:
+            raise ValueError("Truncated SolidWorks tessellation directory")
+        pos += size
+        return pos - size
+
+    def word() -> int:
+        return struct.unpack_from("<I", data, take(4))[0]
+
+    def text() -> str:
+        start = take(4)
+        if data[start:start + 3] != b"\xff\xfe\xff":
+            raise ValueError("Invalid SolidWorks tessellation directory string")
+        length = data[start + 3]
+        if length == 255:
+            length = struct.unpack_from("<H", data, take(2))[0]
+            if length == 65535:
+                raise ValueError("Oversized SolidWorks tessellation directory string")
+        start = take(length * 2)
+        return data[start:pos].decode("utf-16-le")
+
+    # Index only assemblies visited from this root. The same shared subassembly
+    # can occur at several paths. Never expand a DAG to discover its leaves.
+    children: dict[str, dict[str, str]] = {}
+    work = 0
+
+    def part_at(path: str) -> str:
+        nonlocal work
+        owner = root_id
+        for depth, segment in enumerate(path.split("/", 65)):
+            if depth > 64:
+                raise ValueError("SolidWorks assembly component graph is cyclic or too deep")
+            if owner not in models or owner in parts:
+                raise ValueError("Unknown SolidWorks tessellation directory owner")
+            if owner not in children:
+                names = children[owner] = {}
+                for ref in models[owner]:
+                    if _tag(ref) != "swReference":
+                        continue
+                    work = _charge(work, 1, _MAX_WORK, "instance work")
+                    if ref.get("swSuppressed") == "YES":
+                        continue
+                    key = f'{ref.get("swName", "")}-{ref.get("swReferenceNumber", "")}'
+                    if key in names:
+                        raise ValueError("Ambiguous SolidWorks component path")
+                    names[key] = ref.get("swModelRef", "")
+            name = models[owner].get("swName", "")
+            at = len(segment) - len(name) - 1
+            if at < 0 or segment[at] != "@" or segment[at + 1:] != name:
+                raise ValueError("Unresolved SolidWorks tessellation directory path")
+            local = segment[:at]
+            if local not in children[owner]:
+                raise ValueError("Unresolved SolidWorks tessellation directory path")
+            owner = children[owner][local]
+        if owner not in parts:
+            raise ValueError("SolidWorks tessellation directory path does not identify a part")
+        return owner
+
+    if word() != 2:
+        raise ValueError("Unsupported SolidWorks tessellation directory version")
+    take(4)  # Save stamp.
+    count = _charge(0, word(), _MAX_WORK, "directory entry count")
+    sources = {key: (stream, index, mesh) for stream, index, key, mesh in blocks}
+    if len(sources) != len(blocks):
+        raise ValueError("Duplicate SolidWorks source mesh identifier")
+    bound = set()
+    paths = set()
+    by_model = {}
+    for _ in range(count):
+        take(4)  # Component number.
+        path = text()
+        take(12)  # Model stamp and reserved fields.
+        shared, own = struct.unpack_from("<QQ", data, take(16))
+        stream = text()
+        index = word()
+        take(12 * word())  # Per-instance metadata triples.
+        if not stream and not shared:
+            continue  # Suppressed or otherwise without saved geometry.
+        key = shared or own
+        if key not in sources or path in paths:
+            raise ValueError("Invalid SolidWorks tessellation directory binding")
+        source, ordinal, mesh = sources[key]
+        if stream:
+            if shared or key in bound or (stream, index) != (source, ordinal):
+                raise ValueError("SolidWorks tessellation directory disagrees with face block")
+            bound.add(key)
+        elif index != 0xFFFFFFFF:
+            raise ValueError("Invalid SolidWorks shared mesh reference")
+        _charge(len(paths), 1, _MAX_INSTANCES, "instance count")
+        paths.add(path)
+        model = part_at(path)
+        if by_model.setdefault(model, mesh) is not mesh:
+            raise ValueError("Conflicting SolidWorks meshes for a part model")
+    if pos != len(data) or len(bound) != len(blocks):
+        raise ValueError("SolidWorks tessellation directory does not cover saved face blocks")
+    return by_model, len(paths)
+
+
 def _portable_tessellations(path: str | os.PathLike) -> list[tuple[str, Any]]:
     import numpy as np
     from services.formats.mesh_body import MeshBody
@@ -451,10 +554,23 @@ def _portable_tessellations(path: str | os.PathLike) -> list[tuple[str, Any]]:
     files = {e.attrib.get("id"): e.attrib.get("swDocType", "")
              for e in root.iter() if _tag(e) == "swFile"}
     models = [e for e in root.iter() if _tag(e) == "swModel"]
-    model_by_id = {e.attrib["id"]: e for e in models}
+    model_by_id = {e.get("id", ""): e for e in models}
+    if "" in model_by_id:
+        raise ValueError("SolidWorks assembly model has no id")
+    if len(models) != len(model_by_id):
+        raise ValueError("Duplicate SolidWorks assembly model id")
     part_models = [e for e in models if files.get(e.attrib.get("swFileRef")) == "PART"]
+    part_ids = {m.attrib["id"] for m in part_models}
+    configs = [e for e in root.iter() if _tag(e) == "swConfiguration"]
+    marked = [c for c in configs if c.get("swMostRecentConfiguration") == "YES"]
+    if len(marked) > 1:
+        raise ValueError("Ambiguous SolidWorks assembly root configuration")
+    recent = next(iter(marked or configs), None)
+    if recent is None or recent.attrib.get("swModelRef") not in model_by_id:
+        raise ValueError("SolidWorks assembly has no resolvable root configuration")
 
-    block_meshes = []
+    directory = streams.pop("FaceTessellations/Directory", None)
+    blocks = []
     for name in sorted(streams):
         if not name.startswith("FaceTessellations/"):
             continue
@@ -462,28 +578,29 @@ def _portable_tessellations(path: str | os.PathLike) -> list[tuple[str, Any]]:
         ranges = _assembly_block_ranges(data)
         if not ranges:
             raise ValueError(f"SolidWorks assembly face stream {name!r} has no component blocks")
-        for start, end in ranges:
-            _charge(len(block_meshes), 1, _MAX_INSTANCES, "source mesh count")
+        for index, (start, end) in enumerate(ranges):
+            _charge(len(blocks), 1, _MAX_INSTANCES, "source mesh count")
             block = data[start:end]
-            block_meshes.append(_mesh_from_face_stream(
-                block, struct.unpack_from("<I", block, 12)[0], source_budget))
-    if len(block_meshes) != len(part_models):
-        active = {r.attrib.get("swModelRef")
-                  for owner in models for r in owner
-                  if _tag(r) == "swReference" and r.attrib.get("swSuppressed") != "YES"}
-        active_parts = [m for m in part_models if m.attrib["id"] in active]
-        if len(active_parts) == len(block_meshes):
+            key, faces = struct.unpack_from("<QI", block, 4)
+            mesh = _mesh_from_face_stream(block, faces, source_budget)
+            blocks.append((name[len("FaceTessellations/"):], index, key, mesh))
+    directory_count = None
+    if directory is not None:
+        mesh_by_model, directory_count = _directory_bindings(
+            directory, blocks, recent.attrib["swModelRef"], model_by_id, part_ids)
+    else:
+        # Preserve the legacy declaration-order reader only for files without a directory.
+        if len(blocks) != len(part_models):
+            active = {r.attrib.get("swModelRef")
+                      for owner in models for r in owner
+                      if _tag(r) == "swReference" and r.attrib.get("swSuppressed") != "YES"}
+            active_parts = [m for m in part_models if m.attrib["id"] in active]
+            if len(active_parts) != len(blocks):
+                raise ValueError(
+                    f"SolidWorks assembly has {len(part_models)} part models but "
+                    f"{len(blocks)} saved component meshes")
             part_models = active_parts
-        else:
-            raise ValueError(
-                f"SolidWorks assembly has {len(part_models)} part models but "
-                f"{len(block_meshes)} saved component meshes")
-    mesh_by_model = {m.attrib["id"]: mesh for m, mesh in zip(part_models, block_meshes)}
-    configs = [e for e in root.iter() if _tag(e) == "swConfiguration"]
-    recent = next((e for e in configs if e.attrib.get("swMostRecentConfiguration") == "YES"),
-                  configs[0] if configs else None)
-    if recent is None or recent.attrib.get("swModelRef") not in model_by_id:
-        raise ValueError("SolidWorks assembly has no resolvable root configuration")
+        mesh_by_model = {m.attrib["id"]: mesh for m, (_, _, _, mesh) in zip(part_models, blocks)}
 
     # A memoized preflight counts DAG paths, not unique models. Charge geometry
     # before constructing any homogeneous coordinates or copying triangle arrays.
@@ -510,7 +627,9 @@ def _portable_tessellations(path: str | os.PathLike) -> list[tuple[str, Any]]:
             if ref.attrib.get("swSuppressed") == "YES":
                 continue
             ref_id = ref.attrib.get("swModelRef", "")
-            if ref_id in mesh_by_model:
+            if ref_id in part_ids:
+                if ref_id not in mesh_by_model:
+                    raise ValueError("Missing SolidWorks mesh for an active part model")
                 mesh = mesh_by_model[ref_id]
                 instances = _charge(instances, 1, _MAX_INSTANCES, "instance count")
                 geometry.add(len(mesh.verts), len(mesh.tris))
@@ -525,7 +644,9 @@ def _portable_tessellations(path: str | os.PathLike) -> list[tuple[str, Any]]:
         costs[model_id] = cost
         return cost
 
-    count(recent.attrib["swModelRef"], 0)
+    expected = count(recent.attrib["swModelRef"], 0)
+    if directory_count is not None and expected[0] != directory_count:
+        raise ValueError("SolidWorks tessellation directory does not cover active instances")
 
     out: list[tuple[str, Any]] = []
     used: dict[str, int] = {}
