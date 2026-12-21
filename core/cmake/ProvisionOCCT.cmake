@@ -31,6 +31,7 @@ if(WIN32)
   endif()
   file(TO_CMAKE_PATH "${OCCT_ROOT}" OCCT_ROOT)
 
+  set(_occt_deps jemalloc tbb freetype freeimage ffmpeg)
   if(OCCT_LOCAL_SOURCE_DIR)
     if(NOT CHUDWARE_DEVELOPER_BUILD OR DEFINED ENV{CI} OR DEFINED ENV{CHUDWARE_RELEASE_CHANNEL})
       message(FATAL_ERROR "[occt] local SDK overrides are development-only")
@@ -38,14 +39,20 @@ if(WIN32)
     set(_occt_install "${OCCT_LOCAL_SOURCE_DIR}")
     message(WARNING "[occt] LOCAL SOURCE: ${_occt_install}; not an authenticated release SDK")
   else()
+    # Keep the complete OCCT SDK and the dependencies staged below. The combined
+    # archive also contains unrelated SDKs such as Qt and VTK.
+    set(_occt_install "${CMAKE_BINARY_DIR}/authenticated-sdk/occt")
+    set(_occt_patterns "opencascade-${OCCT_VERSION}-vc14-64/*")
+    foreach(_dep ${_occt_deps} openvr)
+      list(APPEND _occt_patterns "3rdparty-vc14-64/${_dep}-*/*")
+    endforeach()
     # Primary upstream release asset digest:
     # https://api.github.com/repos/Open-Cascade-SAS/OCCT/releases/tags/V7_9_3
-    set(_occt_install "${CMAKE_BINARY_DIR}/authenticated-sdk/occt")
     chudware_authenticated_archive(
       "https://github.com/Open-Cascade-SAS/OCCT/releases/download/V7_9_3/opencascade-7.9.3-vc14-64-combined.zip"
       "${OCCT_ROOT}/occt-combined.zip"
       "afbef3457fbc4a2bdca0608e0fe284392f51e4c2c42ccbfb9df7168d8e4eb9b3"
-      "${_occt_install}")
+      "${_occt_install}" ${_occt_patterns})
   endif()
   set(_occt_home "${_occt_install}/opencascade-${OCCT_VERSION}-vc14-64")
   set(_occt_3p   "${_occt_install}/3rdparty-vc14-64")
@@ -69,7 +76,7 @@ if(WIN32)
   # TKService) link transitively: the DLLs must be loadable for libchudware to load, even
   # though the headless import/export path never records video or drives a VR display.
   set(OCCT_3RDPARTY_BINS "")
-  foreach(_dep jemalloc tbb freetype freeimage ffmpeg)
+  foreach(_dep ${_occt_deps})
     file(GLOB _d "${_occt_3p}/${_dep}-*/bin")
     list(APPEND OCCT_3RDPARTY_BINS ${_d})
   endforeach()
