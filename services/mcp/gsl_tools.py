@@ -3,7 +3,7 @@ geometry that replaces the flat 68-face dump.
 
   describe_part(doc_id)         -> the part OUTLINE: bbox, feature groups WITH a placement
                                    narrative (which face each feature sits on, offsets from the
-                                   part bbox, what it touches), detected symmetry/instances,
+                                   part bbox, what it touches), candidate face patterns,
                                    addressable handles (bores/caps/round faces) with revision-scoped ids.
   query_adjacency(doc_id)       -> the face-adjacency graph (W3): which faces touch, convex/concave.
   hover(sid, doc_id)            -> expand ONE face/edge by the current id describe_part gave.
@@ -37,9 +37,10 @@ from services.mcp.fit_narration import _format_fit  # single home; loop.py share
 
 
 def _axis_order(faces: list) -> Optional[dict]:
-    """If a set of faces sits at equal radius around a principal axis at uniform angular spacing,
-    report the rotational order. This is the structure the impeller exposes (N identical blades)
-    that the flat read-back forces the model to reverse-engineer."""
+    """Suggest a pattern for faces with roughly uniform angular gaps about a principal axis.
+
+    This checks centroid angles only. It cannot establish whole-part symmetry.
+    """
     import math
     n = len(faces)
     if n < 3:
@@ -347,7 +348,7 @@ def _digest(doc_id: str) -> dict:
     feats = ((tree.get("tree") or {}).get("features")) or []
     owner_map = tree.get("owner_map") or {}  # the raw feature->topology table; de-smeared below
 
-    # Instance/symmetry clustering: faces with the same shape+size are likely pattern copies.
+    # Similar faces can be pattern copies even on an asymmetric part.
     groups: dict = defaultdict(list)
     for f in ([] if over() else faces):
         key = (f.get("surf"), round(f.get("area_or_len") or 0.0, 1),
@@ -362,7 +363,6 @@ def _digest(doc_id: str) -> dict:
                               "sids": [m.get("sid") for m in members],
                               "pattern": sym})
     instanced.sort(key=lambda g: -g["count"])
-    part_symmetry = next((g["pattern"] for g in instanced if g["pattern"]), None)
 
     bores = [{"sid": f.get("sid"), "radius": f.get("radius")} for f in faces
              if f.get("concavity") == "bore"]
@@ -475,7 +475,7 @@ def _digest(doc_id: str) -> dict:
         "bodies": sum(max(1, len(body["source_ordinals"])) for body in bodies),
         "bbox_mm": bbox.get("size"),
         "faces": len(faces), "edges": len(edges),
-        "symmetry": part_symmetry,
+        "symmetry": None,  # Retain the key for callers. Whole-part symmetry is unassessed.
         "feature_groups": feat_summary,
         "reattributed_faces": reattributed,
         "instances": instanced,
@@ -504,9 +504,6 @@ def _outline_text(d: dict) -> str:
            else "?")
     lines.append(f'Part "{d.get("part") or "part"}"  bbox {bbs}  | {d["bodies"]} bodies, {d["faces"]} faces, '
                  f'{d["edges"]} edges')
-    if d.get("symmetry"):
-        s = d["symmetry"]
-        lines.append(f'Symmetry: {s["order"]}-fold {s["type"]} about +{s["axis"].upper()}')
     if d.get("feature_groups"):
         lines.append("Features (placement narrative, one line each):")
         for fg in d["feature_groups"]:
@@ -532,7 +529,7 @@ def _outline_text(d: dict) -> str:
                          'boolean were re-credited to the earlier feature that authored the '
                          'surface they lie on)')
     if d.get("instances"):
-        lines.append("Repeated/instanced groups (likely patterns - address as a set):")
+        lines.append("Repeated faces (possible local patterns based on centroid angles):")
         for g in d["instances"]:
             pat = (f' [{g["pattern"]["order"]}x {g["pattern"]["type"]} about '
                    f'+{g["pattern"]["axis"].upper()}]' if g.get("pattern") else "")
@@ -2263,7 +2260,7 @@ def _describe_part_args(doc_id: Optional[str], kwargs: dict) -> tuple:
         notes.append(
             f'{"/".join(asked)} is not a filter describe_part has — it always returns the whole '
             'outline, and everything is already in the response: digest.bbox_mm, digest.faces/'
-            'edges, digest.symmetry and the outline text; detail=True adds digest.feature_groups '
+            'edges and the outline text with local face patterns. detail=True adds digest.feature_groups '
             '(one placement record per feature), digest.instances, digest.bores and '
             'digest.planar_caps. Read the one you wanted from there instead of asking again.')
     leftover = sorted(k for k, v in kwargs.items() if v is not None)
@@ -2442,8 +2439,10 @@ def register_gsl_tools(mcp: FastMCP) -> None:
         """Describe a part's bounding box, feature placement, patterns and topology.
 
         The outline text gives one placement line per feature, instanced groups,
-        bores and flat faces by side with stable face sids; digest has the counts,
-        bbox and symmetry. detail=True adds the structured lists (feature_groups,
+        bores and flat faces by side with stable face sids. Patterns apply only
+        to their face groups. The digest gives counts and bbox. Its symmetry field
+        stays null because whole-part symmetry is untested.
+        detail=True adds the structured lists (feature_groups,
         instances with every sid, bores, planar_caps). Use hover(sid)
         for an entity. doc_id may be an open part's id or name; omit for current.
         Aliases and ignored filters are reported in interpreted. A part without

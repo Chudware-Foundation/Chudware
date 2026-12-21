@@ -1175,12 +1175,12 @@ usable read on geometry EVEN WITHOUT VISION (no image, just text).
 
 On a complex/imported part, do NOT page through query_geometry's whole face list. Instead:
   describe_part()        a compact NAMED outline: bbox, the feature groups WITH a placement
-                         narrative (which face each feature sits on / touches), any detected
-                         symmetry/instanced PATTERN (e.g. "6-fold rotational about +Z" with the
-                         6 blade faces collapsed to one line), the bores/holes and flat faces by
-                         side, and a revision-scoped `sid` for every addressable face/edge.
-                         Token cost scales with DISTINCT roles, not the raw face count.
-                         Its digest holds the counts, bbox and symmetry; detail=True adds the
+                         narrative (which face each feature sits on / touches), repeated
+                         face groups, bores/holes and flat faces by side, and revision-scoped
+                         face/edge handles. A pattern such as "6x rotational about +Z" describes
+                         the angular spacing of one group's face centroids. The digest gives
+                         counts and bbox. Its symmetry field stays null because whole-part
+                         symmetry is untested. detail=True adds the
                          structured lists (feature_groups, instances with every sid, bores,
                          planar_caps) for code that walks them.
   describe_sketch(id)    a sketch's plane placement, entity roster (line/circle/arc + dims),
