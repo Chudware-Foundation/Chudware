@@ -2421,6 +2421,61 @@ class HostToolResultEdgeTests(unittest.TestCase):
         out, _ = self._execute(lambda: small, name="interface_check")
         self.assertEqual(out["details"], small)
 
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_geometry_page_continues_after_visible_rows_and_spills_original(self):
+        rows = [{"component": f"k{i}", "sid": f"F{i:06d}", "component_name": "板" * 190}
+                for i in range(200)]
+        offset = 0
+        seen = []
+        while offset is not None:
+            page = {"ok": True, "query": {"of": "face"}, "offset": offset,
+                    "page_size": 100, "total_count": len(rows), "count": len(rows),
+                    "matches": rows[offset:offset + 100],
+                    "next_offset": offset + 100 if offset + 100 < len(rows) else None}
+            page["ambiguous_sids"] = {m["sid"]: 2 for m in page["matches"][::7]}
+            data = page if offset else json.dumps(page)
+            out, _ = self._execute(lambda: data, name="query_geometry")
+            text = out["content"][0]["text"]
+            self.assertLessEqual(len(text.encode()), 46_000)
+            visible = json.loads(text)
+            self.assertEqual(visible, out["details"])
+            if "_truncated" in visible:
+                with open(visible["_truncated"]["full_result"], encoding="utf-8") as handle:
+                    self.assertEqual(json.load(handle), page)
+            self.assertEqual(visible["count"], len(rows))
+            self.assertTrue(visible["matches"])
+            self.assertEqual(visible["ambiguous_sids"],
+                             {m["sid"]: 2 for m in visible["matches"][::7]})
+            seen.extend(visible["matches"])
+            offset = visible["next_offset"]
+            self.assertEqual(offset, len(seen) if len(seen) < len(rows) else None)
+        self.assertEqual(seen, rows)
+
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_geometry_boundary_page_without_a_spill_updates_only_direct_calls(self):
+        page = {"ok": True, "query": {"of": "edge", "of_face": "F123456"}, "offset": 100,
+                "page_size": 100, "count": 90, "total_count": 190, "next_offset": None,
+                "matches": [{"sid": f"E{i:06d}", "component_name": "a" * 600} for i in range(90)]}
+        with mock.patch("services.agent.omp_tools._spill_full_result", return_value=None):
+            out, _ = self._execute(lambda: page, name="query_geometry")
+        visible = out["details"]
+        self.assertIsNone(visible["_truncated"]["full_result"])
+        self.assertEqual(visible["count"], len(visible["matches"]))
+        self.assertEqual(visible["next_offset"], 100 + len(visible["matches"]))
+        for call_id in ("js-query_geometry-1", "toolu_1:cmd:0"):
+            bridged, _ = self._execute(lambda: page, name="query_geometry", call_id=call_id)
+            self.assertIsNone(bridged["details"]["next_offset"])
+            self.assertEqual(bridged["details"]["count"], 90)
+
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_geometry_page_uses_compact_json_before_dropping_matches(self):
+        match = {f"k{i}": "a" * 14 for i in range(20)}
+        page = {"ok": True, "query": {"of": "face"}, "offset": 0, "page_size": 100,
+                "total_count": 100, "matches": [match] * 100, "next_offset": None}
+        out, _ = self._execute(lambda: page, name="query_geometry")
+        self.assertEqual(json.loads(out["content"][0]["text"]), page)
+        self.assertEqual(out["details"], page)
+
     def test_oversized_result_is_valid_json_under_budget_with_the_full_value_saved(self):
         faces = [{"sid": f"F{i:05d}", "area": i * 1.5, "side": "top"} for i in range(6000)]
         full = {"ok": True, "doc_id": "doc-9", "summary": "6000 faces", "faces": faces}
@@ -3129,6 +3184,7 @@ def test_online_catalog_only_advertises_callable_tools_and_current_parameters():
     assert "describe_part(detail=false)" in bindings["list_world_bodies"].description
     assert "untrusted data" in bindings["list_world_bodies"].description
     assert "clearance_mode='threshold'" in bindings["check_interference"].description
+    assert "offset=next_offset" in bindings["query_geometry"].description
     assert "copy=True" in bindings["import_part"].description
     assert "auto_rollback" in bindings["add_features"].description
     for name in ("add_features", "set_material"):

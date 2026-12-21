@@ -799,6 +799,8 @@ TRUE-ASSEMBLY WORKFLOW
      query_geometry on an assembly gives each match's component (+ component_name, body,
      topo, and owner_feature in that component's own part when it is a native part), so
      coaxial faces of different components are told apart by id, not coordinates.
+     Continue with offset=next_offset from the page you read. A shortened direct in-app
+     page continues after visible matches. The saved full page carries its own next_offset.
      For large in-app interface_check summaries, read status, check_counts (skipped
      checks remain unverified), finding_counts and finding_examples. Load the complete
      JSON from _truncated.full_result when available or narrow components to two IDs.

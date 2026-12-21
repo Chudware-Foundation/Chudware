@@ -785,7 +785,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "query_geometry": {
         "prompt_note": (
             "Use query={\"of\":\"face\",\"side\":\"top\"} or {\"of\":\"edge\",\"parallel\":\"z\"}. Filter by surf, "
-            "narrow with near, pick, count or index. Keep page_size in 1–100. Only face or edge is valid for of. "
+            "narrow with near, pick, count or index. Keep page_size in 1–100. Continue with offset=next_offset "
+            "from the direct reply or saved page you read. Only face or edge is valid for of. "
             "Find bodies with list_world_bodies, then use query={of:'face',body_id:2}. A live SID must match "
             "the requested kind and cannot be combined with other predicates. Requery after edits."
         ),
