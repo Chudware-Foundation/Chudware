@@ -140,7 +140,8 @@ std::map<TriFaceKey, int> face_owner_counts(const std::vector<int>& tets, int st
 int selected_exterior_faces(const std::vector<int>& tets, int stride,
                             const std::map<TriFaceKey, int>& owners,
                             const std::unordered_set<int>& nodes,
-                            const std::vector<std::size_t>& exterior_face_ids) {
+                            const std::vector<std::size_t>& exterior_face_ids,
+                            std::vector<char>* film_anchors = nullptr) {
     const std::size_t n_elems = tets.size() / static_cast<std::size_t>(stride);
     if (!exterior_face_ids.empty()) {
         if (!std::is_sorted(exterior_face_ids.begin(), exterior_face_ids.end()) ||
@@ -155,6 +156,7 @@ int selected_exterior_faces(const std::vector<int>& tets, int stride,
             if (own == owners.end() || own->second != 1) return -1;
             for (int i = 0; i < 3; ++i)
                 if (!nodes.count(el[ft.corner[i]])) return -1;
+            if (film_anchors) (*film_anchors)[el[ft.corner[0]]] = 1;
         }
         return static_cast<int>(exterior_face_ids.size());
     }
@@ -166,10 +168,43 @@ int selected_exterior_faces(const std::vector<int>& tets, int stride,
             if (own == owners.end() || own->second != 1) continue;
             bool all = true;
             for (int i = 0; i < 3; ++i) all = all && nodes.count(el[ft.corner[i]]);
-            if (all) ++selected;
+            if (all) {
+                ++selected;
+                if (film_anchors) (*film_anchors)[el[ft.corner[0]]] = 1;
+            }
         }
     }
     return selected;
+}
+
+// Every disconnected conductivity block has its own constant null mode.
+// A prescribed node or an integrated film removes that mode. One corner
+// suffices to mark the component of each selected film face.
+int floating_node(const std::vector<int>& tets, int stride, std::vector<char>& anchored) {
+    // A negative parent stores the size of a root's set, negated.
+    std::vector<int> parent(anchored.size(), -1);
+    auto root = [&](int n) {
+        while (parent[n] >= 0) {
+            if (parent[parent[n]] >= 0) parent[n] = parent[parent[n]];
+            n = parent[n];
+        }
+        return n;
+    };
+    for (size_t e = 0; e < tets.size(); e += stride) {
+        int a = root(tets[e]);
+        for (int i = 1; i < stride; ++i) {
+            int b = root(tets[e + i]);
+            if (a == b) continue;
+            if (parent[a] > parent[b]) std::swap(a, b);
+            parent[a] += parent[b];
+            parent[b] = a;
+            anchored[a] |= anchored[b];
+        }
+    }
+    // Nodes retained only for mesh numbering have no conductivity rows.
+    for (int node : tets)
+        if (!anchored[root(node)]) return node;
+    return -1;
 }
 
 // Surface integrals for a linear tri3 or quadratic isoparametric tri6:
@@ -282,7 +317,10 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
     auto node_pt = [&](int nid) {
         return Vec3(points[nid * 3], points[nid * 3 + 1], points[nid * 3 + 2]);
     };
-    const auto face_owners = face_owner_counts(tets, stride);
+    std::vector<char> anchored(n_nodes, 0);
+    std::map<TriFaceKey, int> face_owners;
+    if (!fluxes.empty() || !convections.empty())
+        face_owners = face_owner_counts(tets, stride);
     for (const auto& fl : fluxes) {
         if (!std::isfinite(fl.q) || (!fl.nodes.empty() && fl.q == 0.0)) {
             res.error =
@@ -317,7 +355,8 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
             return res;
         }
         const std::unordered_set<int> ns(cv.nodes.begin(), cv.nodes.end());
-        if (selected_exterior_faces(tets, stride, face_owners, ns, cv.exterior_face_ids) <= 0) {
+        if (selected_exterior_faces(tets, stride, face_owners, ns, cv.exterior_face_ids,
+                                    &anchored) <= 0) {
             res.error = "fea_thermal: convection selection contains no exterior mesh face";
             return res;
         }
@@ -366,7 +405,7 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
         return res;
     }
 
-    // ── Dirichlet map: node -> prescribed temperature (last write wins); free-DOF numbering.
+    // ── Dirichlet map: node -> prescribed temperature.
     std::vector<char> is_fixed(n_nodes, 0);
     std::vector<double> pres_temp(n_nodes, 0.0);
     for (size_t i = 0; i < fixed_nodes.size(); ++i) {
@@ -378,6 +417,7 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
             return res;
         }
         is_fixed[nid] = 1;
+        anchored[nid] = 1;
         pres_temp[nid] = fixed_temps[i];
     }
 
@@ -407,13 +447,27 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
     int n_free = 0;
     for (int i = 0; i < n_nodes; ++i)
         if (!is_fixed[i]) reduced[i] = n_free++;
+    auto set_extrema = [&]() {
+        res.min_temp = res.max_temp = res.temperature[tets.front()];
+        for (int i = 0; i < n_nodes; ++i) {
+            if (!in_domain[i]) continue;
+            res.min_temp = std::min(res.min_temp, res.temperature[i]);
+            res.max_temp = std::max(res.max_temp, res.temperature[i]);
+        }
+    };
     if (n_free == 0) {
         // Fully prescribed: the temperature field IS the Dirichlet data (a valid, trivial solve).
         res.temperature = pres_temp;
         res.n_dof = 0;
-        double mx = pres_temp.empty() ? 0.0 : pres_temp[0], mn = mx;
-        for (double v : pres_temp) { mx = std::max(mx, v); mn = std::min(mn, v); }
-        res.max_temp = mx; res.min_temp = mn; res.ok = true;
+        set_extrema();
+        res.ok = true;
+        return res;
+    }
+    const int unanchored = floating_node(tets, stride, anchored);
+    if (unanchored >= 0) {
+        res.error = "fea_thermal: singular steady component containing node " +
+                    std::to_string(unanchored) +
+                    ". Each component needs a fixed temperature or a convection face.";
         return res;
     }
 
@@ -629,21 +683,7 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
     for (double v : res.temperature)
         if (!std::isfinite(v)) { res.error = "fea_thermal: solve produced a non-finite temperature"; return res; }
 
-    // Extrema over the DOMAIN only: an eliminated out-of-domain node carries the
-    // environment datum, not a solved temperature, and must not define min/max.
-    double mx = -std::numeric_limits<double>::infinity();
-    double mn = std::numeric_limits<double>::infinity();
-    for (int i = 0; i < n_nodes; ++i) {
-        if (!in_domain[static_cast<size_t>(i)]) continue;
-        mx = std::max(mx, res.temperature[static_cast<size_t>(i)]);
-        mn = std::min(mn, res.temperature[static_cast<size_t>(i)]);
-    }
-    if (!std::isfinite(mx)) {  // no element referenced any node — total, not reachable
-        mx = res.temperature[0];
-        mn = res.temperature[0];
-    }
-    res.max_temp = mx;
-    res.min_temp = mn;
+    set_extrema();
     res.n_dof = n_free;
     res.ok = true;
     return res;

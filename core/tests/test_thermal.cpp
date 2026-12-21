@@ -690,7 +690,7 @@ TEST_CASE("thermal transient: backward Euler converges at first order on a singl
     }
 }
 
-TEST_CASE("thermal transient: cached endpoint samples cannot be reused") {
+TEST_CASE("thermal: reject cached endpoint samples and unchecked steady components") {
     namespace cache = chudware::sim::cache;
     constexpr auto kind = cache::Kind::FeaThermal;
     nlohmann::json study = {{"transient", {{"t_end_s", 4.0}, {"dt_s", 1.0}}}};
@@ -699,7 +699,10 @@ TEST_CASE("thermal transient: cached endpoint samples cannot be reused") {
     CHECK_FALSE(current.empty());
     CHECK(current != old_key);
     study.erase("transient");
-    CHECK(cache::hash_fea_study(kind, study) == cache::hash_inputs(kind, study));
+    const auto steady = cache::hash_fea_study(kind, study);
+    CHECK_FALSE(steady.empty());
+    CHECK(steady != cache::hash_inputs(kind, study));
+    CHECK(steady != current);
 }
 
 TEST_CASE("thermal transient: frame requests remain distinct at small time scales") {
@@ -742,6 +745,66 @@ TEST_CASE("thermal: a pre-cancelled token aborts before assembly") {
         {flux}, {}, 4, token);
     CHECK_FALSE(result.ok);
     CHECK(result.error.find("cancelled") != std::string::npos);
+}
+
+TEST_CASE("thermal: each steady component needs a fixed node or a selected film face") {
+    Box pair;
+    pair.pts = {0,0,0, 1,0,0, 0,1,0, 0,0,1, 3,0,0, 4,0,0, 3,1,0, 3,0,1};
+    pair.tets = {0, 1, 2, 3, 4, 5, 6, 7};
+    const auto quadratic = to_tet10(pair);
+    for (int npe : {4, 10}) {
+        INFO("nodes per element=", npe);
+        auto pts = npe == 4 ? pair.pts : quadratic.pts;
+        const auto& tets = npe == 4 ? pair.tets : quadratic.tets;
+        const int unused = static_cast<int>(pts.size() / 3);
+        pts.insert(pts.end(), {100, 100, 100});
+        auto require_floating = [](const chudware::sim::ThermalResult& result) {
+            CHECK_FALSE(result.ok);
+            CHECK(result.temperature.empty());
+            CHECK(result.error.find("component") != std::string::npos);
+        };
+        // A sink on one body cannot balance heat on the other. Fixing a
+        // node outside both bodies supplies no additional constraint.
+        require_floating(chudware::sim::fea_thermal_solve(
+            pts, tets, 0.05, {0, unused}, {20, 10}, {4, 5, 6}, 1.0, {}, npe));
+        require_floating(chudware::sim::fea_thermal_solve(
+            pts, tets, 0.05, {0}, {20}, {}, 0.0, {}, npe));
+        // Two corners are insufficient. Even three do not count if the
+        // compound faceset explicitly excludes that face.
+        chudware::sim::ThermalConvection film;
+        film.nodes = {0, 1, 2, 4, 5};
+        film.t_amb = 65.0;
+        film.h = 0.02;
+        require_floating(chudware::sim::fea_thermal_solve(
+            pts, tets, 0.05, {}, {}, {}, 0.0, {film}, npe));
+        film.nodes.push_back(6);
+        film.exterior_face_ids = {0};
+        require_floating(chudware::sim::fea_thermal_solve(
+            pts, tets, 0.05, {}, {}, {}, 0.0, {film}, npe));
+
+        film.exterior_face_ids = {4};
+        const auto mixed = chudware::sim::fea_thermal_solve(
+            pts, tets, 0.05, {tets[npe - 1]}, {20}, {}, 0.0, {film}, npe);
+        REQUIRE_MESSAGE(mixed.ok, mixed.error);
+        for (int i = 0; i < 2 * npe; ++i)
+            CHECK(mixed.temperature[tets[i]] == doctest::Approx(i < npe ? 20 : 65).epsilon(1e-10));
+        film.exterior_face_ids.clear();
+        const auto films = chudware::sim::fea_thermal_solve(
+            pts, tets, 0.05, {}, {}, {}, 0.0, {film}, npe);
+        REQUIRE_MESSAGE(films.ok, films.error);
+        for (int node : tets)
+            CHECK(films.temperature[node] == doctest::Approx(65).epsilon(1e-10));
+    }
+}
+
+TEST_CASE("thermal: unused fixed nodes cannot set extrema of a prescribed field") {
+    const std::vector<double> pts = {0,0,0, 1,0,0, 0,1,0, 0,0,1, 4,0,0, 5,0,0};
+    const auto r = chudware::sim::fea_thermal_solve(
+        pts, {0, 1, 2, 3}, 0.05, {0,1,2,3,4,5}, {10,20,30,40,-50,80}, {}, 0.0, {}, 4);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(r.n_dof == 0);
+    CHECK(r.min_temp == 10);
+    CHECK(r.max_temp == 40);
 }
 
 // ── A mesh that carries nodes no element references must still solve. ───────────────────

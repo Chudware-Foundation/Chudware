@@ -97,10 +97,9 @@ struct ThermalResult {
 //   convections   : zero or more convection film boundaries
 //   nodes_per_elem: 4 (tet4) or 10 (tet10)
 //
-// The problem is SINGULAR (a floating temperature datum) when there is neither a Dirichlet
-// fixed-temperature node nor any convection face: pure-Neumann steady conduction has no
-// unique solution. That case returns ok=false with an explanatory error (the advisor's
-// precheck lints for it up front). Never throws.
+// Each connected component needs a fixed temperature or a selected exterior
+// convection face. An unanchored component has no unique steady temperature
+// and returns ok=false with an explanatory error. Never throws.
 ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                 double k_cond, const std::vector<int>& fixed_nodes,
                                 const std::vector<double>& fixed_temps,
