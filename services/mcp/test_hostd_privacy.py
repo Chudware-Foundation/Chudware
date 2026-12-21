@@ -64,6 +64,28 @@ def test_native_ipc_privacy_and_socket_activation(tmp_path):
         assert exercised.returncode == 0, exercised.stdout + exercised.stderr
 
 
+@pytest.mark.skipif(sys.platform != "win32" or HOSTD is None, reason="Windows hostd required")
+def test_losing_starter_leaves_the_daemon_log_to_the_owner(tmp_path):
+    # Only a developer build honors the private instance key and pipe.
+    cache = HOSTD.parent.parent / "CMakeCache.txt"
+    if not cache.is_file() or "CHUDWARE_DEVELOPER_BUILD:BOOL=ON" not in cache.read_text(encoding="utf-8"):
+        pytest.skip("requires a developer build of hostd")
+    key = "log-race-" + uuid.uuid4().hex
+    profile = tmp_path / "Test User"
+    state = profile / "Chudware"
+    state.mkdir(parents=True)
+    env = dict(os.environ, APPDATA=str(profile), CHUDWARE_INSTANCE_KEY=key,
+               CHUDWARE_HOSTD_PIPE=rf"\\.\pipe\chudware-{key}")
+    # Model the interval after the owner takes its singleton and before it
+    # opens the private single-writer log. The loser waits and then exits.
+    lock = state / f"hostd-{daemon_bridge._fnv1a64_hex(key)}.lock"
+    with lock.open("xb"):
+        starter = subprocess.run([str(HOSTD), "--foreground"], env=env, cwd=tmp_path,
+                                 capture_output=True, timeout=30)
+    assert starter.returncode == 0, starter.stderr
+    assert not (state / "logs" / "hostd.log").exists()
+
+
 @pytest.mark.skipif(HOSTD is None or sys.platform == "win32",
                     reason="POSIX built hostd required for mode regression")
 def test_autosave_and_child_logs_private_under_022(monkeypatch, tmp_path):
