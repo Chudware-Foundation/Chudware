@@ -284,6 +284,8 @@ _TOOL_CALL_GUIDANCE = (
     "path_bound_to_other_doc naming other_doc_id: edit that document, close_part it with "
     "discard=True, or save under a new path. describe_assembly ok describes narration "
     "success, not fit completeness; inspect fit and warnings (cad_guide('assembly')). "
+    "slice_part(copies=N) and parts=[...] plan one plate. Check plate.objects for N>1 "
+    "and split jobs that cannot fit. Only slice_part checks plate_coverage. "
     "slice_part.printability and .gcode_check are objects with issues lists; "
     "verify_gcode.checks is a list. Use stats.print_time_s and stats.filament_g. "
     "Relative print inputs use the selected workspace, not the server cwd; preserve "

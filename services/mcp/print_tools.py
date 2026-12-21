@@ -367,11 +367,10 @@ def _oriented_arrays(source: dict, orient: dict, work_dir: Path, raw_name: str):
     """(model_vertices, posed, triangles): the slicing mesh and its chosen build pose,
     bounding-box-centred on the origin in all three axes.
 
-    Origin-centred because PrusaSlicer's --duplicate arrange fails with "No outline can be
-    derived" on a mesh that sits far from the origin, and because STL coordinates are float32:
-    the centred pose has the smallest coordinates, so the finest float32 steps. Resting the
-    part on z=0 here doubled the step over its upper half and merged real vertices;
-    PrusaSlicer's --ensure-on-bed lifts the centred part in double precision instead."""
+    STL coordinates are float32. The centred pose has the smallest coordinates,
+    so the finest float32 steps. Resting the part on z=0 here doubled the step
+    over its upper half and merged real vertices. PrusaSlicer's --ensure-on-bed
+    lifts the centred part in double precision instead."""
     import numpy as np  # noqa: PLC0415
     from services.dfam import frame_for_build_dir  # noqa: PLC0415
 
@@ -392,8 +391,8 @@ class SlicerMeshRefusal(Exception):
 
     def to_dict(self) -> dict:
         if self.where == "plate":
-            fix = (f"slice {self.part} on its own (slice_part without parts=): a single part is "
-                   f"written centred on the origin, where float32 steps are finest; or remove "
+            fix = (f"slice {self.part} on its own with copies=1 and omit parts. A single part is "
+                   f"centred on the origin, where float32 steps are finest. Or remove "
                    f"the sub-micron feature in CAD (check_geometry_health lists tiny edges)")
         else:
             fix = ("remove the sub-micron feature in CAD (check_geometry_health lists tiny "
@@ -709,7 +708,8 @@ def _slug(text: str) -> str:
     return out.strip("_") or "printer"
 
 
-def _verify(gcode: Path, resolved, *, material, nozzle_c, bed_c, detail=False) -> dict:
+def _verify(gcode: Path, resolved, *, material, nozzle_c, bed_c, detail=False,
+            planned_objects=None) -> dict:
     from services.manufacturing.slicer.gcode_check import verify_gcode  # noqa: PLC0415
 
     kwargs: dict[str, Any] = {"material": material, "expect_nozzle_c": nozzle_c,
@@ -718,7 +718,7 @@ def _verify(gcode: Path, resolved, *, material, nozzle_c, bed_c, detail=False) -
         kwargs["bed_polygon"] = resolved.bed_polygon()
         kwargs["max_height_mm"] = resolved.max_height()
         kwargs["nozzle_mm"] = resolved.nozzle_mm()
-    return verify_gcode(gcode, **kwargs)
+    return verify_gcode(gcode, planned_objects=planned_objects, **kwargs)
 
 
 # ----------------------------------------------------------------------------- tools
@@ -867,7 +867,8 @@ def register_print_tools(mcp: FastMCP) -> None:
         nozzle_temp_c/bed_temp_c, layer_height_mm, infill_percent, walls: explicit user
           numbers win over goal and vendor. overrides: any other PrusaSlicer keys
           (validated; unknown keys are refused with close matches).
-        copies: identical instances arranged on one plate.
+        copies: 1..64 identical instances. Multiple copies use the same checked plate
+          layout as parts=[...]. Split the job if they cannot fit.
 
         Several parts on ONE plate (one G-code file): parts=[{doc_id or path, copies?,
           orientation?, build_dir?, name?, preserve_faces?, strength_dir?}, ...] instead of
@@ -893,9 +894,9 @@ def register_print_tools(mcp: FastMCP) -> None:
         orientation (with alternatives), effective settings and slicer stats (time, grams,
         layers, support share). printability and gcode_check are objects, each with status
         and an issues list of {check, status, note, fix?} rows for failures, warnings and
-        not_evaluated checks; they are not lists themselves. For all G-code check rows and
-        details, call verify_gcode on gcode_path. A plate also returns plate.objects (print
-        order, position, height) and per-part orientation/printability. print_ready is true
+        not_evaluated checks. Check plate_coverage here for missing model extrusion.
+        Standalone verify_gcode has no plate plan. A plate also returns plate.objects
+        (print order, position, height) and per-part orientation/printability. print_ready is true
         only when G-code verification passes, the printability analysis has no failure and,
         when export_3mf is on (default), the review 3MF proves PrusaSlicer did not repair
         the input mesh (slicer_mesh_repairs; a missing or malformed record is not ready
@@ -919,7 +920,9 @@ def register_print_tools(mcp: FastMCP) -> None:
                                      preserve_faces=preserve_faces, strength_dir=strength_dir,
                                      parts=parts)
             sequential = bool(complete_individual_objects)
-            plate_mode = parts is not None or sequential
+            # Stock 2.9.8 can export all --duplicate instances in the 3MF but slice
+            # just one. Give the slicer a placed mesh for every requested instance.
+            plate_mode = parts is not None or sequential or targets[0]["copies"] > 1
             if not printer or not str(printer).strip():
                 return _dumps({"ok": False, "reason": "printer_required",
                                "content": "Ask the user which printer (make and model, nozzle "
@@ -1019,7 +1022,7 @@ def register_print_tools(mcp: FastMCP) -> None:
                     except PlateRefusal as refusal:
                         return _dumps({**refusal.to_dict(), "printer": printer_name,
                                        "complete_individual_objects": sequential})
-                    center_xy, instance_copies = None, 1
+                    center_xy = None
                     mesh_sha = hashlib.sha256("".join(
                         o["mesh_sha256"] for o in objects).encode()).hexdigest()
                 else:
@@ -1029,14 +1032,13 @@ def register_print_tools(mcp: FastMCP) -> None:
                     _write_slicer_stl(oriented_stl, first["label"], "origin-centred", model,
                                       posed, triangles)
                     mesh_paths, center_xy = [oriented_stl], resolved.bed_center()
-                    instance_copies = first["copies"]
                     mesh_sha = _sha256_file(oriented_stl)
             except SlicerMeshRefusal as refusal:
                 return _dumps({**refusal.to_dict(), "printer": printer_name})
 
             run = ps.slice_mesh(install, mesh_paths=mesh_paths, config=config,
                                 output_gcode=gcode_path, work_dir=work_dir,
-                                center_xy=center_xy, copies=instance_copies,
+                                center_xy=center_xy,
                                 export_3mf=project)
             if not run.ok:
                 refusal = getattr(run, "refusal", None)
@@ -1052,7 +1054,8 @@ def register_print_tools(mcp: FastMCP) -> None:
             # presets legitimately differ between the first and later layers (e.g. 210/205),
             # and those still have to sit inside the material window.
             check = _verify(Path(run.gcode_path), resolved, material=params.material,
-                            nozzle_c=nozzle_temp_c, bed_c=bed_temp_c)
+                            nozzle_c=nozzle_temp_c, bed_c=bed_temp_c,
+                            planned_objects=plan["objects"] if plan else None)
             # Overhang/bridge failures are what the enabled supports are for; everything
             # else (vanishing walls, trapped support, sealed cavities, floating bodies, bed
             # fit) survives slicing and blocks print_ready.
@@ -1081,6 +1084,7 @@ def register_print_tools(mcp: FastMCP) -> None:
                 effective.update({k: config.get(k) for k in (
                     "complete_objects", "extruder_clearance_radius", "extruder_clearance_height")})
             gcode_issues = _check_brief(check.get("checks") or [])
+            plate_info = None
             if plate_mode:
                 part_rows = [{"part": p["label"], "copies": p["copies"], "source": p["source"],
                               "orientation": {k: p["orient"][k] for k in
@@ -1089,13 +1093,15 @@ def register_print_tools(mcp: FastMCP) -> None:
                               "printability": {"status": p["analysis"].get("status"),
                                                "issues": _check_brief(p["analysis"]["checks"])}}
                              for p in prepared]
+                plate_info = {**plan, "parts": part_rows, "support_for": reasons["support_for"],
+                              "brim_for": reasons["brim_for"]}
+            # Adding a layout to copies=N must preserve its single-part metadata.
+            if parts is not None or sequential:
                 statuses = [p["analysis"].get("status") for p in prepared]
                 printability = {
                     "status": next((s for s in ("fail", "warn") if s in statuses), statuses[0]),
                     "issues": [{**row, "part": p["label"]} for p in prepared
                                for row in _check_brief(p["analysis"]["checks"])]}
-                plate_info = {**plan, "parts": part_rows, "support_for": reasons["support_for"],
-                              "brim_for": reasons["brim_for"]}
                 label = stem
                 source = {"kind": "plate", "parts": [
                     {"part": p["label"], "source": p["source"], "copies": p["copies"]}
@@ -1107,7 +1113,6 @@ def register_print_tools(mcp: FastMCP) -> None:
             else:
                 printability = {"status": first["analysis"].get("status"),
                                 "issues": _check_brief(first["analysis"]["checks"])}
-                plate_info = None
                 label, source = first["label"], first["source"]
                 orientation_out = {k: first["orient"][k]
                                    for k in ("build_dir", "yaw_deg", "source", "why")}
@@ -1201,7 +1206,7 @@ def register_print_tools(mcp: FastMCP) -> None:
                 result["plate"] = {k: plate_info[k] for k in (
                     "complete_individual_objects", "objects", "gap_mm", "min_object_gap_mm",
                     "clearance", "parts", "support_for", "brim_for")}
-            else:
+            if orientation_out is not None:
                 alternatives = first["orient"].get("alternatives") or []
                 result["orientation"] = {**orientation_out, "alternatives": alternatives[:2]}
             result.update({
