@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dnf -y -q install ccache > /dev/null
+          dnf -y -q install ccache procps-ng > /dev/null
           echo "CPUs: $(nproc)"
           free -g | sed -n 1,2p
           df -h "${RUNNER_TEMP}" | tail -1
