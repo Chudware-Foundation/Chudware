@@ -35,7 +35,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from services.sim.fea_thermal_transient import (  # noqa: E402
-    Convection, FluxLoad, box_mesh, solve_transient)
+    Convection, FluxLoad, Schedule, box_mesh, solve_transient)
 
 
 def _lumped_capacity(pts, tets, rho_cp):
@@ -98,6 +98,40 @@ def test_adiabatic_flux_heatup_conserves_energy_exactly():
     assert abs(c.sum() - rho_cp * V) / (rho_cp * V) < 1e-12   # lumping partitions V
     assert abs(dT_mean_got - dT_mean_ref) / dT_mean_ref < 1e-9, \
         f"energy balance {dT_mean_got} vs {dT_mean_ref}"
+
+
+@pytest.mark.parametrize("dt", [0.125, 0.37, 1.0, 2.7, 6.0])
+@pytest.mark.parametrize("lumped", [True, False])
+def test_two_scheduled_sources_preserve_their_energy_at_any_step_size(dt, lumped):
+    # Area 10 x 10 mm. Left face supplies 1 W for 0.25 s each second.
+    # Right face supplies 2 W once for 0.15 s, then removes 1 W from 2 s on.
+    pts, tets, x0, xL = box_mesh(10.0, 10.0, 10.0, 2, 1, 1)
+    t0, rho_cp = 20.0, 0.004
+    fluxes = [
+        FluxLoad(x0, 0.01, Schedule([0.0, 0.25], [1.0, 0.0], 1.0)),
+        FluxLoad(xL, 0.02, Schedule([0.0, 0.4, 0.55, 2.0], [0.0, 1.0, 0.0, -0.5])),
+    ]
+    r = solve_transient(pts, tets, 0.05, [], [], fluxes, [], rho_cp,
+                        t_end=3.125, dt=dt, t_init=t0, lumped=lumped)
+    assert r.ok, r.error
+    # For tet4, summing a consistent capacity matrix over all rows gives
+    # the same nodal weights as the lumped model.
+    stored_j = float(np.dot(_lumped_capacity(pts, tets, rho_cp), r.frames[-1][1] - t0))
+    applied_j = (3 * 0.25 + 0.125) + 2.0 * 0.15 - (3.125 - 2.0)
+    assert stored_j == pytest.approx(applied_j, abs=1e-10)
+
+
+@pytest.mark.parametrize("all_fixed", [False, True])
+def test_frame_times_preserve_subpicosecond_steps(all_fixed):
+    pts, tets, x0, _ = box_mesh(1.0, 1.0, 1.0, 1, 1, 1)
+    fixed = list(range(len(pts))) if all_fixed else x0
+    dt = 1e-13
+    want = [i * dt for i in range(4)]
+    result = solve_transient(pts, tets, 1.0 / dt, fixed, [0.0] * len(fixed),
+                             [], [], 4.0, t_end=3 * dt, dt=dt, t_init=1.0,
+                             frame_times=want)
+    assert result.ok, result.error
+    assert [t for t, _ in result.frames] == want
 
 
 def test_merged_surface_flux_counts_only_exterior_area():

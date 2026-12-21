@@ -6,7 +6,7 @@ conductivity, Dirichlet fixed temperatures, per-load surface heat flux with a
 piecewise/periodic schedule, convection (Robin) films, lumped (row-sum) or consistent
 rho*cp capacitance, implicit backward Euler at a fixed step:
 
-    (K + C/dt) T^{n+1} = (C/dt) T^n + f(t^{n+1})
+    (K + C/dt) T^{n+1} = (C/dt) T^n + (1/dt) integral_step f(t) dt
 
 Same unit convention as the kernel: everything in the mesh length unit L (mm in
 Chudware) — k in W/(L*K), q in W/L^2, h in W/(L^2*K), rho_cp VOLUMETRIC in J/(L^3*K).
@@ -52,11 +52,35 @@ class Schedule:
                 tt += self.period
         s = self.scales[0]
         for bt, bs in zip(self.times, self.scales):
-            if bt <= tt + 1e-12:
+            if bt <= tt:
                 s = bs
             else:
                 break
         return s
+
+    def average(self, start: float, end: float) -> float:
+        """Mean power multiplier over a step, from the overlap of each hold."""
+        if not self.times:
+            return 1.0
+        duration = end - start
+
+        def overlap(a: float, b: float, normalizer: float) -> float:
+            return math.fsum(
+                scale * (max(0.0, min(b, right) - max(a, left)) / normalizer)
+                for left, right, scale in zip(self.times, self.times[1:] + [b], self.scales)
+            )
+
+        if self.period == 0.0:
+            return overlap(start, end, duration)
+        # Whole cycles have the same mean at any phase. At most two pieces
+        # of a period remain, even for a source much faster than the solver.
+        phase = math.fmod(start, self.period)
+        rem = math.fmod(duration, self.period)
+        before_wrap = min(rem, self.period - phase)
+        whole = (duration - rem) / duration
+        return (whole * overlap(0.0, self.period, self.period)
+                + overlap(phase, phase + before_wrap, duration)
+                + overlap(0.0, rem - before_wrap, duration))
 
 
 @dataclass
@@ -276,6 +300,8 @@ def solve_transient(points: np.ndarray, tets: np.ndarray, k_cond: float,
                 raise ValueError(f"fluxes[{index}] schedule values must be finite")
             if any(v < 0.0 for v in times):
                 raise ValueError(f"fluxes[{index}] schedule times must be >= 0")
+            if times and times[0] != 0.0:
+                raise ValueError(f"fluxes[{index}] schedule times must start at 0")
             if any(b <= a for a, b in zip(times, times[1:])):
                 raise ValueError(f"fluxes[{index}] schedule times must be strictly increasing")
             if period > 0.0 and times and times[-1] >= period:
@@ -308,20 +334,29 @@ def solve_transient(points: np.ndarray, tets: np.ndarray, k_cond: float,
         want = sorted(float(t) for t in frame_times)
     except (TypeError, ValueError) as exc:
         return TransientResult(False, f"invalid frame time: {exc}")
-    if not all(math.isfinite(t) for t in want):
-        return TransientResult(False, "frame times must be finite")
+    if not all(math.isfinite(t) and 0.0 <= t <= t_end for t in want):
+        return TransientResult(False, "frame times must be finite and in [0,t_end]")
     wi = 0
     if wi < len(want) and want[wi] <= 0.0:
         res.frames.append((0.0, T.copy()))
         while wi < len(want) and want[wi] <= 0.0:
             wi += 1
 
-    full_steps = int(math.floor(t_end / dt))
-    n_steps = full_steps if math.isclose(full_steps * dt, t_end,
-                                          rel_tol=1e-12, abs_tol=1e-15) else full_steps + 1
+    dt = min(dt, t_end)
+    ratio = t_end / dt
+    if not math.isfinite(ratio):
+        return TransientResult(False, "step count must be finite and in [1,1e6]")
+    nearest = round(ratio)
+    aligned = abs(ratio - nearest) <= 16 * math.ulp(1.0) * ratio
+    n_steps = nearest if aligned else math.ceil(ratio)
+    if n_steps > 1_000_000:
+        return TransientResult(False, "step count must be in [1,1e6]")
     res.n_steps = n_steps
     if nf == 0:
-        res.frames.append((t_end, T.copy()))
+        for t in want[wi:]:
+            res.frames.append((t, T.copy()))
+        if not res.frames or res.frames[-1][0] != t_end:
+            res.frames.append((t_end, T.copy()))
         res.envelope_max, res.max_temp, res.min_temp = env, gmax, gmin
         return res
 
@@ -329,10 +364,11 @@ def solve_transient(points: np.ndarray, tets: np.ndarray, k_cond: float,
     Tf = T[free].copy()
     t_prev = 0.0
     for step in range(1, n_steps + 1):
-        t_next = min(step * dt, t_end)
-        step_dt = t_next - t_prev
+        t_next = t_end if step == n_steps else step * dt
+        partial = step == n_steps and not aligned
+        step_dt = t_next - t_prev if partial else dt
         try:
-            if math.isclose(step_dt, dt, rel_tol=1e-12, abs_tol=1e-15):
+            if not partial:
                 if full_inverse is None:
                     full_inverse = np.linalg.inv(Kff + Cff / dt)
                 a_inv = full_inverse
@@ -342,7 +378,7 @@ def solve_transient(points: np.ndarray, tets: np.ndarray, k_cond: float,
             return TransientResult(False, "thermal iteration matrix is singular")
         rhs = fb + (Cff @ Tf) / step_dt
         for schedule, fv in zip(flux_schedules, flux_vecs):
-            scale = schedule.scale(t_next)
+            scale = schedule.average(t_prev, t_next)
             if scale != 0.0:
                 rhs += scale * fv[free]
         Tf = a_inv @ rhs
@@ -355,7 +391,7 @@ def solve_transient(points: np.ndarray, tets: np.ndarray, k_cond: float,
             gmax, gmax_t = maximum, t_next
         gmin = min(gmin, float(T.min()))
         record = step == n_steps
-        while wi < len(want) and want[wi] <= t_next + 1e-12:
+        while wi < len(want) and want[wi] - t_next <= 16 * math.ulp(1.0) * t_next:
             record = True
             wi += 1
         if record:

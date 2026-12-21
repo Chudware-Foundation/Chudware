@@ -131,9 +131,11 @@ run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the 
     {"face":"top", "flux_w_m2":5000, "schedule":{"points":[[0,1],[2,0.2]], "period_s":4}}
        piecewise sample-and-hold; each load keeps its OWN independent schedule
     {"face":"left", "h_w_m2k":25, "t_amb_c":20}                                 convection film
-  Result: summary.max_temp_c = the PEAK over the whole run (max-temp envelope) at
-  summary.max_temp_time_s, plus per-frame max temps at the requested frame times. Use this to
-  check duty-cycled electronics/heater loads that never reach the 100%-on steady state.
+  summary.max_temp_c is the highest nodal temperature at initialization or any time step,
+  first reached at summary.max_temp_time_s. Each step uses the mean scheduled flux over
+  that interval to preserve input energy. A peak can occur between steps. Choose dt_s
+  short enough to resolve each pulse and reduce it until the peak converges. Requesting
+  more frames alone does not refine the time steps.
 
 run_fea_buckling(fixtures, load, material, n_modes, size_mm=8, vtu_path=None,
   max_load_factor=10000) — engine

@@ -11,6 +11,8 @@ the seam behind cad_tools.run_fea_thermal's transient branch):
                             Fourier series Σ 4T0/(nπ)·sin(nπx/L)·exp(-n²π²Fo)
   transient_lumped_cooling  cube, films all faces, Bi<<0.1 → θ/θ0=exp(-t/τ),
                             τ=ρcpV/(hA) (lumped capacitance, Incropera §5.1)
+  transient_scheduled_energy  insulated box, pulsed face, one step per period
+                            → stored energy = flux × area × total on-time
   transient_oracle_parity   duty-scheduled flux, engine vs the Python oracle
                             (services/sim/fea_thermal_transient.py) on the
                             SAME mesh/steps — differential, ref = oracle value
@@ -53,6 +55,9 @@ def _case(case: str, **kw) -> dict:
 
 def _finish(c: dict, t0: float, metric: float, ref, tol: float, detail: str = "") -> dict:
     c["total_s"] = time.time() - t0
+    if not math.isfinite(metric) or (ref is not None and not math.isfinite(ref)):
+        c.update(status="fail", detail="non-finite thermal result or reference")
+        return c
     c["metric"] = float(metric)
     if ref is not None:
         c["ref"] = float(ref)
@@ -216,6 +221,29 @@ def run(quick: bool = False) -> list:
             _finish(c, t0, got, ref, 0.02, "degC")
         cases.append(c)
 
+        # An endpoint sample sees full power at every step. Only a quarter
+        # of each second is on. Check the energy actually stored in the mesh.
+        t0 = time.time()
+        pts, tets, x0, _ = box_mesh(30.0, 10.0, 10.0, 6, 2, 2)
+        c = _case("transient_scheduled_energy", setup_s=time.time() - t0)
+        ts = time.time()
+        res = cb.call("sim_run_thermal", {"study": _inline_study(
+            pts, tets, {"k_w_mk": 50.0, "cp_j_kgk": 500.0, "density_g_cm3": 8.0}, [],
+            [{"faces": _faceset(pts, x0), "type": "flux", "magnitude": 1e4,
+              "schedule": {"duty": 0.25, "period_s": 1.0}}],
+            transient={"t_end_s": 4.0, "dt_s": 1.0, "t_init_c": 20.0})})
+        c["solve_s"] = time.time() - ts
+        if not res.get("ok"):
+            c.update(status="fail", detail=res.get("error", ""), total_s=time.time() - t0)
+        else:
+            # All Kuhn tets have equal volume. Their mean nodal temperature
+            # is the exact spatial average of the linear shape functions.
+            field = np.asarray(res["frames"][-1]["temperature"])
+            stored = 8000.0 * 500.0 * (0.030 * 0.010 * 0.010) * np.mean(field[tets] - 20.0)
+            expected = 1e4 * (0.010 * 0.010) * (0.25 * 4.0)
+            _finish(c, t0, stored, expected, 1e-9, "J (adiabatic energy gain)")
+        cases.append(c)
+
         # 5. duty-schedule differential parity vs the Python oracle --------------
         t0 = time.time()
         L, Tc, q_mm2, duty = 30.0, 40.0, 0.01, 0.5
@@ -319,7 +347,7 @@ def run(quick: bool = False) -> list:
     if cb is None:
         for name in ("steady_slab_mid_temp", "steady_fin_tip_temp",
                      "transient_slab_quench", "transient_lumped_cooling",
-                     "transient_oracle_parity"):
+                     "transient_scheduled_energy", "transient_oracle_parity"):
             cases.append(_case(name, status="skip", detail=engine_skip))
         if not quick:
             cases.append(_case("transient_realmesh_cool", status="skip",

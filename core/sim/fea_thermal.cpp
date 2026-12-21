@@ -789,6 +789,38 @@ bool tet10_capacitance(const std::array<Vec3, 10>& ep, double rho_cp, bool lumpe
     return C.allFinite();
 }
 
+// Integrate consecutive holds in one (non-wrapping) part of a step. Normalize
+// each duration first so long periods do not overflow scale * time.
+double schedule_share(const ThermalSchedule& s, double start, double span, double step) {
+    // Validated schedules start at 0. Skip the holds preceding this interval.
+    size_t i = std::upper_bound(s.times.begin(), s.times.end(), start) - s.times.begin() - 1;
+    double sum = 0.0;
+    while (i + 1 < s.times.size()) {
+        const double hold = s.times[i + 1] - start;
+        if (hold >= span) break;
+        sum += (hold / step) * s.scales[i];
+        span -= hold;
+        start = s.times[++i];
+    }
+    return sum + (span / step) * s.scales[i];
+}
+
+double schedule_mean(const ThermalSchedule& s, double start, double end, double cycle_mean) {
+    if (s.times.empty()) return 1.0;
+    if (s.times.size() == 1) return s.scales.front();
+    const double dt = end - start;
+    if (s.period == 0.0) return schedule_share(s, start, dt, dt);
+
+    // A full cycle has the same integral at every phase. Collapse arbitrarily
+    // many cycles in constant time, then split the remainder at most once.
+    const double rem = std::fmod(dt, s.period);
+    const double phase = std::fmod(start, s.period);
+    const double first = std::min(rem, s.period - phase);
+    return ((dt - rem) / dt) * cycle_mean
+           + schedule_share(s, phase, first, dt)
+           + schedule_share(s, 0.0, rem - first, dt);
+}
+
 }  // namespace
 
 double thermal_schedule_scale(const ThermalSchedule& sched, double t) {
@@ -801,7 +833,7 @@ double thermal_schedule_scale(const ThermalSchedule& sched, double t) {
     // Hold the scale of the last breakpoint <= tt (times start at 0, ascending).
     double s = sched.scales.front();
     for (size_t i = 0; i < sched.times.size(); ++i) {
-        if (sched.times[i] <= tt + 1e-12) s = sched.scales[i];
+        if (sched.times[i] <= tt) s = sched.scales[i];
         else break;
     }
     return s;
@@ -859,7 +891,8 @@ ThermalTransientResult fea_thermal_transient(
         res.error = "fea_thermal_transient: initial temperature must be finite";
         return res;
     }
-    const double step_ratio = opts.t_end / opts.dt;
+    const double dt = std::min(opts.dt, opts.t_end);
+    const double step_ratio = opts.t_end / dt;
     if (!std::isfinite(step_ratio)) {
         res.error = "fea_thermal_transient: step count must be finite and in [1,1e6]";
         return res;
@@ -868,15 +901,13 @@ ThermalTransientResult fea_thermal_transient(
     const double step_tol =
         16.0 * std::numeric_limits<double>::epsilon() *
         std::max(1.0, std::abs(step_ratio));
-    const double n_steps_d =
-        std::abs(step_ratio - nearest_steps) <= step_tol
-            ? nearest_steps
-            : std::ceil(step_ratio);
+    const bool aligned = std::abs(step_ratio - nearest_steps) <= step_tol;
+    const double n_steps_d = aligned ? nearest_steps : std::ceil(step_ratio);
     if (!std::isfinite(n_steps_d) || n_steps_d < 1.0 || n_steps_d > 1000000.0) {
         res.error = "fea_thermal_transient: step count must be finite and in [1,1e6]";
         return res;
     }
-    const long long n_steps_ll = static_cast<long long>(n_steps_d);
+    const int n_steps = static_cast<int>(n_steps_d);
     if (fixed_nodes.size() != fixed_temps.size()) {
         res.error = "fea_thermal_transient: fixed_nodes and fixed_temps length mismatch";
         return res;
@@ -1256,7 +1287,6 @@ ThermalTransientResult fea_thermal_transient(
         res.frames.push_back({0.0, T_full});
         while (want_i < want.size() && want[want_i] == 0.0) ++want_i;
     }
-    const int n_steps = static_cast<int>(n_steps_ll);
     res.n_steps = n_steps;
     if (n_free == 0) {
         for (; want_i < want.size(); ++want_i)
@@ -1270,13 +1300,20 @@ ThermalTransientResult fea_thermal_transient(
         return res;
     }
 
+    std::vector<double> cycle_means(fluxes.size(), 0.0);
+    for (size_t k = 0; k < fluxes.size(); ++k) {
+        const auto& s = fluxes[k].schedule;
+        if (s.period > 0.0 && !s.times.empty())
+            cycle_means[k] = schedule_share(s, 0.0, s.period, s.period);
+    }
+
     std::vector<Eigen::Triplet<double>> atrips = ktrips;
     if (opts.lumped) {
         for (int i = 0; i < n_free; ++i)
-            if (c_lump(i) > 0.0) atrips.emplace_back(i, i, c_lump(i) / opts.dt);
+            if (c_lump(i) > 0.0) atrips.emplace_back(i, i, c_lump(i) / dt);
     } else {
         for (const auto& t : ctrips)
-            atrips.emplace_back(t.row(), t.col(), t.value() / opts.dt);
+            atrips.emplace_back(t.row(), t.col(), t.value() / dt);
     }
     Eigen::SparseMatrix<double> A(n_free, n_free);
     A.setFromTriplets(atrips.begin(), atrips.end());
@@ -1329,13 +1366,12 @@ ThermalTransientResult fea_thermal_transient(
         if (reduced[i] >= 0) Tf(reduced[i]) = T_full[i];
     for (int n = 1; n <= n_steps; ++n) {
         if (cancelled()) return cancel_result();
-        const double t_prev = static_cast<double>(n - 1) * opts.dt;
-        const double t_next =
-            std::min(static_cast<double>(n) * opts.dt, opts.t_end);
-        const double dt_step = t_next - t_prev;
-        const bool partial_step =
-            std::abs(dt_step - opts.dt) >
-            16.0 * std::numeric_limits<double>::epsilon() * opts.dt;
+        const double t_prev = (n - 1) * dt;
+        const double t_next = n == n_steps ? opts.t_end : n * dt;
+        // Only the final step can be short. Subtracting rounded timestamps
+        // to decide this caused refactorizations even on a constant grid.
+        const bool partial_step = n == n_steps && !aligned;
+        const double dt_step = partial_step ? t_next - t_prev : dt;
         Eigen::VectorXd rhs = f_base;
         if (opts.lumped)
             rhs += (c_lump.array() * Tf.array()).matrix() / dt_step;
@@ -1343,7 +1379,7 @@ ThermalTransientResult fea_thermal_transient(
             rhs += (Cff * Tf) / dt_step;
         for (size_t k = 0; k < fluxes.size(); ++k) {
             const double scale =
-                thermal_schedule_scale(fluxes[k].schedule, t_next);
+                schedule_mean(fluxes[k].schedule, t_prev, t_next, cycle_means[k]);
             if (scale != 0.0) rhs += scale * flux_vecs[k];
         }
         bool step_ok = false;
@@ -1436,7 +1472,8 @@ ThermalTransientResult fea_thermal_transient(
         }
         const bool last = n == n_steps;
         bool record = last;
-        while (want_i < want.size() && want[want_i] <= t_next + 1e-12) {
+        const double frame_tol = 16.0 * std::numeric_limits<double>::epsilon() * t_next;
+        while (want_i < want.size() && want[want_i] - t_next <= frame_tol) {
             record = true;
             ++want_i;
         }
