@@ -334,6 +334,22 @@ def test_whole_part_grid_reveals_a_blind_bore_and_never_repeats_a_section_plane(
             if not any(int(r[0]) in cyl and float(r[1]) > 4 for r in row):
                 blank += 1
         assert blank <= 1
+        # Four pinned cuts fill the grid even when the bore is hidden from
+        # exterior views. A fifth camera would change the sheet to three columns.
+        plane = {"point": [0, 0, 0], "normal": [0, 1, 0]}
+        pins = ct_render._section_pins(plane)
+        for target in (None, "BlindBore"):
+            fixed = sp.plan_shots(d, target=target, k=4, mode="hand", pinned=pins)
+            assert fixed["candidates_scored"] == 4 and fixed["sectioned"]
+            assert [v["section"] for v in fixed["views"]] == [plane] * 4
+            assert [v["dir"] for v in fixed["views"]] == pytest.approx(
+                np.array([p["dir"] for p in pins]))
+        _, info = sp.render_shot_grid(d, fixed)
+        assert "4 fixed perspective views" in info["caption"]
+        assert "Views ranked" not in info["caption"]
+        assert info["caption"].count("SECTION through [0, 0, 0] normal [0, 1, 0]") == 1
+        assert sp.cc._section_vector([0, -0.0, 0.0025]) == "[0, 0, 0.0025]"
+        assert all(r["section"]["normal"] == plane["normal"] for r in info["tiles"])
         target_plan = sp.plan_shots(d, target="BlindBore", k=4, mode="hand")
         target_views = target_plan["views"]
         assert len(target_views) == 4
@@ -604,6 +620,50 @@ def test_grid_caption_reports_rendered_xray_and_ambiguous_face_ids(monkeypatch):
     assert "Frame" in caption and "X-RAY" in caption and "exterior view" not in caption
     assert "Fsame (2 faces)" in caption and "unique match" in caption
     assert "/local/" not in caption and info["model_note"] == plan["model_note"]
+
+
+@pytest.mark.parametrize("width", [512, 160])
+def test_section_grid_keys_use_rendered_flags_and_preserve_cropped_tiles(monkeypatch, width):
+    from PIL import Image
+
+    _install(monkeypatch, _box(), _BOX_BB)
+    plan = sp.plan_shots("doc-box", k=4)
+    plane = {"point": [0, 0, 0], "normal": [1, 0, 0]}
+    for i, view in enumerate(plan["views"]):
+        view["section"] = plane if i < 2 else None
+    # A crop fills even the letter corner. The last row exposes any resampling
+    # when the key wraps to extra lines on a narrow tile.
+    src = Image.new("RGB", (width, 120), (80, 120, 140))
+    src.putpixel((width - 1, 119), (255, 0, 0))
+    keys = []
+    band = sp.cc._caption_band
+
+    def render(doc, direction, png, *, name, section, **kwargs):
+        src.save(png)
+        echo = {"section": dict(plane, ghost=name.startswith("A"), hatch=True)} if section else {}
+        return png, {"section": section}, echo
+
+    def capture(image, lines):
+        keys.append(lines[0][0])
+        return band(image, lines)
+
+    monkeypatch.setattr(sp.cc, "_render_view_png", render)
+    monkeypatch.setattr(sp.cc, "_caption_band", capture)
+    path, info = sp.render_shot_grid("doc-box", plan, tile=src.size)
+    assert keys == ["A | SECTION | Hatching = cut material | Pale ghost = removed half",
+                    "B | SECTION | Hatching = cut material", "C | EXTERIOR", "D | EXTERIOR"]
+    assert info["caption"].count("removed half ghosted") == 1
+    with Image.open(path) as grid:
+        assert grid.width == 2 * width + 4
+        height = (grid.height - 4) // 2
+        assert height > src.height
+        for x in (0, width + 4):
+            for y in (0, height + 4):
+                assert grid.crop((x, y, x + width, y + src.height)).tobytes() == src.tobytes()
+    keys.clear()
+    path, _ = sp.render_shot_grid("doc-box", plan, tile=src.size, annotate=False)
+    with Image.open(path) as grid:
+        assert not keys and grid.size == (width * 2 + 4, src.height * 2 + 4)
 
 
 @pytest.mark.parametrize("distance", [0, None])

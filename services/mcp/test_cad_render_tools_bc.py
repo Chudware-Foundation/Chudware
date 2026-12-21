@@ -594,8 +594,20 @@ def test_component_colors_on_multibody_step_use_current_query_ids(block, tmp_pat
     cb.call("doc_export_step", {"doc_id": block[0], "path": path})
     tools = mcp._tool_manager._tools
     run = tools["render_part"].fn
-    _, original = run(doc_id=block[0], component_colors=True, view="top")
+    _, original = run(doc_id=block[0], view="top")
     assert "Labelled features in frame:" in original and "f2 Copy" in original
+    annotations = []
+    annotate = render._annotate_render
+
+    def record(*args, **kwargs):
+        path, info = annotate(*args, **kwargs)
+        annotations.append(info)
+        return path, info
+
+    monkeypatch.setattr(render, "_annotate_render", record)
+    _, colored = run(doc_id=block[0], component_colors=True, view="top")
+    assert "Labelled features in frame:" not in colored and "f2 Copy" not in colored
+    assert {tag["id"] for tag in annotations[-1]["component_tags"]} == {"body_id=1", "body_id=2"}
     part = json.loads(tools["import_part"].fn(path=path, resolve_features=False))["doc_id"]
     try:
         before = Path(run(doc_id=part)[0].path).read_bytes()
@@ -808,8 +820,8 @@ def test_component_tags_land_on_visible_faces_and_skip_face_queries(assembly_pai
     annotations = []
     annotate = render._annotate_render
 
-    def color(arr, faces, mesh, label_masks=None):
-        result = original(arr, faces, mesh, label_masks)
+    def color(arr, faces, mesh, label_masks=None, *, visible_ids=None):
+        result = original(arr, faces, mesh, label_masks, visible_ids=visible_ids)
         masks.update(label_masks or [])
         return result
 

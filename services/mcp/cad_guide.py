@@ -2634,8 +2634,10 @@ def cad_guide_text(topic: str = "") -> str:
               Use depth="color" to tell which surface is higher.
             * render_part(component_colors=True) shades visible assembly instances or
               separate solid bodies in a part. Tags point to visible surfaces
-              where space permits. The caption gives the color key. Use
-              annotate=False for the same colors without tags.
+              where space permits. Up to 16 tags fit on a view. The caption
+              gives a color key and names up to six visible IDs without tags.
+              On editable parts the tags use body IDs. Omit component_colors
+              for feature callouts. Use annotate=False for colors without tags.
               Use a separate exterior view for colors. Omit component_colors when
               requesting a section, depth, target, highlight, grid or exploded view.
               Colors repeat after 12. For assemblies
@@ -2662,7 +2664,9 @@ def cad_guide_text(topic: str = "") -> str:
               mark that import explicitly.
             * render_part(view="grid") plans four complementary angles with face IDs.
               Read the coverage caption for unseen faces. Combine with target or section
-              for four views of that feature or cut.
+              for four views of that feature or cut. An explicit section
+              keeps the chosen plane on all four panels. On annotated grids
+              containing cuts, the footer identifies the view on each panel.
             * render_part(target="f2") frames a feature. Use inspect_feature for
               additional close-ups. Confirm ambiguous face IDs with query_geometry.
             * render_part(view="top", depth="color") pairs the shaded view with
