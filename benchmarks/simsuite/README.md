@@ -81,3 +81,28 @@ platform and SHA-256 of the library opened through the in-process core bridge.
 Unavailable fields are null. A checkout can use a separately built engine.
 Record external solver binaries, model revisions and run configuration
 separately for review. Reports can contain local host names and paths.
+
+## Bar under a change of scale
+
+`--only fea_scale --require-all` checks a clamped, homogeneous 4:2:1 bar at
+10, 100 and 1,000 mm length. Quick mode uses the two endpoints. The same
+dimensionless tetrahedral mesh at each length separates unit errors from
+changes in geometry approximation. These tests bypass CAD import and remeshing.
+
+* With zero Poisson ratio, inward end pressure gives the exact affine solution
+  `u_x = -p x / E` and `stress_xx = -p`. The benchmark compares every node and
+  the signed force and moment at both the load and support.
+* Fixed end temperatures of 20 and 120 °C give a linear field and Fourier flux
+  magnitude `100 k / L` with L in metres. Both static and thermal patch tests
+  require maximum normalized error below 1e-8. The denominators are tip travel,
+  pressure, resultant magnitude, resultant times length, 100 K and exact flux.
+* The longitudinal mode has shape `sin(pi x / 2L)` and frequency
+  `sqrt(E / density) / (4L)` in SI. Match by shape with a nodal modal assurance
+  criterion of at least 0.90 and require frequency error below 1%. All eight
+  sorted frequencies times length must agree within 1e-6 relative error on
+  corresponding grids. The full run also checks that axial frequency error
+  decreases through 8, 12 and 16 cells along the 100 mm bar.
+
+These are numerical regression thresholds for this idealized problem. A
+real component needs its own materials, constraints, convergence study and
+test correlation.
