@@ -2544,8 +2544,9 @@ def cad_guide_text(topic: str = "") -> str:
         return cleandoc("""\
             Review the current document against the request
 
-            Start with render_part(doc_id=...) for one plain isometric view. Check
-            proportions, missing features, floating parts and access. Reuse this view
+            Start with render_part(doc_id=...) for one plain isometric view. The caption
+            and scale bar show whole-document extents in mm, even on a section.
+            Check proportions, missing features, floating parts and access. Reuse this view
             until geometry or placement changes. If images are unavailable, use
             describe_scene and measurements and state what remains unseen.
 

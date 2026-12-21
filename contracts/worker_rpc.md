@@ -4235,3 +4235,10 @@ A dirty embedded drawing can advance its part's recovery snapshot even when
 the part revision is unchanged. The drawing revision alone cannot establish
 who edited it, so a snapshot with pending drawing changes is offered for
 explicit recovery. A standalone drawing file is outside this mechanism.
+
+### Render view header dimensions (append-only)
+
+`doc_render_view` accepts the optional boolean `view.show_dimensions` (default true).
+False omits whole-model mesh dimensions from the image header. The view name,
+section marker, focus size, thickness legend and returned `dims` field are unchanged.
+This lets clients display the document bounds once alongside their scale bar.

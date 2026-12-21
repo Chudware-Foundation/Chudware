@@ -2142,7 +2142,8 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
             if (fbox.clip_near) header += "  CUTAWAY";
         } else if (!header.empty() && thickness) {
             header += "  " + thickness_header(*thickness);
-        } else if (!header.empty() && !dims.empty()) {
+        } else if (!header.empty() && !dims.empty() &&
+                   (!view.is_object() || view.value("show_dimensions", true))) {
             header += "  " + dims;
         }
         if (has_section && !header.empty()) header += "  SECTION";

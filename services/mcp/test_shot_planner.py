@@ -474,7 +474,7 @@ def test_a_model_with_a_mismatched_feature_schema_is_refused_for_hand(monkeypatc
     with pytest.raises(ValueError, match="refused"):
         sp.plan_shots("doc-box", k=2, mode="model")
     _png, info = sp.render_shot_grid("doc-box", plan)
-    assert "Views ranked by hand (utility model refused" in info["caption"]
+    assert "Views ranked by the built-in scoring rules (utility model refused" in info["caption"]
 
     monkeypatch.setattr(sp._um, "DEFAULT_WEIGHTS", _weights(tmp_path / "ok.npz", FEATURE_SCHEMA))
     assert sp.plan_shots("doc-box", k=2)["model"].startswith("utility_v1@")
@@ -486,7 +486,7 @@ def test_absent_weights_fall_back_to_hand_ranking_quietly(monkeypatch, tmp_path)
     plan = sp.plan_shots("doc-box", k=2)
     assert plan["model"] == "hand" and plan["model_note"] == ""
     _png, info = sp.render_shot_grid("doc-box", plan)
-    assert "Views ranked by hand over" in info["caption"]
+    assert "Views ranked by the built-in scoring rules over" in info["caption"]
     assert "weights" not in info["caption"]
 
 
@@ -514,6 +514,7 @@ def test_default_is_one_plain_iso_without_planner_or_overlays(monkeypatch):
     renders = [p for m, p in calls if m == "doc_render_view"]
     assert len(renders) == 1
     assert renders[0]["view"]["name"] == "ISO" and renders[0]["annotate"] is False
+    assert renders[0]["view"]["show_dimensions"] is False
     assert not any(m == "doc_view_metrics" for m, _ in calls)
 
 

@@ -354,7 +354,8 @@ nlohmann::json doc_render_png(const std::string& doc_id, const std::string& out_
 // doc_render_view: render ONE on-request view to a labelled PNG (task 03). `view` is a view spec:
 // a named view ("front"|"back"|"top"|"bottom"|"left"|"right"|"iso"), an {"azimuth","elevation"}
 // angle in degrees, or an explicit {"dir":[x,y,z]} camera direction (scene -> camera). The image is
-// labelled with the resolved view name + bbox dims. Back-compatible (doc_render_png is unchanged).
+// labelled with the resolved view name + bbox dims. In an object view, show_dimensions=false
+// omits the mesh extents from the header for callers that supply their own measurement.
 //
 // The object form additionally accepts CLOSE-UP framing, so a feature review is a real render
 // rather than a magnified 30-px patch of a whole-part shot:

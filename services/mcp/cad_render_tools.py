@@ -1471,6 +1471,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         The positive side is ghosted and the cut hatched. Add "flip":true to reverse.
         The caption includes the plane and section area.
 
+        The caption and scale plate use whole-document dimensions in mm, including on a cut.
         Plain iso defaults to annotate=False. Other views and overlays default to True.
         annotate=False suppresses edges, tags, scale, tile letters and axis triads, and the
         planner picks only uncut exterior views (an explicit section= still cuts). background accepts [r,g,b] or "#rrggbb".
@@ -2507,7 +2508,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                   if hint is not None else None)
         plan = _sp.plan_shots(d, target={"matches": matches, "label": label, "bbox": target_bb,
                                          "kind": resolved.get("kind")},
-                              k=min(want, 3), pinned=pinned)
+                              k=min(want, 3), pinned=pinned, part_bbox=part_bb)
         panels_spec = list(zip(("HERO", "ALT", "ALT2"), plan["views"][:min(want, 3)]))
 
         tiles, labels, infos, failures, cuts = [], [], [], [], []
@@ -2562,7 +2563,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         caption = _inspect_caption(d, resolved, target_bb, panels_spec[0][1]["dir"],
                                    method="focus", n_matches=len(matches))
         caption += (f" Sheet: {len(tiles)} panel{'s' if len(tiles) != 1 else ''} — "
-                    + "; ".join(labels) + f". Panels ranked by {plan['model']}"
+                    + "; ".join(labels) + f". Panels ranked by {_sp._ranking_label(plan['model'])}"
                     + (f" ({plan['model_note']})" if plan.get("model_note") else "") + ".")
         caption += _visibility_note(infos[0] if infos else None)
         caption += f" describe_part excerpt: {_describe_part_excerpt(d)}"
