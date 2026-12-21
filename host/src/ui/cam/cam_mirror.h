@@ -36,6 +36,7 @@ struct CamSetupRow {
     std::string name;
     std::string machine;
     nlohmann::json stock;
+    nlohmann::json wcs;                // work offset (origin, axes, register)
     std::vector<float> stockSegments;  // cached 12 box edges, empty for non-box stock
     std::vector<CamOpRow> ops;
 };
@@ -45,6 +46,7 @@ struct CamToolRow {
     std::string name;
     std::string type;
     double diameter = 0.0;
+    nlohmann::json detail;             // full Tool fields (cam_tree tools[].detail)
 };
 
 // Classified toolpath geometry. Segment arrays are flat GL_LINES batches. *T0/*T are the true

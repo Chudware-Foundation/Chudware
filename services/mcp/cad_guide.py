@@ -1562,6 +1562,19 @@ MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
     cam_add_setup(machine_profile="shapeoko3_xl_hdz", machine_head="vfd_80mm")
                                                        setup machine + set_post (+ overrides)
     cam_library_apply("haas_umc750", kind="machine")   same for an existing job setup
+  STOCKS (kind="stock"): reusable blanks, bars and allowances.
+    cam_library_save({"kind": "stock", "name": "6061 plate 120x80x25", "stock": {"type": "box",
+                      "min": [-60, -40, -25], "max": [60, 40, 0], "material": "aluminum"}})
+    cam_library_save({"kind": "stock", "name": "Router allowance", "stock": {"type": "box_offset",
+                      "off_xy": 5, "off_ztop": 0.5, "material": "wood_soft"}})
+    cam_library_apply("router_allowance", kind="stock", setup_id="s1")
+                                                       an allowance is sized around the setup's
+                                                       part (its current part + allowance stock)
+  Types: box, box_offset (allowance around the part), cylinder (bar: base, radius, height),
+  cylinder_offset. from_solid is per job and is not saved. Job tools and stocks are checked on
+  every add/update: diameter > 0, corner radius 0..d/2, tip angle 0..<180, no negative lengths,
+  flute/shoulder no longer than the tool (invalid_tool); a box needs max > min on every axis, a
+  cylinder radius and height > 0, allowances >= 0 (invalid_stock).
   Toolheads: heads=[{id, label, type: spindle|router|laser|plasma|waterjet, ...fields it changes
   (min_rpm, max_rpm, speed_dial, post, kerf, coolant, post_overrides)}], default_head. A laser/
   plasma head turns the machine into that kind with its cut-head post (grbl_laser, grbl_plasma,

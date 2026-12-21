@@ -786,7 +786,8 @@ add_executable(test_cam
   tests/test_cam.cpp
   tests/test_cam_library.cpp
   tests/test_cam_machines.cpp
-  tests/test_cam_ocl.cpp)
+  tests/test_cam_ocl.cpp
+  tests/test_cam_editors.cpp)
 target_link_libraries(test_cam PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

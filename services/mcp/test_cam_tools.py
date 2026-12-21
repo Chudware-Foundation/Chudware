@@ -1209,7 +1209,8 @@ def test_cam_add_setup_resolves_the_default_offset_stock_against_the_part(monkey
     out = _call_tool(mcp, "cam_add_setup", {"name": "S1"})
     assert out.get("setup_id") == "su1", out
     # off_ztop defaults to 1.0, so the blank sits 1 mm proud of the part's top face.
-    assert seen["stock"]["type"] == "box", seen
+    assert seen["stock"]["type"] == "box_offset", seen
+    assert seen["stock"]["off_ztop"] == 1.0, seen
     assert seen["stock"]["min"] == [-50.0, -30.0, -10.0], seen
     assert seen["stock"]["max"] == [50.0, 30.0, 11.0], seen
     assert "bbox" in out.get("stock_note", ""), out
