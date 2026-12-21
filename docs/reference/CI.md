@@ -55,10 +55,10 @@ gh workflow run self-host.yml --ref master
 then the checkpoint is run again. Between checkpoints, test a change locally with the
 suite for its area (`scripts/testbox.py --suite <name>`).
 
-On Windows a release tag builds and packages even when tests fail: `release.yml` lists
-the failing tests in the run summary and keeps them in the `windows-test-results`
-artifact. The Linux leg still requires passing tests, because its signed release
-evidence records them.
+On Windows a release tag builds only the programs it ships and runs no test suites: with
+LTO each test program is a slow link of its own, and the Windows gate runs the suites on
+the tagged commit before publish. The Linux leg still requires passing tests, because its
+signed release evidence records them.
 
 Strict mode makes `gate.sh` fail instead of skipping when a toolchain is missing.
 The Linux workflow sets `CHUDWARE_RUN_MODELING=full` to run the modeling

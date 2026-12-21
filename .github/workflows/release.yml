@@ -616,7 +616,10 @@ jobs:
             "-DCHUDWARE_VERSION_OVERRIDE=$env:RELEASE_VERSION"
           )
           cmake --preset $env:CORE_PRESET @releaseFlags
-          cmake --build --preset $env:CORE_PRESET
+          # Only what ships: with LTO every test program is a link-time code generation
+          # link of its own, about 45 minutes here, and the Windows gate runs those tests
+          # on this commit before publish (docs/dev/fast-builds.md).
+          cmake --build --preset $env:CORE_PRESET --target chudware_release_programs
 
           # Store policy 10.2.1 rules out a bundled Chromium that falls behind, so the Store
           # build uses the WebView2 Runtime that Microsoft keeps current.
@@ -654,38 +657,6 @@ jobs:
       - name: Compiler cache statistics
         if: env.HOSTED_RUNNER != 'true'
         run: ccache --show-stats
-
-      # Failing tests are reported, not fatal: the package is still built and checked,
-      # and the failures are fixed in a batch before the next tag. The step shows as
-      # failed in the run, and the summary and the test-results artifact name each test.
-      - name: Run the core and host test suites
-        id: tests
-        continue-on-error: true
-        run: |
-          & $env:CHUDWARE_RELEASE_PYTHON scripts\run_release_ctest.py `
-            --core-dir "build/$env:CORE_PRESET/core" --host-dir $env:HOST_BUILD_DIR `
-            --out (Join-Path $env:RUNNER_TEMP 'test-results')
-
-      - name: Report the failing tests
-        if: ${{ !cancelled() && steps.tests.outcome == 'failure' }}
-        run: |
-          $out = Join-Path $env:RUNNER_TEMP 'test-results'
-          $failed = @(Get-ChildItem -LiteralPath $out -Filter '*-ctest.log' -ErrorAction SilentlyContinue |
-            Select-String -Pattern '^\s*\d+ - .+\((Failed|Timeout|Not Run|SEGFAULT|Exception[^)]*)\)' |
-            ForEach-Object { "$($_.Filename -replace '-ctest\.log$', ''): $($_.Line.Trim())" } | Sort-Object -Unique)
-          if (-not $failed) { $failed = @('The suites failed without a CTest failure list; read the logs in the test-results artifact.') }
-          @('## Tests that failed in this release build', '') + ($failed | ForEach-Object { "- $_" }) |
-            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-          $failed | ForEach-Object { Write-Host "::warning title=Failing test::$_" }
-
-      - name: Keep the test results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-test-results
-          path: ${{ runner.temp }}/test-results
-          if-no-files-found: warn
-          retention-days: 30
 
       - name: Stage the sidecars
         run: |

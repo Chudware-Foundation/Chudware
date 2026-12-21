@@ -219,7 +219,9 @@ is the single source of those names. Each platform job:
    optimization and `CHUDWARE_VERSION_OVERRIDE=<v>`, against the pinned CEF SDK
    on Linux and Windows (the macOS host has no CEF backend; Store tags build the Windows
    host with [WebView2](../design/webview2.md) instead);
-2. runs the core and host test suites through `scripts/run_release_ctest.py`. The
+2. on Linux and macOS, runs the core and host test suites through
+   `scripts/run_release_ctest.py` (the Windows job builds only the programs it ships, and
+   the Windows gate runs its suites on the tagged commit). The
    tests that build fillets are disabled here: a release build rounds edges only in the
    geometry helper listed in the signed manifest, which a build tree lacks. The gates run
    those tests, and the finished packages must round an edge: Windows with
