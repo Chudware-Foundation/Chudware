@@ -17,7 +17,13 @@ const path = Astro.url.pathname;
   <div class="wrap docs-shell">
     <aside class="docs-sidebar" aria-label="Documentation sidebar">
       <div class="docs-sidebar-inner">
-        <form class="doc-search" data-doc-search role="search"><input name="q" type="search" aria-label="Search documentation" placeholder="Search docs" /><button type="submit" aria-label="Submit search"><Icon name="search" /></button></form>
+        <form class="doc-search" data-doc-search role="search">
+          <div class="doc-search-field">
+            <input name="q" type="search" aria-label="Search documentation" aria-controls="docs-results" placeholder="Search docs" />
+            <button type="button" data-clear-search hidden aria-label="Clear search"><Icon name="close" /></button>
+          </div>
+          <button type="submit" aria-label="Submit search"><Icon name="search" /></button>
+        </form>
         <details open>
           <summary>Documentation menu</summary>
           <nav class="docs-nav" aria-label="Documentation">
@@ -27,11 +33,13 @@ const path = Astro.url.pathname;
         </details>
       </div>
     </aside>
-    <article class="docs-article" data-pagefind-body>
-      <header><p class="docs-kicker">Docs / {section}</p><h1 data-pagefind-meta="title">{title}</h1><p class="docs-description">{description}</p></header>
-      <div class="search-results" data-search-results aria-live="polite"></div>
-      <div class="prose"><slot /></div>
-    </article>
+    <div class="docs-article">
+      <div class="search-results" id="docs-results" data-search-results aria-live="polite"></div>
+      <article data-doc-article data-pagefind-body>
+        <header><p class="docs-kicker">Docs / {section}</p><h1 data-pagefind-meta="title">{title}</h1><p class="docs-description">{description}</p></header>
+        <div class="prose"><slot /></div>
+      </article>
+    </div>
   </div>
   <script is:inline src="/assets/docs-search.js" defer></script>
 </BaseLayout>
