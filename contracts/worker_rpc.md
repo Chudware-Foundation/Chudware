@@ -4175,3 +4175,12 @@ The interference report adds `first_overlap_step` and `first_clearance_violation
 (null without a known hit). Legacy `first_collision_step` covers either kind.
 An angle sweep may retry a failed solve with residual at most 1e-7 at a base
 tolerance of 1e-7, subject to the existing 1e-6 cap and the independent pose check.
+
+### Render annotation bounds (append-only)
+
+When `doc_render_view` paints annotations, its `frame` may also include
+`annotation_rects` and `annotation_leaders`. Both are arrays of integer
+`[x0, y0, x1, y1]` in image pixels from the top left. Rectangles include both
+endpoints and cover the native header, axes and face words. Leaders run from
+the visible face dot to the end of the line near its word. Clients adding
+overlays should keep text and lines clear of both lists. Missing lists are empty.

@@ -880,7 +880,10 @@ WORKFLOW
                                             measures ~200 cameras in the engine and picks the
                                             set that shows the most), faces SID-tagged, and a
                                             caption: what each tile shows, faces NO tile sees
-                                            (by sid), tag legend. render_part(target="f2")
+                                            (by sid), tag legend. Follow each pointer to its
+                                            dot. A visible face can lack a tag when there is
+                                            no clear path to a label off the part.
+                                            render_part(target="f2")
                                             frames the grid on that feature (painted, rest
                                             dimmed; a SECTION tile with ghosted outline when it
                                             is internal). render_part(view="right" |
