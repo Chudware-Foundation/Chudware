@@ -22,6 +22,7 @@
 // tessellator handles an empty shape gracefully.
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include <Bnd_Box.hxx>
@@ -100,6 +101,14 @@ bool has_unsafe_merge(const TopoDS_Shape& input);
 // section-edge list — UnifySameDomain is pure overhead there. Intersecting or
 // flush-touching fuses keep the clean() face-merge. Empty on kernel failure.
 TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);
+// The same, but unify only a raw boolean result that `accept` passes; a refused result comes
+// back as it is, not unified. UnifySameDomain on a garbage result that BRepCheck still calls
+// valid (a cut into a palm with enclosed voids came back as 3 solids of ~0 volume) can run
+// until the process is out of memory, so a caller that can judge the result (its volume)
+// checks it first. `warned` is true when the boolean reported warnings: a crossing cut into a
+// finger part came back as one solid of 76 of 5841 mm^3 with only a warning to show for it.
+using BooleanAccept = std::function<bool(const TopoDS_Shape&, bool warned)>;
+TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept);
 
 // Fuse solids that only touch, sharing a face but no volume (a sweep started from another
 // body's end cap). There the exact fuse can misclassify a coincident boundary on curved faces
@@ -111,5 +120,17 @@ TopoDS_Shape fuse_touching(const TopoDS_Shape& a, const TopoDS_Shape& b, double 
 // Cut then UnifySameDomain: the feature-level material-removal counterpart of
 // fuse_unify, so a flush cut leaves no coplanar seam faces. Empty on kernel failure.
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);
+TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept);
+
+// Linux: let OCCT turn a hardware fault inside its own algorithms into a Standard_Failure.
+// OCCT 7.9.3 reads through a null approximation in ProjLib_ComputeApprox on some near-
+// tangent face pairs, and with no handler that SIGSEGV killed hostd and every open document
+// (on Windows, SEH in chudware_call already recovers). The boolean runs each face-face
+// intersection under OCC_CATCH_SIGNALS, and the system OCCT is built with
+// OCC_CONVERT_SIGNALS, so with OCCT's handler installed the fault becomes one failed
+// intersection and the feature fails with an error. Installs only on signals that still
+// have their default action, and leaves the process's own termination signals (SIGINT,
+// SIGTERM, SIGHUP, ...) as they were. Idempotent; a no-op on Windows.
+void install_kernel_signal_handlers();
 
 }  // namespace geom

@@ -2118,6 +2118,65 @@ def note_harness_saved_path(doc_id: Optional[str], path: Optional[str]) -> None:
         _HARNESS_SAVED_PATHS[doc_id] = os.path.abspath(path)
 
 
+# Documents new_part minted that have no file yet. Their first automatic save into the
+# project folder creates one (the path did not exist; _new_project_deliverable_path never
+# reuses one), recorded in _MINTED_SCRATCH_FILES as doc_id -> {"path", "stamp"}. "stamp"
+# is the file as the last automatic save left it: any other write (save_part,
+# export_part, a GUI save) changes it and the file is the user's from then on.
+# close_part(discard=True) deletes the file only while the record still matches, so
+# scratch and repro parts do not litter the project folder.
+_NEW_PART_DOCS: set = set()
+_MINTED_SCRATCH_FILES: dict = {}
+
+
+def note_new_part_doc(doc_id: Optional[str]) -> None:
+    """new_part minted `doc_id`: the file its first automatic save creates is scratch."""
+    if doc_id:
+        _NEW_PART_DOCS.add(doc_id)
+        _MINTED_SCRATCH_FILES.pop(doc_id, None)
+
+
+def forget_minted_scratch_file(doc_id: Optional[str]) -> None:
+    """An explicit save or a close ends new_part's claim on its auto-saved file."""
+    if doc_id:
+        _NEW_PART_DOCS.discard(doc_id)
+        _MINTED_SCRATCH_FILES.pop(doc_id, None)
+
+
+def _note_auto_saved(doc_id: str, written: str, stamp_before: Optional[dict],
+                     created: bool) -> None:
+    """Start (for a new_part document's first file) or advance the minted-file record
+    after an automatic save. A file that was changed by anything else in between drops it."""
+    written = os.path.abspath(written)
+    record = _MINTED_SCRATCH_FILES.get(doc_id)
+    if created and doc_id in _NEW_PART_DOCS:
+        _NEW_PART_DOCS.discard(doc_id)
+        _MINTED_SCRATCH_FILES[doc_id] = {"path": written, "stamp": _file_stamp(written)}
+    elif record is not None:
+        if record["path"] == written and record["stamp"] == stamp_before:
+            record["stamp"] = _file_stamp(written)
+        else:
+            _MINTED_SCRATCH_FILES.pop(doc_id, None)
+
+
+def remove_minted_scratch_file(doc_id: Optional[str], bound_path: Optional[str]) -> list:
+    """After `doc_id` was discarded and really closed, delete the file new_part auto-saved
+    for it, if it is still exactly what the automatic saves left at the path the document
+    was bound to. Returns the removed paths ([] when nothing qualified). Never raises."""
+    record = _MINTED_SCRATCH_FILES.pop(doc_id, None) if doc_id else None
+    _NEW_PART_DOCS.discard(doc_id)
+    if (not record or not bound_path or record["stamp"] is None
+            or os.path.realpath(record["path"]) != os.path.realpath(bound_path)
+            or _file_stamp(record["path"]) != record["stamp"]):
+        return []
+    try:
+        os.remove(record["path"])
+    except OSError:
+        return []
+    _HARNESS_SAVED_PATHS.pop(doc_id, None)
+    return [record["path"]]
+
+
 def retire_harness_copy(doc_id: Optional[str], new_path: Optional[str],
                         prior_path: Optional[str]) -> Optional[str]:
     """After `doc_id` was saved to an explicit `new_path`, delete the harness-chosen copy it
@@ -2248,6 +2307,8 @@ def _project_save(doc_id: Optional[str], name: Optional[str] = None) -> Optional
     Only new/detached documents and recovery snapshots receive that default destination.
     Human-dirty documents are never committed by an automatic save. Errors are
     raised so callers can report an applied mutation separately from persistence.
+    A document that is still empty and has no file yet gets none: its first project file
+    is written by the first change that gives it content.
     """
     if not doc_id:
         return None
@@ -2255,6 +2316,11 @@ def _project_save(doc_id: Optional[str], name: Optional[str] = None) -> Optional
         lock = _PROJECT_SAVE_LOCKS.setdefault(doc_id, threading.Lock())
     with lock:
         return _project_save_locked(doc_id, name)
+
+
+def _is_empty_entry(entry: dict) -> bool:
+    return (entry.get("feature_count") == 0 and not entry.get("component_count")
+            and not entry.get("mesh_reference_count"))
 
 
 def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional[str]:
@@ -2277,6 +2343,13 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
                         detail={"doc_id": doc_id})
     if current:
         path = Path(current)
+    elif root and _is_empty_entry(entry) and not (
+            cb.call("sim_study_list", {"doc_id": doc_id}) or {}).get("studies"):
+        # new_part(fresh=True) followed by no ops left 0-feature r3_little_mc.step+ and
+        # r3_ring_mc.step+ in the project root. An empty part is not a deliverable yet; a
+        # study-only document (a hydraulic circuit, a duct sizing) is, and is saved.
+        raise CoreError("Empty part: its project file is written with its first feature.",
+                        code="empty_not_persisted", detail={"doc_id": doc_id})
     elif root:
         path = Path(_new_project_deliverable_path(
             root, name or entry.get("name"), doc_id, ".step+", open_docs))
@@ -2284,8 +2357,7 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
     else:
         raise CoreError("No native destination or project save directory",
                         code="no_project_save_dir", detail={"doc_id": doc_id})
-    emptied = (entry.get("feature_count") == 0 and not entry.get("component_count")
-               and not entry.get("mesh_reference_count") and cb.doc_content_peak(doc_id) > 0)
+    emptied = _is_empty_entry(entry) and cb.doc_content_peak(doc_id) > 0
     if emptied and path.is_file():
         # Every feature was deleted from a part that had content and a file behind it. An
         # automatic save would overwrite that file with an empty part (HERC audit: a batch
@@ -2296,6 +2368,7 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
             f"version. Undo or rebuild the features, or save_part(path={str(path)!r}) to "
             f"overwrite it with the empty part on purpose.",
             code="empty_tree_not_persisted", detail={"doc_id": doc_id, "path": str(path)})
+    stamp_before = _file_stamp(str(path))
     r = cb.call("doc_save", {"doc_id": doc_id, "path": str(path),
                               "if_no_human_dirty": True})
     if r.get("ok") is False:
@@ -2306,6 +2379,8 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
         raise CoreError(f"doc_save did not write {written}", code="save_failed")
     if chosen_by_harness:
         note_harness_saved_path(doc_id, written)
+    _note_auto_saved(doc_id, written, stamp_before,
+                     chosen_by_harness and stamp_before is None)
     _note_session_saved(doc_id, written)
     try:
         from services.plm import box_mirror
@@ -2335,6 +2410,10 @@ def persist_result(doc_id: str, out: dict, name: Optional[str] = None) -> None:
         out["persisted"] = False
         if getattr(exc, "code", None) == "scratch_not_persisted":
             out["scratch"] = True
+            return
+        if getattr(exc, "code", None) == "empty_not_persisted":
+            out["persistence_note"] = ("The part is still empty, so no file is written yet; "
+                                       "its project file is written with its first feature.")
             return
         out["persist_error"] = {
             "code": getattr(exc, "code", None) or "save_failed",
@@ -2423,10 +2502,16 @@ def note_touched_doc(doc_id: Optional[str], *, row: Optional[dict] = None) -> No
     except OSError:
         pass
     scope = _touch_scope()
+    start = cb._engine_start_id()
     with _TOUCHED_LOCK:
         _TOUCHED_SEQUENCE += 1
         records = _TOUCHED_DOCS.setdefault(scope, {})
         prior = records.get(str(doc_id), {})
+        if start is not None and prior.get("start") not in (None, start):
+            # The id was issued again by a later engine run, to a different document: the
+            # earlier one's name, revisions and saved file are not this one's (a doc_not_found
+            # hint sent the agent to reopen another part's .step+).
+            prior = {}
         revisions = {}
         stale = False
         for key in ("revision", "metadata_revision"):
@@ -2438,6 +2523,7 @@ def note_touched_doc(doc_id: Optional[str], *, row: Optional[dict] = None) -> No
                 revisions[key] = current
         record = {
             "sequence": _TOUCHED_SEQUENCE,
+            "start": start if start is not None else prior.get("start"),
             "name": (prior.get("name") if stale else row.get("name")) or prior.get("name"),
             "path": (prior.get("path") if stale else row.get("path")) or prior.get("path"),
             **revisions,
@@ -2854,6 +2940,9 @@ def save_touched_docs(run_id=None) -> dict:
                 out["skipped_human_edits"].append(item)
             elif getattr(exc, "code", None) == "scratch_not_persisted":
                 out["skipped"].append({**item, "reason": "scratch"})
+                retire(did)
+            elif getattr(exc, "code", None) == "empty_not_persisted":
+                out["skipped"].append({**item, "reason": "empty"})
                 retire(did)
             else:
                 code = getattr(exc, "code", None) or "save_failed"
@@ -6980,15 +7069,82 @@ def _apply_orientation_tint(arr, FI, mesh: dict) -> int:
     return int(sel.sum())
 
 
+_LABEL_CLEARANCE_PX = 3   # gap a label chip keeps from the model silhouette
+
+
+def _label_keepout(src_rgb=None, FI=None, grow: int = _LABEL_CLEARANCE_PX):
+    """Pixels no label chip may cover: the model's own pixels (the depth pass `FI`, when it ran)
+    plus anything the engine already drew over the plain background of `src_rgb` (shaded faces,
+    a section ghost, its face words, the axis triad, the header), grown by `grow` pixels. The
+    background colour is the median of the frame border. Labels then sit in open space and
+    reach the part through their leader lines only."""
+    import numpy as np  # noqa: PLC0415
+    mask = None
+    if src_rgb is not None:
+        a = np.asarray(src_rgb, dtype=np.int16)
+        border = np.concatenate((a[0], a[-1], a[:, 0], a[:, -1]))
+        bg = np.median(border, axis=0)
+        mask = np.abs(a - bg).max(axis=2) > 10
+    if FI is not None:
+        mask = (FI >= 0) if mask is None else (mask | (FI >= 0))
+    if mask is None:
+        return None
+    if grow > 0:
+        out = mask.copy()
+        for s in range(1, grow + 1):
+            out[s:] |= mask[:-s]
+            out[:-s] |= mask[s:]
+        rows = out.copy()
+        for s in range(1, grow + 1):
+            out[:, s:] |= rows[:, :-s]
+            out[:, :-s] |= rows[:, s:]
+        mask = out
+    return mask
+
+
+def _nearest_clear_rect(forbidden, taken: list, ax: int, ay: int, bw: int, bh: int,
+                        W: int, H: int) -> Optional[tuple]:
+    """The chip rect (x0, y0, x0+bw, y0+bh) nearest the anchor that touches no `forbidden`
+    pixel (PIL's inclusive end row/column included) and keeps 3 px off every `taken` rect,
+    scanning the whole frame on a coarse grid; None when the frame has no such spot."""
+    import numpy as np  # noqa: PLC0415
+    if bw + 4 > W or bh + 4 > H:
+        return None
+    sat = np.zeros((H + 1, W + 1), dtype=np.int32)
+    sat[1:, 1:] = np.asarray(forbidden, dtype=np.int32).cumsum(0).cumsum(1)
+    step = max(2, min(W, H) // 120)
+    xs = np.arange(2, W - bw - 2, step)
+    ys = np.arange(2, H - bh - 2, step)
+    if not xs.size or not ys.size:
+        return None
+    X, Y = np.meshgrid(xs.astype(np.int64), ys.astype(np.int64))
+    x1 = np.minimum(X + bw + 1, W)
+    y1 = np.minimum(Y + bh + 1, H)
+    ok = (sat[y1, x1] - sat[Y, x1] - sat[y1, X] + sat[Y, X]) == 0
+    for o in taken:
+        ok &= ((X + bw + 3 < o[0]) | (X > o[2] + 3) | (Y + bh + 3 < o[1]) | (Y > o[3] + 3))
+    if not ok.any():
+        return None
+    dx = np.maximum(np.maximum(X - ax, ax - (X + bw)), 0)
+    dy = np.maximum(np.maximum(Y - ay, ay - (Y + bh)), 0)
+    cost = np.where(ok, dx * dx + dy * dy, np.iinfo(np.int64).max)
+    k = np.unravel_index(int(np.argmin(cost)), cost.shape)
+    x0, y0 = int(X[k]), int(Y[k])
+    return (x0, y0, x0 + bw, y0 + bh)
+
+
 def _place_label(draw, font, anchor: tuple, text: str, rgb: tuple,
                  W: int, H: int, taken: list, strict: bool = False,
                  forbidden=None, faces=None, occupied=None) -> Optional[tuple]:
     """Draw a leader line from `anchor` to a non-overlapping text chip and record its rect.
 
     Prefer short pointers into open space. A face tag may sit on a broad uninterrupted
-    surface, but must never cover a face boundary. The chip is forced next to the anchor
-    when no candidate clears — or, with `strict`, nothing is drawn and None is returned.
-    A chip too large for the frame is always omitted."""
+    surface, but must never cover a face boundary. `forbidden` pixels (the model keep-out
+    from _label_keepout) are never covered: when no nearby candidate clears them, the nearest
+    clear spot anywhere in the frame takes the chip on a longer leader, and with none left the
+    label is omitted (None) rather than drawn over the part. Without `forbidden` the chip is
+    forced next to the anchor when no candidate clears — or, with `strict`, nothing is drawn
+    and None is returned. A chip too large for the frame is always omitted."""
     try:
         tb = draw.textbbox((0, 0), text, font=font)
     except Exception:  # noqa: BLE001
@@ -7030,8 +7186,10 @@ def _place_label(draw, font, anchor: tuple, text: str, rgb: tuple,
                 if any(occupied.getpixel((ax + i * dx, ay + i * dy)) for i in range(dist)):
                     continue
             best, score = rect, cost
+    if best is None and forbidden is not None:
+        best = _nearest_clear_rect(forbidden, taken, ax, ay, bw, bh, W, H)
     if best is None:
-        if strict:
+        if strict or forbidden is not None:
             return None
         best = (max(2, min(ax + 26, W - bw - 2)), max(2, min(ay - 26, H - bh - 2)))
         best = (best[0], best[1], best[0] + bw, best[1] + bh)
@@ -7135,7 +7293,8 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
     """SID tags for up to spec["max"] faces: role order first (spec["priority"]: topo ->
     0 target, 1 fixture/load, 2 context ring), then visible pixels; faces under spec["min_px"]
     pixels get none. Each tag is a leader to the face's largest visible pixel cluster and a
-    chip that overlaps no other chip (a tag with no free spot is dropped, not stacked).
+    chip in open background off the model (FI's silhouette joins `forbidden`) that overlaps no
+    other chip (a tag with no free spot is dropped, not stacked).
     Highlighted SIDs use spec["labels"] (topo -> {"text", "rgb"}) instead of a second chip.
     Returns [{"sid", "text", "topo", "px", "role", "anchor"}]."""
     import numpy as np  # noqa: PLC0415
@@ -7143,6 +7302,8 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
     labels = spec.get("labels") or {}
     limit = int(spec.get("max") or 8)
     min_px = max(int(spec.get("min_px") or 0), 1)
+    model = _label_keepout(FI=FI)
+    forbidden = model if forbidden is None else (forbidden | model)
     counts = np.bincount(FI[FI >= 0].ravel(), minlength=len(mesh["faces"]))
     topo_of = {fi: t for t, fi in face_by_topo.items()}
     cands = []
@@ -7259,9 +7420,10 @@ _ARROW_AXIAL_TOL = 0.12   # projected/world length below this = the vector point
 
 
 def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
-                      taken: list) -> list:
+                      taken: list, keepout=None) -> list:
     """One arrow per load entry, reprojected through `frame` — the camera every other
-    overlay uses — so the arrow lands on the face it loads.
+    overlay uses — so the arrow lands on the face it loads. Arrow labels stay off `keepout`
+    (the model, _label_keepout).
 
     `arrows` is [{"at": world xyz anchor, "vec": world force, "mag": N, "rel": 0..1,
     "rgb": (r,g,b), "label": str|None}]. The arrow flies INTO its anchor (tail upstream
@@ -7315,7 +7477,7 @@ def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
         if a.get("label"):
             _place_label(draw, font, (max(2, min(int(tail[0]), W - 3)),
                                       max(2, min(int(tail[1]), H - 3))),
-                         str(a["label"]), rgb, W, H, taken)
+                         str(a["label"]), rgb, W, H, taken, forbidden=keepout)
         out.append(rec)
     return out
 
@@ -7511,7 +7673,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                                            tuple((arrows or [{}])[0].get("rgb")
                                                  or (240, 242, 248)), H - 4)
                 info["arrows"] = _draw_load_arrows(draw, fnt, arrows, frame, W, H,
-                                                   [band] if band else [])
+                                                   [band] if band else [],
+                                                   _label_keepout(np.asarray(im)))
                 out_png = out_png or _tmp(".png")
                 im.save(out_png, format="PNG")
                 return out_png, info
@@ -7535,6 +7698,9 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         else:
             Z, FI, _S = buf
             info["hlr"] = True
+        # Every chip below sits in open background, never on the part: its leader line is the
+        # only thing that reaches the model. Taken from the engine render as it came in.
+        keepout = _label_keepout(np.asarray(im), FI)
 
         arr = np.asarray(im, dtype=np.float64)
         if tint and FI is not None:
@@ -7788,7 +7954,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             if text in drawn_sids:
                 continue
             if _place_label(draw, font, (ax, ay), text, tuple(t["rgb"]),
-                            W, H, emp_taken) is not None and text in topo["face_sid"]:
+                            W, H, emp_taken, forbidden=keepout) is not None \
+                    and text in topo["face_sid"]:
                 drawn_sids.add(text)
 
         # ---- load vectors + burned-in banner -------------------------------------------
@@ -7799,7 +7966,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                                    bar["rect"][1] - 2 if bar is not None else H - 4)
         if band:
             emp_taken.append(band)
-        info["arrows"] = _draw_load_arrows(draw, font, arrows, frame, W, H, emp_taken)
+        info["arrows"] = _draw_load_arrows(draw, font, arrows, frame, W, H, emp_taken, keepout)
 
         # ---- highlight outlines + leader labels ---------------------------------------
         taken: list = emp_taken   # one registry, so a chip never lands on an emphasis label
@@ -7823,7 +7990,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             defer_sid = bool(face_tags) and sid in topo["face_sid"]
             if anchor is not None and not defer_sid and sid not in drawn_sids:
                 if _place_label(draw, font, anchor, f"* {sid}", rec["colour"],
-                                W, H, taken) is not None:
+                                W, H, taken, forbidden=keepout) is not None:
                     if sid in topo["face_sid"]:
                         drawn_sids.add(sid)
             entry["visible"] = h["mask"] is not None or bool(h["edge_idx"])
@@ -7831,7 +7998,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
 
         # Keep SID chips off both emphasized surfaces and removed-half context ghosts.
         if face_tags and FI is not None:
-            forbidden = emphasis_mask
+            forbidden = keepout if emphasis_mask is None else (keepout | emphasis_mask)
             if frame.get("section"):
                 opposite = dict(frame)
                 plane = frame["section"]
@@ -7888,7 +8055,10 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                     continue
                 ax = max(2, min(int(anchor[0]), W - 3))
                 ay = max(2, min(int(anchor[1]), H - 3))
-                _place_label(draw, font, (ax, ay), tag, _CALLOUT_RGB, W, H, taken)
+                if _place_label(draw, font, (ax, ay), tag, _CALLOUT_RGB, W, H, taken,
+                                forbidden=keepout) is None:
+                    info["callouts_omitted"].append(tag)   # no clear background left
+                    continue
                 info["callouts"].append(tag)
                 shown += 1
 

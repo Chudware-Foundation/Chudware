@@ -33,7 +33,9 @@ The exception never permits attribution.
 3. Add or update tests for the behavior you change, and update the docs that describe it.
 4. Run the checks below and make sure they pass.
 5. Open the pull request with a description of what changed and why, and link the issue it
-   addresses. Include screenshots of the running app for anything that changes on screen.
+   addresses. Include screenshots of the running app for anything that changes on screen,
+   and fill in the template's one-line "Release note" (or "None"): release pages list these
+   as their highlights.
 
 All changes, including those written by AI agents, go through a reviewed pull request rather than
 a direct push to `master`. Agents also follow

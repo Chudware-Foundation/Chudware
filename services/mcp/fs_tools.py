@@ -1372,9 +1372,17 @@ def register_fs_tools(mcp) -> None:
         if old == "":
             return _err("empty_old", "`old` must be a non-empty string to locate the edit")
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
+            # Bytes in, bytes out: no newline translation, and surrogateescape keeps
+            # any non-UTF-8 bytes as they were instead of writing U+FFFD back.
+            text = p.read_bytes().decode("utf-8", errors="surrogateescape")
         except Exception as exc:  # noqa: BLE001
             return _err("read_failed", str(exc))
+        if "\r\n" in text:
+            # A CRLF file edited with LF text (or the reverse on Windows) keeps its
+            # endings, so a teammate on the other OS doesn't get a whole-file diff.
+            crlf_old, crlf_new = _to_crlf(old), _to_crlf(new)
+            if text.count(crlf_old):
+                old, new = crlf_old, crlf_new
         occurrences = text.count(old)
         if occurrences == 0:
             return _err("not_found_in_file", "`old` string does not appear in the file")
@@ -1384,10 +1392,14 @@ def register_fs_tools(mcp) -> None:
                         "longer unique snippet")
         updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
         try:
-            p.write_text(updated, encoding="utf-8")
+            p.write_bytes(updated.encode("utf-8", errors="surrogateescape"))
         except Exception as exc:  # noqa: BLE001
             return _err("write_failed", str(exc))
         return _ok(path=str(p), replacements=(occurrences if replace_all else 1))
+
+
+def _to_crlf(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\n", "\r\n")
 
 
 def _kill_shell_process_tree(proc: subprocess.Popen) -> None:

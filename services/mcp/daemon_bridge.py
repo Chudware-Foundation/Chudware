@@ -568,6 +568,44 @@ def _spawn_hostd_detached(hostd: Path) -> "subprocess.Popen":
     return _watch_spawned(p)
 
 
+# hostd's exit status when the installed payload fails its integrity check
+# (core/security/integrity.h kIntegrityFailureExitCode). Another spawn cannot fix that.
+HOSTD_INTEGRITY_FAILURE_EXIT = 78
+
+
+class _SpawnGate:
+    """The spawn cooldown, shared by every DaemonClient in this process.
+
+    The bridge makes a client per calling thread and per pooled connection, so a gate on
+    each client let every new one fork its own hostd: against a daemon that cannot start,
+    a busy server forked dozens. Once any spawn here has failed, every client waits.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.block_until = 0.0  # monotonic deadline; 0 = spawning allowed
+        self.fail_streak = 0
+
+    def remaining(self) -> float:
+        with self._lock:
+            return self.block_until - time.monotonic()
+
+    def note_failed(self, cooldown_s: float, max_s: float, *, at_least_s: float = 0.0) -> float:
+        with self._lock:
+            self.fail_streak += 1
+            wait = max(min(cooldown_s * 2 ** (self.fail_streak - 1), max_s), at_least_s)
+            self.block_until = time.monotonic() + wait
+            return wait
+
+    def clear(self) -> None:
+        with self._lock:
+            self.block_until = 0.0
+            self.fail_streak = 0
+
+
+_SPAWN_GATE = _SpawnGate()
+
+
 class DaemonClient:
     """One connection to chudware-hostd. Thread-safe; never replays a lost reply."""
 
@@ -606,9 +644,6 @@ class DaemonClient:
         self._events: list[dict] = []
         self.server_info: dict = {}
         self._sock_path: Optional[str] = None
-        self._spawn_block_until = 0.0  # monotonic deadline; 0 = spawning allowed
-        self._spawn_fail_streak = 0
-        self._spawn_armed_at = 0.0
         self._session_established = False
 
     # ---------------------------------------------------------------- connect
@@ -649,6 +684,7 @@ class DaemonClient:
         child = None
         child_gone_at = 0.0
         spawn_tried = False
+        payload_refused = False
         try:
             while True:
                 with self._socket_guard:
@@ -683,15 +719,11 @@ class DaemonClient:
                         # until the cooldown expires instead of forking again.
                         # Attaching to a healthy daemon is never gated: this branch
                         # is only reached when the plain connect already failed.
-                        if self._spawn_armed_at < _spawn_gate_reset_at:
-                            # restart_engine() replaced the daemon since this gate armed.
-                            self._spawn_block_until = 0.0
-                            self._spawn_fail_streak = 0
-                        left = self._spawn_block_until - time.monotonic()
+                        left = _SPAWN_GATE.remaining()
                         if left > 0:
                             raise DaemonSpawnBlocked(
                                 f"chudware-hostd failed to start "
-                                f"{self._spawn_fail_streak}x; not retrying for another "
+                                f"{_SPAWN_GATE.fail_streak}x; not retrying for another "
                                 f"{left:.0f}s ({e}). See "
                                 "~/.local/share/Chudware/logs/hostd.log"
                             ) from e
@@ -713,6 +745,14 @@ class DaemonClient:
                         # OCCT load, but not the payload integrity check).
                         now = time.monotonic()
                         exited = child.poll() is not None
+                        if exited and child.returncode == HOSTD_INTEGRITY_FAILURE_EXIT:
+                            payload_refused = True
+                            raise DaemonError(
+                                "chudware-hostd refused to start: this Chudware installation "
+                                "failed its integrity check (a program file is missing or "
+                                "was changed). Repair or reinstall Chudware; retrying will "
+                                "not help. chudware-hostd --foreground prints which file failed."
+                            ) from e
                         if exited and not child_gone_at:
                             child_gone_at = now
                         if (exited and now - child_gone_at > 2.0) or (
@@ -735,14 +775,13 @@ class DaemonClient:
             # attach-only failure (spawn=False, no binary, or the gate itself)
             # must never extend it, or the gate could never reopen.
             if spawn_tried:
-                self._note_spawn_failed()
+                self._note_spawn_failed(payload_refused)
             raise
         # Any accepted socket — spawned or attached — proves the daemon is up, so
         # disarm the gate: a much later death should get the full 5 s window back,
         # not the remainder of a stale one. Safe by construction (the gate only
         # ever guards a path reached after a connect FAILED).
-        self._spawn_fail_streak = 0
-        self._spawn_block_until = 0.0
+        _SPAWN_GATE.clear()
         self.server_info = self._hello()
         self._session_established = True
         if self.writer_group == _WRITER_GROUP:
@@ -806,15 +845,16 @@ class DaemonClient:
             None,
         )
 
-    def _note_spawn_failed(self) -> None:
-        """Arm/extend the spawn cooldown after a spawn+connect cycle failed."""
-        self._spawn_fail_streak += 1
-        wait = min(self.SPAWN_COOLDOWN_S * 2 ** (self._spawn_fail_streak - 1),
-                   self.SPAWN_COOLDOWN_MAX_S)
-        self._spawn_armed_at = time.monotonic()
-        self._spawn_block_until = self._spawn_armed_at + wait
+    def _note_spawn_failed(self, payload_refused: bool = False) -> None:
+        """Arm/extend the process-wide spawn cooldown after a spawn+connect cycle failed.
+
+        A payload that failed its integrity check stays broken until it is repaired, so it
+        gets the longest wait at once."""
+        wait = _SPAWN_GATE.note_failed(
+            self.SPAWN_COOLDOWN_S, self.SPAWN_COOLDOWN_MAX_S,
+            at_least_s=self.SPAWN_COOLDOWN_MAX_S if payload_refused else 0.0)
         print(
-            f"[daemon_bridge] chudware-hostd spawn failed ({self._spawn_fail_streak}x) "
+            f"[daemon_bridge] chudware-hostd spawn failed ({_SPAWN_GATE.fail_streak}x) "
             f"— refusing further spawn attempts for {wait:.0f}s",
             file=sys.stderr,
         )
@@ -1248,7 +1288,6 @@ def client() -> DaemonClient:
 # hostd's autosave and doc ids may be reissued. A daemon that does not answer is stopped
 # at once: nobody can use it. One that answers is restarted only on an explicit force.
 
-_spawn_gate_reset_at = 0.0  # monotonic; spawn cooldowns armed before this are void
 _RESTART_LOCK = threading.Lock()
 # hostd's hard stop gives clients 20 s (CHUDWARE_HOSTD_DRAIN_GRACE_S) and bounds the
 # rest of its shutdown by 60 s (CHUDWARE_HOSTD_SHUTDOWN_BUDGET_S); past both, kill it.
@@ -1327,7 +1366,6 @@ def _json_tail(text: str) -> dict:
 
 def restart_daemon(*, force: bool = False) -> dict:
     """Stop the shared chudware-hostd and start a fresh one. See the section comment."""
-    global _spawn_gate_reset_at
     hostd = _client_hostd_bin()
     if not hostd or not hostd.exists():
         return {"ok": False, "code": "no_hostd", "message": _no_hostd_message()}
@@ -1372,7 +1410,7 @@ def restart_daemon(*, force: bool = False) -> dict:
                 steps.append(f"pid {old_pid} still running after "
                              f"{RESTART_EXIT_WAIT_S:.0f}s: killed")
                 time.sleep(1.0)
-        _spawn_gate_reset_at = time.monotonic()
+        _SPAWN_GATE.clear()  # the daemon was just replaced: spawning may work again
         connection = client()
         connection.close()
         try:

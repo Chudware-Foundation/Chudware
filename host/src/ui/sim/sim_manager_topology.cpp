@@ -15,6 +15,7 @@
 #include "../../bootstrap.h" // appDir — services/sim/topology_print_processes.json
 #include "../../core/sim_client.h"
 #include "../file_dialog.h" // saveFileDialog / afterFileWritten — topology artifact export
+#include "util/portable_ref.h" // run files of a moved or other-OS project
 
 namespace ui {
 
@@ -576,6 +577,18 @@ void SimManager::refreshTopologyRunsView(AppState &st, Study &s, bool force) {
   if (!force && key == s.topoRunsCheckKey) return;
   s.topoRunsCheckKey = key;
   nlohmann::json view = runs;
+  std::filesystem::path docDir, projectRoot;
+  for (const auto &tab : st.docTabs)
+    if (tab.docId == st.docMirror.docId() && !tab.path.empty())
+      docDir = std::filesystem::u8path(tab.path).parent_path();
+  if (!docDir.empty())
+    projectRoot = chudware::util::findProjectRoot(docDir);
+  if (projectRoot.empty() && !st.plmProjectPath().empty()) {
+    const auto workspace = std::filesystem::u8path(st.plmProjectPath());
+    const auto rel = docDir.lexically_relative(workspace);
+    if (docDir.empty() || (!rel.empty() && *rel.begin() != ".."))
+      projectRoot = workspace;
+  }
   for (auto &run : view) {
     if (!run.is_object())
       continue;
@@ -597,7 +610,10 @@ void SimManager::refreshTopologyRunsView(AppState &st, Study &s, bool force) {
         const std::string fmt = topoArtifactFormat(a);
         if (!fmt.empty())
           a["format"] = fmt;
-        const std::string path = topoStr(a, "path");
+        const std::string path =
+            topology::runFileHere(topoStr(a, "path"), topoStr(a, "project_path"), docDir, projectRoot);
+        if (!path.empty())
+          a["path"] = path;
         std::error_code ec;
         const bool exists = !path.empty() && std::filesystem::is_regular_file(path, ec);
         a["missing"] = !exists;
@@ -610,9 +626,12 @@ void SimManager::refreshTopologyRunsView(AppState &st, Study &s, bool force) {
       }
     if (result.contains("overlay_aicm") && result["overlay_aicm"].is_string()) {
       std::error_code ec;
-      const std::string path = result["overlay_aicm"].get<std::string>();
+      const std::string path =
+          topology::runFileHere(result["overlay_aicm"].get<std::string>(), {}, docDir, projectRoot);
       if (sourceStale || !std::filesystem::is_regular_file(path, ec))
         result.erase("overlay_aicm");
+      else
+        result["overlay_aicm"] = path;
     }
     if (sourceStale)
       run["source_stale"] = true;

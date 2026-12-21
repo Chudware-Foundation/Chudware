@@ -8,3 +8,24 @@
 # they keep CRLF in the working tree; the index still stores LF.
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
+# Native documents, caches and CAD binaries are never text, whatever git's sniffing
+# decides about a small one: no end-of-line conversion or text diff, so a file shared
+# through the repository stays byte-identical on every OS.
+*.step+ binary
+*.stepplus binary
+*.draw+ binary
+*.cam+ binary
+*.ecad+ binary
+*.aicm binary
+*.brep binary
+*.ckpt binary
+*.npz binary
+*.SLDPRT binary
+*.SLDASM binary
+*.sldprt binary
+*.sldasm binary
+*.prt binary
+# DXF is CRLF by convention and the exporter writes CRLF (core/doc/dxf.cpp), so a DXF
+# fixture keeps its endings for byte-exact comparisons.
+*.dxf -text

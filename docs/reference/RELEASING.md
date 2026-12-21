@@ -150,8 +150,7 @@ configured maintainer procedure, not a claim that public installers are availabl
 
 4. Follow the `release` run under Actions. Nothing is published unless the
    Linux and Windows builds succeed; the publish job then creates the release in
-   one step, with download and code-signing notes followed by the generated
-   changelog. If the macOS job fails, the release is published without
+   one step, with the notes described in [Release notes](#release-notes). If the macOS job fails, the release is published without
    `Chudware-<v>-macos-arm64.zip` and `update-macos-arm64.json`, its notes say
    so, and the run ends red.
 
@@ -165,6 +164,26 @@ commit and release a new version. If the failure was transient, delete the
 release and use "Re-run failed jobs" within three days, while the Linux and
 Windows build artifacts are retained: only the macOS job and the publish job
 run again.
+
+## Release notes
+
+Release pages stay short: most readers want what changed for them and the download.
+`packaging/release_notes.py` writes the notes in this order:
+
+1. **Highlights:** the "Release note" line of each pull request in the release
+   (`.github/PULL_REQUEST_TEMPLATE.md`), at most six, in merge order. PRs whose note is
+   "None" add nothing, so CI, test and refactor PRs stay out.
+2. **Downloads and code signing,** written by the publish job, ending with the
+   `sha256sum --check --ignore-missing SHA256SUMS` line.
+3. **UI changes: before / after,** collapsed: the Markdown images each PR links from a
+   `pr-media` commit (AGENTS.md, "Show visible changes"), at most four per PR. Absent when
+   no PR in the release links one.
+4. **What's changed (N pull requests),** collapsed: GitHub's generated list, followed by the
+   "Full Changelog" compare link.
+
+Before tagging, skim the merged PRs' release notes. To change the highlights afterwards,
+edit the page: `gh release view <tag> --json body -q .body > notes.md`, edit, then
+`gh release edit <tag> --notes-file notes.md`.
 
 ## What gets published
 

@@ -132,6 +132,7 @@ jobs:
     # runs on the owner's Linux build machine (hunter-pc), whose runner refuses every job that
     # is not the owner's push or tag (docs/reference/CI.md) and runs containers rootless; the
     # same variable sends the Windows jobs to the owner's Windows runner with LTO.
+    # RELEASE_RUNNERS=windows sends only the Windows jobs there and keeps this one hosted.
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNERS == 'self-hosted' && '["self-hosted", "chudware-linux"]' || '"ubuntu-24.04"') }}
     container:
       image: fedora:44
@@ -416,7 +417,7 @@ jobs:
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
     # clean machine.
-    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || (vars.RELEASE_RUNNERS != 'self-hosted' && vars.RELEASE_RUNNERS != 'windows')) && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
     timeout-minutes: 600
     outputs:
       signed: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || steps.signing.outputs.signed }}
@@ -427,9 +428,9 @@ jobs:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       CORE_PRESET: windows-occt
       # The LTO link alone takes most of a hosted runner's six hours.
-      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && needs.plan.outputs.channel != 'store' && vars.RELEASE_RUNNERS == 'self-hosted' && 'ON' || 'OFF' }}
+      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && needs.plan.outputs.channel != 'store' && (vars.RELEASE_RUNNERS == 'self-hosted' || vars.RELEASE_RUNNERS == 'windows') && 'ON' || 'OFF' }}
       # Whether this runs on a GitHub-hosted machine (the runs-on condition above).
-      HOSTED_RUNNER: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted' }}
+      HOSTED_RUNNER: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || (vars.RELEASE_RUNNERS != 'self-hosted' && vars.RELEASE_RUNNERS != 'windows') }}
       HOST_BUILD_DIR: host/build-win
       WIX_VERSION: 5.0.2
     defaults:
@@ -1103,6 +1104,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      pull-requests: read  # release_notes.py reads each PR's release note and screenshots
     env:
       TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -1165,6 +1167,7 @@ jobs:
 
       - name: Write release notes
         env:
+          GH_TOKEN: ${{ github.token }}
           WINDOWS_SIGNED: ${{ needs.windows.outputs.signed }}
           MACOS_SIGNED: ${{ needs.macos.outputs.signed }}
           MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
@@ -1187,7 +1190,7 @@ jobs:
           else
             macos_note='**Not code-signed or notarized.** Gatekeeper blocks the first launch; allow it under System Settings > Privacy & Security > "Open Anyway", or run `xattr -dr com.apple.quarantine /Applications/Chudware.app`.'
           fi
-          cat > "${RUNNER_TEMP}/notes.md" <<EOF
+          cat > "${RUNNER_TEMP}/notes-header.md" <<EOF
           ## Downloads
 
           | Platform | Files |
@@ -1215,6 +1218,11 @@ jobs:
 
           Verify a download with \`sha256sum --check --ignore-missing SHA256SUMS\`.
           EOF
+          # Highlights from the PRs' "Release note" lines, then the screenshots and the
+          # generated PR list, each folded into a <details> block.
+          python packaging/release_notes.py --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" \
+            --header "${RUNNER_TEMP}/notes-header.md" --output "${RUNNER_TEMP}/notes.md"
+          cat "${RUNNER_TEMP}/notes.md"
 
       - name: Create the GitHub Release
         env:
@@ -1227,7 +1235,7 @@ jobs:
             exit 1
           fi
           flags=(--repo "${GITHUB_REPOSITORY}" --verify-tag --title "Chudware ${RELEASE_VERSION}"
-                 --notes-file "${RUNNER_TEMP}/notes.md" --generate-notes)
+                 --notes-file "${RUNNER_TEMP}/notes.md")
           if [ "${PRERELEASE}" = true ]; then
             flags+=(--prerelease)
           fi

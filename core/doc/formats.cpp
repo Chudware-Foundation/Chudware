@@ -435,12 +435,46 @@ private:
     }
 };
 
-bool every_face_triangulated(const TopoDS_Shape& shape) {
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-        TopLoc_Location loc;
-        const auto& tri = BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc);
-        if (tri.IsNull() || tri->NbTriangles() == 0) return false;
+// True iff the face's triangles cover its whole boundary: every segment of the polygon
+// of each boundary edge (each side of a seam) is a side of exactly one triangle. BRepMesh
+// can report success yet triangulate only part of a sliver face between nearly tangent
+// edges, which leaves a crack along the edges it missed although the B-rep is closed.
+// Identity comes from the native polygon node indices, not from proximity.
+bool face_triangulation_covers_boundary(const TopoDS_Face& face) {
+    TopLoc_Location loc;
+    const auto& tri = BRep_Tool::Triangulation(face, loc);
+    if (tri.IsNull() || tri->NbTriangles() == 0) return false;
+    std::map<std::pair<int, int>, int> sides;
+    for (int i = 1; i <= tri->NbTriangles(); ++i) {
+        int n[3];
+        tri->Triangle(i).Get(n[0], n[1], n[2]);
+        for (int k = 0; k < 3; ++k) {
+            const int a = n[k], b = n[(k + 1) % 3];
+            ++sides[{std::min(a, b), std::max(a, b)}];
+        }
     }
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+        const TopAbs_Orientation orientation = edge.Orientation();
+        if (BRep_Tool::Degenerated(edge) ||
+            (orientation != TopAbs_FORWARD && orientation != TopAbs_REVERSED))
+            continue;
+        const auto& polygon = BRep_Tool::PolygonOnTriangulation(edge, tri, loc);
+        if (polygon.IsNull()) return false;
+        const auto& nodes = polygon->Nodes();
+        for (int i = nodes.Lower(); i < nodes.Upper(); ++i) {
+            const int a = nodes(i), b = nodes(i + 1);
+            if (a == b) continue;  // one node twice: a segment of no length
+            const auto side = sides.find({std::min(a, b), std::max(a, b)});
+            if (side == sides.end() || side->second != 1) return false;
+        }
+    }
+    return true;
+}
+
+bool every_face_fully_triangulated(const TopoDS_Shape& shape) {
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
+        if (!face_triangulation_covers_boundary(TopoDS::Face(ex.Current()))) return false;
     return true;
 }
 
@@ -454,9 +488,12 @@ bool every_face_triangulated(const TopoDS_Shape& shape) {
 // BRepMesh leaves a face with no triangles when its boundary polygon crosses itself at
 // the requested deflection: a valid sliver whose edges are nearly tangent (TBOT
 // trig_clamp_R rev AC, a 0.2 mm wide planar strip, failed at 0.05 and 0.005 mm and
-// meshed at 0.003 mm). The whole shape is re-meshed finer, never one face, so shared edges
-// keep one polygon and the mesh stays watertight. Three quarter-steps reach 1/64 of
-// the request; a face still empty after that reaches the writer's own diagnostic.
+// meshed at 0.003 mm). On such a sliver it can also report success with triangles over
+// only part of the face (a 0.01 mm lune between two offset circles of a palm part,
+// at 0.0125 mm), which cracks the mesh along the boundary it skipped. Either way the
+// whole shape is re-meshed finer, never one face, so shared edges keep one polygon and
+// the mesh stays watertight. Three quarter-steps reach 1/64 of the request; a face still
+// empty after that reaches the writer's own diagnostic, a partial one its closedness check.
 TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = TessOptions{}) {
     const TopoDS_Shape shape =
         BRepBuilderAPI_Copy(source, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_False).Shape();
@@ -470,7 +507,7 @@ TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = Te
         m.ChangeParameters().Angle = tess.ang_deflection;
         m.ChangeParameters().InParallel = Standard_True;
         m.Perform(new ExportMeshContext);
-        if (attempt == 3 || every_face_triangulated(shape)) return shape;
+        if (attempt == 3 || every_face_fully_triangulated(shape)) return shape;
         deflection /= 4.0;
     }
 }
@@ -2786,9 +2823,12 @@ MeshData shape_triangulations_to_mesh(const TopoDS_Shape& shape) {
 // OCCT 7.9.3 has no non-XCAF OBJ/PLY *writer* (only the CAF writers, which would drag
 // the assembly stack). A flat triangle soup is trivial + byte-deterministic to emit, so
 // we write OBJ/PLY ourselves; trimesh (the oracle) reads both robustly for the gate.
+// Binary mode and the classic locale keep the bytes the same on Windows and Linux.
 
 void write_obj(const MeshData& mesh, const std::string& path) {
-    std::ofstream os(std::filesystem::u8path(path), std::ios::out | std::ios::trunc);
+    std::ofstream os(std::filesystem::u8path(path),
+                     std::ios::out | std::ios::trunc | std::ios::binary);
+    os.imbue(std::locale::classic());
     if (!os) throw OpError("export_failed", "OBJ: cannot open output", {{"path", path}});
     os << "# chudware OBJ export\n";
     os.setf(std::ios::fixed);
@@ -2805,7 +2845,9 @@ void write_obj(const MeshData& mesh, const std::string& path) {
 }
 
 void write_ply(const MeshData& mesh, const std::string& path) {
-    std::ofstream os(std::filesystem::u8path(path), std::ios::out | std::ios::trunc);
+    std::ofstream os(std::filesystem::u8path(path),
+                     std::ios::out | std::ios::trunc | std::ios::binary);
+    os.imbue(std::locale::classic());
     if (!os) throw OpError("export_failed", "PLY: cannot open output", {{"path", path}});
     const std::size_t nv = mesh.vertex_count();
     const std::size_t nt = mesh.triangle_count();

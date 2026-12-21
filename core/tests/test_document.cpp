@@ -1667,6 +1667,125 @@ TEST_CASE("add_feature hoists a top-level option into params -> cut is not dropp
     CHECK(vol == doctest::Approx(40212.0).epsilon(0.02));  // real tube, not a fused stub
 }
 
+// #443: a channel cut continuing an earlier same-radius channel (a bent tendon channel) was
+// refused as "removed no material": the two cylinders' seams met, and OCCT's cut removed
+// nothing. The tool is turned about its own axis and cut again.
+TEST_CASE("a cylinder cut that starts inside an earlier channel still cuts") {
+    using chudware::doc::doc_new;
+    using chudware::doc::doc_apply_ops;
+    const json ops = json::parse(R"([
+      {"op":"add_feature","feature":{"type":"cone","name":"Shaft","params":{"r1":6.5,"r2":4.42,"height":9.5},"at":[0,10.7,0],"axis":[0,1,0],"centered":false}},
+      {"op":"add_feature","feature":{"type":"box","name":"Collar","params":{"length":16,"width":2.5,"height":13},"at":[0,9.65,0]}},
+      {"op":"add_feature","feature":{"type":"cylinder","name":"OwnFlexor","params":{"radius":0.6,"height":3},"at":[0,7.4,-5.2],"mode":"cut","axis":[0,1,0],"centered":false}},
+      {"op":"add_feature","feature":{"type":"cylinder","name":"Loop","params":{"radius":0.6,"height":1.6575},"at":[0,10.2513,-5.2196],"mode":"cut","axis":[0,0.991444,0.130533],"centered":false}}])");
+    json without = ops;
+    without.erase(2);
+    const json a = doc_apply_ops(doc_new("part", "LoopOnly").at("doc_id").get<std::string>(), -1,
+                                 without, false);
+    const json b = doc_apply_ops(doc_new("part", "LoopAfterFlexor").at("doc_id").get<std::string>(),
+                                 -1, ops, false);
+    REQUIRE(a.value("volume", 0.0) > 0.0);
+    INFO(b.dump().substr(0, 2000));
+    REQUIRE(b.value("volume", 0.0) > 0.0);
+    // the flexor channel takes its own part (about 2.27 mm^3) out on top of the loop
+    CHECK(a.value("volume", 0.0) - b.value("volume", 0.0) == doctest::Approx(2.27).epsilon(0.05));
+}
+
+// A CSG-style palm recipe put a boss on every channel segment; a refused buried one left the
+// next boss of its chain detached and sent every later cut to that fragment (987 failures in
+// one 1302-op batch). redundant:"keep" keeps it as a no-op, and a cut that misses the current
+// body but overlaps another names that body.
+TEST_CASE("redundant:keep keeps a buried boss, and a missed cut names the body it overlaps") {
+    using chudware::doc::doc_new;
+    using chudware::doc::doc_apply_ops;
+    auto batch = [](const char* redundant) {
+        json o = json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"Base","params":{"length":40,"width":20,"height":10}}},
+          {"op":"add_feature","feature":{"type":"cylinder","name":"Buried","params":{"radius":2,"height":4}}},
+          {"op":"add_feature","feature":{"type":"cylinder","name":"Chain","params":{"radius":2,"height":12},"at":[0,0,3],"centered":false}},
+          {"op":"add_feature","feature":{"type":"cylinder","name":"Hole","params":{"radius":1,"height":30},"at":[10,0,0],"mode":"cut"}}])");
+        if (redundant) o[1]["feature"]["redundant"] = redundant;
+        return o;
+    };
+    const json refused = doc_apply_ops(doc_new("part", "Refused").at("doc_id").get<std::string>(),
+                                       -1, batch(nullptr), false);
+    CHECK(refused.value("volume", 0.0) == 0.0);
+    CHECK(refused.dump().find("boss added no material") != std::string::npos);
+    const json kept = doc_apply_ops(doc_new("part", "Kept").at("doc_id").get<std::string>(), -1,
+                                    batch("keep"), false);
+    INFO(kept.dump().substr(0, 1500));
+    CHECK(kept.value("volume", 0.0) > 8000.0);
+    CHECK(kept["exact"].value("solid_count", 0) == 1);
+    CHECK(kept.dump().find("kept because redundant") != std::string::npos);
+
+    const json frag = doc_apply_ops(doc_new("part", "Fragment").at("doc_id").get<std::string>(), -1,
+        json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"Big","params":{"length":40,"width":20,"height":10}}},
+          {"op":"add_feature","feature":{"type":"box","name":"Frag","params":{"length":2,"width":2,"height":2},"at":[50,0,0]}},
+          {"op":"add_feature","feature":{"type":"cylinder","name":"Hole","params":{"radius":1,"height":30},"at":[10,0,0],"mode":"cut"}}])"),
+        false);
+    CHECK(frag.dump().find("but the tool does overlap 'f1'") != std::string::npos);
+
+    // A kept boss leaves the body exactly as it was (a buried sphere's fuse came back with no
+    // faces and was committed as an empty body).
+    const json sphere = doc_apply_ops(doc_new("part", "Sphere").at("doc_id").get<std::string>(), -1,
+        json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"Base","params":{"length":20,"width":20,"height":20}}},
+          {"op":"add_feature","feature":{"type":"sphere","name":"Ball","params":{"radius":1.5},"at":[2,3,-4],"redundant":"keep"}}])"),
+        false);
+    INFO(sphere.dump().substr(0, 1500));
+    CHECK(sphere["exact"].value("solid_count", 0) == 1);
+    CHECK(sphere.value("volume", 0.0) == doctest::Approx(8000.0));
+    CHECK(sphere.dump().find("kept because redundant") != std::string::npos);
+}
+
+// A 1082-op palm: one boss whose cylinder passed 0.3 um from a parallel channel's left 9
+// non-manifold edges, and the 158 bosses after it each failed as "added no material". A boss
+// that gains nothing on such a body names the one that broke it, and is never kept.
+TEST_CASE("a boss that gains nothing on a non-manifold body names the feature that made it so") {
+    using chudware::doc::doc_new;
+    using chudware::doc::doc_apply_ops;
+    const json r = doc_apply_ops(doc_new("part", "Tangent").at("doc_id").get<std::string>(), -1,
+        json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"A","params":{"length":10,"width":10,"height":10}}},
+          {"op":"add_feature","feature":{"type":"box","name":"Edge","params":{"length":10,"width":10,"height":10},"at":[10,10,0]}},
+          {"op":"add_feature","feature":{"type":"box","name":"Inside","params":{"length":2,"width":2,"height":2},"at":[12,12,0],"redundant":"keep"}}])"),
+        false);
+    const std::string dump = r.dump();
+    INFO(dump.substr(0, 2000));
+    CHECK(dump.find("non-manifold edge(s)") != std::string::npos);
+    CHECK(dump.find("non-manifold since f2 (Edge)") != std::string::npos);
+    // Before, a box buried in that two-solid body was put at its surface distance and became
+    // a separate body overlapping it.
+    CHECK(r["exact"].value("solid_count", -1) == 0);
+}
+
+// get_job reads the live position of a long rebuild from another thread.
+TEST_CASE("compile_progress is empty when no rebuild is running") {
+    const json p = chudware::doc::compile_progress();
+    CHECK(p.at("ok").get<bool>());
+    CHECK(p.at("compiles").empty());
+}
+
+// A 504-op palm carried four sliver voids (1e-6 to 3e-3 mm^3) left by earlier booleans; every
+// cut after them came back as the slivers alone and UnifySameDomain ran the engine out of
+// memory. A feature that leaves one gets it removed, with a warning.
+TEST_CASE("a sliver void left inside a body is removed with a warning") {
+    using chudware::doc::doc_new;
+    using chudware::doc::doc_apply_ops;
+    const json r = doc_apply_ops(doc_new("part", "Sliver").at("doc_id").get<std::string>(), -1,
+        json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"Base","params":{"length":10,"width":10,"height":10}}},
+          {"op":"add_feature","feature":{"type":"box","name":"Speck","params":{"length":0.1,"width":0.1,"height":0.1},"at":[1,1,1],"mode":"cut"}},
+          {"op":"add_feature","feature":{"type":"box","name":"Pocket","params":{"length":2,"width":2,"height":2},"at":[0,0,5],"mode":"cut"}}])"),
+        false);
+    const std::string dump = r.dump();
+    INFO(dump.substr(0, 2500));
+    CHECK(dump.find("sliver void(s) inside the body") != std::string::npos);
+    CHECK(r["exact"].value("solid_count", 0) == 1);
+    CHECK(r.value("volume", 0.0) == doctest::Approx(1000.0 - 4.0).epsilon(1e-6));
+}
+
 // c259: a batch deleting a sketch and the extrude that uses it, sketch first, refused the
 // sketch as "referenced by other features" although the same batch deleted the extrude;
 // the agent's cleanup silently failed and left the extra features in the tree.
@@ -14045,6 +14164,27 @@ TEST_CASE("a chain of cuts measures each body's exact volume once") {
     CHECK(props.Mass() == doctest::Approx(100.0 * 20.0 * 10.0 - kCuts * M_PI * 4.0 * 10.0)
                               .epsilon(1e-9));
     for (const auto& st : r.statuses) CHECK(st.warning.empty());
+}
+
+TEST_CASE("an appended cut reuses the previous compile's exact volume of its target") {
+    json features = json::array(
+        {herc_feat("f0", "box", {{"length", 100}, {"width", 20}, {"height", 10}}),
+         herc_feat("c0", "cylinder", {{"radius", 2}, {"height", 30}, {"at", {-30, 0, 0}},
+                                      {"mode", "cut"}})});
+    const auto integrals = [] {
+        return chudware::doc::compile_cache_stats()
+            .at("volume_integrals").get<long long>();
+    };
+    auto cache = chudware::doc::make_compile_cache();
+    REQUIRE(compile_document(herc_doc(features), json::object(), cache.get()).ok);
+    features.push_back(herc_feat("c1", "cylinder", {{"radius", 2}, {"height", 30},
+                                                    {"at", {30, 0, 0}}, {"mode", "cut"}}));
+    const long long before = integrals();
+    const CompileResult r = compile_document(herc_doc(features), json::object(), cache.get());
+    REQUIRE(r.ok);
+    // Only the new tool and the new result: the target is the last compile's result.
+    CHECK(integrals() - before == 2);
+    CHECK(r.volume == doctest::Approx(100.0 * 20.0 * 10.0 - 2 * M_PI * 4.0 * 10.0));
 }
 
 TEST_CASE("a rejected batch names the edited feature that broke a downstream one") {

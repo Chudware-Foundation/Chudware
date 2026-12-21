@@ -148,11 +148,16 @@ def _run(doc_id: str, tool: str, ops: list[dict]) -> dict:
     live_revision_before = live_tree_resp.get("revision", -1)
     live_tree = live_tree_resp.get("tree") or {}
 
-    # Performance guard: skip large docs rather than silently slow down.
+    # Performance guard: skip large docs rather than silently slow down. The candidate is
+    # what the dry run rebuilds, so the features the batch adds count too: a 489-feature
+    # recipe on an empty part spent the whole 10 s budget on a rebuild that needs minutes.
     features = live_tree.get("features") or []
-    if len(features) > _FEATURE_COUNT_LIMIT:
-        return _skipped_envelope(doc_id, tool, ops, reason="budget",
-                                 detail=f"doc has {len(features)} features (limit {_FEATURE_COUNT_LIMIT})")
+    added = sum(1 for op in ops if isinstance(op, dict) and op.get("op") == "add_feature")
+    if len(features) + added > _FEATURE_COUNT_LIMIT:
+        return _skipped_envelope(
+            doc_id, tool, ops, reason="budget",
+            detail=(f"doc has {len(features)} features and the batch adds {added} "
+                    f"(limit {_FEATURE_COUNT_LIMIT})"))
 
     checks: list[dict] = []
     predicted: dict = {}
