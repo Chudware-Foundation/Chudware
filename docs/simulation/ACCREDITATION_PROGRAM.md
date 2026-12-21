@@ -3,6 +3,10 @@
 **Status:** Internal evidence is not yet accepted for S1 under this program; no external
 accreditation or certification has been obtained.
 
+For spaceflight hardware, use the [orbital analysis review plan](ORBITAL_ANALYSIS.md)
+to define the engineering decision, select applicable requirements and prepare a
+project-specific evidence package.
+
 ## 1. Boundary of the program
 
 This program separates two bodies of work that must never be conflated:
