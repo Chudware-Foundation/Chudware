@@ -1589,6 +1589,24 @@ TEST_CASE("boolean: a consumed (auto-merged) operand errors instead of a silent 
     CHECK(st->error.find("merge") != std::string::npos);  // tells the caller to use merge:false
 }
 
+TEST_CASE("boolean: a moved operand names its last transform without merge advice") {
+    json doc;
+    doc["features"] = json::array({
+        {{"id", "a"}, {"type", "box"}, {"length", 40}, {"width", 40}, {"height", 40}},
+        {{"id", "b"}, {"type", "box"}, {"length", 40}, {"width", 40}, {"height", 40},
+         {"merge", false}},
+        {{"id", "move1"}, {"type", "transform"}, {"body", "b"}, {"translate", {10,0,0}}},
+        {{"id", "move2"}, {"type", "transform"}, {"body", "move1"}, {"translate", {10,0,0}}},
+        {{"id", "cmn"}, {"type", "boolean"}, {"op", "common"}, {"a", "a"}, {"b", "b"}},
+    });
+    const auto r = compile_document(doc, json::object());
+    const auto* st = status_of(r, "cmn");
+    REQUIRE(st != nullptr);
+    CHECK_FALSE(st->ok);
+    CHECK(st->error.find("current body 'move2'") != std::string::npos);
+    CHECK(st->error.find("merge") == std::string::npos);
+}
+
 TEST_CASE("boolean: common of two merge:false boxes intersects to the true overlap") {
     json doc;
     doc["features"] = json::array({

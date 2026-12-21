@@ -272,3 +272,36 @@ def test_explode_step_offsets_a_mated_component_in_renders_and_world_boxes(tmp_p
         for doc in (assembly, moving, base):
             if doc:
                 cb.call("doc_close", {"doc_id": doc})
+
+
+def test_insert_open_part_by_id_and_compare_source_snapshots(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    base, moving, assembly, _, _ = _assembly(tmp_path)
+    unsaved = cb.call("doc_new", {"name": "unsaved", "kind": "part"})["doc_id"]
+    try:
+        bad = _tool("asm_add_component", doc_id=assembly, components=[
+            {"source_doc_id": base}, {"source_doc_id": unsaved}])
+        assert not bad["ok"] and "save_part" in bad["error"], bad
+        conflict = _tool("asm_add_component", doc_id=assembly, path="moving.step+", source_doc_id=base)
+        assert not conflict["ok"] and "not both" in conflict["error"]
+        added = _tool("asm_add_component", doc_id=assembly, source_doc_id=base, at=[50, 0, 0])
+        assert added["ok"] and added["component_count"] == 3, added
+        batch = _tool("asm_add_component", doc_id=assembly, components=[
+            {"source_doc_id": moving, "at": [100, 0, 0]}])
+        assert batch["ok"] and batch["component_count"] == 4, batch
+        check = _tool("check_interference", doc_id=assembly)
+        assert "within one component" in check["pair_scope"], check
+        first = _tool("solve_mates", doc_id=assembly)["source_status"]["snapshot"]
+        assert _tool("solve_mates", doc_id=assembly)["source_status"]["snapshot"] == first
+        cb.call("doc_apply_ops", {"doc_id": base, "ops": [
+            {"op": "edit_feature", "id": "f1", "params": {"height": cb.dim(12)}}]})
+        cb.call("doc_save", {"doc_id": base, "path": str(tmp_path / "base.step+")})
+        # Refresh before solving so the kernel's cache already reads "current".
+        _tool("list_world_bodies", doc_id=assembly)
+        second = _tool("solve_mates", doc_id=assembly)
+        assert first != second["source_status"]["snapshot"], second
+        assert "previous solve_mates" in second["source_note"], second
+        assert "source_note" not in _tool("solve_mates", doc_id=assembly)
+    finally:
+        for doc in (assembly, unsaved, moving, base):
+            cb.call("doc_close", {"doc_id": doc})

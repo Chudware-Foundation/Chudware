@@ -21,8 +21,6 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // FindWindowByName: clamp the saved dialog position before Begin
 
-#include "api/chudware_version.h"  // CHUDWARE_VERSION / _GIT_SHA in the About modal
-
 #include "settings_modal.h"
 #include "tool_panel_tables.h"  // generated offline fallback tool catalog (tools/gen_tool_panel_tables.py)
 #include "config_panel.h"
@@ -30,6 +28,7 @@
 
 #include "../core/app_state.h"
 #include "../core/engine_events.h"
+#include "../core/product_version.h"
 #ifdef __EMSCRIPTEN__
 #include "../core/jobs.h"
 #else
@@ -63,6 +62,7 @@
 #include "widgets/kit_panel.h"  // ui::kit::formTabs — the AI tab strip
 #include "ai/rules_authoring.h"  // ui::drawRulesAuthoringPopup (Settings → AI → Rules → New rule…)
 #include "copilot/agent_text.h"  // ui::foldToAtlasGlyphs — Rules tab renders Python-authored text
+#include "copilot/context_window.h"
 #include "compaction_threshold.h"  // ui::compaction — the auto-compaction threshold rule
 
 
@@ -5141,10 +5141,9 @@ static void drawCompactionThreshold(AppState& st, float sc) {
     }
 
     // What the selected chat model will use, and why, so a default is never a mystery.
-    const std::string provider = !st.settings.composerFollowRoles ? st.settings.ompProvider
-                                                                    : s_roles.chat.provider;
-    const std::string model = !st.settings.composerFollowRoles ? std::string(st.settings.model)
-                                                                 : s_roles.chat.model;
+    const bool assigned = st.settings.composerFollowRoles && s_roles.chat.mode != RoleMode::Default;
+    const std::string provider = assigned ? s_roles.chat.provider : st.settings.ompProvider;
+    const std::string model = assigned ? s_roles.chat.model : st.settings.model;
     if (!provider.empty() && !model.empty()) {
         const auto* meta = ui::bridgeModelMeta(provider, model);
         const int64_t window = meta ? meta->contextWindow : 0;
@@ -5159,7 +5158,11 @@ static void drawCompactionThreshold(AppState& st, float sc) {
                                    : "override " + t.source;
         std::string line = (meta && !meta->name.empty() ? meta->name : model) +
                            " compacts at " + compactionTokensLabel(at) + " (" + why;
-        if (window > 0) line += ", " + compactionTokensLabel(window) + " window";
+        if (window > 0) {
+            const int total = ui::modelContextWindow(provider, model, meta->contextWindow);
+            line += ", " + ui::fmtTokens(total) + " context";
+            if (total > window) line += ", " + ui::fmtTokens(window) + " max input";
+        }
         line += ")";
         if (at < t.tokens) line += ", capped by its window";
         settingsAuditedDimText(line.c_str());
@@ -10137,10 +10140,8 @@ void drawSettingsModal(AppState& st, bool busy) {
         // Product version + short sha: the first thing a support request needs, and
         // the only place a GUI-only user can read it. Same string `chudware --version`
         // prints (api/chudware_version.h, generated at configure time).
-        ImGui::Text("Version %s (%s)", CHUDWARE_VERSION, CHUDWARE_GIT_SHA);
-#if CHUDWARE_BUILD_DIRTY
-        dimText("built from a modified working tree");
-#endif
+        ImGui::Text("Version %s (%s)", chudware::product::version, chudware::product::gitSha);
+        if (chudware::product::dirty) dimText("built from a modified working tree");
 #ifndef __EMSCRIPTEN__
         {
             const auto update = chudware::update::globalUpdater().snapshot();

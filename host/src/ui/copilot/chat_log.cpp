@@ -1145,9 +1145,7 @@ void chatDrawEmptyState() {
     if (withIcon && s_fullH > 0.0f)
         ImGui::Dummy(ImVec2(0.0f, std::floor((room - s_fullH) * 0.4f)));
     const float y0 = ImGui::GetCursorPosY();
-    ui::kit::emptyState(withIcon ? "ai_panel" : nullptr, "Start a new session",
-                        "Ask about this model, or describe what to build. The agent plans, "
-                        "models and verifies it.");
+    ui::kit::emptyState(withIcon ? "ai_panel" : nullptr, "Start a new session");
     if (withIcon) s_fullH = ImGui::GetCursorPosY() - y0;
 }
 

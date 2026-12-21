@@ -4,6 +4,7 @@
 // not copyrightable); they are conservative defaults a user is expected to tune.
 #define _USE_MATH_DEFINES  // MSVC needs this before <cmath> for M_PI (mirrors geom/plane.cpp)
 #include "cam/feeds.h"
+#include "util/source_paths.h"
 
 #include <algorithm>
 #include <cmath>
@@ -178,10 +179,7 @@ std::filesystem::path resolve_registry_path() {
     // The installed seed, which chudware-hostd exports from its own install directory.
     if (const char* seed = std::getenv("CHUDWARE_BUNDLED_MATERIALS_REGISTRY"); seed && seed[0])
         return fs::path(seed);
-#ifdef CHUDWARE_BUNDLED_MATERIALS_REGISTRY
-    return fs::path(CHUDWARE_BUNDLED_MATERIALS_REGISTRY);  // bundled repo seed (last resort)
-#endif
-    return {};
+    return fs::path(source::materialsRegistry);  // bundled repo seed (last resort)
 }
 }  // namespace
 

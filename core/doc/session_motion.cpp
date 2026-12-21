@@ -2570,7 +2570,19 @@ json doc_simulate_motion(const std::string& doc_id,
         drivers.push_back(std::move(driver));
     }
     const std::string mate_id = drivers.front().id;
-    const AssemblyResult initial = compile_assembly(sweep_doc, base_dir, warm);
+    // A measured pin rounded to six decimals can leave ~1e-7 mm between
+    // redundant hinge constraints. Keep the usual solver for distance sweeps
+    // and the independent pose check for every driver.
+    const bool drives_angle = std::any_of(drivers.begin(), drivers.end(),
+        [](const MotionDriver& d) { return d.type == "angle"; });
+    const auto solve_frame = [&] {
+        auto solved = compile_assembly(sweep_doc, base_dir, warm);
+        if (drives_angle && !solved.converged && solved.max_residual > solved.tolerance &&
+            solved.max_residual <= 1e-7)
+            return compile_assembly(sweep_doc, base_dir, warm, std::nullopt, 1e-7);
+        return solved;
+    };
+    const AssemblyResult initial = solve_frame();
     auto unresolved = [&](const std::string& reason, const std::string& error) -> json {
         json failures = json::array();
         for (const auto& status : initial.component_status)
@@ -2648,6 +2660,8 @@ json doc_simulate_motion(const std::string& doc_id,
     json trajectory = json::array();
     json reference_bodies = json::array();
     json reference_transforms = json::object();
+    json first_overlap_step = nullptr;
+    json first_clearance_step = nullptr;
     json first_collision_step = nullptr;
     json first_collision_value = nullptr;
     json first_collision_detail = json::array();
@@ -2688,7 +2702,7 @@ json doc_simulate_motion(const std::string& doc_id,
                 motion_seed_driver(drivers[k], driver_values.at(drivers[k].id).get<double>(),
                                    seed_poses, *warm);
         }
-        AssemblyResult solved = compile_assembly(sweep_doc, base_dir, warm);
+        AssemblyResult solved = solve_frame();
         // Never replace the warm state with a failed solver result.
         if (solved.converged) warm = solved.warm;
         if (i == 0 && solved.converged) {
@@ -2814,6 +2828,8 @@ json doc_simulate_motion(const std::string& doc_id,
                       {"bodies", bodies_j}, {"pose_check", pose_check}};
         if (!issues.empty()) frame["issues"] = issues;
         frame["interference"] = nullptr;
+        frame["overlap"] = nullptr;
+        frame["below_min_clearance"] = nullptr;
         frame["interference_complete"] = false;
         frame["collisions"] = json::array();
         frame["collision_detail"] = json::array();
@@ -2868,6 +2884,12 @@ json doc_simulate_motion(const std::string& doc_id,
             for (const json& pair : report.value("clearances", json::array()))
                 if (pair.value("warning", std::string()) == "below min clearance")
                     detail.push_back(pair);
+            const bool overlap = !report["interferences"].empty();
+            const bool below = detail.size() > report["interferences"].size();
+            if (overlap && first_overlap_step.is_null()) first_overlap_step = i;
+            if (below && first_clearance_step.is_null()) first_clearance_step = i;
+            if (overlap || complete) frame["overlap"] = overlap;
+            if (below || complete) frame["below_min_clearance"] = below;
             const bool collision = !detail.empty();
             frame["interference"] = collision ? json(true) : complete ? json(false) : json(nullptr);
             frame["collision_detail"] = detail;
@@ -2897,6 +2919,8 @@ json doc_simulate_motion(const std::string& doc_id,
         {"frames_checked", frames_checked},
         {"pair_failures", std::move(pair_failures)},
         {"geometry_failures", std::move(geometry_failures)},
+        {"first_overlap_step", first_overlap_step},
+        {"first_clearance_violation_step", first_clearance_step},
         {"first_collision_step", first_collision_step},
         {"first_collision_value", first_collision_value},
         {"detail", had_collision ? first_collision_detail : json::array()}};
@@ -2908,9 +2932,12 @@ json doc_simulate_motion(const std::string& doc_id,
     else if (!check_interference) summary += "interference not checked";
     else if (!interference_complete) summary += "interference check incomplete";
     else if (!had_collision) summary += "no interference detected";
-    if (had_collision)
+    if (!first_overlap_step.is_null())
         summary += (summary.back() == ' ' ? "" : " | ") +
-            std::string("interference/clearance violation at step ") + first_collision_step.dump();
+            std::string("solid overlap at step ") + first_overlap_step.dump();
+    if (!first_clearance_step.is_null())
+        summary += (summary.back() == ' ' ? "" : " | ") +
+            std::string("below minimum clearance at step ") + first_clearance_step.dump();
 
     json result = {
         {"ok", all_converged && (!check_interference || interference_complete)},

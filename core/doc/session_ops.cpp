@@ -1048,13 +1048,50 @@ static void resolve_edited_mate_refs(json& mate, const json& doc, std::size_t id
                   {{"index", idx}, {"mate", mid}, {"reason", "unresolved_refs"}});
 }
 
+// The file and native edit op store a pin in A's local frame. Resolve a world
+// edit here so earlier component moves and replacement refs in this batch count.
+json local_mate_patch(const json& doc, const json& mate, const json& op, std::size_t idx) {
+    json patch = op.at("value");
+    const auto frame = op.value("axis_frame", std::string("local"));
+    if (frame == "local") return patch;
+    if (frame != "world" || !patch.is_object())
+        throw OpError("invalid_op", "asm_edit_mate: expected axis_frame world or local and a value object",
+                      {{"index", idx}});
+    const auto& refs = op.contains("refs") ? op.at("refs") : mate.at("refs");
+    if (!refs.is_array() || refs.empty() || !refs.front().is_object())
+        throw OpError("invalid_op", "asm_edit_mate: missing first reference", {{"index", idx}});
+    const auto cid = refs.front().value("component", std::string());
+    for (const auto& c : doc.at("components")) {
+        if (c.value("id", std::string()) != cid) continue;
+        const auto t = c.value("transform", std::vector<double>(kIdent16.begin(), kIdent16.end()));
+        if (t.size() != 16) break;
+        const Eigen::Map<const Eigen::Matrix<double, 4, 4, Eigen::RowMajor>> pose(t.data());
+        for (const char* key : {"axis", "reference_axis", "axis_point"}) {
+            if (!patch.contains(key) || patch[key].is_null()) continue;
+            const auto& v = patch.at(key);
+            if (!v.is_array() || v.size() != 3 ||
+                !std::all_of(v.begin(), v.end(), [](const json& n) { return n.is_number(); }))
+                throw OpError("invalid_op", "asm_edit_mate: expected a 3-vector for " + std::string(key),
+                              {{"index", idx}});
+            Eigen::Vector3d world(v[0].get<double>(), v[1].get<double>(), v[2].get<double>());
+            if (std::string(key) == "axis_point") world -= pose.topRightCorner<3, 1>();
+            const Eigen::Vector3d local = pose.topLeftCorner<3, 3>().transpose() * world;
+            patch[key] = {local.x(), local.y(), local.z()};
+        }
+        return patch;
+    }
+    throw OpError("invalid_op", "asm_edit_mate: cannot resolve the first component's frame",
+                  {{"index", idx}});
+}
+
 static void op_asm_edit_mate(json& doc, const json& op, std::size_t idx) {
     const std::string mid = assembly_op_id(op, idx, "mate");
     for (auto it = op.begin(); it != op.end(); ++it)
         if (it.key() != "op" && it.key() != "id" && it.key() != "value" &&
-            it.key() != "align" && it.key() != "suppressed" && it.key() != "refs")
+            it.key() != "align" && it.key() != "suppressed" && it.key() != "refs" &&
+            it.key() != "axis_frame")
             throw OpError("invalid_op", "asm_edit_mate: unsupported key '" + it.key() +
-                              "'; allowed keys are op, id, value, align, suppressed, refs",
+                              "'; allowed keys are op, id, value, align, suppressed, refs, axis_frame",
                           {{"index", idx}, {"reason", "unsupported_key"}, {"key", it.key()}});
     if (doc.contains("mates") && doc["mates"].is_array())
         for (json& m : doc["mates"])
@@ -1063,11 +1100,15 @@ static void op_asm_edit_mate(json& doc, const json& op, std::size_t idx) {
                     if (!op.contains(k) || op[k].is_null()) continue;
                     // A partial value edit ({"value":{"value":60}}) must preserve
                     // an angle mate's axis and axis_point.
-                    if (std::string(k) == "value" && m.contains(k) &&
-                        m[k].is_object() && op[k].is_object())
-                        m[k].merge_patch(op[k]);
-                    else
+                    if (std::string(k) == "value") {
+                        const json patch = local_mate_patch(doc, m, op, idx);
+                        if (m.contains(k) && m[k].is_object() && patch.is_object())
+                            m[k].merge_patch(patch);
+                        else
+                            m[k] = patch;
+                    } else {
                         m[k] = op[k];
+                    }
                 }
                 if (op.contains("refs")) {
                     m["refs"] = op["refs"];

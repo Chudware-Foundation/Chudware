@@ -59,6 +59,7 @@
 #include "imgui_internal.h"   // ImRect — Liquid Glass v2 host port (contract H5: glass bubbles)
 
 #include "copilot.h"
+#include "context_window.h"
 #include "ui/layout.h"          // ui::overlayBand / takeOverlayColumnReset — pinned-column geometry
 #include "ui/panel_collapse.h"  // ui::PanelCollapseAnim — shared vertical-collapse animation
 #include "ui/doc_tabs.h"        // ui::docTabStripHeight — top inset so the column clears the tab band
@@ -223,8 +224,7 @@ private:
 
 // ---- model label / token formatting (ui_common) ----
 std::string shortModelName(const std::string& id);
-std::string fmtTokens(int n);
-int         effectiveContextWindow(const Settings& s);
+const BridgeModelMeta* composerModelMeta(const AppState& st);
 
 // ---- transcript clock (chat_log) ----
 // "just now", "3m ago", "2h ago", "4d ago"; empty for an unknown (<= 0) stamp.

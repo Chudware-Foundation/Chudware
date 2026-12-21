@@ -3,8 +3,8 @@
 // worked examples, validation errors) plus a GOLDEN parity replay of
 // tests/data/mechanical.json (generated from the live oracle by
 // core/tests/data/gen_r4e6_fixtures.py at the MCP-envelope level).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <fstream>
 
@@ -95,8 +95,8 @@ TEST_CASE("dispatch: ownership + ok envelope") {
 }
 
 TEST_CASE("golden parity: every oracle fixture deep-equals (tests/data/mechanical.json)") {
-    std::ifstream f(std::string(CHUDWARE_TEST_DATA_DIR) + "/mechanical.json");
-    REQUIRE_MESSAGE(f.good(), "mechanical.json golden not found at CHUDWARE_TEST_DATA_DIR");
+    std::ifstream f(chudware::source::path("core/tests/data/mechanical.json"));
+    REQUIRE_MESSAGE(f.good(), "mechanical.json golden not found in core/tests/data");
     const json cases = json::parse(f);
     for (const json& c : cases) {
         CAPTURE(c["name"]);

@@ -874,7 +874,22 @@ class TestTransportAxisScoring:
         '```json\n{"tool": "edit_feature", "args": {"feature_id": "F2", "params": {"depth": 12.5}}}\n```',
     ]
 
-    def test_exhaust_error_excluded_from_denominator(self):
+    @pytest.fixture
+    def retry_delays(self, monkeypatch):
+        # Keep the actual retry loop and record each requested wait. A fixed
+        # jitter factor makes the backoff sequence deterministic.
+        from functools import partial
+        from tools.flywheel.bench.gym.diag import transport
+
+        delays: list[float] = []
+        monkeypatch.setattr(
+            transport,
+            "complete_with_retry",
+            partial(transport.complete_with_retry, sleep_fn=delays.append, rng=lambda: 0.5),
+        )
+        return delays
+
+    def test_exhaust_error_excluded_from_denominator(self, retry_delays):
         """Exhausted transport tasks are error=true and out of the score denom."""
         from tools.flywheel.bench.gym.diag.tool_validity import run_tool_validity
 
@@ -899,6 +914,7 @@ class TestTransportAxisScoring:
                 return reply
 
         out = run_tool_validity(Prov(), seed=1)
+        assert retry_delays == [2.0, 8.0, 30.0]
         assert out["n_errors"] == 1
         assert out["n_scored"] == 4
         assert out["n_passed"] == 4
@@ -909,7 +925,7 @@ class TestTransportAxisScoring:
         assert err_tasks[0]["error"] is True
         assert "transport exhausted" in err_tasks[0]["detail"]
 
-    def test_majority_errors_null_axis(self):
+    def test_majority_errors_null_axis(self, retry_delays):
         """>50% transport errors → axis score null (untested), not 0."""
         from tools.flywheel.bench.gym.diag.tool_validity import run_tool_validity
 
@@ -934,6 +950,7 @@ class TestTransportAxisScoring:
                 return reply
 
         out = run_tool_validity(Prov(), seed=1)
+        assert retry_delays == [2.0, 8.0, 30.0] * 3
         assert out["n_errors"] == 3
         assert out["n_scored"] == 2
         assert out["score"] is None  # untested — majority transport errors

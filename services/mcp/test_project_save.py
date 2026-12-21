@@ -810,6 +810,8 @@ def test_component_input_requires_valid_workspace_but_accepts_absolute_paths(
         refused = json.loads(_tool("asm_add_component")(doc_id=_DOC, path=source.name))
         assert refused["ok"] is False, refused
         assert "ABSOLUTE" in refused["error"]
+        if root_state == "unset":
+            assert "set_project" in refused["error"] and "/home/you/" not in refused["error"]
         assert engine.components == {}
         inserted = json.loads(_tool("asm_add_component")(doc_id=_DOC, path=str(source)))
 

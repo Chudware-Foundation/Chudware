@@ -1,5 +1,5 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include "device/grbl_protocol.h"
 #include "device/numeric_parse.h"
@@ -12,10 +12,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-
-#ifndef CHUDWARE_SOURCE_DIR
-#define CHUDWARE_SOURCE_DIR "."
-#endif
 
 namespace {
 using namespace chudware::device;
@@ -63,7 +59,7 @@ TEST_CASE("finite double parsing is exact and independent of the process locale"
 }
 
 std::vector<std::string> readLines(std::string_view relative_path) {
-  const std::string path = std::string(CHUDWARE_SOURCE_DIR) + "/" + std::string(relative_path);
+  const std::string path = chudware::source::path(relative_path);
   std::ifstream input(path);
   REQUIRE_MESSAGE(input.is_open(), "unable to open fixture: ", path);
   std::vector<std::string> lines;

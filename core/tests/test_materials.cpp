@@ -3,9 +3,10 @@
 // tests/data/materials.json. The golden was generated from the retired Python oracle;
 // its generator went with it, so a deliberate registry change updates the affected
 // expected results in that file by hand. The registry read is pointed at the
-// source-tree core/data/materials/registry.json (CHUDWARE_TEST_REGISTRY).
+// source-tree core/data/materials/registry.json.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -18,7 +19,7 @@ using nlohmann::json;
 
 int main(int argc, char** argv) {
     chudware::test::setEnvironment("CHUDWARE_MATERIALS_REGISTRY",
-                                    CHUDWARE_TEST_REGISTRY);
+                                    chudware::source::materialsRegistry);
     doctest::Context ctx(argc, argv);
     return ctx.run();
 }
@@ -111,8 +112,8 @@ TEST_CASE("dispatch: ownership + envelope") {
 }
 
 TEST_CASE("golden parity: every oracle fixture deep-equals (tests/data/materials.json)") {
-    std::ifstream f(std::string(CHUDWARE_TEST_DATA_DIR) + "/materials.json");
-    REQUIRE_MESSAGE(f.good(), "materials.json golden not found at CHUDWARE_TEST_DATA_DIR");
+    std::ifstream f(chudware::source::path("core/tests/data/materials.json"));
+    REQUIRE_MESSAGE(f.good(), "materials.json golden not found in core/tests/data");
     const json cases = json::parse(f);
     for (const json& c : cases) {
         CAPTURE(c["name"]);

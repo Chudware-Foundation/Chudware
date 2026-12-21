@@ -759,3 +759,67 @@ def test_actual_process_budget_stops_own_command(tmp_path, monkeypatch):
         assert select.select([pidfd], [], [], 2)[0]
     finally:
         os.close(pidfd)
+
+
+@pytest.mark.parametrize(('level', 'expected'), [(None, '3'), ('2', '2')])
+def test_native_parallelism_and_cache_survive_sandboxing(tmp_path, monkeypatch, level, expected):
+    suite_root(tmp_path, ('core/build-linux',))
+    monkeypatch.setattr(lite, 'ROOT', tmp_path)
+    monkeypatch.setattr(lite, 'running_runtime_users', lambda *args: [])
+    monkeypatch.setattr(lite, 'parallel_jobs', lambda: 12)
+    monkeypatch.delenv('CCACHE_DIR', raising=False)
+    monkeypatch.setattr(subprocess, 'check_output', lambda *args, **kw: '/shared/compiler cache\n')
+    if level:
+        monkeypatch.setenv('CTEST_PARALLEL_LEVEL', level)
+    else:
+        monkeypatch.delenv('CTEST_PARALLEL_LEVEL')
+    calls = {}
+
+    def run(command, root, env, timeout, allow_no_tests):
+        calls[command[0]] = env
+        return 'PASS', 0.1, ''
+
+    monkeypatch.setattr(lite, 'run_command', run)
+    assert lite.main(['--suite', 'agent']) == 0
+    assert calls['ctest']['CTEST_PARALLEL_LEVEL'] == expected
+    assert calls['ninja']['CCACHE_DIR'] == '/shared/compiler cache'
+    assert 'CCACHE_DIR' not in calls['ctest']
+    assert calls['ninja']['HOME'] == calls['ctest']['HOME'] != os.environ.get('HOME')
+
+
+def test_ninja_environment_respects_explicit_and_missing_ccache(monkeypatch):
+    def no_cache(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(subprocess, 'check_output', no_cache)
+    assert lite.ninja_environment({}) == {}
+    assert lite.ninja_environment({'CCACHE_DIR': '/ccache'}) == {'CCACHE_DIR': '/ccache'}
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='testbox runs Bash on Linux')
+@pytest.mark.parametrize(('jobs', 'failure'), [(1, ''), (4, ''), (4, 'core'), (4, 'host')])
+def test_testbox_configures_both_trees_before_running(tmp_path, jobs, failure):
+    from scripts import testbox
+
+    put(tmp_path, '.venv-mcp')
+    script = '''cmake() {
+        echo "$2" >> configured
+        if [ "$2" = "$FAIL" ]; then return 42; fi
+    }
+    ''' + testbox.BOOTSTRAP
+    # Import a fresh copy inside the slot. A leftover OCCT tree must be ignored.
+    check = '''from pathlib import Path
+from scripts import test_lite
+assert test_lite.core_test_tree(Path.cwd()) == "core/build-linux"
+Path("ran").touch()'''
+    configured_tree(tmp_path, 'core/build-occt-linux')
+    configured_tree(tmp_path, 'core/build-linux')
+    env = dict(os.environ, HOME=str(tmp_path / 'home'), XDG_RUNTIME_DIR=str(tmp_path / 'runtime'),
+               GATE_TMPDIR=str(tmp_path / 'tmp'), CMAKE_BUILD_PARALLEL_LEVEL=str(jobs),
+               FAIL=failure, PYTHONPATH=str(lite.ROOT))
+    env.pop('CHUDWARE_TESTBOX', None)
+    run = subprocess.run(['bash', '-c', script, 'testbox', 'changes', sys.executable, '-c', check],
+                         cwd=tmp_path, env=env)
+    assert run.returncode == (42 if failure else 0)
+    assert sorted((tmp_path / 'configured').read_text().splitlines()) == ['core', 'host']
+    assert (tmp_path / 'ran').exists() == (not failure)

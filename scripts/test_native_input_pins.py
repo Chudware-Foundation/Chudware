@@ -171,8 +171,11 @@ class NativeArchiveTests(unittest.TestCase):
             # repair a changed file even when its length and timestamp match.
             os.utime(published, (1000000000, 1000000000))
             stamp = published.stat().st_mtime_ns
+            extra = published.with_name("extra.h")
+            extra.write_text("not in the pinned export")
             result = self.run_cmake(directory, script)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(extra.exists())
             self.assertEqual(published.stat().st_mtime_ns, stamp)
             published.write_bytes(header.read_bytes().replace(b"1", b"2"))
             os.utime(published, ns=(stamp, stamp))

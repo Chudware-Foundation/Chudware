@@ -18,8 +18,8 @@
 // Case 6 is the payoff: extrude a base block, CUT a through-hole, then FILLET the
 // outer vertical edges — three ops composing into one part with both the hole's
 // cylinder face and the fillet cylinder faces present in the final tessellation.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <algorithm>
 #include <array>
@@ -29,7 +29,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
-#include <filesystem>
 #include <thread>
 #include <cstdint>
 #include <limits>
@@ -269,9 +268,8 @@ constexpr double PI = 3.14159265358979323846;
 TEST_CASE("unify_same_domain survives a fillet corner patch beside same-domain faces") {
     TopoDS_Shape patch;
     BRep_Builder builder;
-    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
-                         "fixtures/fillet_corner_patch.brep";
-    REQUIRE(BRepTools::Read(patch, fixture.string().c_str(), builder));
+    const auto fixture = chudware::source::path("core/tests/fixtures/fillet_corner_patch.brep");
+    REQUIRE(BRepTools::Read(patch, fixture.c_str(), builder));
     const auto area = [](const TopoDS_Shape& shape) {
         GProp_GProps props;
         BRepGProp::SurfaceProperties(shape, props);
@@ -336,9 +334,8 @@ TEST_CASE("unify_same_domain leaves an invalid solid alone") {
 TEST_CASE("unify_same_domain survives a planar face with a degenerated edge") {
     TopoDS_Shape body;
     BRep_Builder builder;
-    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
-                         "fixtures/planar_degenerate_patch.brep";
-    REQUIRE(BRepTools::Read(body, fixture.string().c_str(), builder));
+    const auto fixture = chudware::source::path("core/tests/fixtures/planar_degenerate_patch.brep");
+    REQUIRE(BRepTools::Read(body, fixture.c_str(), builder));
     const auto volume = [](const TopoDS_Shape& shape) {
         GProp_GProps props;
         BRepGProp::VolumeProperties(shape, props);
@@ -356,9 +353,8 @@ TEST_CASE("unify_same_domain survives a planar face with a degenerated edge") {
 TEST_CASE("unify_same_domain keeps reversed coaxial cylinders apart instead of hanging") {
     TopoDS_Shape pair;
     BRep_Builder builder;
-    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
-                         "fixtures/reversed_coaxial_cylinders.brep";
-    REQUIRE(BRepTools::Read(pair, fixture.string().c_str(), builder));
+    const auto fixture = chudware::source::path("core/tests/fixtures/reversed_coaxial_cylinders.brep");
+    REQUIRE(BRepTools::Read(pair, fixture.c_str(), builder));
     CHECK(geom::has_unsafe_merge(pair));
     const auto area = [](const TopoDS_Shape& shape) {
         GProp_GProps props;
@@ -3001,8 +2997,8 @@ SelfCheckOutcome self_check(const TopoDS_Shape& shape, std::chrono::seconds budg
 TopoDS_Shape read_fixture(const char* name) {
     TopoDS_Shape shape;
     BRep_Builder builder;
-    const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures" / name;
-    REQUIRE(BRepTools::Read(shape, path.string().c_str(), builder));
+    const auto path = chudware::source::path(std::string("core/tests/fixtures/") + name);
+    REQUIRE(BRepTools::Read(shape, path.c_str(), builder));
     return shape;
 }
 

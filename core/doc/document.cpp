@@ -503,6 +503,8 @@ struct CompileProgressRow {
     std::string doc_name;
     std::size_t index = 0, count = 0;
     std::string feature_id, feature_type, feature_name;
+    std::size_t body_index = 0;
+    std::string body_key;
     std::chrono::steady_clock::time_point started, feature_started;
 };
 std::mutex g_progress_mtx;
@@ -537,6 +539,12 @@ public:
         it->second.feature_name = name;
         it->second.feature_started = std::chrono::steady_clock::now();
     }
+    void tessellating(std::size_t index, const std::string& key) {
+        std::lock_guard<std::mutex> lock(g_progress_mtx);
+        auto& row = g_progress.at(token_);
+        row.body_index = index;
+        row.body_key = key;
+    }
 
 private:
     uint64_t token_;
@@ -550,7 +558,7 @@ nlohmann::json compile_progress() {
     };
     nlohmann::json rows = nlohmann::json::array();
     std::lock_guard<std::mutex> lock(g_progress_mtx);
-    for (const auto& [token, row] : g_progress)
+    for (const auto& [token, row] : g_progress) {
         rows.push_back({{"doc_name", row.doc_name},
                         {"feature_index", row.index},
                         {"feature_count", row.count},
@@ -559,6 +567,12 @@ nlohmann::json compile_progress() {
                         {"feature_name", row.feature_name},
                         {"feature_elapsed_s", secs(row.feature_started)},
                         {"compile_elapsed_s", secs(row.started)}});
+        if (row.body_index) {
+            rows.back()["phase"] = "tessellation";
+            rows.back()["body_index"] = row.body_index;
+            rows.back()["body_key"] = row.body_key;
+        }
+    }
     return {{"ok", true}, {"compiles", rows}};
 }
 
@@ -2309,6 +2323,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         if (consumed.count(sid)) continue;
         const TopoDS_Shape& shape = std::get<SolidResult>(*results.at(sid)).shape;
         if (shape.IsNull()) continue;
+        progress.tessellating(body_num, sid);
         try {
             if (!with_display) {
                 // Components need the same per-body Fine triangulation as the
@@ -2468,6 +2483,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             // A tessellation failure must not crash the rebuild; skip this body.
         }
     }
+    progress.tessellating(0, {});
     for (const TopoDS_Shape& shape : result.shapes)
         if (!shape.IsNull())
             if (const double* v = volumes.known(shape)) result.known_volumes.Bind(shape, *v);

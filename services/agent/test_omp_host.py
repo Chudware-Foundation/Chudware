@@ -2536,6 +2536,34 @@ def test_runtime_oauth_model_id_survives_role_settings_and_turn(mode, monkeypatc
     host.shutdown()
 
 
+def test_future_model_and_state_fields_survive_selection_and_settlement(monkeypatch):
+    rpc = pytest.importorskip("omp_rpc")
+    client = OmpSessionHost()._rpc_factory()()
+    model = {"provider": "example", "id": "new", "cost": None,
+             "thinking": {"mode": "future", "efforts": ["high", "future"]},
+             "newFeature": {"options": [1, 2]}}
+    state = {"sessionId": "s", "model": model, "isSettled": True,
+             "thinkingLevel": "future", "thinkingLevels": ["auto", "future"],
+             "newState": {"enabled": True}}
+    calls = []
+
+    def reply(self, command, **params):
+        calls.append((command, params))
+        return model if command == "set_model" else state
+
+    monkeypatch.setattr(rpc.RpcClient, "request_raw", reply)
+    assert client.set_model("example", "new", thinking_level="future") == model
+    assert omp_host_module._safe_client_state(client) == state
+    client.wait_for_settled(timeout=1)
+    assert calls == [("set_model", {"provider": "example", "modelId": "new",
+                                    "thinkingLevel": "future"}),
+                     ("get_state", {}), ("get_state", {})]
+    state["isSettled"] = "false"
+    assert not client.get_state().is_settled
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        client.set_model("example", "other")
+
+
 def test_set_model_refusal_names_the_signed_out_provider_or_the_catalog():
     class RejectingClient(FakeClient):
         def set_model(self, provider, model_id):
@@ -2563,6 +2591,11 @@ def test_set_model_refusal_names_the_signed_out_provider_or_the_catalog():
     assert stale["ok"] is False
     assert "claude-sonnet-5 is not in the agent service's anthropic catalog" in stale["reason"]
     assert "claude" in stale["reason"]
+
+    listed, _ = run(host, "listed", provider="anthropic", model="claude")
+    assert not listed["ok"]
+    assert "lists anthropic/claude" in listed["reason"]
+    assert "Pick a listed" not in listed["reason"]
 
 
 

@@ -1191,3 +1191,30 @@ def test_a_board_scale_readback_stays_compact() -> None:
     assert len(net_lines) == 25 and "more net(s)" in rb["summary"], rb["summary"][-300:]
     assert "index" not in rb and rb["index_omitted"] > 150, sorted(rb)
     assert len(json.dumps(rb)) < 15_000
+
+
+@pytest.mark.parametrize("distance,side,overlap", [
+    (6.1, "top", False),   # real gap below the bare-pad allowance
+    (6.0, "top", False),   # touching
+    (5.9, "top", True),
+    (1.0, "bottom", False),
+])
+def test_courtyard_readback_respects_authored_gap_and_side(distance, side, overlap):
+    board = _crossing_board()
+    left, right = board["footprints"][:2]
+    board["footprints"] = [left, right]
+    right["pos"] = [left["pos"][0] + distance, left["pos"][1]]
+    right["side"] = side
+    right["graphics"] = [dict(left["graphics"][0],
+                              layer="F.CrtYd" if side == "top" else "B.CrtYd")]
+    hits = [v for v in check_board(board) if v["code"] == "courtyard_overlap"]
+    assert bool(hits) == overlap
+
+
+def test_courtyard_readback_keeps_pad_estimate_without_graphics():
+    board = _crossing_board()
+    board["footprints"] = board["footprints"][:2]
+    for fp in board["footprints"]:
+        fp["graphics"] = []
+        fp["pos"] = [10, 10]
+    assert any(v["code"] == "courtyard_overlap" for v in check_board(board))

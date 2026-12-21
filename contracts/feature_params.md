@@ -1260,3 +1260,19 @@ Adds the NX export contract (`services/nx_export/`, MCP `export_nx`):
   The checks are volume 1e-4 relative, centre of mass 0.01 mm and exact body count against
   `eval_mass` at `density_g_cm3: 1.0`; a rebuild outside 100x those (`close: false`) is
   replaced by the STEP the same way.
+
+### Compact STEP import responses
+
+The optional top-level `import_file` flag `compact_step: true` affects only neutral
+STEP replies. It returns `features` (id, name, type) and `owner_map_features` in
+place of `tree` and `owner_map`. It includes `body_count` and replaces `tess.bodies`
+with `tess.bodies_omitted` (a count) above 64 display bodies. The flag never enters
+the feature parameters. Other formats and the default reply are unchanged.
+
+While the compiler tessellates bodies, `prof_compile_progress` rows also report
+`phase: "tessellation"`, a one-based `body_index` and the current `body_key`.
+
+For a new neutral STEP part, `import_file(display_quality="draft"|"standard"|"fine")`
+sets the initial display tessellation tier. The optional flag keeps the engine
+default when omitted and is rejected with `into` on STEP. Compact STEP replies
+include the effective `display_quality`. The source B-rep stays unchanged.

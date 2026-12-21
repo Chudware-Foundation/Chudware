@@ -14,6 +14,8 @@ project(CHUDWARE_Host
         LANGUAGES C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/Ccache.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/CompilePools.cmake")
+chudware_limit_heavy_compiles(src/ui/scenarios_ux_sketch.cpp src/app.cpp src/ui/sketch_mode.cpp)
 
 # MSVC: <windows.h> defines min()/max() macros that clobber std::min, std::max and
 # std::numeric_limits<>::max. core/CMakeLists.txt already suppresses this
@@ -157,6 +159,7 @@ target_include_directories(chudware_host_miniz PUBLIC "${miniz_SOURCE_DIR}" "${m
 # stripped or swapped below for the web target.
 set(CHUDWARE_CORE_SOURCES
   src/main.cpp
+  src/core/product_version.cpp
   src/app.cpp
   src/app_commands.cpp   # ribbon command router + family handlers (extracted from app.cpp)
   src/platform/kicad_launch.cpp
