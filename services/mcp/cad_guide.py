@@ -1258,7 +1258,9 @@ end, a knuckle across a link end) is a head, not an overhang. `model_history` sh
 file inside the fs_read project root instead of inline ops.
 inspect_native_files(paths, ops_file=...) compares each saved .step+ with that recipe
 (recipe_match: matches, recipe_features, file_features, missing, extra) to find parts saved
-from an older recipe without opening them.
+from an older recipe without opening them. When workspace_status shows the wrong project_dir
+(the client listed several folders), set_project(path="/abs/folder") sets this session's
+project folder, kept across reload_server; it never moves another session's.
 """
 
 _INTAKE_GUIDE = """\

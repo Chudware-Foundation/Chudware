@@ -531,7 +531,9 @@ _FULL_INSTRUCTIONS = (
         "reported there. An ops batch can also come from a JSON file: "
         "add_features(ops_file=...) under the fs_read project-root jail. "
         "inspect_native_files(paths, ops_file=...) reports recipe_match per saved file, so "
-        "a .step+ built from an older recipe shows matches:false without opening it.\n"
+        "a .step+ built from an older recipe shows matches:false without opening it. If "
+        "workspace_status shows the wrong project_dir, set_project(path=<absolute folder>) "
+        "sets this session's.\n"
         "SKETCHES: author geometry + relations + critical dims in the SAME add_features call "
         "as the sketch; relations first (never `fix` your own profile), then only critical "
         "dimensions. Prefer symmetric about axes/centerlines, equal, midpoint and point_on axis "
@@ -1887,6 +1889,10 @@ async def _default_project_dir_from_roots(server) -> None:
     if _roots_checked:
         return
     _roots_checked = True
+    from services.mcp import workspace_tools  # noqa: PLC0415
+
+    if workspace_tools.restore_set_project():  # a reloaded worker keeps the session's choice
+        return
     if any((os.environ.get(k) or "").strip() for k in _PROJECT_ROOT_VARS):
         return
     from urllib.parse import unquote, urlparse
