@@ -4266,3 +4266,15 @@ cached import pick needs a matching revision and surviving ref to supply a
 label and target. Pending picks resolve through `doc_resolve_pick`. A stale
 pick requests a new selection. Labels are bounded, quoted, untrusted data.
 The request and reply fields are unchanged.
+
+### World body dimensions (append-only)
+
+For solids, row N of `asm_world_bodies` reports the same B-rep min, max and
+size as `doc_bbox(body_id=N)` in millimeters, independent of tessellation.
+N is the one-based position used by `doc_query`. When an assembly row's
+viewport `body_id` differs from N (e.g. a pattern), the row also exposes
+`query_body_id=N`. Existing fields and body order are unchanged.
+
+In an exploded assembly the view offset translates the min and max only.
+The size and the collapsed measurements stay unchanged. New placements or
+changed geometry invalidate their cached bounds.

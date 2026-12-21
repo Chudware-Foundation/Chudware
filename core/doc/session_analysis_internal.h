@@ -76,6 +76,9 @@ private:
 };
 
 Measurements& measurements_for_solve(Session& s);
+// World placements before explode. Pass all shapes in doc_query order, even for a single ID.
+const std::vector<Bnd_Box>& body_bounds_for_solve(
+    Session& s, const std::vector<TopoDS_Shape>& shapes, int body_id = 0);
 double sim_bbox_diag(const TopoDS_Shape& shape);
 void mesh_for_analysis(const TopoDS_Shape& shape, double deflection);
 [[noreturn]] void throw_no_bodies(const std::string& doc_id, const CompileResult& r,

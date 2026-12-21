@@ -1579,17 +1579,24 @@ static void add_exact_bounds(const TopoDS_Shape& shape, Bnd_Box& box) {
 // extents, ~0.5 s a body on a 44-sweep harness and independent per body, so the bodies are
 // spread over the governor's thread budget. The caller merges the boxes in body order, so
 // the result is deterministic.
-std::vector<Bnd_Box> exact_bounds_per_shape(const std::vector<TopoDS_Shape>& shapes) {
-    std::vector<Bnd_Box> boxes(shapes.size());
-    chudware::pool::shared().parallel_for(static_cast<int>(shapes.size()), [&](int i) {
-        if (shapes[i].IsNull()) return;
+void fill_exact_bounds(const std::vector<TopoDS_Shape>& shapes,
+                       std::vector<Bnd_Box>& boxes, int body_id) {
+    boxes.resize(shapes.size());
+    const std::size_t begin = body_id ? static_cast<std::size_t>(body_id - 1) : 0;
+    const std::size_t end = body_id ? begin + 1 : shapes.size();
+    std::vector<std::size_t> missing;
+    for (std::size_t i = begin; i < end; ++i)
+        if (boxes[i].IsVoid() && !shapes[i].IsNull()) missing.push_back(i);
+    if (missing.empty()) return;
+    chudware::pool::shared().parallel_for(static_cast<int>(missing.size()), [&](int n) {
+        const auto i = missing[n];
         try {
             add_exact_bounds(shapes[i], boxes[i]);
+            boxes[i].SetGap(0.0);
         } catch (const Standard_Failure&) {
             boxes[i] = Bnd_Box();
         }
     }, chudware::governor::solver_threads());
-    return boxes;
 }
 
 // B-rep-exact stats of a compile's surviving shapes, memoized on the result. `basis` names
@@ -1602,8 +1609,10 @@ const json& exact_geometry_stats(const CompileResult& r,
                                  std::initializer_list<const CompileResult*> earlier) {
     if (!r.exact_stats.is_null()) return r.exact_stats;
     for (const CompileResult* previous : earlier)
-        if (previous && !previous->exact_stats.is_null() && same_bodies(r, *previous))
+        if (previous && !previous->exact_stats.is_null() && same_bodies(r, *previous)) {
+            r.exact_body_bounds = previous->exact_body_bounds;
             return r.exact_stats = previous->exact_stats;
+        }
     double volume = 0.0;
     int faces = 0, solids = 0;
     json invalid_bodies = json::array();
@@ -1622,7 +1631,8 @@ const json& exact_geometry_stats(const CompileResult& r,
         }
     }
     Bnd_Box box;
-    const std::vector<Bnd_Box> shape_boxes = exact_bounds_per_shape(r.shapes);
+    fill_exact_bounds(r.shapes, r.exact_body_bounds);
+    const auto& shape_boxes = r.exact_body_bounds;
     for (std::size_t i = 0; i < r.shapes.size(); ++i) {
         const TopoDS_Shape& shape = r.shapes[i];
         if (shape.IsNull()) continue;

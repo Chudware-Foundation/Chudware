@@ -216,6 +216,29 @@ TEST_CASE("assembly exports via doc_export_step (was: no bodies to export)") {
     fs::remove(a); fs::remove(b); fs::remove(out);
 }
 
+TEST_CASE("world body dimensions match the solid before and after tessellation") {
+    using namespace chudware::doc;
+    const auto file = tmp("bounds_cylinder.step");
+    export_bodies({BRepPrimAPI_MakeCylinder(11.0, 4.0).Shape()}, file.string(), "step");
+    const auto id = doc_import_file(file.string(), "", false, "step").at("doc_id").get<std::string>();
+    const auto check = [](const std::string& did) {
+        const auto listed = doc_asm_world_bodies(did).at("bodies");
+        REQUIRE(listed.size() == 1);
+        const auto box = listed.at(0).at("bbox");
+        const auto exact = doc_bbox(did, 1);
+        for (const auto* key : {"min", "max", "size"}) CHECK(box.at(key) == exact.at(key));
+        CHECK(box.at("size")[0].get<double>() == doctest::Approx(22.0));
+        CHECK(box.at("size")[2].get<double>() == doctest::Approx(4.0));
+    };
+    check(id);
+    REQUIRE_FALSE(doc_tessellate_bodies(id).empty());
+    check(id);
+    const auto assembly = insert_native_source(file).first;
+    REQUIRE_FALSE(doc_tessellate_bodies(assembly).empty());
+    check(assembly);
+    fs::remove(file);
+}
+
 TEST_CASE("body bounds follow the current world placement without changing document bounds") {
     using namespace chudware::doc;
     const auto did = make_two_part_assembly(tmp("bounds_a.step"), tmp("bounds_b.step"));
@@ -225,6 +248,7 @@ TEST_CASE("body bounds follow the current world placement without changing docum
     CHECK(second.at("min")[0].get<double>() == doctest::Approx(50));
     CHECK(doc_bbox(did, 1).at("min")[0].get<double>() == doctest::Approx(0));
     CHECK(doc_bbox(did, 2) == second);
+    CHECK(doc_asm_world_bodies(did).at("bodies")[1].at("bbox").at("min") == second.at("min"));
     CHECK_FALSE(doc_bbox(did).contains("body_id"));
     CHECK_THROWS(doc_bbox(did, 3));
     doc_apply_ops(did, -1, json::array({
@@ -233,6 +257,12 @@ TEST_CASE("body bounds follow the current world placement without changing docum
     }), false);
     CHECK(doc_bbox(did, 2).at("min")[0].get<double>() == doctest::Approx(60.25));
     CHECK(doc_bbox(did).at("size")[0].get<double>() == doctest::Approx(70.25));
+    const auto moved = doc_asm_world_bodies(did).at("bodies")[1].at("bbox");
+    CHECK(moved.at("min") == doc_bbox(did, 2).at("min"));
+    doc_set_explode_state(did, true, 1.0);
+    const auto apart = doc_asm_world_bodies(did, true).at("bodies")[1].at("bbox");
+    CHECK(apart.at("size") == moved.at("size"));
+    CHECK(doc_asm_world_bodies(did).at("bodies")[1].at("bbox") == moved);
 }
 
 TEST_CASE("STEP export preserves assembly names on their own placed solids") {
@@ -260,6 +290,13 @@ TEST_CASE("STEP export preserves assembly names on their own placed solids") {
                       {"refs", {{"components", json::array({comps.at(1).at("id")})}, {"dir1", "axis.x"}}},
                       {"params", {{"count1", 2}, {"spacing1", 70.0}}}}}},
     }), false);
+
+    const auto roster = doc_asm_world_bodies(did).at("bodies");
+    const auto& pattern = roster.back();
+    REQUIRE(pattern.at("body_id") != roster.size());
+    CHECK(pattern.at("query_body_id") == roster.size());
+    CHECK(pattern.at("bbox").at("min") == doc_bbox(did, pattern.at("query_body_id").get<int>()).at("min"));
+    CHECK_FALSE(roster.front().contains("query_body_id"));
 
     for (bool file : {true, false}) {
         const auto out = tmp(file ? "products_file.step" : "products_direct.step");

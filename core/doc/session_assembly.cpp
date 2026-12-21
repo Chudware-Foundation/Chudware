@@ -1325,29 +1325,27 @@ json doc_asm_world_bodies(const std::string& doc_id, bool explode, bool include_
             ordinals.push_back(next_source_ordinal++);
         return ordinals;
     };
+    // The display mesh may not exist yet, and its deflection pads BRepBndLib::Add.
+    // Use the same solid bounds as doc_bbox. Exploding is a display-only translation.
+    const auto box_json = [](const Bnd_Box& box, Eigen::Vector3d offset) -> json {
+        if (box.IsVoid()) return nullptr;
+        double xa, ya, za, xb, yb, zb;
+        box.Get(xa, ya, za, xb, yb, zb);
+        return {{"min", {xa + offset.x(), ya + offset.y(), za + offset.z()}},
+                {"max", {xb + offset.x(), yb + offset.y(), zb + offset.z()}},
+                {"size", {xb - xa, yb - ya, zb - za}}};
+    };
+    json out = json::array();
     if (!s.is_assembly()) {
-        // Multi-body PART fallback (Issue 9). A part assembled via import_part (several
-        // imported + transform-placed bodies) is not a formal assembly doc, but the caller
-        // still wants to see where each body sits in the shared frame. Compile and report each
-        // surviving body's bbox — already in world coordinates (a part's transforms place
-        // bodies absolutely). explode is an assembly-only concept here, so it is ignored.
         const CompileResult& r = ensure_compiled(s);
-        json out = json::array();
+        const auto& boxes = body_bounds_for_solve(s, r.shapes);
         for (std::size_t i = 0; i < r.shapes.size(); ++i) {
             const TopoDS_Shape& world = r.shapes[i];
             if (world.IsNull()) continue;
-            Bnd_Box box;
-            BRepBndLib::Add(world, box);
-            json bb = nullptr;
-            if (!box.IsVoid()) {
-                double xa, ya, za, xb, yb, zb;
-                box.Get(xa, ya, za, xb, yb, zb);
-                bb = {{"min", {xa, ya, za}}, {"max", {xb, yb, zb}},
-                      {"size", {xb - xa, yb - ya, zb - za}}};
-            }
             const std::string nm =
                 i < r.bodies_info.size() ? r.bodies_info[i].name : ("Body" + std::to_string(i + 1));
-            out.push_back({{"body_id", i + 1}, {"name", nm}, {"component", nm}, {"bbox", bb},
+            out.push_back({{"body_id", i + 1}, {"name", nm}, {"component", nm},
+                           {"bbox", box_json(boxes[i], Eigen::Vector3d::Zero())},
                            {"source_ordinals", source_ordinals(world)}});
         }
         return json{{"bodies", out}, {"multibody_part", true}};
@@ -1355,25 +1353,25 @@ json doc_asm_world_bodies(const std::string& doc_id, bool explode, bool include_
     ensure_assembly_current(s);
     std::map<std::string, Eigen::Vector3d> offsets;
     if (explode) offsets = session_explode_offsets(s);
-    json out = json::array();
-    if (s.asm_result)
-        for (const AsmBodyOut& body : s.asm_result->bodies) {
-            std::optional<Eigen::Vector3d> off;
-            auto oit = offsets.find(body.component_id);
-            if (oit != offsets.end()) off = oit->second;
-            TopoDS_Shape world = placed_world_shape(body, off);
-            Bnd_Box box;
-            BRepBndLib::Add(world, box);
-            json bb = nullptr;
-            if (!box.IsVoid()) {
-                double xa, ya, za, xb, yb, zb;
-                box.Get(xa, ya, za, xb, yb, zb);
-                bb = {{"min", {xa, ya, za}}, {"max", {xb, yb, zb}},
-                      {"size", {xb - xa, yb - ya, zb - za}}};
-            }
-            out.push_back({{"body_id", body.body_id}, {"name", body.name}, {"component", body.component_id}, {"bbox", bb},
-                           {"source_ordinals", source_ordinals(world)}});
+    if (s.asm_result) {
+        std::vector<TopoDS_Shape> shapes;
+        shapes.reserve(s.asm_result->bodies.size());
+        for (const AsmBodyOut& body : s.asm_result->bodies)
+            shapes.push_back(placed_world_shape(body));
+        const auto& boxes = body_bounds_for_solve(s, shapes);
+        for (std::size_t i = 0; i < shapes.size(); ++i) {
+            const auto& body = s.asm_result->bodies[i];
+            Eigen::Vector3d offset = Eigen::Vector3d::Zero();
+            auto it = offsets.find(body.component_id);
+            if (it != offsets.end() && it->second.cwiseAbs().maxCoeff() > 1e-9)
+                offset = it->second;
+            out.push_back({{"body_id", body.body_id}, {"name", body.name},
+                           {"component", body.component_id}, {"bbox", box_json(boxes[i], offset)},
+                           {"source_ordinals", source_ordinals(shapes[i])}});
+            // Pattern instances carry sparse viewport IDs. Queries index the placed list.
+            if (body.body_id != static_cast<int>(i + 1)) out.back()["query_body_id"] = i + 1;
         }
+    }
     json result = {{"bodies", std::move(out)}};
     if (include_mate_axes) {
         json axes = json::object();
