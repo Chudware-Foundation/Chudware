@@ -1220,3 +1220,117 @@ TEST_CASE("loads: zero, unresolvable and faceless loads are refused") {
   for (int n : out.selections[0].nodes)
     CHECK(coord(b.points, n)[2] == b.lz);
 }
+
+TEST_CASE("loads: point forces retain node IDs, labels, resultant and moment") {
+  const Box b = make_box(4, 4, 2, 1.0, 1.0, 1.0);
+  const Tet10 quadratic = to_tet10(b);
+  for (const auto &study : {box_study(b),
+                            inline_study(quadratic.points, quadratic.tets, 10)}) {
+    const auto mesh = prepare(study);
+    INFO("element order " << mesh->nodes_per_elem);
+    json loads = json::array();
+    std::vector<double> expected(mesh->points.size(), 0.0);
+    std::vector<int> selected;
+    Vec3 resultant{}, moment{};
+    auto append = [&](int node, const Vec3 &force) {
+      const Vec3 p = coord(mesh->points, node);
+      json faces = point_faceset({p});
+      if (node % 2) faces["points"] = p; // both accepted point encodings
+      faces["selector"] = "node_" + std::to_string(node);
+      loads.push_back({{"type", "force"}, {"vector", force}, {"faces", faces}});
+      selected.push_back(node);
+      const Vec3 torque = cross(p, force);
+      for (int c = 0; c < 3; ++c) {
+        expected[3 * node + c] += force[c];
+        resultant[c] += force[c];
+        moment[c] += torque[c];
+      }
+    };
+    // Skip a zero load on an interior node without renumbering the others.
+    loads.push_back({{"type", "force"}, {"vector", {0, 0, 0}},
+                     {"faces", point_faceset({{1, 1, 1}})}});
+    for (int node = 0; node < static_cast<int>(mesh->n_nodes()); ++node)
+      if (coord(mesh->points, node)[2] == b.lz)
+        append(node, {double(node % 5 - 2), 3.0, -1.0});
+    append(selected.front(), {4.0, -1.0, 2.0});
+
+    MechanicalLoadVector out;
+    std::string error;
+    REQUIRE_MESSAGE(chudware::sim::resolve_mechanical_load_case(
+                        loads, *mesh, out, error), error);
+    CHECK(out.forces == expected);
+    check_vec(out.resultant_n, resultant);
+    check_vec(moment_about_origin(mesh->points, out.forces), moment);
+    REQUIRE(out.selections.size() == selected.size());
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+      CHECK(out.selections[i].nodes == std::vector<int>{selected[i]});
+      CHECK(out.selections[i].label == "node_" + std::to_string(selected[i]) +
+                                         " (loads[" + std::to_string(i + 1) + "])");
+    }
+    // Neither a shared interior corner nor an interior quadratic edge node
+    // becomes a boundary node just because other loads resolve on the skin.
+    loads[0]["vector"] = {1, 0, 0};
+    if (mesh->nodes_per_elem == 10)
+      loads[0]["faces"] = point_faceset({{0.5, 1.0, 1.0}});
+    CHECK_FALSE(chudware::sim::resolve_mechanical_load_case(
+        loads, *mesh, out, error));
+    CHECK(error.find("resolved to 0 mesh nodes") != std::string::npos);
+    CHECK(out.forces.empty());
+    CHECK(out.selections.empty());
+  }
+}
+
+TEST_CASE("loads: each point uses its own tolerance alongside face pressure") {
+  const Box b = make_box(1, 1, 1, 1.0, 1.0, 1.0);
+  const auto mesh = prepare(inline_study(b.points, {0, 1, 3, 2, 4, 5, 7, 6}, 8));
+  json loads = json::array();
+  for (int i = 0; i < 16; ++i)
+    loads.push_back({{"type", "force"}, {"vector", {2, 0, 0}},
+                     {"faces", point_faceset({{0.25, 0, 0}}, i % 2 ? 0.25 : 0.75)}});
+  loads.push_back({{"type", "pressure"}, {"magnitude", 4},
+                   {"faces", plane_faceset(b, 2, b.lz)}});
+  MechanicalLoadVector out;
+  std::string error;
+  REQUIRE_MESSAGE(chudware::sim::resolve_mechanical_load_case(
+                      loads, *mesh, out, error), error);
+  REQUIRE(out.selections.size() == 17u);
+  for (int i = 0; i < 16; ++i) {
+    const std::vector<int> ids = i % 2 ? std::vector<int>{0} : std::vector<int>{0, 1};
+    CHECK(out.selections[i].nodes == ids);
+  }
+  CHECK(out.forces[0] == 24.0);
+  CHECK(out.forces[3] == 8.0);
+  check_vec(out.resultant_n, {32.0, 0.0, -4.0});
+  check_vec(moment_about_origin(mesh->points, out.forces), {-2.0, 2.0, 0.0});
+}
+
+TEST_CASE("loads: 1000 independent point forces on a large tet4 block") {
+  Box b = make_box(40, 24, 20, 1.0, 1.0, 1.0);
+  PreparedMesh mesh;
+  mesh.points = std::move(b.points);
+  mesh.tets = std::move(b.tets);
+  const int first = b.node(0, 0, 20);
+  json loads = json::array();
+  std::vector<double> expected(mesh.points.size(), 0.0);
+  for (int i = 0; i < 1000; ++i) {
+    const int node = first + i;
+    const Vec3 f{double(i % 11 - 5), double(i % 7 - 3), -5.0};
+    const Vec3 p{double(i % 41), double(i / 41), 20.0};
+    auto faces = point_faceset({p}, i % 3 ? 0.01 : 0.02);
+    if (i % 2) faces["points"] = p;
+    faces["selector"] = "point_" + std::to_string(i);
+    loads.push_back({{"type", "force"}, {"vector", f}, {"faces", faces}});
+    for (int c = 0; c < 3; ++c) expected[node * 3 + c] = f[c];
+  }
+  MechanicalLoadVector out;
+  std::string error;
+  REQUIRE_MESSAGE(chudware::sim::resolve_mechanical_load_case(
+                      loads, mesh, out, error), error);
+  CHECK(out.forces == expected);
+  // Direct sums of F and r cross F over the loaded part of the z = 20 plane.
+  check_vec(out.resultant_n, {-5, -3, -5000});
+  check_vec(moment_about_origin(mesh.points, out.forces), {-58440, 98900, -189});
+  REQUIRE(out.selections.size() == 1000);
+  for (int i = 0; i < 1000; ++i)
+    CHECK(out.selections[i].nodes == std::vector<int>{first + i});
+}
