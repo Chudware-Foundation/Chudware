@@ -843,6 +843,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Assembly overviews omit components saved as hidden. Use target='k2' for hidden geometry "
             "or to distinguish touching components that share a face ID. "
             "Use view='grid' for face IDs or four angles of an explicit section. "
+            "On assemblies its caption pairs each face ID with a component (F… on k2). "
             "For visible ID tags set component_colors=true alone on one exterior view. "
             "Colors can repeat. Check the caption for missing tags. Turn colors off for sections, "
             "depth, target, highlight, grid or exploded views. "

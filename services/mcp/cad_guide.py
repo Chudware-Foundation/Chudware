@@ -2667,6 +2667,9 @@ def cad_guide_text(topic: str = "") -> str:
               for four views of that feature or cut. An explicit section
               keeps the chosen plane on all four panels. On annotated grids
               containing cuts, the footer identifies the view on each panel.
+              On assemblies the caption pairs each tagged face ID with its
+              component ("F3d2b59 on k1"). Copies share face IDs, so use that
+              component as the target or query scope.
             * render_part(target="f2") frames a feature. Use inspect_feature for
               additional close-ups. Confirm ambiguous face IDs with query_geometry.
             * render_part(view="top", depth="color") pairs the shaded view with

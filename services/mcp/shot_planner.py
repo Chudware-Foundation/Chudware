@@ -1598,7 +1598,9 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
     _compose(tiles, out)
 
     topo = cc._doc_topo_maps(doc_id)
-    owners = _face_owners(doc_id)
+    has_components = (records[0].get("annotation") or {}).get("assembly")
+    # Feature attribution names part features; an assembly legend names the instance instead.
+    owners = {} if has_components else _face_owners(doc_id)
     face_sid_topo = topo["face_sid"]
     sid_counts = Counter(str(m["sid"]) for m in topo["face"] if m.get("sid"))
     if all(r["seen_topos"] is not None for r in records):
@@ -1617,7 +1619,6 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
         return f"{sid} ({own})" if own else sid
 
     letters = [r["letter"] for r in records]
-    has_components = (records[0].get("annotation") or {}).get("assembly")
     kind = _doc_kind_word(doc_id) if has_components is None else (
         "assembly" if has_components else "part")
     what = f"{label!r}" if tgt else f"the whole {kind}"
@@ -1684,9 +1685,15 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
             bits.append(f"target visible {r['target_visible'] * 100:.0f}%")
         if r["best_faces"]:
             bits.append("best seen: " + ", ".join(_owned(s) for s in r["best_faces"][:4]))
-        tags = [t.get("text", t["sid"]) for t in r["tags"]]
-        if tags:
-            bits.append("tagged: " + ", ".join(tags))
+        if any(t.get("component") for t in r["tags"]):
+            # Group by instance so a repeated SID is never separated from its component.
+            groups: dict = {}
+            for t in r["tags"]:
+                groups.setdefault(t.get("component") or "?", []).append(t.get("text", t["sid"]))
+            bits.append("tagged: " + "; ".join(f"{k} " + ", ".join(v)
+                                                for k, v in groups.items()))
+        elif r["tags"]:
+            bits.append("tagged: " + ", ".join(t.get("text", t["sid"]) for t in r["tags"]))
         parts.append(f"{r['letter']}: " + "; ".join(bits) + ".")
     if unseen:
         counts = Counter(unseen)
@@ -1699,23 +1706,31 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
         parts.append(f"Every face is visible in at least one tile ({unseen_basis}).")
 
     legend: list = []
-    tagged: list = []
-    tag_text = {}
+    tagged: dict = {}
     for r in records:
         for t in r["tags"]:
-            if t["sid"] not in tagged:
-                tagged.append(t["sid"])
-            tag_text[t["sid"]] = t.get("text", t["sid"])
+            tagged.setdefault((t["sid"], t.get("component")), t)
     if tagged:
         mesh = cc._doc_mesh(doc_id)
         face_by_topo = cc._mesh_topo_index(mesh)[0] if mesh is not None else {}
-        for sid in tagged:
+        for (sid, comp), tag in tagged.items():
+            text = tag.get("text", sid)
+            if comp:
+                # The drawn face's own ordinal: its instance and geometry, not a SID lookup.
+                t = int(tag["topo"])
+                m = topo["face"][t - 1] if 0 < t <= len(topo["face"]) else {}
+                line = _legend_line(f"{text} on {comp}", m,
+                                    _face_dims(mesh, face_by_topo, t, m), "")
+                if sid_counts[sid] > 1:
+                    line += f" (SID on {sid_counts[sid]} faces)"
+                legend.append(line)
+                continue
             if sid_counts[sid] > 1:
-                legend.append(f"{tag_text[sid]} — shared by {sid_counts[sid]} faces")
+                legend.append(f"{text} — shared by {sid_counts[sid]} faces")
                 continue
             t = face_sid_topo.get(sid)
             m = topo["face"][t - 1] if t else {}
-            legend.append(_legend_line(tag_text[sid], m, _face_dims(mesh, face_by_topo, t, m),
+            legend.append(_legend_line(text, m, _face_dims(mesh, face_by_topo, t, m),
                                        owners.get(t, "")))
         parts.append("Tags (the SIDs query_geometry / add_features refs accept): "
                      + " | ".join(legend) + ".")

@@ -246,6 +246,7 @@ _TOOL_CALL_GUIDANCE = (
     "Clean axis views mark visible height steps. Use view='top' to count features, "
     "component_colors=True alone for visible ID tags and a color key, target= for a close-up, "
     "or view='grid' for four complementary views. An explicit section applies to all four. "
+    "On an assembly grid the caption pairs each face ID with its component (F… on k2). "
     "Colors can repeat. Read the caption for incomplete ID coverage. "
     "For visible steps and recesses use render_part(view='top', depth='color') for "
     "shading beside sampled depth in mm. Use depth='gray' for grayscale. Combine section with depth='color' "
