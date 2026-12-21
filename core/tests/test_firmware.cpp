@@ -7,7 +7,6 @@
 // when the binary is absent — the missing-tool path IS the testable behavior
 // (graceful toolchain_not_found / tool_not_found degradation, contract §1/§5),
 // and when the tool IS present we skip the live leg instead of faking a pass.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "environment_test_support.h"
 #include "ecad/session.h"
 #include "firmware/bus_models.h"
@@ -43,6 +42,7 @@
 
 #include <nlohmann/json.hpp>
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 using nlohmann::json;
 #ifndef _WIN32
@@ -66,11 +66,7 @@ struct EnvironmentGuard {
     }
 };
 
-#ifndef CHUDWARE_TEST_DATA
-#define CHUDWARE_TEST_DATA "tests/data/firmware"
-#endif
-
-const fs::path kData = fs::path(CHUDWARE_TEST_DATA);
+const fs::path kData = chudware::source::path("core/tests/data/firmware");
 
 json read_json(const fs::path& p) {
     std::ifstream in(p);

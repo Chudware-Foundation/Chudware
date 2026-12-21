@@ -2,6 +2,7 @@
 // architecture; scripts/platform_parity.py compares its small JSON outputs.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <algorithm>
 #include <array>
@@ -50,7 +51,7 @@ constexpr const char* kSchema = "chudware.platform-parity/1";
 fs::path corpus_path() {
     if (const char* override_path = std::getenv("CHUDWARE_PLATFORM_PARITY_CORPUS"))
         return fs::path(override_path);
-    return fs::path(CHUDWARE_PLATFORM_PARITY_CORPUS);
+    return chudware::source::path("testdata/corpora/platform_parity");
 }
 
 json read_json(const fs::path& path) {

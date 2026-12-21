@@ -52,6 +52,18 @@ manufacturing, twin, and print layers require C++20. CUDA is an optional LBM bac
 (`CHUDWARE_WITH_CUDA`, default OFF). Windows specifics are in
 [docs/reference/BUILD_WINDOWS.md](../docs/reference/BUILD_WINDOWS.md).
 
+For faster native rebuilds, install ccache once and keep the same build directory name
+in each worktree. For example, use `core/build-occt-linux` in both Linux checkouts.
+CMake detects ccache on the compiler path or as a separate launcher. The cache is local
+to the machine. An existing `CCACHE_BASEDIR` or explicit CMake compiler launcher takes
+precedence. Use `ccache -s` to inspect reuse. With ccache enabled, openNURBS trades a
+slower first compile for reuse across worktrees, particularly on Windows.
+
+With Ninja and CMake 4.2 or later, the largest native sources share a job pool sized from
+available memory at configure time. Other sources can use the remaining build slots.
+Set `CMAKE_BUILD_PARALLEL_LEVEL` to bound the overall concurrency of `cmake --build`
+on a busy machine.
+
 For browser work, start with [web/README.md](../web/README.md). The Compose path builds
 the browser bundle, native engine and non-AI Python workers without the optional
 online-agent SDK/runtime. Native provisioning uses the SHA-256-pinned SDK source
@@ -90,6 +102,10 @@ Tests may run directly on a developer host, including native Windows
 way, but a host run still shares the build trees, loopback ports and CPU with a live app:
 use `CHUDWARE_ENGINE_DAEMON=0` (or a private daemon) for engine tests, and prefer testbox
 for long or parallel runs.
+
+On a standalone run, `test_lite.py` gives CTest one process per four available CPUs
+(at least one). Set `CTEST_PARALLEL_LEVEL` to override it. Testbox uses its own job
+budget. Tests marked `RUN_SERIAL` still run alone.
 
 Verify a change with the suite(s) for the area you touched (`--suite <name>[,<name>]`),
 or let `scripts/testbox.py` select tests from your changes. Each suite stays under five

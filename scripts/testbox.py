@@ -58,20 +58,26 @@ chmod 700 "$HOME" "$XDG_RUNTIME_DIR"
 [ -e .venv-mcp ] || ln -sfn /opt/chudware-venv .venv-mcp
 mode=$1
 shift
-# One engine tree per slot, shared by every mode (and by gate.sh): compiling the
-# full engine twice under two names would double the slot's first build.
-case "$mode" in
-  suite|changes) core=core/build-linux ;;
-  *) core= ;;
-esac
-# Configure every time (like the host tree below): a slot whose cache was left with
-# CHUDWARE_WITH_OCCT=OFF by a custom command would otherwise lose the OCCT tests.
+# Always restore the full OCCT configuration after custom runs. The two
+# independent CMake projects can configure together within the job budget.
 # Clearing the 3MF/3DM options lets CMake pick its platform default again, the formats
 # a release ships; a cached OFF from an old configure dropped their tests for good.
-if [ -n "$core" ]; then
-    cmake -S core -B "$core" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON \
+configure_core() {
+    cmake -S core -B core/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON \
         -UCHUDWARE_WITH_LIB3MF -UCHUDWARE_WITH_OPENNURBS
-fi
+}
+core_pid=
+case "$mode" in
+  suite|changes)
+    export CHUDWARE_TESTBOX=1
+    if [ "$CMAKE_BUILD_PARALLEL_LEVEL" -gt 1 ]; then
+        configure_core &
+        core_pid=$!
+    else
+        configure_core
+    fi
+    ;;
+esac
 case "$mode" in
   suite|changes|gate)
     cef=OFF
@@ -80,7 +86,10 @@ case "$mode" in
     done
     # gate.sh does not accept extra host CMake arguments, but its configure
     # retains this cache setting. Snapshots normally omit the untracked SDK.
-    cmake -S host -B host/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCHUDWARE_ENABLE_CEF=$cef"
+    status=0
+    cmake -S host -B host/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCHUDWARE_ENABLE_CEF=$cef" || status=$?
+    if [ -n "$core_pid" ]; then wait "$core_pid" || status=$?; fi
+    if [ "$status" -ne 0 ]; then exit "$status"; fi
     ;;
 esac
 exec "$@"

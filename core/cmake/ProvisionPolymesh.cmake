@@ -361,7 +361,7 @@ endif()
 # chudware_polymesh_stage_runtime below is called from core/CMakeLists.txt.
 set(POLYMESH_ADVISOR_MODEL_FILES "model.onnx;normalization.json;clamps.json;ood.json"
     CACHE INTERNAL "Advisor artifacts required at runtime")
-# Developer fallback model directory compiled into sim/mesher.cpp. Packaged installs use
+# Developer fallback model directory used by sim/mesher.cpp. Packaged installs use
 # the staged package beside libchudware instead.
 set(POLYMESH_ADVISOR_SOURCE_DIR "${_pm_src}/bench/advisor"
     CACHE INTERNAL "Advisor model source directory (developer fallback)")
