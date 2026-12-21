@@ -227,7 +227,10 @@ stage_core_build() {
     # build type), and the `--config Release` on the build/ctest lines below is a NO-OP on
     # single-config Ninja. Omitting it shipped an unoptimized libchudware — the FEA solver ran
     # ~16x slower (sim ctests 34s -> 2s once Release was set).
-    if ! cmake -S core -B "$build_dir" -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON -G Ninja > ${GATE_TMP}/cfg.out 2>&1; then
+    # -U the 3MF/3DM options so a cache left at OFF cannot drop formats the release ships:
+    # CMake then takes the platform default (ON on x86-64 Linux and Windows).
+    if ! cmake -S core -B "$build_dir" -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON \
+            -UCHUDWARE_WITH_LIB3MF -UCHUDWARE_WITH_OPENNURBS -G Ninja > ${GATE_TMP}/cfg.out 2>&1; then
         record "core build          FAIL    cmake configure failed (see ${GATE_TMP}/cfg.out)"
         echo "  FAIL: configure"
         # FetchContent's actual download/clone error precedes CMake's final

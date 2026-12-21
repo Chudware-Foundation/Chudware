@@ -1054,7 +1054,7 @@
     "steel_en10270_1_dh_bezinal": {
       "name": "Bekaert EN10270-1 DH spring wire, Bezinal",
       "category": "metal",
-      "aliases": [],
+      "aliases": ["spring wire", "spring steel wire", "EN 10270-1 DH", "EN10270-1 DH", "DH spring wire"],
       "condition": "Cold-drawn DH round wire, supplier-finished Bezinal; 0.18-10mm product wire range",
       "constitutive_model": "spring_wire_incomplete",
       "mechanical": {
@@ -1093,7 +1093,7 @@
     "steel_c75s_hardened_spring_strip": {
       "name": "C75S 1.1248 hardened spring strip",
       "category": "metal",
-      "aliases": [],
+      "aliases": ["spring steel", "spring steel strip", "spring strip", "C75S", "1.1248", "C75S spring steel"],
       "condition": "Gutekunst MK75 H+AP material B reference; hard stock0.2-2.0mm, other gauges require source confirmation",
       "constitutive_model": "spring_strip_incomplete",
       "mechanical": {

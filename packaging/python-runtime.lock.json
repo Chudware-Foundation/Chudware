@@ -1,0 +1,16 @@
+{
+  "comment": "The CPython the release sidecars embed (packaging/stage_python_runtime.py): python-build-standalone's stripped install_only archives, from the project's own GitHub release, checked against its SHA256SUMS.",
+  "project": "https://github.com/astral-sh/python-build-standalone",
+  "release": "20261215",
+  "python": "3.14.11",
+  "archives": {
+    "linux-x86_64": {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19"
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "2f672c11688b2da2978d8cdad544ae6b8260e015a913f0890b57855da0d7a69d"
+    }
+  }
+}

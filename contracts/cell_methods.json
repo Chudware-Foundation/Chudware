@@ -2689,6 +2689,11 @@
     "right": "manage",
     "scope": "actor"
   },
+  "prof_compile_progress": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "prof_contention": {
     "cell": "allow",
     "right": "manage",

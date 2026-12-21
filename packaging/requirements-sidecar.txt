@@ -1,0 +1,11 @@
+# Runtime packages the release sidecars (chudware-worker, chudware-mcp) bundle beyond
+# requirements.txt. packaging/stage_python_runtime.py installs both files into the bundled
+# runtime (Linux, Windows); the macOS bundle's Nuitka build force-includes them from the
+# release Python (packaging/macos/build_app.sh), so a release without one fails the build
+# instead of shipping without the feature.
+# Pins match requirements.txt. pycolmap 3.13.0 (Gaussian/sparse reverse engineering)
+# publishes wheels for Linux x86_64, Windows x86_64 and macOS arm64 only; Intel macOS
+# has none, so that build ships without it and reveng_status reports sparse SfM
+# unavailable. numpy is pycolmap's only dependency, pinned to the runtime version.
+pycolmap==3.13.0; (sys_platform == "linux" and platform_machine == "x86_64") or sys_platform == "win32" or (sys_platform == "darwin" and platform_machine == "arm64")
+numpy==2.4.6; (sys_platform == "linux" and platform_machine == "x86_64") or sys_platform == "win32" or (sys_platform == "darwin" and platform_machine == "arm64")

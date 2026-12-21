@@ -29,6 +29,9 @@ TEST_CASE("registry loads and resolves aliases (case/whitespace-insensitive)") {
     CHECK(resolve_key("6061") == "aluminum_6061_t6");
     CHECK(resolve_key(" Aluminium 6061-T6 ") == resolve_key("6061"));  // canonical name
     CHECK(resolve_key("6061-T6") == resolve_key("6061"));              // alias
+    // a hand designer asked for plain "Spring steel" and was refused
+    CHECK(resolve_key("Spring steel") == "steel_c75s_hardened_spring_strip");
+    CHECK(resolve_key("spring wire") == "steel_en10270_1_dh_bezinal");
     CHECK(resolve_key("unobtanium-9000").empty());
     CHECK(resolve_key("").empty());
 

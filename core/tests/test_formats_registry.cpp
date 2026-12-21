@@ -39,6 +39,7 @@
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
@@ -457,6 +458,80 @@ TEST_CASE("STL meshes a near-tangent sliver face that fails at the default defle
         area += 0.5 * ab.Crossed(ac).Magnitude();
     }
     CHECK(area == doctest::Approx(props.Mass()).epsilon(1e-3));
+}
+
+namespace {
+// Two r = 0.6 cylinders stacked with their axes 0.005 mm apart: the step between them is
+// a planar lune 0.005 mm wide whose arcs cross at about half a degree (reduced from a part
+// whose 0.01 mm lune cracked its STL). At 0.003125 mm BRepMesh reports success but
+// triangulates only part of the lune, leaving its other boundary segments open.
+TopoDS_Shape offset_cylinder_lune() {
+    const double offset = 0.005, direction = 2.0;
+    const gp_Ax2 lower(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0), gp_Dir(1, 0, 0));
+    const gp_Ax2 upper(gp_Pnt(-offset * std::cos(direction), 1.7, -offset * std::sin(direction)),
+                       gp_Dir(0, 1, 0), gp_Dir(1, 0, 0));
+    BRepAlgoAPI_Fuse fuse(BRepPrimAPI_MakeCylinder(lower, 0.6, 1.7).Shape(),
+                          BRepPrimAPI_MakeCylinder(upper, 0.6, 4.2).Shape());
+    REQUIRE(fuse.IsDone());
+    return fuse.Shape();
+}
+
+// Faces of a raw BRepMesh triangulation with a boundary polygon segment that is not a
+// side of exactly one of the face's triangles.
+int partially_triangulated_faces(const TopoDS_Shape& shape, double deflection) {
+    BRepTools::Clean(shape);
+    BRepMesh_IncrementalMesh(shape, deflection, Standard_False, 0.35, Standard_True);
+    int partial = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        TopLoc_Location loc;
+        const auto& tri = BRep_Tool::Triangulation(face, loc);
+        if (tri.IsNull()) continue;
+        std::map<std::pair<int, int>, int> sides;
+        for (int t = 1; t <= tri->NbTriangles(); ++t) {
+            int n[3];
+            tri->Triangle(t).Get(n[0], n[1], n[2]);
+            for (int k = 0; k < 3; ++k)
+                ++sides[{std::min(n[k], n[(k + 1) % 3]), std::max(n[k], n[(k + 1) % 3])}];
+        }
+        bool open = false;
+        for (TopExp_Explorer ee(face, TopAbs_EDGE); ee.More(); ee.Next()) {
+            const TopoDS_Edge edge = TopoDS::Edge(ee.Current());
+            if (BRep_Tool::Degenerated(edge)) continue;
+            const auto& polygon = BRep_Tool::PolygonOnTriangulation(edge, tri, loc);
+            REQUIRE_FALSE(polygon.IsNull());
+            const auto& nodes = polygon->Nodes();
+            for (int i = nodes.Lower(); i < nodes.Upper(); ++i) {
+                const int a = nodes(i), b = nodes(i + 1);
+                open |= a != b && sides[{std::min(a, b), std::max(a, b)}] != 1;
+            }
+        }
+        partial += open;
+    }
+    BRepTools::Clean(shape);
+    return partial;
+}
+}  // namespace
+
+TEST_CASE("STL re-meshes a sliver lune that BRepMesh triangulates only in part") {
+    const auto shape = offset_cylinder_lune();
+    REQUIRE(BRepCheck_Analyzer(shape).IsValid());
+    const double deflection = 0.003125;
+    // The fixture must exercise the partial triangulation at the requested deflection.
+    REQUIRE(partially_triangulated_faces(shape, deflection) > 0);
+    const double expected = source_volume(shape);
+    REQUIRE(expected > 0);
+    for (bool ascii : {false, true}) {
+        CAPTURE(ascii);
+        StlFile output;
+        chudware::doc::TessOptions tess;
+        tess.lin_deflection = deflection;
+        tess.ascii = ascii;
+        chudware::doc::export_bodies({shape}, output.path.string(), "stl", tess);
+        const double actual = raw_closed_volume(raw_stl(output.path, ascii));
+        CHECK(std::abs(actual - expected) / expected < 0.01);
+        CHECK(BRepCheck_Analyzer(shape).IsValid());
+    }
 }
 
 TEST_CASE("STL continues to export ordinary open surface bodies") {

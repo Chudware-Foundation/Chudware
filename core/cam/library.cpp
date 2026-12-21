@@ -20,6 +20,7 @@
 #include "cam/feeds.h"
 #include "cam/session.h"
 #include "miniz.h"
+#include "util/stable_hash.h"
 
 namespace chudware {
 namespace cam {
@@ -602,7 +603,7 @@ json library_from_fusion360(const json& doc) {
 json library_to_fusion360(const json& tools, const json& holders, json& warnings) {
     json data = json::array();
     auto guid = [](const std::string& seed) {
-        const size_t a = std::hash<std::string>{}(seed), b = std::hash<std::string>{}(seed + "#");
+        const std::uint64_t a = util::stable_string_hash(seed), b = util::stable_string_hash(seed + "#");
         char buf[48];
         std::snprintf(buf, sizeof(buf), "%08x-%04x-%04x-%04x-%012llx", (unsigned)(a & 0xffffffffu),
                       (unsigned)((a >> 32) & 0xffffu), (unsigned)((b & 0x0fffu) | 0x4000u),

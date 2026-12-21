@@ -62,7 +62,8 @@
 #include <BRepTools_WireExplorer.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBndLib.hxx>
-#include <BRepCheck_Analyzer.hxx>  // sweep self-intersection validity check (Bug B3)
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepAlgoAPI_Common.hxx>  // sweep self-intersection validity check (Bug B3)
 #include <BRepCheck_ListOfStatus.hxx>  // heal: name the statuses ShapeFix cleared
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
@@ -104,6 +105,8 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>  // ShapeFix_Solid heal of an inverted body (Bug N2)
+#include <TopoDS_Shell.hxx>
+#include <BRepClass3d.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
@@ -697,6 +700,10 @@ struct CompileCache {
     // Bounded by count, oldest dropped first; memory only, never persisted.
     std::unordered_map<uint64_t, std::shared_ptr<const CompileCkpt>> branch_snaps;
     std::deque<uint64_t> branch_order;
+    // Exact volumes the last compile measured or looked up, keyed by shape. The next
+    // compile's boolean guards start from them: an appended feature's target is the
+    // previous compile's result, already measured. Memory only, never persisted.
+    NCollection_DataMap<TopoDS_Shape, double> volumes;
 };
 
 namespace {
@@ -711,6 +718,73 @@ std::shared_ptr<CompileCache> make_compile_cache() { return std::make_shared<Com
 
 std::shared_ptr<CompileCache> copy_compile_cache(const CompileCache& source) {
     return std::make_shared<CompileCache>(source);
+}
+
+namespace {
+// Live compile progress, read by compile_progress() from another engine thread while a long
+// rebuild holds the session lock (get_job on a background add_features). One row per compile
+// in flight; a tiny mutex of its own, never the session lock.
+struct CompileProgressRow {
+    std::string doc_name;
+    std::size_t index = 0, count = 0;
+    std::string feature_id, feature_type, feature_name;
+    std::chrono::steady_clock::time_point started, feature_started;
+};
+std::mutex g_progress_mtx;
+std::map<uint64_t, CompileProgressRow> g_progress;
+std::atomic<uint64_t> g_progress_next{1};
+
+class CompileProgressScope {
+public:
+    CompileProgressScope(std::string doc_name, std::size_t count)
+        : token_(g_progress_next.fetch_add(1, std::memory_order_relaxed)) {
+        CompileProgressRow row;
+        row.doc_name = std::move(doc_name);
+        row.count = count;
+        row.started = row.feature_started = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(g_progress_mtx);
+        g_progress.emplace(token_, std::move(row));
+    }
+    ~CompileProgressScope() {
+        std::lock_guard<std::mutex> lock(g_progress_mtx);
+        g_progress.erase(token_);
+    }
+    CompileProgressScope(const CompileProgressScope&) = delete;
+    CompileProgressScope& operator=(const CompileProgressScope&) = delete;
+    void feature(std::size_t index, const std::string& id, const std::string& type,
+                 const std::string& name) {
+        std::lock_guard<std::mutex> lock(g_progress_mtx);
+        auto it = g_progress.find(token_);
+        if (it == g_progress.end()) return;
+        it->second.index = index;
+        it->second.feature_id = id;
+        it->second.feature_type = type;
+        it->second.feature_name = name;
+        it->second.feature_started = std::chrono::steady_clock::now();
+    }
+
+private:
+    uint64_t token_;
+};
+}  // namespace
+
+nlohmann::json compile_progress() {
+    const auto now = std::chrono::steady_clock::now();
+    auto secs = [&](std::chrono::steady_clock::time_point t) {
+        return std::round(std::chrono::duration<double>(now - t).count() * 10.0) / 10.0;
+    };
+    nlohmann::json rows = nlohmann::json::array();
+    std::lock_guard<std::mutex> lock(g_progress_mtx);
+    for (const auto& [token, row] : g_progress)
+        rows.push_back({{"doc_name", row.doc_name},
+                        {"feature_index", row.index},
+                        {"feature_count", row.count},
+                        {"feature_id", row.feature_id},
+                        {"feature_type", row.feature_type},
+                        {"feature_name", row.feature_name},
+                        {"feature_elapsed_s", secs(row.feature_started)},
+                        {"compile_elapsed_s", secs(row.started)}});
+    return {{"ok", true}, {"compiles", rows}};
 }
 
 nlohmann::json compile_cache_stats() {
@@ -1186,14 +1260,25 @@ double heal_volume(const TopoDS_Shape& shape) {
 // inverted-solid check and the cut warnings; the integral walks every face each time.
 class VolumeMemo {
 public:
+    // `prior`: the volumes an earlier compile kept (CompileCache::volumes), or null.
+    explicit VolumeMemo(const NCollection_DataMap<TopoDS_Shape, double>* prior = nullptr)
+        : prior_(prior) {}
+
     double mass(const TopoDS_Shape& shape) {
         if (const double* known = known_.Seek(shape)) return *known;
+        if (const double* earlier = prior_ ? prior_->Seek(shape) : nullptr) {
+            known_.Bind(shape, *earlier);
+            return *earlier;
+        }
         GProp_GProps props;
         BRepGProp::VolumeProperties(shape, props);
         g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
         known_.Bind(shape, props.Mass());
         return props.Mass();
     }
+
+    // The volume if this memo already measured `shape`, else null; never integrates.
+    const double* known(const TopoDS_Shape& shape) const { return known_.Seek(shape); }
 
     // heal_volume's contract: 0.0 for a null shape or a failed integral.
     double mass_or_zero(const TopoDS_Shape& shape) {
@@ -1205,10 +1290,70 @@ public:
         }
     }
 
+    // Everything this compile measured or looked up, for the next compile to start from.
+    NCollection_DataMap<TopoDS_Shape, double> take() { return std::move(known_); }
+
 private:
     // Keyed by geometry, location and orientation; holding the shape keeps the key valid.
     NCollection_DataMap<TopoDS_Shape, double> known_;
+    const NCollection_DataMap<TopoDS_Shape, double>* prior_;
 };
+
+// Drop the sliver voids a boolean can leave inside a solid: inner shells enclosing less than
+// kSliverVoidMm3. A 504-op palm carried four (1e-6 to 3e-3 mm^3) from earlier sweeps, and
+// every later cut on it came back as those slivers alone (3 solids of ~0 volume), which
+// UnifySameDomain then ran out of memory on. Returns the shape unchanged when it has none;
+// `removed` gets the count and `removed_mm3` their total volume.
+constexpr double kSliverVoidMm3 = 1e-2;
+TopoDS_Shape drop_sliver_voids(const TopoDS_Shape& shape, int& removed, double& removed_mm3) {
+    removed = 0;
+    removed_mm3 = 0.0;
+    if (shape.IsNull()) return shape;
+    bool any = false;
+    for (TopExp_Explorer sx(shape, TopAbs_SOLID); sx.More() && !any; sx.Next()) {
+        int shells = 0;
+        for (TopExp_Explorer hx(sx.Current(), TopAbs_SHELL); hx.More() && shells < 2; hx.Next())
+            ++shells;
+        any = shells > 1;
+    }
+    if (!any) return shape;
+    BRep_Builder builder;
+    TopoDS_Compound rebuilt;
+    builder.MakeCompound(rebuilt);
+    int solids = 0;
+    TopoDS_Shape only;
+    for (TopExp_Explorer sx(shape, TopAbs_SOLID); sx.More(); sx.Next()) {
+        const TopoDS_Solid solid = TopoDS::Solid(sx.Current());
+        const TopoDS_Shell outer = BRepClass3d::OuterShell(solid);
+        TopoDS_Solid kept;
+        builder.MakeSolid(kept);
+        bool dropped = false;
+        for (TopoDS_Iterator it(solid); it.More(); it.Next()) {
+            if (it.Value().ShapeType() == TopAbs_SHELL && !outer.IsNull() &&
+                !it.Value().IsSame(outer)) {
+                TopoDS_Solid alone;
+                builder.MakeSolid(alone);
+                builder.Add(alone, it.Value());
+                GProp_GProps g;
+                BRepGProp::VolumeProperties(alone, g);
+                if (std::abs(g.Mass()) < kSliverVoidMm3) {
+                    ++removed;
+                    removed_mm3 += std::abs(g.Mass());
+                    dropped = true;
+                    continue;
+                }
+            }
+            builder.Add(kept, it.Value());
+        }
+        const TopoDS_Shape piece = dropped ? TopoDS_Shape(kept) : TopoDS_Shape(solid);
+        builder.Add(rebuilt, piece);
+        only = piece;
+        ++solids;
+    }
+    if (!removed) return shape;
+    // A lone solid stays a solid; anything else (a compound of several) stays a compound.
+    return solids == 1 && shape.ShapeType() == TopAbs_SOLID ? only : TopoDS_Shape(rebuilt);
+}
 
 // Total surface area of a shape. Unlike the volume integral this is INDEPENDENT of
 // face orientation, which makes it the only trustworthy "did the heal rebuild
@@ -2609,11 +2754,23 @@ void apply_doc_face_appearances(const json& doc, uint32_t body_num,
         if (!record.is_object() || !record.contains("selector") ||
             !record["selector"].is_object() || !record.contains("appearance")) continue;
         const auto match = inventory.find(record["selector"].value("sid", std::string()));
-        if (match == inventory.end()) continue;
         uint32_t face_id = 0;
         size_t matches = 0;
-        for (const auto& candidate : match->second)
-            if (record["selector"] == candidate.second) { face_id = candidate.first; ++matches; }
+        if (match != inventory.end()) {
+            for (const auto& candidate : match->second)
+                if (record["selector"] == candidate.second) { face_id = candidate.first; ++matches; }
+        } else {
+            // A sid written by another build (older Windows and macOS builds hashed with
+            // their own std::hash): the rest of the fingerprint must still match one face.
+            json wanted = record["selector"];
+            wanted.erase("sid");
+            for (const auto& [sid, candidates] : inventory)
+                for (const auto& candidate : candidates) {
+                    json have = candidate.second;
+                    have.erase("sid");
+                    if (wanted == have) { face_id = candidate.first; ++matches; }
+                }
+        }
         if (matches == 1) overrides.emplace(face_id, &record["appearance"]);
     }
     if (overrides.empty()) return;
@@ -3024,6 +3181,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     // input solid id). Empty/absent for a CREATING feature (extrude boss/revolve/
     // sweep/loft/primitive build a fresh body). Drives the owner-map topology diff.
     std::map<std::string, std::string> source_of;
+    // Body id -> the feature that first left it non-manifold ("f114 (Name)"), carried along
+    // source_of. A fuse into such a body gains no volume, so a "boss added no material" there
+    // names the feature that broke the body rather than blaming each later boss. Not
+    // checkpointed: an incremental compile that starts past the culprit says the generic thing.
+    std::map<std::string, std::string> nonmanifold_since;
 
     // The TOOL BODY + boolean OP each patternable feature contributed (the C++
     // analogue of the oracle's ctx.tool_bodies / feature_ops — engine/doc/compiler.py).
@@ -3107,6 +3269,17 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 "\"f3\"); omit it to cut the current body '" + current_solid_id() + "'");
         return id;
     };
+    // A vertex of `inner` lies strictly inside one of `outer`'s solids.
+    auto point_inside_solids = [](const TopoDS_Shape& outer, const TopoDS_Shape& inner) {
+        TopExp_Explorer vertex(inner, TopAbs_VERTEX);
+        if (!vertex.More()) return false;
+        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(vertex.Current()));
+        for (TopExp_Explorer solid(outer, TopAbs_SOLID); solid.More(); solid.Next()) {
+            BRepClass3d_SolidClassifier classify(solid.Current(), p, Precision::Confusion());
+            if (classify.State() == TopAbs_IN) return true;
+        }
+        return false;
+    };
     auto solid_targets = [&](const TopoDS_Shape& tool, const std::string& mode,
                              const json& feat) {
         BodyTargets targets;
@@ -3136,7 +3309,13 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             BRepExtrema_DistShapeShape distance(body, tool);
             if (!distance.IsDone())
                 throw std::runtime_error("add: could not determine contact with body '" + id + "'");
-            if (distance.Value() > Precision::Confusion()) continue;
+            // The distance only counts a solid's inside when its first shape IS one solid. A
+            // body that came back as a compound (two solids meeting on an edge) put every
+            // boss buried in it at its surface distance, so each became a separate body
+            // overlapping it. Classify one point of each shape inside the other's solids.
+            if (distance.Value() > Precision::Confusion() && !point_inside_solids(body, tool) &&
+                !point_inside_solids(tool, body))
+                continue;
             targets.ids.push_back(id);
             if (targets.shape.IsNull()) {
                 targets.shape = body;
@@ -3827,7 +4006,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         return best;
     };
 
-    VolumeMemo volumes;
+    // A volume belongs to its shape, so any earlier compile's is valid to start from.
+    VolumeMemo volumes(cache ? &cache->volumes : nullptr);
 
     // --- post-compile solid sanity (Bug N2) -------------------------------------
     // A deep feature tree could silently commit a B-rep with INVERTED shell
@@ -4360,6 +4540,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     };
 
     const auto _loop_t0 = std::chrono::steady_clock::now();
+    CompileProgressScope progress(doc.value("name", std::string()), active_features);
     for (std::size_t _fi = start_at; _fi < active_features; ++_fi) {
         const json& raw = features[_fi];
         // Accept the host's canonical {params,refs} shape OR the simplified flat
@@ -4368,6 +4549,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         const json feat = normalize_feature(raw);
         const std::string id = feat.value("id", std::string("?"));
         const std::string type = feat.value("type", std::string(""));
+        progress.feature(_fi + 1, id, type, feat.value("name", std::string()));
 
         if (!raw.value("suppressed", false) && !feat.value("suppressed", false) &&
             reuse_independent(raw, feat, id, type)) {
@@ -5472,6 +5654,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // the rotation is skipped outright so every pre-existing primitive keeps
                 // bit-identical topology. A sphere is rotation-invariant, so it accepts
                 // `axis` as a documented geometric no-op rather than erroring.
+                Eigen::Vector3d tool_at(0, 0, 0), tool_axis(0, 0, 1);  // the placed axis line
                 {
                     // (1) The requested axis. `axis` is the canonical feature-level key
                     // (session.cpp hoists it into params, normalize_feature merges params
@@ -5586,6 +5769,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         placed = true;
                     }
                     if (placed) solid = ::geom::translate_copy(solid, at);
+                    tool_at = at;
+                    tool_axis = paxis;
                 }
 
                 const std::string pmode = solid_mode(feat, "boss");
@@ -5603,14 +5788,117 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     // or overlapping primitive's coplanar faces split, and the viewport draws
                     // those splits as seams that read as "not fused" (6-axis arm, 2026-09-27:
                     // upper_arm had 125 faces where 57 describe the solid).
-                    TopoDS_Shape out = (pmode == "cut") ? ::geom::cut_unify(target, solid)
-                                                        : ::geom::fuse_unify(target, solid);
+                    // A raw result whose volume the operands rule out is not unified (that
+                    // can run out of memory) and goes to the retry below. A cut removes at
+                    // most the tool; a fuse keeps at least the larger operand and at most both.
+                    // Checked when the result's solid count changed (the palm's broken cut
+                    // turned one solid into three slivers) or the boolean warned (a crossing
+                    // cut into a finger part left one solid of 76 of 5841 mm^3), so a clean
+                    // boolean costs no extra volume integral.
+                    bool sane = true;
+                    double raw_volume = -1.0;
+                    const auto accept = [&](const TopoDS_Shape& raw, bool warned) {
+                        auto solids = [](const TopoDS_Shape& s) {
+                            int n = 0;
+                            for (TopExp_Explorer e(s, TopAbs_SOLID); e.More(); e.Next()) ++n;
+                            return n;
+                        };
+                        if (!warned && solids(raw) == solids(target)) return true;
+                        const double vt = volumes.mass_or_zero(target);
+                        const double vs = volumes.mass_or_zero(solid);
+                        raw_volume = volumes.mass_or_zero(raw);
+                        const double tol = 1e-6 * std::max(1.0, vt + vs);
+                        sane = pmode == "cut"
+                                   ? raw_volume >= vt - vs - tol && raw_volume <= vt + tol
+                                   : raw_volume >= std::max(vt, vs) - tol &&
+                                         raw_volume <= vt + vs + tol;
+                        return sane;
+                    };
+                    TopoDS_Shape out = (pmode == "cut") ? ::geom::cut_unify(target, solid, accept)
+                                                        : ::geom::fuse_unify(target, solid, accept);
                     if (out.IsNull())
                         throw std::runtime_error("primitive boolean " + pmode +
                                                  " produced an empty shape");
+                    // OCCT can return an INVALID solid from a boolean of two valid ones (a
+                    // tunnel boss on a finger part lost 140 mm^3 and left the body broken;
+                    // a later cut on it then ran UnifySameDomain out of memory). Retry with
+                    // a small fuzzy value or, for a round tool, a turned seam, and keep a
+                    // retry only if it is valid AND its volume is the exact one the
+                    // operands imply; otherwise refuse the feature instead of carrying a
+                    // broken body forward.
+                    if ((!sane || !BRepCheck_Analyzer(out).IsValid()) &&
+                        BRepCheck_Analyzer(target).IsValid()) {
+                        auto vol_of = [](const TopoDS_Shape& s) {
+                            GProp_GProps g;
+                            BRepGProp::VolumeProperties(s, g);
+                            return g.Mass();
+                        };
+                        const double vt = vol_of(target), vs = vol_of(solid);
+                        const TopoDS_Shape common = BRepAlgoAPI_Common(target, solid).Shape();
+                        const bool common_ok =
+                            !common.IsNull() && BRepCheck_Analyzer(common).IsValid();
+                        const double vc = common_ok ? vol_of(common) : 0.0;
+                        const double want = pmode == "cut" ? vt - vc : vt + vs - vc;
+                        auto run = [&](const TopoDS_Shape& tool, double fuzzy) {
+                            TopTools_ListOfShape a, b;
+                            a.Append(target);
+                            b.Append(tool);
+                            std::unique_ptr<BRepAlgoAPI_BooleanOperation> op;
+                            if (pmode == "cut") op = std::make_unique<BRepAlgoAPI_Cut>();
+                            else op = std::make_unique<BRepAlgoAPI_Fuse>();
+                            op->SetArguments(a);
+                            op->SetTools(b);
+                            op->SetNonDestructive(Standard_True);
+                            if (fuzzy > 0.0) op->SetFuzzyValue(fuzzy);
+                            op->Build();
+                            return op->IsDone() ? op->Shape() : TopoDS_Shape();
+                        };
+                        std::vector<std::pair<TopoDS_Shape, double>> tries = {
+                            {solid, 1e-5}, {solid, 1e-4}};
+                        if (type == "cylinder" || type == "cone" || type == "torus")
+                            for (double turn : {1.0, 2.5})
+                                tries.push_back(
+                                    {::geom::rotate_copy(solid, tool_at, tool_axis, turn), 0.0});
+                        TopoDS_Shape fixed;
+                        for (const auto& [tool, fuzzy] : tries) {
+                            if (!common_ok || tool.IsNull()) break;
+                            const TopoDS_Shape r = run(tool, fuzzy);
+                            if (r.IsNull() || !BRepCheck_Analyzer(r).IsValid()) continue;
+                            if (std::abs(vol_of(r) - want) > 1e-4 * std::max(1.0, want)) continue;
+                            fixed = ::geom::unify_same_domain(r);
+                            solid = tool;
+                            break;
+                        }
+                        if (fixed.IsNull())
+                            throw std::runtime_error(
+                                type + " " + pmode + ": the geometry kernel produced an invalid "
+                                "solid for this " + type + " against the body (the tool's surface "
+                                "probably touches or runs tangent to an existing face, edge or "
+                                "seam). The body before it is valid; nudge the tool (e.g. its "
+                                "radius by 0.01 mm, or its end off the neighbouring face) and "
+                                "apply it again.");
+                        out = fixed;
+                    }
                     if (pmode == "cut") {
                         const double gb = volumes.mass(target);
-                        const double ga = volumes.mass(out);
+                        double ga = volumes.mass(out);
+                        // A round tool whose seam lies on an earlier same-radius channel's
+                        // seam (a bent channel continuing the last one, #443) can leave
+                        // OCCT's cut with nothing removed. The tool is symmetric about its
+                        // axis: turn it about that axis, which moves only its seam, and cut
+                        // again.
+                        if (std::abs(ga - gb) < 1e-9 &&
+                            (type == "cylinder" || type == "cone" || type == "torus")) {
+                            const TopoDS_Shape spun =
+                                ::geom::rotate_copy(solid, tool_at, tool_axis, 1.0);
+                            const TopoDS_Shape again =
+                                spun.IsNull() ? TopoDS_Shape() : ::geom::cut_unify(target, spun);
+                            if (!again.IsNull() && std::abs(volumes.mass(again) - gb) >= 1e-9) {
+                                solid = spun;
+                                out = again;
+                                ga = volumes.mass(out);
+                            }
+                        }
                         if (std::abs(ga - gb) < 1e-9) {
                             // Bare "primitive cut removed no material" told the model
                             // WHAT happened and nothing about WHY. Live 2026-08-04
@@ -5631,6 +5919,32 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                    << xb << "," << yb << "," << zb << "]";
                                 return os.str();
                             };
+                            // A cut goes to the current body only. When the tool does reach
+                            // another live body (a palm whose chain broke off a fragment that
+                            // became "current"), name it: body:"fN" is then the fix.
+                            std::string elsewhere;
+                            for (const std::string& other : solid_order) {
+                                if (consumed.count(other) || other == ptgt) continue;
+                                const TopoDS_Shape& ob = require_solid(results, other, "body");
+                                Bnd_Box obb, tbb;
+                                BRepBndLib::Add(ob, obb);
+                                BRepBndLib::Add(solid, tbb);
+                                if (obb.IsOut(tbb)) continue;
+                                if (std::abs(volumes.mass(::geom::cut(ob, solid)) -
+                                             volumes.mass(ob)) < 1e-9)
+                                    continue;
+                                elsewhere += (elsewhere.empty() ? "" : ", ") +
+                                             std::string("'") + other + "' (bbox " +
+                                             box_of(ob) + ")";
+                            }
+                            if (!elsewhere.empty())
+                                throw std::runtime_error(
+                                    type + " cut removed no material from the current body '" +
+                                    ptgt + "' (bbox " + box_of(target) + "), but the tool does "
+                                    "overlap " + elsewhere + ". A cut without `body` goes to "
+                                    "the current (most recent) body only: give body:\"<id>\" "
+                                    "to cut that one, or find why the current body is a "
+                                    "separate fragment (a refused boss earlier in its chain).");
                             throw std::runtime_error(
                                 type + " cut removed no material — the tool and the body "
                                 "do not overlap. Body bbox " + box_of(target) +
@@ -5652,16 +5966,71 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // three calls deep fixing something that was never wrong).
                         const double gb = volumes.mass(target);
                         const double ga = volumes.mass(out);
-                        if (ga <= gb + 1e-9)
-                            throw std::runtime_error(
-                                type + " boss added no material — the fuse with the current "
-                                "body gained zero volume, so this primitive lies entirely "
-                                "inside it. Plausible causes: (a) it is smaller than, and "
-                                "sits inside, the body it merged into; (b) primitives are "
-                                "CENTRED on the origin, so it needs placing on the surface, "
-                                "e.g. at:{\"of\":\"face\",\"side\":\"top\"}, or "
-                                "centered:false; (c) mode:\"cut\" was meant instead of a "
-                                "boss. Check the placement before changing anything else.");
+                        const std::string redundant = feat.value("redundant", std::string("fail"));
+                        if (redundant != "fail" && redundant != "keep")
+                            throw std::runtime_error(type + ": redundant must be \"fail\" or "
+                                                     "\"keep\" (got \"" + redundant + "\")");
+                        if (ga <= gb + 1e-9) {
+                            // No volume gained has two readings: the primitive really lies
+                            // inside the body, or the kernel's fuse failed (a body left
+                            // non-manifold by an earlier near-tangent boss makes every later
+                            // fuse come back empty: 158 failures after one boss on a palm).
+                            // Their common volume tells them apart, except on a body that
+                            // is already non-manifold: there the common is no more
+                            // trustworthy than the fuse (it reported every later channel boss
+                            // of the palm as buried), so name the boss that broke the body.
+                            if (auto bad = nonmanifold_since.find(ptgt);
+                                bad != nonmanifold_since.end())
+                                throw std::runtime_error(
+                                    type + " boss added no material: the body it fuses into "
+                                    "has been non-manifold since " + bad->second + ", and the "
+                                    "kernel's fuses into such a body come back empty, so the "
+                                    "bosses after that one fail the same way (redundant:"
+                                    "\"keep\" does not apply). Fix " + bad->second + " first: "
+                                    "overlap or separate the geometry it touches by ~0.05 mm.");
+                            const double vs = volumes.mass(solid);
+                            double vc = -1.0;
+                            try {
+                                BRepAlgoAPI_Common common(target, solid);
+                                if (common.IsDone()) vc = volumes.mass(common.Shape());
+                            } catch (const Standard_Failure&) {
+                            }
+                            const bool buried =
+                                vs > 0.0 && std::abs(vc - vs) <= 1e-4 * std::max(1.0, vs);
+                            if (buried && redundant == "keep") {
+                                // CSG-style recipes (OpenSCAD unions) put a boss on every
+                                // segment and some land inside material already there.
+                                // Refusing one left the next boss of its chain detached, and
+                                // every later cut went to that fragment (987 failures on a
+                                // 1302-op palm). Opted in, it stays as a no-op on the target
+                                // unchanged: the fuse of a buried sphere can come back with no
+                                // faces at all, which must not be committed.
+                                out = target;
+                                const std::string w = type + " boss added no material (it "
+                                    "lies inside the body); kept because redundant:\"keep\"";
+                                st.warning = st.warning.empty() ? w : st.warning + "; " + w;
+                            } else if (buried) {
+                                throw std::runtime_error(
+                                    type + " boss added no material — the fuse with the "
+                                    "current body gained zero volume, so this primitive lies "
+                                    "entirely inside it. Plausible causes: (a) it is smaller "
+                                    "than, and sits inside, the body it merged into; (b) "
+                                    "primitives are CENTRED on the origin, so it needs placing "
+                                    "on the surface, e.g. at:{\"of\":\"face\",\"side\":\"top\"}, "
+                                    "or centered:false; (c) mode:\"cut\" was meant instead of a "
+                                    "boss. Check the placement before changing anything else. "
+                                    "In a CSG-style recipe, redundant:\"keep\" keeps it.");
+                            } else {
+                                throw std::runtime_error(
+                                    type + " boss: the fuse with the current body came back "
+                                    "with no added material, but the primitive is not inside "
+                                    "the body (" + std::to_string(vc < 0 ? 0.0 : vc) + " of " +
+                                    std::to_string(vs) + " mm^3 overlaps it). The geometry "
+                                    "kernel failed on this placement, often an exact or "
+                                    "near tangency with existing material: nudge the primitive "
+                                    "(e.g. its radius by 0.01 mm) and apply it again.");
+                            }
+                        }
                     }
                     record_tool(id, pmode == "cut" ? "cut" : "add", solid);
                     consumed.insert(targets.ids.begin(), targets.ids.end());
@@ -11601,22 +11970,53 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             }
         }
 
+        // Sliver voids (see drop_sliver_voids) come out of the feature that made them, before
+        // a later boolean trips over them.
+        if (st.ok && results.count(id) && std::holds_alternative<SolidResult>(*results.at(id))) {
+            int slivers = 0;
+            double sliver_mm3 = 0.0;
+            const TopoDS_Shape& shape = std::get<SolidResult>(*results.at(id)).shape;
+            const TopoDS_Shape cleaned = drop_sliver_voids(shape, slivers, sliver_mm3);
+            if (slivers > 0) {
+                SolidResult replaced = std::get<SolidResult>(*results.at(id));
+                replaced.shape = cleaned;
+                results[id] = std::move(replaced);
+                char vol[32];
+                std::snprintf(vol, sizeof vol, "%.2g", sliver_mm3);
+                const std::string w = type + " left " + std::to_string(slivers) +
+                    " sliver void(s) inside the body (" + vol + " mm^3 in all); removed, as "
+                    "later booleans fail on them";
+                st.warning = st.warning.empty() ? w : st.warning + "; " + w;
+            }
+        }
+
         // NON-MANIFOLD EDGES from any solid feature (holes, patterns, bosses, sweeps, …; the
         // primitive/extrude/revolve cuts already say it via warn_cut_line_contact). Two
         // exactly tangent bores or two boxes meeting on one edge leave an edge shared by four
         // faces: a valid B-rep that STEP keeps, but no mesh export (STL/3MF/OBJ/…) can write
         // it as a closed surface, so say it on the feature that made it.
-        if (st.ok && results.count(id) && std::holds_alternative<SolidResult>(*results.at(id)) &&
-            st.warning.find("non-manifold") == std::string::npos) {
+        if (st.ok && results.count(id) && std::holds_alternative<SolidResult>(*results.at(id))) {
             int before = 0;
-            if (auto src = source_of.find(id); src != source_of.end()) {
+            const auto src = source_of.find(id);
+            if (src != source_of.end()) {
                 auto it = results.find(src->second);
                 if (it != results.end() && std::holds_alternative<SolidResult>(*it->second))
                     before = count_non_manifold_edges(std::get<SolidResult>(*it->second).shape);
             }
-            const int added =
-                count_non_manifold_edges(std::get<SolidResult>(*results.at(id)).shape) - before;
-            if (added > 0) {
+            const int after = count_non_manifold_edges(std::get<SolidResult>(*results.at(id)).shape);
+            const int added = after - before;
+            if (after > 0) {
+                const auto inherited = src == source_of.end()
+                                           ? nonmanifold_since.end()
+                                           : nonmanifold_since.find(src->second);
+                if (inherited != nonmanifold_since.end())
+                    nonmanifold_since[id] = inherited->second;
+                else if (added > 0) {
+                    const std::string name = feat.value("name", std::string());
+                    nonmanifold_since[id] = name.empty() ? id : id + " (" + name + ")";
+                }
+            }
+            if (added > 0 && st.warning.find("non-manifold") == std::string::npos) {
                 const std::string w = type + " leaves " + std::to_string(added) +
                     " non-manifold edge(s): material meets itself along a line with zero "
                     "thickness (e.g. exactly tangent bores, or solids touching on one edge). "
@@ -11853,6 +12253,20 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                                         /*SkipShared=*/Standard_False,
                                                         /*UseTriangulation=*/Standard_True);
                             vol = gp.Mass();
+                            // OCCT's mesher can leave nodes it never wrote in a face's
+                            // triangulation (BRepMesh_BaseMeshAlgo::collectTriangles), and a
+                            // finger-boss palm then reported -nan and 5.7e139 mm^3. A volume
+                            // the bounding box cannot hold is recomputed from the geometry.
+                            Bnd_Box box;  // from the geometry: the mesh is what is in doubt
+                            BRepBndLib::Add(shape, box, /*useTriangulation=*/Standard_False);
+                            double x0, y0, z0, x1, y1, z1;
+                            const double cap = box.IsVoid() ? 0.0 : (box.Get(x0, y0, z0, x1, y1, z1),
+                                                                    (x1 - x0) * (y1 - y0) * (z1 - z0));
+                            if (!std::isfinite(vol) || std::abs(vol) > cap) {
+                                GProp_GProps exact;
+                                BRepGProp::VolumeProperties(shape, exact);
+                                vol = exact.Mass();
+                            }
                         } else {
                             area = ::geom::shape_area(shape);
                         }
@@ -11885,6 +12299,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             // A tessellation failure must not crash the rebuild; skip this body.
         }
     }
+    for (const TopoDS_Shape& shape : result.shapes)
+        if (!shape.IsNull())
+            if (const double* v = volumes.known(shape)) result.known_volumes.Bind(shape, *v);
     if (bc) {
         // Truncated compiles (rollback_after / compile_through) only tessellate the
         // active prefix. Merge those bodies into the prior cache so independent
@@ -12083,6 +12500,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         cache->chain = std::move(chain);
         cache->snaps = std::move(new_snaps);
+        cache->volumes = volumes.take();
         if (!truncated && bc) {
             // Rebase slices on this result so a few surviving bodies do not pin
             // an older, much larger AICM packet.

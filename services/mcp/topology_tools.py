@@ -392,6 +392,7 @@ def _write_evidence(st: dict, raw: Optional[dict], state: str) -> dict:
                      for key, entry in reported.items() if isinstance(entry, dict)}
         art_notes = []
     artifacts.update(bulk)
+    topo.add_project_paths(artifacts, meta.get("project_root"))
     notes.extend(art_notes)
     compact["artifacts"] = artifacts
     if finished:
@@ -420,6 +421,7 @@ def _write_evidence(st: dict, raw: Optional[dict], state: str) -> dict:
             "notes": notes})
         compact["artifacts"]["provenance"] = {**prov, "format": "json",
                                               "label": "run provenance (hashes)"}
+        topo.add_project_paths(compact["artifacts"], meta.get("project_root"))
         result_file = topo.write_json_new(run_dir, "result.json", compact)
         paths = [result_file["path"], prov["path"]]
         paths += [e["path"] for e in artifacts.values()

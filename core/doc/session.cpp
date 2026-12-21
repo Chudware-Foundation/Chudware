@@ -68,6 +68,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepTools.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <BndLib_AddSurface.hxx>
@@ -564,6 +565,9 @@ struct Session {
     json ckpt_memo_report;
     uint64_t ckpt_memo_stamp = 0;
     std::string ckpt_memo_doc_hash;
+    // doc_save(cache=...): which rebuild caches this part's file carries ("full", "result",
+    // "none"). Kept so a later save or build-state write-back does not add them back.
+    std::string save_cache_policy = "full";
     // Only the exact live part solve that wrote the file can reuse its two
     // geometry exports. The fingerprints do not pin geometry or exported text.
     std::weak_ptr<const CompileResult> saved_shapes_source;
@@ -2060,6 +2064,7 @@ void op_add_feature(json& doc, const json& op, std::size_t idx, IdGen& gen, json
             "type", "name", "id", "suppressed", "params", "refs", "folder",
             // placement / boolean options
             "at", "at_offset", "axis", "axis_dir", "centered", "mode", "merge", "body",
+            "redundant",
             // dimensions (params is merged into the feature, so these may appear either way)
             "length", "width", "height", "radius", "r1", "r2", "major_r", "minor_r",
         };
@@ -2091,7 +2096,8 @@ void op_add_feature(json& doc, const json& op, std::size_t idx, IdGen& gen, json
             if (is_primitive)
                 msg += ". A " + ftype_early + " accepts: params (length/width/height, radius, "
                        "r1/r2, major_r/minor_r), at, at_offset, axis, centered, mode, merge, "
-                       "body (cut target), plus name/refs/folder/suppressed.";
+                       "body (cut target), redundant (\"keep\": a boss inside the body is a "
+                       "warning), plus name/refs/folder/suppressed.";
             msg += " Unknown keys are rejected, never ignored, so a typo can't build "
                    "silently-wrong geometry.";
             throw OpError("invalid_op", msg);
@@ -8345,6 +8351,11 @@ const json& exact_geometry_stats(const CompileResult& r,
         solids += solid_map.Extent();
         const bool surface = i < r.bodies_info.size() && r.bodies_info[i].kind == "surface";
         if (surface) continue;
+        // Same integral (exact geometry, defaults) as the compile's VolumeMemo.
+        if (const double* known = r.known_volumes.Seek(shape)) {
+            volume += *known;
+            continue;
+        }
         try {
             GProp_GProps props;
             BRepGProp::VolumeProperties(shape, props, /*OnlyClosed=*/Standard_False,
@@ -11129,6 +11140,7 @@ static void seed_cached_scratch(Session& scratch, const Session& live) {
     scratch.ckpt_memo_report = live.ckpt_memo_report;
     scratch.ckpt_memo_stamp = live.ckpt_memo_stamp;
     scratch.ckpt_memo_doc_hash = live.ckpt_memo_doc_hash;
+    scratch.save_cache_policy = live.save_cache_policy;
 }
 
 // The project folder a saved assembly's `project_path` references are relative to.
@@ -11818,13 +11830,7 @@ json doc_asm_source_status(const std::string& doc_id) {
     for (size_t i = 0; i < count; ++i) {
         const json& now = i < current.size() ? current[i] : missing;
         const json& old = built && i < cached.size() ? cached[i] : missing;
-        bool same = now.is_object() && old.is_object() && now.value("path", json()) == old.value("path", json());
-        if (same && now.contains("doc_hash") && old.contains("doc_hash"))
-            same = now["doc_hash"] == old["doc_hash"];
-        else if (same)
-            same = !now.value("live_unsaved", false) && !old.value("live_unsaved", false) &&
-                   now.value("size", json()) == old.value("size", json()) &&
-                   now.value("mtime", json()) == old.value("mtime", json());
+        const bool same = asm_fingerprint_rows_same(now, old);
         matches = matches && same;
         json row = {{"path", now.is_object() ? now.value("path", std::string())
                                                : old.value("path", std::string())},
@@ -21366,7 +21372,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                          const std::vector<std::string>& component_ids = {},
                          bool include_overlap_mesh = true, bool classify_threshold = false,
                          InterferenceSweepCache* sweep_cache = nullptr,
-                         const InterferenceBooleanOverrides* overrides = nullptr) {
+                         const InterferenceBooleanOverrides* overrides = nullptr,
+                         std::vector<TopoDS_Shape>* overlap_shapes = nullptr) {
     const std::size_t n = members.size();
     // The cache is deliberately confined to motion's fixed, scalar threshold request.
     if (!classify_threshold || include_overlap_mesh || sweep_cache == nullptr ||
@@ -21515,8 +21522,10 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                     json reused = cached->result;
                     reused.update(pair);
                     reused["reused"] = true;
-                    if (cached->kind == InterferenceSweepCache::Kind::interference)
+                    if (cached->kind == InterferenceSweepCache::Kind::interference) {
                         interferences.push_back(std::move(reused));
+                        if (overlap_shapes) overlap_shapes->emplace_back();
+                    }
                     else if (cached->kind == InterferenceSweepCache::Kind::contact)
                         contacts.push_back(std::move(reused));
                     else
@@ -21541,6 +21550,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             bool boundary_distance_safe = classify_threshold && gap_lb > 0.0;
             double overlap = 0.0;
             TopoDS_Shape common_shape;
+            gp_XYZ overlap_moment(0.0, 0.0, 0.0);  // volume-weighted centroid sum
             if (gap_lb <= 0.0) {
                 InterferenceFallbackBudget fallback;
                 if (overrides) fallback.seconds_left = overrides->retry_seconds;
@@ -21619,7 +21629,9 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                     for (const InterferenceSolid& piece : occupied) {
                         GProp_GProps props;
                         BRepGProp::VolumeProperties(piece.shape, props);
-                        overlap += std::abs(props.Mass());
+                        const double mass = std::abs(props.Mass());
+                        overlap += mass;
+                        overlap_moment += props.CentreOfMass().XYZ() * mass;
                     }
                     if (!std::isfinite(overlap)) {
                         fail("overlap_volume_nonfinite", phase);
@@ -21642,7 +21654,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                         if (!pair.contains("method")) pair["method"] = "clipped_common";
                         pair["clipped_common"] = true;
                     }
-                    if (include_overlap_mesh && overlap > INTERFERENCE_EPS) {
+                    if (overlap > INTERFERENCE_EPS) {
                         if (occupied.size() == 1) {
                             common_shape = occupied.front().shape;
                         } else {
@@ -21672,13 +21684,22 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             if (overlap > INTERFERENCE_EPS) {
                 pair["volume"] = overlap;
                 pair["overlap_volume_mm3"] = overlap;
-                if (include_overlap_mesh) {
+                // Remembered without the overlap's world location: motion reuses a pair at
+                // another pose of the same relative placement, where the location moves.
+                remember(InterferenceSweepCache::Kind::interference);
+                // Where the overlap is, so a clash list says which rods or bosses to move
+                // without the caller rebuilding both recipes (the hand assembly's 0.13 mm3
+                // ring/little metacarpal clash had only a volume).
+                if (!common_shape.IsNull()) {
                     json bbox = eval_overlap_bbox(common_shape);
                     if (bbox.size() == 2) pair["overlap_bbox"] = std::move(bbox);
-                    pair["overlap_mesh"] = eval_overlap_mesh(common_shape);
                 }
-                remember(InterferenceSweepCache::Kind::interference);
+                const gp_XYZ centre = overlap_moment / overlap;
+                if (std::isfinite(centre.X()) && std::isfinite(centre.Y()) && std::isfinite(centre.Z()))
+                    pair["overlap_centroid"] = json::array({centre.X(), centre.Y(), centre.Z()});
+                if (include_overlap_mesh) pair["overlap_mesh"] = eval_overlap_mesh(common_shape);
                 interferences.push_back(std::move(pair));
+                if (overlap_shapes) overlap_shapes->push_back(common_shape);
             } else if (classify_threshold &&
                        (min_clearance_mm <= 0.0 || gap_lb > min_clearance_mm + kClearanceTol) &&
                        (!include_coincident || gap_lb > kCoincidentTol)) {
@@ -21991,6 +22012,67 @@ json doc_eval_envelope_clearance(const std::string& doc_id, const json& params) 
 //                    s.is_assembly branch — without it an assembly always reported "no interference"
 //                    because compile_document(asm).shapes is empty.
 // `params` (B4): see the interference_report doc comment for include_coincident/min_clearance_mm.
+namespace {
+
+// A point inside `face` (not on its boundary), from a few UV samples; false if none is.
+bool interference_face_point(const TopoDS_Face& face, gp_Pnt& out) {
+    try {
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        if (!std::isfinite(u0) || !std::isfinite(u1) || !std::isfinite(v0) || !std::isfinite(v1))
+            return false;
+        BRepAdaptor_Surface surface(face);
+        static constexpr double kFractions[] = {0.5, 0.25, 0.75, 0.1, 0.9};
+        for (double fu : kFractions)
+            for (double fv : kFractions) {
+                const gp_Pnt2d uv(u0 + fu * (u1 - u0), v0 + fv * (v1 - v0));
+                BRepClass_FaceClassifier classifier(face, uv, Precision::Confusion());
+                if (classifier.State() != TopAbs_IN) continue;
+                out = surface.Value(uv.X(), uv.Y());
+                return true;
+            }
+    } catch (const Standard_Failure&) {
+    }
+    return false;
+}
+
+// 1-based TopExp indices of the faces of `member` that the overlap `common` lies on: each
+// face of the common solid is part of a face of one operand (or both, where they touch).
+std::set<int> interference_bounding_faces(const TopoDS_Shape& member, const TopoDS_Shape& common) {
+    std::set<int> found;
+    if (member.IsNull() || common.IsNull()) return found;
+    try {
+        Bnd_Box overlap_box;
+        BRepBndLib::Add(common, overlap_box);
+        overlap_box.Enlarge(1e-3);
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(member, TopAbs_FACE, faces);
+        std::vector<std::pair<int, Bnd_Box>> near;
+        for (int k = 1; k <= faces.Extent(); ++k) {
+            Bnd_Box box;
+            BRepBndLib::Add(faces.FindKey(k), box);
+            box.Enlarge(1e-3);
+            if (!box.IsOut(overlap_box)) near.emplace_back(k, box);
+        }
+        TopTools_IndexedMapOfShape common_faces;
+        TopExp::MapShapes(common, TopAbs_FACE, common_faces);
+        for (int c = 1; c <= common_faces.Extent(); ++c) {
+            gp_Pnt point;
+            if (!interference_face_point(TopoDS::Face(common_faces.FindKey(c)), point)) continue;
+            const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(point);
+            for (const auto& [k, box] : near) {
+                if (found.count(k) || box.IsOut(point)) continue;
+                BRepExtrema_DistShapeShape distance(vertex, faces.FindKey(k));
+                if (distance.IsDone() && distance.Value() <= 1e-4) found.insert(k);
+            }
+        }
+    } catch (const Standard_Failure&) {
+    }
+    return found;
+}
+
+}  // namespace
+
 json doc_eval_interference(const std::string& doc_id, const json& params) {
     DocLock lk;
     Session& s = require_session(doc_id);
@@ -22005,6 +22087,9 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
 
     std::vector<std::pair<std::string, TopoDS_Shape>> members;
     std::vector<std::string> component_ids;
+    // Per member: its index in asm_result->bodies or the compile's shapes (npos: none).
+    constexpr std::size_t kNoSource = static_cast<std::size_t>(-1);
+    std::vector<std::size_t> sources;
     json source_failures = json::array();
     if (s.is_assembly()) {
         ensure_assembly_current(s);
@@ -22020,6 +22105,7 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
                 }
                 members.emplace_back(body.name, eval_interference_member_shape(world));
                 component_ids.push_back(body.component_id);
+                sources.push_back(static_cast<std::size_t>(&body - ares->bodies.data()));
             }
             for (const auto& status : ares->component_status) {
                 if (status.ok) continue;
@@ -22033,6 +22119,7 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
                     component_ids.end()) {
                     members.emplace_back(name, TopoDS_Shape());
                     component_ids.push_back(status.id);
+                    sources.push_back(kNoSource);
                 }
             }
             for (const auto& status : ares->feature_status)
@@ -22046,6 +22133,7 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
             const std::string id = "b" + std::to_string(i + 1);
             members.emplace_back(id, eval_interference_member_shape(r.shapes[i]));
             component_ids.push_back(id);
+            sources.push_back(i);
         }
         for (const auto& status : r.statuses)
             if (!status.ok)
@@ -22084,14 +22172,17 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
             scope["requested_members"] = requested;
             std::vector<std::pair<std::string, TopoDS_Shape>> filtered;
             std::vector<std::string> filtered_ids;
+            std::vector<std::size_t> filtered_sources;
             filtered.reserve(members.size());
             for (std::size_t i = 0; i < members.size(); ++i) {
                 if (!keep.count(members[i].first)) continue;
                 filtered.push_back(std::move(members[i]));
                 filtered_ids.push_back(std::move(component_ids[i]));
+                filtered_sources.push_back(sources[i]);
             }
             members.swap(filtered);
             component_ids.swap(filtered_ids);
+            sources.swap(filtered_sources);
             json filtered_failures = json::array();
             for (auto& failure : source_failures)
                 if (!failure.contains("name") || keep.count(failure["name"].get<std::string>()))
@@ -22131,9 +22222,74 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
     const bool include_overlap_mesh = !params.contains("include_overlap_mesh") ||
                                       !params["include_overlap_mesh"].is_boolean() ||
                                       params["include_overlap_mesh"].get<bool>();
+    std::vector<TopoDS_Shape> overlap_shapes;
     json report = interference_report(members, include_coincident, min_clearance_mm, quick,
                                       component_ids, include_overlap_mesh,
-                                      clearance_mode == "threshold");
+                                      clearance_mode == "threshold", nullptr, nullptr,
+                                      &overlap_shapes);
+    // The features on each side whose faces bound each overlap, so a clash names the two
+    // bosses to move. Interfering pairs only; a member without owners (an imported body,
+    // a non-native component) has no list.
+    if (report.contains("interferences") && report["interferences"].is_array() &&
+        report["interferences"].size() == overlap_shapes.size()) {
+        std::map<std::string, std::size_t> by_name;
+        for (std::size_t i = 0; i < members.size(); ++i)
+            if (!by_name.emplace(members[i].first, i).second) by_name[members[i].first] = kNoSource;
+        std::map<std::pair<int, int>, std::string> part_owner;  // (body ordinal, face) -> feature
+        const CompileResult* part = s.is_assembly() ? nullptr : &ensure_compiled(s);
+        if (part && part->owner_map.is_object())
+            for (auto it = part->owner_map.begin(); it != part->owner_map.end(); ++it) {
+                if (!it.value().is_object() || !it.value().contains("faces") ||
+                    !it.value()["faces"].is_array()) continue;
+                for (const json& f : it.value()["faces"])
+                    if (f.is_array() && f.size() == 2 && f[0].is_number_integer() &&
+                        f[1].is_number_integer())
+                        part_owner[{f[0].get<int>(), f[1].get<int>()}] = it.key();
+            }
+        const AssemblyResult* ares = s.is_assembly() ? s.asm_result.get() : nullptr;
+        const std::string base_dir = ares ? component_source_base(s) : std::string();
+        auto owners_of = [&](const std::string& name, const TopoDS_Shape& common) {
+            json ids = json::array();
+            const auto found = by_name.find(name);
+            if (found == by_name.end() || found->second == kNoSource) return ids;
+            const std::size_t src = sources[found->second];
+            if (src == kNoSource) return ids;
+            TopoDS_Shape shape;
+            if (part && src < part->shapes.size()) {
+                shape = part->shapes[src];
+            } else if (ares && src < ares->bodies.size()) {
+                try {
+                    shape = placed_world_shape(ares->bodies[src], std::nullopt);
+                } catch (const Standard_Failure&) {
+                    return ids;
+                }
+            }
+            std::set<std::string> features;
+            for (int face : interference_bounding_faces(shape, common)) {
+                std::string owner;
+                if (part) {
+                    const auto it = part_owner.find({static_cast<int>(src) + 1, face});
+                    if (it != part_owner.end()) owner = it->second;
+                } else {
+                    owner = component_pick_owner(s.doc, base_dir, ares->bodies[src], "face", face);
+                }
+                owner = owner.substr(0, owner.find('#'));  // a split piece -> its feature
+                if (!owner.empty()) features.insert(owner);
+            }
+            for (const std::string& f : features) ids.push_back(f);
+            return ids;
+        };
+        json& rows = report["interferences"];
+        for (std::size_t k = 0; k < rows.size(); ++k) {
+            json& row = rows[k];
+            if (overlap_shapes[k].IsNull() || !row.is_object() || !row.contains("a") ||
+                !row.contains("b") || !row["a"].is_string() || !row["b"].is_string()) continue;
+            json a = owners_of(row["a"].get<std::string>(), overlap_shapes[k]);
+            json b = owners_of(row["b"].get<std::string>(), overlap_shapes[k]);
+            if (!a.empty()) row["a_features"] = std::move(a);
+            if (!b.empty()) row["b_features"] = std::move(b);
+        }
+    }
     report["scope"] = std::move(scope);
     if (!source_failures.empty()) {
         report["ok"] = false;
@@ -22180,6 +22336,16 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
         if (tool_volumes[k] < 0.0) tool_volumes[k] = eval_vol_or_zero(r.tool_recs[k].tool);
         return tool_volumes[k];
     };
+    // Tools whose boxes are apart cannot overlap, so the pair needs no boolean. Every pair
+    // was intersected before: a 489-feature batch made 119k BRepAlgoAPI_Common calls, 71 s.
+    // The boxes come from the exact geometry (not a mesh) and include the tolerances, so
+    // they can only be larger than the tool.
+    std::vector<Bnd_Box> tool_boxes(n);
+    for (std::size_t k = 0; k < n; ++k)
+        if (!r.tool_recs[k].tool.IsNull())
+            BRepBndLib::Add(r.tool_recs[k].tool, tool_boxes[k], /*useTriangulation=*/false);
+    // The pairs to intersect, in the order they are reported.
+    std::vector<std::pair<std::size_t, std::size_t>> candidates;
     for (std::size_t i = 0; i < n; ++i) {
         const ToolRec& a = r.tool_recs[i];
         for (std::size_t j = i + 1; j < n; ++j) {
@@ -22188,17 +22354,36 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
             if (has_filter && !filter.count(a.feature_id) && !filter.count(b.feature_id)) continue;
             if ((a.role != "add" && a.role != "cut") ||
                 (b.role != "add" && b.role != "cut")) continue;
-
-            bool ov_ok = false;
-            double vol = 0.0;
-            try {
-                BRepAlgoAPI_Common common(a.tool, b.tool);
-                if (common.IsDone()) {
-                    vol = eval_vol_or_zero(common.Shape());
-                    ov_ok = true;
-                }
-            } catch (const Standard_Failure&) {
-            }
+            if (!tool_boxes[i].IsVoid() && !tool_boxes[j].IsVoid() &&
+                tool_boxes[i].IsOut(tool_boxes[j])) continue;
+            candidates.emplace_back(i, j);
+        }
+    }
+    // The pairs are independent, so their booleans run on the pool. NonDestructive keeps
+    // each one from editing the tools (shared by every pair and by the compile cache).
+    std::vector<double> common_volumes(candidates.size(), -1.0);  // -1: the boolean failed
+    chudware::pool::shared().parallel_for(static_cast<int>(candidates.size()), [&](int k) {
+        try {
+            BRepAlgoAPI_Common common;
+            TopTools_ListOfShape args, tools;
+            args.Append(r.tool_recs[candidates[k].first].tool);
+            tools.Append(r.tool_recs[candidates[k].second].tool);
+            common.SetArguments(args);
+            common.SetTools(tools);
+            common.SetNonDestructive(Standard_True);
+            common.SetRunParallel(Standard_False);
+            common.Build();
+            if (common.IsDone()) common_volumes[k] = eval_vol_or_zero(common.Shape());
+        } catch (const Standard_Failure&) {
+        }
+    });
+    for (std::size_t k = 0; k < candidates.size(); ++k) {
+        const std::size_t i = candidates[k].first, j = candidates[k].second;
+        const ToolRec& a = r.tool_recs[i];
+        const ToolRec& b = r.tool_recs[j];
+        {
+            const bool ov_ok = common_volumes[k] >= 0.0;
+            const double vol = ov_ok ? common_volumes[k] : 0.0;
             if (!ov_ok) {
                 failed_pairs.push_back({{"a", a.feature_id}, {"b", b.feature_id},
                                         {"reason", "tool_intersection_failed"}});
@@ -22666,13 +22851,29 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 if (f->contains("type")) e["type"] = (*f)["type"];
             if (instances.size() > 1) e["instance"] = inst;
 
-            BRepExtrema_DistShapeShape dss(X, Y);
-            const bool dist_ok = dss.IsDone() && dss.NbSolution() > 0;
-            const double gap = dist_ok ? dss.Value() : 0.0;
+            // X and Y come from one PaveFiller, so where they meet they share its vertices:
+            // a shared vertex means they touch, and the exact distance (every face of X
+            // against every face of the rest of the part, half of this check's time on a
+            // 950-face palm) is only needed when they share none.
+            bool touching = false;
+            gp_Pnt touch_point;
+            {
+                TopTools_IndexedMapOfShape x_vertices;
+                TopExp::MapShapes(X, TopAbs_VERTEX, x_vertices);
+                for (TopExp_Explorer ex(Y, TopAbs_VERTEX); ex.More() && !touching; ex.Next())
+                    if (x_vertices.Contains(ex.Current())) {
+                        touching = true;
+                        touch_point = BRep_Tool::Pnt(TopoDS::Vertex(ex.Current()));
+                    }
+            }
+            std::optional<BRepExtrema_DistShapeShape> dss;
+            if (!touching) dss.emplace(X, Y);
+            const bool dist_ok = touching || (dss->IsDone() && dss->NbSolution() > 0);
+            const double gap = touching ? 0.0 : dist_ok ? dss->Value() : 0.0;
             char buf[512];
             const std::string who = tr.feature_id + " \"" + e["name"].get<std::string>() + "\"";
             if (dist_ok && gap > gap_tol) {
-                const gp_Pnt a = dss.PointOnShape1(1), b = dss.PointOnShape2(1);
+                const gp_Pnt a = dss->PointOnShape1(1), b = dss->PointOnShape2(1);
                 e["verdict"] = "floating";
                 e["gap_mm"] = gap;
                 e["location"] = centroid_of(X);
@@ -22771,7 +22972,8 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             for (FaceSupport& fs : faces)
                 if (fs.sup_area >= min_contact) cands.push_back(&fs);
             if (cands.empty()) {
-                const gp_Pnt a = dist_ok ? dss.PointOnShape1(1) : gp_Pnt();
+                const gp_Pnt a = touching ? touch_point
+                                 : dist_ok ? dss->PointOnShape1(1) : gp_Pnt();
                 e["verdict"] = "barely_touching";
                 e["supported_area_mm2"] = base_sup;
                 e["location"] = pt_json(a);
@@ -25534,7 +25736,9 @@ static int bake_import_features(json& doc) {
 // the tree it actually writes.
 static json persist_build_state(Session& s, const std::string& target, const json& saved_doc,
                                 const std::string* persisted_doc_hash,
-                                bool refresh_assembly = true, bool recovery_sources = false) {
+                                bool refresh_assembly = true, bool recovery_sources = false,
+                                const std::string& requested_cache = {}) {
+    const std::string cache_policy = requested_cache.empty() ? s.save_cache_policy : requested_cache;
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     const bool is_part =
         s.doc.is_object() && s.doc.value("schema", std::string()) == "aicad.part/1";
@@ -25631,7 +25835,10 @@ static json persist_build_state(Session& s, const std::string& target, const jso
             // Build checkpoints (cache.ckpt): the incremental-rebuild state that makes the
             // first edit after reopen execute only the affected tail.
             json ckpt_report;
-            if (!inc_rebuild_enabled()) {
+            if (cache_policy != "full") {
+                ckpt_report = {{"written", false}, {"reason", "cache_policy"},
+                               {"cache", cache_policy}};
+            } else if (!inc_rebuild_enabled()) {
                 ckpt_report = {{"written", false}, {"reason", "inc_rebuild_disabled"}};
             } else {
                 const uint64_t stamp = compile_cache_stamp(*s.compile_cache);
@@ -25657,7 +25864,9 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 if (!blob.empty()) s.extra_entries["cache.ckpt"] = std::move(blob);
             }
             cache_diag["checkpoints"] = std::move(ckpt_report);
-            if (cr.ok && failed.empty() && !cr.aicm.empty()) {
+            if (cache_policy == "none") {
+                cache_diag["skipped_reason"] = "cache_policy";
+            } else if (cr.ok && failed.empty() && !cr.aicm.empty()) {
                 // Allocate the remaining budget to display only after checkpoint
                 // encoding has reserved the solved incremental state.
                 budget = stepplus_optional_cache_budget(s.doc, s.extra_entries);
@@ -26100,7 +26309,12 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
 
 json doc_save(const std::string& doc_id, const std::string& path, bool preserve_path, bool force,
               bool overwrite_changed, const json& expected_disk_stamp,
-              const std::string& project_dir) {
+              const std::string& project_dir, const std::string& cache) {
+    if (!cache.empty() && cache != "full" && cache != "result" && cache != "none")
+        throw OpError("invalid_op",
+                      "doc_save: cache must be \"full\", \"result\" or \"none\" (got \"" +
+                          cache + "\")",
+                      {{"cache", cache}});
     if (!project_dir.empty() && !std::filesystem::u8path(project_dir).is_absolute())
         throw OpError("invalid_op",
                       "doc_save: project_dir '" + project_dir + "' is not an absolute path.",
@@ -26234,7 +26448,8 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         ~ReleaseBuildEntries() { drop_build_entries(session); }
     } release_entries{s};
     json cache_diag = persist_build_state(s, target, saved_doc, nullptr, true,
-                                          s.is_assembly() && bool(s.recovery_sources));
+                                          s.is_assembly() && bool(s.recovery_sources), cache);
+    if (!cache.empty()) s.save_cache_policy = cache;
     if (!s.is_assembly() &&
         (cache_diag.value("skipped_reason", std::string()) == "feature_failed" ||
          cache_diag.value("skipped_reason", std::string()) == "unverified" ||
@@ -27013,7 +27228,8 @@ CompileResult compile_component_with_build_state(const std::string& path, const 
                 }
                 if (report.value("written", false))
                     acknowledge_cache_writeback(path, stamp, part->file_stamp);
-                else if (report.value("reason", std::string()) != "file_changed")
+                else if (const std::string why = report.value("reason", std::string());
+                         why != "file_changed" && why != "kept_locally")
                     std::fprintf(stderr, "component build-state writeback failed for %s: %s\n",
                                  path.c_str(), report.dump().c_str());
             } catch (const std::exception& e) {

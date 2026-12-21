@@ -1,6 +1,7 @@
-# Compile the Windows Python sidecars from master as a release does, run them inside the
-# latest release's payload (packaging/smoke_sidecars.py) and time the payload checks with
-# them. Publishes nothing.
+# Stage the Windows Python sidecars (the bundled runtime and its launchers,
+# packaging/stage_python_runtime.py) from a branch as a release does, run them inside a
+# release's payload (packaging/smoke_sidecars.py) and time the payload checks with them.
+# Publishes nothing.
 name: windows-sidecars
 
 on:
@@ -12,7 +13,7 @@ on:
         default: v0.3.0
         type: string
       sidecars:
-        description: "'compile', 'released' to test the payload's own, or the id of a run that compiled them"
+        description: "'compile' to stage them, 'released' to test the payload's own, or the id of a run that staged them"
         required: true
         default: compile
         type: string
@@ -35,7 +36,7 @@ jobs:
     name: Compile
     if: inputs.sidecars == 'compile'
     runs-on: ${{ fromJSON(inputs.runner == 'windows-2025' && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
-    timeout-minutes: 350
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
@@ -46,7 +47,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
 
       - name: Enter the MSVC x64 developer environment
         run: |
@@ -69,31 +70,13 @@ jobs:
           & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
           "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # The release's sidecar jobs read this cache (release.yml); only a run on master
-      # can save one they are allowed to read.
-      - name: Restore Nuitka's compiler cache
-        if: inputs.runner == 'windows-2025'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\nuitka-cache
-          key: nuitka-windows-${{ github.run_id }}
-          restore-keys: nuitka-windows-
-
-      - name: Compile the sidecars
+      - name: Stage the sidecars
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          if ('${{ inputs.runner }}' -eq 'windows-2025') { $env:NUITKA_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'nuitka-cache' }
           $out = Join-Path $env:RUNNER_TEMP 'smoke-sidecars'
           if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
-            -OutputDir $out -CompileOnly -Version 0.0.1
-
-      - name: Save Nuitka's compiler cache
-        if: inputs.runner == 'windows-2025' && github.ref == 'refs/heads/master'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\nuitka-cache
-          key: nuitka-windows-${{ github.run_id }}
+            -OutputDir $out -SidecarsOnly -Version 0.0.1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -118,7 +101,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
 
       # The runner's account may not use the Windows Installer service, so this is the
       # per-user installer rather than the MSI.
@@ -165,8 +148,8 @@ jobs:
           python packaging/smoke_sidecars.py --payload $env:PAYLOAD
 
       # What the installed-payload checks cost hostd and the GUI, with the released sidecars
-      # and with these: the released manifest, then the same rows with this sidecars folder
-      # in place of the two programs, signed with the developer test key.
+      # and with these: the released manifest, then its rows outside sidecars\ plus this
+      # sidecars folder, signed with the developer test key.
       - name: Time the payload checks
         if: always() && env.PAYLOAD != '' && inputs.sidecars != 'released'
         timeout-minutes: 15
@@ -196,8 +179,10 @@ jobs:
 
           root, out = Path(sys.argv[1]), Path(sys.argv[2])
           released = json.loads((root / pm.MANIFEST_NAME).read_bytes())
+          # The released sidecars folder's rows go: this one holds other files.
           kinds = {row["path"]: row["kind"] for row in released["files"]
-                   if row["path"] not in ("chudware-worker.exe", "chudware-mcp.exe")}
+                   if row["path"] not in ("chudware-worker.exe", "chudware-mcp.exe")
+                   and not row["path"].startswith("sidecars/")}
           kinds.update({path.relative_to(root).as_posix(): pm.default_kind(path.relative_to(root).as_posix())
                         for path in (root / "sidecars").rglob("*") if path.is_file()})
           rows = pm.snapshot_payload(root, kinds, kind_for_path=kinds.__getitem__)
@@ -212,12 +197,24 @@ jobs:
           python "$build\resign.py" $env:PAYLOAD $build
           # The first pass also reads the released files into the cache; the second is the one
           # to compare with this sidecars folder, which was copied in just before.
+          # The released passes put the released sidecars folder (moved aside by "Run the
+          # sidecars") back in place for as long as they take.
+          $sidecars = Join-Path $env:PAYLOAD 'sidecars'
+          $released = Join-Path $env:PAYLOAD '..\sidecars'
+          $staged = Join-Path $env:PAYLOAD '..\sidecars-staged'
           foreach ($pass in 'released sidecars, first pass', 'released sidecars', 'this sidecars folder') {
             "== $pass"
             if ($pass -eq 'this sidecars folder') {
               & "$build\time_payload_check.exe" $env:PAYLOAD "$build\manifest.json" "$build\manifest.sig"
-            } else {
+              continue
+            }
+            Move-Item -LiteralPath $sidecars -Destination $staged
+            Move-Item -LiteralPath $released -Destination $sidecars
+            try {
               & "$build\time_payload_check.exe" $env:PAYLOAD "$env:PAYLOAD\payload-manifest.v1.json" "$env:PAYLOAD\payload-manifest.v1.sig"
+            } finally {
+              Move-Item -LiteralPath $sidecars -Destination $released
+              Move-Item -LiteralPath $staged -Destination $sidecars
             }
           }
 

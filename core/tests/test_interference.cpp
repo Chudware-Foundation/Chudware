@@ -252,6 +252,99 @@ TEST_CASE("eval_interference: transform-copied overlapping boxes report the exac
     CHECK(ir.value("ok", true) == false);  // an interference exists -> ok:false
 }
 
+// check_interference asks for no overlap mesh, and still needs to say WHERE each clash is.
+TEST_CASE("eval_interference: an overlap's location comes without its mesh") {
+    json ops = json::array({
+        box("Base", 20, 20, 20, {0, 0, 0}),
+        json{{"op", "add_feature"},
+            {"feature", json{{"type", "transform"}, {"name", "Copy"},
+                {"params", {{"copy", true}, {"translate", json::array({10.0, 0.0, 0.0})}}}}}},
+    });
+    Built b = build("XformOverlapNoMesh", ops);
+    json params = {{"include_overlap_mesh", false}};
+    SUBCASE("exact") {}
+    SUBCASE("threshold") { params["clearance_mode"] = "threshold"; }
+    json ir = doc_eval_interference(b.id, params);
+    REQUIRE(ir.at("interferences").size() == 1);
+    const json& hit = ir["interferences"][0];
+    CHECK_FALSE(hit.contains("overlap_mesh"));
+    REQUIRE(hit.contains("overlap_bbox"));
+    CHECK(hit["overlap_bbox"][0][0].get<double>() == doctest::Approx(10.0).epsilon(1e-3));
+    CHECK(hit["overlap_bbox"][1][0].get<double>() == doctest::Approx(20.0).epsilon(1e-3));
+    REQUIRE(hit.contains("overlap_centroid"));
+    // The common [10,20]x[0,20]x[0,20] is centred on (15, 10, 10).
+    CHECK(hit["overlap_centroid"][0].get<double>() == doctest::Approx(15.0).epsilon(1e-6));
+    CHECK(hit["overlap_centroid"][1].get<double>() == doctest::Approx(10.0).epsilon(1e-6));
+    CHECK(hit["overlap_centroid"][2].get<double>() == doctest::Approx(10.0).epsilon(1e-6));
+}
+
+// A clash names the feature on each side whose faces bound it: here the lug boss on the
+// first body (not the block it is merged into) and the second body's own box.
+TEST_CASE("eval_interference: an overlap names the features that bound it") {
+    json ops = json::array({
+        box("Block", 20, 20, 20, {0, 0, 0}),
+        box("Lug", 10, 10, 10, {20, 5, 5}),
+        box("Other", 10, 10, 10, {25, 5, 5}, json{{"merge", false}}),
+    });
+    Built b = build("OverlapOwners", ops);
+    json params = {{"include_overlap_mesh", false}};
+    SUBCASE("exact") {}
+    SUBCASE("threshold") { params["clearance_mode"] = "threshold"; }
+    json ir = doc_eval_interference(b.id, params);
+    REQUIRE_MESSAGE(ir.at("interferences").size() == 1, ir.dump());
+    const json& hit = ir["interferences"][0];
+    CHECK(hit["overlap_volume_mm3"].get<double>() == doctest::Approx(500.0).epsilon(1e-6));
+    REQUIRE_MESSAGE(hit.contains("a_features"), hit.dump());
+    REQUIRE_MESSAGE(hit.contains("b_features"), hit.dump());
+    CHECK(hit["a_features"] == json::array({"f2"}));
+    CHECK(hit["b_features"] == json::array({"f3"}));
+}
+
+TEST_CASE("eval_interference: an assembly overlap names each component part's features") {
+    auto dimv = [](double v) { return json{{"value", v}, {"expr", nullptr}}; };
+    const std::string part = doc_new("part", "OwnerClashSource").at("doc_id");
+    IntegrityFixtureFile file{std::filesystem::temp_directory_path() /
+                              ("owner_clash_" + part + ".step+")};
+    doc_apply_ops(part, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Block"},
+            {"params", {{"length", dimv(10)}, {"width", dimv(20)}, {"height", dimv(30)},
+                        {"centered", false}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "Boss"},
+            {"params", {{"radius", dimv(3)}, {"height", dimv(8)}, {"mode", "boss"},
+                        {"centered", false}, {"at", json::array({5.0, 10.0, 30.0})}}}}}},
+    }), false);
+    chudware::doc::doc_save(part, file.path.string());
+    // A second copy 35 mm up: the first copy's boss (z 30..38) enters its block.
+    const std::string root = doc_new("assembly", "OwnerClash").at("doc_id");
+    doc_apply_ops(root, -1, json::array({
+        {{"op", "asm_insert_component"}, {"name", "Lower"}, {"fixed", true},
+         {"source", {{"path", file.path.string()}}}},
+        {{"op", "asm_insert_component"}, {"name", "Upper"}, {"fixed", true},
+         {"source", {{"path", file.path.string()}}},
+         {"transform", json::array({1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                                    0.0, 0.0, 1.0, 35.0, 0.0, 0.0, 0.0, 1.0})}},
+    }), false);
+    json ir = doc_eval_interference(root, json{{"include_overlap_mesh", false}});
+    REQUIRE_MESSAGE(ir.at("interferences").size() == 1, ir.dump());
+    const json& hit = ir["interferences"][0];
+    const bool lower_first = hit["a"] == "Lower";
+    const json lower = hit.value(lower_first ? "a_features" : "b_features", json());
+    const json upper = hit.value(lower_first ? "b_features" : "a_features", json());
+    CHECK_MESSAGE(lower == json::array({"f2"}), hit.dump());  // the lower copy's boss
+    CHECK_MESSAGE(upper == json::array({"f1"}), hit.dump());  // the upper copy's block
+    chudware::doc::doc_close(root);
+    chudware::doc::doc_close(part);
+}
+
+TEST_CASE("eval_interference: members without feature owners name none") {
+    InterferenceAssemblyFixture fixture(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 10, 10, 10).Shape(),
+                                        BRepPrimAPI_MakeBox(gp_Pnt(5, 0, 0), 10, 10, 10).Shape());
+    json ir = doc_eval_interference(fixture.id, json{{"include_overlap_mesh", false}});
+    REQUIRE_MESSAGE(ir.at("interferences").size() == 1, ir.dump());
+    CHECK_FALSE(ir["interferences"][0].contains("a_features"));
+    CHECK_FALSE(ir["interferences"][0].contains("b_features"));
+}
+
 TEST_CASE("eval_interference: compound intersections count distinct material once") {
     auto block = [](double x, double length) {
         return BRepPrimAPI_MakeBox(gp_Pnt(x, 0, 0), length, 10, 10).Shape();

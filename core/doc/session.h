@@ -571,7 +571,10 @@ nlohmann::json doc_eval_symmetry(const std::string& doc_id, int body_id,
 // exact match; absent/empty = all; malformed/unknown names are refused). `scope` records
 // all/member scope and selected/total counts; `complete` applies ONLY to that scope.
 // Each interferences[] item also carries
-// `overlap_volume_mm3` (same as volume), `overlap_bbox` [[min],[max]] world mm, and
+// `overlap_volume_mm3` (same as volume), `overlap_bbox` [[min],[max]] world mm,
+// `overlap_centroid` [x,y,z] world mm (both also when include_overlap_mesh is false),
+// `a_features` / `b_features` (the owner feature ids on each side whose faces bound the
+// overlap; omitted for a member without owners, e.g. an imported body), and
 // `overlap_mesh` {positions:[x,y,z,...], indices:[i0,i1,i2,...]} (empty arrays on mesh fail).
 // Imported compound members are exploded to SOLID(s) before the Common op.
 nlohmann::json doc_eval_interference(const std::string& doc_id,
@@ -775,11 +778,17 @@ nlohmann::json doc_formats();
 // `project_dir` (absolute, optional) is the project folder the caller has open: an
 // assembly saved inside it also stores each component's path relative to it
 // (contracts/doc_ops.md §45). Without it, doc_new's project_dir or the nearest PLM project.
+// `cache` chooses the rebuild caches a part's file carries, and stays the document's choice
+// for later saves and write-backs until another is given: "full" (the default: build
+// checkpoints and display mesh), "result" (no build checkpoints, cache.ckpt; reopen rebuilds
+// on the first edit) or "none" (no checkpoints and no display mesh; reopen rebuilds). For a
+// version-controlled part, whose checkpoints can run to 100 MB on a long tree.
 nlohmann::json doc_save(const std::string& doc_id, const std::string& path,
                         bool preserve_path = false, bool force = false,
                         bool overwrite_changed = false,
                         const nlohmann::json& expected_disk_stamp = nullptr,
-                        const std::string& project_dir = {});
+                        const std::string& project_dir = {},
+                        const std::string& cache = {});
 
 // Open a native document, or atomically reuse the existing bound session when reuse_open
 // is true. A fresh open returns the ops-response + "doc_id" +

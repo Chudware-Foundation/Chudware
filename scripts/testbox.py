@@ -60,8 +60,11 @@ mode=$1
 shift
 # Always restore the full OCCT configuration after custom runs. The two
 # independent CMake projects can configure together within the job budget.
+# Clearing the 3MF/3DM options lets CMake pick its platform default again, the formats
+# a release ships; a cached OFF from an old configure dropped their tests for good.
 configure_core() {
-    cmake -S core -B core/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON
+    cmake -S core -B core/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON \
+        -UCHUDWARE_WITH_LIB3MF -UCHUDWARE_WITH_OPENNURBS
 }
 core_pid=
 case "$mode" in
