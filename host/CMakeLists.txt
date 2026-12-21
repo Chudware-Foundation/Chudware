@@ -448,9 +448,24 @@ if(EMSCRIPTEN)
   # camera / glad / native IPC / bootstrap are added only on the native branch.
   add_executable(Chudware ${CHUDWARE_WASM_SOURCES})
 else()
-  set(CHUDWARE_NATIVE_SOURCES ${CHUDWARE_CORE_SOURCES})
-  list(APPEND CHUDWARE_NATIVE_SOURCES
-    src/ui/scenarios.cpp   # native screenshot/test scenarios
+  # Schedule the long screenshot scenarios early on a fresh Ninja build.
+  set(CHUDWARE_SCENARIO_SOURCES
+    src/ui/scenarios.cpp
+    src/ui/scenarios_ux.cpp
+    src/ui/scenarios_ux_commands.cpp
+    src/ui/scenarios_ux_properties.cpp
+    src/ui/scenarios_ux_recovery.cpp
+    src/ui/scenarios_ux_sketch.cpp
+    src/ui/scenarios_piping.cpp
+    src/ui/scenarios_simulation.cpp
+    src/ui/scenarios_modeling.cpp
+    src/ui/scenarios_copilot.cpp
+    src/ui/scenarios_agent.cpp
+    src/ui/scenarios_settings.cpp
+    src/ui/scenarios_workspace.cpp)
+  set(CHUDWARE_NATIVE_SOURCES
+    ${CHUDWARE_SCENARIO_SOURCES}
+    ${CHUDWARE_CORE_SOURCES}
     src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
     src/ui/docstall_scenario.cpp  # CHUDWARE_SHOT=docstall open + undo/redo frame stalls
     src/ui/sketchstall_scenario.cpp  # CHUDWARE_SHOT=sketchstall sketch + form-pick frame stalls
@@ -676,7 +691,7 @@ if(WIN32)
     # past Windows' 1 MB default. 8 MB matches Linux.
     target_link_options(Chudware PRIVATE /STACK:8388608)
     # The real-UI scenarios instantiate enough JSON code to exceed COFF's section limit.
-    set_source_files_properties(src/ui/scenarios.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+    set_source_files_properties(${CHUDWARE_SCENARIO_SOURCES} PROPERTIES COMPILE_OPTIONS /bigobj)
     # MSVC 14.51 (VS 2026): UCRT <cmath> is missing C99 float math declarations in the
     # global namespace; force-include the shim on C++ TUs only (see extern/fix_math.h).
     # Do NOT quote the path inside /FI — under Ninja+MSVC the quotes become part of the
