@@ -2290,32 +2290,47 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             }
             std::vector<FaceSupport> faces;
             double base_sup = 0.0, max_face_area = 0.0;
-            for (TopExp_Explorer fx(t, TopAbs_FACE); fx.More(); fx.Next()) {
-                FaceSupport fs;
-                fs.face = TopoDS::Face(fx.Current());
-                try {
-                    GProp_GProps fgp;
-                    BRepGProp::SurfaceProperties(fs.face, fgp);
-                    fs.area = std::max(0.0, fgp.Mass());
-                    fs.centre = fgp.CentreOfMass();
-                    fs.centre_dist = fs.centre.Distance(tool_centre);
-                    fs.surf_type = int(BRepAdaptor_Surface(fs.face).GetType());
-                } catch (const Standard_Failure&) {
-                    continue;
+            constexpr int fine_grid = 36;
+            auto measure_support = [&](int grid) {
+                faces.clear();
+                base_sup = 0.0;
+                for (TopExp_Explorer fx(t, TopAbs_FACE); fx.More(); fx.Next()) {
+                    FaceSupport fs;
+                    fs.face = TopoDS::Face(fx.Current());
+                    try {
+                        GProp_GProps fgp;
+                        BRepGProp::SurfaceProperties(fs.face, fgp);
+                        fs.area = std::max(0.0, fgp.Mass());
+                        fs.centre = fgp.CentreOfMass();
+                        fs.centre_dist = fs.centre.Distance(tool_centre);
+                        fs.surf_type = int(BRepAdaptor_Surface(fs.face).GetType());
+                    } catch (const Standard_Failure&) {
+                        continue;
+                    }
+                    max_face_area = std::max(max_face_area, fs.area);
+                    int in_face = 0;
+                    auto pts = sample_face(fs.face, grid, samplers, &in_face);
+                    if (pts.empty()) continue;
+                    std::size_t sup = 0;
+                    for (const Sample& sm : pts) sup += sm.supported ? 1 : 0;
+                    fs.sup_area = fs.area * double(sup) / double(in_face);
+                    fs.frac = double(sup) / double(pts.size());
+                    base_sup = std::max(base_sup, fs.sup_area);
+                    if (grid == fine_grid && sup > 0) {
+                        fs.fine = std::move(pts);
+                        fs.fine_in_face = in_face;
+                    }
+                    faces.push_back(std::move(fs));
                 }
-                max_face_area = std::max(max_face_area, fs.area);
-                int in_face = 0;
-                const std::vector<Sample> pts =
-                    sample_face(fs.face, 8, samplers, &in_face);
-                if (pts.empty()) continue;
-                std::size_t sup = 0;
-                for (const Sample& sm : pts) sup += sm.supported ? 1 : 0;
-                fs.sup_area = fs.area * double(sup) / double(in_face);
-                fs.frac = double(sup) / double(pts.size());
-                base_sup = std::max(base_sup, fs.sup_area);
-                faces.push_back(std::move(fs));
-            }
+            };
+            measure_support(8);
             const double min_contact = std::max(0.25, min_contact_frac * max_face_area);
+            // A later pocket may leave a rim narrower than the coarse grid spacing.
+            // A split reporting substantial contact warrants a finer search, never a
+            // pass by itself. Retain the same support and overhang thresholds.
+            const bool retry = base_sup < min_contact &&
+                               e["contact_area_mm2"].get<double>() >= min_contact;
+            if (retry) measure_support(fine_grid);
             // A near-tie on the fine pass: within the grid's sampling noise (0.02 of the
             // share), then within 1 % of the supported area.
             constexpr double kFracTie = 0.02, kAreaTie = 0.01;
@@ -2365,7 +2380,8 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             for (std::size_t c = 0; c < cands.size() && c < 6; ++c) {
                 FaceSupport& fs = *cands[c];
                 if (c > 0 && fs.frac < coarse_floor) break;
-                fs.fine = sample_face(fs.face, 36, samplers, &fs.fine_in_face);
+                if (fs.fine.empty())
+                    fs.fine = sample_face(fs.face, fine_grid, samplers, &fs.fine_in_face);
                 if (fs.fine.empty() || fs.fine_in_face <= 0) continue;
                 std::size_t sup = 0;
                 for (const Sample& sm : fs.fine) sup += sm.supported ? 1 : 0;
@@ -2534,7 +2550,9 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 return two_sided > 0 && one_sided <= 1;
             };
             if (1.0 - frac > overhang_tol && over_area > std::max(0.25, 1e-6 * diag * diag) &&
-                !sup_pts.empty() && !embedded() && !straddles()) {
+                // If the coarse grid missed the joint, require actual backing. A thin
+                // rim with a missing side can otherwise resemble a flush side joint.
+                !sup_pts.empty() && (retry || (!embedded() && !straddles()))) {
                 double cx = 0, cy = 0, cz = 0, reach = 0.0;
                 Bnd_Box region;
                 for (const gp_Pnt& p : un_pts) {
