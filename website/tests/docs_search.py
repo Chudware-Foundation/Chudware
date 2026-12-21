@@ -31,6 +31,8 @@ def check(page, origin):
     page.route("**/pagefind/pagefind.js", lambda route: route.fulfill(
         content_type="text/javascript", body=DELAY))
     page.goto(origin + "/docs/keyboard-reference/")
+    # The public /assets/ path can serve yesterday's script with today's HTML.
+    expect(page.locator('script[src^="/_astro/docs-search."]')).to_have_count(1)
     box = page.get_by_role("searchbox")
     submit = page.get_by_role("button", name="Submit search")
     clear = page.get_by_role("button", name="Clear search")
