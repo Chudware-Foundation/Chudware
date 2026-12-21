@@ -45,12 +45,20 @@ from services.agent.request_context import bind_context, cell_path, control_dele
 
 
 def _ping(_params: dict, _emit_event: EmitFn) -> dict:
-    try:
-        import build123d
+    # Read the version from the installed metadata: importing build123d (OCP, numpy, ...)
+    # took 2 s of a 3 s worker start, and hostd's first worker answers a ping before any
+    # other lane may start. A build without the metadata falls back to the import.
+    from importlib import metadata
 
-        ver = getattr(build123d, "__version__", "?")
-    except Exception:  # noqa: BLE001
-        ver = None
+    try:
+        ver = metadata.version("build123d")
+    except metadata.PackageNotFoundError:
+        try:
+            import build123d
+
+            ver = getattr(build123d, "__version__", "?")
+        except Exception:  # noqa: BLE001
+            ver = None
     return {"pong": True, "build123d": ver, "protocol": 2}
 
 
