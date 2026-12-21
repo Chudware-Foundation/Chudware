@@ -597,27 +597,11 @@ jobs:
           "CHUDWARE_SIGN_IDENTITY=$subject" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      # Hosted builds can reuse the cache saved by a hosted Windows gate.
-      - name: Install ccache
-        if: env.HOSTED_RUNNER == 'true'
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          choco install ccache --yes --no-progress
-          $cache = Join-Path $env:RUNNER_TEMP 'ccache'
-          $size = '4G'
-          "CCACHE_DIR=$cache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "CCACHE_BASEDIR=$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "CCACHE_COMPILERCHECK=content" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "CCACHE_MAXSIZE=$size" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Restore the gate's compiler cache
-        if: env.HOSTED_RUNNER == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\ccache
-          key: windows-gate-ccache-${{ github.run_id }}
-          restore-keys: windows-gate-ccache-
-
+      # Self-hosted builds compile through the persistent ccache that windows-local-tools
+      # set up, so a new version recompiles only the files that include
+      # chudware_version.h. A hosted machine starts without a cache and cannot use the
+      # gate's: the gate compiles with CHUDWARE_DEVELOPER_BUILD=ON, which every object
+      # hashes, and an Actions cache saved by one tag is invisible to the next.
       - name: Build core and host at the release version
         env:
           CHANNEL: ${{ needs.plan.outputs.channel }}
@@ -668,6 +652,7 @@ jobs:
           if (-not $header.Contains("`"$env:RELEASE_VERSION`"")) { throw "generated version header does not contain $env:RELEASE_VERSION" }
 
       - name: Compiler cache statistics
+        if: env.HOSTED_RUNNER != 'true'
         run: ccache --show-stats
 
       # Failing tests are reported, not fatal: the package is still built and checked,

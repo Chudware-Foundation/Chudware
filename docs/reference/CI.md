@@ -130,6 +130,17 @@ gates and releases use the same pinned ccache tool and persistent 12 GB cache
 in the runner account's local profile. Different compiler flags, including
 LTO, still produce separate objects.
 
+Releases get their hits only on the owner's machines. GitHub scopes an Actions
+cache to the ref that saved it, and a tag sees only its own entries and
+`master`'s, so a hosted release job always compiles from scratch: it has no
+cache of its own and cannot use a gate's, because the gates compile with
+`CHUDWARE_DEVELOPER_BUILD=ON`, a definition every object hashes. On `hunter-pc`
+the Linux job keeps its cache in the runner's tool directory, which survives
+between jobs (its temp directory does not); `thinkpad-t14` and `yakub-pc` keep
+theirs in the runner account's profile. The release version reaches only the generated `chudware_version.h`
+and the Windows version resources, so a second release on the same machine
+recompiles just the few files that include that header.
+
 ### ONNX Runtime archive
 
 The core configure downloads a prebuilt ONNX Runtime archive from GitHub
@@ -143,8 +154,10 @@ CMake still checks the file against the pinned `URL_HASH` and downloads it
 itself when the file is absent or does not match, so the action cannot change
 what is built. Its version and hashes must follow the Polyhedral-FEA pin; a
 stale value only loses the cache. The cache entry is dropped after seven days
-without a run. The self-host image build downloads the archive inside
-`docker build` and is not covered.
+without a run. A self-hosted runner keeps the archive beside its checkout and
+uses that copy, after checking its SHA-256, without asking the Actions cache.
+The self-host image build downloads the archive inside `docker build` and is not
+covered.
 
 ## Secrets and variables
 
