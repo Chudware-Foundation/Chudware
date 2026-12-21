@@ -12,6 +12,10 @@ input or retry the preview before accepting. Cancel to abandon the edit.
 
 - For a **Mid Plane**, pick two distinct parallel planes or planar faces.
   Use **Pick model faces only** when a reference plane is in front of a face you need.
+- For an **Angle-Distance** chamfer, select an edge and pick the face that
+  should carry the distance in **Reference Face**. Click the original side
+  beside the bevel. If a later edit produces a reference warning, verify
+  that the highlighted side is still the one you intended.
 - When threading a cylinder, check the proposed style and size. Choose the
   style yourself if the face cannot be identified as a bore or a boss.
 - To see the folded sheet after **Flatten**, right-click **Flat-Pattern** in

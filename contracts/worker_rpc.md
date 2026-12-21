@@ -4208,3 +4208,17 @@ orientation tint and XYZ triad remain enabled. The view header is independent.
 `doc_render_contact_sheet` also accepts the same `annotate` flag as the single
 renders (default true). False suppresses direction labels, tint and axes on all
 tiles. The sheet keeps its view headers.
+
+### Chamfer reference faces (append-only)
+
+For an angle-distance chamfer, a successful build may include
+`rebuild.feature_status[].data.chamfer_reference_faces`. Each row has a
+`face_id` (one-based face on the chamfer result) and a `selector` for the
+corresponding **input** face. Only an unambiguous predecessor bordering all
+selected edges qualifies. The generated bevel has no row.
+
+Use this list only for a new reference-face pick on that feature's own
+displayed body at the same revision. The live face id remains the highlight
+target. Keep the picked face's original owner on the input selector. If the
+list or row is absent, keep ordinary pick resolution. Never use these rows
+to rewrite a saved reference after an upstream edit.

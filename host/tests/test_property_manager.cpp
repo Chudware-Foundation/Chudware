@@ -333,6 +333,20 @@ void visibility_is_transitive_and_cycle_safe() {
     choose(end, "blind");
     assert(Access::visible(ext, draft) && Access::feature(ext).at("params").at("draft").at("value") == 3.0);
 
+    // The body retains both the extrude's faces and the new bevel. A pick
+    // on another body or beyond the preview must keep normal resolution.
+    const json trimmed{{"kind","face"},{"centroid",{0,0.5,10}},{"owner_feature","f2"}};
+    const json full{{"kind","face"},{"centroid",{0,0,10}},{"owner_feature",nullptr}};
+    const json inputFaces = json::array({{{"face_id",6},{"selector",full}}});
+    json preview = json::array({{{"id","f3"},{"ok",true},
+        {"data",{{"chamfer_reference_faces",inputFaces}}}}});
+    const auto face = pmChamferInputFace(preview, {"f2","f3"}, "f3", 6, trimmed);
+    assert(face.at("centroid") == full.at("centroid") && face.at("owner_feature") == "f2");
+    assert(pmChamferInputFace(preview, {"f2"}, "f3", 6, trimmed).is_null());
+    assert(pmChamferInputFace(preview, {"f2","f3"}, "f3", 3, trimmed).is_null());
+    preview.push_back({{"id","f4"},{"ok",true}});
+    assert(pmChamferInputFace(preview, {"f2","f3"}, "f3", 6, trimmed).is_null());
+
     PropertyManager chamfer; Access::open(chamfer, "chamfer");
     pick(Access::field(chamfer, "edges", PMFieldKind::SelectorWell));
     assert(Access::ready(chamfer));

@@ -717,10 +717,17 @@ void PropertyManager::advanceWellAfterFill(PMField* filled) {
     target->wellActive = true;
 }
 
-bool PropertyManager::routePick(const nlohmann::json& selector, int pickKind,
-                                uint32_t pickBody, uint32_t pickTopo) {
+bool PropertyManager::routePick(const nlohmann::json& displayed, int pickKind,
+                                uint32_t pickBody, uint32_t pickTopo, const AppState* st) {
     PMField* well = activeWell();
-    if (!well || !selector.is_object()) return false;
+    if (!well || !displayed.is_object()) return false;
+    nlohmann::json source;
+    if (st && pickKind == (int)render::PickKind::Face && activeFormType() == "chamfer" &&
+        std::strcmp(well->def->key, "reference_face") == 0 &&
+        st->docMirror.docId() == sessionDocId_ && st->docMirror.featureStatusCurrent())
+        source = pmChamferInputFace(st->docMirror.featureStatus(), st->docMirror.ownerOfBody(pickBody),
+                                    targetId_, pickTopo, displayed);
+    const auto& selector = source.is_object() ? source : displayed;
     // Filter by allowed kinds.
     render::PickKind k = (render::PickKind)pickKind;
     const PMSelKinds& ak = well->def->selKinds;

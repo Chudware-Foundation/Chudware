@@ -9,6 +9,7 @@
 #include "geom/dress.h"
 #include "geom/face_normal.h"
 #include "geom/hole.h"
+#include "geom/op_history.h"
 #include "geom/profile3d.h"
 #include "geom/self_check.h"
 #include "geom/text.h"
@@ -523,8 +524,54 @@ void DocumentCompiler::apply_pattern(const std::string& id, const char* what,
     solid_order.push_back(id);
 }
 
+// In the live preview the faces beside a chamfer have already been trimmed. Only
+// offer the original selector if the operation history proves a unique input for
+// that displayed face. A newly generated bevel has no such input.
+static json chamfer_reference_faces(const TopoDS_Shape& body, const TopoDS_Shape& result,
+                                    const std::vector<TopoDS_Edge>& edges,
+                                    const ::geom::OpHistoryScope& history) {
+    json rows = json::array();
+    if (edges.empty() || history.histories().empty()) return rows;
+    TopTools_IndexedMapOfShape before, after;
+    TopExp::MapShapes(body, TopAbs_FACE, before);
+    TopExp::MapShapes(result, TopAbs_FACE, after);
+    std::vector<int> source(after.Extent() + 1, 0);
+    for (int i = 1; i <= before.Extent(); ++i) {
+        TopTools_ListOfShape images;
+        ::geom::op_history_images(before(i), history.histories(), images);
+        for (TopTools_ListIteratorOfListOfShape it(images); it.More(); it.Next()) {
+            const int j = after.FindIndex(it.Value());
+            if (j) source[j] = source[j] == 0 ? i : -1;
+        }
+    }
+    TopTools_IndexedDataMapOfShapeListOfShape adjacent;
+    TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, adjacent);
+    if (!adjacent.Contains(edges.front())) return rows;
+    for (TopTools_ListIteratorOfListOfShape it(adjacent.FindFromKey(edges.front()));
+         it.More(); it.Next()) {
+        const auto& face = it.Value();
+        const auto incident = [&](const TopoDS_Edge& edge) {
+            if (adjacent.Contains(edge))
+                for (TopTools_ListIteratorOfListOfShape f(adjacent.FindFromKey(edge)); f.More(); f.Next())
+                    if (f.Value().IsSame(face)) return true;
+            return false;
+        };
+        if (!std::all_of(edges.begin(), edges.end(), incident)) continue;
+        const int i = before.FindIndex(face);
+        if (!i) continue;
+        for (int j = 1; j <= after.Extent(); ++j) {
+            if (source[j] != i) continue;
+            json selector = make_pick_selector(body, "face", i, std::nullopt);
+            if (selector.is_object())
+                rows.push_back({{"face_id", j}, {"selector", std::move(selector)}});
+        }
+    }
+    return rows;
+}
+
 void DocumentCompiler::build_fillet_or_chamfer(const json& feat, const std::string& id,
-                                               const std::string& type, FeatureStatus& st) {
+                                               const std::string& type, FeatureStatus& st,
+                                               const ::geom::OpHistoryScope& history) {
     // normalize_feature stores params.type in hem_type to preserve the
     // feature's top-level type. An absent subtype is the legacy path.
     const std::string blend_type = feat.value("hem_type", std::string());
@@ -1017,6 +1064,11 @@ void DocumentCompiler::build_fillet_or_chamfer(const json& feat, const std::stri
             }
             st.warning = buf;
         }
+    }
+
+    if (type == "chamfer" && blend_type == "distance_angle" && picked && !sub_tolerance) {
+        json faces = chamfer_reference_faces(body, out, *picked, history);
+        if (!faces.empty()) st.data["chamfer_reference_faces"] = std::move(faces);
     }
 
     // Dress-up REPLACES the source body (SolidWorks-style): the rounded /

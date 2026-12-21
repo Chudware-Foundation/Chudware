@@ -31,6 +31,8 @@
 #if defined(__GNUC__) && !defined(_WIN32)
 #pragma GCC visibility push(hidden)
 #endif
+namespace geom { class OpHistoryScope; }
+
 namespace chudware::doc::document_detail {
 
 using nlohmann::json;
@@ -338,7 +340,7 @@ private:
     void build_boolean(const json& feat, const std::string& id, FeatureStatus& st);
 
     void build_fillet_or_chamfer(const json& feat, const std::string& id, const std::string& type,
-                                 FeatureStatus& st);
+                                 FeatureStatus& st, const ::geom::OpHistoryScope& history);
     void build_linear_pattern(const json& feat, const std::string& id, FeatureStatus& st);
     void build_circular_pattern(const json& feat, const std::string& id, FeatureStatus& st);
     void build_mirror(const json& feat, const std::string& id, const std::string& type,
