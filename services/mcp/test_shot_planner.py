@@ -890,6 +890,31 @@ def test_sid_chips_that_cannot_fit_inside_the_tile_are_omitted():
     assert image.tobytes() == before
 
 
+def test_assembly_tags_reach_each_component_and_name_the_instance():
+    from PIL import Image, ImageDraw
+    from services.mcp import cad_common as cc
+
+    W, H = 480, 320
+    winners = np.full((H, W), -1, dtype=np.int32)
+    # One big plate (k1) with six large faces, plus two small copies (k2, k3) sharing a SID.
+    for i in range(6):
+        winners[60:260, 60 + i * 50:110 + i * 50] = i
+    winners[120:150, 380:410] = 6
+    winners[180:210, 380:410] = 7
+    faces = [{"body": 1}] * 6 + [{"body": 2}, {"body": 3}]
+    mesh = {"faces": faces, "body_components": {1: "k1", 2: "k2", 3: "k3"}}
+    topo = {"face": [{"sid": f"P{i}"} for i in range(6)] + [{"sid": "Fcopy"}] * 2}
+    tags = cc._draw_face_tags(
+        ImageDraw.Draw(Image.new("RGB", (W, H))), cc._annot_font(13), winners, mesh,
+        {i + 1: i for i in range(8)}, topo, {"max": 4, "min_px": 50}, W, H, [])
+    by_comp = {t["component"] for t in tags}
+    assert {"k2", "k3"} <= by_comp, tags
+    copies = [t for t in tags if t["sid"] == "Fcopy"]
+    assert sorted(t["component"] for t in copies) == ["k2", "k3"]
+    for t in tags:
+        assert mesh["body_components"][faces[t["topo"] - 1]["body"]] == t["component"]
+
+
 def test_sid_tag_on_tile_boundary_keeps_its_face_winning_anchor():
     from PIL import Image, ImageDraw
     from services.mcp import cad_common as cc

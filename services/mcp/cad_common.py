@@ -7404,7 +7404,10 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
     chip in open background off the model (FI's silhouette joins `forbidden`) that overlaps no
     other chip (a tag with no free spot is dropped, not stacked).
     Highlighted SIDs use spec["labels"] (topo -> {"text", "rgb"}) instead of a second chip.
-    Returns [{"sid", "text", "topo", "px", "role", "anchor"}]."""
+    On an assembly, ordinary faces go first to the largest face of each component that has
+    no tag yet, so one big part cannot take every chip; each tag then carries the owning
+    "component" read from the tessellated body, never inferred from a repeated SID.
+    Returns [{"sid", "text", "topo", "px", "role", "anchor"[, "component"]}]."""
     import numpy as np  # noqa: PLC0415
     prio = spec.get("priority") or {}
     labels = spec.get("labels") or {}
@@ -7414,12 +7417,30 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
     forbidden = model if forbidden is None else (forbidden | model)
     counts = np.bincount(FI[FI >= 0].ravel(), minlength=len(mesh["faces"]))
     topo_of = {fi: t for t, fi in face_by_topo.items()}
+    owners = mesh.get("body_components") or {}
+
+    def _component(fi: int):
+        return owners.get(mesh["faces"][fi].get("body")) if owners else None
+
     cands = []
     for fi, n in enumerate(counts.tolist()):
         t = topo_of.get(fi)
         if n >= min_px and t is not None:
             cands.append((int(prio.get(t, 3)), -int(n), t, fi))
     cands.sort()
+    if owners:
+        # Role order stays first. Among ordinary faces, one per untagged component leads in
+        # pixel order; the rest follow. Components already tagged by a role face are skipped.
+        roled = {_component(c[3]) for c in cands if c[0] < 3}
+        lead, rest, seen = [], [], set(roled)
+        for c in cands:
+            comp = _component(c[3]) if c[0] == 3 else None
+            if comp is not None and comp not in seen:
+                seen.add(comp)
+                lead.append(c)
+            elif c[0] == 3:
+                rest.append(c)
+        cands = [c for c in cands if c[0] < 3] + lead + rest
     out: list = []
     drawn_sids: set = set()
     if occupied is None:
@@ -7430,7 +7451,10 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
             break
         m = topo["face"][t - 1] if 0 < t <= len(topo["face"]) else {}
         sid = m.get("sid")
-        if not sid or str(sid) in drawn_sids:
+        comp = _component(fi)
+        # One tag per SID, or per (SID, instance) on an assembly where copies share SIDs.
+        key = (str(sid), comp)
+        if not sid or key in drawn_sids:
             continue
         anchor = _largest_cluster_anchor(FI == fi, occupied, FI, taken)
         if anchor is None:
@@ -7442,9 +7466,12 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
         if _place_label(draw, font, (ax, ay), text, rgb, W, H, taken,
                         forbidden=forbidden, faces=FI, occupied=occupied) is None:
             continue
-        drawn_sids.add(str(sid))
-        out.append({"sid": str(sid), "text": text, "topo": int(t), "px": -neg_px,
-                    "role": roles[rank], "anchor": [ax, ay]})
+        drawn_sids.add(key)
+        tag = {"sid": str(sid), "text": text, "topo": int(t), "px": -neg_px,
+               "role": roles[rank], "anchor": [ax, ay]}
+        if comp is not None:
+            tag["component"] = str(comp)
+        out.append(tag)
     return out
 
 
