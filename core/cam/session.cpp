@@ -394,7 +394,8 @@ const std::vector<ParamDoc>& common_params() {
 const std::vector<ParamDoc>& specific_params(OpType t) {
     static const std::vector<ParamDoc> none;
     static const std::vector<ParamDoc> slot = {{"width", "mm", "slot width (default tool diameter; wider is pocketed)"}};
-    static const std::vector<ParamDoc> engrave = {{"width", "mm", "engrave line width"}};
+    static const std::vector<ParamDoc> engrave = {{"width", "mm", "engrave line width"},
+                                                  {"vcarve", "0|1", "V-bit: carve geometry.regions along their medial axis, depth from the local width"}};
     static const std::vector<ParamDoc> chamfer = {{"width", "mm", "chamfer width"},
                                                   {"tip_offset", "mm", "tool tip offset from the edge"}};
     static const std::vector<ParamDoc> bore = {{"diameter", "mm", "finished bore diameter for geometry.points (geometry.holes[i].dia overrides per hole)"}};
@@ -433,7 +434,8 @@ const char* geometry_doc(OpType t) {
         case OpType::Face: return "regions (optional; default the stock top)";
         case OpType::Contour2D: case OpType::Chamfer2D: return "regions (outer + holes) and/or closed contours";
         case OpType::Pocket2D: case OpType::Adaptive2D: return "regions (outer + island holes)";
-        case OpType::Slot: case OpType::Engrave: case OpType::Trace: return "contours (centrelines)";
+        case OpType::Slot: case OpType::Trace: return "contours (centrelines)";
+        case OpType::Engrave: return "contours (centrelines); regions (closed areas) with vcarve";
         case OpType::Bore2D: return "holes [{x, y, dia}] from cam_extract(kind=\"holes\"), or points [[x,y,z]] with `diameter`";
         case OpType::Drill: return "points [[x,y,z]]; axes [[i,j,k]] (one per point) for 5-axis holes";
         case OpType::ThreadMill: return "points [[x,y,z]]";

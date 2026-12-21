@@ -426,6 +426,10 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         if [ -f "$LIBDIR/libchudware_3dm.so" ]; then
             cp "$LIBDIR/libchudware_3dm.so" "$APPDIR/usr/lib/libchudware_3dm.so"
         fi
+        # OpenCAMLib, which the engine links for its 3D CAM toolpaths.
+        if [ -f "$LIBDIR/libocl.so" ]; then
+            cp "$LIBDIR/libocl.so" "$APPDIR/usr/lib/libocl.so"
+        fi
         echo "==> bundled libchudware.so + siblings from $LIBDIR (real engine, not demo mode)"
 
         # Advisor model package + ONNX Runtime, beside the engine that resolves them. Runs
@@ -482,6 +486,7 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         SEEDS=("$LIBCHUDWARE" "$SHAPE_WORKER")
         for s in "$APPDIR/usr/lib/libnglib.so" "$APPDIR/usr/lib/libngcore.so" \
                  "$APPDIR/usr/lib/lib3mf.so" "$APPDIR/usr/lib/libchudware_3dm.so" \
+                 "$APPDIR/usr/lib/libocl.so" \
                  "$APPDIR/usr/bin/chudware-hostd"; do
             [ -e "$s" ] && SEEDS+=("$s")
         done

@@ -700,3 +700,31 @@ a warning. Fit errors: `turn_dialect_not_lathe`, `turn_dialect_requires_lathe`,
 `post_dialect_requires_cut_head`, `post_dialect_process_mismatch`. Fit warnings:
 `post_dialect_not_cut_head`, `post_dialect_no_rotary` (4/5-axis machine, 3-axis post),
 `post_machine_no_tcp` (simultaneous 5-axis machine without TCP).
+
+## 15. Exact 3D finishing, V-carve and medial-axis entry (additive)
+
+No envelope changes shape; these are behaviour guarantees of existing operations.
+
+- `parallel3d`, `contour3d`, `radial3d`, `spiral_finish3d` and `scallop3d` place the tool by
+  exact cutter-to-triangle contact (OpenCAMLib drop-cutter; `contour3d` uses its waterline)
+  when the engine is built with it (`CHUDWARE_WITH_OCL`, the default for native builds).
+  Every cut point then touches the mesh within floating-point error and never enters it;
+  between points the path is refined until the chord stays within `tolerance`. Builds
+  without it (WASM) keep the height-field placement.
+- Tool shapes used for contact: flat (`endmill_flat`, `slot_mill`, `face_mill`), ball
+  (`endmill_ball`, with a tapered shank when `taper_angle` and `shank_diameter` are set),
+  bull nose (`endmill_bull` with `corner_radius`), and cones (`vbit`, `chamfer_mill`,
+  `spot_drill`, `center_drill` from `tip_angle`). Any other tool type
+  falls back to the height field.
+- `stock_to_leave` on these operations offsets the cutter itself, so the left skin is a
+  true offset of the surface, not a vertical lift.
+- `contour3d` loops come from the waterline of the mesh at each level, outside the solid
+  only; loops inside a closed solid are dropped.
+- `engrave` gains `extra.vcarve` (`0|1`): with a `vbit` that has `tip_angle`, it cuts the
+  closed `geometry.regions` along their medial axis, depth from the local width
+  (`r / tan(tip_angle / 2)`), capped by the bit and by `top_z - bottom_z`. Areas wider than
+  the cap are left at the cap depth with a warning; other tools are a generation refusal.
+- `adaptive2d` enters at the centre of the largest circle inscribed in the region, and
+  shrinks the entry helix to fit it (warning when it has to).
+- `cam_simulate` removes stock with the tool's profile (ball, bull nose, cone), so a ball
+  finish no longer reports gouges a flat disc would have made.

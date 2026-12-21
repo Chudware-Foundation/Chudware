@@ -211,6 +211,89 @@ target_include_directories(chudware_clipper2 PUBLIC
 set_property(TARGET chudware_clipper2 PROPERTY
   MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
+# --- Boost headers (BSL-1.0): Polygon Voronoi for the CAM medial axis, Graph for OpenCAMLib ---
+# One official release archive, SHA-256 pinned, reconstructed on every configure like the other
+# managed SDKs. Only the header tree and the licence text are extracted; nothing is compiled.
+# Primary upstream release asset digest:
+# https://api.github.com/repos/boostorg/boost/releases/tags/boost-1.93.0
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AuthenticatedArchive.cmake")
+set(CHUDWARE_BOOST_VERSION "1.93.0")
+if(NOT DEFINED BOOST_ARCHIVE_ROOT)
+  set(BOOST_ARCHIVE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/boost"
+      CACHE PATH "Where the pinned Boost release archive is cached")
+endif()
+set(_boost_tree "${CMAKE_BINARY_DIR}/authenticated-source/boost")
+chudware_authenticated_archive(
+  "https://github.com/boostorg/boost/releases/download/boost-${CHUDWARE_BOOST_VERSION}/boost-${CHUDWARE_BOOST_VERSION}-b2-nodocs.tar.xz"
+  "${BOOST_ARCHIVE_ROOT}/boost-${CHUDWARE_BOOST_VERSION}-b2-nodocs.tar.xz"
+  "1baff5ff15cf3a36b09711761b2487bab4ad8a32b752419e60ea0c99ee04320f"
+  "${_boost_tree}"
+  "boost-${CHUDWARE_BOOST_VERSION}/boost/*" "boost-${CHUDWARE_BOOST_VERSION}/LICENSE_1_0.txt")
+add_library(chudware_boost_headers INTERFACE)
+target_include_directories(chudware_boost_headers SYSTEM INTERFACE
+  "${_boost_tree}/boost-${CHUDWARE_BOOST_VERSION}")
+# Header-only use: never auto-link a compiled Boost library.
+target_compile_definitions(chudware_boost_headers INTERFACE BOOST_ALL_NO_LIB)
+
+# --- OpenCAMLib (LGPL-2.1-or-later): exact 3-axis drop-cutter and waterline for core/cam ----
+# LGPL, so it is a SHARED library only (ocl.dll / libocl.so beside libchudware), built from the
+# unmodified upstream sources of one pinned commit and replaceable by the user. Upstream's own
+# CMake is not used: it builds docs, reads its version from git and defaults the C++ library
+# OFF. core/cam/ocl_bridge.cpp is the only file that includes its headers. The WASM build has
+# no shared libraries, so it keeps the sampled height-field path. See contracts/licenses.md.
+# Primary commit: https://api.github.com/repos/aewallin/opencamlib/commits/1a450b7c3d3b669224a2a5d09aab7f319794574c
+if(EMSCRIPTEN)
+  set(_ocl_default OFF)
+else()
+  set(_ocl_default ON)
+endif()
+option(CHUDWARE_WITH_OCL "Back 3-axis CAM finishing with OpenCAMLib (shared library)" ${_ocl_default})
+if(CHUDWARE_WITH_OCL)
+  chudware_populate_pinned_git(opencamlib https://github.com/aewallin/opencamlib.git
+    1a450b7c3d3b669224a2a5d09aab7f319794574c)
+  set(_ocl_src "${opencamlib_SOURCE_DIR}/src")
+  set(_ocl_dirs geo cutters algo dropcutter common)
+  set(_ocl_sources "${_ocl_src}/ocl.cpp")
+  foreach(_d ${_ocl_dirs})
+    file(GLOB _s CONFIGURE_DEPENDS "${_ocl_src}/${_d}/*.cpp")
+    list(APPEND _ocl_sources ${_s})
+  endforeach()
+  add_library(chudware_ocl SHARED ${_ocl_sources})
+  # ocl.cpp includes the version header upstream generates from `git describe`.
+  file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/ocl")
+  file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/ocl/version_string.hpp"
+    CONTENT "#pragma once\n#define VERSION_STRING \"1a450b7c3d3b\"\n" NEWLINE_STYLE LF)
+  target_include_directories(chudware_ocl PRIVATE "${CMAKE_BINARY_DIR}/generated/ocl")
+  set(_ocl_inc "${_ocl_src}")
+  foreach(_d ${_ocl_dirs})
+    list(APPEND _ocl_inc "${_ocl_src}/${_d}")
+  endforeach()
+  target_include_directories(chudware_ocl SYSTEM PUBLIC ${_ocl_inc})
+  target_link_libraries(chudware_ocl PUBLIC chudware_boost_headers)
+  find_package(OpenMP QUIET)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(chudware_ocl PRIVATE OpenMP::OpenMP_CXX)
+  endif()
+  set_target_properties(chudware_ocl PROPERTIES
+    OUTPUT_NAME ocl
+    # C++17 like the rest of core: Boost.Graph is dropping C++14 (1.93 deprecates it).
+    CXX_STANDARD 17
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+    # An export-all DLL must not be built from /GL objects (upstream does the same).
+    INTERPROCEDURAL_OPTIMIZATION OFF
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+    # Beside libchudware and the test programs, which find it there ($ORIGIN on ELF).
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+  # Third-party code: build it as upstream wrote it, without our warning flags.
+  if(MSVC)
+    target_compile_options(chudware_ocl PRIVATE /w)
+  else()
+    target_compile_options(chudware_ocl PRIVATE -w)
+  endif()
+endif()
+
 # --- chudware_prof: in-process sampling profiler (Windows + Linux; no-op elsewhere) ----
 # Windows: periodically suspends the registered modeling thread and walks its stack lock-free
 # (RtlVirtualUnwind), symbolizing with DbgHelp at report time. Linux: a sampler thread signals
@@ -392,6 +475,8 @@ add_library(chudware_cam STATIC
   cam/op_drill.cpp
   cam/op_engrave.cpp
   cam/op_adaptive.cpp  cam/heightfield.cpp
+  cam/medial_axis.cpp               # Boost.Polygon Voronoi: V-carve depth, adaptive entry
+  cam/ocl_bridge.cpp                # OpenCAMLib drop-cutter/waterline (height field without it)
   cam/op_3d.cpp
   cam/op_cut.cpp
   cam/op_turn.cpp
@@ -409,6 +494,11 @@ add_library(chudware_cam STATIC
 target_include_directories(chudware_cam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_cam PUBLIC
   chudware_clipper2 chudware_miniz chudware_util nlohmann_json::nlohmann_json)
+target_link_libraries(chudware_cam PRIVATE chudware_boost_headers)
+if(CHUDWARE_WITH_OCL)
+  target_link_libraries(chudware_cam PRIVATE chudware_ocl)
+  target_compile_definitions(chudware_cam PRIVATE CHUDWARE_WITH_OCL)
+endif()
 # MSVC only defines M_PI et al. in <cmath> when _USE_MATH_DEFINES is set; the CAM math
 # (helix/adaptive/stock-sim) relies on them. GCC/Clang expose them by default, so this is
 # a no-op there. Target-scoped to avoid redefinition warnings in files that set it locally.
@@ -695,7 +785,8 @@ add_test(NAME spice_sweep COMMAND test_spice_sweep)
 add_executable(test_cam
   tests/test_cam.cpp
   tests/test_cam_library.cpp
-  tests/test_cam_machines.cpp)
+  tests/test_cam_machines.cpp
+  tests/test_cam_ocl.cpp)
 target_link_libraries(test_cam PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -2331,6 +2422,12 @@ if(CHUDWARE_WITH_OCCT)
   endif()
   if(CHUDWARE_WITH_LIB3MF)
     chudware_lib3mf_copy_dll(chudware)   # lib3mf.dll for the CppDynamic 3MF binding
+  endif()
+  if(CHUDWARE_WITH_OCL AND UNIX AND NOT APPLE)
+    # libocl.so (OpenCAMLib) is linked, not dlopened: wherever libchudware.so is staged,
+    # the loader finds it beside it.
+    set_property(TARGET chudware APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+    set_property(TARGET chudware APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
   endif()
 
   # --- chudware_probe: load libchudware the way the HOST will (dlopen / LoadLibrary) -
