@@ -1548,7 +1548,29 @@ void ScenarioRunner::tick(AppState& st) {
                     (res.is_object() ? (int)res.value("op_count", 0) : -1),
                     (res.is_object() ? (int)res.value("line_count", 0) : -1));
         std::fflush(stdout);
+        // CHUDWARE_CAM_MACHINE=<library machine>[:<toolhead>] puts that machine on the job and
+        // opens the Job Setup machine picker on it.
+        if (const char* want = std::getenv("CHUDWARE_CAM_MACHINE"); want && *want && !camId.empty()) {
+            const std::string spec = want;
+            const size_t colon = spec.find(':');
+            const std::string mid = spec.substr(0, colon);
+            const std::string head = colon == std::string::npos ? std::string() : spec.substr(colon + 1);
+            nlohmann::json applied; std::string e5;
+            nlohmann::json params{{"doc_id", camId}, {"kind", "machine"}, {"id", mid}};
+            if (!head.empty()) params["head"] = head;
+            const bool applyOk = st.worker.call("cam_library_apply", params, applied, e5);
+            std::printf("cam-shot: machine %s ok=%d post=%s err=%s\n", spec.c_str(), (int)applyOk,
+                        applied.is_object() ? applied.value("post_dialect", std::string()).c_str() : "",
+                        e5.c_str());
+            std::fflush(stdout);
+        }
         ui::camLoadJob(st, camId);                 // adopt like the GL-thread drain
+        if (const char* want = std::getenv("CHUDWARE_CAM_MACHINE"); want && *want) {
+            const std::string spec = want;
+            const size_t colon = spec.find(':');
+            ui::camDebugShowMachine(spec.substr(0, colon),
+                                    colon == std::string::npos ? std::string() : spec.substr(colon + 1));
+        }
         // Wave 3: drive a framed sim + adopt toolpaths synchronously so the headless capture
         // exercises the playhead path (frames -> remnant mesh -> HUD) without waiting on AsyncRpc.
         if (!camId.empty()) {
