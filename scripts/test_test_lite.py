@@ -168,6 +168,28 @@ def test_native_target_and_ctest_selection(tmp_path):
     assert lite.select(tmp_path, ['core/tests/test_parts.cpp']).native[0].tests == ['parts', 'parts_extra']
 
 
+@pytest.mark.usefixtures('linux_layout')
+def test_private_header_selects_tests_for_the_units_that_share_it(tmp_path):
+    header = 'core/doc/session_internal.h'
+    put(tmp_path, header)
+    put(tmp_path, 'core/doc/session.cpp', '#include "doc/session_internal.h"\n')
+    put(tmp_path, 'core/doc/session_io.cpp',
+        '#include "session_internal.h"\n#include "doc/formats.h"\n')
+    targets = {}
+    tests = {}
+    for name in ('session', 'formats', 'other'):
+        put(tmp_path, f'core/doc/{name}.h')
+        source = f'core/tests/test_{name}.cpp'
+        put(tmp_path, source, f'#include "doc/{name}.h"\n')
+        targets[f'test_{name}'] = [source]
+        tests[name] = f'test_{name}'
+    put(tmp_path, 'core/doc/other.cpp', '#include "doc/other.h"\n')
+    native_tree(tmp_path, 'core', targets, tests)
+    result = lite.select(tmp_path, [header])
+    assert not result.unmatched
+    assert result.native[0].tests == ['formats', 'session']
+
+
 def test_windows_suite_builds_preset_runtime_and_runs_selected_labels(tmp_path, monkeypatch):
     build = 'build/windows-occt'
     monkeypatch.setattr(lite, 'WINDOWS', True)

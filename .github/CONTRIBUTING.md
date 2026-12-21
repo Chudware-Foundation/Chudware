@@ -121,6 +121,17 @@ their product area. For every new test, assign its CTest name or pytest path
 in `scripts/test_suites.json`: CMake rejects unassigned CTest tests and
 `scripts/check.py` rejects unowned pytest files.
 
+For a focused check between suite runs, filter the document tests by source file.
+This example runs the history cases in a configured Linux OCCT tree.
+
+```bash
+cmake --build core/build-occt-linux --target test_document
+core/build-occt-linux/bin/test_document --source-file='*test_document_history.cpp'
+```
+
+Check the case count in the output. A mistyped filter can match zero cases.
+The `document` CTest and the `geom` suite still run all the document test files.
+
 By default testbox chooses the first reachable SSH host with Podman and rsync from
 the space-separated `CHUDWARE_TESTBOX_HOSTS` environment variable, or, when unset,
 from `~/.config/chudware/testbox.json`:

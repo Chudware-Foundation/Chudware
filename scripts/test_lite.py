@@ -289,14 +289,22 @@ def include_names(path: Path) -> set[str]:
 def associated_headers(root: Path, name: str) -> set[str]:
     source = root / name
     names = {source.name}
-    if source.suffix.lower() in {'.c', '.cc', '.cpp', '.cxx'}:
-        siblings = [source.with_suffix(ext) for ext in ('.h', '.hh', '.hpp', '.hxx')]
+    if source.name.endswith('_internal.h'):
+        # Tests include the public API. A private header shared by split
+        # implementations should select the same tests as its consumers.
+        units = [p for p in source.parent.glob('*.cpp') if source.name in include_names(p)]
+    elif source.suffix.lower() in {'.c', '.cc', '.cpp', '.cxx'}:
+        units = [source]
+    else:
+        return names
+    for unit in units:
+        siblings = [unit.with_suffix(ext) for ext in ('.h', '.hh', '.hpp', '.hxx')]
         headers = [header for header in siblings if header.is_file()]
         if not headers:
             # Some translation units (e.g. parts/generate.cpp) expose their API
             # through a differently named header in the same package.
-            headers = [source.parent / item for item in include_names(source)
-                       if (source.parent / item).is_file()]
+            headers = [unit.parent / item for item in include_names(unit)
+                       if (unit.parent / item).is_file()]
         names.update(header.name for header in headers)
     return names
 
