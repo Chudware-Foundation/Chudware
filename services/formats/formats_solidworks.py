@@ -363,9 +363,14 @@ def _mesh_from_face_stream(data: bytes, expected_faces: int | None = None,
     headers = _strip_headers(data)
     if budget is None:
         budget = _MeshBudget()
-    budget.add(sum(arrays[face * 4][1] for face in range(face_count)), 0)
-    verts: list[list[float]] = []
-    tris: list[tuple[int, int, int]] = []
+    vertex_count = sum(arrays[face * 4][1] for face in range(face_count))
+    budget.add(vertex_count, 0)
+    verts = np.empty((vertex_count, 3), dtype=np.float32)
+    # A strip's end is the start of the next strip, including at face boundaries.
+    # The extra slot holds the end of the last strip and any trailing empty ones.
+    starts = np.zeros(vertex_count + 1, dtype=bool)
+    starts[0] = True
+    base = 0
     # The second array of each group is SolidWorks' per-vertex NORMAL array. It is
     # deliberately NOT read (mirrors core/doc/solidworks_tessellation.cpp): on real parts it
     # is garbage — a turned spacer authored (0,0,±1) for every one of its 2208 vertices, and
@@ -378,29 +383,44 @@ def _mesh_from_face_stream(data: bytes, expected_faces: int | None = None,
         if header is None:
             raise ValueError("SolidWorks face is missing its triangle-strip table")
         strip_count = struct.unpack_from("<I", data, header + 12)[0]
-        lengths = list(struct.unpack_from(
-            f"<{strip_count}I", data, header + 16)) if strip_count else []
-        if sum(lengths) != count:
+        lengths = np.frombuffer(data, dtype="<u4", count=strip_count, offset=header + 16)
+        if lengths.sum(dtype=np.int64) != count:
             raise ValueError("SolidWorks triangle-strip lengths do not cover the face")
-        points = (np.frombuffer(data, dtype="<f4", count=count * 3, offset=offset + 16)
-                  .reshape(-1, 3).astype(np.float64) * 1000.0)
-        base = len(verts)
-        verts.extend(points.tolist())
-        cursor = 0
-        for length in lengths:
-            for j in range(max(0, length - 2)):
-                ia, ib, ic = base + cursor + j, base + cursor + j + 1, base + cursor + j + 2
-                if j & 1:
-                    ia, ib = ib, ia
-                a, b, c = points[cursor + j:cursor + j + 3]
-                if float(np.dot(np.cross(b - a, c - a), np.cross(b - a, c - a))) > 1e-20:
-                    budget.add(0, 1)
-                    tris.append((ia, ib, ic))
-            cursor += length
+        starts[base + lengths.cumsum(dtype=np.int64)] = True
+        verts[base:base + count] = np.frombuffer(
+            data, dtype="<f4", count=count * 3, offset=offset + 16).reshape(-1, 3)
+        base += count
+
+    # Bound the scratch space even for a single very long strip. The winding
+    # restarts at a strip boundary, never at a batch boundary or a degenerate.
+    tris = []
+    batch = 65536
+    origin = 0
+    for first in range(0, vertex_count - 2, batch):
+        end = min(first + batch, vertex_count - 2)
+        indices = np.arange(first, end, dtype=np.int32)
+        origins = np.maximum.accumulate(np.where(starts[first:end], indices, origin))
+        origin = int(origins[-1])
+        inside = ~(starts[first + 1:end + 1] | starts[first + 2:end + 2])
+        # Keep the original double-precision millimetre area test before rounding
+        # the stored vertices to float32 mm. Never link two adjacent strips.
+        points = verts[first:end + 2].astype(np.float64) * 1000.0
+        cross = np.cross(points[1:-1] - points[:-2], points[2:] - points[:-2])
+        keep = inside & (np.einsum("ij,ij->i", cross, cross) > 1e-20)
+        if not keep.any():
+            continue
+        i = indices[keep]
+        budget.add(0, len(i))
+        odd = (i - origins[keep]) & 1
+        triangles = np.empty((len(i), 3), dtype=np.uint32)
+        triangles[:, 0] = i + odd
+        triangles[:, 1] = i + 1 - odd
+        triangles[:, 2] = i + 2
+        tris.append(triangles)
     if not tris:
         raise ValueError("saved SolidWorks display list contains no non-degenerate triangles")
-    return MeshBody(np.asarray(verts, dtype=np.float32),
-                    np.asarray(tris, dtype=np.uint32))
+    verts *= 1000.0
+    return MeshBody(verts, tris[0] if len(tris) == 1 else np.concatenate(tris))
 
 
 def _assembly_block_ranges(data: bytes) -> list[tuple[int, int]]:
