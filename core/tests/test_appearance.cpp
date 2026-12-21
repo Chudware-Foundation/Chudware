@@ -2492,6 +2492,59 @@ TEST_CASE("cache provenance: a foreign hybrid displays immediately then replaces
     REQUIRE(doc_close(warm.at("doc_id")));
 }
 
+TEST_CASE("cache provenance: immediate detached assembly activation verifies the original display") {
+    using namespace chudware::doc;
+    const auto part = make_box_doc();
+    AppearanceFiles files(part);
+    const auto leaf = files.dir / "leaf.step+";
+    const auto path = files.dir / "assembly.step+";
+    doc_save(part, leaf.string());
+    REQUIRE(doc_close(part));
+    auto save_at = [&](double x) {
+        const std::string id = doc_new("assembly", "Placement").at("doc_id");
+        const json at = {1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        doc_apply_ops(id, -1, json::array({
+            {{"op", "asm_insert_component"}, {"source", {{"path", leaf.string()}}},
+             {"fixed", true}, {"transform", at}},
+        }), false);
+        REQUIRE(doc_save(id, path.string()).at("cache").at("written") == true);
+        REQUIRE(doc_close(id));
+        return zip_members(path);
+    };
+    const auto displaced = save_at(25.0);
+    auto original = save_at(0.0);
+    REQUIRE(original.at("cache.aicm") != displaced.at("cache.aicm"));
+    REQUIRE(stepplus_open(path.string()).doc.at("components").at(0).at("source").at("path")
+            == "leaf.step+");
+    auto component = zip_members(leaf);
+    component.erase("cache.provenance");
+    write_zip_members(leaf, component);
+    original.erase("cache.provenance");
+    for (const bool stale : {false, true}) {
+        CAPTURE(stale);
+        auto members = original;
+        if (stale) members["cache.aicm"] = displaced.at("cache.aicm");
+        write_zip_members(path, members);
+        const json opened = doc_open(path.string(), false, true);
+        const std::string id = opened.at("doc_id");
+        // The first read must not mistake rebased relative sources for an edit
+        // and restart verification against an already replaced display.
+        const json first = doc_activate(id);
+        drain_background_tasks();
+        const json result = doc_activate(id);
+        REQUIRE(opened.at("cache_hit") == true);
+        CHECK(opened.at("cache_verification_pending") == true);
+        CHECK(first.at("revision") == opened.at("revision"));
+        CHECK(result.at("revision") == opened.at("revision"));
+        CHECK_FALSE(session_dirty(id));
+        CHECK(result.at("cache_trust") == "verified");
+        CHECK(result.at("cache_verification").at("completed") == true);
+        CHECK(result.at("cache_verification").at("mismatch") == stale);
+        REQUIRE(doc_close(id));
+        CHECK(zip_members(path) == members);
+    }
+}
+
 TEST_CASE("cache provenance: foreign assembly display stays warm until its background refresh") {
     using namespace chudware::doc;
     const auto part = make_box_doc();
