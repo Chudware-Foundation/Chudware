@@ -468,6 +468,26 @@ TEST_CASE("multi-solid STEP imports as separate bodies") {
     fs::remove(step);
 }
 
+TEST_CASE("compact STEP replies count bodies and omit bulk data without changing geometry") {
+    const fs::path step = tmp("compact.step");
+    std::vector<TopoDS_Shape> bodies;
+    for (int i = 0; i < 65; ++i)
+        bodies.push_back(BRepPrimAPI_MakeBox(gp_Pnt(2 * i, 0, 0), 1, 1, 1).Shape());
+    chudware::doc::export_bodies(bodies, step.string(), "step");
+    const json r = chudware::doc::doc_import_file(step.string(), "", false, "",
+                                                   {{"compact_step", true}, {"display_quality", "draft"}});
+    CHECK(r.at("display_quality") == "draft");
+    fs::remove(step);
+    CHECK(r.at("body_count") == 65);
+    CHECK(r.at("tess").at("bodies_omitted") == 65);
+    CHECK_FALSE(r.at("tess").contains("bodies"));
+    CHECK_FALSE(r.contains("tree"));
+    CHECK_FALSE(r.contains("owner_map"));
+    CHECK(r.at("features").at(0).at("type") == "import");
+    CHECK_FALSE(r.at("features").at(0).contains("params"));
+    CHECK(r.at("volume").get<double>() == doctest::Approx(65.0));
+}
+
 // A STEP that carries construction wires beside a solid (e.g. an AutoCAD drawing exported
 // with its profile lines) must open: the free wire is reference geometry, not an empty body.
 TEST_CASE("STEP with free construction wires opens with every body") {

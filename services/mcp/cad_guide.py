@@ -1011,6 +1011,14 @@ PRESENTATION & SAVE DISCIPLINE
   Sharing edits or presenting a document never requires exclusive ownership.
   An edit refused because the user has a feature form open on that document changed
   nothing: ask them to finish or close the form, or work on another document meanwhile.
+  For large new STEP parts, import_part(display_quality="draft") builds a lighter
+  display mesh with the same exact geometry. Omit display_quality when using into.
+  A slow STEP import_part returns a job_id. Poll get_job(job_id) in the same session
+  for elapsed time, source bytes and the final result. During display meshing,
+  rebuild rows identify the body being tessellated in each active compile. For
+  more than 64 bodies, read body_count instead of tess.bodies. After connection loss,
+  not_dispatched means the request never started. Otherwise it may already have
+  applied. Check list_parts() and verify the target before retrying.
   Relative import_part/save_part/export_part paths (e.g. "parts/redesign/base.step+") use
   the selected workspace: request-scoped CHUDWARE_PROJECT_DIR, then CHUDWARE_FS_ROOT, independent of
   worker cwd or continuation. A selected nested workspace is not widened to a parent

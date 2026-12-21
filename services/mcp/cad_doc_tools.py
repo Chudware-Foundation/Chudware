@@ -10943,10 +10943,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     @result_contract("Job completion does not imply operation success; inspect the nested result.")
     def get_job(job_id: str) -> str:
-        """Poll a background job started by run_cfd_flow/run_fea_*(background=True).
+        """Poll a background job including a long STEP import_part or simulation.
 
         Returns {status: "running"|"done"|"error", elapsed_s}; when done, the solve `result`
         is included. A document edit job still running after 5 min sets overdue:true.
+        A running STEP import reports progress.source_bytes and rebuild rows for active
+        compiles, including body_index and body_key during display tessellation.
         A running add_features/simplify_part job reports rebuild: the engine's live position
         in each rebuild in flight (feature_index of feature_count, feature id/type/name,
         feature_elapsed_s on that feature and compile_elapsed_s).
@@ -10996,7 +10998,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     "behind it. Tell the user which edit is stuck (restarting Chudware ends "
                     "it); meanwhile work on another document, e.g. import_part(copy=True) of "
                     "the last saved file.")
-        if snap["status"] == "running" and snap["kind"] in _DOC_REBUILD_JOBS:
+        if snap["status"] == "running" and (snap["kind"] in _DOC_REBUILD_JOBS
+                                             or snap["kind"] == "import_part"):
             rebuild = _rebuild_progress()
             if rebuild is not None:
                 out["rebuild"] = rebuild

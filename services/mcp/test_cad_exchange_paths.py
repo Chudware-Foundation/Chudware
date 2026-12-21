@@ -907,3 +907,81 @@ def test_export_flat_dxf_takes_the_format_from_the_file_name(exchange, tmp_path,
     tools, calls = exchange
     json.loads(tools["export_flat_dxf"](path=str(tmp_path / "flat.pdf"), doc_id="doc-live"))
     assert [p["format"] for m, p in calls if m == "export_flat_dxf"] == ["pdf"]
+
+
+@pytest.mark.parametrize("outcome,method,expected", [
+    ("not_dispatched", "connect", "did not start"),
+    ("unknown", "import_file", "may have applied"),
+])
+def test_step_connection_loss_is_actionable_without_replay(
+        exchange, tmp_path, monkeypatch, outcome, method, expected):
+    tools, _ = exchange
+    source = tmp_path / "assembly.STP"
+    source.write_bytes(b"test")
+    attempts = []
+
+    def lost(name, params):
+        attempts.append(name)
+        raise M.CoreError("connection reset", code="engine_connection_lost",
+                          detail={"outcome": outcome, "method": method, "retryable": False})
+
+    monkeypatch.setattr(M.cb, "call", lost)
+    result = json.loads(tools["import_part"](str(source), into="doc-existing"))
+    assert attempts == ["import_file"]
+    assert not result["ok"] and result["code"] == "engine_connection_lost"
+    assert expected in result["error"]
+    detail = result["detail"]
+    assert detail["outcome"] == outcome and detail["method"] == method
+    assert not detail["retryable"] and "list_parts()" in detail["hint"]
+    assert detail["source_bytes"] == 4 and detail["into"] == "doc-existing"
+
+
+def test_slow_step_handoff_polls_the_original_import(exchange, tmp_path, monkeypatch):
+    from threading import Event
+    from services.mcp.test_mcp_edit_semantics import _call
+
+    tools, _ = exchange
+    source = tmp_path / "assembly.step"
+    source.write_bytes(b"test")
+    finish = Event()
+    calls = []
+
+    def slow(name, params):
+        if name == "prof_compile_progress":
+            return {"compiles": [{"body_index": 4, "body_key": "f1#3"}]}
+        assert params["compact_step"] is True
+        calls.append(name)
+        assert finish.wait(10)
+        return {"doc_id": "doc-target", "tree": {"features": [
+            {"id": "f1", "params": {"embedded_brep": "large"}}]}}
+
+    solve = M._solve_sync_or_handoff
+    monkeypatch.setattr(M, "_solve_sync_or_handoff",
+                        lambda *a, **kw: solve(*a, budget_s=1, **kw))
+    monkeypatch.setattr(M.cb, "call", slow)
+    try:
+        out = json.loads(tools["import_part"](str(source), into="doc-target"))
+        assert out["status"] == "running" and "doc_id" not in out
+        poll = _call("get_job", {"job_id": out["job_id"]})
+        assert poll["progress"] == {"phase": "import_file", "source_bytes": 4}
+        assert poll["rebuild"][0]["body_index"] == 4
+    finally:
+        finish.set()
+    done = _call("wait_job", {"job_id": out["job_id"], "timeout_s": 5})
+    assert done["status"] == "done" and done["result"]["ok"], done
+    assert done["result"]["features"] == [{"id": "f1"}]
+    assert calls == ["import_file"]
+
+
+def test_step_display_quality_is_scoped_to_new_step_document(exchange, tmp_path):
+    tools, calls = exchange
+    source = tmp_path / "assembly.step"
+    source.write_bytes(b"test")
+    for args in ({"display_quality": "draft", "into": "doc-existing"},
+                 {"display_quality": "invalid"}):
+        result = json.loads(tools["import_part"](str(source), **args))
+        assert not result["ok"] and "display_quality" in result["error"]
+    assert not calls
+    result = json.loads(tools["import_part"](str(source), display_quality="draft"))
+    assert result["ok"]
+    assert calls[0][1]["display_quality"] == "draft"
