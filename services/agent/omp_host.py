@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable, Mapping, Reversible, Sequence
 from dataclasses import dataclass, field
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 from services import file_lock
 from services.reentry import install_dir
@@ -424,6 +424,20 @@ _SESSION_SHAPES = {
 _MAX_MODEL_HINTS = 6
 
 
+
+
+class _SessionState(dict):
+    """Preserve the wire snapshot while supporting SDK settlement and session identity."""
+
+    @property
+    def is_settled(self) -> bool:
+        # The SDK snapshots its event counter before calling get_state. Keep
+        # that race-free wait and never treat a truthy string as completion.
+        return self.get("isSettled") is True
+
+    @property
+    def session_id(self) -> str:
+        return self["sessionId"]
 
 
 def _model_catalog(client: Any) -> list[Any]:
@@ -3405,7 +3419,7 @@ class OmpSessionHost:
         if self._client_factory is not None:
             return self._client_factory
         try:
-            from omp_rpc import ConfiguredThinkingLevel, Effort, RpcClient  # type: ignore
+            from omp_rpc import RpcClient  # type: ignore
         except ImportError as exc:
             raise RuntimeError(
                 "Agent service RPC support is unavailable; install the managed "
@@ -3413,22 +3427,21 @@ class OmpSessionHost:
             ) from exc
 
         class SessionClient(RpcClient):
-            # OMP can advertise new efforts before the pinned SDK supports them.
-            # Adapt only typed capability lists, including wait_for_settled's
-            # internal get_state. Keep raw discovery and actual selections exact.
-            def _command(self, command, params, *, timeout=None):
-                data = super()._command(command, params, timeout=timeout)
-                if command not in {"set_model", "get_state"} or not isinstance(data, dict):
-                    return data
-                model = data if command == "set_model" else data.get("model")
-                thinking = model.get("thinking") if isinstance(model, dict) else None
-                for obj, key, choices in (
-                    (thinking, "efforts", get_args(Effort)),
-                    (data, "thinkingLevels", get_args(ConfiguredThinkingLevel)),
-                ):
-                    if isinstance(obj, dict) and isinstance(obj.get(key), list):
-                        obj[key] = [v for v in obj[key] if not isinstance(v, str) or v in choices]
-                return data
+            # The runtime updates independently of the typed SDK. Keep model
+            # metadata opaque here, just as we do for get_available_models.
+            def set_model(self, provider, model_id, *, thinking_level=None, role=None):
+                args = {"provider": provider, "modelId": model_id}
+                if thinking_level is not None:
+                    args["thinkingLevel"] = thinking_level
+                if role is not None:
+                    args["role"] = role
+                model = self.request_raw("set_model", **args)
+                if model.get("provider") != provider or model.get("id") != model_id:
+                    raise RuntimeError("Agent service did not confirm the requested model")
+                return model
+
+            def get_state(self):
+                return _SessionState(self.request_raw("get_state"))
 
         return SessionClient
 

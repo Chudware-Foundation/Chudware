@@ -2536,35 +2536,32 @@ def test_runtime_oauth_model_id_survives_role_settings_and_turn(mode, monkeypatc
     host.shutdown()
 
 
-def test_new_effort_metadata_survives_model_selection_and_settlement(monkeypatch):
+def test_future_model_and_state_fields_survive_selection_and_settlement(monkeypatch):
     rpc = pytest.importorskip("omp_rpc")
     client = OmpSessionHost()._rpc_factory()()
-    model = {
-        "provider": "example", "id": "new", "name": "New", "api": "example",
-        "baseUrl": "", "reasoning": True, "input": ["text"],
-        "cost": dict(input=0, output=0, cacheRead=0, cacheWrite=0),
-        "contextWindow": 10000, "maxTokens": 1000,
-        "thinking": {"mode": "effort", "efforts": ["high", "future"]},
-    }
+    model = {"provider": "example", "id": "new", "cost": None,
+             "thinking": {"mode": "future", "efforts": ["high", "future"]},
+             "newFeature": {"options": [1, 2]}}
+    state = {"sessionId": "s", "model": model, "isSettled": True,
+             "thinkingLevel": "future", "thinkingLevels": ["auto", "future"],
+             "newState": {"enabled": True}}
     calls = []
 
-    def reply(self, command, params, **kwargs):
+    def reply(self, command, **params):
         calls.append((command, params))
-        if command == "set_model":
-            return json.loads(json.dumps(model))
-        assert command == "get_state"
-        return {"sessionId": "s", "model": json.loads(json.dumps(model)), "isSettled": True,
-                "thinkingLevel": "high", "thinkingLevels": ["auto", "high", "future"]}
+        return model if command == "set_model" else state
 
-    monkeypatch.setattr(rpc.RpcClient, "_command", reply)
-    assert client.set_model("example", "new").id == "new"
-    state = client.get_state()
-    assert state.model.thinking.efforts == ("high",)
-    assert state.thinking_levels == ("auto", "high")
-    assert state.thinking_level == "high"
+    monkeypatch.setattr(rpc.RpcClient, "request_raw", reply)
+    assert client.set_model("example", "new", thinking_level="future") == model
+    assert omp_host_module._safe_client_state(client) == state
     client.wait_for_settled(timeout=1)
-    assert calls == [("set_model", {"provider": "example", "modelId": "new"}),
+    assert calls == [("set_model", {"provider": "example", "modelId": "new",
+                                    "thinkingLevel": "future"}),
                      ("get_state", {}), ("get_state", {})]
+    state["isSettled"] = "false"
+    assert not client.get_state().is_settled
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        client.set_model("example", "other")
 
 
 def test_set_model_refusal_names_the_signed_out_provider_or_the_catalog():
