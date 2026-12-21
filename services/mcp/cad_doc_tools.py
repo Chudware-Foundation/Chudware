@@ -3080,6 +3080,10 @@ def _normalize_asm_mate_ops(ops: Any, doc_id: Optional[str], notes: list) -> Any
                 notes.append(
                     f"asm_add_mate ${index}: put {sorted(body)} into the `mate` object. "
                     "The op reads only op.mate.")
+        if not adding and isinstance(fixed.get("value"), dict) and any(
+                key in fixed["value"] for key in ("axis", "reference_axis", "axis_point")):
+            fixed.setdefault("axis_frame", "world")
+            notes.append(f"asm_edit_mate ${index}: read the pin in {fixed['axis_frame']} coordinates.")
         mate = fixed.get("mate") if adding else fixed
         if adding and isinstance(mate, dict) and _is_num(mate.get("value")):
             # asm_mate's `value` is a number; the stored mate value is a dimension object.

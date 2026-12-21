@@ -1026,6 +1026,8 @@ def _motion_digest(out: dict, reason: str) -> dict:
         row.update({"converged": fr.get("converged"), "max_residual": fr.get("max_residual"),
                     "interference": fr.get("interference"),
                     "interference_complete": fr.get("interference_complete"),
+                    "overlap": fr.get("overlap"),
+                    "below_min_clearance": fr.get("below_min_clearance"),
                     "collisions": _count(fr.get("collision_detail") or fr.get("collisions")),
                     "pair_failures": _count(fr.get("pair_failures")),
                     "geometry_failures": _count(fr.get("geometry_failures"))})
@@ -1300,8 +1302,8 @@ def simulate_motion(mate_id: Optional[str] = None, start: Optional[float] = None
     Frame tolerance is the solver's convergence threshold for THAT frame:
     1e-9 x max(1, L/100 mm), capped at 1e-6, where L is the largest coordinate
     magnitude the solve touches (component positions and mate points). It changes
-    between frames as parts move away from or toward the origin (1.565e-9 = L of
-    156.5 mm). A frame is converged when every mate's residual (mm for position rows,
+    between frames as parts move. An angle sweep that misses by a residual
+    <= 1e-7 retries with base 1e-7, still capped at 1e-6. A frame is converged when every mate's residual (mm for position rows,
     radians for angle rows) is <= that frame's tolerance and pose_check passes, so a
     residual of 1.54e-9 against 1.55e-9 is converged; max_residual is the largest one.
     Frame residual_dof is the motion left free with every driven angle held; dof adds
@@ -1313,6 +1315,9 @@ def simulate_motion(mate_id: Optional[str] = None, start: Optional[float] = None
     so a zero-volume entry can still violate clearance. A pair's reused=true and
     pairs_reused count indicate cached results at an unchanged relative pose;
     pairs_checked includes these classified pairs, not just newly computed ones.
+    Frame overlap and below_min_clearance distinguish solid collisions from
+    clearance violations. Read first_overlap_step and first_clearance_violation_step
+    in interference for each kind. first_collision_step includes either kind.
     Frame interference is true for known hits, false for a complete clear check,
     or null when unchecked/incomplete without a known hit. Known hits survive an
     incomplete check. interference_complete, pair_failures and geometry_failures
@@ -2462,6 +2467,8 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                     {"value":0, "axis":[0,1,0], "axis_point":[x,y,z]};
                     axis and axis_point are in WORLD coordinates; they are stored in
                     component a's local frame so the joint survives save/reopen.
+                    asm_edit_mate also takes world coordinates by default. Set
+                    axis_frame:"local" on the edit op to reuse stored coordinates.
                     If a face normal lies along the pin, the authored body orientation
                     defines zero angle (no concentric mate or rear bore is needed).
         solve     : re-solve the mate network immediately (default) and report status.
