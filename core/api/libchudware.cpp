@@ -3126,9 +3126,19 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                     ? params["search_radius_mm"].get<double>() : 5.0),
                             out_json, 0);
             }
-            if (m == "doc_bbox")
-                return emit(chudware::doc::doc_bbox(params.value("doc_id", std::string())),
+            if (m == "doc_bbox") {
+                int body_id = 0;
+                if (params.contains("body_id")) {
+                    const json& id = params["body_id"];
+                    if (!id.is_number_integer() || id.get<double>() < 1 ||
+                        id.get<double>() > (std::numeric_limits<int>::max)())
+                        throw chudware::doc::OpError("invalid_op",
+                            "doc_bbox: body_id must be a positive integer");
+                    body_id = id.get<int>();
+                }
+                return emit(chudware::doc::doc_bbox(params.value("doc_id", std::string()), body_id),
                             out_json, 0);
+            }
             if (m == "eval_check")
                 return emit(chudware::doc::doc_eval_check(
                                 params.value("doc_id", std::string()),

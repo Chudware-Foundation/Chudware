@@ -1,0 +1,94 @@
+"""Exercise the shared simulation formatter through the actual worker registry."""
+
+import pytest
+
+from services.deliverables.worker_rpc import WORKER_METHODS
+
+
+def report(kind, result, **params):
+    setup = params.pop("study", {})
+    payload = {"study": {"type": kind, "name": "Bench <A>", **setup}, "result": result, **params}
+    return WORKER_METHODS["deliverables_simulation_report"](payload, lambda _: None)
+
+
+def test_contact_proxy_and_geometry_based_contact_report_their_own_setup():
+    setup = {"fixtures": ["Face123"], "material": "Alloy ABC"}
+    proxy = report("contact", {"applied_load_n": 20, "base_reaction_n": 20}, study=setup)["html"]
+    assert "two-block proxy" in proxy and "Face123" not in proxy and "Alloy ABC" not in proxy
+    actual = report("fea_contact", {"contact": {"active_pairs": 24}}, study=setup)["html"]
+    assert "two-block proxy" not in actual and "Face123" in actual and "Alloy ABC" in actual
+
+
+def test_static_report_records_scope_units_probes_and_setup():
+    summary = {"max_von_mises_mpa": 32, "max_von_mises_raw_mpa": 71, "min_fos": 15,
+               "summary_nodes_excluded": 3, "max_disp_mm": 0.000428}
+    result = {"summary": summary, "n_elems": 804, "hot_spots": [
+        {"node": 100, "location_mm": [0, 1, 2], "von_mises_mpa": 71, "included_in_summary": False}],
+        "solver_notes": ["Mesh <warning>"], "vtu_path": "/private/model.vtu"}
+    study = {"material": "7075", "fixtures": [{"face": "Face4"}],
+             "loads": [{"type": "pressure", "magnitude": 12.3, "faces": ["F1"]},
+                       {"type": "force", "vec": [0, 0, -850], "thermal_kind": 0}],
+             "flow": {"speed": 25}, "adv": {"therm_k": 52}, "criterion": 0}
+    out = report("fea_static", result, study=study, probes=[{"Probe": "P-1", "Stress (MPa)": 20.5}],
+                 plots=[{"title": "Surface samples", "x_label": "Probe", "y_label": "Stress (MPa)",
+                         "x": [1, 2], "y": [20.5, 3]}])
+    assert out["ok"]
+    html = out["html"]
+    for expected in ("Bench &lt;A&gt;", "Mesh &lt;warning&gt;", "Peak von Mises stress (MPa)",
+                     "two element rings", "71", "15+", "0.000428", "804", "7075", "Face4",
+                     "Pressure (MPa)", "F1", "Force [X, Y, Z] (N)", "0, 0, -850", "P-1", "20.5",
+                     "Surface samples", "Nodal peaks", "<svg", "@media print"):
+        assert expected in html
+    for unexpected in ("speed", "thermal_kind", "Conductivity", "/private", "<script"):
+        assert unexpected not in html
+
+
+@pytest.mark.parametrize(("kind", "result", "expected"), [
+    ("fea_thermal_transient", {"frames": [{"t_s": 0, "temperature": [20, 15]},
+                                          {"t_s": 1, "temperature": [25, 34]}]}, "Temperature history"),
+    ("thermal_fea", {"frames": [{"t_s": 0, "max_temp_c": 20}]}, "Temperature history"),
+    ("modal", {"freqs_hz": [22, 89, 91]}, "Natural frequencies"),
+    ("buckling", {"modes": [{"load_factor": 5}, {"load_factor": 7}]}, "Buckling modes"),
+    ("static", {"adapt": {"passes": [{"pass": 1, "max_von_mises_mpa": 21}]}}, "Stress by mesh pass"),
+    ("freq_response", {"harmonic": {"sweep_hz": [4, 5], "accel_g": [7, 8]}}, "Harmonic response"),
+    ("flow", {"drag_trace": [2, 4, 3], "drag_stride": 2}, "Drag (N)"),
+    ("motion", {"driver_samples": [1, 2], "driver_unit": "mm"}, "Position (mm)"),
+    ("topology", {"history": {"iteration": [1, 2], "volume_fraction": [.6, .4]}}, "Optimization history"),
+    ("electromagnetics", {"freq_ghz": [1, 2], "s21_db": [-3, -1]}, "Waveguide response"),
+    ("hydraulic_circuit", {"time_s": [0, .1], "nodes": {"A": {"pressure_bar": [1, 2]}}}, "Node A"),
+])
+def test_solver_charts(kind, result, expected):
+    html = report(kind, result)["html"]
+    assert expected in html and "<svg" in html and "<polyline" in html
+
+
+def test_no_fixture_mask_claim_when_no_nodes_excluded():
+    env = report("static", {"summary": {"max_von_mises_raw_mpa": 77, "summary_nodes_excluded": 0}})
+    assert "excludes two element rings" not in env["html"]
+
+
+def test_report_escapes_untrusted_labels():
+    out = report("static", {"summary": {"<script>": "a&b"}},
+                 probes=[{"<script>": "x"}],
+                 plots=[dict(title='"><script>', x_label="x", y_label="y", x=[0], y=[1])])
+    assert "<script>" not in out["html"]
+    assert "&lt;script&gt;" in out["html"]
+
+
+def test_thermal_load_is_not_a_mechanical_load():
+    html = report("fea_thermal", {"summary": {"max_temp_c": 70}},
+                  study={"loads": [{"type": "force", "thermal_kind": 1, "h_w_m2k": 12,
+                                    "vec": [0, 0, 400], "t_amb_c": 23}]})["html"]
+    assert "Convection (W/m²·K)" in html and "400" not in html
+
+
+@pytest.mark.parametrize("result", [{}, {"ok": False}, {"diverged": True}, {"converged": False}])
+def test_invalid_or_failed_result_is_refused(result):
+    assert not report("flow", result)["ok"]
+
+
+@pytest.mark.parametrize("values", [[], [1, 2], [float("nan")], [None]])
+def test_invalid_sample_arrays(values):
+    assert not report("modal", {"n_nodes": 100}, plots=[
+        dict(title="Probe", x_label="x", y_label="y", x=[1], y=values)])["ok"]
+

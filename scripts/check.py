@@ -36,6 +36,9 @@ Gates:
                             (services/installer/tools.lock.json) or a listed gap (AGENTS.md "Releases").
   - ui_shared_audit       : frozen UI vocabulary, icons and font assets agree with their manifest.
   - pytest_suite_audit    : every Python test file belongs to a named suite.
+  - build_audit           : nothing makes every build miss the compiler cache (date macros,
+                            per-build values in compile flags), and releases still build
+                            Release with LTO (docs/dev/fast-builds.md).
 
 No tests run here. Run suites isolated with scripts/testbox.py, e.g.:
     scripts/testbox.py --suite agent
@@ -86,6 +89,7 @@ GATES = [
     ("portable_paths_audit (tracked paths check out on Windows/macOS)", ["scripts/portable_paths_audit.py"]),
     ("ui_shared_audit (shared UI manifest and assets)", ["scripts/verify-ui-shared.py"]),
     ("pytest_suite_audit (Python test ownership)", audit_test_suites),
+    ("build_audit (cache-safe builds, optimized releases)", ["scripts/build_audit.py"]),
 ]
 
 

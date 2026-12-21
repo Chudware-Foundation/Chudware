@@ -483,9 +483,9 @@ nlohmann::json doc_fit_cylinder_axis(const std::string& doc_id, int body_id,
                                      const std::array<double, 3>& near_pt,
                                      double search_radius_mm);
 
-// doc_bbox: precise world AABB of the whole document. Returns {min[3], max[3], size[3],
-// center[3]} in mm. Throws OpError on no bodies / an empty box.
-nlohmann::json doc_bbox(const std::string& doc_id);
+// Precise world AABB in mm. Zero selects the document. Positive body IDs follow
+// doc_query's surviving body order and are echoed alongside min, max, size and center.
+nlohmann::json doc_bbox(const std::string& doc_id, int body_id = 0);
 
 // Evaluate — geometry-validity report of the active body (port of evaluate.py::check via
 // worker.py::_eval_check). Runs BRepCheck_Analyzer + free-edge / tiny-edge / sliver-face

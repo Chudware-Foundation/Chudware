@@ -175,6 +175,8 @@ class HostToolBinding:
                     # Command tools also display this result. Eval consumes its raw fields.
                     compact_interface=self.name == "interface_check" and not _eval_bridged(tool_call_id),
                     compact_measurement=self.name == "measure_between" and direct,
+                    geometry_page=self.name == "query_geometry" and direct,
+                    compact_render=self.name == "render_part" and direct,
                     overlap_args=params if self.name == "check_interference" and direct else None,
                     max_bytes=max(_RESULT_MIN_BYTES, _RESULT_TEXT_BYTES - prefix_bytes),
                     spill=lambda value: _spill_full_result(self, value),
@@ -242,6 +244,30 @@ _TRAILING_NOTE_CHARS = 2000
 _SPILL_KEEP = 100
 
 
+def _render_for_model(value: dict[str, Any]) -> dict[str, Any]:
+    """Keep the single-colour legend in chat and the per-face table in details."""
+    caption = value.get("caption")
+    if not isinstance(caption, str) or value.get("ok") is False:
+        return value
+    before, marker, tail = caption.rpartition(" [palette_json=")
+    if not marker or "Emphasis uses " not in before:
+        return value
+    try:
+        palette, end = json.JSONDecoder().raw_decode(tail)
+    except (ValueError, RecursionError):
+        return value
+    if (not isinstance(palette, dict) or palette.get("mode") != "emphasis"
+            or tail[end:end + 1] != "]"):
+        return value
+    entries = palette.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return value
+    if not all(isinstance(row, dict) and row.get("role") == "emphasis"
+               and row.get("rgb") and row["rgb"] == entries[0]["rgb"] for row in entries):
+        return value
+    return dict(value, caption=before + tail[end + 1:])
+
+
 def _measurement_for_model(value: Any) -> Any:
     """Keep numeric evidence and references, omit the viewer's sampled outlines."""
     if not isinstance(value, dict) or value.get("ok") is not True:
@@ -291,7 +317,9 @@ def host_tool_result(
     result: Any,
     *,
     compact_measurement: bool = False,
+    compact_render: bool = False,
     compact_interface: bool = False,
+    geometry_page: bool = False,
     overlap_args: Mapping[str, Any] | None = None,
     max_bytes: int = _RESULT_TEXT_BYTES,
     spill: Callable[[Any], str | None] | None = None,
@@ -348,7 +376,8 @@ def host_tool_result(
                 text = result
         if _fits(text, max_bytes):
             return {"content": [{"type": "text", "text": text}], "details": safe}
-        return _bounded_result(safe, [trailing.strip()], [], max_bytes, spill, compact_interface=compact_interface)
+        return _bounded_result(safe, [trailing.strip()], [], max_bytes, spill,
+                               compact_interface=compact_interface, geometry_page=geometry_page)
     safe = _json_safe(result)
     shaped = image_result(safe)
     if shaped is not None:
@@ -364,14 +393,15 @@ def host_tool_result(
     if shaped is not None and notes:
         shaped["image_notes"] = notes
         notes = []
-    visible = for_model(safe)
+    visible = _render_for_model(safe) if compact_render and shaped is not None else for_model(safe)
     text = "\n".join((model_json(visible), *notes))
     if _fits(text, max_bytes):
         return {"content": [{"type": "text", "text": text}, *images], "details": safe}
     if (isinstance(safe, dict) and isinstance(safe.get("preview_sheet"), dict)
             and isinstance(safe.get("results"), list) and safe.get("images")):
         return _bounded_part_search(safe, max_bytes, spill)
-    return _bounded_result(safe, notes, images, max_bytes, spill, compact_interface=compact_interface)
+    return _bounded_result(safe, notes, images, max_bytes, spill,
+                           compact_interface=compact_interface, geometry_page=geometry_page)
 
 
 def _bounded_part_search(
@@ -500,6 +530,7 @@ def _bounded_result(
     spill: Callable[[Any], str | None] | None,
     *,
     compact_interface: bool = False,
+    geometry_page: bool = False,
 ) -> dict[str, Any]:
     """Shorten an over-budget result, preserving plain text as text.
 
@@ -514,6 +545,15 @@ def _bounded_result(
     command and Eval's ``tool.<name>()`` forward ``details`` as the result value, not
     arbitrary envelope metadata.
     """
+    geometry_page = (geometry_page and isinstance(value, dict) and value.get("ok") is True
+                     and isinstance(value.get("matches"), list)
+                     and isinstance(value.get("offset"), int) and "next_offset" in value)
+    if geometry_page:
+        # Nested face descriptors often fit as a whole page without indentation.
+        compact = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        text = "\n".join([compact, *(note for note in notes if note)])
+        if _fits(text, max_bytes):
+            return {"content": [{"type": "text", "text": text}, *images], "details": value}
     full_bytes = len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"))
     path: str | None = None
     if spill is not None:
@@ -558,6 +598,19 @@ def _bounded_result(
     )
     for _round in range(_SHORTEN_ROUNDS):
         body = _with_truncation_marker(holder[0], shortened, full_bytes, max_bytes, path, original_type)
+        if geometry_page and "$.matches" in shortened:
+            # The original cursor would jump over the hidden suffix, even on the last page.
+            shown = len(body["matches"])
+            body["next_offset"] = body["offset"] + shown
+            if "of_face" in (body.get("query") or {}):  # boundary queries count page rows
+                body["count"] = shown
+            if isinstance(body.get("ambiguous_sids"), dict):
+                visible_sids = {m.get("sid") for m in body["matches"] if isinstance(m, dict)}
+                body["ambiguous_sids"] = {sid: n for sid, n in body["ambiguous_sids"].items()
+                                          if sid in visible_sids}
+            body[_TRUNCATED_KEY]["note"] += (
+                " next_offset continues after visible matches. A saved page has its own next_offset."
+            )
         if summary is not None:
             marker = body[_TRUNCATED_KEY]
             marker["omitted"] = {key: len(value[key]) for key in ("components", "pairs", "findings")

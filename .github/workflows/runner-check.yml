@@ -1,0 +1,90 @@
+# Check the self-hosted release and gate machines in a few minutes, before a tag
+# commits them to a multi-hour release. Each job lands where the real one would
+# (same labels and variables, the Linux job in the release's fedora:44 container),
+# so a stale job-started hook, an offline runner, a full disk or a lost compiler
+# cache shows up here instead of hours into a release.
+name: runner-check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-release:
+    name: Linux release machine
+    runs-on: [self-hosted, chudware-linux]
+    container:
+      image: fedora:44
+      options: --init --shm-size=4g --privileged
+    timeout-minutes: 15
+    steps:
+      - name: Report the machine and its compiler cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          dnf -y -q install ccache procps-ng > /dev/null
+          echo "CPUs: $(nproc)"
+          free -g | sed -n 1,2p
+          df -h "${RUNNER_TEMP}" | tail -1
+          export CCACHE_DIR="${RUNNER_TOOL_CACHE}/chudware-linux-release/ccache"
+          export CCACHE_MAXSIZE=12G
+          if [ ! -d "$CCACHE_DIR" ]; then
+            echo "Creating Linux release cache at $CCACHE_DIR"
+            mkdir -p "$CCACHE_DIR"
+          else
+            echo "Found Linux release cache at $CCACHE_DIR"
+          fi
+          probe=$(mktemp "$CCACHE_DIR/.write-test.XXXXXX")
+          rm -f "$probe"
+          ccache --show-stats
+          if ccache --print-stats | grep -E '^files_in_cache[[:space:]]+0$' > /dev/null; then
+            echo "::warning::empty Linux compiler cache: the next release compiles from scratch"
+          fi
+          free_gb=$(df -BG --output=avail "${RUNNER_TEMP}" | tail -1 | tr -dc 0-9)
+          [ "${free_gb}" -ge 40 ] || { echo "::error::${free_gb} GB free; a Linux release needs about 40 GB"; exit 1; }
+
+  windows-release:
+    name: Windows release machine
+    runs-on: ${{ fromJSON(format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
+    timeout-minutes: 15
+    steps:
+      - name: Report the machine and its compiler cache
+        shell: pwsh
+        run: |
+          Write-Output "Runner: $env:RUNNER_NAME, CPUs: $env:NUMBER_OF_PROCESSORS"
+          $memory = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+          Write-Output "Memory: ${memory} GB"
+          $free = [math]::Round((Get-PSDrive (Split-Path -Qualifier $env:RUNNER_TEMP).TrimEnd(':')).Free / 1GB, 1)
+          Write-Output "${free} GB free"
+          $cache = Join-Path $env:LOCALAPPDATA 'Chudware-CI\ccache'
+          if (Test-Path -LiteralPath $cache) {
+            $size = (Get-ChildItem -LiteralPath $cache -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            Write-Output ("Compiler cache: {0} ({1:N1} GB)" -f $cache, ($size / 1GB))
+          } else {
+            Write-Output "::warning::no compiler cache at ${cache}: the next build here compiles from scratch"
+          }
+          if ($free -lt 25) { throw "This machine needs 25 GB free for a build; it has ${free} GB." }
+
+  windows-gate:
+    name: Windows gate machine
+    runs-on: ${{ fromJSON(format('["self-hosted", "{0}"]', vars.WINDOWS_GATE_RUNNER_LABEL || 'chudware-windows-gate')) }}
+    timeout-minutes: 15
+    steps:
+      - name: Report the machine and its compiler cache
+        shell: pwsh
+        run: |
+          Write-Output "Runner: $env:RUNNER_NAME, CPUs: $env:NUMBER_OF_PROCESSORS"
+          $memory = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+          Write-Output "Memory: ${memory} GB"
+          $free = [math]::Round((Get-PSDrive (Split-Path -Qualifier $env:RUNNER_TEMP).TrimEnd(':')).Free / 1GB, 1)
+          Write-Output "${free} GB free"
+          $cache = Join-Path $env:LOCALAPPDATA 'Chudware-CI\ccache'
+          if (Test-Path -LiteralPath $cache) {
+            $size = (Get-ChildItem -LiteralPath $cache -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            Write-Output ("Compiler cache: {0} ({1:N1} GB)" -f $cache, ($size / 1GB))
+          } else {
+            Write-Output "::warning::no compiler cache at ${cache}: the next build here compiles from scratch"
+          }
+          if ($free -lt 25) { throw "This machine needs 25 GB free for a build; it has ${free} GB." }

@@ -1,6 +1,7 @@
 """Simulation EVIDENCE tools — the release packet and the independent-solver cross-check.
 
-Three tools, all about the same problem: a solved number is not a released number.
+  sim_probe(...)            samples the solver curves used in printed reports.
+  sim_report(...)           writes a printable review of one completed study.
 
   sim_evidence_packet(...)  writes one self-contained directory per case (inputs, result,
                             convergence table, hashes, provenance, annotated render) and
@@ -863,8 +864,128 @@ def _fmt(v: float) -> str:
     return plain if plain and float(plain) == float(text) else text
 
 
+def _report_inputs(study, study_result, doc_id):
+    from .cad_common import _doc, cb
+    from services.deliverables.simulation_report import validate_result
+
+    if isinstance(study, str):
+        rows = cb.call("sim_study_list", {"doc_id": _doc(doc_id)}).get("studies", [])
+        matches = [r for r in rows if study and study in (r.get("id"), r.get("name"))]
+        if len(matches) != 1:
+            raise ValueError("Identify exactly one stored study by id or name.")
+        study = matches[0]
+    setup = dict(require_mapping(study, "study", "a simulation setup with a type"))
+    stored = setup.pop("results", None) or setup.pop("result", None)
+    if study_result is None:
+        if setup.get("stale"):
+            raise ValueError("Re-run the study before reporting changed settings.")
+        if setup.get("type") == "topology" and setup.get("runs"):
+            run = setup["runs"][-1]
+            # Use the run snapshot, never today's editor settings for yesterday's solve.
+            setup = {key: setup.get(key) for key in ("id", "name", "type")}
+            setup["settings"] = run.get("settings", {})
+            stored = run.get("result")
+        if isinstance(stored, dict):
+            study_result = {key: setup[key] for key in ("n_dof", "n_elems", "n_nodes", "solver_notes",
+                                                        "warnings", "hot_spots", "adapt") if key in setup}
+            if not stored:
+                raise ValueError("The study has no saved results.")
+            study_result.update(stored)
+    result = require_mapping(coerce_json_or_repr(study_result), "study_result",
+                             "the finished simulation result")
+    validate_result(result)
+    if setup.get("id") and result.get("study_id") and result["study_id"] != setup["id"]:
+        raise ValueError("The solver result belongs to a different study.")
+    return setup, result
+
+
 def register_sim_evidence_tools(mcp: FastMCP) -> None:
     """Release-evidence packets and the independent Polyhedral-FEA CLI cross-check."""
+
+    @mcp.tool()
+    def sim_probe(study: Union[dict, str], study_result: Optional[Union[dict, str]] = None,
+                  doc_id: Optional[str] = None, series: Optional[int] = None,
+                  samples: Optional[list] = None) -> str:
+        """List solver curves, or read exact samples from one series (1-based).
+
+        Pass a saved study id/name or a setup dict and full solver reply as for sim_report.
+        Omit series and samples to list curves. Then supply a series number and 1 to 100
+        sample numbers. No interpolation or extrapolation. For spatial VTU data use fea_probe.
+        """
+        try:
+            from services.deliverables.simulation_report import result_plots
+
+            setup, result = _report_inputs(study, study_result, doc_id)
+            curves = list(result_plots(result))
+            if not curves:
+                raise ValueError("No graph series in this result. For spatial VTU samples use fea_probe.")
+            reply = {"ok": True, "study_id": setup.get("id") or result.get("study_id")}
+            if series is None and samples is None:
+                reply["series"] = [
+                    {"series": i, "title": curve["title"], "x_label": curve["x_label"],
+                     "y_label": curve["y_label"], "count": len(curve["x"])}
+                    for i, curve in enumerate(curves, 1)]
+            else:
+                if type(series) is not int or not 1 <= series <= len(curves):
+                    raise ValueError("Choose a listed series number.")
+                curve = curves[series - 1]
+                xs, ys = curve["x"], curve["y"]
+                if (len(xs) != len(ys) or not isinstance(samples, list) or not 1 <= len(samples) <= 100
+                        or any(type(i) is not int or not 1 <= i <= len(xs) for i in samples)):
+                    raise ValueError("Supply 1 to 100 valid sample numbers for a paired series.")
+                reply["samples"] = [
+                    {"Series": curve["title"], "Sample": i,
+                     curve["x_label"]: _num(xs[i-1], "x", positive=False),
+                     curve["y_label"]: _num(ys[i-1], "y", positive=False)}
+                    for i in samples]
+            return _dumps(reply)
+        except Exception as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    def sim_report(
+        output_path: str,
+        study: Union[dict, str],
+        study_result: Optional[Union[dict, str]] = None,
+        doc_id: Optional[str] = None,
+        probes: Optional[list] = None,
+        plots: Optional[list] = None,
+    ) -> str:
+        """Save a printable, offline HTML report for one finished simulation.
+
+        Pass a stored study name/id (and doc_id), or the setup dict including type,
+        name and boundary conditions together with the full solver/sim_results reply.
+        Probes are rows of readings with unit-bearing column names, or the samples
+        from fea_probe(points=...). Plots are optional additional series with title,
+        x_label, y_label (include units) and paired numeric x and y lists. Known
+        solver series are graphed automatically. Existing reports are archived.
+        This is a review document, not release approval or a convergence check.
+        """
+        try:
+            from services.deliverables.simulation_report import render
+            path = Path(resolve_agent_path(output_path, "output_path"))
+            if path.suffix.lower() != ".html" or path.is_dir():
+                raise ValueError("output_path must name an .html file.")
+            setup, result = _report_inputs(study, study_result, doc_id)
+            samples = []
+            for reading in probes or []:
+                if not isinstance(reading, dict) or reading.get("ok") is False:
+                    raise ValueError("Each probe must be a successful reading.")
+                if "fields" in reading and "point_mm" in reading:
+                    reading = {"Point (mm)": reading["point_mm"], **reading["fields"]}
+                samples.append(reading)
+            rendered = render({"study": setup, "result": result, "probes": samples,
+                               "plots": plots or []})
+            if not rendered["ok"]:
+                return _dumps(rendered)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            archived = archive_before_write([path])
+            with path.open("x", encoding="utf-8") as out:
+                out.write(rendered["html"])
+            return _dumps({"ok": True, "path": str(path), "sha256": file_sha256(path),
+                           "archive": archived})
+        except Exception as exc:
+            return _err(exc)
 
     @mcp.tool()
     def sim_evidence_packet(

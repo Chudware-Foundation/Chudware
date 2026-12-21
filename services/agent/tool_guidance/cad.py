@@ -207,7 +207,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the "
             "part. Inspect its result before retrying. Check assumptions, cut_warnings, effective fillet "
             "radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent "
-            "body). Blind cuts follow the sketch normal unless flipped. Author relations and critical "
+            "body). Booleans take a target a and one or more tools b. Transform copies need no merge. "
+            "Blind cuts follow the sketch normal unless flipped. Author relations and critical "
             "dimensions before auto_define fills residual freedom. Check profiles with check_sketch "
             "before extruding."
         ),
@@ -785,7 +786,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "query_geometry": {
         "prompt_note": (
             "Use query={\"of\":\"face\",\"side\":\"top\"} or {\"of\":\"edge\",\"parallel\":\"z\"}. Filter by surf, "
-            "narrow with near, pick, count or index. Keep page_size in 1–100. Only face or edge is valid for of. "
+            "narrow with near, pick, count or index. Keep page_size in 1–100. Continue with offset=next_offset "
+            "from the direct reply or saved page you read. Only face or edge is valid for of. "
             "Find bodies with list_world_bodies, then use query={of:'face',body_id:2}. A live SID must match "
             "the requested kind and cannot be combined with other predicates. Requery after edits."
         ),
@@ -838,6 +840,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "render_part": {
         "prompt_note": (
+            "Assembly overviews omit components saved as hidden. Use target='k2' for hidden geometry. "
+            "Use view='grid' for visible face IDs. Use annotate=false for a clean depth or color study. "
             "For assembly or solid body IDs set component_colors=true alone on one exterior "
             "view. Turn it off for sections, depth, target, highlight, grid or exploded views. "
             "Count with view='top', 'front' or 'right'. Custom view={dir:[x,y,z]} points "

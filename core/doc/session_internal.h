@@ -131,6 +131,7 @@ struct Measurements {
     std::weak_ptr<const AssemblyResult> assembly;
     std::map<std::size_t, Solid> solids;  // ordinal after exploding compounds
     json bounds;
+    std::vector<Bnd_Box> assembly_body_bounds;  // solved placement, before explode
     int field_index = 0;
     std::optional<aicm::AicmBody> field_mesh;
     QueryCache queries;
@@ -491,7 +492,8 @@ std::string publish_doc_aicm(const std::string& doc_id, long revision,
                              std::shared_ptr<const std::vector<uint8_t>> bytes);
 std::string publish_doc_aicm(const std::string& doc_id, long revision,
                              const uint8_t* data, std::size_t size);
-std::vector<Bnd_Box> exact_bounds_per_shape(const std::vector<TopoDS_Shape>& shapes);
+void fill_exact_bounds(const std::vector<TopoDS_Shape>& shapes,
+                       std::vector<Bnd_Box>& boxes, int body_id = 0);
 const json& exact_geometry_stats(const CompileResult& r,
                                  std::initializer_list<const CompileResult*> earlier = {});
 json ops_response(Session& s, const CompileResult& r, const json& id_map, bool with_tess,
@@ -532,7 +534,8 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
 // Import, export and persistence
 void seed_cached_scratch(Session& scratch, const Session& live);
 std::vector<TopoDS_Shape> gather_export_shapes(Session& s, json* components = nullptr,
-                                                bool refresh = true);
+                                                bool refresh = true,
+                                                std::vector<std::string>* body_names = nullptr);
 json write_back_build_state(Session& s, const std::string& path,
                             const NativeFileStamp& stamp, const std::string& source_hash,
                             const std::string& miss_reason, int features_executed,

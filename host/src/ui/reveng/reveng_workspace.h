@@ -1,10 +1,7 @@
 // Reverse Engineering workspace: full-viewport body for the "Reverse Eng" title-bar tab.
 // Honest scan -> mesh -> AI -> parametric pipeline shell (contracts/reveng.md).
 //
-// Layout: a session rail on the left (sessions of the current working folder only, filter,
-// New-session card), the intake selector (Scan / From reference) and stage STEPPER pinned at the
-// TOP of the centre column above the active stage body, and a Session summary column on the
-// right. Both side columns collapse to a header strip + chevron.
+// Session list and summary move into workspace tabs when width is limited.
 #pragma once
 
 #include <string>
@@ -35,6 +32,7 @@ void startGaussian(AppState& st, const std::string& sid, bool live,
                    const std::string& videoPath = "");
 void finishGaussian(AppState& st, const std::string& sid);
 void cancelGaussian(AppState& st, const std::string& sid);
+bool liveGaussian();
 void drawGaussianPanel(AppState& st);
 }  // namespace reveng
 

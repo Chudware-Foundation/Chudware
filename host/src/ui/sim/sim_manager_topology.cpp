@@ -673,6 +673,7 @@ bool SimManager::showTopologyRun(AppState &st, Study &s, const std::string &runI
     s.topoFieldUnit.clear();
     s.topoFieldFromSI = 1.0;
   }
+  if (s.overlayPath != overlay["path"]) s.resultProbes.clear();
   s.overlayPath = overlay["path"].get<std::string>();
   s.hasResult = true;
   topoResultsView_.selectedRunId = runId;

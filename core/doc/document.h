@@ -40,6 +40,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <Bnd_Box.hxx>
 #include <NCollection_DataMap.hxx>
 #include <TopoDS_Shape.hxx>
 
@@ -118,6 +119,8 @@ struct CompileResult {
     // triangulation, which is not a basis a small edit's before/after delta can be measured on.
     // Null until first asked; computed at most once per result, under the document lock.
     mutable nlohmann::json exact_stats;
+    // Retain the individual measurements behind exact_stats for close-ups and body lists.
+    mutable std::vector<Bnd_Box> exact_body_bounds;
     std::vector<BodyInfo> bodies_info;    // per-surviving-body stats (surfacing parity gate)
     // Per-creating-feature topology map (host picking): {fid: {bodies:[ordinal...],
     // faces:[[ordinal,topo_id]...], edges:[...]}} with 1-based AICM body ordinal +

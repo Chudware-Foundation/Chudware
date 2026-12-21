@@ -404,6 +404,47 @@ def test_render_default_matches_plain_iso_and_section_uses_one_camera(block):
         run(doc_id=doc, view="grid", depth="color")
 
 
+def test_clean_views_do_not_query_unlabelled_faces_or_bake_a_title(block, monkeypatch):
+    from PIL import Image
+
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    doc, _ = block
+    methods = []
+    original = cc.cb.call
+
+    def record(method, *args, **kwargs):
+        methods.append(method)
+        return original(method, *args, **kwargs)
+
+    monkeypatch.setattr(cc.cb, "call", record)
+    plain, caption = run(doc_id=doc)
+    assert "iso" in caption.lower() and "mm" in caption
+    assert "occlusion not modeled" not in caption and "doc_query" not in methods
+    assert methods.count("doc_bbox") == 1
+    with Image.open(plain.path) as image:
+        corner = image.convert("RGB").crop((0, 0, 70, 24))
+        assert len(corner.getcolors() or []) == 1
+    _, depth = run(doc_id=doc, view="top", depth="gray", annotate=False)
+    assert "visible mesh depth" in depth and "doc_query" not in methods
+    assert "fully occluded" not in depth and "Annotated" not in depth
+    _, annotated = run(doc_id=doc, view="top", annotate=True)
+    assert "doc_query" in methods and "Annotated" in annotated
+
+
+def test_clean_component_study_keeps_legend_without_face_roster(assembly_pair, monkeypatch):
+    doc, ids, tools = assembly_pair
+
+    def fail(*args):
+        pytest.fail("A clean component legend does not need face or edge queries")
+
+    monkeypatch.setattr(cc, "_doc_topo_maps", fail)
+    _, caption = tools["render_part"](doc_id=doc, component_colors=True, annotate=False)
+    assert all(" = " + cid in caption for cid in ids)
+    assert "occluded" not in caption and "Annotated" not in caption
+
+
 def test_fractional_dimensions_match_across_plain_annotated_and_section_views(block, monkeypatch):
     tools = _Tools()
     render.register_cad_render_tools(tools)
@@ -441,6 +482,71 @@ def test_fractional_dimensions_match_across_plain_annotated_and_section_views(bl
         assert plates == ["part bbox " + expected] * 4
     finally:
         cc.cb.call("doc_close", {"doc_id": doc})
+
+
+def test_closeup_identifies_the_body_and_keeps_fractional_extents(block, monkeypatch):
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    doc = cc.cb.call("doc_new", {"name": f"Slide_{uuid.uuid4().hex}"})["doc_id"]
+    try:
+        cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            cc.cb.feat("box", name, {"length": cc.cb.dim(width),
+                       "width": cc.cb.dim(20), "height": cc.cb.dim(.375)},
+                       at=[x, 0, 0], mode="new")
+            for name, width, x in [("Base", 24, 0), ("Slider", 16.25, 40)]]})
+        for bad in (True, 0, -1, 2.5, "2", 3, 2**40):
+            with pytest.raises(cc.cb.CoreError, match="body_id"):
+                cc.cb.call("doc_bbox", {"doc_id": doc, "body_id": bad})
+        band = render._caption_band
+        raw = cc.cb.call
+        methods = []
+        lines = []
+
+        def track(method, params):
+            methods.append(method)
+            return raw(method, params)
+
+        def record(image, rows, **kwargs):
+            lines.extend(text for text, _ in rows)
+            return band(image, rows, **kwargs)
+
+        monkeypatch.setattr(render, "_caption_band", record)
+        monkeypatch.setattr(cc.cb, "call", track)
+        for projection in ("perspective", "ortho"):
+            lines.clear()
+            _, caption = run(doc_id=doc, view={"dir": [1, 1, .8], "projection": projection},
+                             target={"of": "face", "body_id": 2})
+            assert "Faces of body 2" in lines and "Faces of body 2" in caption
+            assert "16.25 x 20 x 0.375 mm" in lines[1] and "16.25 x 20 x 0.375 mm" in caption
+            assert "right +X red" not in caption and "face (face)" not in caption
+            assert "red" in caption and "palette_json=" in caption
+        assert "doc_face_points" not in methods
+        lines.clear()
+        _, flat = run(doc_id=doc, view="top", target={"of": "face", "body_id": 2, "side": "top"})
+        assert "sampled 16.25 x 20 x 0 mm" in lines[1]
+        assert "sampled extent 16.25 x 20 x 0 mm" in flat
+        assert "doc_face_points" in methods
+        _, side = run(doc_id=doc, view="top", annotate=True)
+        assert "right +X red" in side
+        _, clean = run(doc_id=doc, view="top", annotate=False, depth="color")
+        assert "right +X red" not in clean
+    finally:
+        cc.cb.call("doc_close", {"doc_id": doc})
+
+
+def test_body_crop_rejects_document_bounds_from_an_older_engine(monkeypatch):
+    def legacy(method, params):
+        if method == "doc_bbox":
+            return {"size": [500, 500, 500]}
+        assert method == "doc_face_points"
+        return {"points": [[0, 0, 0], [5, 0, 0], [5, 3, 0]]}
+
+    monkeypatch.setattr(cc.cb, "call", legacy)
+    target = {"query": {"of": "face", "body_id": 2}, "matches": [{"kind": "face"}]}
+    bounds = render._resolved_bounds("doc", target, None)
+    assert bounds["size"][2] > 0
+    assert bounds["sampled"]["size"] == (5, 3, 0)
 
 
 def test_component_view_identifies_visible_instances_without_recoloring_source(block, tmp_path, monkeypatch):
@@ -509,3 +615,111 @@ def test_component_colors_on_multibody_step_use_current_query_ids(block, tmp_pat
         assert min(m["centroid"][0] for m in second["matches"]) > 0
     finally:
         cb.call("doc_close", {"doc_id": part})
+
+
+@pytest.fixture
+def assembly_pair(block, tmp_path):
+    part, _ = block
+    child = str(tmp_path / "block.step+")
+    cc.cb.call("doc_save", {"doc_id": part, "path": child})
+    doc = cc.cb.call("doc_new", {"name": "pair_" + uuid.uuid4().hex, "kind": "assembly",
+                                 "resume_if_open": False})["doc_id"]
+    try:
+        edits = [{"op": "asm_insert_component", "fixed": True, "source": {"path": child},
+                  "transform": [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}
+                 for x in (0, 140)]
+        ids = cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": edits})["id_map"]
+        tools = _Tools()
+        render.register_cad_render_tools(tools)
+        yield doc, [ids["$0"], ids["$1"]], tools.tools
+    finally:
+        cc.cb.call("doc_close", {"doc_id": doc})
+
+
+def test_hidden_components_are_absent_from_images_depth_and_planning(assembly_pair):
+    from pathlib import Path
+
+    doc, ids, tools = assembly_pair
+    draw = tools["render_part"]
+    before = Path(draw(doc_id=doc)[0].path).read_bytes()
+    _, both = draw(doc_id=doc, component_colors=True)
+    assert all(" = " + cid in both for cid in ids)
+    volume = cc.cb.call("eval_mass", {"doc_id": doc})["volume_mm3"]
+    faces = cc._doc_topo_maps(doc)["face"]
+    omitted = {f["sid"] for f in faces if f["body"] == 1}
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[0], "hidden": True}]})
+    image, caption = draw(doc_id=doc)
+    assert Path(image.path).read_bytes() != before
+    assert "80 x 40 x 20 mm" in caption and "Hidden assembly components omitted" in caption
+    _, legend = draw(doc_id=doc, component_colors=True)
+    assert " = " + ids[0] not in legend and " = " + ids[1] in legend
+    _, cut = draw(doc_id=doc, section="top", depth="color")
+    assert "Section area omitted" in cut and "80 x 40 x 20 mm" in cut
+    _, grid = draw(doc_id=doc, view="grid")
+    assert "80 x 40 x 20 mm" in grid and not any(sid in grid for sid in omitted)
+    for name in ("render_views", "contact_sheet"):
+        _, tiles = tools[name](doc_id=doc, views=["top", "front"], annotate=False)
+        assert "80 x 40 x 20 mm" in tiles
+    assert len(cc._doc_mesh(doc)["faces"]) == len(cc._doc_topo_maps(doc)["face"]) == 12
+    assert cc.cb.call("eval_mass", {"doc_id": doc})["volume_mm3"] == pytest.approx(volume)
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[0], "hidden": False}]})
+    assert Path(draw(doc_id=doc)[0].path).read_bytes() == before
+
+
+def test_all_hidden_refuses_overview_but_allows_explicit_inspection(assembly_pair):
+    doc, ids, tools = assembly_pair
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": cid, "hidden": True} for cid in ids]})
+    for name in ("render_part", "render_views", "contact_sheet"):
+        with pytest.raises(ValueError, match="All assembly components are hidden"):
+            tools[name](doc_id=doc)
+    with render._assembly_display(doc, ids[1]):
+        assert cc._render_selection(doc)["ids"] == (2,)
+        assert len(cc._doc_mesh(doc)["faces"]) == 6
+    for target in (ids[0], ids[1], ids, {"of": "face", "body_id": 2}):
+        _, caption = tools["render_part"](doc_id=doc, target=target, view="front")
+        assert "CLOSE-UP" in caption
+    assert all(c["hidden"] for c in cc.cb.call("doc_tree", {"doc_id": doc})["tree"]["components"])
+
+
+def test_hidden_preview_rejects_ignored_mask_and_retains_sparse_ids(monkeypatch):
+    def call(method, params):
+        if method == "doc_tree":
+            return {"tree": {"components": [{"id": "k3", "hidden": True}]}, "revision": 8}
+        if method == "asm_world_bodies":
+            return {"bodies": [{"component": "k3", "body_id": 1},
+                               {"component": "k3#1", "body_id": 100001, "query_body_id": 2,
+                                "bbox": {"min": [0, 0, 0], "max": [4, 5, 6]}}]}
+        assert params["view"]["body_ids"] == [100001] and params["view"]["body_revision"] == 8
+        return {"ok": True}
+
+    monkeypatch.setattr(cc.cb, "call", call)
+    monkeypatch.setattr(sp, "_doc_kind_word", lambda d: "assembly")
+    with pytest.raises(ValueError, match="did not confirm"):
+        with render._assembly_display("doc"):
+            assert cc._render_selection("doc")["query_ids"] == {2}
+            assert cc._render_selection("other") is None
+            cc._render_rpc("doc_render_view", {"doc_id": "doc", "view": {}})
+    assert cc._render_selection("doc") is None
+
+
+def test_display_body_filter_fails_closed_and_can_select_hidden_geometry(assembly_pair, tmp_path):
+    doc, ids, _ = assembly_pair
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[0], "hidden": True}]})
+    rev = cc.cb.call("doc_tree", {"doc_id": doc})["revision"]
+    output = tmp_path / "visible.png"
+
+    def preview(mask, revision=rev):
+        return cc.cb.call("doc_render_view", {"doc_id": doc, "out_path": str(output),
+                          "view": {"dir": [1, 1, 1], "body_ids": mask, "body_revision": revision}})
+
+    for mask in ([], [1, 1], [1, 0], [1, 3]):
+        assert not preview(mask)["ok"]
+    assert preview([1], rev - 1)["code"] == "stale_revision"
+    assert not output.exists()
+    reply = preview([1])
+    assert reply["ok"] and reply["body_ids"] == [1]
+    assert reply["frame"]["center"][0] == pytest.approx(0, abs=1e-5)

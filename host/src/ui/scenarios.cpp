@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <set>
@@ -1420,7 +1421,9 @@ void ScenarioRunner::tick(AppState& st) {
                                 (int)st.legendOn, now - F.stepStart, now - F.t0);
                     std::fflush(stdout);
                     feaSettle = 8;  // let the legend + overlay settle before the capture
-                    feaStep = 99; break;
+                    F.stepStart = now;
+                    feaStep = std::getenv("CHUDWARE_FEA_PROBE") ? 4 : 99;
+                    break;
                 }
                 const bool running = st.simManager && st.simManager->runUi().running;
                 if (running) {
@@ -1439,6 +1442,72 @@ void ScenarioRunner::tick(AppState& st) {
                                       " s (status: " + st.status + ")");
                     feaStep = 99;
                 }
+                break;
+            }
+            // CHUDWARE_FEA_PROBE=1: drive the actual probe button and three viewport
+            // clicks. Optional CHUDWARE_FEA_REPORT is a fresh HTML output path.
+            case 4: case 5: case 6: case 7: case 8: case 9: {
+                static ImVec2 target;
+                static int phase = 0;
+                auto &io = ImGui::GetIO();
+                const char *report = std::getenv("CHUDWARE_FEA_REPORT");
+                auto fail = [&](const std::string &message) {
+                    io.AddMouseButtonEvent(0, false);
+                    studyShotFail(F, "fea", "probe", message);
+                    feaStep = 99;
+                };
+                if (pipingNow() - F.stepStart > 45.0) {
+                    fail("timed out at step " + std::to_string(feaStep));
+                    break;
+                }
+                if (feaStep == 9) {
+                    std::ifstream file(std::filesystem::u8path(report), std::ios::binary);
+                    if (!file) break;
+                    const std::string html((std::istreambuf_iterator<char>(file)), {});
+                    if (html.find("Surface samples") == std::string::npos ||
+                        html.find("von Mises stress") == std::string::npos) {
+                        fail("the report did not contain the probe series");
+                        break;
+                    }
+                    std::printf("fea: probe report PASS\n");
+                    feaStep = 99;
+                    break;
+                }
+                if (phase == 0) {
+                    if (feaStep == 4 || feaStep == 8) {
+                        if (feaStep == 8) {
+                            if (!shotItem("Surface samples", false)) {
+                                fail("no surface graph after three clicks");
+                                break;
+                            }
+                            std::printf("fea: surface probe graph PASS\n");
+                            if (!report || !*report) { feaStep = 99; break; }
+                            std::error_code ec;
+                            const auto file = std::filesystem::u8path(report);
+                            if (file.extension() != ".html" || std::filesystem::exists(file, ec) || ec) {
+                                fail("use a new .html output path");
+                                break;
+                            }
+                        }
+                        const char *button = feaStep == 4 ? "Probe surface" : "Export report...";
+                        const auto *item = shotItem(button);
+                        if (!item) { shotScrollTo(button); break; }
+                        target = shotPoint(*item);
+                    } else {
+                        if (!st.simManager->probingResult()) { fail("probe did not arm"); break; }
+                        const auto center = st.renderer->modelCenter();
+                        const float p[] = {center.x + (feaStep - 6) * 16.0f, center.y, center.z};
+                        if (!sceneShotPoint(st, p, target)) { fail("sample outside viewport"); break; }
+                    }
+                }
+                io.AddMousePosEvent(target.x, target.y);
+                if (phase == 1) io.AddMouseButtonEvent(0, true);
+                if (phase == 2) {
+                    io.AddMouseButtonEvent(0, false);
+                    ++feaStep;
+                    feaSettle = 3;
+                }
+                phase = (phase + 1) % 3;
                 break;
             }
             default:

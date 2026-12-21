@@ -1544,6 +1544,10 @@ add_test(NAME test_cam_mirror
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end CAM mirror parsing/timing + simulation-field mesh conversion ---
 
+add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
+target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME test_scalar_probe COMMAND test_scalar_probe)
+
 add_executable(test_sim_topology
   src/ui/sim_topology.cpp
   src/ui/sim_topology_bc.cpp

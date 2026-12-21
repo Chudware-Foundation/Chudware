@@ -216,6 +216,109 @@ TEST_CASE("assembly exports via doc_export_step (was: no bodies to export)") {
     fs::remove(a); fs::remove(b); fs::remove(out);
 }
 
+TEST_CASE("world body dimensions match the solid before and after tessellation") {
+    using namespace chudware::doc;
+    const auto file = tmp("bounds_cylinder.step");
+    export_bodies({BRepPrimAPI_MakeCylinder(11.0, 4.0).Shape()}, file.string(), "step");
+    const auto id = doc_import_file(file.string(), "", false, "step").at("doc_id").get<std::string>();
+    const auto check = [](const std::string& did) {
+        const auto listed = doc_asm_world_bodies(did).at("bodies");
+        REQUIRE(listed.size() == 1);
+        const auto box = listed.at(0).at("bbox");
+        const auto exact = doc_bbox(did, 1);
+        for (const auto* key : {"min", "max", "size"}) CHECK(box.at(key) == exact.at(key));
+        CHECK(box.at("size")[0].get<double>() == doctest::Approx(22.0));
+        CHECK(box.at("size")[2].get<double>() == doctest::Approx(4.0));
+    };
+    check(id);
+    REQUIRE_FALSE(doc_tessellate_bodies(id).empty());
+    check(id);
+    const auto assembly = insert_native_source(file).first;
+    REQUIRE_FALSE(doc_tessellate_bodies(assembly).empty());
+    check(assembly);
+    fs::remove(file);
+}
+
+TEST_CASE("body bounds follow the current world placement without changing document bounds") {
+    using namespace chudware::doc;
+    const auto did = make_two_part_assembly(tmp("bounds_a.step"), tmp("bounds_b.step"));
+    CHECK(doc_bbox(did).at("size")[0].get<double>() == doctest::Approx(60));
+    const auto second = doc_bbox(did, 2);
+    CHECK(second.at("body_id") == 2);
+    CHECK(second.at("min")[0].get<double>() == doctest::Approx(50));
+    CHECK(doc_bbox(did, 1).at("min")[0].get<double>() == doctest::Approx(0));
+    CHECK(doc_bbox(did, 2) == second);
+    CHECK(doc_asm_world_bodies(did).at("bodies")[1].at("bbox").at("min") == second.at("min"));
+    CHECK_FALSE(doc_bbox(did).contains("body_id"));
+    CHECK_THROWS(doc_bbox(did, 3));
+    doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_edit_component"}, {"id", "k2"}, {"fixed", true},
+         {"transform", {1, 0, 0, 10.25, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}}
+    }), false);
+    CHECK(doc_bbox(did, 2).at("min")[0].get<double>() == doctest::Approx(60.25));
+    CHECK(doc_bbox(did).at("size")[0].get<double>() == doctest::Approx(70.25));
+    const auto moved = doc_asm_world_bodies(did).at("bodies")[1].at("bbox");
+    CHECK(moved.at("min") == doc_bbox(did, 2).at("min"));
+    doc_set_explode_state(did, true, 1.0);
+    const auto apart = doc_asm_world_bodies(did, true).at("bodies")[1].at("bbox");
+    CHECK(apart.at("size") == moved.at("size"));
+    CHECK(doc_asm_world_bodies(did).at("bodies")[1].at("bbox") == moved);
+}
+
+TEST_CASE("STEP export preserves assembly names on their own placed solids") {
+    using namespace chudware::doc;
+    const fs::path plate = tmp("plate.step"), pin = tmp("pin.step");
+    export_bodies({BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 4, 5, 6).Shape(),
+                   BRepPrimAPI_MakeBox(gp_Pnt(10, 0, 0), 2, 3, 4).Shape()}, plate.string(), "step");
+    export_bodies({BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 3, 4, 5).Shape()}, pin.string(), "step");
+    const std::string did = doc_new("assembly", "sensor_fixture").at("doc_id");
+    auto add = [](const fs::path& path, const std::string& name, int x) {
+        return json{{"op", "asm_insert_component"}, {"source", {{"path", path.string()}}},
+                    {"name", name}, {"fixed", true},
+                    {"transform", {1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}};
+    };
+    doc_apply_ops(did, -1, json::array({
+        add(plate, "Carrier", 0), add(pin, "Left pin", 30), add(pin, "Muted", 35),
+        add(pin, "<invalid>", 40), add(pin, "Sensor's pin", 60), add(pin, "Équerre", 80),
+    }), false);
+    const json tree = doc_tree(did);
+    const auto& comps = (tree.contains("tree") ? tree.at("tree") : tree).at("components");
+    doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_edit_component"}, {"id", comps.at(2).at("id")}, {"suppressed", true}},
+        {{"op", "add_feature"},
+         {"feature", {{"type", "asm_linear_pattern"}, {"name", "Pattern"},
+                      {"refs", {{"components", json::array({comps.at(1).at("id")})}, {"dir1", "axis.x"}}},
+                      {"params", {{"count1", 2}, {"spacing1", 70.0}}}}}},
+    }), false);
+
+    const auto roster = doc_asm_world_bodies(did).at("bodies");
+    const auto& pattern = roster.back();
+    REQUIRE(pattern.at("body_id") != roster.size());
+    CHECK(pattern.at("query_body_id") == roster.size());
+    CHECK(pattern.at("bbox").at("min") == doc_bbox(did, pattern.at("query_body_id").get<int>()).at("min"));
+    CHECK_FALSE(roster.front().contains("query_body_id"));
+
+    for (bool file : {true, false}) {
+        const auto out = tmp(file ? "products_file.step" : "products_direct.step");
+        if (file) doc_export_file(did, out.string(), "step");
+        else doc_export_step(did, out.string());
+        const auto bodies = import_bodies(out.string(), "step");
+        REQUIRE(bodies.size() == 7);
+        const std::vector<std::string> expected = {
+            "Carrier", "Carrier", "Left pin", "Body4", "Sensor's pin", "Équerre", "Left pin#1"};
+        const std::vector<double> centres = {2, 11, 31.5, 41.5, 61.5, 81.5, 101.5};
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            GProp_GProps props;
+            BRepGProp::VolumeProperties(bodies[i].second, props);
+            CHECK(props.CentreOfMass().X() == doctest::Approx(centres[i]));
+            CHECK(bodies[i].first == expected[i]);
+        }
+        const auto selected = doc_import_file(out.string(), "", false, "step",
+            {{"keep_bodies", json::array({"Carrier"})}});
+        CHECK(selected.at("volume").get<double>() == doctest::Approx(144.0));
+    }
+}
+
 // --- Mesh-lane (STL) export + the dialog tessellation estimate are assembly-aware too. --
 TEST_CASE("assembly exports to STL and estimates a non-empty mesh") {
     fs::path a = tmp("e.step"), b = tmp("f.step"), out = tmp("asm_out.stl");

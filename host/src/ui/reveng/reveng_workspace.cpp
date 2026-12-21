@@ -1,20 +1,8 @@
 // Reverse Engineering workspace — full-viewport shell for the "Reverse Eng" title-bar tab.
 // Honest scan -> mesh -> AI -> parametric pipeline (contracts/reveng.md).
 //
-// Layout, top to bottom / left to right:
-//   left   : session rail — the sessions of the CURRENT working folder only (top-left selector;
-//            sessions carry project_dir), a substring filter, and the New-session card.
-//   center : intake selector (Scan / From reference), then THE STAGE STEPPER (kit::StepTrack)
-//            pinned at the TOP where a wizard's progress indicator belongs, then the stage body.
-//   right  : Session column — what the session is, how far it got, how far its numbers can be
-//            trusted, and (only when something is missing) the tools this lane still needs.
-// Both side columns collapse to a header strip + chevron (see below).
-//
-// Why the stepper moved: it used to live at the BOTTOM of the workspace, below the stage body,
-// so the one control that tells you where you are in a six-step pipeline was the last thing you
-// read and could not be used for navigation. It is now the second thing you read, it is
-// clickable, its per-step colour comes from the mirrored session.stages badges, and steps that
-// are not reachable yet are dimmed and say what unblocks them.
+// Start a scan or reference session, then navigate with the stage tracker. On smaller
+// screens the session list and summary share the central pane with the active stage.
 //
 // HARD RULES (shared with every other ui/reveng TU — see reveng_widgets.h):
 //   • Sizes come from ui::metrics::re*(); never a fresh pixel literal.
@@ -79,13 +67,10 @@ namespace {
 // Panel-local state lives in this TU, not in reveng_internal.h (which is the CROSS-panel
 // contract). Everything here is derived/presentational: caches, animation, wall-clock.
 struct ShellState {
-    // Column roll animation. Negative = uninitialised, snaps on the first frame.
-    float railW = -1.0f;
-    float propW = -1.0f;
-    // Width the two side columns may share while the stage body keeps its minimum — published by
-    // the layout each frame so revealColumn() can tell whether a column is being auto-folded.
-    // +inf until the first layout pass: nothing is auto-folded before anything has been measured.
-    float sideBudget = std::numeric_limits<float>::infinity();
+    enum class Pane { Work, Sessions, Summary };
+    Pane pane = Pane::Work;
+    int output = 0;  // 0 = mesh, 1 = Gaussian splat
+    bool showTools = false;
 
     // Rail card thumbnails. `path` is the session's first still, resolved once from the session
     // directory; the texture itself is owned by the img_tex LRU cache (never freed here).
@@ -173,34 +158,6 @@ struct ShellState {
 ShellState& SH() {
     static ShellState s;
     return s;
-}
-
-// The responsive fold: when the body cannot hold three columns at their minimum widths
-// (rail reRailW, properties rePropW, stage body rePreviewMinW), Auto columns roll to their strip —
-// Properties first, then Sessions. A user-Collapsed column already counts as a strip; an
-// Expanded one is never folded. Pure function of intent + budget, so it cannot oscillate.
-void foldColumns(const RevEngState& s, float sideBudget, bool& railFold, bool& propFold) {
-    const float stripW = M::reThumbSm();
-    railFold = s.railIntent  == ColumnIntent::Collapsed;
-    propFold = s.propsIntent == ColumnIntent::Collapsed;
-    auto fits = [&] {
-        return (railFold ? stripW : M::reRailW()) + (propFold ? stripW : M::rePropW()) <= sideBudget;
-    };
-    if (!fits() && s.propsIntent == ColumnIntent::Auto) propFold = true;
-    if (!fits() && s.railIntent  == ColumnIntent::Auto) railFold = true;
-}
-
-// An explicit "show me this column" (strip chevron, ribbon command, empty-state button). If the
-// layout would fold the column were it left on Auto, the request pins it Expanded so the next
-// frame's auto-fold cannot undo it; otherwise it goes back to Auto, so a column the user merely
-// re-opened on a wide body still folds if the window later narrows.
-void revealColumn(bool rail) {
-    RevEngState& s = S();
-    ColumnIntent& intent = rail ? s.railIntent : s.propsIntent;
-    intent = ColumnIntent::Auto;
-    bool railFold = false, propFold = false;
-    foldColumns(s, SH().sideBudget, railFold, propFold);
-    if (rail ? railFold : propFold) intent = ColumnIntent::Expanded;
 }
 
 bool selectedSession(const std::string& sid) {
@@ -372,25 +329,16 @@ void restoreGaussianCaptureCamera() {
     sh.gaussianCameraFitted = true;
 }
 
-// Exponential approach used for the column roll — same 120 ms feel as ui::PanelCollapseAnim.
-float approachPx(float& cur, float target) {
-    if (cur < 0.0f) { cur = target; return cur; }
-    const float a = 1.0f - std::exp(-ImGui::GetIO().DeltaTime / 0.12f);
-    cur += (target - cur) * a;
-    if (std::fabs(cur - target) < 0.5f) cur = target;
-    return cur;
-}
-
 // ---- stage vocabulary ----------------------------------------------------------
 
 const char* stageName(Stage s) {
     switch (s) {
         case Stage::Source:      return "Source";
         case Stage::Scale:       return "Scale";
-        case Stage::Reconstruct: return "Reconstruct";
+        case Stage::Reconstruct: return "Build 3D";
         case Stage::Model:       return "Model";
         case Stage::Review:      return "Review";
-        case Stage::Deliver:     return "Deliver";
+        case Stage::Deliver:     return "Export";
     }
     return "?";
 }
@@ -404,31 +352,6 @@ const char* stageManifestKey(Stage s) {
         case Stage::Model:       return "model";
         case Stage::Review:      return "review";
         case Stage::Deliver:     return "deliver";
-    }
-    return "";
-}
-
-const char* stageBlurb(Stage stg) {
-    switch (stg) {
-        case Stage::Source:
-            return "Scan the part (photos, video, webcam), or start from a reference: a part "
-                   "number, product name, URL or datasheet — an existing CAD model is searched "
-                   "for first.";
-        case Stage::Scale:
-            return "Set real-world scale from an ArUco mat, two picked points, or a known "
-                   "dimension. Without scale the model has shape but no size.";
-        case Stage::Reconstruct:
-            return "Sparse -> dense -> mesh (or a 3D Gaussian splat) reconstruction of the "
-                   "captured views into geometry you can measure.";
-        case Stage::Model:
-            return "Fit primitives (cylinders, holes, bosses, planes) and build an editable "
-                   "parametric model grounded in those fits, with a mesh-body fallback.";
-        case Stage::Review:
-            return "Deviation heat-map (mesh vs. B-rep) plus the dimension-confirm table, to "
-                   "prove the model matches the real part within tolerance.";
-        case Stage::Deliver:
-            return "Insert the scan as a reference in a part, attach a result to the parts hub, "
-                   "export a bundle, or print a scale mat.";
     }
     return "";
 }
@@ -452,18 +375,14 @@ Stage stagePrereq(Stage stg) {
 // What has to happen before a stage becomes reachable — shown on the locked step.
 const char* stageGateReason(Stage stg, bool scanLane) {
     switch (stg) {
-        case Stage::Source:      return "pick a source lane first";
-        case Stage::Scale:       return "capture or import at least one image in Source first";
-        case Stage::Reconstruct: return "Source needs captured images before a reconstruction can run";
-        case Stage::Model:       return scanLane
-                                          ? "run Reconstruct first so there is geometry to fit"
-                                          : "pick an existing model, or add a datasheet or specs in Source first";
-        case Stage::Review:      return "build a model in the Model stage first";
-        case Stage::Deliver:     return scanLane
-                                          ? "reconstruct a surface mesh or build a model first"
-                                          : "build a model in the Model stage first";
+        case Stage::Source:      return "choose a source";
+        case Stage::Scale:
+        case Stage::Reconstruct: return "add photos or video first";
+        case Stage::Model:       return scanLane ? "build a mesh first" : "add a reference first";
+        case Stage::Review:      return "build a model first";
+        case Stage::Deliver:     return scanLane ? "build a mesh or model first" : "build a model first";
     }
-    return "an earlier stage is not finished";
+    return "finish the previous step";
 }
 
 // Contract badge string -> kit level. Unknown non-idle badges read as in-flight, which is the
@@ -487,7 +406,7 @@ kit::Level statusLevel(const std::string& status) {
 // Reconstruct — there is nothing to scale or reconstruct.
 std::vector<Stage> activeStagePipeline(SourceMode mode) {
     if (mode == SourceMode::Scan) {
-        return { Stage::Source, Stage::Scale, Stage::Reconstruct,
+        return { Stage::Source, Stage::Reconstruct, Stage::Scale,
                  Stage::Model, Stage::Review, Stage::Deliver };
     }
     return { Stage::Source, Stage::Model, Stage::Review, Stage::Deliver };
@@ -1086,6 +1005,11 @@ void loadSessionDetail(AppState& st, bool force = false) {
             const bool reference = lane == "reference" ||
                                    (lane.empty() && (docOnly || sess.contains("reference")));
             st2.sourceMode = reference ? SourceMode::Reference : SourceMode::Scan;
+            if (!reference && st2.artifactIsImportedSplat && st2.stage == Stage::Source) {
+                SH().output = 1;
+                st2.scale.method = 2;
+                st2.stage = Stage::Reconstruct;
+            }
         }
 
         const std::string status = sess.value("status", std::string());
@@ -1967,6 +1891,8 @@ void startGaussian(AppState& st, const std::string& sid, bool live,
     SH().gaussianRuns[sid] = run;
     g.control = run;
     g.live = live;
+    SH().output = 1;
+    if (!live) S().stage = Stage::Reconstruct;
     gaussianAction(st, sid, "reveng_start_splat", std::move(args), run);
 }
 
@@ -1996,6 +1922,110 @@ void cancelGaussian(AppState& st, const std::string& sid) {
     drainGaussianActions(st, it->second);
 }
 
+bool liveGaussian() {
+    const auto& g = S().gaussian;
+    return g.live && (g.pending || gaussianRunning(g));
+}
+
+static bool hasSplat(const RevEngState& s) {
+    return !s.artifactSplatPath.empty() || !s.gaussian.splatPath.empty();
+}
+
+static void drawSplatOutput(AppState& st) {
+    auto& s = S();
+    auto& sh = SH();
+    const auto sid = s.sessions[s.selected].session_id;
+    if (kit::CardBegin("##splat_convert", "Export or extract mesh", "mesh")) {
+        const bool canRun = st.workerStarted && !s.gaussian.pending && !gaussianRunning(s.gaussian) &&
+                            !sh.splatActionPending && !s.recon.active && !s.recon.kickPending;
+        kit::InlineStatus("Extracted meshes are approximate. Verify critical dimensions.", kit::Level::Warn);
+        if (ImGui::TreeNode("Mesh settings")) {
+            ImGui::Checkbox("Automatic opacity cut", &sh.splatAutoOpacity);
+            ImGui::Checkbox("Remove floor", &sh.splatRemoveFloor);
+            kit::FieldLabel("Minimum opacity");
+            ImGui::BeginDisabled(sh.splatAutoOpacity);
+            ImGui::SliderFloat("##splat_min_opacity", &sh.splatMinOpacity, 0.0f, 1.0f, "%.2f");
+            ImGui::EndDisabled();
+            ImGui::TreePop();
+        }
+        if (kit::PrimaryButton("Extract point cloud and mesh", canRun,
+                               "Load a splat and wait for active jobs to finish.")) {
+            sh.splatActionPending = true;
+            sh.splatActionError = false;
+            sh.splatActionMsg = "Extracting an approximate mesh...";
+            const auto epoch = sh.sessionEpoch;
+            nlohmann::json meshParams = {{"path_or_session", sid}, {"method", "auto"},
+                                         {"remove_floor", sh.splatRemoveFloor}};
+            if (!sh.splatAutoOpacity) meshParams["min_opacity"] = sh.splatMinOpacity;
+            st.rpc.call("reveng_splat_to_mesh", meshParams,
+                [sid, epoch](const core::RpcResult& r) {
+                    if (!selectedSession(sid) || SH().sessionEpoch != epoch) return;
+                    auto& sh2 = SH();
+                    if (!r.ok || !r.result.is_object() || !r.result.value("ok", false)) {
+                        sh2.splatActionPending = false;
+                        sh2.splatActionError = true;
+                        sh2.splatActionMsg = r.ok && r.result.is_object()
+                            ? r.result.value("reason", std::string("Mesh extraction failed."))
+                            : (r.err.empty() ? std::string("Mesh extraction failed.") : r.err);
+                        return;
+                    }
+                    // The worker meshes in the background (wait=false is pinned for the GUI);
+                    // session.mesh_job reports the outcome through the session detail poll.
+                    sh2.splatActionMsg = "Extracting an approximate mesh in the background...";
+                    S().lastDetailT = -100.0;
+                }, core::kLongEngineCallTimeoutMs);
+        }
+        static const char* formats[] = {"Gaussian PLY", ".splat"};
+        kit::FieldLabel("Convert to");
+        kit::SegmentedControl("##splat_export_format", formats, 2, &sh.splatExportFormat, ImGui::GetContentRegionAvail().x);
+        if (sh.splatExportFormat == 1)
+            kit::InlineStatus(".splat quantizes color, opacity and rotation and drops higher-order spherical harmonics.",
+                              kit::Level::Warn);
+        if (kit::SecondaryButton("Save splat...", canRun,
+                                 "Load a splat and wait for active jobs to finish.")) {
+            const bool ply = sh.splatExportFormat == 0;
+            const std::string dest = ui::saveFileDialog(
+                ply ? "Gaussian PLY (*.ply)\0*.ply\0" : "Gaussian splat (*.splat)\0*.splat\0",
+                ply ? "ply" : "splat", ply ? "splat.ply" : "splat.splat");
+            if (!dest.empty()) {
+                sh.splatActionPending = true;
+                sh.splatActionError = false;
+                sh.splatActionMsg = "Converting splat...";
+                const auto epoch = sh.sessionEpoch;
+                nlohmann::json params = {{"out_format", ply ? "ply" : "splat"}, {"out_path", dest}};
+#ifdef __EMSCRIPTEN__
+                params["session_id"] = sid;
+#else
+                params["path"] = sid;
+#endif
+                st.rpc.call("reveng_convert_splat", std::move(params),
+                    [sid, epoch, dest](const core::RpcResult& r) {
+                        if (!selectedSession(sid) || SH().sessionEpoch != epoch) return;
+                        auto& sh2 = SH();
+                        sh2.splatActionPending = false;
+                        if (!r.ok || !r.result.is_object() || !r.result.value("ok", false)) {
+                            sh2.splatActionError = true;
+                            sh2.splatActionMsg = r.ok && r.result.is_object()
+                                ? r.result.value("reason", std::string("Conversion failed."))
+                                : (r.err.empty() ? std::string("Conversion failed.") : r.err);
+                            return;
+                        }
+                        sh2.splatActionMsg = "Saved " + dest;
+                        if (r.result.contains("lossy") && r.result["lossy"].is_array()) {
+                            for (const auto& loss : r.result["lossy"])
+                                if (loss.is_string()) sh2.splatActionMsg += " \xe2\x80\x94 " + loss.get<std::string>();
+                        }
+                        ui::afterFileWritten(dest);
+                    }, core::kLongEngineCallTimeoutMs);
+            }
+        }
+        kit::InlineStatus(sh.splatActionMsg.c_str(),
+                          sh.splatActionPending ? kit::Level::Busy :
+                          sh.splatActionError ? kit::Level::Error : kit::Level::Neutral);
+    }
+    kit::CardEnd();
+}
+
 void drawGaussianPanel(AppState& st) {
     auto& s = S();
     auto& g = s.gaussian;
@@ -2013,55 +2043,53 @@ void drawGaussianPanel(AppState& st) {
     // session / state change) so the preview below it is the first thing on screen.
     static bool trainOpen = true;
     static std::string trainSettled;
-    const bool finished = !busy && g.status == "done";
+    const bool haveArtifact = hasSplat(s);
+    const bool finished = !busy && haveArtifact && g.error.empty() && g.status != "failed";
     const std::string trainKey = sid + (finished ? "|done" : "|open");
     if (trainKey != trainSettled) { trainSettled = trainKey; trainOpen = !finished; }
-    char trainTitle[96];
-    std::snprintf(trainTitle, sizeof(trainTitle), "%s",
-                  finished ? "3D Gaussian splat - trained (retrain settings)" : "3D Gaussian splatting");
+    const char* trainTitle = finished ? "Training settings" : "Train splat";
     if (kit::CardBegin("##gaussian_job", trainTitle, "display_shaded", true, &trainOpen)) {
-        kit::StatusChip(g.pending ? "Sending request" : g.status.empty() ? "Ready" : g.status.c_str(), level);
-        kit::InlineStatus("Gaussian splats are visual references, not measured CAD surfaces.",
-                          kit::Level::Neutral);
-        static const char* modes[] = {"Environment", "Stationary object"};
+        if (busy || !g.status.empty())
+            kit::StatusChip(g.pending ? "Sending request" : g.status.c_str(), level);
+        static const char* modes[] = {"Scene", "Object"};
         static const char* qualities[] = {"Draft", "Normal", "High"};
         ImGui::BeginDisabled(busy);
-        kit::FieldLabel("Workflow");
-        kit::SegmentedControl("##gaussian_mode", modes, 2, &g.mode, M::reFieldW());
+        kit::FieldLabel("Subject");
+        kit::SegmentedControl("##gaussian_mode", modes, 2, &g.mode, ImGui::GetContentRegionAvail().x);
         kit::FieldLabel("Quality");
-        if (kit::SegmentedControl("##gaussian_quality", qualities, 3, &g.quality, M::reFieldW())) {
+        if (kit::SegmentedControl("##gaussian_quality", qualities, 3, &g.quality, ImGui::GetContentRegionAvail().x)) {
             static const int iterations[] = {500, 2000, 10000};
             g.iterations = iterations[std::clamp(g.quality, 0, 2)];
         }
-        kit::FieldLabel("Final iterations", "Live updates use short snapshot passes; Finalize trains all accepted frames with this budget.");
-        ImGui::InputInt("##gaussian_iterations", &g.iterations, 100, 1000);
-        g.iterations = std::clamp(g.iterations, 1, 1000000);
+        if (ImGui::TreeNode("Advanced settings")) {
+            kit::FieldLabel("Final iterations");
+            ImGui::InputInt("##gaussian_iterations", &g.iterations, 100, 1000);
+            g.iterations = std::clamp(g.iterations, 1, 1000000);
+            kit::KeyValueRow("Splat limit", "2,000,000");
+            ImGui::TreePop();
+        }
         ImGui::EndDisabled();
-        kit::KeyValueRow("Training / viewer budget", "2,000,000 splats maximum");
-        if (g.mode == 1)
-            kit::InlineStatus("Keep the object stationary and move the camera around it. No automatic masks or background removal.",
-                              kit::Level::Warn);
         if (g.status == "interrupted")
             kit::InlineStatus("The previous worker stopped. Start again to retrain from saved frames; optimizer state is not resumed.",
                               kit::Level::Warn);
-        if (g.live || running)
-            kit::InlineStatus("Live preview uses bounded snapshots (6 frames minimum, 3 new frames per update). Finalize uses all accepted frames.",
-                              kit::Level::Neutral);
+        if (busy && g.live)
+            kit::InlineStatus("Finalize to train on all accepted frames.", kit::Level::Neutral);
         if (!g.stage.empty()) kit::KeyValueRow("Stage", g.stage.c_str(), level);
-        char counts[160];
-        std::snprintf(counts, sizeof(counts), "%d frames / %d registered / iteration %d of %d",
-                      g.frames, g.registered, g.iteration, g.totalIterations);
-        kit::ProgressBar(g.pct / 100.0f, counts, level);
+        if (busy || g.frames > 0) {
+            char counts[160];
+            std::snprintf(counts, sizeof(counts), "%d frames / %d registered / iteration %d of %d",
+                          g.frames, g.registered, g.iteration, g.totalIterations);
+            kit::ProgressBar(g.pct / 100.0f, counts, level);
+        }
         kit::InlineStatus(g.msg.c_str(), level);
         kit::InlineStatus(g.error.c_str(), kit::Level::Error);
         if (!st.workerStarted)
             kit::InlineStatus("Start or reconnect the local worker to train.", kit::Level::Warn);
-        for (const auto& dependency : s.caps.artifacts) {
-            if ((dependency.key == "brush" || dependency.key == "pycolmap") && !dependency.present)
-                kit::CapabilityRow(dependency.key.c_str(), false, dependency.hint.c_str());
+        if (!s.caps.loaded || !s.caps.splat) {
+            if (s.caps.loaded) kit::InlineStatus("Splat tools unavailable. See Summary.", kit::Level::Warn);
+            if (kit::SecondaryButton("Re-check tools", !s.caps.pending))
+                loadCapabilities(st, true);
         }
-        if (kit::SecondaryButton("Re-check local dependencies", !s.caps.pending))
-            loadCapabilities(st, true);
         kit::GapControl();
 #ifdef __EMSCRIPTEN__
         kit::InlineStatus("Splat training requires a GPU, which the browser server sandbox does not expose.",
@@ -2069,7 +2097,8 @@ void drawGaussianPanel(AppState& st) {
         kit::PrimaryButton("Start Gaussian splat", false,
                            "The browser server sandbox does not expose a GPU.");
 #else
-        if (kit::PrimaryButton(finished ? "Retrain Gaussian splat" : "Start Gaussian splat", !busy && st.workerStarted &&
+        if (!busy && kit::PrimaryButton(finished ? "Retrain" : "Train splat", st.workerStarted &&
+                               s.sessions[s.selected].images > 0 &&
                                !s.recon.active && !s.recon.kickPending,
                                "Select an idle session with accepted photos or use live camera capture."))
             startGaussian(st, sid, false);
@@ -2085,15 +2114,16 @@ void drawGaussianPanel(AppState& st) {
                 kit::InlineStatus("The terminal request was not acknowledged. Check the worker and job status before starting again.",
                                   kit::Level::Error);
         }
-        if (kit::SecondaryButton("Finalize all frames", (running || g.pending) && g.live &&
+        if (busy && g.live && kit::SecondaryButton("Finalize all frames",
                                  g.status != "finalizing", "Available during a live Gaussian job, including startup.")) {
             if (!webcamCaptureFinishGaussian(st, sid)) finishGaussian(st, sid);
         }
-        if (kit::DangerButton("Cancel Gaussian job", running || g.pending))
+        if (busy && kit::DangerButton("Cancel training", true))
             cancelGaussian(st, sid);
         if (!g.splatPath.empty()) kit::KeyValueRow("Saved PLY", g.splatPath.c_str());
     }
     kit::CardEnd();
+    if (!haveArtifact && !busy && !s.splatLoaded) return;
     kit::GapCards();
     if (kit::CardBegin("##gaussian_preview_card", "Gaussian preview", "display_shaded")) {
         if (s.splatUntransformed)
@@ -2154,9 +2184,7 @@ void drawGaussianPanel(AppState& st) {
                                     "No valid preview is loaded.", kit::Level::Warn);
             if (kit::SecondaryButton("Retry loading artifact")) s.splatPathTried.clear();
         }
-        if (g.mode == 1) {
-            kit::GapSection();
-            kit::SectionHeader("Object crop — reconstruction units");
+        if (g.mode == 1 && ImGui::TreeNode("Crop object")) {
             kit::InlineStatus(g.cropEnabled ? "Explicit 3D center crop applied to saved Gaussian PLY." :
                                               "Uncropped object preview includes the surrounding scene.",
                               g.cropEnabled ? kit::Level::Neutral : kit::Level::Warn);
@@ -2177,102 +2205,14 @@ void drawGaussianPanel(AppState& st) {
             if (kit::SecondaryButton("Reset crop from original", have && g.cropEnabled))
                 gaussianAction(st, sid, "reveng_crop_splat", {{"bounds", nullptr}});
             ImGui::EndDisabled();
-            kit::InlineStatus("Crop keeps Gaussian centers inside this box and preserves the original source. A new reconstruction clears the crop because its coordinates change. No semantic segmentation.",
-                              kit::Level::Neutral);
+            kit::InlineStatus("Crop resets after reconstruction.", kit::Level::Neutral);
+            ImGui::TreePop();
         }
     }
     kit::CardEnd();
+    if (!haveArtifact) return;
     kit::GapCards();
-    if (kit::CardBegin("##splat_convert", "Splat conversion and approximate mesh", "mesh")) {
-        const bool haveArtifact = !s.artifactSplatPath.empty() || !g.splatPath.empty();
-        const bool canRun = st.workerStarted && haveArtifact && !busy &&
-                            !sh.splatActionPending && !s.recon.active && !s.recon.kickPending;
-        kit::InlineStatus("Pruning keeps the subject (haze, background, floor and floaters are "
-                          "removed), then extracts a point cloud and an approximate mesh. Hidden or "
-                          "poorly captured surfaces are not recovered; verify dimensions independently.",
-                          kit::Level::Warn);
-        ImGui::Checkbox("Automatic opacity cut (recommended)", &sh.splatAutoOpacity);
-        ImGui::Checkbox("Remove floor / support surface", &sh.splatRemoveFloor);
-        kit::FieldLabel("Minimum opacity");
-        ImGui::BeginDisabled(sh.splatAutoOpacity);
-        ImGui::SliderFloat("##splat_min_opacity", &sh.splatMinOpacity, 0.0f, 1.0f, "%.2f");
-        ImGui::EndDisabled();
-        if (kit::PrimaryButton("Prune and extract point cloud + mesh", canRun,
-                               "Load a splat and wait for active jobs to finish.")) {
-            sh.splatActionPending = true;
-            sh.splatActionError = false;
-            sh.splatActionMsg = "Extracting an approximate mesh...";
-            const auto epoch = sh.sessionEpoch;
-            nlohmann::json meshParams = {{"path_or_session", sid}, {"method", "auto"},
-                                         {"remove_floor", sh.splatRemoveFloor}};
-            if (!sh.splatAutoOpacity) meshParams["min_opacity"] = sh.splatMinOpacity;
-            st.rpc.call("reveng_splat_to_mesh", meshParams,
-                [sid, epoch](const core::RpcResult& r) {
-                    if (!selectedSession(sid) || SH().sessionEpoch != epoch) return;
-                    auto& sh2 = SH();
-                    if (!r.ok || !r.result.is_object() || !r.result.value("ok", false)) {
-                        sh2.splatActionPending = false;
-                        sh2.splatActionError = true;
-                        sh2.splatActionMsg = r.ok && r.result.is_object()
-                            ? r.result.value("reason", std::string("Mesh extraction failed."))
-                            : (r.err.empty() ? std::string("Mesh extraction failed.") : r.err);
-                        return;
-                    }
-                    // The worker meshes in the background (wait=false is pinned for the GUI);
-                    // session.mesh_job reports the outcome through the session detail poll.
-                    sh2.splatActionMsg = "Extracting an approximate mesh in the background...";
-                    S().lastDetailT = -100.0;
-                }, core::kLongEngineCallTimeoutMs);
-        }
-        static const char* formats[] = {"Gaussian PLY", ".splat"};
-        kit::FieldLabel("Convert to");
-        kit::SegmentedControl("##splat_export_format", formats, 2, &sh.splatExportFormat, M::reFieldW());
-        if (sh.splatExportFormat == 1)
-            kit::InlineStatus(".splat quantizes color, opacity and rotation and drops higher-order spherical harmonics.",
-                              kit::Level::Warn);
-        if (kit::SecondaryButton("Convert and save...", canRun,
-                                 "Load a splat and wait for active jobs to finish.")) {
-            const bool ply = sh.splatExportFormat == 0;
-            const std::string dest = ui::saveFileDialog(
-                ply ? "Gaussian PLY (*.ply)\0*.ply\0" : "Gaussian splat (*.splat)\0*.splat\0",
-                ply ? "ply" : "splat", ply ? "splat.ply" : "splat.splat");
-            if (!dest.empty()) {
-                sh.splatActionPending = true;
-                sh.splatActionError = false;
-                sh.splatActionMsg = "Converting splat...";
-                const auto epoch = sh.sessionEpoch;
-                nlohmann::json params = {{"out_format", ply ? "ply" : "splat"}, {"out_path", dest}};
-#ifdef __EMSCRIPTEN__
-                params["session_id"] = sid;
-#else
-                params["path"] = sid;
-#endif
-                st.rpc.call("reveng_convert_splat", std::move(params),
-                    [sid, epoch, dest](const core::RpcResult& r) {
-                        if (!selectedSession(sid) || SH().sessionEpoch != epoch) return;
-                        auto& sh2 = SH();
-                        sh2.splatActionPending = false;
-                        if (!r.ok || !r.result.is_object() || !r.result.value("ok", false)) {
-                            sh2.splatActionError = true;
-                            sh2.splatActionMsg = r.ok && r.result.is_object()
-                                ? r.result.value("reason", std::string("Conversion failed."))
-                                : (r.err.empty() ? std::string("Conversion failed.") : r.err);
-                            return;
-                        }
-                        sh2.splatActionMsg = "Saved " + dest;
-                        if (r.result.contains("lossy") && r.result["lossy"].is_array()) {
-                            for (const auto& loss : r.result["lossy"])
-                                if (loss.is_string()) sh2.splatActionMsg += " \xe2\x80\x94 " + loss.get<std::string>();
-                        }
-                        ui::afterFileWritten(dest);
-                    }, core::kLongEngineCallTimeoutMs);
-            }
-        }
-        kit::InlineStatus(sh.splatActionMsg.c_str(),
-                          sh.splatActionPending ? kit::Level::Busy :
-                          sh.splatActionError ? kit::Level::Error : kit::Level::Neutral);
-    }
-    kit::CardEnd();
+    drawSplatOutput(st);
 }
 
 // ---- reconstruction kick -------------------------------------------------------
@@ -2345,18 +2285,19 @@ bool handleRevEngCommand(AppState& st, const char* cmd) {
     auto toStage = [&](Stage stg) {
         st.activeWorkspace = AppState::Workspace::ReverseEng;
         s.stage = stg;
+        SH().pane = ShellState::Pane::Work;
     };
     auto toSource = [&](SourceFocus focus) {
         toStage(Stage::Source);
         s.sourceMode  = SourceMode::Scan;
         s.sourceFocus = focus;
-        revealColumn(/*rail=*/true);
     };
 
     if (c == "reveng_new")          { toStage(Stage::Source); s.focusNewName = true;
-                                      revealColumn(/*rail=*/true); return true; }
+                                      s.sourceFocus = SourceFocus::None;
+                                      s.selected = -1; return true; }
     if (c == "reveng_open")         { st.activeWorkspace = AppState::Workspace::ReverseEng;
-                                      revealColumn(/*rail=*/true);
+                                      SH().pane = ShellState::Pane::Sessions;
                                       loadSessions(st, /*force=*/true); return true; }
     if (c == "reveng_from_library") { st.activeWorkspace = AppState::Workspace::PartsLibrary;
                                       return true; }
@@ -2368,8 +2309,9 @@ bool handleRevEngCommand(AppState& st, const char* cmd) {
     if (c == "reveng_scale_aruco")  { toStage(Stage::Scale); s.scale.method = 0; return true; }
     if (c == "reveng_scale_points") { toStage(Stage::Scale); s.scale.method = 1; return true; }
     if (c == "reveng_scale_known")  { toStage(Stage::Scale); s.scale.method = 2; return true; }
-    if (c == "reveng_reconstruct")  { toStage(Stage::Reconstruct); kickReconstruct(st); return true; }
-    if (c == "reveng_splat_view")   { toStage(Stage::Reconstruct); return true; }
+    if (c == "reveng_reconstruct")  { toStage(Stage::Reconstruct); SH().output = 0;
+                                      kickReconstruct(st); return true; }
+    if (c == "reveng_splat_view")   { toStage(Stage::Reconstruct); SH().output = 1; return true; }
     if (c == "reveng_fit")          { toStage(Stage::Model); kickFitPrimitives(st); return true; }
     if (c == "reveng_ai_model")     { toStage(Stage::Model); kickBuildParametric(st, 0); return true; }
     if (c == "reveng_mesh_body")    { toStage(Stage::Model); s.model.strategy = 1;
@@ -2387,7 +2329,7 @@ namespace {
 // ================================================================================
 
 // Result of the pre-flight capability check. Nothing here guesses: an unknown capability state
-// never blocks, and a known-missing backend always names the env var that fixes it.
+// never blocks a reconstruction attempt.
 struct ReconGate {
     bool        canRun    = false;
     bool        hardBlock = false;   // no path to a reconstruction at all -> BlockedState
@@ -2406,10 +2348,8 @@ ReconGate reconPreflight(const AppState& st, const RevEngState& s) {
     }
     if (s.caps.loaded && !s.caps.sparse) {
         g.hardBlock = true;
-        g.reason = "No sparse-reconstruction backend is provisioned. Structure-from-motion needs "
-                   "either COLMAP or the VGGT feed-forward model, and neither was found.";
-        g.hint   = "Install COLMAP and set COLMAP_BIN (or provision VGGT weights), then press "
-                   "Re-check below.";
+        g.reason = "No reconstruction engine available.";
+        g.hint   = "Check tool setup in Summary.";
         return g;
     }
     if (s.selected < 0 || s.selected >= (int)s.sessions.size()) {
@@ -2425,16 +2365,9 @@ ReconGate reconPreflight(const AppState& st, const RevEngState& s) {
 
     g.canRun = true;
     if (s.caps.loaded && !s.caps.dense) {
-        g.warn = "OpenMVS is not installed, so this run produces a SPARSE point cloud only \xe2\x80\x94 "
-                 "no dense mesh. Use \"Install missing tools\" in the Session panel for "
-                 "a watertight mesh.";
-    }
-    if (!s.caps.loaded) {
-        g.warn = "Checking which reconstruction tools are installed\xe2\x80\xa6";
-    } else if (s.scale.mirrored && !s.scale.confirmed) {
-        g.warn = "Scale is not confirmed yet. That is fine here: ArUco scaling needs a sparse model, "
-                 "so reconstructing first is the normal order \xe2\x80\x94 just confirm scale before "
-                 "you trust any dimension.";
+        g.warn = "Point cloud only. OpenMVS is unavailable.";
+    } else if (!s.caps.loaded) {
+        g.warn = "Checking reconstruction tools...";
     }
     return g;
 }
@@ -2565,18 +2498,13 @@ void drawReconProgress(const RevEngState& s) {
 void drawReconRunControls(AppState& st, RevEngState& s, const ReconGate& gate) {
     static const char* kQualityLabels[] = { "Draft", "Normal", "High" };
 
-    kit::FieldLabel("Quality");
-    kit::SegmentedControl("##recon_quality", kQualityLabels, 3, &s.recon.quality, M::reFieldW());
-    ImGui::SameLine(0.0f, M::reCtlGap());
-    kit::HelpMarker("Draft downsamples the images and skips refinement \xe2\x80\x94 minutes, good enough to "
-                    "check coverage. Normal is the default. High keeps full resolution and runs "
-                    "extra bundle-adjustment passes: several times slower, and the only setting "
-                    "worth using for a part you intend to measure.");
+    kit::FieldLabel("Quality", "Draft checks coverage. High keeps full resolution.");
+    kit::SegmentedControl("##recon_quality", kQualityLabels, 3, &s.recon.quality, ImGui::GetContentRegionAvail().x);
     kit::GapControl();
 
     const char* runLabel = s.recon.kickPending ? "Starting\xe2\x80\xa6"
                          : s.recon.active      ? "Running\xe2\x80\xa6"
-                                               : "Run full CAD reconstruction";
+                                               : s.caps.loaded && !s.caps.dense ? "Build point cloud" : "Build mesh";
     const bool gaussianBusy = gaussianRunning(s.gaussian) || s.gaussian.pending;
     if (kit::PrimaryButton(runLabel, gate.canRun && !gaussianBusy,
                            gaussianBusy ? "Finish or cancel the Gaussian job first." : gate.reason.c_str(),
@@ -2597,8 +2525,14 @@ void drawReconRunControls(AppState& st, RevEngState& s, const ReconGate& gate) {
 // Decomposed from the old 183-line monolith into the focused helpers above.
 void drawReconstructStage(AppState& st) {
     RevEngState& s = S();
-    drawGaussianPanel(st);
-    kit::GapCards();
+    static const char* outputs[] = { "Mesh", "Gaussian splat" };
+    kit::SegmentedControl("##re_output", outputs, 2, &SH().output, ImGui::GetContentRegionAvail().x);
+    kit::GapControl();
+    if (SH().output == 1) {
+        drawGaussianPanel(st);
+        return;
+    }
+
 
     // Fixtures are strictly screenshot-only; an ordinary empty session stays empty.
     if (!s.cannedFixtureLoaded && s.artifactSparseDir.empty() && std::getenv("CHUDWARE_SHOT")) {
@@ -2616,7 +2550,7 @@ void drawReconstructStage(AppState& st) {
 
     if (gate.hardBlock) {
         if (!s.artifactMeshPath.empty() || !s.artifactSparseDir.empty()) {
-            if (kit::CardBegin("##recon_preview_blocked", "CAD reconstruction preview", "display_shaded"))
+            if (kit::CardBegin("##recon_preview_blocked", "Preview", "display_shaded"))
                 drawReconPreview(s);
             kit::CardEnd();
             kit::GapCards();
@@ -2628,7 +2562,7 @@ void drawReconstructStage(AppState& st) {
         return;
     }
 
-    if (kit::CardBegin("##recon_run", "Separate CAD / mesh reconstruction", "mesh")) {
+    if (kit::CardBegin("##recon_run", "Reconstruction", "mesh")) {
         const kit::Level runLvl = !s.recon.err.empty() || !s.recon.kickErr.empty()
                                       ? kit::Level::Error
                                   : s.recon.active ? kit::Level::Busy
@@ -2654,7 +2588,7 @@ void drawReconstructStage(AppState& st) {
 
     kit::GapCards();
 
-    if (kit::CardBegin("##recon_preview_card", "CAD reconstruction preview", "display_shaded")) {
+    if (kit::CardBegin("##recon_preview_card", "Preview", "display_shaded")) {
         drawReconPreview(s);
     }
     kit::CardEnd();
@@ -2752,9 +2686,11 @@ void drawSessionCard(AppState& st, RevEngState& s, int i) {
         }
         ImGui::EndGroup();
 
+        if (pick) SH().pane = ShellState::Pane::Work;
         if (pick && s.selected != i) {
             s.selected = i;
-            s.stage = Stage::Source;
+            s.sourceMode = ss.lane == "reference" ? SourceMode::Reference : SourceMode::Scan;
+            s.stage = ss.hasGaussian ? Stage::Reconstruct : Stage::Source;
             resetForSessionChange(s);
         }
     }
@@ -2764,7 +2700,11 @@ void drawSessionCard(AppState& st, RevEngState& s, int i) {
 }
 
 void drawNewSessionCard(AppState& st, RevEngState& s) {
-    if (kit::CardBegin("##re_new_session", "New session", "folder_new")) {
+    const bool scan = s.sourceMode == SourceMode::Scan;
+    if (kit::CardBegin("##re_new_session", scan ? "Scan a part" : "Find a model", "folder_new")) {
+        ImGui::TextWrapped("%s", scan ? "Build a mesh or Gaussian splat from photos or video."
+                                      : "Search by part number, URL or datasheet.");
+        kit::GapControl();
         const bool canCreate = st.workerStarted && !s.newSessionPending;
         const float fieldW = ImGui::GetContentRegionAvail().x;
         const float textW  = fieldW - ImGui::GetStyle().FramePadding.x * 2.0f;
@@ -2773,11 +2713,11 @@ void drawNewSessionCard(AppState& st, RevEngState& s) {
             ImGui::SetKeyboardFocusHere();
             s.focusNewName = false;
         }
-        const std::string hint = ui::kit::elide("Part or object name (optional)", textW);
+        const std::string hint = ui::kit::elide("Session name (optional)", textW);
         ImGui::InputTextWithHint("##reveng_new_name", hint.c_str(), s.newNameBuf,
                                  sizeof(s.newNameBuf));
         kit::GapControl();
-        const char* createLab = s.newSessionPending ? "Creating\xe2\x80\xa6" : "Create session";
+        const char* createLab = s.newSessionPending ? "Creating\xe2\x80\xa6" : scan ? "Start scan" : "Start from reference";
         const bool  create =
             kit::PrimaryButton(fitLabel(createLab, "re_create_session", fieldW).c_str(), canCreate,
                                st.workerStarted ? "A session is already being created."
@@ -2810,8 +2750,8 @@ void drawNewSessionCard(AppState& st, RevEngState& s) {
                 s2.laneChosenFor = st.pendingRevengSessionId;
             });
         }
-        if (s.newSessionPending)
-            kit::InlineStatus("Creating session\xe2\x80\xa6", kit::Level::Busy);
+        if (!st.workerStarted)
+            kit::InlineStatus("Worker unavailable. Check Help > Diagnostics.", kit::Level::Warn);
         kit::InlineStatus(s.newSessionErr.c_str(), kit::Level::Error);
     }
     kit::CardEnd();
@@ -2866,8 +2806,10 @@ void drawSessionRailBody(AppState& st) {
 
     kit::GapControl();
 
-    drawNewSessionCard(st, s);
-    kit::GapCards();
+    if (s.selected >= 0 && kit::SecondaryButton("New session", !s.newSessionPending, nullptr,
+                                               ImVec2(availW, 0.0f)))
+        handleRevEngCommand(st, "reveng_new");
+    kit::GapControl();
 
     if (!st.workerStarted) {
         kit::BlockedState("Worker not running",
@@ -2882,20 +2824,6 @@ void drawSessionRailBody(AppState& st) {
             loadSessions(st, /*force=*/true, /*manual=*/true);
         return;
     }
-    if (s.sessions.empty()) {
-        if (s.listPending && !s.listedOnce) {
-            kit::InlineStatus("Loading sessions\xe2\x80\xa6", kit::Level::Busy);
-            return;
-        }
-        if (kit::EmptyState("part", "No sessions in this folder",
-                            "Sessions belong to the working folder chosen at the top left. Create "
-                            "one to scan a part or to start from a part number, URL or datasheet.",
-                            "New session")) {
-            s.focusNewName = true;
-        }
-        return;
-    }
-
     int shown = 0;
     ImGui::BeginChild("##re_sess_list", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
     for (int i = 0; i < (int)s.sessions.size(); ++i) {
@@ -2960,7 +2888,7 @@ void drawSessionSummary(AppState& st, RevEngState& s) {
                                        ? std::string("new") : ss.status;
         kit::KeyValueRow("Status", status.c_str(),
                          status == "new" ? kit::Level::Neutral : statusLevel(ss.status));
-        kit::KeyValueRow("Intake", reference ? "From reference" : "Scan");
+        kit::KeyValueRow("Source", reference ? "Reference" : "Scan");
         if (!reference) {
             char imgTxt[24];
             std::snprintf(imgTxt, sizeof(imgTxt), "%d", ss.images);
@@ -3002,9 +2930,11 @@ void drawSessionSummary(AppState& st, RevEngState& s) {
                                  s.scale.confirmed ? kit::Level::Ok : kit::Level::Warn);
             }
             if (!s.scale.confirmed &&
-                kit::SecondaryButton("Open Scale stage", true, nullptr,
+                kit::SecondaryButton("Set scale", ss.images > 0 || !s.artifactMeshPath.empty() || hasSplat(s),
+                                     "Add photos, a splat or a mesh first.",
                                      ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
                 s.stage = Stage::Scale;
+                SH().pane = ShellState::Pane::Work;
                 clampStageToPipeline(s);
             }
         }
@@ -3036,7 +2966,10 @@ void drawMissingTools(AppState& st, RevEngState& s) {
                                                       "point cloud only.")});
             if (!c.splat)
                 missing.push_back({"Gaussian splat (Brush)",
-                                   hintFor("brush", "Installs from the app for splat previews.")});
+                                   hintFor("brush", "Required for training.")});
+            for (const CapabilityState::Artifact& a : c.artifacts)
+                if (a.key == "pycolmap" && !a.present)
+                    missing.push_back({"pycolmap", a.hint});
         } else {
             for (const CapabilityState::Artifact& a : c.artifacts)
                 if (a.key == "docling" && !a.present)
@@ -3051,8 +2984,9 @@ void drawMissingTools(AppState& st, RevEngState& s) {
     if (missing.empty() && c.err.empty() && !c.installRunning && c.installErr.empty()) return;
 
     kit::GapCards();
-    if (kit::CardBegin("##re_sess_tools", c.installRunning ? "Installing tools" : "Missing tools",
-                       "warning_badge")) {
+    if (c.installRunning || c.installPending) SH().showTools = true;
+    if (kit::CardBegin("##re_sess_tools", c.installRunning ? "Installing tools" : "Tool setup",
+                       "warning_badge", true, &SH().showTools)) {
         if (!c.err.empty())
             kit::InlineStatus(("Could not check installed tools: " + c.err).c_str(), kit::Level::Warn);
         for (const Missing& m : missing) kit::CapabilityRow(m.name, false, m.hint.c_str());
@@ -3089,94 +3023,17 @@ void drawMissingTools(AppState& st, RevEngState& s) {
 
 void drawSessionColumnBody(AppState& st) {
     RevEngState& s = S();
-    ImGui::BeginChild("##re_props_body", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
-    if (s.selected < 0 || s.selected >= (int)s.sessions.size()) {
-        kit::EmptyState("part", "No session selected",
-                        "Pick a session on the left, or create one.", nullptr, false);
-    } else {
-        drawSessionSummary(st, s);
-    }
+    drawSessionSummary(st, s);
     drawMissingTools(st, s);
-    ImGui::EndChild();
 }
 
-// ================================================================================
-// Columns (collapse)
-// ================================================================================
-
-// A collapsed side column rolls back to a thin full-height header strip carrying the chevron and
-// a vertical caption, and the freed width goes to the stage body. This is the pinned-column affordance
-// (roll to the header strip, NEVER shrink to a floating pill) rotated to the horizontal axis the
-// three RE columns are laid out on — the pinned columns in layout.cpp roll UP because they stack
-// vertically; these roll SIDEWAYS because they stack horizontally. Returns true when the expand
-// chevron is clicked; the caller routes that through revealColumn() so an auto-fold is pinned open.
-bool drawCollapsedStrip(const char* id, const char* caption, bool autoFolded, float w) {
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(M::reCardPadY(), M::reCardPadY()));
-    ui::pushGlassChildStyle();
-    ImGui::BeginChild(id, ImVec2(w, 0.0f), ImGuiChildFlags_Border,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ui::popGlassChildStyle();
-    ImGui::PopStyleVar();
-
-    const float innerW = ImGui::GetContentRegionAvail().x;
-    const bool expand = ImGui::Button("\xc2\xbb", ImVec2(innerW, M::reBtnH()));
-    if (ImGui::IsItemHovered()) {
-        if (autoFolded) ImGui::SetTooltip("Expand %s (folded to fit this window width)", caption);
-        else            ImGui::SetTooltip("Expand %s", caption);
-    }
-
-    ImGui::Dummy(ImVec2(0.0f, M::reCtlGap()));
-    for (const char* p = caption; *p; ++p) {
-        const char ch[2] = { *p, '\0' };
-        const float tw = ImGui::CalcTextSize(ch).x;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (innerW - tw) * 0.5f);
-        ImGui::TextDisabled("%s", ch);
-    }
-    ImGui::EndChild();
-    return expand;
-}
-
-// Header row inside an expanded column: title on the left, collapse chevron on the right.
-// Returns true when the collapse chevron is clicked.
-bool drawColumnHeader(const char* title) {
-    const float chevW  = ImGui::GetFrameHeight();
-    const float startX = ImGui::GetCursorPosX();
-    const float availW = ImGui::GetContentRegionAvail().x;
-    ImGui::TextUnformatted(title);
-    ImGui::SameLine(startX + availW - chevW);
-    const bool collapse = ImGui::Button("\xc2\xab", ImVec2(chevW, chevW));
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Collapse %s", title);
-    kit::Rule();
-    return collapse;
-}
-
-// ================================================================================
-// Lane selector + TOP stage stepper
-// ================================================================================
-
-// Intake lane. The reference lane drops Scale + Reconstruct from the stepper entirely, which is
-// why this sits ABOVE the stepper: changing the lane changes which steps exist.
 bool drawSourceLane(RevEngState& s) {
-    static const char* kLaneLabels[] = { "Scan", "From reference" };
-    static const char* kLaneTips[] = {
-        "Capture the real part with a webcam, photos, video or your phone, then scale and "
-        "reconstruct it.",
-        "Start from a part number, product name, URL, datasheet or library part. Existing CAD "
-        "models (GrabCAD, TraceParts, Printables, ...) are searched first; a model is only built "
-        "from documents when none fits.",
-    };
+    static const char* kLaneLabels[] = { "Scan", "Reference" };
     int lane = (int)s.sourceMode;
-
-    kit::FieldLabel("Intake");
-    ImGui::SameLine(0.0f, M::reCtlGap());
-    kit::HelpMarker(kLaneTips[std::clamp(lane, 0, 1)]);
-    const bool changed = kit::SegmentedControl("##re_lane", kLaneLabels, 2, &lane,
-                                               ImGui::GetContentRegionAvail().x);
-    if (changed && lane != (int)s.sourceMode) {
-        s.sourceMode = (SourceMode)lane;
-        return true;
-    }
-    return false;
+    if (!kit::SegmentedControl("##re_lane", kLaneLabels, 2, &lane, ImGui::GetContentRegionAvail().x))
+        return false;
+    s.sourceMode = (SourceMode)lane;
+    return true;
 }
 
 // THE stage stepper — top of the centre column, clickable, coloured from the real session.stages
@@ -3221,7 +3078,10 @@ void drawStageStepper(AppState& st, RevEngState& s) {
             if (prereqIdx < 0) prereqIdx = i - 1;
             const bool prereqDone = prereqIdx < 0 || states[prereqIdx] == kit::Level::Ok;
             reach[i] = prereqDone || states[i] != kit::Level::Neutral || pipeline[i] == s.stage ||
-                       (pipeline[i] == Stage::Deliver && !s.artifactMeshPath.empty());
+                       (pipeline[i] == Stage::Reconstruct && (s.gaussian.pending || gaussianRunning(s.gaussian))) ||
+                       (scanLane && hasSplat(s) && (pipeline[i] == Stage::Scale ||
+                        pipeline[i] == Stage::Reconstruct || pipeline[i] == Stage::Deliver)) ||
+                       (scanLane && !s.artifactMeshPath.empty() && pipeline[i] != Stage::Review);
         }
     }
 
@@ -3265,30 +3125,19 @@ void drawStageStepper(AppState& st, RevEngState& s) {
 // ================================================================================
 
 void drawStageBody(AppState& st, RevEngState& s) {
-    if (s.selected < 0 || s.selected >= (int)s.sessions.size()) {
-        const bool reference = s.sourceMode == SourceMode::Reference;
-        if (kit::EmptyState("part", reference ? "Start from a reference" : "Scan a part",
-                            reference
-                                ? "Give a part number, product name, URL or datasheet. Existing CAD "
-                                  "models are searched for first; one is only built from documents "
-                                  "when nothing fits.\n\nSelect a session on the left, or create one."
-                                : "Capture the real part with a webcam, photos, video or your phone. "
-                                  "Scale it, reconstruct it, then fit an editable model.\n\n"
-                                  "Select a session on the left, or create one.",
-                            "New session")) {
-            s.focusNewName = true;
-            revealColumn(/*rail=*/true);
-        }
-        return;
-    }
-
     switch (s.stage) {
         case Stage::Source:      drawSourcesPanel(st);       break;
         case Stage::Scale:       drawScalePanel(st);         break;
         case Stage::Reconstruct: drawReconstructStage(st);   break;
         case Stage::Model:       drawModelPanel(st);         break;
         case Stage::Review:      reveng::drawReviewStage(st); break;
-        case Stage::Deliver:     drawDeliverPanel(st);       break;
+        case Stage::Deliver:
+            if (hasSplat(s)) {
+                drawSplatOutput(st);
+                kit::GapCards();
+            }
+            drawDeliverPanel(st);
+            break;
     }
 }
 
@@ -3302,6 +3151,7 @@ void consumePendingSession(AppState& st, RevEngState& s) {
     for (int i = 0; i < (int)s.sessions.size(); ++i) {
         if (s.sessions[i].session_id != st.pendingRevengSessionId) continue;
         st.pendingRevengSessionId.clear();
+        SH().pane = ShellState::Pane::Work;
         if (s.selected != i) {
             s.selected = i;
             s.stage = Stage::Source;
@@ -3315,6 +3165,8 @@ void consumePendingSession(AppState& st, RevEngState& s) {
             } else if (SH().pendingSourceKind == SourceFile::Splat) {
                 s.artifactSplatPath = SH().pendingSplatPath;
                 s.artifactIsImportedSplat = true;
+                s.scale.method = 2;  // known dimension, no source images required
+                SH().output = 1;
                 s.stage = Stage::Reconstruct;
             }
             s.sourceMode = SourceMode::Scan;
@@ -3332,6 +3184,8 @@ void consumePendingSession(AppState& st, RevEngState& s) {
 // Session changes release capture and invalidate in-flight callbacks before replacing mirrors.
 void resetForSessionChange(RevEngState& s) {
     webcamCaptureShutdown();
+    SH().output = s.selected >= 0 && s.selected < (int)s.sessions.size() &&
+                  s.sessions[s.selected].hasGaussian ? 1 : 0;
     ++SH().sessionEpoch;
 #ifdef __EMSCRIPTEN__
     SH().splatArtifactId.clear();
@@ -3486,77 +3340,75 @@ void drawRevEngWorkspace(AppState& st) {
     pollGaussian(st);
     clampStageToPipeline(s);
 
-    // The webcam widget only exists on the Scan lane's Source stage; when it stops being drawn
-    // the device must be released rather than left holding /dev/video.
-    const bool webcamReachable = s.selected >= 0 && s.stage == Stage::Source &&
-                                 s.sourceMode == SourceMode::Scan;
-    if (webcamReachable) {
-        sh.webcamLive = true;
-    } else if (sh.webcamLive) {
-        sh.webcamLive = false;
-        webcamCaptureShutdown();
-    }
-
-    // Column widths. Each column has a real minimum — rail reRailW, properties rePropW, stage body
-    // rePreviewMinW. A body too narrow for all three folds the Auto side columns to their strips
-    // (Properties first, then Sessions) instead of squeezing everything until it clips. The fold
-    // is recomputed every frame from the width alone and never written into the user's intent.
+    // Keep the stage usable at narrow widths by moving the side panes into tabs.
+    using Pane = ShellState::Pane;
     const float gutter = M::reGutter();
-    const float stripW = M::reThumbSm();
-    const float totalW = ImGui::GetContentRegionAvail().x;
-    sh.sideBudget = totalW - 2.0f * gutter - M::rePreviewMinW();
-    bool railFold = false, propFold = false;
-    foldColumns(s, sh.sideBudget, railFold, propFold);
-    const bool railAutoFolded = railFold && s.railIntent  != ColumnIntent::Collapsed;
-    const bool propAutoFolded = propFold && s.propsIntent != ColumnIntent::Collapsed;
-
-    float drawRailW = approachPx(sh.railW, railFold ? stripW : M::reRailW());
-    float drawPropW = approachPx(sh.propW, propFold ? stripW : M::rePropW());
-    float midW = totalW - drawRailW - drawPropW - 2.0f * gutter;
-    // Only a column pinned Expanded (or a body narrower than two strips + the stage minimum) can
-    // still overflow. The stage body then gives up its preferred minimum, down to the hero-preview
-    // width; past that the side columns shrink too — the work surface must never vanish.
-    const float midFloor = M::reThumbLg();
-    if (midW < midFloor) {
-        const float sideTotal = drawRailW + drawPropW;
-        const float k = sideTotal > 0.0f
-                            ? std::clamp(1.0f - (midFloor - midW) / sideTotal, 0.0f, 1.0f)
-                            : 0.0f;
-        drawRailW *= k;
-        drawPropW *= k;
-        midW = std::max(0.0f, totalW - drawRailW - drawPropW - 2.0f * gutter);
-    }
-
-    // ---- left: session rail --------------------------------------------------
-    if (railFold && drawRailW <= stripW + M::reCardGap()) {
-        if (drawCollapsedStrip("##reveng_rail_strip", "SESSIONS", railAutoFolded, drawRailW))
-            revealColumn(/*rail=*/true);
-    } else {
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float stageMin = M::rePreviewMinW() + 2.0f * M::reCardPadX();
+    const bool rail = !s.sessions.empty() && width >= stageMin + M::reRailW() + gutter;
+    auto beginPane = [](const char* id, float w) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(M::reCardPadX(), M::reCardPadY()));
         ui::pushGlassChildStyle();
-        ImGui::BeginChild("##reveng_rail", ImVec2(drawRailW, 0.0f), ImGuiChildFlags_Border);
+        ImGui::BeginChild(id, ImVec2(w, 0.0f), ImGuiChildFlags_Border);
         ui::popGlassChildStyle();
         ImGui::PopStyleVar();
-        if (drawColumnHeader("Sessions")) s.railIntent = ColumnIntent::Collapsed;
+    };
+
+    if (rail) {
+        beginPane("##reveng_rail", M::reRailW());
+        kit::SectionHeader("Sessions");
         drawSessionRailBody(st);
         ImGui::EndChild();
+        ImGui::SameLine(0.0f, gutter);
     }
-
-    // ---- centre: lane + stepper + stage body ---------------------------------
-    ImGui::SameLine(0.0f, gutter);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(M::reCardPadX(), M::reCardPadY()));
-    ui::pushGlassChildStyle();
-    ImGui::BeginChild("##reveng_center", ImVec2(midW, 0.0f), ImGuiChildFlags_Border);
-    ui::popGlassChildStyle();
-    ImGui::PopStyleVar();
-    {
-        if (drawSourceLane(s)) clampStageToPipeline(s);
+    const bool selected = s.selected >= 0 && s.selected < (int)s.sessions.size();
+    const float remaining = ImGui::GetContentRegionAvail().x;
+    const bool summary = selected && rail && remaining >= stageMin + M::rePropW() + gutter;
+    const float center = remaining - (summary ? M::rePropW() + gutter : 0.0f);
+    const float body = selected ? center : std::min(center, M::reRailW() + M::rePropW());
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (center - body) * 0.5f);
+    beginPane("##reveng_center", body);
+    const char* titles[] = {"Workspace", "Sessions", "Summary"};
+    Pane panes[] = {Pane::Work, Pane::Sessions, Pane::Summary};
+    int count = 1;
+    if (!rail && !s.sessions.empty()) ++count;
+    if (selected && !summary) {
+        titles[count] = "Summary";
+        panes[count++] = Pane::Summary;
+    }
+    int tab = 0;
+    for (int i = 0; i < count; ++i)
+        if (panes[i] == sh.pane) tab = i;
+    if (count > 1) {
+        kit::SegmentedControl("##re_pages", titles, count, &tab, ImGui::GetContentRegionAvail().x);
         kit::GapControl();
+    }
+    sh.pane = panes[tab];
+    if (sh.pane == Pane::Sessions) {
+        drawSessionRailBody(st);
+    } else if (sh.pane == Pane::Summary) {
+        drawSessionColumnBody(st);
+    } else if (!selected) {
+        kit::SectionHeader("Reverse engineering");
+        kit::GapControl();
+        ImGui::BeginDisabled(s.newSessionPending);
+        drawSourceLane(s);
+        ImGui::EndDisabled();
+        kit::GapCards();
+        drawNewSessionCard(st, s);
+        if (s.sessions.empty() && !s.listErr.empty()) {
+            kit::InlineStatus(s.listErr.c_str(), kit::Level::Error);
+            if (kit::SecondaryButton("Reload sessions", !s.listPending)) loadSessions(st, true);
+        }
+    } else {
         drawStageStepper(st, s);
         kit::Rule();
         kit::GapControl();
-
         ImGui::BeginChild("##reveng_stage_body", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+        if (s.stage == Stage::Source) {
+            if (drawSourceLane(s)) clampStageToPipeline(s);
+            kit::GapControl();
+        }
         drawStageBody(st, s);
         if (s.stage == Stage::Model || s.stage == Stage::Deliver) {
             kit::InlineStatus(s.meshPreviewError.c_str(), kit::Level::Error);
@@ -3566,21 +3418,16 @@ void drawRevEngWorkspace(AppState& st) {
     }
     ImGui::EndChild();
 
-    // ---- right: session summary ----------------------------------------------
-    ImGui::SameLine(0.0f, gutter);
-    if (propFold && drawPropW <= stripW + M::reCardGap()) {
-        if (drawCollapsedStrip("##reveng_props_strip", "SUMMARY", propAutoFolded, drawPropW))
-            revealColumn(/*rail=*/false);
-    } else {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(M::reCardPadX(), M::reCardPadY()));
-        ui::pushGlassChildStyle();
-        ImGui::BeginChild("##reveng_props", ImVec2(drawPropW, 0.0f), ImGuiChildFlags_Border);
-        ui::popGlassChildStyle();
-        ImGui::PopStyleVar();
-        if (drawColumnHeader("Summary")) s.propsIntent = ColumnIntent::Collapsed;
+    if (summary) {
+        ImGui::SameLine(0.0f, gutter);
+        beginPane("##reveng_props", M::rePropW());
         drawSessionColumnBody(st);
         ImGui::EndChild();
     }
+    const bool webcamReachable = sh.pane == Pane::Work && selected &&
+                                 s.stage == Stage::Source && s.sourceMode == SourceMode::Scan;
+    if (!webcamReachable && sh.webcamLive) webcamCaptureShutdown();
+    sh.webcamLive = webcamReachable;
 }
 
 }  // namespace reveng

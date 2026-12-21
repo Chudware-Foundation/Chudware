@@ -1403,6 +1403,12 @@ def _captioned_render(png: str, doc_id: str, views: list,
     # caption can list occluded faces and assumes an isometric camera for custom views.
     if annotations and annotations.get("bbox_mm") and tail and caption is None:
         caption = ""
+    if _render_selection(doc_id):
+        # The normals-only caption reads the full document, including omitted faces.
+        if caption is None:
+            caption = ("/".join(views) + " view. Visible bounds "
+                       + _bbox_dimensions_mm(_render_bbox(doc_id)["size"]) + ".")
+        extra = ("Hidden assembly components omitted. " + extra).strip()
     if extra:
         tail = (tail + " " + extra).strip() if tail else extra.strip()
     if caption is not None:
@@ -5820,10 +5826,16 @@ def _query_target_result(doc_id: str, q: dict, target) -> dict:
             f"query_geometry(...) explores faces/edges, describe_part(doc_id) lists every "
             f"face/edge sid, or name a feature: {_roster_text(feats)}.")
     kind = matches[0].get("kind") or q.get("of") or "face"
+    detail = q.get("side") or q.get("surf")
     if isinstance(target, str):
         label = target.strip()
+    elif q.get("body_id") and all(m.get("body") == q["body_id"] for m in matches):
+        noun = kind if len(matches) == 1 else {"vertex": "vertices"}.get(kind, kind + "s")
+        label = f'{noun.capitalize()} of body {q["body_id"]}' + (f" ({detail})" if detail else "")
+    elif q == {"of": "face"}:
+        label = "All faces"
     else:
-        label = f'{kind} ({q.get("side") or q.get("surf") or kind})'
+        label = f'{kind} ({detail})' if detail else kind
     return {"matches": matches, "query": q, "label": label, "kind": kind}
 
 
@@ -5958,12 +5970,13 @@ def _bbox_from_points(pts: list) -> dict:
     mx = (max(xs), max(ys), max(zs))
     size = (mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2])
     center = ((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5)
+    sampled = {"min": mn, "max": mx, "size": size}
     # Degenerate (point/edge) — pad so projection has non-zero extent.
     pad = max(max(size) * 0.05, 0.5)
     size = (max(size[0], pad), max(size[1], pad), max(size[2], pad))
     mn = (center[0] - size[0] * 0.5, center[1] - size[1] * 0.5, center[2] - size[2] * 0.5)
     mx = (center[0] + size[0] * 0.5, center[1] + size[1] * 0.5, center[2] + size[2] * 0.5)
-    return {"min": mn, "max": mx, "size": size, "center": center}
+    return {"min": mn, "max": mx, "size": size, "center": center, "sampled": sampled}
 
 
 def _target_bbox(doc_id: str, matches: list) -> dict:
@@ -6043,9 +6056,9 @@ def _measure_match(doc_id: str, match: dict) -> dict:
 def _inspect_caption(doc_id: str, resolved: dict, target_bbox: dict, view_dir: tuple,
                      method: str, n_matches: int) -> str:
     """Text caption: what's framed + key dims so non-vision models still get a read."""
-    size = target_bbox.get("size") or (0, 0, 0)
+    size = target_bbox.get("sampled", target_bbox).get("size") or (0, 0, 0)
     center = target_bbox.get("center") or (0, 0, 0)
-    dims = (f"{size[0]:.3g}×{size[1]:.3g}×{size[2]:.3g} mm"
+    dims = (f"{size[0]:.6g}×{size[1]:.6g}×{size[2]:.6g} mm"
             if isinstance(size, (list, tuple)) and len(size) >= 3 else "?")
     cstr = (f"[{center[0]:.3g}, {center[1]:.3g}, {center[2]:.3g}]"
             if isinstance(center, (list, tuple)) and len(center) >= 3 else "?")
@@ -6078,7 +6091,7 @@ def _inspect_caption(doc_id: str, resolved: dict, target_bbox: dict, view_dir: t
     parts = [
         f"Close-up of {resolved.get('label')!r} "
         f"({n_matches} subshape{'s' if n_matches != 1 else ''}).",
-        f"Target bbox {dims} centered at {cstr}.",
+        ("Sampled target" if "sampled" in target_bbox else "Target") + f" bbox {dims} centered at {cstr}.",
         f"Camera dir (scene→camera) {dir_s}.",
         method_note,
     ]
@@ -6306,6 +6319,34 @@ def _annot_font(size: int = 13):
         return ImageFont.load_default()
 
 
+# A display-only mask belongs to one tool invocation. It must never leak to a
+# simultaneous inspection of the same document or to evaluation and export.
+_RENDER_SELECTION: ContextVar[Optional[dict]] = ContextVar("render_selection", default=None)
+
+
+def _render_selection(doc_id: str) -> Optional[dict]:
+    selection = _RENDER_SELECTION.get()
+    return selection if selection and selection["doc_id"] == doc_id else None
+
+
+def _render_bbox(doc_id: str) -> dict:
+    selection = _render_selection(doc_id)
+    return selection["bbox"] if selection else cb.call("doc_bbox", {"doc_id": doc_id}) or {}
+
+
+def _render_rpc(method: str, params: dict) -> dict:
+    """Keep planner samples and the final image on the same revision and body set."""
+    selection = _render_selection(params["doc_id"])
+    if selection:
+        options = params["view"] if method == "doc_render_view" else params
+        options.update(body_ids=list(selection["ids"]), body_revision=selection["revision"])
+    result = cb.call(method, params) or {}
+    if selection and result.get("ok") and result.get("body_ids") != list(selection["ids"]):
+        raise ValueError("The running engine did not confirm the selected assembly bodies. "
+                         "Update the engine before rendering hidden components.")
+    return result
+
+
 def _doc_mesh(doc_id: str) -> Optional[dict]:
     """Current tessellation of `doc_id`, or None when it cannot be read.
 
@@ -6326,8 +6367,11 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
     handle, rb = _activate_tess(doc_id)
     if not handle:
         return None
+    selection = _render_selection(doc_id)
+    # Hiding a component can leave the original AICM handle unchanged.
+    cache_key = (handle, selection["ids"]) if selection else handle
     cached = _MESH_CACHE.get(doc_id)
-    if cached and cached[0] == handle:
+    if cached and cached[0] == cache_key:
         return cached[1]
     try:
         from services.aicm_handoff import read_handoff  # noqa: PLC0415
@@ -6340,6 +6384,9 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
         return None
 
     bodies = parsed.get("bodies") or []
+    if selection:
+        ids = set(selection["ids"])
+        bodies = [b for b in bodies if b.get("body_id") in ids]
     vertices = sum(len(b["pos"]) for b in bodies)
     index_type = np.int32 if vertices <= np.iinfo(np.int32).max else np.int64
     pos_parts, idx_parts, faces, edges = [], [], [], []
@@ -6397,7 +6444,7 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
             "solid_body_ids": solid_ids,
             "body_components": components}
     _MESH_CACHE.clear()  # one doc's mesh at a time — these arrays are the big allocation
-    _MESH_CACHE[doc_id] = (handle, mesh)
+    _MESH_CACHE[doc_id] = (cache_key, mesh)
     return mesh
 
 
@@ -6607,7 +6654,7 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
     bg = render_background(background)
     if bg is not None:
         params["background"] = bg
-    r = cb.call("doc_render_view", params)
+    r = _render_rpc("doc_render_view", params)
     if not r.get("ok") or not os.path.exists(out_png):
         raise ValueError(f"Render failed: {render_failure_reason(doc_id, r)}")
     frame = _frame_from_rpc(r)
@@ -6615,6 +6662,7 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
         for key in ("annotation_rects", "annotation_leaders"):
             frame[key] = r["frame"].get(key, [])
         frame["background"] = bg or [245, 245, 245]
+        frame["orientation_tint"] = bool(annotate) and thickness is None
     if frame is not None and plane is not None:
         frame["section"] = plane
     return out_png, frame, r
@@ -7586,6 +7634,9 @@ def _doc_topo_maps(doc_id: str) -> dict:
     carries it): one planner grid asks for these maps once per tile, and the doc_query pair
     costs ~40 ms on a dense part. Callers must treat the result as read-only."""
     handle, _ = _activate_tess(doc_id)   # "" = no revision to key on: never serve a stale map
+    selection = _render_selection(doc_id)
+    if selection and handle:
+        handle = (handle, selection["ids"])
     cached = _TOPO_CACHE.get(doc_id)
     if handle and cached and cached[0] == handle:
         return cached[1]
@@ -7599,6 +7650,10 @@ def _doc_topo_maps(doc_id: str) -> dict:
             _reraise_transport(exc)
             ms = []
             complete = False
+        if selection:
+            # These local arrays must walk the same surviving rows as both meshes.
+            # Retain original query IDs and SIDs, including sparse pattern bodies.
+            ms = [m for m in ms if m["body"] in selection["query_ids"]]
         out[of] = ms
         out[of + "_sid"] = {str(m.get("sid")): i + 1 for i, m in enumerate(ms) if m.get("sid")}
     if handle and complete:
@@ -7910,10 +7965,11 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["note"] = "missing or mismatched camera frame"
             return src_png, info
         frame = frame or _mesh_render_frame(mesh, view_dir, W, H)
+        info["orientation_tint"] = frame.get("orientation_tint", False)
         # Tessellated cylinders can miss their extremum between two vertices.
         # Keep the mesh for projection, but use document bounds for dimensions.
         try:
-            size = (part_bbox or cb.call("doc_bbox", {"doc_id": doc_id})).get("size")
+            size = (part_bbox or _render_bbox(doc_id)).get("size")
         except (RuntimeError, ValueError, AttributeError):
             size = None
         if isinstance(size, (tuple, list)) and len(size) == 3:
@@ -7931,6 +7987,28 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         else:
             Z, FI, _S = buf
             info["hlr"] = True
+
+        def finish(image):
+            if depth and FI is not None:
+                image, info["depth_caption"] = _depth_pair(image, Z, FI, frame, depth)
+            path = out_png or _tmp(".png")
+            _caption_band(image, banner_lines).save(path, format="PNG")
+            info["available"] = True
+            info["part_name"] = _handoff_doc_name(doc_id) or None
+            return path, info
+
+        # A plain depth or component study needs only the visible mesh fragments.
+        # Skip the face and edge catalogues, hidden ID roster and label layout.
+        if (FI is not None and (depth or component_colors)
+                and not (edges or callouts or scale or hl_specs or tint or emphasis
+                         or face_tags or arrows or banner)):
+            info["clean_study"] = True
+            if component_colors:
+                arr = np.asarray(im, dtype=np.float64)
+                info["component_legend"] = _color_components(arr, FI, mesh)
+                im = PILImage.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB")
+            return finish(im)
+
         # Every chip below sits in open background, never on the part: its leader line is the
         # only thing that reaches the model. Taken from the engine render as it came in.
         keepout = _label_keepout(np.asarray(im), FI, background=frame.get("background"))
@@ -8311,13 +8389,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["scale_bar_mm"] = _draw_scale_bar(draw, _annot_font(12), frame,
                                                    info["bbox_mm"], W, H, layout=bar)
 
-        if depth and FI is not None:
-            im, info["depth_caption"] = _depth_pair(im, Z, FI, frame, depth)
-        out_png = out_png or _tmp(".png")
-        _caption_band(im, banner_lines).save(out_png, format="PNG")
-        info["available"] = True
-        info["part_name"] = _handoff_doc_name(doc_id) or None
-        return out_png, info
+        return finish(im)
     except Exception as e:  # noqa: BLE001
         info["note"] = f"overlay failed ({type(e).__name__}: {e})"
         return src_png, info
@@ -8333,15 +8405,14 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
     if info.get("bbox_mm"):
         s = info["bbox_mm"]
         name = info.get("part_name")
-        bits.append(f"Annotated {view_name} view of "
+        prefix = "" if info.get("clean_study") else "Annotated "
+        bits.append(f"{prefix}{view_name} view of "
                     + (f"part {name!r}" if name else "the part")
                     + f", bbox {_bbox_dimensions_mm(s)}"
                     + (f" (scale bar in image = {info['scale_bar_mm']:.4g} mm)."
                        if info.get("scale_bar_mm") else "."))
     if info.get("edges"):
-        bits.append("Dark outlines are the B-rep edges, depth-tested against the "
-                    "tessellation, so hidden lines are removed and only edges you could "
-                    "actually see from this camera are drawn.")
+        bits.append("Dark lines show visible B-rep edges.")
     elif info.get("note"):
         bits.append(f"No edge outline: {info['note']}.")
     hl = info.get("highlights") or []
@@ -8366,15 +8437,17 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
                     + ", ".join(info["callouts_omitted"]) + ".")
     if info.get("component_legend"):
         bits.append(info["component_legend"])
-    elif info.get("bbox_mm"):
+    elif not info.get("emphasis") and (info.get("orientation_tint") or info.get("tinted_px")):
         bits.append("Colour key: " + _SIDE_PALETTE_LEGEND + ".")
+    if info.get("clean_study"):
+        return " ".join(bits)
     cannot = []
     if info.get("hidden_features"):
         cannot.append("features with nothing visible here: "
                       + ", ".join(info["hidden_features"]))
-    if info.get("section"):
-        # A cut can remove a face entirely. Normals on the original body do not
-        # establish what survived, and invisible faces need not be occluded.
+    if info.get("section") or info.get("emphasis"):
+        # Cuts and target crops can remove faces entirely. Count them without
+        # diagnosing occlusion or listing unrelated faces outside the frame.
         if info.get("hidden_faces"):
             bits.append(f"{info['hidden_faces']} faces are outside the retained view or hidden.")
         return " ".join(bits)
@@ -8479,7 +8552,11 @@ def _normalize_view_list(views: Optional[list]) -> list:
 def _palette_caption_block(palette: Optional[dict]) -> str:
     if not palette:
         return ""
-    return (f" Emphasis palette ({palette.get('mode')}): {palette.get('legend')}. "
+    legend = f"Emphasis palette ({palette.get('mode')}): {palette.get('legend')}"
+    if palette.get("mode") == "emphasis" and palette.get("entries"):
+        colour = _emphasis_color_name(palette["entries"][0]["rgb"])
+        legend = f"Emphasis uses {colour} for the selection regardless of face direction"
+    return (f" {legend}. "
             f"[palette_json={json.dumps({'mode': palette.get('mode'), 'entries': palette.get('entries'), 'glow_rgb': palette.get('glow_rgb')}, separators=(',', ':'))}]")
 
 

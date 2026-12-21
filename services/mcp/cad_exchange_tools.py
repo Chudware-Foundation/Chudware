@@ -601,6 +601,8 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
              CHUDWARE_PROJECT_SAVE_DIR; only clients with no configured project folder fall
              back to a temp file.
              STEP/IGES/BREP are exact B-rep; STL/OBJ/PLY/glTF are tessellated meshes.
+             Assembly STEP exports flatten placements and retain safe component names
+             as product labels. Names can repeat across solids. Keep the native file for mates.
              DXF/DWG (AutoCAD R2000): solids/shells become exact, editable ACIS 3DSOLID/BODY
              entities, 2D/wire bodies become LINE/ARC/CIRCLE/polylines, one layer per body
              (BODY1..N) when there are 2+. SAT: ACIS 7.0 solids (AutoCAD ACISIN/IMPORT).

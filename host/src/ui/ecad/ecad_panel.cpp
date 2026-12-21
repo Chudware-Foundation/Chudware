@@ -1073,57 +1073,6 @@ void drawEcadLaunchpad(AppState& st) {
         drawCommand(st, context, "ecad_open", "Open project or file");
     }
     ui::kit::cardEnd();
-    ui::kit::gapSection();
-    if (ui::kit::cardBegin("ecad_launchpad", "Design a circuit with AI", "ai_panel")) {
-        ui::kit::dimText("Describe a circuit for a verified schematic. AI Board continues "
-                         "to a populated, outlined and autorouted PCB for Board to 3D.");
-        static char aibuf[512] = "5V divider with 2.5V output";
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-        ImGui::InputTextWithHint("##ecad_ai", "Describe a circuit...", aibuf, sizeof(aibuf));
-        const bool haveRequest = aibuf[0] != '\0';
-        const auto ai = commandAvailability("ecad_ai_design", context);
-        const bool aiEnabled = haveRequest && ai.visible && ai.enabled;
-        const char* aiReason = !haveRequest ? "Describe a circuit first."
-            : ai.reason ? ai.reason : "AI design is unavailable in this context.";
-
-        // Two equal buttons on one row while both labels fit; stacked full-width otherwise.
-        const ImGuiStyle& style = ImGui::GetStyle();
-        const float rowW = ImGui::GetContentRegionAvail().x;
-        const float halfW = (rowW - style.ItemSpacing.x) * 0.5f;
-        const bool oneRow =
-            halfW >= ImGui::CalcTextSize("Design with AI").x + style.FramePadding.x * 4.0f;
-        const float btnW = oneRow ? halfW : rowW;
-        if (ui::kit::primaryButton("Design with AI", aiEnabled, aiReason,
-                                   ImVec2(btnW, 0.0f))) {
-            st.ecadAiRequest = aibuf;
-            st.ecadAiGo = true;
-        }
-        if (aiEnabled) ui::kit::itemTooltip("Generate a schematic from the description.");
-        if (oneRow) ImGui::SameLine(0.0f, style.ItemSpacing.x);
-        if (ui::kit::secondaryButton("AI Board", aiEnabled, aiReason, ImVec2(btnW, 0.0f))) {
-            // One click all the way to a routed PCB: design the schematic, then populate +
-            // outline + autoroute a board from it (ecadAiBoard in the app loop).
-            st.ecadAiRequest = aibuf;
-            st.ecadAiBoardGo = true;
-        }
-        if (aiEnabled)
-            ui::kit::itemTooltip("Schematic plus a populated, outlined, autorouted PCB, ready for "
-                                 "Board to 3D.");
-
-        static const char* const kExamples[] = {"Inverting amp, gain 10", "RC low-pass, 1 kHz",
-                                                "555 astable"};
-        ui::kit::chipFlowBegin("ecad_examples");
-        for (int i = 0; i < (int)(sizeof(kExamples) / sizeof(kExamples[0])); ++i) {
-            ImGui::PushID(i);
-            bool on = std::strcmp(aibuf, kExamples[i]) == 0;
-            if (ui::kit::flowToggleChip(kExamples[i], &on, ui::kit::Tone::Accent,
-                                        "Use this example as the description") && on)
-                std::snprintf(aibuf, sizeof(aibuf), "%s", kExamples[i]);
-            ImGui::PopID();
-        }
-        ui::kit::chipFlowEnd();
-    }
-    ui::kit::cardEnd();
     ui::kit::popDensity();
     ImGui::Indent(laneW);
     ui::drawWindowPillScrollbarV(surf);

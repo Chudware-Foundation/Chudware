@@ -17,6 +17,7 @@
 #include "util/thread_pool.h"
 
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <Standard_Failure.hxx>
@@ -46,6 +47,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -1828,10 +1830,63 @@ chudware::harness::Scene doc_harness_scene(const std::string& doc_id) {
     return scene;
 }
 
-// Tessellate the surviving solids of `s` into AICM bodies (no lock — callers hold g_mtx).
+// A rigidly placed world shape shares its TShape with every instance. Meshing it
+// would write placement-dependent triangulations back into the component cache.
+static aicm::AicmBody assembly_render_body(const Session& s, const AsmBodyOut& body,
+                                           const std::optional<Eigen::Vector3d>& offset,
+                                           bool current) {
+    const gp_Trsf t = placed_world_trsf(body, offset) *
+                      body.shape_local.Location().Transformation();
+    const bool rigid = std::abs(t.ScaleFactor() - 1.0) < 1e-12 && !t.IsNegative();
+    aicm::AicmBody mesh;
+    const auto chunk = s.asm_display_chunks.find(body.component_id);
+    if (rigid && current && chunk != s.asm_display_chunks.end() && chunk->second.local_mesh &&
+        chunk->second.quality == s.display_quality &&
+        chunk->second.body_index < s.asm_result->bodies.size() &&
+        &s.asm_result->bodies[chunk->second.body_index] == &body) {
+        mesh = *chunk->second.local_mesh;
+    } else {
+        // Small filtered previews need not populate the entire display. A failed
+        // publication can also leave no local mesh. Mirrors/scales need world geometry.
+        TopoDS_Shape shape = rigid ? body.shape_local.Located(TopLoc_Location())
+                                   : placed_world_shape(body, offset);
+        if (shape.IsPartner(body.shape_local))
+            shape = BRepBuilderAPI_Copy(shape, Standard_False, Standard_True).Shape();
+        const auto d = ::geom::display_deflections(s.display_quality, shape);
+        mesh = ::geom::tessellate_body(shape, 0, {}, body.color.data(), d.lin, d.ang);
+    }
+    // The display and the requested render may have independent explode offsets.
+    if (rigid && t.Form() != gp_Identity) ::geom::transform_body_rigid(mesh, t);
+    mesh.body_id = static_cast<uint32_t>(body.body_id);
+    mesh.name = body.name;
+    std::copy(body.color.begin(), body.color.end(), mesh.color);
+    mesh.metallic = body.metallic;
+    mesh.roughness = body.roughness;
+    mesh.appearance_regions = body.appearance_regions;
+    return mesh;
+}
+
+// Tessellate the surviving solids of `s` into AICM bodies (the caller holds the document lock).
 static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s,
-                                                             bool view_explode = false) {
+                                                             bool view_explode = false,
+                                                             const json& options = nullptr) {
     std::vector<aicm::AicmBody> bodies;
+    // A caller may restrict a single preview to the assembly bodies from its display
+    // snapshot. Never apply the display mask to shared meshes, evaluation or export.
+    std::set<uint32_t> requested;
+    const bool filtered = options.contains("body_ids");
+    if (filtered) {
+        const json& ids = options.at("body_ids");
+        if (!s.is_assembly() || !ids.is_array() || ids.empty())
+            throw OpError("invalid_op", "body_ids requires a non-empty list of assembly body IDs");
+        if (options.contains("body_revision") && options.at("body_revision") != s.revision)
+            throw OpError("stale_revision", "Assembly changed while selecting render bodies");
+        for (const json& id : ids) {
+            if (!id.is_number_integer() || id <= 0 || id > std::numeric_limits<uint32_t>::max() ||
+                !requested.insert(id.get<uint32_t>()).second)
+                throw OpError("invalid_op", "body_ids requires distinct positive assembly body IDs");
+        }
+    }
     // Assembly docs resolve their geometry through compile_assembly (loaded components +
     // solved mate poses), NOT compile_document — so tessellate the world-placed component
     // bodies off the cached AssemblyResult. Without this branch every assembly tessellates
@@ -1841,25 +1896,34 @@ static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s,
     if (s.is_assembly()) {
         ensure_assembly_current(s);
         const AssemblyResult* ares = s.asm_result.get();
+        const auto current = [&] {
+            return ares && s.asm_display_chunks_source.get() == ares &&
+                   s.asm_display.source.lock().get() == ares &&
+                   s.asm_display.revision == s.revision && s.asm_display.quality == s.display_quality;
+        };
+        if (ares && !filtered && !current()) {
+            try {
+                write_aicm_assembly(s);
+            } catch (...) {
+                // Preserve per-body rendering when a complete display cannot be published.
+            }
+        }
+        const bool reuse = current();
         const auto offsets = view_explode && s.render_explode
             ? session_explode_vectors(s) : std::map<std::string, Eigen::Vector3d>();
         if (ares)
             for (const AsmBodyOut& body : ares->bodies) {
+                if (filtered && !requested.count(body.body_id)) continue;
                 try {
                     std::optional<Eigen::Vector3d> offset;
                     if (const auto it = offsets.find(body.component_id); it != offsets.end())
                         offset = it->second;
-                    TopoDS_Shape world = placed_world_shape(body, offset);
-                    float color[3] = {body.color[0], body.color[1], body.color[2]};
-                    const ::geom::DisplayDeflections d =
-                        ::geom::display_deflections(s.display_quality, world);
-                    bodies.push_back(::geom::tessellate_body(
-                        world, static_cast<uint32_t>(body.body_id), body.name, color,
-                        d.lin, d.ang, body.metallic, body.roughness));
-                    bodies.back().appearance_regions = body.appearance_regions;
+                    bodies.push_back(assembly_render_body(s, body, offset, reuse));
                 } catch (...) {
                 }
             }
+        if (filtered && bodies.size() != requested.size())
+            throw OpError("invalid_op", "A requested assembly body is missing or cannot be rendered");
         return bodies;
     }
     const CompileResult& r = ensure_compiled(s);
@@ -2087,10 +2151,12 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
         std::vector<aicm::AicmBody> bodies;
         std::vector<std::vector<float>> thickness_colors;
         json thickness_echo;
+        if (thickness && view.contains("body_ids"))
+            throw OpError("invalid_op", "body_ids cannot be combined with thickness");
         if (thickness)
             thickness_view_bodies(s, *thickness, bodies, thickness_colors, thickness_echo);
         else
-            bodies = tessellate_session_bodies(s, true);
+            bodies = tessellate_session_bodies(s, true, view);
         if (bodies.empty()) return json{{"ok", false}, {"reason", "no bodies"}};
         std::string dims = bbox_dims_label(bodies);
         RenderFocus fbox;
@@ -2172,6 +2238,7 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
                  {"dir", json::array({rv.dir.x, rv.dir.y, rv.dir.z})}};
         if (has_section) out["section"] = section_spec_json(section);
         if (thickness) out["thickness"] = thickness_echo;
+        if (view.contains("body_ids")) out["body_ids"] = view.at("body_ids");
         if (frame.W > 0 && camera) {
             const double tan_half_fov = std::tan(
                 camera->vertical_fov_deg * 3.14159265358979323846 / 360.0);
@@ -2823,7 +2890,7 @@ json doc_view_metrics(const nlohmann::json& params) {
             DocLock lk;
             Session& s = require_session(doc_id);
             revision = s.revision;
-            scene = build_metrics_scene(tessellate_session_bodies(s, true));
+            scene = build_metrics_scene(tessellate_session_bodies(s, true, params));
         }
         if (scene.tris.empty())
             return refuse("no_geometry", "document has no tessellated geometry to measure");
@@ -2896,7 +2963,7 @@ json doc_view_metrics(const nlohmann::json& params) {
         const double timing_ms = std::chrono::duration<double, std::milli>(
                                      std::chrono::steady_clock::now() - t_start)
                                      .count();
-        return json{{"ok", true},
+        json out{{"ok", true},
                     {"revision", revision},
                     {"width", W},
                     {"height", H},
@@ -2906,6 +2973,8 @@ json doc_view_metrics(const nlohmann::json& params) {
                     {"section", has_default_section ? section_spec_json(default_section)
                                                     : json(nullptr)},
                     {"timing_ms", metrics_round(timing_ms, 1e3)}};
+        if (params.contains("body_ids")) out["body_ids"] = params.at("body_ids");
+        return out;
     } catch (const OpError& e) {
         return json{{"ok", false}, {"error", e.what()}, {"code", e.code}, {"reason", e.what()}};
     } catch (const std::exception& e) {

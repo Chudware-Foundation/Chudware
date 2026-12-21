@@ -1139,6 +1139,8 @@ void HydraulicPanel::drawSimResults(AppState& st) {
                         "Run the simulation to see pressures, actuator motion and energy");
         return;
     }
+    if (kit::secondaryButton("Export report...###hydraulic_report"))
+        sim::exportReport(st, record(), sim_);
     const json& s = jobj(sim_, "summary");
     const double relief = reliefPressureBar();
     const bool overPeak = relief > 0.0 && jnum(s, "peak_pressure_bar") > relief * 1.15;

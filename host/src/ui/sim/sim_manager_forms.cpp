@@ -1773,7 +1773,7 @@ void SimManager::drawStudyOptions(AppState &st, Study &s) {
 }
 
 // =================================================================================================
-// stepper "Run" page: live progress first, then live traces, then the last run
+// stepper "Run" page: study context, live traces and the last run
 // =================================================================================================
 void SimManager::drawRunPage(AppState &st, Study &s) {
   const SimRunUi ru = runUi();
@@ -1784,20 +1784,11 @@ void SimManager::drawRunPage(AppState &st, Study &s) {
                           : s.type == StudyType::Motion ? s.motionHasResult
                                                         : s.hasResult;
 
-  // ---- live progress: the page's headline while this study runs ----
-  if (mine) {
-    if (kit::cardBegin("progress", "Progress", studyTypeIcon(s.type))) {
-      ImGui::TextUnformatted(ru.stage.empty() ? "Solving\xe2\x80\xa6" : ru.stage.c_str());
-      kit::progressBar(ru.progress, nullptr);
-      const bool determinate = ru.progress >= 0.0f && ru.progress <= 1.0f;
-      if (determinate)
-        kit::keyValueRowId("pct", "Complete",
-                           (std::to_string((int)std::lround(ru.progress * 100.0f)) + "%").c_str());
-      if (ru.elapsed >= 0.0)
-        kit::keyValueRowId("elapsed", "Elapsed", kit::fmtDuration(ru.elapsed).c_str());
-      if (ru.cancelRequested)
-        kit::inlineStatus("Cancelling: waiting for a solver checkpoint.", kit::Tone::Warn);
-    }
+  // Keep the only progress indicator beside Cancel in the pinned footer. Until a
+  // live trace arrives, orient the user with the scope of this analysis.
+  if (mine && s.dragTrace.empty() && s.type != StudyType::Topology) {
+    if (kit::cardBegin("analysis", studyTypeLabel(s.type), studyTypeIcon(s.type)))
+      ImGui::TextUnformatted(studyAbout(s.type));
     kit::cardEnd();
   }
 
@@ -2195,7 +2186,10 @@ void SimManager::drawForm(AppState &st, Study &s) {
       a.secondaryLabel = fixLabel.c_str();
     a.running = mineRunning;
     a.progress = ru.progress;
-    a.stage = ru.stage.empty() ? nullptr : ru.stage.c_str();
+    std::string stage = ru.stage;
+    if (mineRunning && ru.progress >= 0.0f && ru.progress <= 1.0f)
+      stage = std::to_string((int)std::lround(ru.progress * 100.0f)) + "%  " + stage;
+    a.stage = stage.empty() ? nullptr : stage.c_str();
     a.elapsed = ru.elapsed;
     a.cancellable = ru.cancellable;
     a.cancelRequested = ru.cancelRequested;

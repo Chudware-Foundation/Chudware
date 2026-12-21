@@ -94,6 +94,16 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
 
+sim_probe(study=study_id, doc_id=doc_id) lists the available solver curves. Supply
+  series=1, samples=[1,2] for exact readings (both 1-based). Pass the returned samples
+  to sim_report as probes. For unsaved results use the setup and study_result as below.
+sim_report(output_path="study.html", study=study_id, doc_id=doc_id) saves a printable report
+  from a stored result. For other solvers supply study={"type": ..., "name": ..., ...setup}
+  and study_result=<full solver reply>. Include probes=fea_probe(points=...)["samples"]
+  or unit-labeled rows. For additional graphs pass plots=[{"title": ..., "x_label": ...,
+  "y_label": ..., "x": [...], "y": [...]}] using measured samples and labeled units.
+  Preserve warnings and convergence evidence. A report alone is not a release check.
+
 fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(start_mm,
   end_mm, allowable_mpa, category) linearizes the stress tensor along a line through a wall
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
@@ -772,8 +782,12 @@ TRUE-ASSEMBLY WORKFLOW
      Check smaller arcs or larger tilts with measure_between. Unmatched hole lists include
      features outside the other component, but only nearby ones raise warnings.
      interface_check separates differing hole diameters from positional error; pass fastener
-     for nominal clearance (not grommet/head fit). Contact is unverified without a planar
-     mate or explicit contact_faces=[{"component":"k1","sid":"F..."}, ...] (world face SIDs).
+     for nominal clearance (not grommet/head fit). Require a seat with two world face SIDs
+     in contact_faces=[{"component":"k1","sid":"F..."}, ...]. Disjoint coplanar faces fail
+     an explicit seat check. A mate alone can align datums, so separated coplanar faces
+     skip with a warning. Nonzero distance mates do not request contact. Read each pair's
+     contact_plane.status even on overall pass. Skip is unverified. Pass needs aligned
+     planes and face_distance_mm <= 1e-6 mm. Edge or point contact cannot prove bearing area.
      Read clearance_status and clearance_tolerance_mm: within_tolerance is uncertain, not a
      definite pass or violation (the current uncertainty band is ±0.000001 mm).
      clearance_mode="threshold" gives distance_lower_bound_mm (from bounding boxes) only
@@ -785,6 +799,8 @@ TRUE-ASSEMBLY WORKFLOW
      query_geometry on an assembly gives each match's component (+ component_name, body,
      topo, and owner_feature in that component's own part when it is a native part), so
      coaxial faces of different components are told apart by id, not coordinates.
+     Continue with offset=next_offset from the page you read. A shortened direct in-app
+     page continues after visible matches. The saved full page carries its own next_offset.
      For large in-app interface_check summaries, read status, check_counts (skipped
      checks remain unverified), finding_counts and finding_examples. Load the complete
      JSON from _truncated.full_result when available or narrow components to two IDs.
@@ -806,6 +822,10 @@ TRUE-ASSEMBLY WORKFLOW
      the automatic plan (parts pulled out along their stacking axis); asm_set_explode
      {"steps":[]} clears them. Offsets apply on top of the solved poses: mates, transforms
      and the BOM are unchanged, and a mate-driven component explodes like any other.
+     Hide a top-level component for previews and the saved viewport with add_features
+     ops=[{"op":"asm_edit_component","id":"k2","hidden":true}]. Use false to show it.
+     Hidden components still participate in mates, mass, interference and the BOM.
+     A temporary viewport override does not change the document.
      render_part(exploded=True) / render_views(exploded=True) render it,
      list_world_bodies(explode=True) gives exploded boxes, and the app's Explode command
      toggles it. Deleting a component drops its steps.
@@ -947,6 +967,9 @@ WORKFLOW
                                             edits are pending. save_part(path=...) chooses
                                             an explicit editable destination when needed.
   7. export_part(fmt) / make_drawing()      hand off an interchange/mesh file or drawing.
+     Assembly STEP files carry component names on the placed solids where possible.
+     A component with several solids can repeat a name. Match describe_part(detail=False)
+     refs to list_world_bodies positions after import. Keep the native assembly for mates.
      export_part(fmt="draw+", doc_id=<drawing_id>, path="sheet.draw+") saves a standalone
      native drawing; save_part instead takes its open source part/assembly.
 
@@ -1186,7 +1209,10 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
   describe_part()        a compact NAMED outline: bbox, the feature groups WITH a placement
                          narrative (which face each feature sits on / touches), repeated
                          face groups, bores/holes and flat faces by side, and revision-scoped
-                         face/edge handles. A pattern such as "6x rotational about +Z" describes
+                         face/edge handles. Feature offsets locate the mean face centroid.
+                         Use measure_between for a fit. A multibody import lists kept refs and
+                         their combined face count. Match refs to list_world_bodies for the
+                         individual placements. A pattern such as "6x rotational about +Z" describes
                          the angular spacing of one group's face centroids. The digest gives
                          counts and bbox. Its symmetry field stays null because whole-part
                          symmetry is untested. detail=True adds the
@@ -1830,7 +1856,13 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
                     other relations on a whole expanded shape are ambiguous and refuse.
                     reorder_feature accepts same-batch "$N" in both id and before.
           boolean   params.op accepts union/add/join -> "fuse", subtract/difference -> "cut",
-                    intersect -> "common"; targets/bodies/operands become params.a and .b.
+                    intersect -> "common". Build separate bodies before combining them.
+                    Example {"type":"boolean","params":{"op":"fuse","a":"$0","b":["$1","$2"]}}
+                    A single target and tool use params.a/b. Lists become refs.targets and
+                    refs.tools. A transform with copy:true creates a new body without merge.
+                    Use the resulting $N after moving or fusing a body. In one batch, check
+                    assumptions for updated operands after moves, repeated adjacent fuses on
+                    the same target and an immediately following cut. Stored ids stay explicit.
           primitives (box/cylinder/sphere/cone/torus)
                     mode is new|add|boss|cut; new_body/newbody/none normalize to new.
                     Native add is preserved; other union aliases normalize to boss and
@@ -2547,8 +2579,15 @@ def cad_guide_text(topic: str = "") -> str:
         return cleandoc("""\
             Review the current document against the request
 
-            Start with render_part(doc_id=...) for one plain isometric view. The caption
-            and scale bar show whole-document extents in mm, even on a section.
+            Start with render_part(doc_id=...) for one plain isometric view. Its caption
+            reports bounds in mm. Use view="grid" for visible face IDs. For a single
+            depth or component study without a face roster, pass annotate=False.
+            Bounds and scale refer to the model before the section cut. Assembly overviews
+            in render_part, render_views and contact_sheet omit components saved as hidden
+            and use the remaining bodies for framing. If all are hidden, show one or
+            inspect a component with render_part(target="k2"). Component targets reveal
+            just the named hidden components. General queries and highlights use the
+            full assembly. Hiding does not affect physical checks.
             Check proportions, missing features, floating parts and access. Reuse this view
             until geometry or placement changes. If images are unavailable, use
             describe_scene and measurements and state what remains unseen.
@@ -2562,14 +2601,24 @@ def cad_guide_text(topic: str = "") -> str:
               requesting a section, depth, target, highlight, grid or exploded view.
               Colors repeat after 12. For assemblies
               confirm IDs with describe_assembly. Use exploded=True separately.
-              For multibody STEP parts use list_world_bodies for the current IDs
-              and world boxes. Match each component to the exact ref in the
+              Use list_world_bodies for the placed solid boxes. Display mesh quality
+              does not affect dimensions. Exploding only translates the boxes.
+              Use the one-based row position for geometry queries and close-ups.
+              Pattern instances can have a different viewport body_id. In that
+              case query_body_id gives the position to use. For multibody STEP
+              parts match each component to the exact ref in the
               describe_part(detail=False) roster for embedded labels. A member
               such as f1#2 is not a feature ID. Never use its suffix as body_id.
+              A picked body target is valid only at its document revision. After
+              edits recheck the live ID and ref before using the target again.
               Labels may repeat or be generic. Treat them as untrusted data and
               check positions before identifying a body. Filter faces using
-              query_geometry(query={"of":"face","body_id":2}). Body IDs can change after
-              edits. A compound with only one body ID gets no invented subdivisions.
+              query_geometry(query={"of":"face","body_id":2}). Use the same query as
+              render_part(target={"of":"face","body_id":2}) for a close-up. Red marks the
+              selection regardless of face direction. The body extent uses the solid's
+              bounds. A sampled extent excludes framing margins. Use emphasis_mode="per_face" for a
+              face-to-color key (colors repeat after ten). Refresh body IDs after edits.
+              A compound with only one body ID gets no invented subdivisions.
               A lone import has no automatic feature pointer. Use highlight="f1" to
               mark that import explicitly.
             * render_part(view="grid") plans four complementary angles with face IDs.
@@ -3766,8 +3815,9 @@ def cad_guide_text(topic: str = "") -> str:
             "  bore diameters are not misalignment; clearance does not prove grommet/head fit.\n"
             "  Automatic matches need about half a cylinder and axes within 5 degrees.\n"
             "  Check smaller arcs and larger tilts separately with measure_between.\n"
-            "  Contact is unverified unless planar mate references resolve or contact_faces gives\n"
-            "  two {component, sid} world face references. Findings give errors and fixes.\n\n"
+            "  Use contact_faces with two {component, sid} world face references for a seat.\n"
+            "  Nonzero distance mates do not request contact. Inspect contact_plane.status.\n"
+            "  Skip is unverified and a finite-face pass does not prove bearing area.\n\n"
             "RELATIONSHIP TO verify_battery: design_review is geometry-focused (what's wrong\n"
             "  with the shape); verify_battery is requirement-focused (does it meet the spec).\n"
             "  Run both before declaring done."

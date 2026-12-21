@@ -4242,3 +4242,54 @@ explicit recovery. A standalone drawing file is outside this mechanism.
 False omits whole-model mesh dimensions from the image header. The view name,
 section marker, focus size, thickness legend and returned `dims` field are unchanged.
 This lets clients display the document bounds once alongside their scale bar.
+
+### Body bounds for close-ups (append-only)
+
+`doc_bbox` accepts an optional positive integer `body_id` in the same one-based
+world body order as `doc_query`. The response echoes that ID with the selected
+body's B-rep bounds in millimeters (`min`, `max`, `size`, `center`). A compound
+counts as one selection. Invalid or out-of-range IDs fail with `invalid_op`.
+Omitting the field retains the whole-document response. A client requesting
+one body must check the echoed ID before using the bounds, since an older
+engine may ignore the field.
+
+### Body picks on imported parts (append-only)
+
+Picked context and `describe_part` share the projection in
+`services/mcp/import_roster.py`. A filter uses original source positions
+or exact names. Each surviving body, in source order, gets a ref starting
+with the feature ID, then `#1`, `#2`, and so on. Only a live document body
+ID can target a close-up. Neither a ref suffix nor a source position is that ID.
+
+The worker reads the tree once per picked document per context block. A
+cached import pick needs a matching revision and surviving ref to supply a
+label and target. Pending picks resolve through `doc_resolve_pick`. A stale
+pick requests a new selection. Labels are bounded, quoted, untrusted data.
+The request and reply fields are unchanged.
+
+### World body dimensions (append-only)
+
+For solids, row N of `asm_world_bodies` reports the same B-rep min, max and
+size as `doc_bbox(body_id=N)` in millimeters, independent of tessellation.
+N is the one-based position used by `doc_query`. When an assembly row's
+viewport `body_id` differs from N (e.g. a pattern), the row also exposes
+`query_body_id=N`. Existing fields and body order are unchanged.
+
+In an exploded assembly the view offset translates the min and max only.
+The size and the collapsed measurements stay unchanged. New placements or
+changed geometry invalidate their cached bounds.
+
+### Assembly preview body selection (append-only)
+
+`doc_render_view` accepts `view.body_ids` and `view.body_revision`.
+`doc_view_metrics` accepts the same fields at the request root. If provided,
+`body_ids` selects assembly bodies by positive viewport ID from `asm_world_bodies`.
+Selection preserves assembly order. Metric body indices remain zero-based within
+the rendered subset. Empty lists, duplicate IDs, unknown IDs and part documents
+are refused. Supplying `body_revision` with a selection checks that revision
+under the document lock before tessellation. A mismatch returns `stale_revision`.
+Success echoes `body_ids` in request order. Clients must check this echo before
+returning a masked preview because older engines may ignore the selection.
+
+Omitting `body_ids` retains the full result. Display filters never change the
+document, its shared display mesh, physical evaluation or exported geometry.

@@ -165,10 +165,12 @@ struct ExportProvenance {
     std::string source;    // absolute path of the saved .step+
     std::string doc_hash;  // stepplus_doc_hash of the exported document revision
 };
+// Optional STEP occurrence labels align with input bodies, before splitting disjoint solids.
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies,
                           const std::string& path, const std::string& fmt,
                           const TessOptions& tess = TessOptions{},
-                          const ExportProvenance& provenance = ExportProvenance{});
+                          const ExportProvenance& provenance = ExportProvenance{},
+                          const std::vector<std::string>& step_names = {});
 
 // The provenance a Chudware STEP export carries, or nullopt for any other STEP file.
 std::optional<ExportProvenance> read_step_provenance(const std::string& path);

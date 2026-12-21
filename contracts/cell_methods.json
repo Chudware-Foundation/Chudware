@@ -569,6 +569,11 @@
     "right": "read",
     "scope": "actor"
   },
+  "deliverables_simulation_report": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "actor"
+  },
   "describe_reveng_result": {
     "cell": "allow",
     "right": "read",

@@ -2293,6 +2293,7 @@ static std::vector<Renderer::PartMesh> rendererPartsFromDoc(
             if (!chosen) chosen = &sc;
         }
         if (chosen) {
+            pm.scalarName = chosen->name;
             pm.scalar = std::move(chosen->values);
             pm.scalarMin = chosen->vmin;
             pm.scalarMax = chosen->vmax;

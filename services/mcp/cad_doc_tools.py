@@ -2929,9 +2929,6 @@ def _normalize_pattern_feature(feat: dict, notes: list) -> dict:
     return out
 
 
-#: Feature types whose body is a standalone primitive and therefore carries `merge`.
-#: Only these can be separated after the fact; anything else keeps the engine's error.
-_MERGEABLE_PRIMITIVES = frozenset({"box", "cylinder", "cone", "sphere", "torus"})
 _FEAT_ID_RE = re.compile(r"^f\d+$")
 
 
@@ -2985,7 +2982,7 @@ def _repair_merged_boolean_operands(ops: Any, doc_id: str, notes: list) -> Any:
         return ops
     tools = sorted(shared, key=lambda f: order.get(f, 0))[1:]
     fixes = [{"op": "edit_feature", "id": fid, "params": {"merge": False}}
-             for fid in tools if types.get(fid) in _MERGEABLE_PRIMITIVES]
+             for fid in tools if types.get(fid) in _PRIMITIVE_TYPES]
     if not fixes:
         return ops
     notes.append(
@@ -4880,6 +4877,78 @@ def _normalize_inline_boolean(ops: Any, notes: list) -> Any:
     return ops if not hits else out
 
 
+def _current_boolean_operands(ops: list, notes: list) -> list:
+    """Follow explicit moves and runs of unions on the same target within one batch.
+
+    A copy stays independent. Never reinterpret a stored feature id, a consumed
+    tool, a cut or an intersection as the current result of another operation.
+    """
+    owners: dict[str, str] = {}
+    last_union = None
+    out = list(ops)
+    for i, op in enumerate(ops):
+        previous, last_union = last_union, None
+        f = op.get("feature") if isinstance(op, dict) and op.get("op") == "add_feature" else None
+        if not isinstance(f, dict) or f.get("suppressed"):
+            continue
+        params = f.get("params") if isinstance(f.get("params"), dict) else {}
+        if params.get("suppressed"):
+            continue
+        kind = _slug(f.get("type"))
+        if kind == "transform" and params.get("copy", f.get("copy", False)) is False:
+            src = params.get("body", f.get("body"))
+            if isinstance(src, str) and _BATCH_REF_RE.fullmatch(src) and int(src[1:]) < i:
+                while src in owners:
+                    src = owners[src]
+                owners[src] = f"${i}"
+        if kind != "boolean":
+            if (previous is not None and kind in _PRIMITIVE_TYPES and "body" not in f
+                    and params.get("mode") == "cut" and params.get("body") == previous):
+                # A bore immediately after A+B can still name A. Its tool B
+                # is consumed, so only carry the explicit target forward.
+                body = f"${i - 1}"
+                out[i] = {**op, "feature": {**f, "params": {**params, "body": body}}}
+                notes.append(_Assumption(f"used union result {body} for the cut on {previous}"))
+            continue
+
+        changes = {}
+
+        def moved(ref):
+            if not isinstance(ref, str) or ref not in owners:
+                return ref
+            current = owners[ref]
+            while current in owners:
+                current = owners[current]
+            changes[ref] = current
+            return current
+
+        updated = dict(f)
+        if "a" in params and "b" in params:
+            a, b = moved(params["a"]), moved(params["b"])
+            # Repeated adjacent fuses A+B, A+C need (A+B)+C. Preserve each
+            # named feature, including indices used by subsequent operations.
+            if (params.get("op") == "fuse" and not params.get("keep_tools")
+                    and all(isinstance(s, str) and _BATCH_REF_RE.fullmatch(s) for s in (a, b))):
+                last_union = a
+                if previous == a:
+                    changes[a] = f"${i - 1}"
+                    a = changes[a]
+            updated["params"] = {**params, "a": a, "b": b}
+        elif owners and isinstance(f.get("refs"), dict):
+            refs = dict(f["refs"])
+            for key in ("targets", "tools"):
+                if isinstance(refs.get(key), list):
+                    refs[key] = [{**v, "owner_feature": moved(v["owner_feature"])}
+                                 if isinstance(v, dict) and "owner_feature" in v else moved(v)
+                                 for v in refs[key]]
+            updated["refs"] = refs
+        if changes:
+            out[i] = {**op, "feature": updated}
+            notes.append(_Assumption("used the current body for boolean "
+                                     + ", ".join(f"{a} -> {b}" for a, b in changes.items())))
+    return out
+
+
 def _unmerge_boolean_operands(ops: Any, notes: list) -> Any:
     """A body this batch feeds to a boolean must stay a SEPARATE solid.
 
@@ -4900,11 +4969,17 @@ def _unmerge_boolean_operands(ops: Any, notes: list) -> Any:
         if not isinstance(feat, dict) or _slug(feat.get("type")) != "boolean":
             continue
         params = feat.get("params") if isinstance(feat.get("params"), dict) else {}
-        for slot in ("a", "b"):
-            v = params.get(slot)
-            if not isinstance(v, str):
+        if feat.get("suppressed") or params.get("suppressed"):
+            continue
+        refs = feat.get("refs") if isinstance(feat.get("refs"), dict) else {}
+        operands = [params.get("a"), params.get("b")]
+        for slot in ("targets", "tools"):
+            if isinstance(refs.get(slot), list):
+                operands.extend(refs[slot])
+        for operand in operands:
+            v = _operand_name(operand)
+            if not v:
                 continue
-            v = v.strip()
             if _BATCH_REF_RE.match(v):
                 wanted.add(int(v[1:]))
             elif v in by_name:
@@ -4913,10 +4988,15 @@ def _unmerge_boolean_operands(ops: Any, notes: list) -> Any:
     out = list(ops)
     for i in sorted(wanted):
         feat = out[i].get("feature") if i < len(out) and isinstance(out[i], dict) else None
-        if not isinstance(feat, dict) or _slug(feat.get("type")) == "boolean":
+        # Copies made by transform already stand alone. Injecting merge into a
+        # transform, pattern or other non-mergeable feature makes validation fail.
+        kind = _slug(feat.get("type")) if isinstance(feat, dict) else ""
+        if kind not in _PRIMITIVE_TYPES and kind not in _PROFILE_MODE_TYPES and kind != "mirror":
             continue
         params = dict(feat.get("params")) if isinstance(feat.get("params"), dict) else {}
-        if params.get("merge") is False:
+        # merge:false overrides even mode:cut. Separate only an implicit
+        # operand, never turn an intentional cut or boss into a new solid.
+        if any(k in params or k in feat for k in ("merge", "mode", "body")):
             continue
         params["merge"] = False
         out[i] = {**out[i], "feature": {**feat, "params": params}}
@@ -5001,6 +5081,40 @@ def _normalize_boolean_feature(feat: dict, notes: list) -> dict:
                              f"— the engine's operations are fuse|cut|common")
         params["op"] = canon
 
+    # The short a/b form can identify copied bodies too. Keep lists in refs,
+    # where the engine accepts several tools, and reserve params.a/b for pairs.
+    refs = dict(out["refs"]) if isinstance(out.get("refs"), dict) else {}
+    if any(k in refs or peek(k) is not _MISSING for k in ("a", "b")):
+        if any(k in refs or peek(k) is not _MISSING for k in ("targets", "tools")):
+            raise ValueError(f'{label}: use either a/b or targets/tools for a boolean, not both.')
+    if any(k in refs or k in out or isinstance(params.get(k), (list, dict)) for k in ("a", "b")):
+        sides = []
+        for k in ("a", "b"):
+            if sum(k in source for source in (out, params, refs)) > 1:
+                raise ValueError(f'{label}: specify boolean operand "{k}" only once.')
+            raw = refs.pop(k) if k in refs else consume(k)
+            values = raw if isinstance(raw, list) else [raw]
+            if any(isinstance(v, dict) and v.get("kind", "body") not in ("body", "feature")
+                   for v in values):
+                raise ValueError(f'{label}: boolean operand "{k}" accepts only bodies or features.')
+            names = [_operand_name(item) for item in values]
+            if not names or not all(names):
+                raise ValueError(f'{label}: boolean operand "{k}" needs a body id or a nonempty '
+                                 'list of body ids, e.g. a="$0", b=["$1","$2"].')
+            sides.append(names)
+        if max(map(len, sides)) > 1:
+            refs["targets"], refs["tools"] = map(_body_selectors, sides)
+            out["refs"], out["params"] = refs, params
+            notes.append(f'{label}: converted a/b lists to refs.targets and refs.tools.')
+            return out
+        params["a"], params["b"] = sides[0][0], sides[1][0]
+        if refs:
+            out["refs"] = refs
+        else:
+            out.pop("refs", None)
+        changed = True
+        notes.append(f'{label}: used the two body references as params.a and params.b.')
+
     if params.get("a") is None or params.get("b") is None:
         operands: list = []
         for k in _BOOLEAN_OPERAND_KEYS:
@@ -5075,9 +5189,10 @@ def _normalize_boolean_feature(feat: dict, notes: list) -> dict:
                          f'b="{operands[1]}"')
         elif params.get("op") is not None:
             raise ValueError(
-                f'boolean "{label}": needs its two operands — params.a and params.b, each a '
-                f'feature id ("f1") or a same-batch placeholder ("$0"). Build both bodies with '
-                f'"merge":false first so they stay separate solids.')
+                f'boolean "{label}": needs its two operands, target params.a and tool params.b. '
+                'Use a feature id ("f1") or batch reference ("$0"). For several tools use '
+                'a="$0", b=["$1","$2"]. Build primitives as separate solids with mode="new". '
+                'A transform with copy=true already produces a separate body.')
     if not changed:
         return feat
     out["params"] = params
@@ -8369,6 +8484,7 @@ def _prepare_add_features_ops(ops: list, doc_id: str, auto_define: bool,
     # Catch invalid indices before insertion can turn them into references to generated ops.
     _validate_batch_placeholders(ops, check_producers=False)
     ops = _unmerge_boolean_operands(ops, notes)
+    ops = _current_boolean_operands(ops, notes)
     original_count = len(ops)
     ops = _repair_merged_boolean_operands(ops, doc_id, notes)
     repair_count = len(ops) - original_count
