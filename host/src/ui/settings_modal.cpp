@@ -4811,10 +4811,29 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
 // Options). Persisted by their own savers, never through Settings.
 void drawSubagentLimitKnobs(float sc) {
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f * sc, 1.5f * sc));
-    const float harnessLeftColW = settingsLabelLeadWidth("Subagent tool-call budget", true);
-    const float harnessRightColW = settingsLabelLeadWidth("Max subagent nesting", true);
+    constexpr const char* budgetLabel = "Subagent tool-call budget";
+    constexpr const char* depthLabel = "Max subagent nesting";
+    const float budgetW = settingsLabelLeadWidth(budgetLabel, true);
+    const float depthW = settingsLabelLeadWidth(depthLabel, true);
+    // Leave room for Auto and a frame-height target for each of the five nesting levels.
+    const auto& style = ImGui::GetStyle();
+    const float h = ImGui::GetFrameHeight();
+    const float cellW = ImMax(budgetW + 3.0f * h, depthW + 5.0f * h) + style.ItemSpacing.x;
+    const bool sideBySide = ImGui::GetContentRegionAvail().x >= 2.0f * (cellW + style.CellPadding.x);
+    auto caption = [&](const char* label, const char* help, float width) {
+        const float alignedW = ImMax(budgetW, depthW);
+        if (sideBySide || ImGui::GetContentRegionAvail().x >= alignedW + style.ItemSpacing.x + 5.0f * h) {
+            settingsLabelLead(label, help, sideBySide ? width : alignedW);
+        } else {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImMax(1.0f,
+                ImGui::GetContentRegionAvail().x - helpMarkerGap() - helpMarkerWidth()));
+            ImGui::TextUnformatted(label);
+            ImGui::PopTextWrapPos();
+            helpMarker(help);
+        }
+    };
 
-    if (ImGui::BeginTable("##harness_sliders", 2,
+    if (ImGui::BeginTable("##harness_sliders", sideBySide ? 2 : 1,
                           ImGuiTableFlags_SizingStretchSame |
                           ImGuiTableFlags_NoPadOuterX)) {
         ImGui::TableNextColumn();
@@ -4822,12 +4841,12 @@ void drawSubagentLimitKnobs(float sc) {
             // Shared cache (ui::loadSubagentToolCallBudget): refreshed by its saver, so a change
             // made anywhere shows here on the next frame instead of after a restart.
             const int toolCallBudget = ui::loadSubagentToolCallBudget();
-            settingsLabelLead("Subagent tool-call budget",
-                              "A delegated subagent gets a soft warning to converge at this "
-                              "many tool calls. Leave empty (Auto) to derive it from the "
-                              "subagent's token grant. The main chat has no tool-call budget. "
-                              "Saved to config.json agent.subagent_tool_call_budget.",
-                              harnessLeftColW);
+            caption(budgetLabel,
+                    "A delegated subagent gets a soft warning to converge at this "
+                    "many tool calls. Leave empty (Auto) to derive it from the "
+                    "subagent's token grant. The main chat has no tool-call budget. "
+                    "Saved to config.json agent.subagent_tool_call_budget.",
+                    budgetW);
             // 0 = automatic: shown as an empty field with an "Auto" hint, never as a zero.
             bool manual = toolCallBudget > 0;
             int budget = manual ? toolCallBudget : 16;
@@ -4846,11 +4865,11 @@ void drawSubagentLimitKnobs(float sc) {
         {
             // Shared cache (ui::loadMaxSubagentDepth) — Quick settings reads the same one.
             const int maxDepth = ui::loadMaxSubagentDepth();
-            settingsLabelLead("Max subagent nesting",
-                              "Nesting levels of subagent-spawning-subagent (not concurrency). "
-                              "Root chat = depth 0. Saved to config.json "
-                              "agent.max_subagent_depth.",
-                              harnessRightColW);
+            caption(depthLabel,
+                    "Nesting levels of subagent-spawning-subagent (not concurrency). "
+                    "Root chat = depth 0. Saved to config.json "
+                    "agent.max_subagent_depth.",
+                    depthW);
             static const char* kDepthLabels[] = {"0", "1", "2", "3", "4"};
             static const char* kDepthTips[] = {
                 "Subagents cannot spawn subagents.",
@@ -9350,6 +9369,7 @@ static void drawAiMemoryTab(AppState& st, float sc) {
 
 static void drawAiAgentsTab(AppState&, float sc) {
     settingsGlassSectionBegin("##ai_subagent_limits", "Subagent limits", 0.0f, /*first=*/true);
+    ui::kit::dimText("These limits apply only to Chudware.");
     drawSubagentLimitKnobs(sc);
     settingsGlassSectionEnd();
 }
