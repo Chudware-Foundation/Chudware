@@ -1,6 +1,9 @@
 // RE-21: Pure-CPU unit test for re_points fixture geometry (no GL context required).
 // Links only re_points_fixture.cpp — no glad/GLFW. Validates buildCannedSparseFixture:
 // point count, bounds, frustum count, frustum near-plane geometry.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <cmath>
 #include <cstdio>

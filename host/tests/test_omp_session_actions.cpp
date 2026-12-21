@@ -12,6 +12,9 @@
 //     duplicated or lost; runtimeLive is process-local and never serialized, which is what
 //     makes every session INACTIVE after an app restart until a turn resumes it;
 //   * re-keying a duplicate session id carries the link with the transcript it describes.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <cstdio>
 #include <string>
