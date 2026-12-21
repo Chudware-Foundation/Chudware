@@ -154,7 +154,9 @@ def _elf64_dynamic_object(soname: str, needed: list[str], glibc_versions: list[s
 # -------------------------------------------------------------------------- fixtures
 
 
-def _make_appdir(root: Path, version: str, *, bulk: int = 0) -> Path:
+def _make_appdir(
+    root: Path, version: str, *, bulk: int = 0, origin_link: str = f"$ORIGIN/../lib/{BUNDLED_SONAME}"
+) -> Path:
     """A minimal AppDir with the shape build_appimage.sh produces.
 
     `bulk` adds a data file of that many bytes, enough to give xz several blocks.
@@ -162,8 +164,10 @@ def _make_appdir(root: Path, version: str, *, bulk: int = 0) -> Path:
     (root / "usr/bin").mkdir(parents=True)
     (root / "usr/lib").mkdir(parents=True)
 
+    # The embedded CPython distribution has an origin-relative DT_NEEDED entry.
     binary = _elf64_dynamic_object(
-        "chudware", [HOST_SONAME, BUNDLED_SONAME], [f"GLIBC_{GLIBC_FLOOR}", "GLIBC_2.17"]
+        "chudware", [HOST_SONAME, BUNDLED_SONAME, origin_link],
+        [f"GLIBC_{GLIBC_FLOOR}", "GLIBC_2.17"],
     )
     (root / "usr/bin/chudware").write_bytes(binary)
     os.chmod(root / "usr/bin/chudware", 0o755)
@@ -323,6 +327,19 @@ def test_deb_ar_headers_carry_no_build_host_state(deb: Path) -> None:
         offset = offset + 60 + size + (size % 2)
 
 
+@pytest.mark.parametrize("directory", ["missing", "../../../outside"])
+def test_missing_origin_dependency_cannot_use_a_matching_basename(tmp_path: Path, directory: str) -> None:
+    _require_linux()
+    link = f"$ORIGIN/{directory}/{BUNDLED_SONAME}"
+    appdir = _make_appdir(tmp_path / "app", RELEASE, origin_link=link)
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--appdir", str(appdir), "--out", str(tmp_path / "out"), "--format", "deb"],
+        cwd=REPO, capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "unresolved bundled dependency" in result.stderr and link in result.stderr
+
+
 def test_deb_control_fields(deb: Path) -> None:
     control = dict(_ar_members(deb))["control.tar.gz"]
     fields = _control_fields(_control_text(control, "control"))
@@ -338,6 +355,7 @@ def test_deb_control_fields(deb: Path) -> None:
     assert not any(BUNDLED_SONAME in item for item in depends), (
         "a library bundled inside /opt/chudware must never become a system dependency"
     )
+    assert not any("$ORIGIN" in item for item in depends)
     assert all(item for item in depends), "no empty dependency entries"
 
 
@@ -527,6 +545,7 @@ def test_rpm_requires_sonames_and_provides_nothing_bundled(built: Path) -> None:
     requires = set(_rpm_query(package, "--requires").split())
     assert "ca-certificates" in requires
     assert f"{HOST_SONAME}()(64bit)" in requires, "host libraries must be real requirements"
+    assert not any("$ORIGIN" in item for item in requires)
     assert f"{BUNDLED_SONAME}()(64bit)" not in requires
 
     provides = _rpm_query(package, "--provides").splitlines()

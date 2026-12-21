@@ -658,7 +658,17 @@ def command_deps(args: argparse.Namespace) -> int:
             continue
         elf_count += 1
         entry_needed, entry_versions, soname = parsed
-        needed |= entry_needed
+        for dependency in entry_needed:
+            token, slash, suffix = dependency.partition("/")
+            if not slash or token not in ("$ORIGIN", "${ORIGIN}"):
+                needed.add(dependency)
+                continue
+            # CPython links its bundled library by path. A matching basename
+            # elsewhere in the payload cannot satisfy this kind of DT_NEEDED.
+            target = (path.parent / suffix).resolve()
+            if (not target.is_relative_to(payload.resolve()) or not target.is_file()
+                    or elf_dynamic(target) is None):
+                raise SystemExit(f"error: unresolved bundled dependency {dependency} in {relative}")
         versions |= entry_versions
         if soname:
             provided.add(soname)
