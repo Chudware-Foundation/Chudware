@@ -59,7 +59,7 @@ enum class AddSlot { Photos, Drop };
 
 struct SourcesUi {
     // Scan-lane capture method. Deep-linked by the three ribbon buttons via S().sourceFocus.
-    int  captureTab = 0;              // 0 = Webcam, 1 = Photos, 2 = Video, 3 = Phone
+    int  captureTab = 1;              // 0 = Webcam, 1 = Photos, 2 = Video, 3 = Phone
     bool captureOpen = true;          // capture card expanded; starts shut for a session that already has images
     std::string settledSid;           // session whose open/closed default was already chosen
     bool focusPulse = false;          // one-shot: scroll the capture card into view
@@ -122,11 +122,6 @@ bool capPresent(const char* key, const char** hintOut = nullptr) {
         }
     }
     return true;   // the probe does not know this backend — do not invent a block
-}
-
-// Width hint for kit::CardHeaderRight.
-float chipWidth(const char* label) {
-    return ImGui::CalcTextSize(label).x + mx::reCardPadX() * 2.5f;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -750,13 +745,7 @@ void kickStopPhoneCapture(AppState& st, bool attach) {
 // ---------------------------------------------------------------------------------------------
 
 void drawPhotosTab(AppState& st, const std::string& sid) {
-    RevEngState& s = S();
-
-    kit::SectionHeader("Add photos from disk");
-    ImGui::TextWrapped(
-        "Pick photos you already shot, or drag them onto the gallery below from your file "
-        "manager. For a dimensionally-useful reconstruction, aim for 20-40 sharp, well-lit "
-        "photos that orbit the part with generous overlap between neighbours.");
+    ImGui::TextWrapped("Add overlapping photos or drop them into the gallery.");
     kit::GapControl();
 
     const bool canAdd = !sid.empty() && !g_ui.addPhotosPending;
@@ -772,20 +761,11 @@ void drawPhotosTab(AppState& st, const std::string& sid) {
     if (g_ui.addPhotosPending) kit::ProgressBar(-1.0f, "adding", kit::Level::Busy);
     kit::InlineStatus(g_ui.addPhotosMsg.c_str(), g_ui.addPhotosLvl);
 
-    if (s.galleryImages.empty() && g_ui.addPhotosMsg.empty()) {
-        kit::GapControl();
-        kit::EmptyState(nullptr, "No photos in this session yet",
-                        "Photos from the file picker, the webcam, your phone, or a drag-and-drop "
-                        "all land in the same gallery below and feed the same reconstruction.");
-    }
 }
 
 void drawVideoTab(AppState& st, const std::string& sid) {
     RevEngState& s = S();
-    kit::SectionHeader("Video capture");
-    ImGui::TextWrapped(
-        "Move slowly with overlapping views of a stationary object. Choose whether to extract "
-        "frames into the session or train a Gaussian splat from the clip.");
+    ImGui::TextWrapped("Use a slow orbit around the part.");
     kit::GapControl();
 
     const auto& gaussian = s.gaussian;
@@ -847,19 +827,14 @@ void drawVideoTab(AppState& st, const std::string& sid) {
 #endif
     if (g_ui.addVideoPending) kit::ProgressBar(-1.0f, "extracting", kit::Level::Busy);
     kit::InlineStatus(g_ui.addVideoMsg.c_str(), g_ui.addVideoLvl);
+    kit::InlineStatus(s.gaussian.error.c_str(), kit::Level::Error);
 }
 
 void drawPhoneTab(AppState& st, const std::string& sid) {
     RevEngState& s = S();
     pollPhoneCount(st);
 
-    kit::SectionHeader("Capture with your phone");
-    ImGui::TextWrapped(
-        "This uses your phone's camera over your local network \xe2\x80\x94 nothing leaves your "
-        "Wi-Fi and nothing is uploaded to the internet. The app starts a small web server on this "
-        "machine; you open its page on the phone and every photo you take is sent straight back "
-        "here. A modern phone camera usually out-resolves a USB webcam, so this is often the best "
-        "image quality available to you. Both devices must be on the same network.");
+    ImGui::TextWrapped("Connect your phone to the same network and open the capture link.");
     kit::GapControl();
 
     if (!s.phoneActive && !s.phonePending) {
@@ -933,16 +908,8 @@ void drawScanEntry(AppState& st) {
     const bool hasRefs = !sid.empty() && S().selected >= 0 &&
                          S().selected < (int)S().sessions.size() &&
                          (S().sessions[(size_t)S().selected].images > 0 || !S().galleryImages.empty());
-    if (kit::CardBegin("re_src_capture", hasRefs ? "Add more images or video" : "Capture an environment or object",
+    if (kit::CardBegin("re_src_capture", hasRefs ? "Add more images" : "Add photos or video",
                        nullptr, true, &g_ui.captureOpen)) {
-        const char* head = sid.empty() ? "no session" : "session ready";
-        kit::CardHeaderRight(chipWidth(head));
-        kit::StatusChip(head, sid.empty() ? kit::Level::Error : kit::Level::Ok,
-                        sid.empty()
-                            ? "Photos can be gathered without a session, but nothing can be "
-                              "attached until one exists."
-                            : "Captures will be written into the selected session.");
-
         static const char* kTabs[4] = { "Webcam", "Photos", "Video", "Phone" };
         kit::SegmentedControl("re_src_method", kTabs, 4, &g_ui.captureTab);
         if (g_ui.focusPulse) {
@@ -960,21 +927,15 @@ void drawScanEntry(AppState& st) {
     }
     kit::CardEnd();
     kit::GapCards();
-    drawGaussianPanel(st);
-
-    kit::GapCards();
-
-    // ---- gallery ----
-    if (sid.empty() && s.galleryImages.empty()) {
-        if (kit::CardBegin("re_src_gallery", "Captured images")) {
-            kit::EmptyState(nullptr, "No session selected",
-                            "Create or pick a session in the rail on the left. Then add photos "
-                            "with the webcam, your phone, a video orbit, the file picker, or by "
-                            "dropping files onto this panel. Scale and Reconstruct unlock once "
-                            "the session holds images.");
-        }
-        kit::CardEnd();
-        return;
+    if (liveGaussian()) {
+        drawGaussianPanel(st);
+        kit::GapCards();
+    } else if (hasRefs || !s.artifactSplatPath.empty() || !s.gaussian.splatPath.empty() ||
+               !s.artifactMeshPath.empty() || (!sid.empty() && s.sessions[s.selected].hasGaussian)) {
+        if (kit::PrimaryButton("Continue to Build 3D", true, nullptr,
+                               ImVec2(ImGui::GetContentRegionAvail().x, mx::reBtnH())))
+            s.stage = Stage::Reconstruct;
+        kit::GapCards();
     }
 
     galleryLoadPendingThumbs(s.galleryImages);
@@ -1075,7 +1036,7 @@ void drawModelCandidates(AppState& st, ReferenceState& r) {
 void drawFindModelCard(AppState& st) {
     RevEngState& s = S();
     ReferenceState& r = s.ref;
-    if (!kit::CardBegin("re_src_find", "Find an existing CAD model", "vendor_globe")) {
+    if (!kit::CardBegin("re_src_find", "Find a CAD model", "vendor_globe")) {
         kit::CardEnd();
         return;
     }
@@ -1159,7 +1120,7 @@ void drawFindModelCard(AppState& st) {
 void drawBuildFromDocsCard(AppState& st) {
     RevEngState& s = S();
     const ReferenceState& r = s.ref;
-    if (!kit::CardBegin("re_src_docs", "No usable model? Build one from documents", "file_doc")) {
+    if (!kit::CardBegin("re_src_docs", "Specs and datasheets", "file_doc")) {
         kit::CardEnd();
         return;
     }
@@ -1281,9 +1242,7 @@ void drawSourcesPanel(AppState& st) {
     RevEngState& s = S();
     if (g_ui.sessionGeneration != webcamCaptureSessionGeneration()) {
         releaseDatasheetTex();
-        const int tab = g_ui.captureTab;
         g_ui = SourcesUi{};
-        g_ui.captureTab = tab;
         g_ui.sessionGeneration = webcamCaptureSessionGeneration();
     }
 
@@ -1308,7 +1267,7 @@ void drawSourcesPanel(AppState& st) {
         if (!sid.empty() && g_ui.settledSid != sid && s.selected >= 0 &&
             s.selected < (int)s.sessions.size()) {
             g_ui.settledSid = sid;
-            if (s.sessions[(size_t)s.selected].images > 0) {
+            if (s.sessions[(size_t)s.selected].images > 0 && !g_ui.focusPulse) {
                 g_ui.captureOpen = false;
                 if (g_ui.captureTab == 0) g_ui.captureTab = 2;
             }

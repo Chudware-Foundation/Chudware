@@ -23,6 +23,10 @@ namespace core { struct RpcResult; }
 namespace ui {
 namespace sim {
 
+// Export the snapshot selected by this panel. The worker returns printable HTML.
+void exportReport(AppState& st, const nlohmann::json& study, const nlohmann::json& result,
+                  const nlohmann::json& probes = nullptr, const nlohmann::json& plots = nullptr);
+
 // ---- JSON accessors -----------------------------------------------------------------------------
 // All of them tolerate a non-object `o` (and a missing / wrong-typed member): they never throw.
 //

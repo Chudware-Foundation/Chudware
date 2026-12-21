@@ -34,12 +34,13 @@ bool invert4x4(const float* m, float* inv) {
     return true;
 }
 
-enum class Owner { None, Piping, Hydraulics };
+enum class Owner { None, Piping, Hydraulics, Probe };
 
 Owner owner(AppState& st) {
     if (st.activeWorkspace != AppState::Workspace::Simulate || !st.simManager) return Owner::None;
     if (st.simManager->piping().isOpen()) return Owner::Piping;
     if (st.simManager->hydraulic().isOpen()) return Owner::Hydraulics;
+    if (st.simManager->probingResult()) return Owner::Probe;
     return Owner::None;
 }
 
@@ -86,6 +87,7 @@ bool worldToScreen(const ViewportCtx& vp, const float p[3], ImVec2& out) {
 
 bool active(AppState& st) {
     switch (owner(st)) {
+    case Owner::Probe: return true;
     case Owner::Piping: return pipescene::active(st);
     case Owner::Hydraulics: return hydscene::active(st);
     default: return false;
@@ -102,6 +104,7 @@ void collect(AppState& st, Scene& out) {
 
 bool toolArmed(AppState& st) {
     switch (owner(st)) {
+    case Owner::Probe: return true;
     case Owner::Piping: return pipescene::toolArmed(st);
     case Owner::Hydraulics: return hydscene::toolArmed(st);
     default: return false;
@@ -110,6 +113,7 @@ bool toolArmed(AppState& st) {
 
 bool handleViewport(AppState& st, const ViewportCtx& vp, ImDrawList* dl) {
     switch (owner(st)) {
+    case Owner::Probe: return st.simManager->handleResultProbe(st, vp, dl);
     case Owner::Piping: return pipescene::handleViewport(st, vp, dl);
     case Owner::Hydraulics: return hydscene::handleViewport(st, vp, dl);
     default: return false;

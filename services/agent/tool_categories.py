@@ -284,6 +284,8 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         # Polyhedral-FEA CLI cross-check lane. Advertised here only — the main-chat core
         # stays as-is, since ordinary part work does not release an FEA case every turn.
         "run_fea_convergence",
+        "sim_probe",
+        "sim_report",
         "sim_evidence_packet",
         # verify_packet is the read-back: a packet folder can only be cited once its
         # files are proven to describe the same run (2026-09-06).

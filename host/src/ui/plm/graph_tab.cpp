@@ -6309,16 +6309,13 @@ void plmDrawGraphPage(AppState &st) {
                        : 0.12f); // matched nodes draw the eye as they settle
   }
   // View mode: Graph | List | Grid.
-  ImGui::SameLine();
+  if (ImGui::GetContentRegionAvail().x > 520 * S) ImGui::SameLine();
   {
     static const char *kViewLabels[3] = {"Graph", "List", "Grid"};
     static const char *kViewTips[3] = {
-        "Graph view animates the current scope as a live force-directed\n"
-        "layout (drag nodes to rearrange).",
-        "List view shows every loaded node (including features) as\n"
-        "filterable rows.",
-        "Grid view tiles the parts and assemblies of the current scope as\n"
-        "square cells with iso previews, rendered on demand and cached."};
+        "Drag nodes to rearrange the graph.",
+        "Filter files and features in a list.",
+        "Browse part and assembly previews."};
     int vm = G.gridView ? 2 : (G.listView ? 1 : 0);
     if (ui::kit::segmented("##graph_view", kViewLabels, 3, &vm, 0.0f,
                            kViewTips)) {
@@ -6768,7 +6765,7 @@ void plmDrawGraphPage(AppState &st) {
   // ---- body: canvas/list + side panel -------------------------------------
   const float gap = 10.0f * S;
   const float sideW = 260.0f * S;
-  const float bodyH = ImGui::GetContentRegionAvail().y;
+  const float bodyH = std::max(240 * S, ImGui::GetContentRegionAvail().y);
   const float canvasW =
       std::max(120.0f * S, ImGui::GetContentRegionAvail().x - sideW - gap);
 

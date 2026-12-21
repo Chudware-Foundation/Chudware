@@ -627,6 +627,85 @@ void drawIconGlass(ImDrawList* dl, const char* name, ImVec2 center, float sizePx
                  ic.uv0, ic.uv1, col);
 }
 
+bool drawSketchToolIcon(ImDrawList* dl, const char* name, ImVec2 center, float size,
+                        ImU32 ink, ImU32 accent) {
+    if (!name) return false;
+    const std::string_view id(name);
+    const float u = size / 24.0f;
+    const float w = std::max(1.0f, 1.9f * u);
+    const float half = size * 0.5f;
+    const auto p = [&](float x, float y) {
+        return ImVec2(center.x - half + x*u, center.y - half + y*u);
+    };
+    auto line = [&](float x, float y, float a, float b, ImU32 color) {
+        dl->AddLine(p(x,y), p(a,b), color, w);
+    };
+    auto dot = [&](float x, float y) { dl->AddCircleFilled(p(x,y), 2.3f*u, accent); };
+    if (id == "trim") {
+        // Open scissors. Separate rings remain readable in a compact row.
+        for (float y : {6.0f, 18.0f}) {
+            const auto ring = p(5,y);
+            dl->AddCircle(ring, 3.4f*u, accent, 0, w);
+        }
+        line(7.5f,8.5f,22,20,ink);
+        line(7.5f,15.5f,22,4,ink);
+        dot(12,12);
+    } else if (id == "smart_dim") {
+        line(3,4,3,20,ink); line(21,4,21,20,ink);
+        line(4,9,20,9,accent);
+        const auto arrow = [&](float tip, float base) {
+            const auto a = p(tip,9), b = p(base,6), c = p(base,12);
+            dl->AddTriangleFilled(a,b,c,accent);
+        };
+        arrow(3,9); arrow(21,15);
+        line(7,17,17,17,ink);
+    } else if (id == "relations") {
+        line(3,18,9,3,ink); line(9,18,15,3,ink);
+        line(14,17,23,17,accent); line(18.5f,12.5f,18.5f,21.5f,accent);
+    } else if (id == "line") {
+        line(3,20,21,4,ink); dot(3,20); dot(21,4);
+    } else if (id == "rect_corner" || id == "rect_center") {
+        const auto lo = p(3,5), hi = p(21,19);
+        dl->AddRect(lo,hi,ink,0,0,w);
+        if (id == "rect_center") dot(12,12);
+        else { dot(3,5); dot(21,19); }
+    } else if (id == "circle" || id == "circle_perimeter") {
+        dl->AddCircle(center,9*u,ink,0,w);
+        if (id == "circle") dot(12,12);
+        else { dot(12,3); dot(4.2f,16.5f); dot(19.8f,16.5f); }
+    } else if (id == "arc_center" || id == "arc_3pt") {
+        dl->PathArcTo(p(12,16),9*u,3.141593f,6.283185f);
+        dl->PathStroke(ink,0,w);
+        dot(3,16); dot(21,16); dot(12,id == "arc_center" ? 16.0f : 7.0f);
+    } else if (id == "slot") {
+        const auto lo = p(2,6), hi = p(22,18);
+        dl->AddRect(lo,hi,ink,6*u,0,w);
+        dot(8,12); dot(16,12);
+    } else if (id == "ellipse") {
+        dl->AddEllipse(center,ImVec2(10*u,6*u),ink,-0.45f,0,w);
+        dot(12,12);
+    } else if (id == "spline") {
+        dl->AddBezierCubic(p(2,17),p(8,-14),p(16,38),p(22,7),ink,w);
+        dot(2,17); dot(22,7);
+    } else if (id == "polygon") {
+        dl->AddNgon(center,10*u,ink,6,w); dot(12,12);
+    } else if (id == "point_ent") {
+        line(3,12,21,12,ink); line(12,3,12,21,ink); dot(12,12);
+    } else if (id == "construction") {
+        line(2,19,8,14.8f,ink); dot(12,12); line(16,9.2f,22,5,ink);
+    } else if (id == "extend") {
+        line(20,2,20,22,ink); line(2,12,9,12,ink); line(9,12,18,12,accent);
+        line(13,7,18,12,accent); line(13,17,18,12,accent);
+    } else if (id == "offset_ent") {
+        line(3,20,3,8,ink); line(3,8,17,8,ink);
+        line(8,21,8,13,accent); line(8,13,22,13,accent);
+    } else if (id == "convert_ent") {
+        dl->AddQuad(p(2,16),p(10,11),p(22,15),p(14,21),ink,w);
+        line(12,2,12,13,accent); line(8,9,12,13,accent); line(16,9,12,13,accent);
+    } else return false;
+    return true;
+}
+
 void drawIconFitted(ImDrawList* dl, const char* name, ImVec2 center, float sizePx, ImU32 col) {
     name = resolveIconAlias(name);
     if (icons_sdf::draw(dl, name, center, sizePx, col, 0)) return;

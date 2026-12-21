@@ -80,6 +80,7 @@ public:
         float roughness = 0.5f;
         // Sorted, non-overlapping 1-based face-ID ranges (as decoded by parseAicm).
         std::vector<render::AppearanceRegion> appearance_regions;
+        std::string scalarName;
         std::vector<float> scalar;       // n_verts values (NaN = neutral); empty = no field
         float scalarMin = 0.0f, scalarMax = 1.0f;
         std::vector<float> disp;         // 3*n_verts displacement vectors (mm); empty = none
@@ -397,6 +398,9 @@ public:
     // The legend range of the first scalar-bearing body (for the Legend widget). Returns false if
     // no body carries a scalar.
     bool scalarRange(float& vmin, float& vmax) const;
+    // Query the visible, possibly deformed result mesh. The returned point is in model space.
+    bool probeScalar(const std::string& field, Vec3 origin, Vec3 direction,
+                     Vec3& point, Vec3& displacement, float& value) const;
 
     // ---- Offscreen thumbnail for icon capture ----
     // Render the CURRENT meshes from a candidate orientation (zoom=1 fit, no pan) into a small
@@ -532,7 +536,10 @@ private:
         float metallic = 0.0f, roughness = 0.5f;  // C32-A RealView material
         // Coalesced at upload; references the existing EBO without copying geometry.
         std::vector<MaterialSpan> materials;
-        // Retained only for displacement-bearing bodies; static bodies keep no CPU geometry.
+        // Only result overlays retain scalar triangles for probing. Ordinary CAD stays GPU-only.
+        std::string scalarName;
+        std::vector<uint32_t> probeIndices;
+        std::vector<float> probeValues;
         std::vector<float> basePos;   // undeformed positions (3*n)
         std::vector<float> disp;      // 3*n displacement (empty = none)
         bool hasScalar = false;

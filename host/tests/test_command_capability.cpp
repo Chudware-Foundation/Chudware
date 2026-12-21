@@ -27,6 +27,33 @@ int main() {
     check(ui::ribbonCommandCapability("dwg_export_pdf") == CommandCapability::Export,
           "drawing export is export");
 
+    // Study types keep their own direct action, independent of the last flyout choice.
+    int commandCount = 0;
+    const ui::RibbonCmd* rows = ui::getRibbonCmds(commandCount);
+    const struct { const char* tab; const char* action; } studyActions[] = {
+        {"Static", "sim_new_static"}, {"Modal", "sim_new_modal"}, {"Flow", "sim_new_flow"},
+        {"Thermal", "sim_new_thermal_fea"}, {"Fatigue", "sim_new_fatigue"},
+        {"Motion", "sim_new_motion"}, {"Topology", "sim_new_topology"},
+        {"EM", "sim_em_eigen"}, {"Simulation", "sim_new_picker"},
+    };
+    for (const auto& expected : studyActions) {
+        int launchers = 0;
+        bool hasDropdown = false;
+        for (int i = 0; i < commandCount; ++i) {
+            const auto& row = rows[i];
+            if (std::string_view(row.tab) != expected.tab || !ui::ribbonRowActive(i)) continue;
+            if (std::string_view(row.cmd_id) == "sim_new_picker") {
+                ++launchers;
+                check(std::string_view(ui::ribbonPrimaryCommand(row)) == expected.action, expected.tab);
+            } else if (row.sub_of && std::string_view(row.sub_of) == "sim_new_picker") {
+                hasDropdown = true;
+                check(std::string_view(ui::ribbonPrimaryCommand(row)) == row.cmd_id,
+                      "dropdown choice keeps its own action");
+            }
+        }
+        check(launchers == 1 && hasDropdown, expected.tab);
+    }
+
     using ui::CommandContext;
     using ui::CommandDocKind;
     struct Case {

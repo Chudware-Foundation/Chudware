@@ -75,6 +75,10 @@ bool hasIconSdf(const char* name);
 // cell, so drawn cell-for-cell some buttons look empty. This fits the artwork itself to `sizePx`,
 // letting wide or tall art run up to 1.25x over on its long axis so every icon carries similar
 // visual weight. SDF line art already fills its cell and draws as drawIconGlass does.
+// Line art for common sketch commands, shared by the ribbon, tooltips and S bar.
+// Returns false for commands that retain the regular atlas artwork.
+bool drawSketchToolIcon(ImDrawList* dl, const char* name, ImVec2 center, float sizePx,
+                        ImU32 ink, ImU32 accent);
 void drawIconFitted(ImDrawList* dl, const char* name, ImVec2 center, float sizePx, ImU32 col);
 inline constexpr float kIconFitOvershoot = 1.25f;
 

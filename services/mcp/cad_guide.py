@@ -94,6 +94,16 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
 
+sim_probe(study=study_id, doc_id=doc_id) lists the available solver curves. Supply
+  series=1, samples=[1,2] for exact readings (both 1-based). Pass the returned samples
+  to sim_report as probes. For unsaved results use the setup and study_result as below.
+sim_report(output_path="study.html", study=study_id, doc_id=doc_id) saves a printable report
+  from a stored result. For other solvers supply study={"type": ..., "name": ..., ...setup}
+  and study_result=<full solver reply>. Include probes=fea_probe(points=...)["samples"]
+  or unit-labeled rows. For additional graphs pass plots=[{"title": ..., "x_label": ...,
+  "y_label": ..., "x": [...], "y": [...]}] using measured samples and labeled units.
+  Preserve warnings and convergence evidence. A report alone is not a release check.
+
 fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(start_mm,
   end_mm, allowable_mpa, category) linearizes the stress tensor along a line through a wall
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel

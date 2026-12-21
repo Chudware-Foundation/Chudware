@@ -21,8 +21,10 @@ namespace ui {
 bool        plmOk(const core::RpcResult& r, std::string& hint);
 std::string plmReason(const core::RpcResult& r);   // the machine reason code ("" if none/ok)
 
+bool plmConfirmAction(const char* id, const char* label, const char* message, const char* confirm);
+
 enum class PlmPage {
-    Overview, Files, Versions, Compare, Releases, Planning, Issues, Team, Git, Graph, Settings
+    Overview, Files, Versions, Compare, Releases, Planning, Issues, Team, Git, Graph, Settings, History
 };
 
 // ---- cached row shapes (parsed from the plm_* envelopes) ----------------------
@@ -195,6 +197,7 @@ struct PlmVersionsState {
 // ---- the hub state ------------------------------------------------------------
 
 struct PlmHubState {
+    int         planningSection = 0;
     PlmPage     page = PlmPage::Overview;
     std::string projectDir;               // the folder currently shown (mirrors plmProjectPath)
     int         generation = 0;           // bumped on any mutation → stale caches refetch

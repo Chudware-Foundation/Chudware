@@ -212,10 +212,8 @@ static const ParentDefault* ribbon_parentDefault(const char* parentId) {
     return nullptr;
 }
 
-// Launcher split buttons: the face is ONE fixed command — a plain click always fires the parent
-// (Simulate "New Study" always opens the grouped study picker) — and the arrow lists direct
-// shortcuts. Picking a shortcut fires it without becoming the face (no last-used swap), the flyout
-// does not repeat the parent, and the button is sized to its own label only.
+// Study launchers keep the tab's primary action after choosing another study
+// from the arrow. The generic Simulation tab still opens the full picker.
 static const char* const kLauncherParents[] = {"sim_new_picker"};
 
 static bool ribbon_isLauncher(const char* cmdId) {
@@ -241,9 +239,6 @@ static constexpr float kBigIconSz   = 36.0f;
 static constexpr float kSmIconSz    = 20.0f;
 static constexpr float kSmIconSlot  = kSmIconSz * ui::kIconFitOvershoot;  // room for wide art
 static constexpr float kBigBtnW     = 52.0f;
-// N1-N5: raised from 96 so long variant labels that can't wrap
-// (no space — e.g. "Parallelogram") fit inside a split button's face without clipping.
-static constexpr float kBigBtnMaxW  = 120.0f;
 static constexpr float kBigLblPad   = 6.0f;
 static constexpr float kGroupPadX   = 7.0f;   // audit: was 9 — trimmed dead space between groups
 static constexpr float kBodyH       = 112.0f;  // taller so split buttons' 2-line captions clear the
@@ -263,7 +258,7 @@ static const char* ribbon_displayLabel(const char* cmd_id, const char* label) {
 enum CollapseLevel {
     COL_BIG   = 0,  // full big-button layout
     COL_SMALL = 1,  // big buttons step down to small (icon + side label)
-    COL_LABEL = 2,  // group label trimmed / hidden
+    COL_ICONS = 2,  // compact tiles, caption stays visible
     COL_HIDDEN= 3,  // group goes into overflow chevron
 };
 
@@ -304,7 +299,7 @@ static float ribbon_bigBtnW(const char* cmd_id, const char* label, bool hasDrop)
     float lblWScreen = std::max(w1, w2) + kBigLblPad * 2.0f * s;
     float base = (visibleLabel[0] == '\0' ? 46.0f : kBigBtnW) * s;
     if (lblWScreen > base) base = lblWScreen;
-    if (base > kBigBtnMaxW * s) base = kBigBtnMaxW * s;
+
     // The dropdown arrow sits in a bottom strip (bottom-right corner), so a split button is exactly
     // as wide as a plain one — never fattened. hasDrop kept for call-site stability.
     (void)hasDrop;
@@ -446,6 +441,7 @@ struct RibbonGroup {
     std::vector<const ui::RibbonCmd*> rows;
     std::vector<SmColumn> columns;
     float contentW = 0.0f;
+    float galleryWidth = 0.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -487,6 +483,10 @@ static ImU32 ribbon_pressScrim() {
 // the previous draw exactly.
 static void ribbon_icon(ImDrawList* dl, const char* name, float cx, float cy, float sizePx,
                         bool enabled, bool active = false) {
+    const auto& pal = ui::palette;
+    if (ui::drawSketchToolIcon(dl, name, ImVec2(cx, cy), sizePx,
+            ui::Palette::toU32(enabled ? pal.text : pal.textDisabled),
+            ui::Palette::toU32(enabled ? pal.accent : pal.textDisabled))) return;
     ImU32 col;
     if (ui::hasIconSdf(name)) {
         const float* role = !enabled ? ui::palette.textDisabled
@@ -586,8 +586,14 @@ static const char* const kPipingGroupOrder[] = {
 static const char* const kHydraulicsGroupOrder[] = {
     "Circuit", "Design", "Analysis", "Results", "Reference",
 };
+static const char* const kSketchGroupOrder[] = {
+    "Sketch", "Dimension", "Draw", "Modify", "Relations", "Pattern", "Transform",
+};
+static const char* const kAppearanceGroupOrder[] = {"Appearance", "Material", "Display"};
 #define RIBBON_GROUP_ORDER(TAB, ARR) {TAB, ARR, (int)(sizeof(ARR) / sizeof(ARR[0]))}
 static const TabGroupOrder kTabGroupOrder[] = {
+    RIBBON_GROUP_ORDER("Sketch", kSketchGroupOrder),
+    RIBBON_GROUP_ORDER("Appearance", kAppearanceGroupOrder),
     RIBBON_GROUP_ORDER("Manufacture", kManufactureGroupOrder),
     RIBBON_GROUP_ORDER("Simulation",  kSimStudyGroupOrder),
     RIBBON_GROUP_ORDER("Static",      kSimStudyGroupOrder),
@@ -620,30 +626,6 @@ static void ribbon_orderGroups(std::vector<RibbonGroup>& groups, const char* tab
                      });
 }
 
-// Prefer stacking `childId` directly under `parentId` in the small-button column packer.
-// Pulls the pair to the front of the smCmds list so rowsPerCol packing places child in the
-// same column under parent (e.g. Sketch▸Draw: "Rotate Ent." under "Move Ent.").
-static void ribbon_preferStackedPair(std::vector<const ui::RibbonCmd*>& cmds,
-                                     const char* parentId, const char* childId) {
-    int iP = -1, iC = -1;
-    for (int i = 0; i < (int)cmds.size(); ++i) {
-        if (cmds[i] && cmds[i]->cmd_id && std::strcmp(cmds[i]->cmd_id, parentId) == 0) iP = i;
-        if (cmds[i] && cmds[i]->cmd_id && std::strcmp(cmds[i]->cmd_id, childId) == 0) iC = i;
-    }
-    if (iP < 0 || iC < 0 || iP == iC) return;
-    const ui::RibbonCmd* p = cmds[(size_t)iP];
-    const ui::RibbonCmd* c = cmds[(size_t)iC];
-    if (iC > iP) {
-        cmds.erase(cmds.begin() + iC);
-        cmds.erase(cmds.begin() + iP);
-    } else {
-        cmds.erase(cmds.begin() + iP);
-        cmds.erase(cmds.begin() + iC);
-    }
-    cmds.insert(cmds.begin(), c);
-    cmds.insert(cmds.begin(), p);
-}
-
 static bool ribbon_hasSubs(const RibbonGroup& grp, const ui::RibbonCmd* cmd) {
     for (const auto* sc : grp.subCmds)
         if (std::strcmp(sc->sub_of, cmd->cmd_id) == 0) return true;
@@ -659,6 +641,7 @@ static bool ribbon_hasSubs(const RibbonGroup& grp, const ui::RibbonCmd* cmd) {
 // reflows and never clips, regardless of the active variant. Plain (non-drop) buttons return their
 // own width unchanged.
 static float ribbon_bigBtnWMax(const RibbonGroup& grp, const ui::RibbonCmd* cmd, bool drop) {
+    if (grp.galleryWidth > 0.0f) return grp.galleryWidth;
     float w = ribbon_bigBtnW(cmd->cmd_id, cmd->label, drop);
     if (!drop || ribbon_isLauncher(cmd->cmd_id)) return w;   // launcher face never changes
     // Injected parent-default flyout row (e.g. sk_ellipse_big -> "Ellipse") is also a possible face.
@@ -670,40 +653,32 @@ static float ribbon_bigBtnWMax(const RibbonGroup& grp, const ui::RibbonCmd* cmd,
     return w;
 }
 
-// Width of a degraded big command: a square icon-only tile one grid row tall, plus the trailing
-// arrow slot for a split button. The label moves to the tooltip. Degrading to icon + side label
-// instead produced strips several times wider than their visible text (each split row reserved
-// its widest variant's label), so a squeezed group read as a grid of stretched bars.
-static float ribbon_bigBtnAsSmallWMax(bool drop) {
-    // Snap the trailing arrow slot so mainW + dropW == totalW on the pixel grid.
-    return ribbon_smRowH() + (drop ? snap(kDropArrowW * ui::uiScale) : 0.0f);
-}
-
-// Pack a degraded group's rows: icon tiles (degraded big cmds) and labeled small rows each fill
-// their own columns, so a square tile never shares a column with — and stretches to — a label.
-// Column indices address the combined row list (tiles first, then small rows).
-static std::vector<SmColumn> ribbon_packRows(const std::vector<float>& tileWidths,
-                                             const std::vector<float>& rowWidths) {
-    const int rows = ribbon_rowsPerCol();
-    auto cols = ribbon_packColumns(tileWidths, rows);
-    for (SmColumn c : ribbon_packColumns(rowWidths, rows)) {
-        c.first += (int)tileWidths.size();
-        cols.push_back(c);
-    }
-    return cols;
-}
-
-// C25c FIX (defect 1): measured width of the small-button zone for a group, packing rows into
-// independently-measured columns (each column's width = its widest row, not the group-wide max).
-// `extraSmallRows` are big cmds that degrade to icon tiles (COL_SMALL/COL_LABEL).
-static float ribbon_smZoneW(const RibbonGroup& grp,
-                            const std::vector<const ui::RibbonCmd*>& extraSmallRows) {
-    std::vector<float> tiles, rows;
-    for (const auto* cmd : extraSmallRows)
-        tiles.push_back(ribbon_bigBtnAsSmallWMax(ribbon_hasSubs(grp, cmd)));
-    for (const auto* cmd : grp.smCmds)
-        rows.push_back(ribbon_smBtnW(cmd->label));
-    return ribbon_columnsTotalW(ribbon_packRows(tiles, rows));
+// Measure exactly the rows that will be drawn. Each split reserves its widest
+// possible face, so choosing a variant cannot move another tool under the cursor.
+static bool ribbon_isSketchFinish(const ui::RibbonCmd* cmd);
+static std::vector<SmColumn> ribbon_columns(const RibbonGroup& grp, CollapseLevel level) {
+    std::vector<float> widths;
+    const float arrow = snap(kDropArrowW * ui::uiScale);
+    auto append = [&](const ui::RibbonCmd* cmd) {
+        const bool drop = ribbon_hasSubs(grp, cmd) || ribbon_isSketchFinish(cmd);
+        float w = ribbon_smRowH();
+        if (level != COL_ICONS) {
+            w = ribbon_smBtnW(cmd->label);
+            if (drop && !ribbon_isLauncher(cmd->cmd_id)) {
+                if (const auto* pd = ribbon_parentDefault(cmd->cmd_id))
+                    w = ImMax(w, ribbon_smBtnW(pd->defaultLabel));
+                for (const auto* sc : grp.subCmds)
+                    if (std::strcmp(sc->sub_of, cmd->cmd_id) == 0)
+                        w = ImMax(w, ribbon_smBtnW(sc->label));
+            }
+            if (std::strncmp(cmd->cmd_id, "appr_mat_", 9) == 0) w += snap(ui::metrics::px(6));
+        }
+        widths.push_back(w + (drop ? arrow : 0.0f));
+    };
+    if (level != COL_BIG)
+        for (const auto* cmd : grp.bigCmds) append(cmd);
+    for (const auto* cmd : grp.smCmds) append(cmd);
+    return ribbon_packColumns(widths, ribbon_rowsPerCol());
 }
 
 // C25c FIX (defect 2): the group must be at least as wide as its centered caption + padding, so
@@ -732,13 +707,13 @@ static float ribbon_groupContentW(const RibbonGroup& grp, CollapseLevel level) {
             if (i > 0) bigColW += 2.0f * s;
             bigColW += ribbon_bigBtnWMax(grp, grp.bigCmds[i], drop);
         }
-        float smW = ribbon_smZoneW(grp, {});
+        float smW = ribbon_columnsTotalW(ribbon_columns(grp, level));
         // Inter-zone gap matches the inter-button gap (2dp), only when both zones are present.
         const float midGap = (bigColW > 0.0f && smW > 0.0f) ? 2.0f * s : 0.0f;
         return padX + bigColW + midGap + smW + padX;
     }
-    // COL_SMALL / COL_LABEL: big cmds degrade into the small-row stack alongside existing smCmds
-    return padX + ribbon_smZoneW(grp, grp.bigCmds) + padX;
+    // COL_SMALL / COL_ICONS: big cmds degrade into the small-row stack alongside existing smCmds
+    return padX + ribbon_columnsTotalW(ribbon_columns(grp, level)) + padX;
 }
 
 // Natural width (screen px) of a group: its content extent, floored at the caption width so
@@ -747,9 +722,7 @@ static float ribbon_groupContentW(const RibbonGroup& grp, CollapseLevel level) {
 static float ribbon_groupNaturalW(const RibbonGroup& grp, CollapseLevel level) {
     if (level == COL_HIDDEN) return 0.0f;
     float content = ribbon_groupContentW(grp, level);
-    // Defect 2: never narrower than the caption (unless the label is hidden at COL_LABEL).
-    if (level != COL_LABEL)
-        content = ImMax(content, ribbon_captionMinW(grp));
+    content = ImMax(content, ribbon_captionMinW(grp));
     return content;
 }
 
@@ -1121,7 +1094,8 @@ static void ribbon_tooltip(const char* title, const char* cmd_id, const char* ic
                            bool enabled) {
     auto col = [](const float f[4]) { return ImVec4(f[0], f[1], f[2], f[3]); };
     ui::pushGlassTooltipStyle();
-    if (ImGui::BeginTooltip()) {
+    // Only the most recent target may paint in the tooltip layer this frame.
+    if (ImGui::BeginTooltipEx(ImGuiTooltipFlags_OverridePrevious, ImGuiWindowFlags_None)) {
         ImVec2 wp = ImGui::GetWindowPos();
         ImVec2 ws = ImGui::GetWindowSize();
         ui::glassBackground(ImGui::GetWindowDrawList(), wp, ImVec2(wp.x + ws.x, wp.y + ws.y));
@@ -1130,9 +1104,10 @@ static void ribbon_tooltip(const char* title, const char* cmd_id, const char* ic
         const bool  hasIcon  = iconName && *iconName;
         if (hasIcon) {
             float isz = 36.0f * ui::uiScale;
-            ui::IconUV ic = ui::getIcon(iconName, 32);
-            ImVec4 tint = enabled ? ImVec4(1, 1, 1, 1) : ImVec4(0.5f, 0.5f, 0.5f, 0.63f);
-            ImGui::Image(ic.texId, ImVec2(isz, isz), ic.uv0, ic.uv1, tint);
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(isz, isz));
+            ribbon_icon(ImGui::GetWindowDrawList(), iconName, origin.x + isz * 0.5f,
+                        origin.y + isz * 0.5f, isz, enabled);
             ImGui::SameLine();
             ImGui::BeginGroup();
         }
@@ -1226,8 +1201,8 @@ static void ribbon_btnRest(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float rounding,
     const float* a = ui::palette.accent;   // colored-glass tint (goes with the app color scheme)
     // Keep a clearly-visible border at rest (not just on hover) so every button reads as a discrete
     // key, and keep the top shine restrained so the gradient never blows out to near-white.
-    float lineA    = !enabled ? 0.24f : (hovered ? 0.72f : 0.55f);
-    float shineMul = !enabled ? 0.35f : (hovered ? 0.95f : 0.55f);
+    float lineA    = !enabled ? 0.06f : (hovered ? 0.60f : 0.12f);
+    float shineMul = !enabled ? 0.15f : (hovered ? 0.85f : 0.30f);
     ImU32 border = IM_COL32((int)(t[0]*255), (int)(t[1]*255), (int)(t[2]*255),
                              (int)(lineA * 255));
     if (inset) {
@@ -1240,8 +1215,8 @@ static void ribbon_btnRest(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float rounding,
     }
     // Colored gradient background: a faint neutral base plus a top->bottom accent wash so every
     // button reads as tinted "liquid glass" in the app color, brightening on hover.
-    float baseA    = !enabled ? 0.04f : (hovered ? 0.10f : 0.06f);
-    float tintTopA = !enabled ? 0.05f : (hovered ? 0.18f : 0.12f);
+    float baseA    = !enabled ? 0.01f : (hovered ? 0.10f : 0.025f);
+    float tintTopA = !enabled ? 0.01f : (hovered ? 0.18f : 0.035f);
     ImU32 base = IM_COL32((int)(t[0]*255), (int)(t[1]*255), (int)(t[2]*255), (int)(baseA * 255));
     dl->AddRectFilled(p0, p1, base, rounding);
     const float ix = 1.0f * ui::uiScale;
@@ -1321,7 +1296,7 @@ static bool ribbon_bigBtn(const char* cmd_id, const char* faceId, const char* ic
     float mainH = bh - dropH;
     clicked = ImGui::InvisibleButton("##main", ImVec2(bw, mainH), ImGuiButtonFlags_EnableNav);
     bool mainHov    = ImGui::IsItemHovered();
-    bool mainHovTip = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) || ImGui::IsItemFocused();
+    bool mainHovTip = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_NoSharedDelay) || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused());
     bool mainPress  = ImGui::IsItemActive();
     bool dropHov    = false;
 
@@ -1400,20 +1375,15 @@ static bool ribbon_bigBtn(const char* cmd_id, const char* faceId, const char* ic
 
         std::string_view l1, l2;
         ribbon_wrapLabelFor(cmd_id, visibleLabel, l1, l2);
-        float lineH   = ImGui::GetTextLineHeight();
-        int   nLines  = (visibleLabel[0] == '\0') ? 0 : (l2.empty() ? 1 : 2);
-        float swatchH = matRgb ? 5.0f * s : 0.0f;  // 4px bar + 1px gap
-        float labelH  = nLines > 0 ? (lineH * (float)nLines + 2.0f * s + swatchH) : 0.0f;
-        float blockH  = iconSz + labelH;
-        // Vertical centering excludes the bottom arrow strip so icon+label never collide with it.
-        // mainH is the same snapped value used for the main hit strip.
-        float iy;
-        if (visibleLabel[0] == '\0') {
-            iy = snap(p0.y + (mainH - iconSz) * 0.5f);
-        } else {
-            iy = snap(p0.y + (mainH - blockH) * 0.5f);
-            if (iy < p0.y + 3.0f * s) iy = snap(p0.y + 3.0f * s);
-        }
+        // One shared baseline across one- and two-line labels, including
+        // material galleries. Leave room for both lines on split faces.
+        const float lineH = ImGui::GetTextLineHeight();
+        const float swatchH = matRgb ? snap(5.0f * s) : 0.0f;
+        const float labelY = snap(p0.y + bh - 2.0f * lineH - 5.0f * s -
+                                  (hasDrop ? dropH : 0.0f));
+        const float iconRoom = labelY - p0.y - swatchH - snap(2.0f * s);
+        iconSz = ImClamp(iconRoom - snap(4.0f * s), snap(kSmIconSz * s), iconSz);
+        const float iy = snap(p0.y + (iconRoom - iconSz) * 0.5f);
 
         ribbon_icon(dl, iconName, cx, iy + iconSz * 0.5f, iconSz, enabled, isActive);
         (void)finishBadge;  // Finish Sketch reads via its green border alone — no check-badge overlay.
@@ -1423,7 +1393,7 @@ static bool ribbon_bigBtn(const char* cmd_id, const char* faceId, const char* ic
         if (matRgb) {
             float swW = snap(20.0f * s), swH = snap(4.0f * s);
             float sx0 = snap(cx - swW * 0.5f);
-            float sy0 = snap(iy + iconSz + 1.0f * s);
+            float sy0 = snap(labelY - swatchH - s);
             ImU32 swCol = IM_COL32((int)(matRgb[0] * 255.0f + 0.5f),
                                    (int)(matRgb[1] * 255.0f + 0.5f),
                                    (int)(matRgb[2] * 255.0f + 0.5f), enabled ? 255 : 160);
@@ -1435,7 +1405,7 @@ static bool ribbon_bigBtn(const char* cmd_id, const char* faceId, const char* ic
 
         ImU32 tCol = enabled ? ui::Palette::toU32(ui::palette.text)
                              : ui::Palette::toU32(ui::palette.textDisabled);
-        float ty = snap(iy + iconSz + swatchH + 2.0f * s);
+        float ty = labelY;
         // Clip to the content rect (same as main hit) so labels never spill into the drop strip.
         dl->PushClipRect(ImVec2(p0.x, p0.y), ImVec2(p0.x + bw, p0.y + mainH), true);
         if (visibleLabel[0] != '\0') {
@@ -1460,19 +1430,19 @@ static bool ribbon_bigBtn(const char* cmd_id, const char* faceId, const char* ic
     return clicked && enabled;
 }
 
-// Draw a big button degraded to a square icon-only tile one row tall (label in the tooltip).
+// Draw one row of the compact grid, with a label when the group has room.
 static bool ribbon_bigBtnAsSmall(const char* cmd_id, const char* faceId, const char* iconName,
                                   const char* label, bool enabled, bool hasDrop,
-                                  float wOverride = -1.0f) {
+                                  float wOverride, bool labeled) {
     float s      = ui::uiScale;
-    float rowH   = ribbon_smRowH();  // shared small-row grid height (same as ribbon_smBtn)
+    float rowH   = ribbon_smRowH();  // shared row height
     float iconSz = snap(kSmIconSz * s);
     // §2.2 (same fix as ribbon_smBtn): drive the drawn/hit width from the SAME helper the column
     // packer measures with, so measure and draw never disagree.
     // wOverride is the packed column width, so every tile in a column shares one edge.
     // ONE snapped totalW / dropW / mainW for hit, fill, and content (mainW + dropW == totalW).
     float dropW  = hasDrop ? snap(kDropArrowW * s) : 0.0f;
-    float totalW = snap(wOverride >= 0.0f ? wOverride : rowH + dropW);
+    float totalW = snap(wOverride);
     float mainW  = totalW - dropW;
 
     // Pixel-snap origin so hit/fill/content share one grid-aligned tile.
@@ -1492,7 +1462,7 @@ static bool ribbon_bigBtnAsSmall(const char* cmd_id, const char* faceId, const c
 
     clicked = ImGui::InvisibleButton("##msm", ImVec2(mainW, rowH), ImGuiButtonFlags_EnableNav);
     bool mainHov    = ImGui::IsItemHovered();
-    bool mainHovTip = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) || ImGui::IsItemFocused();
+    bool mainHovTip = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_NoSharedDelay) || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused());
     bool mainPress  = ImGui::IsItemActive();
     bool dropHov    = false;
 
@@ -1535,15 +1505,17 @@ static bool ribbon_bigBtnAsSmall(const char* cmd_id, const char* faceId, const c
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float* matRgb = ribbon_matSwatchColor(cmd_id);
-        // Icon-only tile: center the icon (plus material swatch) in the main (non-arrow) area.
-        // The label is shown by the tooltip. Content rect is [p0.x, p0.x+mainW] × [p0.y, p0.y+rowH].
-        const float matPad   = matRgb ? 6.0f * s : 0.0f;
-        const float contentW = matPad + iconSz;
-        const float xoff     = snap(ImMax(0.0f, (mainW - contentW) * 0.5f));
-        float ix = snap(p0.x + xoff + matPad);
-        float iy = snap(p0.y + (rowH - iconSz) * 0.5f);
-        ribbon_icon(dl, iconName, ix + iconSz * 0.5f, iy + iconSz * 0.5f, iconSz, enabled,
-                    isActiveSm);
+        const float matPad = matRgb ? snap(6.0f * s) : 0.0f;
+        const float slot = labeled ? snap(kSmIconSlot * s) : iconSz;
+        const float xoff = labeled ? snap(4.0f * s) : snap((mainW - matPad - slot) * 0.5f);
+        const float ix = p0.x + xoff + matPad;
+        const float cy = snap(p0.y + rowH * 0.5f);
+        ribbon_icon(dl, iconName, ix + slot * 0.5f, cy, iconSz, enabled, isActiveSm);
+        if (labeled) {
+            const ImVec2 pos(snap(ix + slot + 4.0f * s), snap(cy - ImGui::GetTextLineHeight() * 0.5f));
+            dl->AddText(pos, ui::Palette::toU32(enabled ? ui::palette.text : ui::palette.textDisabled),
+                        label);
+        }
         if (matRgb) {
             // Vertical color swatch strip to the left of the icon (compact row layout).
             float stW = snap(4.0f * s), stH = snap(14.0f * s);
@@ -1678,7 +1650,7 @@ static const char* ribbon_flyoutPopup(const char* parentId,
             ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0,0,0,0));
             bool rowClicked = ImGui::InvisibleButton("##fr", ImVec2(popW, rowH), ImGuiButtonFlags_EnableNav);
             bool rowHov     = ImGui::IsItemHovered();
-            bool rowFocus   = ImGui::IsItemFocused();
+            bool rowFocus   = (ImGui::GetIO().NavVisible && ImGui::IsItemFocused());
             ImGui::PopStyleColor(3);
             ImGui::PopStyleVar();
 
@@ -1795,7 +1767,7 @@ static void ribbon_sketchFinishFlyout(const ui::RibbonCmd* cmd) {
         ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0,0,0,0));
         bool rowClicked = ImGui::InvisibleButton("##fr", ImVec2(popW, rowH), ImGuiButtonFlags_EnableNav);
         bool rowHov     = ImGui::IsItemHovered();
-        bool rowFocus   = ImGui::IsItemFocused();
+        bool rowFocus   = (ImGui::GetIO().NavVisible && ImGui::IsItemFocused());
         ImGui::PopStyleColor(3);
         ImGui::PopStyleVar();
 
@@ -1829,96 +1801,6 @@ static void ribbon_sketchFinishFlyout(const ui::RibbonCmd* cmd) {
         ImGui::EndPopup();
     }
     ImGui::PopID();
-}
-
-// Draw a small button. Returns true if clicked.
-static bool ribbon_smBtn(const char* cmd_id, const char* iconName,
-                          const char* label, bool enabled, float wOverride = -1.0f) {
-    float s      = ui::uiScale;
-    // ONE snapped geometry for hit / fill / content — same integer totalW and rowH at every scale.
-    // rowH is the shared small-row grid height, identical to degraded big rows (ribbon_smRowH).
-    float rowH   = ribbon_smRowH();
-    float iconSz = snap(kSmIconSz * s);
-    // §2.2: drive the drawn/hit width from the SAME helper the packer measures with, so measure
-    // and draw never disagree (previously the helper returned text+18*s but this drew text+10*s).
-    // wOverride >= 0 draws at the COLUMN width so every small button in a stacked column shares one
-    // edge (clean, aligned display) instead of each hugging its own label width.
-    float totalW = snap(wOverride >= 0.0f ? wOverride : ribbon_smBtnW(label));
-
-    // Pixel-snap origin so the background tile and content share one grid-aligned rect.
-    ImVec2 p0 = ImGui::GetCursorScreenPos();
-    p0.x = snap(p0.x);
-    p0.y = snap(p0.y);
-    ImGui::SetCursorScreenPos(p0);
-    ImGui::PushID(cmd_id);
-
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0,0,0,0));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0,0,0,0));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0,0,0,0));
-    bool clicked = ImGui::InvisibleButton("##sm", ImVec2(totalW, rowH), ImGuiButtonFlags_EnableNav);
-    bool hov     = ImGui::IsItemHovered();
-    bool hovTip  = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) || ImGui::IsItemFocused();
-    bool press   = ImGui::IsItemActive();
-    ImGui::PopStyleColor(3);
-    ImGui::PopStyleVar();
-
-    // State layering: liquid-glass rest/hover (unified with big buttons) → active (bold
-    // outline) → press overlay. inset=true: scale-aware 1px vertical inset so stacked small
-    // rows don't share a grid-line edge. Fill uses the same p0/totalW/rowH as the hit rect.
-    {
-        ImDrawList* dl_s = ImGui::GetWindowDrawList();
-        float rnd_s = ui::metrics::ribbonBtnRound();
-        ImVec2 p1_s(p0.x + totalW, p0.y + rowH);
-        const bool isActiveSm2 = ribbon_isActive(cmd_id);
-        ribbon_btnRest(dl_s, p0, p1_s, rnd_s, enabled, /*inset=*/true, /*hovered=*/hov && enabled);
-        if (isActiveSm2) {
-            ribbon_btnActive(dl_s, p0, p1_s, rnd_s);
-        }
-        if (press && enabled) {
-            dl_s->AddRectFilled(p0, p1_s, ribbon_pressScrim(), rnd_s);
-        }
-    }
-
-    {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const float* matRgb = ribbon_matSwatchColor(cmd_id);
-        // Left-align the icon+text block at a fixed inset inside the (column-wide) button, so a
-        // stacked column reads as a list with one icon edge. Centering each row's content in the
-        // column width staggered the icons and made short labels look stretched.
-        const float matPad   = matRgb ? 6.0f * s : 0.0f;
-        const float xoff     = snap(4.0f * s);
-        const float slotW = snap(kSmIconSlot * s);
-        float ix  = snap(p0.x + xoff + matPad);
-        float iy  = snap(p0.y + (rowH - iconSz) * 0.5f);
-        ribbon_icon(dl, iconName, ix + slotW * 0.5f, iy + iconSz * 0.5f,
-                    iconSz, enabled, ribbon_isActive(cmd_id));
-        if (matRgb) {
-            // Vertical color swatch strip to the left of the icon.
-            float stW = snap(4.0f * s), stH = snap(14.0f * s);
-            float stx = snap(p0.x + xoff);
-            float sty = snap(p0.y + (rowH - stH) * 0.5f);
-            ImU32 swCol = IM_COL32((int)(matRgb[0] * 255.0f + 0.5f),
-                                   (int)(matRgb[1] * 255.0f + 0.5f),
-                                   (int)(matRgb[2] * 255.0f + 0.5f), enabled ? 255 : 160);
-            dl->AddRectFilled(ImVec2(stx, sty), ImVec2(stx + stW, sty + stH), swCol, 1.0f * s);
-            dl->AddRect(ImVec2(stx, sty), ImVec2(stx + stW, sty + stH),
-                        ui::Palette::toU32(ui::palette.border), 1.0f * s, 0,
-                        ui::metrics::stroke(1.0f));
-        }
-        float tx  = snap(ix + slotW + 4.0f * s);
-        float ty  = snap(p0.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f);
-        ImU32 tCol = enabled ? ui::Palette::toU32(ui::palette.text)
-                             : ui::Palette::toU32(ui::palette.textDisabled);
-        dl->AddText(nullptr, 0.0f, ImVec2(tx, ty), tCol, label);
-    }
-
-    if ((hovTip || (clicked && !enabled)) && (ribbon_tooltipsEnabled() || !enabled))
-        ribbon_tooltip(label, cmd_id, iconName, enabled);
-
-    if (clicked && enabled) ribbon_fire(cmd_id);
-    ImGui::PopID();
-    return clicked && enabled;
 }
 
 // C25-W3G: draw an overflow chevron button ('»'). Returns true if clicked.
@@ -2081,9 +1963,15 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
     float tabX = wPos.x + 6.0f * s;
     float tabY = wPos.y + tabTopPad;
 
-    if (mobile) {
+    float minimumTabs = ui::metrics::px(12) + ImGui::CalcTextSize(kRibbonTabs[activeTab]).x +
+                        ui::metrics::px(4);
+    for (int i = 0; i < kRibbonTabCount; ++i)
+        if (ribbon_tabVisible(i, showSimulationTools, showPcbTools, showDrawingTools))
+            minimumTabs += ui::metrics::px(26);
+    if (mobile || minimumTabs > vp->Size.x) {
         ImGui::SetCursorScreenPos(ImVec2(tabX, tabY));
-        ImGui::SetNextItemWidth(vp->Size.x * 0.5f - ui::metrics::px(8.0f));
+        ImGui::SetNextItemWidth(mobile ? vp->Size.x * 0.5f - ui::metrics::px(8.0f)
+                                       : ImMin(vp->Size.x - ui::metrics::px(12), ui::metrics::px(240)));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                             ImVec2(ui::metrics::px(10.0f),
                                    (tabH - ImGui::GetFontSize()) * 0.5f));
@@ -2209,7 +2097,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
     const bool relStripWanted = !mobile && s_sketchActive && !s_sketch3dActive &&
                                 std::strcmp(actTabName, "Sketch") == 0;
     const float relStripFullW = relStripWanted ? ui::sketchRelationsStripWidth() : 0.0f;
-    float availW = bodyW - chevronW - relStripFullW;
+    float availW = std::floor(bodyW) - relStripFullW;
     const std::string& study = s_commandContext.selectedStudyType;
     const bool rebuildLayout = layout.tab != activeTab || layout.workspace != s_workspace ||
         layout.sketch != s_sketchActive || layout.sketch3d != s_sketch3dActive ||
@@ -2281,77 +2169,75 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
     // their rows happen to sit in the append-only command table. No-op for tabs with no entry.
     ribbon_orderGroups(groups, srcTabName);
 
-    // Sketch▸Draw: stack "Rotate Ent." under "Move Ent." (same column) to save horizontal space.
     for (auto& g : groups) {
-        if (g.label && std::strcmp(g.label, "Draw") == 0)
-            ribbon_preferStackedPair(g.smCmds, "sk_move_entities", "sk_rotate_entities");
+        // The sketch palette is a grid even on wide screens. Keep the frequent
+        // shapes together instead of mixing edit commands into these columns.
+        if (std::strcmp(srcTabName, "Sketch") == 0 && std::strcmp(g.label, "Draw") == 0) {
+            g.collapse = COL_SMALL;
+            static constexpr std::string_view order[] = {
+                "sk_line", "sk_rect_corner", "sk_circle", "sk_arc_3pt", "sk_slot", "sk_polygon",
+                "sk_spline", "sk_ellipse_big", "sk_text", "sk_airfoil", "sk_point", "sk_centerline"
+            };
+            auto rank = [](const RibbonCmd* c) {
+                return std::find(std::begin(order), std::end(order), c->cmd_id);
+            };
+            std::stable_sort(g.bigCmds.begin(), g.bigCmds.end(),
+                             [&](auto a, auto b) { return rank(a) < rank(b); });
+        }
+        if (std::strcmp(srcTabName, "Appearance") == 0) {
+            float width = 0.0f;
+            for (auto cmd : g.bigCmds)
+                width = ImMax(width, ribbon_bigBtnW(cmd->cmd_id, cmd->label, false));
+            g.galleryWidth = width;
+        }
     }
 
-    // --- C25-W3G: priority collapse assignment ---
-    // Available body width. Reserve the overflow chevron up front so it never lands off-edge once
-    // any group has to be hidden. (The sketch Finish/Cancel controls now live inline in the Sketch
-    // group's New-Sketch slot, so no right-edge cluster width is reserved anymore.)
-    // Widths and collapse levels are retained until the layout key changes.
-
-    // Compute natural widths at COL_BIG (per-column small-zone measuring — defect 1)
+    // First try labeled rows, then compact tiles. Only reserve the chevron
+    // when commands actually overflow. An optional selection summary must
+    // never cost a command or force a labeled Draw palette down to icons.
     natW.resize(groups.size());
-    for (int gi = 0; gi < (int)groups.size(); ++gi)
-        natW[gi] = ribbon_groupNaturalW(groups[gi], COL_BIG);
-
+    std::vector<CollapseLevel> preferred;
     float totalW = 0.0f;
-    for (float w : natW) totalW += w;
-
-    // The Draw tools outrank the relations strip: if Draw would degrade with the strip docked
-    // (every group right of it already small) but stays big without it, drop the strip.
+    for (int i = 0; i < (int)groups.size(); ++i) {
+        preferred.push_back(groups[i].collapse);
+        natW[i] = ribbon_groupNaturalW(groups[i], preferred.back());
+        totalW += natW[i];
+    }
     layout.relStrip = relStripWanted;
-    if (relStripWanted && totalW > availW) {
-        int drawGi = -1;
-        for (int gi = 0; gi < (int)groups.size(); ++gi)
-            if (groups[gi].label && std::strcmp(groups[gi].label, "Draw") == 0) { drawGi = gi; break; }
-        if (drawGi >= 0) {
-            float need = 0.0f;
-            for (int gi = 0; gi < (int)groups.size(); ++gi)
-                need += gi <= drawGi ? natW[gi]
-                                     : ImMin(natW[gi], ribbon_groupNaturalW(groups[gi], COL_SMALL));
-            if (need > availW && need <= availW + relStripFullW) {
-                layout.relStrip = false;
-                availW += relStripFullW;
-            }
+    // Keep Add Relations named as long as possible, including while drawing
+    // on small displays. Do not change the visual order when shrinking.
+    auto isRelations = [&](int i) {
+        return std::strcmp(srcTabName, "Sketch") == 0 &&
+               std::strcmp(groups[i].label, "Relations") == 0;
+    };
+    auto shrink = [&](CollapseLevel level, bool relations = false) {
+        for (int i = (int)groups.size() - 1; i >= 0 && totalW > availW; --i) {
+            if (isRelations(i) != relations || groups[i].collapse >= level) continue;
+            const float w = ribbon_groupNaturalW(groups[i], level);
+            if (w >= natW[i]) continue;
+            totalW += w - natW[i];
+            groups[i].collapse = level;
+            natW[i] = w;
         }
+    };
+    shrink(COL_SMALL);
+    shrink(COL_SMALL, true);
+    if (layout.relStrip && totalW > availW) {
+        layout.relStrip = false;
+        availW += relStripFullW;
     }
-
-    // Assign collapse levels: degrade rightmost groups first (SolidWorks priority order).
-    // Pass 1: step rightmost groups from BIG -> SMALL
-    if (totalW > availW) {
-        for (int gi = (int)groups.size() - 1; gi >= 0 && totalW > availW; --gi) {
-            float wBig   = ribbon_groupNaturalW(groups[gi], COL_BIG);
-            float wSmall = ribbon_groupNaturalW(groups[gi], COL_SMALL);
-            if (wSmall < wBig) {
-                totalW -= wBig - wSmall;
-                groups[gi].collapse = COL_SMALL;
-                natW[gi] = wSmall;
-            }
-        }
-    }
-    // Pass 1b: give back big layout where it now fits. Pass 1 is greedy right-to-left and never
-    // undoes a step, so a group whose small layout saves only a few px (e.g. Hole: two bigs vs one
-    // two-row column) gets demoted even when the group degraded after it freed far more than was
-    // needed. Restore the CHEAPEST groups first (smallest big-minus-small width, leftmost on ties)
-    // so the leftover slack returns as many groups as possible to full big-button layout.
-    if (totalW <= availW) {
-        std::vector<int> demoted;
-        for (int gi = 0; gi < (int)groups.size(); ++gi)
-            if (groups[gi].collapse == COL_SMALL) demoted.push_back(gi);
-        std::vector<float> bigW(groups.size(), 0.0f);
-        for (int gi : demoted) bigW[gi] = ribbon_groupNaturalW(groups[gi], COL_BIG);
-        std::stable_sort(demoted.begin(), demoted.end(), [&](int a, int b) {
-            return bigW[a] - natW[a] < bigW[b] - natW[b];
-        });
-        for (int gi : demoted) {
-            if (totalW - natW[gi] + bigW[gi] > availW) continue;
-            totalW += bigW[gi] - natW[gi];
-            groups[gi].collapse = COL_BIG;
-            natW[gi] = bigW[gi];
+    shrink(COL_ICONS);
+    shrink(COL_ICONS, true);
+    if (totalW > availW) availW -= chevronW;
+    // Use slack after a large step to restore labels first, then large faces.
+    for (auto level : {COL_SMALL, COL_BIG}) {
+        for (int i = 0; i < (int)groups.size(); ++i) {
+            if (groups[i].collapse <= level || level < preferred[i]) continue;
+            const float w = ribbon_groupNaturalW(groups[i], level);
+            if (totalW - natW[i] + w > availW) continue;
+            totalW += w - natW[i];
+            natW[i] = w;
+            groups[i].collapse = level;
         }
     }
     // Pass 2: hide rightmost groups into overflow
@@ -2404,15 +2290,9 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         group.contentW = ribbon_groupContentW(group, group.collapse);
         for (const auto* cmd : group.bigCmds)
             group.bigWidths.push_back(ribbon_bigBtnWMax(group, cmd, ribbon_hasSubs(group, cmd)));
-        std::vector<float> tiles, widths;
-        if (group.collapse != COL_BIG) {
-            group.rows = group.bigCmds;
-            for (const auto* cmd : group.bigCmds)
-                tiles.push_back(ribbon_bigBtnAsSmallWMax(ribbon_hasSubs(group, cmd)));
-        }
+        if (group.collapse != COL_BIG) group.rows = group.bigCmds;
         group.rows.insert(group.rows.end(), group.smCmds.begin(), group.smCmds.end());
-        for (const auto* cmd : group.smCmds) widths.push_back(ribbon_smBtnW(cmd->label));
-        group.columns = ribbon_packRows(tiles, widths);
+        group.columns = ribbon_columns(group, group.collapse);
     }
     }
 
@@ -2490,7 +2370,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             float gtint[3] = { ui::palette.accent[0], ui::palette.accent[1], ui::palette.accent[2] };
             ui::glassRowBackground(dl, g0, g1, rnd, /*stripe*/false, /*selected*/false,
                                    /*washAlpha*/0.30f);
-            ui::coloredRowWash(dl, g0, g1, rnd, gtint, /*strength*/0.16f, /*selected*/false);
+            ui::coloredRowWash(dl, g0, g1, rnd, gtint, /*strength*/0.06f, /*selected*/false);
         }
 
         // Resolve the action, icon and label together: the remembered split face
@@ -2498,7 +2378,8 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         auto resolveFace = [&](const ui::RibbonCmd* cmd, bool drop,
                                const char*& showIcon, const char*& showLabel) -> const char* {
             showIcon = cmd->icon; showLabel = cmd->label;
-            if (!drop || ribbon_isLauncher(cmd->cmd_id)) return cmd->cmd_id;
+            if (ribbon_isLauncher(cmd->cmd_id)) return ribbonPrimaryCommand(*cmd);
+            if (!drop) return cmd->cmd_id;
             auto it = s_LastUsed.find(cmd->cmd_id);
             if (it == s_LastUsed.end() || it->second.empty()) return cmd->cmd_id;
             const char* faceId = it->second.c_str();
@@ -2531,6 +2412,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             }
         };
 
+        float rowX = startX;
         if (!isSmall) {
             // --- BIG layout: big buttons left-to-right, then the small zone in measured columns ---
             // Inter-button gap ONLY between bigs (not after the last). When a small zone follows,
@@ -2567,62 +2449,27 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                 bx += wStable;
             }
 
-            // small zone: pack into independently-measured columns (defect 1)
-            if (!grp.smCmds.empty()) {
-                if (!grp.bigCmds.empty()) bx += 2.0f * s;  // mid-gap between big and small zones
-                const auto& cols = grp.columns;
-                float sx = bx;
-                for (const auto& col : cols) {
-                    // Every column sits on the shared row grid: a partially-filled column
-                    // (2 of 3) occupies rows 1-2 and aligns row-for-row with its neighbours.
-                    for (int r = 0; r < col.count; ++r) {
-                        const auto* cmd = grp.smCmds[col.first + r];
-                        ImGui::SetCursorPos(ImVec2(sx, ribbon_smRowY(contentY, r)));
-                        ribbon_smBtn(cmd->cmd_id, cmd->icon, cmd->label, ribbon_cmdEnabled(cmd),
-                                     col.width);
-                    }
-                    sx += col.width;
-                }
+            if (!grp.bigCmds.empty()) bx += 2.0f * s;
+            rowX = bx;
+        }
+        // Full-size groups only stack their secondary rows. Narrower groups
+        // put every command on this same grid, with identical split behavior.
+        for (const auto& col : grp.columns) {
+            for (int r = 0; r < col.count; ++r) {
+                const auto* cmd = grp.rows[col.first + r];
+                const bool finish = ribbon_isSketchFinish(cmd);
+                const bool drop = finish || ribbon_hasSubs(grp, cmd);
+                const char* icon;
+                const char* label;
+                const char* faceId = resolveFace(cmd, drop && !finish, icon, label);
+                const auto face = commandAvailability(faceId, s_commandContext);
+                ImGui::SetCursorPos(ImVec2(rowX, ribbon_smRowY(contentY, r)));
+                ribbon_bigBtnAsSmall(cmd->cmd_id, faceId, icon, label, face.visible && face.enabled,
+                                     drop, col.width, grp.collapse != COL_ICONS);
+                if (finish) ribbon_sketchFinishFlyout(cmd);
+                else if (drop) runFlyout(cmd);
             }
-        } else {
-            // --- SMALL (degraded) layout: big cmds degrade to small rows, then small cmds. All
-            // flow into one combined column-packed stack (defect 1 — per-column widths). ---
-            const auto& rows = grp.rows;
-            const int nBig = (int)grp.bigCmds.size();
-            const auto& cols = grp.columns;
-            float sx = startX;
-            for (const auto& col : cols) {
-                // Same shared row grid as the big-layout small zone: degraded big rows and plain
-                // small rows have one height and one pitch, so mixed columns line up.
-                for (int r = 0; r < col.count; ++r) {
-                    int idx = col.first + r;
-                    const auto* cmd = rows[idx];
-                    ImGui::SetCursorPos(ImVec2(sx, ribbon_smRowY(contentY, r)));
-                    if (idx < nBig) {
-                        // Finish Sketch degraded row: keep its Cancel dropdown (dedicated flyout,
-                        // not runFlyout — see the big-layout branch above for why).
-                        if (ribbon_isSketchFinish(cmd)) {
-                            // Draw at the COLUMN width so every row in this stack shares one edge.
-                            ribbon_bigBtnAsSmall(cmd->cmd_id, cmd->cmd_id, cmd->icon, cmd->label,
-                                                 ribbon_cmdEnabled(cmd), /*hasDrop=*/true, col.width);
-                            ribbon_sketchFinishFlyout(cmd);
-                            continue;
-                        }
-                        bool drop = ribbon_hasSubs(grp, cmd);
-                        const char* showIcon; const char* showLabel;
-                        const char* faceId = resolveFace(cmd, drop, showIcon, showLabel);
-                        // Uniform column width (icon tiles pack in their own columns).
-                        const auto face = commandAvailability(faceId, s_commandContext);
-                        ribbon_bigBtnAsSmall(cmd->cmd_id, faceId, showIcon, showLabel,
-                                             face.visible && face.enabled, drop, col.width);
-                        if (drop) runFlyout(cmd);
-                    } else {
-                        ribbon_smBtn(cmd->cmd_id, cmd->icon, cmd->label, ribbon_cmdEnabled(cmd),
-                                     col.width);
-                    }
-                }
-                sx += col.width;
-            }
+            rowX += col.width;
         }
 
         // --- Group separator + label ---
@@ -2647,7 +2494,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             // Defect 2: centered caption. grpW already includes a caption-width floor, so labels
             // such as "Dimension" never truncate at COL_BIG/COL_SMALL. The clip rect is a safety
             // net; if it ever clips (only possible in a degraded edge case) a tooltip is offered.
-            if (grp.collapse != COL_LABEL) {
+            {
                 ImVec2 gts = ImGui::CalcTextSize(grp.label);
                 float  capL = cwinPos.x + curX + kGroupPadX * s * 0.5f;
                 float  capR = cwinPos.x + curX + grpW - kGroupPadX * s * 0.5f;
@@ -2747,7 +2594,8 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                     popW = mobile ? std::min(popW, vp->Size.x - ui::metrics::px(36.0f))
                                   : std::max(popW, ImGui::GetWindowWidth());
 
-                    ImGui::PushID(cmd->cmd_id);
+                    ImGui::PushID(indent == 0.0f && parentId && ribbon_isLauncher(parentId)
+                                      ? parentId : cmd->cmd_id);
                     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
                     ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0,0,0,0));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0,0,0,0));
@@ -2755,7 +2603,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                     bool rowClicked = ImGui::InvisibleButton("##ovrow", ImVec2(popW, rowH),
                                                              ImGuiButtonFlags_EnableNav);
                     bool rowHov     = ImGui::IsItemHovered();
-                    bool rowFocus   = ImGui::IsItemFocused();
+                    bool rowFocus   = (ImGui::GetIO().NavVisible && ImGui::IsItemFocused());
                     ImGui::PopStyleColor(3);
                     ImGui::PopStyleVar();
 
@@ -2811,6 +2659,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                     const ParentDefault* pd = drop ? ribbon_parentDefault(cmd->cmd_id) : nullptr;
                     // Ellipse's split host is represented by its functional default.
                     ui::RibbonCmd primary = *cmd;
+                    primary.cmd_id = ribbonPrimaryCommand(*cmd);
                     if (pd && std::strcmp(cmd->cmd_id, "sk_ellipse_big") == 0) {
                         primary.cmd_id = pd->defaultCmd;
                         primary.label = pd->defaultLabel;
@@ -2820,6 +2669,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                     bool defaultListed = pd && std::strcmp(primary.cmd_id, pd->defaultCmd) == 0;
                     for (const auto* sc : grp.subCmds) {
                         if (std::strcmp(sc->sub_of, cmd->cmd_id) != 0) continue;
+                        if (std::strcmp(sc->cmd_id, primary.cmd_id) == 0) continue;
                         if (pd && std::strcmp(sc->cmd_id, pd->defaultCmd) == 0)
                             defaultListed = true;
                         overflowRow(sc, ui::metrics::U(3), cmd->cmd_id);

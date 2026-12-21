@@ -26,6 +26,7 @@
 #include "graph_thumbs.h"
 #include "plm_hub.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -987,14 +988,13 @@ void plmDrawComparePage(AppState& st) {
     plmEnsureItems(st);
 
     plmSectionHeader("Compare versions", "split");
-    ImGui::SameLine(0, 18 * S);
+    if (ImGui::GetContentRegionAvail().x > 520 * S) ImGui::SameLine(0, 18 * S);
     legendSwatch(kAdded, "Added");
     ImGui::SameLine(0, 10 * S);
     legendSwatch(kRemoved, "Removed");
     ImGui::SameLine(0, 10 * S);
     legendSwatch(kUnchanged, "Unchanged");
-    dimText("Pick a file on the left, then step through its versions: each one is "
-            "drawn against the version before it.");
+    dimText("Select a file to compare each version with the previous one.");
     ImGui::Dummy(ImVec2(0, 2 * S));
 
     if (!H.itemsErr.empty()) { plmError(H.itemsErr); return; }
@@ -1008,11 +1008,13 @@ void plmDrawComparePage(AppState& st) {
     if (c.itemId.empty())
         c.itemId = !H.selectedItem.empty() ? H.selectedItem : H.items.front().itemId;
 
-    const float railW = 248 * S;
+    const bool stacked = ImGui::GetContentRegionAvail().x < 740 * S;
+    const float railW = stacked ? ImGui::GetContentRegionAvail().x : 248 * S;
     float bodyH = ImGui::GetContentRegionAvail().y;
     if (bodyH < 120 * S) bodyH = 120 * S;
 
-    std::string picked = drawFileRail(st, railW, bodyH);
+    const float railH = stacked ? std::clamp(bodyH * 0.34f, 120 * S, 220 * S) : bodyH;
+    std::string picked = drawFileRail(st, railW, railH);
     if (!picked.empty() && picked != c.itemId) {
         c.itemId = picked;
         H.selectedItem = picked;
@@ -1029,7 +1031,8 @@ void plmDrawComparePage(AppState& st) {
     if (!c.histLoading && (c.histItem != c.itemId || c.histGen != H.generation))
         fetchItemHistory(st, c.itemId);
 
-    ImGui::SameLine(0, 8 * S);
+    if (stacked) bodyH = std::max(320 * S, ImGui::GetContentRegionAvail().y);
+    else ImGui::SameLine(0, 8 * S);
     ImGui::BeginChild("##cmp_col", ImVec2(0, bodyH), ImGuiChildFlags_None);
     drawDiffColumn(st, findItem(c.itemId));
     ImGui::EndChild();

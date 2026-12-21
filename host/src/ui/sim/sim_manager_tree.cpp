@@ -758,7 +758,7 @@ void SimManager::drawStudyRow(AppState &st, int i) {
       case SimNode::Fixtures:
         key = "fixtures";
         icon = "fixture";
-        label += " (" + s.fixtures.label() + ")";
+        label += " (" + std::to_string(s.fixtures.picks.size()) + ")";
         break;
       case SimNode::Load:
         key = "loads";

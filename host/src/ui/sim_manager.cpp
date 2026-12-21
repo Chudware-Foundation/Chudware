@@ -12,6 +12,7 @@
 #include "../bootstrap.h"
 #include "../core/sim_client.h"
 #include "sim/sim_manager_internal.h"
+#include "sim/sim_common.h"
 #include "ribbon_def.h"
 #include "sim/sim_interaction.h"
 #include "util/managed_tools.h"
@@ -528,6 +529,80 @@ nlohmann::json SimManager::studyToJson(const Study& s) {
   native["name"] = s.name;
   if (!s.summary.empty() || native.contains("result_summary")) native["result_summary"] = s.summary;
   return native;
+}
+
+void SimManager::exportStudyReport(AppState &st, const Study &s,
+                                   nlohmann::json probes, nlohmann::json plots) {
+  using json = nlohmann::json;
+  auto study = studyToJson(s);
+  // Keep field buffers and overlay files local. Only the measured values and settings
+  // needed by the printable report cross the worker seam.
+  json result = json::object();
+  if (s.type == StudyType::ThermalFea && s.advResult.is_object()) {
+    // Compress the transient nodal fields to one maximum per time step before IPC.
+    for (const auto &[key, value] : s.advResult.items())
+      if (key != "frames" && key != "envelope_max" && key != "temperature")
+        result[key] = value;
+    for (const auto &frame : sim::jarr(s.advResult, "frames")) {
+      if (sim::jhas(frame, "t_s") && sim::jhas(frame, "max_temp_c"))
+        result["frames"].push_back({{"t_s", frame.at("t_s")},
+                                    {"max_temp_c", frame.at("max_temp_c")}});
+    }
+  } else if (s.advResult.is_object()) {
+    result = s.advResult;
+  }
+  if (s.type == StudyType::Topology) {
+    const auto *run = topoFindRun(s.topoRunsView, topoResultsView_.selectedRunId);
+    if (!run || !run->contains("result") || !run->at("result").is_object()) {
+      st.toast(ui::ToastLevel::Warn, "Select a completed optimization run first.");
+      return;
+    }
+    // A retained run has its own settings. The editor may already point at a new design.
+    study = {{"name", s.name}, {"type", "topology"}, {"id", s.id},
+             {"settings", sim::jobj(*run, "settings")}};
+    result = run->at("result");
+    result["run_id"] = topoResultsView_.selectedRunId;
+    result["started_utc"] = sim::jstr(*run, "started_utc");
+  } else if (s.type == StudyType::Motion) {
+    result = {{"samples", s.motionTrajectory.size()}, {"interference", s.motionInterference},
+              {"collision_frames", s.motionCollisionFrames}, {"dynamics", s.advResult}};
+    for (const auto &frame : s.motionTrajectory)
+      if (sim::jhas(frame, "value"))
+        result["driver_samples"].push_back(frame.at("value"));
+    result["driver_unit"] = s.motionDriverUnit;
+  } else if (isFlowFamily(s.type)) {
+    if (study.contains("flow") && study["flow"].is_object()) {
+      float density, viscosity;
+      flowFluidProps(s, density, viscosity);
+      study["flow"]["density"] = density;
+      study["flow"]["viscosity"] = viscosity;
+      study["flow"]["roughness_um"] = flowRoughnessUm(s);
+    }
+    result = {{"banner", s.banner}, {"reynolds", s.reynolds}, {"scalar_fields", s.flowFields},
+              {"cp_min", s.cpMin}, {"cp_max", s.cpMax}, {"vmax_mps", s.vmaxMps},
+              {"frontal_area_mm2", s.frontalMm2}, {"ref_area_mm2", s.refAreaMm2},
+              {"drag_trace", s.dragTrace}, {"drag_stride", s.dragTraceStride}};
+    if (std::find(s.flowFields.begin(), s.flowFields.end(), "temperature") == s.flowFields.end())
+      result.update(json{{"drag_n", s.dragN}, {"lift_n", s.liftN}, {"side_n", s.sideN},
+                     {"cd", s.cd}, {"cl", s.cl}});
+  } else {
+    if (s.resultSummary.is_object()) result["summary"] = s.resultSummary;
+    if (!s.freqs.empty()) result["freqs_hz"] = s.freqs;
+    if (s.nNodes > 0) result["n_nodes"] = s.nNodes;
+    if (s.nElems > 0) result["n_elems"] = s.nElems;
+    if (s.nDof > 0) result["n_dof"] = s.nDof;
+    if (s.type == StudyType::Static && !s.adaptPasses.empty()) {
+      auto &adapt = result["adapt"];
+      adapt["stop_reason"] = s.adaptStopReason;
+      adapt["eta_target_met"] = s.adaptEtaTargetMet;
+      for (const auto &p : s.adaptPasses)
+        adapt["passes"].push_back({{"pass", p.pass}, {"n_elems", p.nElems},
+                                   {"max_von_mises_mpa", p.maxVonMisesMpa},
+                                   {"max_disp_mm", p.maxDispMm}, {"global_eta", p.globalEta}});
+    }
+  }
+  if (!s.solverNotes.empty()) result["solver_notes"] = s.solverNotes;
+  sim::exportReport(st, study, result, probes, plots);
 }
 
 nlohmann::json SimManager::typedStudyJson(const Study &s) {
@@ -1498,8 +1573,13 @@ void SimManager::receiveStudyList(AppState &st, const core::RpcResult &reply,
           s.dragTraceStride = p.dragTraceStride;
           s.advisor = p.advisor;
           s.resultSummary = p.resultSummary;
+          s.adaptPasses = p.adaptPasses;
+          s.adaptGlobalEta = p.adaptGlobalEta;
+          s.adaptEtaTargetMet = p.adaptEtaTargetMet;
+          s.adaptStopReason = p.adaptStopReason;
           s.advResult = p.advResult;
           s.overlayPath = p.overlayPath;
+          s.resultProbes = p.resultProbes;
           s.nNodes = p.nNodes;
           s.nElems = p.nElems;
           s.nDof = p.nDof;
@@ -2004,8 +2084,8 @@ bool SimManager::handleCommand(AppState &st, const std::string &cmdId) {
   // Any other sim tool means the user left the Piping / Hydraulics panels.
   piping_.close();
   hydraulic_.close();
-  // "New Study" on every study ribbon tab: the grouped picker in the Simulation pane. Whatever
-  // panel holds the pane yields to the study list so the picker is visible.
+  // The general Simulation tab and explicit picker command open the grouped study list.
+  // Study-specific ribbon tabs dispatch their creation commands directly.
   if (cmdId == "sim_new_picker") {
     st.activeWorkspace = AppState::Workspace::Simulate;
     st.leftPaneTab = AppState::LP_Simulation;

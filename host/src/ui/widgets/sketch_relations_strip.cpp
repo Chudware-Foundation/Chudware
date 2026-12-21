@@ -80,7 +80,7 @@ void drawSketchRelationsStrip(const ImVec2& min, const ImVec2& max, float conten
     glassRowBackground(dl, g0, g1, metrics::px(6.0f), false, false, 0.30f);
     coloredRowWash(dl, g0, g1, metrics::px(6.0f), tint, 0.16f, false);
     {
-        const char* caption = "Relations";
+        const char* caption = "Selection";
         const ImVec2 ts = ImGui::CalcTextSize(caption);
         const float capTop = min.y + contentH;
         dl->AddText(ImVec2(snapPx(g0.x + ((g1.x - g0.x) - ts.x) * 0.5f),
@@ -127,6 +127,7 @@ void drawSketchRelationsStrip(const ImVec2& min, const ImVec2& max, float conten
 
     // Row 0: relations already on the selection, drawn like the viewport badges.
     label(0, existingLabel);
+    bool showMenu = false;
     const auto& existing = s_model.existing;
     if (existing.empty()) noneText(0);
     const int existingSlots = (int)existing.size() > perRow ? perRow - 1 : (int)existing.size();
@@ -141,11 +142,11 @@ void drawSketchRelationsStrip(const ImVec2& min, const ImVec2& max, float conten
         }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
             s_menuId = rel.id;
-            ImGui::OpenPopup("##sketch_relations_strip_menu");
+            showMenu = true;
         }
         if (hovered) {
             s_result.hoveredId = rel.id;
-            ImGui::SetTooltip("%s\nClick: select (Ctrl: toggle)  Right-click: delete", rel.tip.c_str());
+            ImGui::SetTooltip("%s\nClick to select or right-click for options.", rel.tip.c_str());
         }
         const bool hot = rel.selected || hovered;
         const ImVec2 q(p.x + side, p.y + side);
@@ -172,22 +173,34 @@ void drawSketchRelationsStrip(const ImVec2& min, const ImVec2& max, float conten
     label(1, addLabel);
     const auto& possible = s_model.possible;
     if (possible.empty()) noneText(1);
-    const int capacity = perRow * 2;
+    // Keep the common one- and two-action choices legible without hovering.
+    // Longer lists retain two rows of symbols and an overflow action.
+    const bool named = possible.size() <= 2;
+    const int cols = named ? 1 : perRow;
+    const int capacity = cols * 2;
     const int possibleSlots = (int)possible.size() > capacity ? capacity - 1 : (int)possible.size();
     for (int i = 0; i < possibleSlots; ++i) {
         const auto& rel = possible[i];
         ImGui::PushID(i);
-        const ImVec2 p = chipPos(1 + i / perRow, i % perRow);
-        bool hovered = false;
-        if (chipButton("##possible", p, side, hovered)) s_result.addIndex = i;
-        if (hovered) ImGui::SetTooltip("Add %s", rel.label.c_str());
-        const ImVec2 q(p.x + side, p.y + side);
+        const ImVec2 p = chipPos(1 + i / cols, i % cols);
+        const float width = named ? x1 - p.x : side;
+        ImGui::SetCursorScreenPos(p);
+        if (ImGui::InvisibleButton("##possible", ImVec2(width, side))) s_result.addIndex = i;
+        const bool hovered = ImGui::IsItemHovered();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip("Add %s", rel.label.c_str());
+        const ImVec2 q(p.x + width, p.y + side);
         dl->AddRectFilled(p, q, rgba(hovered ? palette.buttonHovered : palette.button), round);
         dl->AddRect(p, q, hovered ? rgba(palette.accent) : rgba(palette.border), round, 0,
                     metrics::stroke(1.0f));
         if (s_model.drawGlyph)
             s_model.drawGlyph(dl, ImVec2(p.x + side * 0.5f, p.y + side * 0.5f), side,
                               rel.type.c_str(), rgba(palette.text));
+        if (named) {
+            const auto text = kit::elide(rel.label.c_str(), width - side - gap * 2);
+            dl->AddText(ImVec2(p.x + side + gap, snapPx(p.y + (side - lineH) * 0.5f)),
+                        rgba(palette.text), text.c_str());
+        }
         ImGui::PopID();
     }
     if (possibleSlots < (int)possible.size()) {
@@ -197,6 +210,7 @@ void drawSketchRelationsStrip(const ImVec2& min, const ImVec2& max, float conten
             s_result.openAddRelation = true;
     }
 
+    if (showMenu) ImGui::OpenPopup("##sketch_relations_strip_menu");
     pushContextMenuStyle();
     if (ImGui::BeginPopup("##sketch_relations_strip_menu")) {
         if (ImGui::MenuItem("Select")) { s_result.toggleId = s_menuId; s_result.additive = false; }

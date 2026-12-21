@@ -132,30 +132,6 @@ void dimText(const char* fmt, ...) {
     va_end(ap);
 }
 
-// a small labelled count card
-// A bordered, padded stat chip: the count centered up top, the label centered
-// below. Fixed size so a row of them reads as a tidy dashboard band instead of
-// numbers crammed against the left edge.
-// `w` = chip width (0 = default). No trailing SameLine — the caller lays chips out
-// (and wraps) so a band of them fits whatever column width it lives in.
-void statCard(const char* label, int n, const float* col, float w = 0.0f) {
-    const float S = ui::uiScale;
-    const ImVec2 sz(w > 0 ? w : 100 * S, 60 * S);
-    ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImVec2 p1(p0.x + sz.x, p0.y + sz.y);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ui::glassBackground(dl, p0, p1, 10.0f);   // frosted translucent chip w/ shine
-    char buf[24]; std::snprintf(buf, sizeof(buf), "%d", n);
-    ImVec2 ns = ImGui::CalcTextSize(buf);
-    dl->AddText(ImVec2(p0.x + (sz.x - ns.x) * 0.5f, p0.y + 11 * S),
-        ImGui::GetColorU32(ImVec4(col[0], col[1], col[2], 1.0f)), buf);
-    ImVec2 ls = ImGui::CalcTextSize(label);
-    dl->AddText(ImVec2(p0.x + (sz.x - ls.x) * 0.5f, p1.y - ls.y - 9 * S),
-        ImGui::GetColorU32(ImVec4(
-            palette.textDim[0], palette.textDim[1], palette.textDim[2], 1.0f)), label);
-    ImGui::Dummy(sz);
-}
-
 // (ISO timestamp shortening lives in plm_state.cpp as ui::plmNiceTime — the
 // quickbar's presence tooltip spells lock expiry the same way this TU does.)
 
@@ -251,39 +227,12 @@ void plmPanelEnd() {
     ui::popGlassChildStyle();
 }
 
-void priorityDot(const std::string& pr);  // defined below; used by Overview too
-
 void severityBadge(const std::string& sev) {
     ui::kit::Tone tone = ui::kit::Tone::Neutral;
     if (sev == "critical" || sev == "high") tone = ui::kit::Tone::Err;
     else if (sev == "med") tone = ui::kit::Tone::Warn;
     else if (sev == "low") tone = ui::kit::Tone::Info;
     ui::kit::chip(sev.empty() ? "med" : sev.c_str(), tone);
-}
-
-// Recent commits are rendered identically wherever the hub previews repository
-// history. Callers own the surrounding section header so an empty repository can
-// still keep its place in the page hierarchy.
-void drawGitActivity(size_t limit) {
-    auto& H = g_plmHub;
-    for (size_t i = 0; i < H.gitLog.size() && i < limit; ++i) {
-        const auto& c = H.gitLog[i];
-        ImGui::PushID("git_activity");
-        ImGui::PushID(c.hash.c_str());
-        plmCardBegin("##git_activity", false, 8.0f, 4.0f, palette.accent, 0.12f);
-        plmItemTitle(c.subject);
-        dimText("commit %s  \xc2\xb7  %s  \xc2\xb7  %s", c.hash.c_str(),
-                c.author.c_str(), c.date.c_str());
-        plmCardEnd();
-        ImGui::PopID();
-        ImGui::PopID();
-    }
-}
-
-void plmComingSoon(const char* title, const char* note) {
-    plmSectionHeader(title);
-    plmEmptyState(nullptr, note,
-                  "This page is being built out in the Project Hub.");
 }
 
 // ---- Overview -----------------------------------------------------------------
@@ -394,33 +343,42 @@ bool plmGlassButton(const char* id, const char* label, const char* icon, bool ac
 
 void plmDrawOverviewPage(AppState& st) {
     auto& H = g_plmHub;
-    const float S = ui::uiScale;
     plmEnsureOverview(st);
-    plmEnsureGit(st, false);
-    plmEnsurePlanning(st);
-
     if (!H.ovErr.empty()) { plmError(H.ovErr); return; }
-
+    if (H.ovProject != st.plmProjectPath()) { plmSpinner("Reading project"); return; }
     const auto& ov = H.overview;
-    // `overview` may still hold nothing (first visit) or the previous project's answer;
-    // cards that read it show a spinner until this project's answer lands, never zeros.
-    const bool ovReady = H.ovProject == st.plmProjectPath();
     constexpr size_t kPreviewRows = 3;
-
-    auto bodyCheckpoint = [&]() {
-        dimText("Record a point in this project's history you can return to.");
+    const auto name = plmProjectName(st);
+    plmSectionHeader(name.c_str(), "body_folder");
+    kit::itemTooltip(H.projectDir.c_str());
+    dimText("%d tracked file%s   /   %d open task%s   /   %d open issue%s",
+            ov.itemsCount, ov.itemsCount == 1 ? "" : "s",
+            ov.openTasks, ov.openTasks == 1 ? "" : "s",
+            ov.openIssues, ov.openIssues == 1 ? "" : "s");
+    kit::gapSection();
+    const bool columns = ImGui::GetContentRegionAvail().x >= metrics::px(790)
+        && ImGui::BeginTable("##overview", 2, ImGuiTableFlags_SizingStretchSame);
+    if (columns) ImGui::TableNextColumn();
+    if (!ov.itemsCount) {
+        plmPanelBegin("##start", "Track your first file", "body_folder");
+        dimText("Save a design in this folder or choose an existing file. "
+                "Chudware keeps a history you can return to.");
+        if (kit::primaryButton("Choose files to track")) H.page = PlmPage::Files;
+    } else {
+        plmPanelBegin("##checkpoint", "Save a checkpoint", "save");
+        dimText("Keep a version of the whole project you can return to. Save open edits first.");
         ImGui::Dummy(ImVec2(0, ui::kit::rowGap()));
         ImGui::SetNextItemWidth(-1);
         bool enter = ImGui::InputTextWithHint("##plm_ckpt", "What changed? (optional)",
             H.checkpointMsg, sizeof(H.checkpointMsg), ImGuiInputTextFlags_EnterReturnsTrue);
-        bool save = plmGlassButton("##ckpt_btn", "Save checkpoint", "save", true) || enter;
+        bool save = kit::primaryButton("Save checkpoint", !H.busy) || enter;
         if (save && !H.busy) doCheckpoint(st);
         if (H.busy) plmSpinner("Saving");
         plmError(H.actionErr);
         if (!H.actionOk.empty())
             ui::kit::inlineStatus(H.actionOk.c_str(), ui::kit::Tone::Ok);
 
-        if (ovReady && ov.dirtyCount > 0) {
+        if (ov.dirtyCount > 0) {
             ui::kit::gapSection();
             plmSectionHeader("Unrecorded changes", "warning_badge");
             char pending[96];
@@ -445,45 +403,10 @@ void plmDrawOverviewPage(AppState& st) {
         }
     };
 
-    auto bodyStats = [&]() {
-        if (!ovReady) {
-            plmSpinner("Loading project overview");
-            return;
-        }
-        struct SC { const char* label; int n; const float* col; };
-        const SC scs[] = {
-            {"Files",      ov.itemsCount,     palette.accent},
-            {"Unsaved",    ov.dirtyCount,     ov.dirtyCount ? palette.statusWarn : palette.textDim},
-            {"Tasks",      ov.openTasks,      palette.textDim},
-            {"Issues",     ov.openIssues,     ov.openIssues ? palette.statusWarn : palette.textDim},
-            {"Milestones", ov.openMilestones, palette.textDim},
-        };
-        const float cw = 86 * S;
-        const float cg = ui::kit::rowGap();
-        int perRow = std::max(1, (int)std::floor(
-            (ImGui::GetContentRegionAvail().x + cg) / (cw + cg)));
-        for (int i = 0; i < (int)IM_ARRAYSIZE(scs); ++i) {
-            if (i % perRow) ImGui::SameLine(0, cg);
-            statCard(scs[i].label, scs[i].n, scs[i].col, cw);
-        }
-        if (!ov.nextMilestone.empty()) {
-            ui::kit::gapRow();
-            dimText("Next milestone: %s", ov.nextMilestone.c_str());
-        }
-    };
-
-    auto bodyCheckpointActivity = [&]() {
-        plmSectionHeader("Checkpoint activity", "history");
-        if (!ovReady) {
-            plmSpinner("Loading checkpoints");
-            return;
-        }
-        if (ov.recent.empty()) {
-            (void)ui::kit::emptyState(
-                "history", "No checkpoints yet",
-                "Save a checkpoint above to create a restorable project version.");
-            return;
-        }
+    plmPanelEnd();
+    kit::gapSection();
+    if (!ov.recent.empty()) {
+        plmPanelBegin("##recent", "Recent changes", "history");
         const size_t shown = std::min(kPreviewRows, ov.recent.size());
         for (size_t i = 0; i < shown; ++i) {
             const auto& e = ov.recent[i];
@@ -511,166 +434,41 @@ void plmDrawOverviewPage(AppState& st) {
             plmCardEnd();
             ImGui::PopID();
         }
-        if (ov.recent.size() > shown)
-            dimText("%zu more checkpoint entries in History", ov.recent.size() - shown);
-    };
-
-    auto bodyGitHistory = [&]() {
-        plmSectionHeader("Git history", "git");
-        if (!H.gitErr.empty()) {
-            plmError(H.gitErr);
-            return;
+        if (kit::secondaryButton("View full history")) {
+            H.histItemFilter.clear();
+            H.histAuthorFilter.clear();
+            H.histScope = H.histActor = 0;
+            H.histGen = -1;
+            H.page = PlmPage::History;
         }
-        if (H.gitLoading && H.gitLog.empty()) {
-            plmSpinner("Loading Git history");
-            return;
-        }
-        if (H.gitMissing) {
-            (void)ui::kit::blockedState(
-                "Git unavailable", "Git was not found on this computer.",
-                chudware::platform::toolNotReady("Git", "Install Git to show repository history for this project.").c_str());
-            return;
-        }
-        if (!H.gitIsRepo) {
-            (void)ui::kit::emptyState(
-                "git", "No Git history",
-                "This project folder is not a Git repository. Checkpoint history remains available.");
-            return;
-        }
-        if (H.gitLog.empty()) {
-            (void)ui::kit::emptyState(
-                "git", "No Git commits yet",
-                "Commits made in this repository will appear here.");
-            return;
-        }
-        drawGitActivity(kPreviewRows);
-        if (H.gitLog.size() > kPreviewRows)
-            dimText("%zu more commits in Git", H.gitLog.size() - kPreviewRows);
-    };
-
-    auto bodyTasks = [&]() {
-        if (!ovReady) {
-            plmSpinner("Loading tasks");
-            return;
-        }
-        if (ov.tasks.empty()) {
-            (void)ui::kit::emptyState(
-                "prompt_edit", "No open tasks",
-                "Create and assign work from the Planning page.");
-            return;
-        }
-        const size_t shown = std::min(kPreviewRows, ov.tasks.size());
-        for (size_t i = 0; i < shown; ++i) {
-            const auto& t = ov.tasks[i];
-            ImGui::PushID(t.id.c_str());
-            plmCardBegin("##overview_task", false, 8.0f, 6.0f,
-                         plmTintPriority(t.priority), 0.32f);
-            plmItemTitle(t.title);
-            priorityDot(t.priority);
-            if (!t.assignee.empty()) dimText("@%s", t.assignee.c_str());
-            plmCardEnd();
-            ImGui::PopID();
-        }
-        if (ov.tasks.size() > shown)
-            dimText("%zu more open task%s in Planning", ov.tasks.size() - shown,
-                    ov.tasks.size() - shown == 1 ? "" : "s");
-    };
-
-    auto bodyIssues = [&]() {
-        const bool planFailed = !H.planErr.empty();
-        if (planFailed) plmError(H.planErr);
-
-        size_t openCount = 0;
-        for (const auto& issue : H.issues)
-            if (issue.state != "closed") ++openCount;
-        if (H.planLoading && H.issues.empty()) {
-            plmSpinner("Loading issues");
-            return;
-        }
-        // Counts and the issue list are separate answers; spin only while the list can
-        // still change, never forever on a count the finished list disagrees with.
-        if (openCount == 0 && ovReady && ov.openIssues > 0 &&
-            (H.planLoading || H.planGen != H.generation)) {
-            plmSpinner("Loading issue details");
-            return;
-        }
-        if (openCount == 0) {
-            if (planFailed) return;
-            (void)ui::kit::emptyState(
-                "issue_bug", "No open issues",
-                "Log defects and follow them to closure from the Planning page.");
-            return;
-        }
-        size_t shown = 0;
-        for (const auto& issue : H.issues) {
-            if (shown == kPreviewRows) break;
-            if (issue.state == "closed") continue;
-            ImGui::PushID(issue.id.c_str());
-            plmCardBegin("##overview_issue", false, 8.0f, 6.0f,
-                         plmTintSeverity(issue.severity), 0.32f);
-            severityBadge(issue.severity);
-            ImGui::SameLine();
-            plmItemTitle(issue.title, nullptr, /*alignFrame=*/true);
-            if (!issue.assignee.empty()) dimText("@%s", issue.assignee.c_str());
-            plmCardEnd();
-            ImGui::PopID();
-            ++shown;
-        }
-        if (openCount > shown)
-            dimText("%zu more open issue%s in Planning", openCount - shown,
-                    openCount - shown == 1 ? "" : "s");
-    };
-
-    const float availableW = ImGui::GetContentRegionAvail().x;
-    const float panelGap = ui::kit::gutter();
-    const bool twoColumns = availableW >= ui::metrics::px(760.0f);
-    const float panelW = twoColumns ? (availableW - panelGap) * 0.5f : 0.0f;
-
-    // Primary actions and project health stay first; on a narrow pane they stack
-    // instead of squeezing either panel below a useful reading width.
-    plmPanelBegin("##ov_ckpt", "Save a checkpoint", "save", panelW);
-    bodyCheckpoint();
-    plmPanelEnd();
-    if (twoColumns) ImGui::SameLine(0, panelGap);
-    else ui::kit::gapRow();
-    plmPanelBegin("##ov_stats", "Project overview", "app", panelW);
-    bodyStats();
-    plmPanelEnd();
-
-    ui::kit::gapRow();
-
-    // One activity region, two truthful timelines. The inner section headers keep
-    // PLM checkpoints distinct from raw repository commits without another card tier.
-    plmPanelBegin("##ov_recent", "Recent activity", "history");
-    if (twoColumns &&
-        ImGui::BeginTable("##overview_activity_columns", 2,
-                          ImGuiTableFlags_SizingStretchSame |
-                          ImGuiTableFlags_BordersInnerV |
-                          ImGuiTableFlags_NoPadOuterX)) {
-        ImGui::TableNextColumn();
-        bodyCheckpointActivity();
-        ImGui::TableNextColumn();
-        bodyGitHistory();
-        ImGui::EndTable();
-    } else {
-        bodyCheckpointActivity();
-        ui::kit::gapSection();
-        ui::kit::rule();
-        ui::kit::gapSection();
-        bodyGitHistory();
+        plmPanelEnd();
+        kit::gapSection();
     }
+    if (columns) ImGui::TableNextColumn();
+    plmPanelBegin("##actions", "Project shortcuts", "app");
+    auto action = [&](const char* title, const char* icon, const char* description,
+                      PlmPage target, int section = 0) {
+        kit::RowStyle row;
+        row.icon = icon;
+        row.secondary = description;
+        if (kit::row(title, title, row)) {
+            H.page = target;
+            if (target == PlmPage::Planning) H.planningSection = section;
+        }
+    };
+    action("Manage files", "body_folder", "Open files or choose what to track", PlmPage::Files);
+    action("Compare versions", "split", "See what changed between designs", PlmPage::Compare);
+    action("Release a revision", "ok_badge", "Freeze a design when it is ready", PlmPage::Releases);
+    action("Share this project", "team", "Connect a shared folder or server", PlmPage::Team);
     plmPanelEnd();
-
-    ui::kit::gapRow();
-
-    plmPanelBegin("##ov_tasks", "Open tasks", "prompt_edit", panelW);
-    bodyTasks();
+    kit::gapSection();
+    plmPanelBegin("##planning", "Planning", "plan_board");
+    action("Tasks", "plan_board", "Add work or update its progress", PlmPage::Planning);
+    action("Issues", "issue_bug", "Report a problem or plan a fix", PlmPage::Planning, 1);
+    action("Milestones", "milestone_flag", ov.nextMilestone.empty() ? "Set a goal and due date"
+           : ov.nextMilestone.c_str(), PlmPage::Planning, 2);
     plmPanelEnd();
-    if (twoColumns) ImGui::SameLine(0, panelGap);
-    else ui::kit::gapRow();
-    plmPanelBegin("##ov_issues", "Open issues", "issue_bug", panelW);
-    bodyIssues();
-    plmPanelEnd();
+    if (columns) ImGui::EndTable();
 }
 
 // ---- Files --------------------------------------------------------------------
@@ -867,42 +665,28 @@ void drawFilesTab(AppState& st) {
     const float S = ui::uiScale;
     plmEnsureItems(st);
 
-    // track-a-file row: pick a file/folder via the native picker (no typing).
-    dimText("Add a document or folder from this project to track its history.");
-    ImGui::Spacing();
-    if (ImGui::Button("Browse file\xe2\x80\xa6")) browseTrackFile(st);
+    dimText("Choose a file to open it, view its history or see where it is used.");
+    if (kit::secondaryButton("Add file...")) browseTrackFile(st);
     ImGui::SameLine();
-    if (ImGui::Button("Browse folder\xe2\x80\xa6")) browseTrackFolder(st);
+    if (kit::secondaryButton("Add folder...")) browseTrackFolder(st);
     if (H.trackPath[0]) {
+        ImGui::TextWrapped("%s", H.trackPath);
+        if (kit::primaryButton("Start tracking", !H.busy)) doTrack(st);
         ImGui::SameLine();
-        accentButtonColors();
-        if (ImGui::Button("Track", ImVec2(70 * S, 0))) doTrack(st);
-        ImGui::PopStyleColor(2);
-        ImGui::SameLine();
-        if (ImGui::Button("Clear")) H.trackPath[0] = '\0';
-        dimText("Selected: %s", H.trackPath);
+        if (kit::secondaryButton("Cancel")) H.trackPath[0] = '\0';
     }
-
-    // link a GitHub / Git repo (kept under version control externally; its issues
-    // are tracked here in the project). Optional local checkout enables pinning.
-    ImGui::Dummy(ImVec2(0, 6 * S));
-    dimText("Link a GitHub / Git repo (version-controlled outside Chudware).");
-    ImGui::Spacing();
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6 * S, 4 * S));
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##linkurl", "https://github.com/owner/repo",
-                             H.linkUrl, sizeof(H.linkUrl));
-    ImGui::SetNextItemWidth(200 * S);
-    ImGui::InputTextWithHint("##linkname", "display name (optional)",
-                             H.linkName, sizeof(H.linkName));
-    ImGui::PopStyleVar();
-    ImGui::SameLine();
-    if (ImGui::Button("Checkout folder\xe2\x80\xa6")) browseCheckoutFolder(st);
-    if (H.linkCheckout[0]) { ImGui::SameLine(); dimText("%s", H.linkCheckout); }
-    ImGui::Spacing();
-    accentButtonColors();
-    if (ImGui::Button("Link repo", ImVec2(110 * S, 0))) doLink(st);
-    ImGui::PopStyleColor(2);
+    if (ImGui::CollapsingHeader("Link a code repository")) {
+        dimText("Track issues from a Git repository. Its code stays under separate version control.");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##linkurl", "https://github.com/owner/repo",
+                                 H.linkUrl, sizeof(H.linkUrl));
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##linkname", "Display name (optional)",
+                                 H.linkName, sizeof(H.linkName));
+        if (kit::secondaryButton("Choose local copy...")) browseCheckoutFolder(st);
+        if (H.linkCheckout[0]) dimText("%s", H.linkCheckout);
+        if (kit::primaryButton("Link repository", H.linkUrl[0] && !H.busy)) doLink(st);
+    }
     plmError(H.actionErr);
 
     // filter pills + sort dropdown
@@ -918,7 +702,7 @@ void drawFilesTab(AppState& st) {
     }
     // Sort control, pinned to the right of the filter row.
     static const char* kSort[] = {
-        "Name (A-Z)", "Type", "Revision", "Status", "Unsaved first",
+        "Name (A-Z)", "Type", "Revision", "Status", "Changed first",
     };
     ui::kit::fieldEnum("##sort", "Sort", &H.sortMode, kSort, IM_ARRAYSIZE(kSort),
                       ui::kit::FieldOpts().withEnumStyle(ui::kit::EnumStyle::Combo));
@@ -1014,7 +798,7 @@ void drawFilesTab(AppState& st) {
                 ImVec2(o.x + r, o.y + ImGui::GetTextLineHeight() * 0.5f), r,
                 ImGui::GetColorU32(ImVec4(palette.statusWarn[0], palette.statusWarn[1],
                                           palette.statusWarn[2], 1.0f)), 16);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("unsaved changes");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Changes since the last recorded version");
         }
 
         if (sel) {
@@ -1036,69 +820,31 @@ void drawFilesTab(AppState& st) {
                 st.requestOpenPath = abs;
             }
             ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                ImVec4(palette.statusErr[0], palette.statusErr[1], palette.statusErr[2], 0.55f));
-            if (ImGui::SmallButton("Stop tracking")) doUntrack(st, it.itemId);
-            ImGui::PopStyleColor();
+            if (ImGui::SmallButton("View history")) {
+                H.histItemFilter = it.itemId;
+                H.histAuthorFilter.clear();
+                H.histScope = H.histActor = 0;
+                H.histGen = -1;
+                H.selectedEntry.clear();
+                H.page = PlmPage::History;
+            }
+            if (plmConfirmAction("untrack", "Stop tracking...",
+                "Stop recording changes to this file? The file stays on disk.", "Stop tracking"))
+                doUntrack(st, it.itemId);
         }
         if (plmCardEnd()) H.selectedItem = sel ? "" : it.itemId;
         ImGui::PopID();
     }
     if (shown == 0)
         plmEmptyState("(#)", "No files here yet",
-                      "Save a design, or Track a document/folder above.");
+                      "Choose Add file or Add folder to start tracking.");
     endList();
 }
 
-// The Files destination folds in History + Releases as sub-tabs, so the whole
-// "what's in the project / how it changed / what's released" story lives together.
 void plmDrawFilesPage(AppState& st) {
-    const float S = ui::uiScale;
-    const float gap = 10.0f * S;
-
-    // A bordered, padded panel so its content sits inset from the edges instead of
-    // clipping flush-left. AutoResize is off (fixed-size split panes).
-    auto panelBegin = [&](const char* id, ImVec2 sz) {
-        ImGui::PushStyleColor(ImGuiCol_ChildBg,
-            ImVec4(palette.text[0], palette.text[1], palette.text[2], 0.028f));
-        ImGui::PushStyleColor(ImGuiCol_Border,
-            ImVec4(palette.text[0], palette.text[1], palette.text[2], 0.12f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f * S);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12 * S, 10 * S));
-        ImGui::BeginChild(id, sz, ImGuiChildFlags_Borders);
-    };
-    auto panelEnd = [&]() {
-        ImGui::EndChild();
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor(2);
-    };
-
-    // Files span the full left vertical side; Releases (top) + History (bottom)
-    // share the right side. No tab bar — everything visible at once.
-    const float leftW = ImGui::GetContentRegionAvail().x * 0.50f;
-
-    panelBegin("##files_left", ImVec2(leftW, 0));
-    plmSectionHeader("Files", "body_folder");
-    ImGui::Spacing();
+    plmSectionHeader("Project files", "body_folder");
+    plmCopyText("##project_path", st.plmProjectPath(), palette.textDim);
     drawFilesTab(st);
-    panelEnd();
-
-    ImGui::SameLine(0.0f, gap);
-
-    ImGui::BeginChild("##files_right", ImVec2(0, 0), ImGuiChildFlags_None);
-    const float rightH = ImGui::GetContentRegionAvail().y;
-    const float topH = rightH * 0.5f - gap * 0.5f;
-
-    panelBegin("##files_releases", ImVec2(0, topH));
-    plmDrawReleasesPage(st);
-    panelEnd();
-
-    ImGui::Dummy(ImVec2(0, gap));
-
-    panelBegin("##files_history", ImVec2(0, 0));
-    plmDrawHistoryPage(st);
-    panelEnd();
-    ImGui::EndChild();
 }
 
 // ---- History ------------------------------------------------------------------
@@ -1111,14 +857,24 @@ void plmDrawHistoryPage(AppState& st) {
 
     plmSectionHeader("History", "history");
 
-    // scope toggle
+    dimText("Select a version to restore the whole project. Filters only change what appears in this list.");
     static const char* kScope[] = {"Design", "Planning", "All"};
     if (ui::kit::segmented("##hist_scope", kScope, 3, &H.histScope))
         H.histGen = -1;
     // Live filters: item narrows the fetch itself (plm_history filters by item_id
     // server-side); person and AI-vs-human apply to the cached rows. Every choice
     // is derived from cached rows — nothing invented.
-    {
+    if (H.histActor || !H.histItemFilter.empty() || !H.histAuthorFilter.empty()) {
+        if (kit::secondaryButton("Clear filters")) {
+            H.histActor = 0;
+            H.histItemFilter.clear();
+            H.histAuthorFilter.clear();
+            H.histGen = -1;
+        }
+        for (const auto& it : H.items)
+            if (it.itemId == H.histItemFilter) dimText("Showing changes to %s", it.path.c_str());
+    }
+    if (ImGui::CollapsingHeader("Filter by file or author")) {
         static unsigned long long itemRevision = ~0ULL, authorRevision = ~0ULL;
         static std::vector<std::string> itemNames, authorNames;
         if (itemRevision != H.itemsRevision) {
@@ -1158,7 +914,7 @@ void plmDrawHistoryPage(AppState& st) {
     ImGui::BeginChild("##hist_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
     ImGui::PopStyleVar();
     if (!H.histErr.empty()) { plmError(H.histErr); ImGui::EndChild(); return; }
-    if (H.histLoading && H.history.empty()) { plmSpinner("Loading"); ImGui::EndChild(); return; }
+    if (H.histLoading || H.histGen == -1) { plmSpinner("Loading"); ImGui::EndChild(); return; }
     if (H.history.empty()) {
         plmEmptyState("[~]", "No history yet", "Save a checkpoint to start tracking.");
         ImGui::EndChild();
@@ -1245,7 +1001,10 @@ void plmDrawHistoryPage(AppState& st) {
         if (sel) {
             ImGui::PushStyleColor(ImGuiCol_Button,
                 ImVec4(palette.button[0], palette.button[1], palette.button[2], 0.8f));
-            if (!H.busy && ImGui::SmallButton("Restore this version")) {
+            if (plmConfirmAction(e.commit.c_str(), "Restore project...",
+                    "Replace the working files for the entire project with this version? "
+                    "Save a checkpoint first to keep your current changes. Earlier history stays available.",
+                    "Restore project")) {
                 H.busy = true;
                 nlohmann::json p = pathParam(st);
                 p["commit"] = e.commit;
@@ -1313,10 +1072,9 @@ void plmDrawReleasesPage(AppState& st) {
     auto& H = g_plmHub;
     const float S = ui::uiScale;
     plmEnsureItems(st);
-    plmEnsureGit(st, false); // releases consume status/history, not the Git browser
 
     plmSectionHeader("Releases", "ok_badge");
-    dimText("Stamp the next revision and freeze the design.");
+    dimText("Release a design to freeze its current revision. Earlier revisions stay in History.");
     ImGui::Spacing();
 
     // Header stays pinned; the lifecycle board scrolls below.
@@ -1329,7 +1087,7 @@ void plmDrawReleasesPage(AppState& st) {
         ImGui::EndChild();
         return;
     }
-    if (H.items.empty() && H.gitLog.empty()) {
+    if (H.items.empty()) {
         plmEmptyState("(#)", "Nothing to release yet",
                       "Add a design or document, then release it here.");
         ImGui::EndChild();
@@ -1343,10 +1101,10 @@ void plmDrawReleasesPage(AppState& st) {
         std::vector<const PlmItemRow*> rows;
     };
     Lane lanes[3] = {
-        {"In work", "Nothing waiting — everything here is released.",
+        {"In progress", "Nothing waiting — everything here is released.",
          palette.accent, {}},
         {"Released", "No released revisions yet.", palette.statusOk, {}},
-        {"Superseded", "No revision has been replaced yet.", palette.textDim, {}},
+        {"Replaced", "No revision has been replaced yet.", palette.textDim, {}},
     };
     for (const auto& it : H.items) {
         if (it.lifecycle == "Released")        lanes[1].rows.push_back(&it);
@@ -1377,22 +1135,17 @@ void plmDrawReleasesPage(AppState& st) {
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6 * S, 4 * S));
                 ImGui::SetNextItemWidth(-1);
                 ImGui::InputTextWithHint("##relnote",
-                                         "release note (what this revision is)",
+                                         "What is ready in this revision?",
                                          s_releaseNote, sizeof(s_releaseNote));
                 ImGui::PopStyleVar();
-                accentButtonColors();
-                if (!H.busy && ImGui::Button("Release", ImVec2(120 * S, 0)))
+                if (kit::primaryButton("Freeze revision", !H.busy))
                     doRelease(st, it.itemId, false);
-                ImGui::PopStyleColor(2);
                 if (!H.actionErr.empty()) {
                     plmError(H.actionErr);
-                    ImGui::PushStyleColor(ImGuiCol_Button,
-                        ImVec4(palette.statusWarn[0], palette.statusWarn[1],
-                               palette.statusWarn[2], 0.6f));
-                    if (!H.busy &&
-                        ImGui::Button("Release anyway", ImVec2(140 * S, 0)))
+                    if (plmConfirmAction("override", "Review override...",
+                            "Release this revision despite the warning above? "
+                            "Check that all required files and changes are included.", "Release anyway"))
                         doRelease(st, it.itemId, true);
-                    ImGui::PopStyleColor();
                 }
                 if (H.busy) plmSpinner("Releasing");
             }
@@ -1408,8 +1161,7 @@ void plmDrawReleasesPage(AppState& st) {
     };
 
     // Three columns when the pane is wide enough; stacked lanes when it is not
-    // (the Files page embeds this board in a half-width panel).
-    const bool wide = ImGui::GetContentRegionAvail().x >= ui::metrics::px(620.0f);
+    const bool wide = ImGui::GetContentRegionAvail().x >= ui::metrics::px(850.0f);
     if (wide && ImGui::BeginTable("##rel_board", 3,
                                   ImGuiTableFlags_SizingStretchSame |
                                   ImGuiTableFlags_NoPadOuterX)) {
@@ -1423,12 +1175,6 @@ void plmDrawReleasesPage(AppState& st) {
         for (int lane = 0; lane < 3; ++lane) drawLane(lane, lane == 0);
     }
 
-    if (!H.gitLog.empty()) {
-        ImGui::Dummy(ImVec2(0, 8 * S));
-        plmSectionHeader("Git history", "git");
-        ImGui::Dummy(ImVec2(0, 2 * S));
-        drawGitActivity(10);
-    }
     ImGui::EndChild();
 }
 
@@ -1806,12 +1552,11 @@ void plmDrawTeamPage(AppState& st) {
     plmEnsureTeam(st);
     plmEnsureItems(st);   // lock rows name items by path, not raw ids
 
-    plmSectionHeader("Team & Sync", "team");
-    dimText("Share a project through a shared folder or your own server. Everyone "
-            "keeps working; Sync brings changes together without ever merging or "
-            "losing work — if two people change the same design, both versions "
-            "are kept.");
-    ImGui::Dummy(ImVec2(0, 6 * S));
+    plmSectionHeader("Team", "team");
+    if (!H.remotes.empty())
+        dimText("Sync exchanges saved changes with your team. If two people change the same design, "
+                "both versions are kept.");
+    kit::gapSection();
 
     if (H.teamLoading && H.remotes.empty() && H.teamErr.empty()) {
         plmSpinner("Checking shared locations");
@@ -1827,7 +1572,8 @@ void plmDrawTeamPage(AppState& st) {
     }
 
     const float pgGap = 12 * S;
-    const float colW  = std::floor((ImGui::GetContentRegionAvail().x - pgGap) / 2.0f);
+    const float colW = ImGui::GetContentRegionAvail().x >= 820 * S
+        ? std::floor((ImGui::GetContentRegionAvail().x - pgGap) / 2.0f) : 0.0f;
 
     plmPanelBegin("##team_remotes", "Shared locations", "vendor_globe", colW);
     if (H.remotes.empty()) {
@@ -1844,15 +1590,17 @@ void plmDrawTeamPage(AppState& st) {
     }
     plmPanelEnd();
 
-    ImGui::SameLine(0, pgGap);
-    plmPanelBegin("##team_locks", "Who's editing what", "team", colW);
-    dimText("Editing locks are a courtesy signal — they warn, they never block. "
-            "Take or release one from the PLM chip on an open document.");
-    ImGui::Dummy(ImVec2(0, 2 * S));
-    drawTeamLocks(st);
-    if (H.teamLoading && !H.remotes.empty()) plmSpinner("Refreshing");
-    plmPanelEnd();
-
+    if (!H.remotes.empty()) {
+        if (colW > 0) ImGui::SameLine(0, pgGap);
+        else kit::gapSection();
+        plmPanelBegin("##team_locks", "Who's editing what", "team", colW);
+        dimText("Editing locks are a courtesy signal — they warn, they never block. "
+                "Take or release one from the PLM chip on an open document.");
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        drawTeamLocks(st);
+        if (H.teamLoading && !H.remotes.empty()) plmSpinner("Refreshing");
+        plmPanelEnd();
+    }
     drawShareProjectDialog(st);
 }
 
@@ -1866,11 +1614,9 @@ void plmDrawSettingsPage(AppState& st) {
     plmSectionHeader("Settings", "settings");
     if (!H.setErr.empty()) { plmError(H.setErr); return; }
 
-    // ---- Two-column panel grid — the setting groups are horizontally compressed
-    //      to a half-width column and tiled side by side so the page fills the
-    //      screen with minimal deadspace instead of one narrow full-width stack. --
     const float pgGap = 12 * S;
-    const float colW  = std::floor((ImGui::GetContentRegionAvail().x - pgGap) / 2.0f);
+    const float colW = ImGui::GetContentRegionAvail().x >= 820 * S
+        ? std::floor((ImGui::GetContentRegionAvail().x - pgGap) / 2.0f) : 0.0f;
 
     // Row 1 · left: part-number scheme
     plmPanelBegin("##set_pn", "Part-number scheme", "new_doc", colW);
@@ -1899,7 +1645,8 @@ void plmDrawSettingsPage(AppState& st) {
     plmPanelEnd();
 
     // Row 1 · right: AI assistance
-    ImGui::SameLine(0, pgGap);
+    if (colW > 0) ImGui::SameLine(0, pgGap);
+    else kit::gapSection();
     plmPanelBegin("##set_ai", "AI assistance", "health_check", colW);
     dimText("How much the assistant helps with history. Manual controls are always "
             "available. Managed lets the AI record checkpoints itself at task "
@@ -1953,59 +1700,53 @@ void plmDrawSettingsPage(AppState& st) {
 
     ImGui::Dummy(ImVec2(0, pgGap));
 
-    // Row 2 · left: Organization & access (preview — applies once a team is connected)
-    plmPanelBegin("##set_org", "Organization & access", "settings", colW);
-    dimText("Who can see and change this project. These apply once you connect a "
-            "team (see Team & Sync).");
+    plmPanelBegin("##set_org", "Access settings", "settings", colW);
+    dimText("Preview only. These controls do not save permissions or change who can access this project.");
+    if (ImGui::CollapsingHeader("Preview permissions")) {
+        // project visibility
+        ImGui::Dummy(ImVec2(0, 2 * S));
+        ImGui::TextUnformatted("Visibility");
+        struct Opt { const char* id; const char* label; };
+        static const Opt kVis[] = {
+            {"private", "Private"}, {"team", "Team"},
+            {"org", "Organization"}, {"public", "Public"},
+        };
+        static int s_vis = 1;  // Team
+        for (int i = 0; i < 4; ++i) {
+            if (i) ImGui::SameLine();
+            bool sel = (s_vis == i);
+            ImGui::PushStyleColor(ImGuiCol_Button, sel
+                ? ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 0.30f)
+                : ImVec4(palette.button[0], palette.button[1], palette.button[2], 0.5f));
+            if (ImGui::Button(kVis[i].label)) s_vis = i;
+            ImGui::PopStyleColor();
+        }
 
-    // project visibility
-    ImGui::Dummy(ImVec2(0, 2 * S));
-    ImGui::TextUnformatted("Visibility");
-    struct Opt { const char* id; const char* label; };
-    static const Opt kVis[] = {
-        {"private", "Private"}, {"team", "Team"},
-        {"org", "Organization"}, {"public", "Public"},
-    };
-    static int s_vis = 1;  // Team
-    for (int i = 0; i < 4; ++i) {
-        if (i) ImGui::SameLine();
-        bool sel = (s_vis == i);
-        ImGui::PushStyleColor(ImGuiCol_Button, sel
-            ? ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 0.30f)
-            : ImVec4(palette.button[0], palette.button[1], palette.button[2], 0.5f));
-        if (ImGui::Button(kVis[i].label)) s_vis = i;
-        ImGui::PopStyleColor();
+        // default role for new members
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        ImGui::TextUnformatted("Default role for new members");
+        static const char* kRoles[] = {"Viewer", "Commenter", "Editor", "Manager"};
+        static int s_role = 0;
+        ImGui::SetNextItemWidth(180 * S);
+        ImGui::Combo("##defrole", &s_role, kRoles, IM_ARRAYSIZE(kRoles));
+
+        // release / edit governance
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        ImGui::TextUnformatted("Governance");
+        static bool s_reqApproval = false, s_lockOnEdit = true, s_restrictRelease = true;
+        ImGui::Checkbox("Require approval before a release", &s_reqApproval);
+        ImGui::Checkbox("Take an advisory lock while a document is open", &s_lockOnEdit);
+        ImGui::Checkbox("Only Managers can release", &s_restrictRelease);
     }
-
-    // default role for new members
-    ImGui::Dummy(ImVec2(0, 4 * S));
-    ImGui::TextUnformatted("Default role for new members");
-    static const char* kRoles[] = {"Viewer", "Commenter", "Editor", "Manager"};
-    static int s_role = 0;
-    ImGui::SetNextItemWidth(180 * S);
-    ImGui::Combo("##defrole", &s_role, kRoles, IM_ARRAYSIZE(kRoles));
-
-    // release / edit governance
-    ImGui::Dummy(ImVec2(0, 4 * S));
-    ImGui::TextUnformatted("Governance");
-    static bool s_reqApproval = false, s_lockOnEdit = true, s_restrictRelease = true;
-    ImGui::Checkbox("Require approval before a release", &s_reqApproval);
-    ImGui::Checkbox("Take an advisory lock while a document is open", &s_lockOnEdit);
-    ImGui::Checkbox("Only Managers can release", &s_restrictRelease);
-
-    ImGui::Dummy(ImVec2(0, 2 * S));
-    dimText("Preview — permissions are enforced server-side once team sharing is "
-            "enabled; nothing here changes single-machine use.");
     plmPanelEnd();
 
     // Row 2 · right: Team & Sync summary — the real controls live on the Team tab.
-    ImGui::SameLine(0, pgGap);
+    if (colW > 0) ImGui::SameLine(0, pgGap);
+    else kit::gapSection();
     plmPanelBegin("##set_team", "Team & Sync", "team", colW);
     plmEnsureTeam(st);
     if (H.remotes.empty()) {
-        dimText("Not shared yet. Connect a shared folder or your own server from "
-                "the Team & Sync page — everyone keeps working and Sync brings "
-                "changes together without ever merging or losing work.");
+        dimText("Connect a shared folder or server to exchange changes with teammates.");
     } else {
         dimText("%d shared location%s connected.", (int)H.remotes.size(),
                 H.remotes.size() == 1 ? "" : "s");
@@ -2013,7 +1754,7 @@ void plmDrawSettingsPage(AppState& st) {
             ui::kit::keyValueRow(rm.name.c_str(), teamKindLabel(rm.kind));
     }
     ImGui::Dummy(ImVec2(0, 4 * S));
-    if (ui::kit::secondaryButton("Open Team & Sync")) H.page = PlmPage::Team;
+    if (ui::kit::secondaryButton("Open Team")) H.page = PlmPage::Team;
     plmPanelEnd();
 }
 
@@ -2031,9 +1772,11 @@ void planCall(AppState& st, const char* op, const char* entity,
     p["entity"] = entity;
     if (!data.is_null()) p["data"] = data;
     if (!id.empty()) p["id"] = id;
-    st.rpc.call("plm_plan", p, [&st](const core::RpcResult& r) {
+    const bool newTask = std::strcmp(op, "create") == 0 && std::strcmp(entity, "task") == 0;
+    st.rpc.call("plm_plan", p, [&st, newTask](const core::RpcResult& r) {
         g_plmHub.busy = false;
         std::string h; if (!plmOk(r, h)) { st.toast(ui::ToastLevel::Error, h); return; }
+        if (newTask) st.toast(ui::ToastLevel::Success, "Task added to To do");
         plmInvalidate();
     });
 }
@@ -2262,10 +2005,8 @@ static void drawMilestoneRow(AppState& st, const PlmMilestoneRow& m) {
             if (ImGui::SmallButton(done ? "Reopen" : "Complete"))
                 planCall(st, "update", "milestone", {{"status", done ? "open" : "done"}}, m.id);
             ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                ImVec4(palette.statusErr[0], palette.statusErr[1], palette.statusErr[2], 0.5f));
-            if (ImGui::SmallButton("Del")) planCall(st, "delete", "milestone", nullptr, m.id);
-            ImGui::PopStyleColor();
+            if (plmConfirmAction("remove", "Delete...", "Delete this milestone?", "Delete milestone"))
+                planCall(st, "delete", "milestone", nullptr, m.id);
             plmActionRowEnd();
         }
     }
@@ -2275,7 +2016,7 @@ static void drawMilestoneRow(AppState& st, const PlmMilestoneRow& m) {
 }
 
 // One issue row on the Planning page: severity + title, with visible actions —
-// including "Make plan", which spins the issue into a linked task so you can
+// including "Create task", which spins the issue into a linked task so you can
 // organise fixes right where you see the problems.
 static void drawIssueRow(AppState& st, const PlmIssueRow& is) {
     const float S = ui::uiScale;
@@ -2284,45 +2025,33 @@ static void drawIssueRow(AppState& st, const PlmIssueRow& is) {
     bool sel = (s_selIssue2 == is.id);
     ImGui::PushID(is.id.c_str());
     plmCardBegin("##is", sel, 8.0f, 3.0f, plmTintSeverity(is.severity), 0.16f);
-    const float* sc = palette.textDim;
-    if (is.severity == "critical" || is.severity == "high") sc = palette.statusErr;
-    else if (is.severity == "med") sc = palette.statusWarn;
-    // severity badge + wrapping title (plain text, so a click selects the row)
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(sc[0], sc[1], sc[2], 1.0f));
-    ImGui::AlignTextToFramePadding();
-    ImGui::Text("[%s]", is.severity.empty() ? "med" : is.severity.c_str());
-    ImGui::PopStyleColor();
+    severityBadge(is.severity);
     ImGui::SameLine();
     plmItemTitle(closed ? "(closed) " + is.title : is.title,
                  closed ? palette.textDisabled : nullptr, /*alignFrame=*/true);
     // admin controls — hidden until the row is selected
     if (sel) {
+        static const char* severity[] = {"low", "med", "high", "critical"};
+        int level = 1;
+        for (int i = 0; i < 4; ++i) if (is.severity == severity[i]) level = i;
+        if (kit::fieldEnum("##level", "Severity", &level, severity, 4,
+                kit::FieldOpts().withEnumStyle(kit::EnumStyle::Combo)))
+            planCall(st, "update", "issue", {{"severity", severity[level]}}, is.id);
         plmActionRowBegin();
         accentButtonColors();
-        if (ImGui::SmallButton("Make plan")) {
+        if (ImGui::SmallButton("Create task")) {
             nlohmann::json d = {{"title", is.title},
                                 {"links", nlohmann::json::array({
                                     {{"kind", "issue"}, {"id", is.id}}})}};
             planCall(st, "create", "task", d);
-            st.toast(ui::ToastLevel::Success, "Added a task from this issue");
         }
         ImGui::PopStyleColor(2);
-        ImGui::SameLine();
-        // cycle the severity/priority in place: low → med → high → critical → low
-        static const char* kSevCycle[] = {"low", "med", "high", "critical"};
-        if (ImGui::SmallButton("Priority")) {
-            int cur = 1;  // default med
-            for (int k = 0; k < 4; ++k) if (is.severity == kSevCycle[k]) cur = k;
-            planCall(st, "update", "issue", {{"severity", kSevCycle[(cur + 1) % 4]}}, is.id);
-        }
         ImGui::SameLine();
         if (ImGui::SmallButton(closed ? "Reopen" : "Close"))
             planCall(st, "update", "issue", {{"state", closed ? "open" : "closed"}}, is.id);
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button,
-            ImVec4(palette.statusErr[0], palette.statusErr[1], palette.statusErr[2], 0.5f));
-        if (ImGui::SmallButton("Del")) planCall(st, "delete", "issue", nullptr, is.id);
-        ImGui::PopStyleColor();
+        if (plmConfirmAction("remove", "Delete...", "Delete this issue?", "Delete issue"))
+            planCall(st, "delete", "issue", nullptr, is.id);
         plmActionRowEnd();
     }
     if (plmCardEnd()) s_selIssue2 = sel ? "" : is.id;
@@ -2333,128 +2062,114 @@ void plmDrawPlanningPage(AppState& st) {
     auto& H = g_plmHub;
     const float S = ui::uiScale;
     plmEnsurePlanning(st);
-    plmEnsureGit(st);        // fold GitHub issues into the Issues panel below
+    static const char* sections[] = {"Tasks", "Issues", "Milestones"};
+    kit::segmented("##planning_sections", sections, 3, &H.planningSection);
+    kit::gapSection();
 
     if (!H.planErr.empty()) plmError(H.planErr);
 
-    static const char* kSev[] = {"low", "med", "high", "critical"};
-
-    // ---- top band: Issues + Milestones as two discrete glass panels ------------
-    const float availTop = ImGui::GetContentRegionAvail().x;
-    const float halfW = (availTop - 12 * S) * 0.5f;
-
-    // Issues — log a problem with a severity, so you can plan fixes while you see
-    // what's wrong. "Make plan" (on each row) turns one into a linked task.
-    plmPanelBegin("##pl_issues", "Issues", "issue_bug", halfW);
-    ui::kit::fieldEnum("##newissuesev", "Severity", &H.newIssueSev, kSev, IM_ARRAYSIZE(kSev),
-                      ui::kit::FieldOpts().withEnumStyle(ui::kit::EnumStyle::Combo));
-    ImGui::SetNextItemWidth(-96 * S);
-    bool ienter = ImGui::InputTextWithHint("##newissue", "describe an issue\xe2\x80\xa6",
-        H.newIssueTitle, sizeof(H.newIssueTitle), ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SameLine();
-    if ((plmGlassButton("##logbtn", "Log", "new_doc", true, 88 * S) || ienter) &&
-        H.newIssueTitle[0]) {
-        planCall(st, "create", "issue",
-                 {{"title", H.newIssueTitle}, {"severity", kSev[H.newIssueSev]}});
-        H.newIssueTitle[0] = '\0';
-    }
-    ImGui::Dummy(ImVec2(0, 4 * S));
-    // Only the item list scrolls — the header + add-row above stay pinned.
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("##isslist", ImVec2(0, 168 * S), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NavFlattened);
-    if (H.issues.empty()) dimText("No issues logged.");
-    // Sort by severity (critical first) without disturbing the shared cache.
-    std::vector<const PlmIssueRow*> issueView;
-    issueView.reserve(H.issues.size());
-    for (const auto& is : H.issues) issueView.push_back(&is);
-    std::stable_sort(issueView.begin(), issueView.end(),
-        [](const PlmIssueRow* a, const PlmIssueRow* b) {
-            return plmSeverityRank(a->severity) < plmSeverityRank(b->severity);
-        });
-    for (const auto* is : issueView) drawIssueRow(st, *is);
-    // GitHub issues (read-only) — surfaced here once the project's git repo is
-    // connected. "Make plan" converts one into a native, linkable task.
-    if (!H.gitIssues.empty()) {
-        ImGui::Dummy(ImVec2(0, 4 * S));
-        ImGui::PushStyleColor(ImGuiCol_Text,
-            ImVec4(palette.textDim[0], palette.textDim[1], palette.textDim[2], 1.0f));
-        ImGui::TextUnformatted("From GitHub");
-        ImGui::PopStyleColor();
-        for (const auto& gi : H.gitIssues) {
-            ImGui::PushID(("ghi" + std::to_string(gi.number)).c_str());
-            plmCardBegin("##ghis", false, 8.0f, 3.0f, palette.accent, 0.14f);
-            ImGui::PushStyleColor(ImGuiCol_Text,
-                ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 1.0f));
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("#%d", gi.number);
-            ImGui::PopStyleColor();
-            ImGui::SameLine();
-            plmItemTitle(gi.title, nullptr, /*alignFrame=*/true);
-            plmActionRowBegin();
-            accentButtonColors();
-            if (ImGui::SmallButton("Make plan")) {
-                planCall(st, "create", "task", {{"title", gi.title}});
-                st.toast(ui::ToastLevel::Success, "Added a task from this GitHub issue");
-            }
-            ImGui::PopStyleColor(2);
-            plmActionRowEnd();
-            plmCardEnd();
-            ImGui::PopID();
+    if (H.planningSection == 1) {
+        plmEnsureGit(st);
+        dimText("Select an issue to change severity, close it or create a linked task.");
+        static const char* kSev[] = {"low", "med", "high", "critical"};
+        ui::kit::fieldEnum("##newissuesev", "Severity", &H.newIssueSev, kSev, IM_ARRAYSIZE(kSev),
+                          ui::kit::FieldOpts().withEnumStyle(ui::kit::EnumStyle::Combo));
+        ImGui::SetNextItemWidth(-140 * S);
+        bool ienter = ImGui::InputTextWithHint("##newissue", "describe an issue\xe2\x80\xa6",
+            H.newIssueTitle, sizeof(H.newIssueTitle), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if ((kit::primaryButton("Add issue", H.newIssueTitle[0] && !H.busy) || ienter) &&
+            H.newIssueTitle[0] && !H.busy) {
+            planCall(st, "create", "issue",
+                     {{"title", H.newIssueTitle}, {"severity", kSev[H.newIssueSev]}});
+            H.newIssueTitle[0] = '\0';
         }
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        // Only the item list scrolls — the header + add-row above stay pinned.
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+        ImGui::BeginChild("##isslist", ImVec2(0, 0), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NavFlattened);
+        if (H.issues.empty()) dimText("No issues logged.");
+        // Sort by severity (critical first) without disturbing the shared cache.
+        std::vector<const PlmIssueRow*> issueView;
+        issueView.reserve(H.issues.size());
+        for (const auto& is : H.issues) issueView.push_back(&is);
+        std::stable_sort(issueView.begin(), issueView.end(),
+            [](const PlmIssueRow* a, const PlmIssueRow* b) {
+                return plmSeverityRank(a->severity) < plmSeverityRank(b->severity);
+            });
+        for (const auto* is : issueView) drawIssueRow(st, *is);
+        // GitHub issues (read-only) — surfaced here once the project's git repo is
+        // connected. "Create task" converts one into a native, linkable task.
+        if (!H.gitIssues.empty()) {
+            ImGui::Dummy(ImVec2(0, 4 * S));
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                ImVec4(palette.textDim[0], palette.textDim[1], palette.textDim[2], 1.0f));
+            ImGui::TextUnformatted("From GitHub");
+            ImGui::PopStyleColor();
+            for (const auto& gi : H.gitIssues) {
+                ImGui::PushID(("ghi" + std::to_string(gi.number)).c_str());
+                plmCardBegin("##ghis", false, 8.0f, 3.0f, palette.accent, 0.14f);
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                    ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 1.0f));
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("#%d", gi.number);
+                ImGui::PopStyleColor();
+                ImGui::SameLine();
+                plmItemTitle(gi.title, nullptr, /*alignFrame=*/true);
+                plmActionRowBegin();
+                accentButtonColors();
+                if (ImGui::SmallButton("Create task")) {
+                    planCall(st, "create", "task", {{"title", gi.title}});
+                }
+                ImGui::PopStyleColor(2);
+                plmActionRowEnd();
+                plmCardEnd();
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        return;
     }
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
-    plmPanelEnd();
-
-    ImGui::SameLine(0, 12 * S);
-
-    // Milestones — title + due date + Add, all the same height and baseline.
-    plmPanelBegin("##pl_ms", "Milestones", "milestone_flag", halfW);
-    static char s_msTitle[160] = {};
-    static char s_msDue[32] = {};
-    ImGui::SetNextItemWidth(150 * S);
-    ImGui::InputTextWithHint("##msTitle", "milestone", s_msTitle, sizeof(s_msTitle));
-    ImGui::SameLine();
-    plmDatePicker("##msDue", s_msDue, sizeof(s_msDue));
-    ImGui::SameLine();
-    if (plmGlassButton("##msadd", "Add", "new_doc", true) && s_msTitle[0]) {
-        nlohmann::json d = {{"title", s_msTitle}};
-        if (s_msDue[0]) d["due"] = s_msDue;
-        planCall(st, "create", "milestone", d);
-        s_msTitle[0] = '\0'; s_msDue[0] = '\0';
+    if (H.planningSection == 2) {
+        dimText("Set a target date. Select a milestone to edit it or mark it complete.");
+        static char s_msTitle[160] = {};
+        static char s_msDue[32] = {};
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##msTitle", "Milestone name", s_msTitle, sizeof(s_msTitle));
+        plmDatePicker("##msDue", s_msDue, sizeof(s_msDue));
+        ImGui::SameLine();
+        if (kit::primaryButton("Add milestone", s_msTitle[0] && !H.busy) && s_msTitle[0]) {
+            nlohmann::json d = {{"title", s_msTitle}};
+            if (s_msDue[0]) d["due"] = s_msDue;
+            planCall(st, "create", "milestone", d);
+            s_msTitle[0] = '\0'; s_msDue[0] = '\0';
+        }
+        ImGui::Dummy(ImVec2(0, 4 * S));
+        // Only the item list scrolls — the header + add-row above stay pinned.
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+        ImGui::BeginChild("##mslist", ImVec2(0, 0), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NavFlattened);
+        if (H.milestones.empty()) dimText("No milestones yet.");
+        for (const auto& m : H.milestones) drawMilestoneRow(st, m);
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        return;
     }
-    ImGui::Dummy(ImVec2(0, 4 * S));
-    // Only the item list scrolls — the header + add-row above stay pinned.
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("##mslist", ImVec2(0, 168 * S), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NavFlattened);
-    if (H.milestones.empty()) dimText("No milestones yet.");
-    for (const auto& m : H.milestones) drawMilestoneRow(st, m);
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
-    plmPanelEnd();
 
-    // (Team & Sync lives on its own Team tab now.)
-    ImGui::Dummy(ImVec2(0, 8 * S));
-
-    // ---- Task board (full-width glass columns; no header — the columns label
-    //      themselves, and dropping it frees vertical room for the boards) -------
-    // add a task: priority picker, then a compact left-aligned title box that
-    // matches the Add-task button height (no custom frame padding on either).
-    // Task priority uses the SAME words as issue severity (low/med/high/critical)
-    // for consistency, mapped onto the stored p3..p0 scale.
+    dimText("Select a task to move it to another column.");
     static int s_newTaskPri = 1;                        // default med
     static const char* kPriWord[] = {"low", "med", "high", "critical"};
     static const char* kPriCode[] = {"p3", "p2", "p1", "p0"};
     ui::kit::fieldEnum("##ntpri", "Priority", &s_newTaskPri, kPriWord, IM_ARRAYSIZE(kPriWord),
                       ui::kit::FieldOpts().withEnumStyle(ui::kit::EnumStyle::Combo));
-    ImGui::SetNextItemWidth(300 * S);
+    ImGui::SetNextItemWidth(-140 * S);
     bool enter = ImGui::InputTextWithHint("##newtask", "new task title\xe2\x80\xa6",
         H.newTaskTitle, sizeof(H.newTaskTitle), ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
-    if ((plmGlassButton("##addtask", "Add task", "new_doc", true, 116 * S) || enter) &&
-        H.newTaskTitle[0]) {
+    if ((kit::primaryButton("Add task", H.newTaskTitle[0] && !H.busy) || enter) &&
+        H.newTaskTitle[0] && !H.busy) {
         planCall(st, "create", "task",
                  {{"title", H.newTaskTitle}, {"priority", kPriCode[s_newTaskPri]}});
         H.newTaskTitle[0] = '\0';
@@ -2467,22 +2182,18 @@ void plmDrawPlanningPage(AppState& st) {
     // height so they feel like a real board.
     struct Col { const char* id; const char* label; };
     static const Col kCols[] = {
-        {"todo", "To do"}, {"doing", "Doing"}, {"done", "Done"}, {"blocked", "Blocked"},
+        {"todo", "To do"}, {"doing", "In progress"}, {"done", "Done"}, {"blocked", "Blocked"},
     };
-    static const char* kPipe[] = {"todo", "doing", "done"};  // ordered lane; "blocked" is aside
-    const float gap  = 10 * S;
-    // Floor the width and shave a pixel so 4 columns + 3 gaps never exceed the
-    // available width (sub-pixel overflow would wrap the 4th column onto a new row).
-    float colW = std::floor((ImGui::GetContentRegionAvail().x - gap * 3) / 4.0f) - 1.0f;
-    // Reserve the column-label line (drawn above each box) so label + box fit the
-    // page exactly — otherwise the box bottoms spilled past the non-scrolling page.
-    float colH = ImGui::GetContentRegionAvail().y
-               - ImGui::GetTextLineHeightWithSpacing() - 6 * S;
-    if (colH < 220 * S) colH = 220 * S;
+    const float gap = 10 * S;
+    const float space = ImGui::GetContentRegionAvail().x;
+    const int across = space >= 960 * S ? 4 : space >= 480 * S ? 2 : 1;
+    const float colW = std::floor((space - gap * (across - 1)) / across);
+    const float colH = std::max(165 * S, ImGui::GetContentRegionAvail().y / (4 / across)
+                              - ImGui::GetTextLineHeightWithSpacing() - gap);
 
     for (int ci = 0; ci < 4; ++ci) {
         const auto& col = kCols[ci];
-        if (ci) ImGui::SameLine(0, gap);
+        if (ci % across) ImGui::SameLine(0, gap);
         ImGui::BeginGroup();
         ImGui::PushStyleColor(ImGuiCol_Text,
             ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 1.0f));
@@ -2523,41 +2234,16 @@ void plmDrawPlanningPage(AppState& st) {
             priorityDot(t.priority);
             if (!t.assignee.empty()) dimText("@%s", t.assignee.c_str());
 
-            // Admin controls — hidden until the card is selected (click to reveal).
-            // ‹ › walk the todo→doing→done lane; Block parks the task; Del removes it.
             if (sel) {
-                int idx = -1;
-                for (int k = 0; k < 3; ++k) if (t.status == kPipe[k]) idx = k;
-                bool blocked = (idx < 0);
-                plmActionRowBegin();
-                // ArrowButton draws a real triangle (font-independent — the ‹ › glyphs
-                // were not in the atlas and rendered blank); the tight FramePadding
-                // shrinks its square to a compact size.
-                ImGui::BeginDisabled(!blocked && idx == 0);
-                if (ImGui::ArrowButton("##prev", ImGuiDir_Left))
-                    planCall(st, "update", "task",
-                             {{"status", blocked ? "todo" : kPipe[idx - 1]}}, t.id);
+                const char* labels[] = {kCols[0].label, kCols[1].label, kCols[2].label, kCols[3].label};
+                int status = ci;
+                ImGui::BeginDisabled(H.busy);
+                if (kit::fieldEnum("##status", "Move to", &status, labels, 4,
+                        kit::FieldOpts().withEnumStyle(kit::EnumStyle::Combo)))
+                    planCall(st, "update", "task", {{"status", kCols[status].id}}, t.id);
                 ImGui::EndDisabled();
-                ImGui::SameLine();
-                ImGui::BeginDisabled(!blocked && idx == 2);
-                if (ImGui::ArrowButton("##next", ImGuiDir_Right))
-                    planCall(st, "update", "task",
-                             {{"status", blocked ? "doing" : kPipe[idx + 1]}}, t.id);
-                ImGui::EndDisabled();
-                ImGui::SameLine();
-                if (blocked) {
-                    if (ImGui::SmallButton("Unblock"))
-                        planCall(st, "update", "task", {{"status", "todo"}}, t.id);
-                } else if (ImGui::SmallButton("Block")) {
-                    planCall(st, "update", "task", {{"status", "blocked"}}, t.id);
-                }
-                ImGui::SameLine();
-                ImGui::PushStyleColor(ImGuiCol_Button,
-                    ImVec4(palette.statusErr[0], palette.statusErr[1], palette.statusErr[2], 0.55f));
-                if (ImGui::SmallButton("Del"))
+                if (plmConfirmAction("remove", "Delete task...", "Delete this task?", "Delete task"))
                     planCall(st, "delete", "task", nullptr, t.id);
-                ImGui::PopStyleColor();
-                plmActionRowEnd();
             }
             if (plmCardEnd()) s_selTask = sel ? "" : t.id;
             ImGui::PopID();
@@ -2572,73 +2258,11 @@ void plmDrawPlanningPage(AppState& st) {
     }
 }
 
-// ---- Issues -------------------------------------------------------------------
-
-namespace {
-static std::string s_selIssue;
-
-}  // namespace
-
+// Preserve the existing issue shortcut while sharing Planning's actions and confirmations.
 void plmDrawIssuesPage(AppState& st) {
-    auto& H = g_plmHub;
-    const float S = ui::uiScale;
-    plmEnsurePlanning(st);
-
-    plmSectionHeader("Issues", "issue_bug");
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6 * S, 4 * S));
-    ImGui::SetNextItemWidth(-120 * S);
-    bool enter = ImGui::InputTextWithHint("##newissue", "describe an issue\xe2\x80\xa6",
-        H.newIssueTitle, sizeof(H.newIssueTitle), ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::PopStyleVar();
-    ImGui::SameLine();
-    accentButtonColors();
-    if ((ImGui::Button("Log issue", ImVec2(110 * S, 0)) || enter) && H.newIssueTitle[0]) {
-        planCall(st, "create", "issue", {{"title", H.newIssueTitle}});
-        H.newIssueTitle[0] = '\0';
-    }
-    ImGui::PopStyleColor(2);
-    if (!H.planErr.empty()) plmError(H.planErr);
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    if (H.issues.empty()) {
-        plmEmptyState("[!]", "No issues logged",
-                      "Track bugs and defects here, linked to the items they affect.");
-        return;
-    }
-    for (const auto& is : H.issues) {
-        ImGui::PushID(is.id.c_str());
-        bool sel = (s_selIssue == is.id);
-        bool closed = (is.state == "closed");
-        plmRowPill(sel, sel ? 2.6f : 1.4f);
-        severityBadge(is.severity);
-        ImGui::SameLine();
-        if (closed) {
-            ImGui::PushStyleColor(ImGuiCol_Text,
-                ImVec4(palette.textDisabled[0], palette.textDisabled[1],
-                       palette.textDisabled[2], 1.0f));
-            ImGui::Text("(closed) %s", is.title.c_str());
-            ImGui::PopStyleColor();
-        } else {
-            ImGui::Text("%s", is.title.c_str());
-        }
-        if (ImGui::IsItemClicked()) s_selIssue = sel ? "" : is.id;
-        if (sel) {
-            ImGui::Indent(16 * S);
-            if (ImGui::SmallButton(closed ? "Reopen" : "Close issue"))
-                planCall(st, "update", "issue",
-                         {{"state", closed ? "open" : "closed"}}, is.id);
-            ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                ImVec4(palette.statusErr[0], palette.statusErr[1], palette.statusErr[2], 0.5f));
-            if (ImGui::SmallButton("Delete"))
-                planCall(st, "delete", "issue", nullptr, is.id);
-            ImGui::PopStyleColor();
-            ImGui::Unindent(16 * S);
-        }
-        ImGui::Spacing();
-        ImGui::PopID();
-    }
+    g_plmHub.page = PlmPage::Planning;
+    g_plmHub.planningSection = 1;
+    plmDrawPlanningPage(st);
 }
 
 // ---- Git tab ------------------------------------------------------------------
@@ -2687,15 +2311,15 @@ void plmDrawGitPage(AppState& st) {
     const float gap = 8.0f * S;
     plmEnsureGit(st);
 
+    plmSectionHeader("Source control", "git");
+    dimText("Git manages code separately from project checkpoints.");
     // Degraded states: no git binary, or not a repo yet.
     if (H.gitMissing) {
-        plmSectionHeader("Git", "git");
         plmEmptyState("[ x ]", "Git was not found on this computer",
                       chudware::platform::toolNotReady("Git", "Install git to track this project's code here.").c_str());
         return;
     }
     if (!H.gitIsRepo && !H.gitLoading) {
-        plmSectionHeader("Git", "git");
         plmEmptyState("[ + ]", "Not a git repository",
                       "This folder isn't tracked by git yet.");
         const float bw = 220 * S;
@@ -2713,8 +2337,8 @@ void plmDrawGitPage(AppState& st) {
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pageL);
     const ImVec2 avail0 = ImGui::GetContentRegionAvail();
     const ImVec2 avail  = ImVec2(avail0.x - pageR, avail0.y - pageB);
-    const float topH    = avail.y * 0.62f;                 // main band = top ~2/3
-    const float bottomH = avail.y - topH - gap;            // changes + history
+    const float topH    = std::max(285 * S, avail.y * 0.62f);                 // main band = top ~2/3
+    const float bottomH = std::max(230 * S, avail.y - topH - gap);            // changes + history
     // Right (Repository / Pull requests) column: ~28% of the page, but never so
     // narrow that each repository fact has to wrap mid-phrase (it only gets a DPI-
     // scaled floor), and never more than 40% so the code browser keeps the lead.
@@ -2998,7 +2622,7 @@ void plmDrawGitPage(AppState& st) {
     // cursor resets to x=0, so without this the Changes panel's left edge sits
     // pageL short of the Code box above it instead of flush under it.
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pageL);
-    const float halfW = (avail.x - gap) * 0.5f;
+    const float halfW = avail.x < 810 * S ? avail.x : (avail.x - gap) * 0.5f;
     gpanel("##git_changes", "Changes", "activity", ImVec2(halfW, bottomH));
     {
         // Reserve the commit box + button row at the bottom; the change list fills
@@ -3044,20 +2668,21 @@ void plmDrawGitPage(AppState& st) {
             }
         }
         ImGui::SameLine();
-        if (!H.busy && plmGlassButton("##push", "Push", nullptr))
+        if (plmConfirmAction("push", "Push...", "Send commits from this branch to the remote repository?", "Push"))
             gitCall(st, "git_push", {{"set_upstream", H.gitUpstream.empty()}}, "Pushed");
         ImGui::SameLine();
-        if (!H.busy && plmGlassButton("##pull", "Pull", nullptr))
+        if (plmConfirmAction("pull", "Pull...", "Apply incoming changes to the current branch?", "Pull"))
             gitCall(st, "git_pull", nullptr, "Pulled");
         ImGui::SameLine();
         if (!H.busy && plmGlassButton("##fetch", "Fetch", nullptr))
             gitCall(st, "git_fetch", nullptr, "Fetched");
+        kit::itemTooltip("Download updates without changing working files.");
     }
     gpanelEnd();
 
-    ImGui::SameLine(0, gap);
+    if (avail.x >= 810 * S) ImGui::SameLine(0, gap);
 
-    gpanel("##git_hist", "History", "history", ImVec2(avail.x - halfW - gap, bottomH));
+    gpanel("##git_hist", "History", "history", ImVec2(avail.x < 810 * S ? avail.x : avail.x - halfW - gap, bottomH));
     {
         ImGui::BeginChild("##git_log", ImVec2(0, 0), ImGuiChildFlags_None);
         if (H.gitLog.empty()) dimText(H.gitLoading ? "Loading\xe2\x80\xa6" : "No commits yet.");

@@ -325,18 +325,8 @@ static void drawCopilotHeader(AppState& st, bool busy, bool drawer) {
     headerTextButtonPaint(sessions, "Sessions", tabOut == CpTab::Sessions, nullptr, true, true, false);
     headerTextButtonPaint(fresh, "New chat", false, "new_doc", newText, true);
     headerTextButtonPaint(gear, "Settings", tabOut == CpTab::Settings, "settings", false, false, false);
-    headerTextButtonPaint(collapse, "", false, nullptr, false, true);
-    const ImVec2 center = collapse.rect.GetCenter();
-    const float r = ImGui::GetTextLineHeight() * 0.22f;
     const bool collapsed = !drawer && s_cpCollapsed;
-    const float direction = collapsed ? 1.0f : -1.0f;
-    const ImVec2 chevron[] = {
-        ImVec2(center.x - r, center.y - direction * r * 0.5f),
-        ImVec2(center.x, center.y + direction * r * 0.5f),
-        ImVec2(center.x + r, center.y - direction * r * 0.5f)};
-    ImGui::GetWindowDrawList()->AddPolyline(chevron, 3,
-        ImGui::GetColorU32(chatSurf().textSecondary), ImDrawFlags_None,
-        ui::metrics::stroke(1.5f));
+    paintPanelCollapse(collapse.rect.Min, collapse.rect.Max, collapsed, collapse.hovered, chatSurf());
     if (collapse.hovered)
         ImGui::SetTooltip("%s", collapsed ? "Expand Copilot" : "Collapse Copilot");
     if (chat.hovered) ImGui::SetTooltip("Chat \xc2\xb7 the current conversation");
