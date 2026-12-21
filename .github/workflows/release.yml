@@ -470,7 +470,12 @@ jobs:
           Write-Output "${free} GB free"
           if ($free -lt 25) { throw "The release build needs 25 GB free on this drive; it has ${free} GB." }
 
+      - name: Prepare local Python and compiler cache
+        if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/windows-local-tools
+
       - name: Set up Python
+        if: runner.environment != 'self-hosted'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -548,42 +553,14 @@ jobs:
           "CHUDWARE_SIGN_IDENTITY=$subject" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      # CMake compiles through ccache when it is on PATH (core/cmake/Ccache.cmake). On a
-      # GitHub machine every build starts from nothing, so it restores the Windows gate's
-      # cache, saved on master: the dependencies, and every file the release definitions
-      # do not reach, come from it. The owner's machines keep their own cache in the
-      # runner account's profile, which outlives the job, and their release builds with
-      # LTO (/GL objects cache like any other). Their account is no administrator, so
-      # ccache comes from its own release, pinned here, instead of Chocolatey.
+      # Hosted builds can reuse the cache saved by a hosted Windows gate.
       - name: Install ccache
-        env:
-          CCACHE_VERSION: 4.14.4
-          CCACHE_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
+        if: env.HOSTED_RUNNER == 'true'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          if ($env:HOSTED_RUNNER -eq 'true') {
-            choco install ccache --yes --no-progress
-            $cache = Join-Path $env:RUNNER_TEMP 'ccache'
-            $size = '4G'
-          } else {
-            $root = Join-Path $env:LOCALAPPDATA 'Chudware-CI'
-            $tool = Join-Path $root "ccache-$env:CCACHE_VERSION"
-            if (-not (Test-Path -LiteralPath (Join-Path $tool 'ccache.exe') -PathType Leaf)) {
-              $zip = Join-Path $env:RUNNER_TEMP "ccache-$env:CCACHE_VERSION.zip"
-              curl.exe -fsSL --retry 3 -o $zip "https://github.com/ccache/ccache/releases/download/v$env:CCACHE_VERSION/ccache-$env:CCACHE_VERSION-windows-x86_64.zip"
-              if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $env:CCACHE_SHA256) { throw "ccache $env:CCACHE_VERSION does not match its pinned SHA-256" }
-              $unpacked = Join-Path $env:RUNNER_TEMP "ccache-$env:CCACHE_VERSION"
-              if (Test-Path -LiteralPath $unpacked) { Remove-Item -LiteralPath $unpacked -Recurse -Force }
-              Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
-              $exe = Get-ChildItem -LiteralPath $unpacked -Recurse -Filter ccache.exe | Select-Object -First 1
-              if (-not $exe) { throw "the ccache $env:CCACHE_VERSION archive holds no ccache.exe" }
-              New-Item -ItemType Directory -Force -Path $tool | Out-Null
-              Copy-Item -LiteralPath $exe.FullName -Destination $tool
-            }
-            $tool | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            $cache = Join-Path $root 'ccache'
-            $size = '12G'
-          }
+          choco install ccache --yes --no-progress
+          $cache = Join-Path $env:RUNNER_TEMP 'ccache'
+          $size = '4G'
           "CCACHE_DIR=$cache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "CCACHE_BASEDIR=$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "CCACHE_COMPILERCHECK=content" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

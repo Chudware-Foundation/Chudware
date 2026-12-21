@@ -13,17 +13,10 @@
 # The host is built against the pinned CEF SDK, as in a release, and once more with the
 # WebView2 backend of the Microsoft Store build.
 #
-# The two native jobs run on GitHub's windows-2025 image. With the repository variable
-# WINDOWS_GATE_SELF_HOSTED=true they run on self-hosted runners labelled
-# chudware-windows-gate instead, for pushes, manual runs and pull requests from this
-# repository; a pull request from a fork always stays on a hosted runner, so its code
-# never runs on a volunteer's machine. The gate label is separate from
-# chudware-windows, which release.yml uses, so a machine lent for tests never builds
-# a release. The installer job always runs hosted: it installs Inno
-# Setup and WiX system-wide.
-#
-# Both native jobs must pass. The windows job runs every core and host CTest.
-# The suites job builds the runtime and runs the selected pytest files.
+# Hosted jobs can run native and Python tests on different machines. With
+# WINDOWS_GATE_SELF_HOSTED=true one trusted runner builds the runtime once
+# and runs both sets of tests. The gate label remains separate from release
+# runners. Forks and the installer fixture job always use hosted runners.
 name: windows-gate
 
 on:
@@ -40,6 +33,9 @@ permissions:
 concurrency:
   group: windows-gate-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  WINDOWS_SUITES: sim,platform,mesh_fea,geom
 
 jobs:
   windows:
@@ -100,7 +96,7 @@ jobs:
       # Only master can seed other PRs. A PR-only archive takes over 2 GB
       # and competes with the shared Linux and Windows caches for space.
       - name: Save the compiler cache
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+        if: ${{ !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/master' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\ccache
@@ -124,18 +120,29 @@ jobs:
         if: ${{ !cancelled() && steps.webview2.outcome == 'success' }}
         run: ctest --test-dir host/build-webview2 -R test_webview2_browser --output-on-failure --no-tests=error
 
-  # Keep the Python suites independent so a failure cannot suppress GUI CTest.
+      # Keep testing after a GUI or CTest failure when the core is usable.
+      - name: Run Windows suites
+        if: ${{ !cancelled() && runner.environment == 'self-hosted' && steps.core.outcome == 'success' }}
+        env:
+          CTEST_PARALLEL_LEVEL: '2'
+        run: |
+          .venv-mcp\Scripts\python scripts\test_lite.py --python-only --suite $env:WINDOWS_SUITES
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # GitHub-hosted runners have independent workspaces and can work in parallel.
   suites:
     name: Windows suites (Python)
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
-    runs-on: ${{ fromJSON(vars.WINDOWS_GATE_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "chudware-windows-gate"]' || '"windows-2025"') }}
+    if: >-
+      ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') &&
+          (vars.WINDOWS_GATE_SELF_HOSTED != 'true' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
+    runs-on: windows-2025
     # Normal is under an hour; a hung test must not hold a runner all afternoon.
     timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
     env:
-      WINDOWS_SUITES: sim,platform,mesh_fea,geom
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
     steps:
@@ -148,11 +155,6 @@ jobs:
       # The native job owns all CTests. This tree needs the runtime only.
       - name: Configure the core
         uses: ./.github/actions/windows-core-build
-
-      # Use the same file-level scheduling as the Linux gate. Bound
-      # pytest to two workers since each worker can run its own engine.
-      - name: Install parallel test workers
-        run: .venv-mcp\Scripts\python -m pip install --disable-pip-version-check pytest-xdist==3.8.0 execnet==2.1.2
 
       - name: Run Windows suites
         env:

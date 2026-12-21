@@ -3,8 +3,8 @@
 # ccache with the gate's compiler cache restored, the source junctions and the pinned
 # ONNX Runtime archive. The jobs of windows-gate.yml share it; run it after checkout.
 #
-# Only restores the compiler cache. On master the native job saves it under
-# windows-gate-ccache-<run id>.
+# Hosted builds restore the compiler cache that the native job saves on master.
+# Self-hosted builds keep it locally across jobs.
 name: Configure the Windows core
 description: Provision a Windows runner (hosted or self-hosted) and configure build/windows-occt without LTO.
 
@@ -26,7 +26,12 @@ runs:
         Write-Output "${free} GB free"
         if ($free -lt 20) { throw "The Windows gate needs 20 GB free on this drive; it has ${free} GB." }
 
+    - name: Prepare local Python and compiler cache
+      if: runner.environment == 'self-hosted'
+      uses: ./.github/actions/windows-local-tools
+
     - name: Set up Python
+      if: runner.environment != 'self-hosted'
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.14'
@@ -36,9 +41,9 @@ runs:
     - name: Install the service runtime
       shell: pwsh
       run: |
-        python -m venv .venv-mcp
+        python -m venv --clear .venv-mcp
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        .venv-mcp\Scripts\python -m pip install --disable-pip-version-check -r requirements.txt pytest pytest-timeout
+        .venv-mcp\Scripts\python -m pip install --disable-pip-version-check --no-compile -r requirements.txt pytest pytest-timeout pytest-xdist==3.8.0 execnet==2.1.2
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         "CHUDWARE_PYTHON=$PWD\.venv-mcp\Scripts\python.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -56,16 +61,21 @@ runs:
         Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value } |
           ForEach-Object { "$($_.Name)=$($_.Value)" } | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
-          choco install ninja --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ninja = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+          if (Test-Path -LiteralPath (Join-Path $ninja 'ninja.exe')) {
+            $ninja | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } else {
+            choco install ninja --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
         }
 
     # The core and host CMake projects pick ccache up from PATH on their own
     # (core/cmake/Ccache.cmake).
     - name: Install ccache
+      if: runner.environment != 'self-hosted'
       shell: pwsh
       run: |
-        # A self-hosted runner may already have it, and may not run as an administrator.
         if (-not (Get-Command ccache -ErrorAction SilentlyContinue)) {
           choco install ccache --yes --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -76,6 +86,7 @@ runs:
 
     # The newest cache from any earlier run; master's runs seed pull requests.
     - name: Restore the compiler cache
+      if: runner.environment != 'self-hosted'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}\ccache

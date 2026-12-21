@@ -15,7 +15,7 @@ the complete application image through its own Fedora-based Dockerfile.
 |---|---|---|
 | `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux and Windows with the audit packages pinned in `requirements.txt`. |
 | `linux-gate.yml` | Manual, at a checkpoint | Runs the strict Linux gate in Fedora 44. It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
-| `windows-gate.yml` | Manual, at a checkpoint | Builds `windows-occt` without LTO and the host GUI with both CEF and WebView2. Runs the core and host CTest suites and the WebView2 browser test. The parallel `Windows suites (Python)` job runs `scripts/test_lite.py --python-only --suite` for `sim,platform,mesh_fea,geom` against `libchudware.dll` and `chudware-hostd.exe`. A separate job checks the installer scripts and Store packaging. All three jobs must pass. |
+| `windows-gate.yml` | Manual, at a checkpoint | Builds `windows-occt` without LTO and the GUI with CEF and WebView2. Runs all native tests and the Python files in `sim,platform,mesh_fea,geom`. A hosted job checks installers and Store packaging. |
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release, with highlights from the PRs' release notes and the PR list and UI screenshots folded away ([Release notes](RELEASING.md#release-notes)). See [RELEASING.md](RELEASING.md). |
@@ -93,17 +93,21 @@ count for `gate.sh`, matching the existing pytest worker count. The gate
 still runs one suite at a time. CTest can overlap independent tests within
 each suite and respects `RUN_SERIAL`.
 
-The native Windows job builds all core targets for the full CTest run.
-The suites job configures the same preset and lets `test_lite.py` build the
-selected `tests-<suite>` targets, engine DLL, hostd and shape build worker.
-It runs the same CTest labels and Python files without rebuilding unrelated
-test executables from the native job.
+On hosted Windows runners, the native and Python jobs run in parallel.
+The native job builds every core target and runs the full CTest inventory.
+The Python job builds only the engine DLL, hostd and shape worker. It runs
+`scripts/test_lite.py --python-only --suite sim,platform,mesh_fea,geom`.
 
-Both Windows core CTest runs allow two tests at a time. CTest still runs
-`RUN_SERIAL` tests alone. The suites job also installs the same pytest-xdist
-and execnet versions as Linux. `test_lite.py` uses the two-worker limit for
-multi-file units and keeps each file on one worker. Single files still run
-in-process. Each MCP worker starts a private daemon.
+With `WINDOWS_GATE_SELF_HOSTED=true`, the runner labelled
+`chudware-windows-gate` runs the Python suites in the native job using
+the same checkout, dependencies and runtime. If the core built successfully,
+a GUI or CTest failure still leaves the Python step eligible to run.
+The installer job stays on a hosted runner.
+
+Windows core CTest runs two tests at a time and respects `RUN_SERIAL`.
+The gate pins the same pytest-xdist and execnet versions as Linux. Each file
+stays on one worker, up to two workers, with private daemons for MCP tests.
+Single files run in-process.
 
 ### Compiler cache
 
@@ -115,12 +119,12 @@ gate. Only `master` saves a new archive, including after a failed gate.
 Pull requests reuse the shared cache and recompile their own changes on
 subsequent pushes. This leaves more space for both platforms' shared caches.
 
-Both Windows build jobs restore `windows-gate-ccache-*` through
-`.github/actions/windows-core-build`. Only the native `windows` job on
-`master` saves a new archive, including after a build failure. This keeps
-multi-gigabyte PR copies from evicting the shared caches. A subsequent
-push to a PR rebuilds its own changes against the latest available master
-cache.
+Hosted Windows builds restore `windows-gate-ccache-*` through
+`.github/actions/windows-core-build`. Only the hosted native job on `master`
+saves a new archive, including after a build failure. Self-hosted Windows
+gates and releases use the same pinned ccache tool and persistent 12 GB cache
+in the runner account's local profile. Different compiler flags, including
+LTO, still produce separate objects.
 
 ### ONNX Runtime archive
 
@@ -247,7 +251,14 @@ GitHub gives no idle runner priority over another, so the repository variable
 must not run as LocalSystem: its profile sits under `C:\Windows`, which the firmware
 private-storage check refuses, and the SCAD AppContainer sandbox fails under it.
 `RELEASE_RUNNERS=windows` moves only the Windows jobs to the owner's machine and leaves Linux on
-`ubuntu-24.04`. Every pull-request and gate job stays on GitHub-hosted runners.
+`ubuntu-24.04`. The Windows gate has its own
+runner switch and label. Forks stay on GitHub-hosted runners.
+
+For self-hosted Windows gates and releases, `.github/actions/windows-local-tools`
+uses an installed 64-bit CPython 3.14 when available. Otherwise it checks the
+SHA-256 of the standalone build in `packaging/python-runtime.lock.json` and
+unpacks it under the job's temporary directory. Both paths create a fresh
+virtual environment without a machine-wide install.
 The runner always mounts `/var/run/docker.sock` into job containers, so `hunter-pc`
 links `/run/docker.sock` to `chudci`'s podman socket
 (`/etc/tmpfiles.d/chudware-runner-docker-sock.conf`), and its `_work` directory carries
