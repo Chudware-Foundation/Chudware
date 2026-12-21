@@ -8167,9 +8167,70 @@ def _open_bores(cuts: dict, faces: list, lines: list) -> list:
             continue
         wall = 2 * max(sides)
         if 185 < wall < 330:
+            # A ring just outside the wall, on the bore's mid-height, all the way round: the
+            # rim edges this finds are any straight edges on the circle, so on a slab of
+            # overlapping rods the opening it implies can point the wrong way.
+            mid = sum(sum(c * a for c, a in zip(face["centroid"], axis)) * face["area_or_len"]
+                      for face, _a, _f in parts) / area
+            u = [m / size for m in mean]
+            v = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2],
+                 axis[0] * u[1] - axis[1] * u[0]]
+            ring = [[f + mid * a + radius * 1.02 * (math.cos(t) * p + math.sin(t) * q)
+                     for f, a, p, q in zip(foot, axis, u, v)]
+                    for t in (math.radians(k * 10) for k in range(36))]
+            # The ring's points in the opening, which faces away from the wall (k = 18).
+            gap = [ring[k] for k in range(36) if abs(180 - k * 10) <= (360 - wall) / 2]
             found.append({"feature": fid, "diameter_mm": round(2 * radius, 3),
-                          "wall_deg": round(wall)})
+                          "wall_deg": round(wall), "_ring": ring, "_gap": gap})
     return found
+
+
+_NAMED_AXES = {"x": (1, 0, 0), "+x": (1, 0, 0), "-x": (-1, 0, 0), "y": (0, 1, 0),
+               "+y": (0, 1, 0), "-y": (0, -1, 0), "z": (0, 0, 1), "+z": (0, 0, 1),
+               "-z": (0, 0, -1)}
+
+
+def _number(v: Any) -> Optional[float]:
+    v = v.get("value") if isinstance(v, dict) else v
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _inside_cut_tool(point: list, feature: dict, mode: str = "cut") -> bool:
+    """`point` lies inside a primitive box or cylinder tool of `mode` (simple placement only)."""
+    params = feature.get("params") if isinstance(feature.get("params"), dict) else {}
+    get = lambda key: params.get(key, feature.get(key))  # noqa: E731
+    # A primitive with no mode adds material, as the engine builds it.
+    if (get("mode") or "boss") != mode or get("at_offset") is not None:
+        return False
+    at = get("at") if get("at") is not None else [0, 0, 0]
+    if not (isinstance(at, list) and len(at) == 3 and all(_number(c) is not None for c in at)):
+        return False
+    at = [_number(c) for c in at]
+    axis = get("axis") if get("axis") is not None else [0, 0, 1]
+    axis = _NAMED_AXES.get(axis) if isinstance(axis, str) else axis
+    if not (isinstance(axis, (list, tuple)) and len(axis) == 3):
+        return False
+    norm = math.sqrt(sum(float(a) ** 2 for a in axis))
+    if norm <= 0:
+        return False
+    axis = [float(a) / norm for a in axis]
+    centered = get("centered") is not False
+    if feature.get("type") == "box":
+        size = [_number(get(k)) for k in ("length", "width", "height")]
+        if None in size or [round(a, 9) for a in axis] != [0, 0, 1]:
+            return False  # rotated boxes are left to the warning
+        lo = [c - (z / 2 if centered else 0) for c, z in zip(at, size)]
+        return all(l < p < l + z for l, p, z in zip(lo, point, size))
+    if feature.get("type") == "cylinder":
+        radius, height = _number(get("radius")), _number(get("height"))
+        if radius is None or height is None:
+            return False
+        base = [c - (a * height / 2 if centered else 0) for c, a in zip(at, axis)]
+        off = [p - b for p, b in zip(point, base)]
+        along = sum(o * a for o, a in zip(off, axis))
+        radial = math.sqrt(max(0.0, sum(o * o for o in off) - along * along))
+        return 0 < along < height and radial < radius
+    return False
 
 
 def _open_bore_warning(doc_id: str, ops: list, id_map: dict, tree: dict) -> Optional[dict]:
@@ -8185,6 +8246,23 @@ def _open_bore_warning(doc_id: str, ops: list, id_map: dict, tree: dict) -> Opti
     lines = (cb.call("doc_query", {"doc_id": doc_id, "query": {
         "of": "edge", "surf": "line"}}) or {}).get("matches") or []
     bores = _open_bores(cuts, faces, lines)
+    # A bore that opens into another cut of the part (the round ends of a slot made from two
+    # cylinders and a box between them, the rods of a slab of overlapping round cuts) is the
+    # designed shape, not a breakout.
+    features = [f for f in tree.get("features") or []
+                if isinstance(f, dict) and not f.get("suppressed")]
+    bores = [b for b in bores if not any(
+        f.get("id") != b["feature"] and _inside_cut_tool(point, f)
+        for f in features for point in b["_ring"])]
+    # Nor is one whose opening a LATER boss fills: a D-bore made as a round cut and then a
+    # box boss across its flat (the hand session's motor bore, about 260 degrees of wall).
+    order = {f.get("id"): i for i, f in enumerate(features)}
+    bores = [b for b in bores if not (b["_gap"] and all(any(
+        order.get(f.get("id"), -1) > order.get(b["feature"], len(features))
+        and _inside_cut_tool(point, f, "boss") for f in features) for point in b["_gap"]))]
+    for b in bores:
+        b.pop("_ring", None)
+        b.pop("_gap", None)
     if not bores:
         return None
     names = {f.get("id"): f.get("name") for f in tree.get("features") or []}
@@ -9054,7 +9132,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         of listed; every touched, failed, warned or rolled-back feature is still listed. A batch with a
         mode:"cut" feature that removes ~no volume or splits the body adds a
         cut_warnings entry: the cut hit the most recent body, which may not be the one meant.
-        A round cut that breaks out through the side of the body is reported there too.
+        A round cut that breaks out through the side of the body is reported there too,
+        unless its opening lies inside another box/cylinder cut (a slot's round ends).
         Sketch mutations return sketch_readbacks: read them before further sketch edits.
         VERIFY AT MILESTONES: do not render after every mutation. Measure/inspect once the
         features that realize a requirement are in (render when visual judgment is needed),
