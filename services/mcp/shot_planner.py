@@ -376,7 +376,7 @@ def _measure(doc_id: str, candidates: list, width: int, height: int) -> dict:
                   "cameras": cams[lo:lo + _BATCH]}
         if use_secs:
             params["sections"] = secs[lo:lo + _BATCH]
-        r = cc.cb.call("doc_view_metrics", params) or {}
+        r = cc._render_rpc("doc_view_metrics", params)
         if not r.get("ok"):
             raise ValueError("doc_view_metrics refused: "
                              + str(r.get("reason") or r.get("error") or "no reason given"))
@@ -1132,7 +1132,7 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
     through the target join the candidates. Returns {"views": [{camera, dir, label, section,
     utility, marginal_gain, summary, ...}], "model", "model_note", "coverage", "unseen",
     "candidates_scored", "roles", "target", "internal", "sectioned", "part_bbox", "metrics"}."""
-    part_bb = part_bbox or cc.cb.call("doc_bbox", {"doc_id": doc_id}) or {}
+    part_bb = part_bbox or cc._render_bbox(doc_id)
     if not part_bb.get("size"):
         raise ValueError("plan_shots: the document has no geometry to frame yet")
     model, model_name, note = _choose_model(mode)
@@ -1573,6 +1573,8 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
 
     letters = [r["letter"] for r in records]
     what = f"{label!r}" if tgt else f"the whole {_doc_kind_word(doc_id)}"
+    if cc._render_selection(doc_id):
+        what = "the visible assembly (hidden components omitted)"
     if part_name:
         what += f" in {part_name[:80]!r}"
     bb = plan.get("part_bbox") or {}

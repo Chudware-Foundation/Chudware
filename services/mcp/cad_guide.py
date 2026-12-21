@@ -822,6 +822,10 @@ TRUE-ASSEMBLY WORKFLOW
      the automatic plan (parts pulled out along their stacking axis); asm_set_explode
      {"steps":[]} clears them. Offsets apply on top of the solved poses: mates, transforms
      and the BOM are unchanged, and a mate-driven component explodes like any other.
+     Hide a top-level component for previews and the saved viewport with add_features
+     ops=[{"op":"asm_edit_component","id":"k2","hidden":true}]. Use false to show it.
+     Hidden components still participate in mates, mass, interference and the BOM.
+     A temporary viewport override does not change the document.
      render_part(exploded=True) / render_views(exploded=True) render it,
      list_world_bodies(explode=True) gives exploded boxes, and the app's Explode command
      toggles it. Deleting a component drops its steps.
@@ -2570,7 +2574,12 @@ def cad_guide_text(topic: str = "") -> str:
             Review the current document against the request
 
             Start with render_part(doc_id=...) for one plain isometric view. The caption
-            and scale bar show whole-document extents in mm, even on a section.
+            and scale bar show bounds in mm before any section cut. Assembly overviews
+            in render_part, render_views and contact_sheet omit components saved as hidden
+            and use the remaining bodies for framing. If all are hidden, show one or
+            inspect a component with render_part(target="k2"). Component targets reveal
+            just the named hidden components. General queries and highlights use the
+            full assembly. Hiding does not affect physical checks.
             Check proportions, missing features, floating parts and access. Reuse this view
             until geometry or placement changes. If images are unavailable, use
             describe_scene and measurements and state what remains unseen.

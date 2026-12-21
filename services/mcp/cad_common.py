@@ -1403,6 +1403,12 @@ def _captioned_render(png: str, doc_id: str, views: list,
     # caption can list occluded faces and assumes an isometric camera for custom views.
     if annotations and annotations.get("bbox_mm") and tail and caption is None:
         caption = ""
+    if _render_selection(doc_id):
+        # The normals-only caption reads the full document, including omitted faces.
+        if caption is None:
+            caption = ("/".join(views) + " view. Visible bounds "
+                       + _bbox_dimensions_mm(_render_bbox(doc_id)["size"]) + ".")
+        extra = ("Hidden assembly components omitted. " + extra).strip()
     if extra:
         tail = (tail + " " + extra).strip() if tail else extra.strip()
     if caption is not None:
@@ -6313,6 +6319,34 @@ def _annot_font(size: int = 13):
         return ImageFont.load_default()
 
 
+# A display-only mask belongs to one tool invocation. It must never leak to a
+# simultaneous inspection of the same document or to evaluation and export.
+_RENDER_SELECTION: ContextVar[Optional[dict]] = ContextVar("render_selection", default=None)
+
+
+def _render_selection(doc_id: str) -> Optional[dict]:
+    selection = _RENDER_SELECTION.get()
+    return selection if selection and selection["doc_id"] == doc_id else None
+
+
+def _render_bbox(doc_id: str) -> dict:
+    selection = _render_selection(doc_id)
+    return selection["bbox"] if selection else cb.call("doc_bbox", {"doc_id": doc_id}) or {}
+
+
+def _render_rpc(method: str, params: dict) -> dict:
+    """Keep planner samples and the final image on the same revision and body set."""
+    selection = _render_selection(params["doc_id"])
+    if selection:
+        options = params["view"] if method == "doc_render_view" else params
+        options.update(body_ids=list(selection["ids"]), body_revision=selection["revision"])
+    result = cb.call(method, params) or {}
+    if selection and result.get("ok") and result.get("body_ids") != list(selection["ids"]):
+        raise ValueError("The running engine did not confirm the selected assembly bodies. "
+                         "Update the engine before rendering hidden components.")
+    return result
+
+
 def _doc_mesh(doc_id: str) -> Optional[dict]:
     """Current tessellation of `doc_id`, or None when it cannot be read.
 
@@ -6333,8 +6367,11 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
     handle, rb = _activate_tess(doc_id)
     if not handle:
         return None
+    selection = _render_selection(doc_id)
+    # Hiding a component can leave the original AICM handle unchanged.
+    cache_key = (handle, selection["ids"]) if selection else handle
     cached = _MESH_CACHE.get(doc_id)
-    if cached and cached[0] == handle:
+    if cached and cached[0] == cache_key:
         return cached[1]
     try:
         from services.aicm_handoff import read_handoff  # noqa: PLC0415
@@ -6347,6 +6384,9 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
         return None
 
     bodies = parsed.get("bodies") or []
+    if selection:
+        ids = set(selection["ids"])
+        bodies = [b for b in bodies if b.get("body_id") in ids]
     vertices = sum(len(b["pos"]) for b in bodies)
     index_type = np.int32 if vertices <= np.iinfo(np.int32).max else np.int64
     pos_parts, idx_parts, faces, edges = [], [], [], []
@@ -6404,7 +6444,7 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
             "solid_body_ids": solid_ids,
             "body_components": components}
     _MESH_CACHE.clear()  # one doc's mesh at a time — these arrays are the big allocation
-    _MESH_CACHE[doc_id] = (handle, mesh)
+    _MESH_CACHE[doc_id] = (cache_key, mesh)
     return mesh
 
 
@@ -6614,7 +6654,7 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
     bg = render_background(background)
     if bg is not None:
         params["background"] = bg
-    r = cb.call("doc_render_view", params)
+    r = _render_rpc("doc_render_view", params)
     if not r.get("ok") or not os.path.exists(out_png):
         raise ValueError(f"Render failed: {render_failure_reason(doc_id, r)}")
     frame = _frame_from_rpc(r)
@@ -7594,6 +7634,9 @@ def _doc_topo_maps(doc_id: str) -> dict:
     carries it): one planner grid asks for these maps once per tile, and the doc_query pair
     costs ~40 ms on a dense part. Callers must treat the result as read-only."""
     handle, _ = _activate_tess(doc_id)   # "" = no revision to key on: never serve a stale map
+    selection = _render_selection(doc_id)
+    if selection and handle:
+        handle = (handle, selection["ids"])
     cached = _TOPO_CACHE.get(doc_id)
     if handle and cached and cached[0] == handle:
         return cached[1]
@@ -7607,6 +7650,10 @@ def _doc_topo_maps(doc_id: str) -> dict:
             _reraise_transport(exc)
             ms = []
             complete = False
+        if selection:
+            # These local arrays must walk the same surviving rows as both meshes.
+            # Retain original query IDs and SIDs, including sparse pattern bodies.
+            ms = [m for m in ms if m["body"] in selection["query_ids"]]
         out[of] = ms
         out[of + "_sid"] = {str(m.get("sid")): i + 1 for i, m in enumerate(ms) if m.get("sid")}
     if handle and complete:
@@ -7922,7 +7969,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         # Tessellated cylinders can miss their extremum between two vertices.
         # Keep the mesh for projection, but use document bounds for dimensions.
         try:
-            size = (part_bbox or cb.call("doc_bbox", {"doc_id": doc_id})).get("size")
+            size = (part_bbox or _render_bbox(doc_id)).get("size")
         except (RuntimeError, ValueError, AttributeError):
             size = None
         if isinstance(size, (tuple, list)) and len(size) == 3:
