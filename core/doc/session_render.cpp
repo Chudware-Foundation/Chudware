@@ -1959,7 +1959,7 @@ static std::vector<RenderLabel> principal_face_labels(Session& s) {
 }
 
 json doc_render_png(const std::string& doc_id, const std::string& out_path, bool annotate,
-                    const nlohmann::json& background) {
+                    const nlohmann::json& background, bool direction_labels) {
     try {
         DocLock lk;
         Session& s = require_session(doc_id);
@@ -1967,8 +1967,8 @@ json doc_render_png(const std::string& doc_id, const std::string& out_path, bool
         if (bodies.empty()) return json{{"ok", false}, {"reason", "no bodies"}};
         // annotate=false → a CLEAN product shot: no face callouts, no orientation triad, no
         // orientation tint (so the true material colour shows). Used for parts-library thumbnails.
-        std::vector<RenderLabel> labels = annotate ? principal_face_labels(s)
-                                                   : std::vector<RenderLabel>{};
+        std::vector<RenderLabel> labels;
+        if (annotate && direction_labels) labels = principal_face_labels(s);
         unsigned char bg[3];
         const bool has_bg = parse_render_background(background, bg);
         bool ok = render_iso_png(bodies, out_path, labels, 512, 400, annotate,
@@ -2011,7 +2011,7 @@ json doc_render_png(const std::string& doc_id, const std::string& out_path, bool
 // faint fill plus dashed B-rep edges. Echoed as `section`; absent/null renders legacy pixels.
 json doc_render_view(const std::string& doc_id, const std::string& out_path,
                      const nlohmann::json& view, bool annotate,
-                     const nlohmann::json& background) {
+                     const nlohmann::json& background, bool direction_labels) {
     try {
         DocLock lk;
         Session& s = require_session(doc_id);
@@ -2147,7 +2147,7 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
         }
         if (has_section && !header.empty()) header += "  SECTION";
         std::vector<RenderLabel> labels;
-        if (annotate) labels = principal_face_labels(s);
+        if (annotate && direction_labels) labels = principal_face_labels(s);
         std::vector<unsigned char> img;
         RenderFrame frame;
         const PerspectiveCamera* camera = rv.camera ? &*rv.camera : nullptr;
@@ -2922,7 +2922,8 @@ json doc_view_metrics(const nlohmann::json& params) {
 // fallback; the inter-tile gutters stay the fixed dark 30 grey that separates them.
 json doc_render_contact_sheet(const std::string& doc_id, const std::string& out_path,
                               const nlohmann::json& views,
-                              const nlohmann::json& background) {
+                              const nlohmann::json& background,
+                              bool annotate, bool direction_labels) {
     try {
         DocLock lk;
         Session& s = require_session(doc_id);
@@ -2936,7 +2937,8 @@ json doc_render_contact_sheet(const std::string& doc_id, const std::string& out_
             for (const char* n : {"front", "right", "top", "iso"})
                 specs.push_back(std::string(n));
 
-        std::vector<RenderLabel> labels = principal_face_labels(s);
+        std::vector<RenderLabel> labels;
+        if (annotate && direction_labels) labels = principal_face_labels(s);
         std::string dims = bbox_dims_label(bodies);
         const int TW = 384, TH = 300;  // per-tile size (contact-sheet tiles are a touch smaller)
         std::vector<std::vector<unsigned char>> tiles;
@@ -2962,7 +2964,7 @@ json doc_render_contact_sheet(const std::string& doc_id, const std::string& out_
             std::vector<unsigned char> img;
             if (!render_view_to_rgb(thickness ? thickness_bodies : bodies, labels, TW, TH, rv.dir,
                                     header, img,
-                                    /*annotate=*/true, /*body_alpha=*/nullptr,
+                                    annotate, /*body_alpha=*/nullptr,
                                     /*frame_from=*/nullptr, /*min_painted=*/-1,
                                     /*focus=*/nullptr, /*out_frame=*/nullptr,
                                     /*perspective_camera=*/nullptr,

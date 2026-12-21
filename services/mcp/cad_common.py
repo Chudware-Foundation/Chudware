@@ -6593,8 +6593,10 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
         view["section"] = dict(plane, ghost=True, hatch=True)
     if thickness is not None:
         view["thickness"] = dict(thickness)
+    # Principal-side selectors can all pick one curved face in a multibody
+    # document. Use the axis triad for orientation and reserve leaders for IDs.
     params = {"doc_id": doc_id, "out_path": out_png, "view": view,
-              "annotate": bool(annotate)}
+              "annotate": bool(annotate), "direction_labels": False}
     bg = render_background(background)
     if bg is not None:
         params["background"] = bg
@@ -7604,12 +7606,16 @@ def _feature_roster(doc_id: str) -> list:
     parked on somebody else's face. The callout still anchors on the SMALLEST visible owned
     face — the most specific one."""
     feats, owner_map = _target_feature_roster(doc_id)
+    active = [f for f in feats if not f.get("suppressed")]
+    # An import naming the entire part gives no location information. Its
+    # leader would point at an arbitrary face. Explicit highlights resolve
+    # separately and still identify that feature when the caller asks.
+    if len(active) == 1 and active[0].get("type") == "import":
+        return []
     att = _face_attribution(doc_id, feats, owner_map)
     sid_topo = {id(m): i + 1 for i, m in enumerate(att["faces"])}
     out = []
-    for f in feats:
-        if f.get("suppressed"):
-            continue
+    for f in active:
         fid = f.get("id")
         topos = {sid_topo[id(m)] for m in (att["created"].get(fid) or [])}
         if not topos:

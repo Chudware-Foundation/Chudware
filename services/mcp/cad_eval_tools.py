@@ -1641,7 +1641,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
           written apart, measure(a="top", b="bottom") → targets=["top","bottom"].
         view: "auto" (default — frame along the measured elements' normals) or a named /
           custom camera like render_part / inspect_part.
-        annotate: pass face labels / triad through to the underlying render (default True).
+        annotate: show the axis triad and geometry annotations on the render (default True).
 
         Caption carries structured readings as JSON: each element gets
         {label, kind, value, unit, color, rgb, sid?, anchor?} plus an optional `between`

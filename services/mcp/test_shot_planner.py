@@ -813,7 +813,18 @@ def test_native_and_feature_pointers_share_clearance_on_a_drilled_plate(monkeypa
                                      "diameter": cb.dim(12)},
                     {"face": {"of": "face", "side": "top"}})]})
         direction = (1, 1, .8)
-        png, frame, _ = cc._render_view_png(d, direction, str(tmp_path / "plate.png"))
+        # The copilot reserves header and axes, leaving direction words out.
+        _, clean, _ = cc._render_view_png(d, direction, str(tmp_path / "clean.png"))
+        assert clean["annotation_leaders"] == []
+        assert len(clean["annotation_rects"]) == 2
+        # Standalone clients still get direction pointers by default. Overlay
+        # placement must respect those bounds when a caller supplies them.
+        png = str(tmp_path / "plate.png")
+        native = cb.call("doc_render_view", {"doc_id": d, "out_path": png,
+                                              "view": {"dir": list(direction)}})
+        frame = cc._frame_from_rpc(native)
+        for key in ("annotation_rects", "annotation_leaders"):
+            frame[key] = native["frame"][key]
         _, faces, _ = cc._mesh_depth_buffer(cc._doc_mesh(d), frame)
         rects = list(frame["annotation_rects"])
         leaders = list(frame["annotation_leaders"])

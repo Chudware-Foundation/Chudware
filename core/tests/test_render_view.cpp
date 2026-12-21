@@ -237,6 +237,28 @@ TEST_CASE("doc_render_view: named views render labelled PNGs and back-compat hol
     CHECK(is_png(read_bytes(pi)));
 }
 
+TEST_CASE("direction labels can be suppressed independently of tint and axes") {
+    const std::string id = make_box_doc();
+    const std::string png = tmp_png("directions");
+    using namespace chudware::doc;
+    REQUIRE(doc_render_png(id, png).value("ok", false));
+    const auto words = read_bytes(png);
+    REQUIRE(doc_render_png(id, png, true, nullptr, false).value("ok", false));
+    const auto axes = read_bytes(png);
+    CHECK(words != axes);
+    REQUIRE(doc_render_png(id, png, false).value("ok", false));
+    CHECK(axes != read_bytes(png));
+
+    const auto views = json::array({"iso"});
+    REQUIRE(doc_render_contact_sheet(id, png, views).value("ok", false));
+    const auto sheet = read_bytes(png);
+    REQUIRE(doc_render_contact_sheet(id, png, views, nullptr, true, false).value("ok", false));
+    const auto sheet_axes = read_bytes(png);
+    CHECK(sheet != sheet_axes);
+    REQUIRE(doc_render_contact_sheet(id, png, views, nullptr, false).value("ok", false));
+    CHECK(sheet_axes != read_bytes(png));
+}
+
 TEST_CASE("doc_render_view: distinct cameras produce distinct images, equivalent specs match") {
     std::string id = make_box_doc();
 

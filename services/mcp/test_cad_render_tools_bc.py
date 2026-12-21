@@ -394,11 +394,18 @@ def test_component_colors_on_multibody_step_use_current_query_ids(block, tmp_pat
     path = str(tmp_path / "pair.step")
     cb.call("doc_export_step", {"doc_id": block[0], "path": path})
     tools = mcp._tool_manager._tools
+    run = tools["render_part"].fn
+    _, original = run(doc_id=block[0], component_colors=True, view="top")
+    assert "Labelled features in frame:" in original and "f2 Copy" in original
     part = json.loads(tools["import_part"].fn(path=path, resolve_features=False))["doc_id"]
     try:
-        run = tools["render_part"].fn
         before = Path(run(doc_id=part)[0].path).read_bytes()
-        image, text = run(doc_id=part, component_colors=True, annotate=False)
+        _, top = run(doc_id=part, view="top")
+        assert "Labelled features in frame:" not in top
+        _, marked = run(doc_id=part, view="top", highlight="f1")
+        assert "f1 pair" in marked
+        image, text = run(doc_id=part, component_colors=True)
+        assert "Labelled features in frame:" not in text
         assert "slate = body_id=1" in text and "amber = body_id=2" in text
         assert "instances" not in text and "describe_assembly" not in text
         assert Path(image.path).read_bytes() != before

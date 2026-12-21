@@ -1371,7 +1371,7 @@ def register_sketch3d_tools(mcp: FastMCP) -> None:
                 png = _tmp(".png")
                 try:
                     reply = cb.call("doc_render_contact_sheet", {
-                        "doc_id": d, "out_path": png, "views": view_list})
+                        "doc_id": d, "out_path": png, "views": view_list, "direction_labels": False})
                     if reply.get("ok") and os.path.isfile(png) and os.path.getsize(png):
                         return [Image(path=png), f"Solid context ({', '.join(view_list)}) — {caption}"]
                 except CoreError as exc:
@@ -1460,9 +1460,10 @@ def register_sketch3d_tools(mcp: FastMCP) -> None:
             png = _tmp(".png")
 
             r = cb.call("doc_render_contact_sheet", {
-                "doc_id": d, "out_path": png, "views": []})
+                "doc_id": d, "out_path": png, "views": [], "direction_labels": False})
             if not r.get("ok") or not os.path.exists(png):
-                r2 = cb.call("doc_render_png", {"doc_id": d, "out_path": png})
+                r2 = cb.call("doc_render_png", {"doc_id": d, "out_path": png,
+                                               "direction_labels": False})
                 if not r2.get("ok") or not os.path.exists(png):
                     return _dumps({
                         "ok": False,
