@@ -113,6 +113,7 @@ DEFAULT_PROXIMITY_MM = 2.0
 # Matching a hole on A to its counterpart on B: two holes are "the same hole across the
 # interface" when their axes are (near) collinear within this lateral tolerance.
 HOLE_MATCH_LATERAL_MM = 5.0
+AXIS_MATCH_ANGLE_DEG = 5.0
 
 V1_SCOPE_NOTE = (
     "interface_check v1 examines component pairs whose world bounding boxes are adjacent "
@@ -121,6 +122,9 @@ V1_SCOPE_NOTE = (
     "but sit far apart, and it will not invent a mate that the layout does not physically "
     "suggest. Hole-pattern matching pairs holes whose axes are near-collinear across the "
     "interface; a deliberately different pattern reads as unmatched holes, not a misalignment. "
+    "Automatic matches exclude estimated arcs below a half-turn (1 degree tolerance) and "
+    "axes more than 5 degrees apart. Unmatched holes outside the opposite bounding box "
+    "remain listed without a warning. Check partial features with explicit measurements. "
     "Coaxiality/contact-plane use the cylindrical/planar faces the geometry kernel reports; "
     "contact requires explicit faces or resolvable mate references, and otherwise is unverified. "
     "Different bore diameters are not a positional error; nominal fastener clearance does not "
@@ -241,6 +245,16 @@ def _cylinders_from_faces(round_faces: list[dict]) -> tuple[list[dict], list[dic
     return bores, bosses
 
 
+def _interface_cylinders(faces):
+    """Reject short blends as automatic matches, retaining split cylinders and D shafts."""
+    from services.mcp.recon_tools import _merge_split_cylinders
+
+    # Only filter inferred candidates. Explicit single-face lookups in assembly_check_tools
+    # can legitimately identify a small portion of a cylinder by its SID.
+    merged = _merge_split_cylinders(faces)
+    return _cylinders_from_faces([f for f in merged if f.get("sweep_deg", 360) >= 179.0])
+
+
 def _hole_ref(h: dict) -> str:
     """Plain-words reference for a cylinder (bore/boss) — the style the engine already uses."""
     c = h["centroid"]
@@ -251,7 +265,27 @@ def _hole_ref(h: dict) -> str:
 # ---------------------------------------------------------------------------
 # Per-interface checks
 # ---------------------------------------------------------------------------
-def _check_hole_pattern(a_holes, b_holes, pos_tol, dia_tol, findings, a_id, b_id, a_name, b_name):
+def _hole_reaches_box(hole, bbox):
+    """Conservatively test the bore axis against the other body's box padded by its radius."""
+    if not bbox:
+        return True
+    low, high = -math.inf, math.inf
+    for point, direction, lo, hi in zip(hole["centroid"], hole["axis"], bbox["min"], bbox["max"]):
+        lo -= hole["radius"]
+        hi += hole["radius"]
+        if abs(direction) < 1e-12:
+            if not lo <= point <= hi:
+                return False
+            continue
+        t0, t1 = (lo - point) / direction, (hi - point) / direction
+        low, high = max(low, min(t0, t1)), min(high, max(t0, t1))
+        if low > high:
+            return False
+    return True
+
+
+def _check_hole_pattern(a_holes, b_holes, pos_tol, dia_tol, findings, a, b):
+    a_id, b_id, a_name, b_name = a["id"], b["id"], a["name"], b["name"]
     matched, misaligned, unmatched_a = [], [], []
     used_b = set()
     for ha in a_holes:
@@ -260,7 +294,7 @@ def _check_hole_pattern(a_holes, b_holes, pos_tol, dia_tol, findings, a_id, b_id
         for j, hb in enumerate(b_holes):
             if j in used_b:
                 continue
-            if _axis_angle_deg(ha["axis"], hb["axis"]) > 5.0:
+            if _axis_angle_deg(ha["axis"], hb["axis"]) > AXIS_MATCH_ANGLE_DEG:
                 continue
             lat = _perp_distance_between_axes(ha["centroid"], ha["axis"], hb["centroid"], hb["axis"])
             if lat < best_lat:
@@ -298,14 +332,19 @@ def _check_hole_pattern(a_holes, b_holes, pos_tol, dia_tol, findings, a_id, b_id
                 "fix": rec["fix"],
             })
     unmatched_b = [hb for j, hb in enumerate(b_holes) if j not in used_b]
-    for ha in unmatched_a:
-        findings.append({
-            "severity": "warn", "component_a": a_id, "component_b": b_id,
-            "check": "hole_pattern", "feature": _hole_ref(ha), "error_mm": None,
-            "detail": f"{a_name} {_hole_ref(ha)} has no matching hole on {b_name} across the interface",
-            "fix": f"add the counterpart hole to {b_name} or confirm this hole is not a through-fastener",
-        })
-    status = "fail" if misaligned else ("skip" if not a_holes and not b_holes else "pass")
+    # A shared plate may carry many unrelated patterns. Keep the complete inventories
+    # below, but only ask about holes that can reach this particular counterpart.
+    for owner, other, holes in ((a, b, unmatched_a), (b, a, unmatched_b)):
+        for hole in holes:
+            if not _hole_reaches_box(hole, other["bbox"]):
+                continue
+            findings.append({
+                "severity": "warn", "component_a": a_id, "component_b": b_id,
+                "check": "hole_pattern", "feature": _hole_ref(hole), "error_mm": None,
+                "detail": f"{owner['name']} {_hole_ref(hole)} has no matching hole on {other['name']}",
+                "fix": f"confirm whether this hole needs a counterpart on {other['name']}",
+            })
+    status = "fail" if misaligned else ("pass" if matched else "skip")
     summary = (f"{len(matched)} aligned, {len(misaligned)} misaligned, "
                f"{len(unmatched_a)}+{len(unmatched_b)} unmatched")
     return {"status": status, "matched": matched, "misaligned": misaligned,
@@ -340,11 +379,14 @@ def _check_coaxiality(a_bosses, b_bores, b_bosses, a_bores, offset_tol, angle_to
                 # a boss can only seat into a bore of similar-or-larger radius
                 if bo["radius"] - br["radius"] > 0.5:
                     continue
+                # Perpendicular infinite lines can cross far outside either body.
+                angle = _axis_angle_deg(bo["axis"], br["axis"])
+                if angle > AXIS_MATCH_ANGLE_DEG:
+                    continue
                 off = _perp_distance_between_axes(bo["centroid"], bo["axis"],
                                                   br["centroid"], br["axis"])
                 if off < best_off:
-                    best, best_off, best_ang, best_j = br, off, \
-                        _axis_angle_deg(bo["axis"], br["axis"]), j
+                    best, best_off, best_ang, best_j = br, off, angle, j
             if best is None:
                 continue
             used.add(best_j)
@@ -668,7 +710,7 @@ def run_interface_check(
         def cylinders_for(meta):
             bid = meta["body_id"]
             if bid not in cyl_cache:
-                cyl_cache[bid] = _cylinders_from_faces(_round_faces_for_body(cb, d, bid))
+                cyl_cache[bid] = _interface_cylinders(_round_faces_for_body(cb, d, bid))
             return cyl_cache[bid]
 
         def planes_for(meta):
@@ -711,8 +753,7 @@ def run_interface_check(
             checks = {}
             # Hole-pattern registration is bore-to-bore across the interface.
             checks["hole_pattern"] = _check_hole_pattern(
-                a_bores, b_bores, pos_tol_mm, dia_tol_mm, all_findings,
-                a["id"], b["id"], a["name"], b["name"])
+                a_bores, b_bores, pos_tol_mm, dia_tol_mm, all_findings, a, b)
             # Coaxiality is boss/shaft-in-bore (A's boss into B's bore and vice-versa).
             checks["coaxiality"] = _check_coaxiality(
                 a_bosses, b_bores, b_bosses, a_bores, coax_offset_tol_mm, coax_angle_tol_deg,
@@ -790,6 +831,8 @@ def register_interface_check_tools(mcp: "FastMCP") -> None:
           * HOLE-PATTERN alignment — flags position deltas, separately records diameter differences
             and their nominal fastener clearance verdict, and lists unmatched holes.
           * COAXIALITY — mating bore/shaft axes: perpendicular offset (mm) + angular tilt (deg).
+            Automatic matches require roughly a half-turn of cylinder and axes within 5 degrees.
+            Use explicit measurements for smaller arcs or larger tilts.
           * CONTACT PLANE — explicit or mate-referenced faces: signed gap and parallelism.
             Without resolvable references the contact check is skipped, not passed.
           * FASTENER PASS-THROUGH — evaluates nominal straight-shank clearance for matched,

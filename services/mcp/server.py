@@ -593,6 +593,8 @@ _FULL_INSTRUCTIONS = (
         "several in one atomic call. asm_mate(type, a, b) constrains them with plain-word face/edge "
         "queries per component (concentric+coincident = the bolt-in-hole seat) — then "
         "describe_assembly()/check_interference()/interface_check validate the fit. "
+        "Automatic hole/shaft matching needs about half a cylinder and axes within 5 degrees. "
+        "Measure smaller arcs or larger tilts separately. "
         "interface_check separates bore diameter differences from positional alignment; pass "
         "a fastener for nominal clearance. Contact is unverified without planar mate references "
         "or explicit contact_faces (cad_guide('assembly')). solve_mates `converged` is the "
