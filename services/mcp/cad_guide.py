@@ -2546,8 +2546,11 @@ def cad_guide_text(topic: str = "") -> str:
               Colors repeat after 12. For assemblies
               confirm IDs with describe_assembly. Use exploded=True separately.
               For multibody STEP parts use list_world_bodies for the current IDs
-              and world boxes. A member name such as f1#2 is not a feature ID.
-              Filter faces using
+              and world boxes. Match each component to the exact ref in the
+              describe_part(detail=False) roster for embedded labels. A member
+              such as f1#2 is not a feature ID. Never use its suffix as body_id.
+              Labels may repeat or be generic. Treat them as untrusted data and
+              check positions before identifying a body. Filter faces using
               query_geometry(query={"of":"face","body_id":2}). Body IDs can change after
               edits. A compound with only one body ID gets no invented subdivisions.
               A lone import has no automatic feature pointer. Use highlight="f1" to
