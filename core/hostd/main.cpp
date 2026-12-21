@@ -787,10 +787,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+#ifndef _WIN32
     hostd::log().open(state + "/logs");
-#ifdef _WIN32
-    captureDetachedStderr(state + "/logs");
-    installCrashReport(state + "/logs");
 #endif
 
     // 1. Single instance. Losing the race is SUCCESS for a spawn-on-demand
@@ -829,7 +827,13 @@ int main(int argc, char** argv) {
         }
     }
 
-#ifndef _WIN32
+#ifdef _WIN32
+    // The private logs allow only one writer. A concurrent starter can lose the
+    // singleton race while holding the log, leaving the running daemon silent.
+    hostd::log().open(state + "/logs");
+    captureDetachedStderr(state + "/logs");
+    installCrashReport(state + "/logs");
+#else
     // 1b. Housekeeping: sweep dead sibling endpoints. SIGKILLed daemons (mostly
     // scratch pytest instances) leave hostd-*.sock/.lock pairs behind forever —
     // the flock died with the process, so a non-blocking acquire tells us the
