@@ -23,8 +23,9 @@ import tempfile
 import time
 
 if __package__:
-    from . import test_suites
+    from . import change_impact, test_suites
 else:
+    import change_impact
     import test_suites
 
 
@@ -72,6 +73,7 @@ class Selection:
     check: bool
     unmatched: list[str]
     suites: tuple[str, ...] = ()
+    scoped: tuple[str, ...] = ()
 
 
 def build_path(path: str) -> bool:
@@ -201,12 +203,15 @@ def imports_module(text: str, module: str, package: str,
         return True
     parent, _, name = module.rpartition('.')
     imported = analyze_test(text, package)[0] if imported is None else imported
-    return (parent, name) in imported or (parent, '*') in imported
+    return (parent, name) in imported or (parent, '*') in imported or any(
+        source == module for source, _ in imported)
 
 
-def python_selection(root: Path, changed: list[str]) -> tuple[set[str], set[str]]:
+def python_selection(root: Path, changed: list[str], since: str) -> tuple[set[str], set[str], list[str]]:
     selected: set[str] = set()
     matched: set[str] = set()
+    scoped: list[str] = []
+    manifest = None
     directories: dict[Path, list[Path]] = {}
     contents: dict[Path, tuple[str, set[tuple[str, str]], bool]] = {}
 
@@ -219,6 +224,11 @@ def python_selection(root: Path, changed: list[str]) -> tuple[set[str], set[str]
 
     for name in changed:
         path = Path(name)
+        for consumer in change_impact.input_tests(name):
+            if not (root / consumer).is_file():
+                raise ValueError(f'required test for {name} is missing: {consumer}')
+            selected.add(consumer)
+            matched.add(name)
         if path.suffix != '.py':
             continue
         if is_test(path) and test_contents(root / path)[2]:
@@ -229,6 +239,17 @@ def python_selection(root: Path, changed: list[str]) -> tuple[set[str], set[str]
             module = '.'.join(path.parent.parts)
         if not module:
             continue
+        impacts = ()
+        if name in change_impact.HINT_FUNCTIONS:
+            try:
+                before = git(root, 'cat-file', 'blob', '--', f'{since}:{name}')
+            except (OSError, subprocess.CalledProcessError):
+                pass  # No baseline, e.g. an untracked file. Keep every importer.
+            else:
+                impacts = change_impact.affected(name, before, (root / name).read_bytes())
+                if impacts:
+                    manifest = manifest or test_suites.load(root)
+                    scoped.append(name)
         if path.parent not in directories:
             candidates = set((root / path.parent).rglob('*.py'))
             # Subpackages often keep tests in their parent package or its tests/ dir.
@@ -240,19 +261,28 @@ def python_selection(root: Path, changed: list[str]) -> tuple[set[str], set[str]
                 test for test in candidates if not build_path(test.relative_to(root).as_posix())
                 and is_test(test.relative_to(root))
             ]
+        references = impacts or change_impact.references(name)
         for test in directories[path.parent]:
             relative = test.relative_to(root)
             text, imported, runnable = test_contents(test)
-            if runnable and imports_module(text, module, '.'.join(relative.parent.parts), imported):
-                selected.add(relative.as_posix())
-                matched.add(name)
+            if not runnable:
+                continue
+            if imports_module(text, module, '.'.join(relative.parent.parts), imported):
+                if impacts and not any(alias in {'*', '_doc'} for _, alias in imported):
+                    owner = test_suites.pytest_suite(relative.as_posix(), manifest)
+                    if not any(impact.includes(owner, text) for impact in impacts):
+                        continue
+            elif not any(impact.references.search(text) for impact in references):
+                continue  # No direct import or indirect use of the changed behavior.
+            selected.add(relative.as_posix())
+            matched.add(name)
         if len(path.parts) >= 3 and path.parts[:2] == ('services', 'mcp') and not is_test(path):
             freshness = 'services/mcp/test_mcp_freshness.py'
             if not (root / freshness).is_file():
                 raise ValueError(f'required MCP freshness test is missing: {freshness}')
             selected.add(freshness)
             matched.add(name)
-    return selected, matched
+    return selected, matched, scoped
 
 
 def compile_targets(root: Path, build_dir: str) -> tuple[dict[str, set[Path]], dict[str, set[str]]]:
@@ -295,6 +325,11 @@ def include_names(path: Path) -> set[str]:
 def associated_headers(root: Path, name: str) -> set[str]:
     source = root / name
     names = {source.name}
+    if source.suffix.lower() in {'.h', '.hh', '.hpp', '.hxx'}:
+        # Follow sibling re-exports (e.g. session.h exposes op_error.h).
+        names.update(header.name for header in source.parent.glob('*.h*')
+                     if header.suffix.lower() in {'.h', '.hh', '.hpp', '.hxx'}
+                     and source.name in include_names(header))
     if source.name.endswith('_internal.h'):
         # Tests include the public API. A private header shared by split
         # implementations should select the same tests as its consumers.
@@ -367,8 +402,9 @@ def python_runtime_tree(root: Path) -> str:
     raise ValueError('Python tests need a configured core Ninja tree for libchudware and chudware-hostd')
 
 
-def select(root: Path, changed: list[str], timings: dict[str, float] | None = None) -> Selection:
-    python_tests, matched = python_selection(root, changed)
+def select(root: Path, changed: list[str], timings: dict[str, float] | None = None,
+           since: str = 'HEAD') -> Selection:
+    python_tests, matched, scoped = python_selection(root, changed, since)
     native: list[NativeSelection] = []
     for area in ('core', 'host'):
         item, native_matched = native_selection(root, changed, area)
@@ -386,7 +422,7 @@ def select(root: Path, changed: list[str], timings: dict[str, float] | None = No
         runtime_builds.append(python_runtime_tree(root))
     check = any(p.startswith(('services/', 'host/')) for p in changed)
     unmatched = [p for p in changed if p not in matched and Path(p).suffix.lower() in CPP_SUFFIXES | {'.py'}]
-    return Selection(changed, ordered, native, runtime_builds, check, unmatched)
+    return Selection(changed, ordered, native, runtime_builds, check, unmatched, scoped=tuple(scoped))
 
 
 def select_suites(root: Path, manifest: test_suites.Manifest, suites: tuple[str, ...]) -> Selection:
@@ -570,17 +606,21 @@ def commands(selection: Selection) -> list[tuple[str, list[str], str | None]]:
             pattern = '^(' + '|'.join(re.escape(name) for name in native.tests) + ')$'
             result.append((f'{area} ctest', ['ctest', '--test-dir', ctest_dir(build_dir),
                                              '--output-on-failure', '--no-tests=error', '-R', pattern], None))
-    if selection.suites:
-        units: dict[str, list[str]] = {}
-        for path in selection.python_tests:
-            units.setdefault(test_suites.gate_unit(path), []).append(path)
-        for unit, files in units.items():
-            result.append((f'pytest {unit}', pytest_command(files), unit))
-    else:
-        # One file per invocation: loadfile pins a file to one worker, so xdist has
-        # nothing to spread here.
-        for path in selection.python_tests:
-            result.append((f'pytest {path}', pytest_command([path], fail_fast=True), path))
+    # Preserve the full gate's process boundaries. An unregistered local test
+    # can still run in isolation, and serial changes keep per-file timings.
+    units: dict[str, list[str]] = {}
+    grouped = selection.suites or (len(selection.python_tests) > 1 and parallel_jobs() > 1 and has_xdist())
+    for path in selection.python_tests:
+        try:
+            unit = test_suites.gate_unit(path) if grouped else path
+        except ValueError:
+            if selection.suites:
+                raise
+            unit = path
+        units.setdefault(unit, []).append(path)
+    for unit, files in units.items():
+        label = files[0] if not selection.suites and len(files) == 1 else unit
+        result.append((f'pytest {label}', pytest_command(files, fail_fast=not selection.suites), label))
     return result
 
 
@@ -708,6 +748,8 @@ def print_plan(selection: Selection, stages: list[tuple[str, list[str], str | No
             print(f'  {name}')
         if not selection.changed:
             print('  (none)')
+        if selection.scoped:
+            print('Matched only recovery hints or view helpers: ' + ', '.join(selection.scoped))
         print('Selected test suites:')
         found = False
         for item in selection.native:
@@ -791,7 +833,7 @@ def main(argv: list[str] | None = None) -> int:
             # A scoped green run must not hide other still-dirty files from the next default run.
             pending = default_files(ROOT, started_ns) - set(changed) if args.files is not None or args.since else set()
             timings = load_timings(ROOT)
-            selection = select(ROOT, changed, timings)
+            selection = select(ROOT, changed, timings, args.since or 'HEAD')
         stages = commands(selection)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f'test_lite: {exc}', file=sys.stderr)
@@ -835,9 +877,14 @@ def main(argv: list[str] | None = None) -> int:
         # Standalone CTest otherwise runs serially. Allow one process per
         # four CPUs for the threaded native tests. Testbox sets its own limit.
         env.setdefault('CTEST_PARALLEL_LEVEL', str(max(1, parallel_jobs() // 4)))
-        env.setdefault('OMP_NUM_THREADS', '4')
         env.setdefault('OPENBLAS_NUM_THREADS', '1')
         env.setdefault('MKL_NUM_THREADS', '1')
+        # xdist already schedules a process per job. Letting each embedded
+        # solver claim the machine again stalls the other workers.
+        worker_env = env.copy()
+        worker_env.setdefault('CHUDWARE_SIM_THREADS', '1')
+        worker_env.setdefault('OMP_NUM_THREADS', '1')
+        env.setdefault('OMP_NUM_THREADS', '4')
         build_env = ninja_environment(env) if any(cmd[0] == 'ninja' for _, cmd, _ in stages) else env
         for label, command, test in stages:
             remaining = None if selection.suites else args.budget - (time.monotonic() - started)
@@ -867,12 +914,15 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             print(f'Running {label}...', flush=True)
             command_env = build_env if command[0] == 'ninja' else env
+            if test is not None and '-n' in command:
+                command_env = worker_env
             result, elapsed, output = run_command(command, ROOT, command_env, remaining, test is not None)
             records.append((label, result, elapsed, ''))
             if result not in {'PASS', 'NO TESTS'}:
                 failed = True
                 print(f'--- {label}: {result} ---\n{output}', flush=True)
-            elif not selection.suites and test is not None and result == 'PASS':
+            elif not selection.suites and test in selection.python_tests and result == 'PASS':
+                # A batch wall time is not a measurement of any single file.
                 timings[test] = elapsed
     print('\nSuite                                      Result       Seconds')
     for label, result, elapsed, reason in records:

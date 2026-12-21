@@ -52,6 +52,8 @@ manufacturing, twin, and print layers require C++20. CUDA is an optional LBM bac
 (`CHUDWARE_WITH_CUDA`, default OFF). Windows specifics are in
 [docs/reference/BUILD_WINDOWS.md](../docs/reference/BUILD_WINDOWS.md).
 
+### Fast rebuilds
+
 For faster native rebuilds, install ccache once and keep the same build directory name
 in each worktree. For example, use `core/build-occt-linux` in both Linux checkouts.
 CMake detects ccache on the compiler path or as a separate launcher. The cache is local
@@ -63,6 +65,38 @@ With Ninja and CMake 4.2 or later, the largest native sources share a job pool s
 available memory at configure time. Other sources can use the remaining build slots.
 Set `CMAKE_BUILD_PARALLEL_LEVEL` to bound the overall concurrency of `cmake --build`
 on a busy machine.
+
+From the root of a fresh Linux worktree with the prerequisites above, configure
+the OCCT tree once. This keeps Release optimization (`-O3` with GCC). Use a lower
+job count if another build is active or available RAM is tight.
+
+```bash
+export CMAKE_BUILD_PARALLEL_LEVEL=6
+cmake -S core -B core/build-occt-linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCHUDWARE_WITH_OCCT=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+./build.sh daemon
+ccache -s
+```
+
+Reuse that tree for subsequent edits. Pick the smallest command for the change.
+
+| Change | Command |
+|---|---|
+| Engine or hostd, including staging the library for the GUI | `./build.sh daemon` |
+| GUI only, with the CEF SDK provisioned | `./build.sh app` |
+| Engine and GUI | `./build.sh all` |
+| Document tests | `cmake --build core/build-occt-linux --target test_document` then `ctest --test-dir core/build-occt-linux -R '^document$' --no-tests=error --output-on-failure` |
+| Uncommitted changes, including Python | `scripts/testbox.py --jobs 4` |
+| A merged batch | `scripts/testbox.py --jobs 4 --since <last-tested-commit>` |
+
+For a single session implementation change, edit the relevant `core/doc/session_*.cpp`
+file. Keep implementation details out of public headers. Consumers that only
+need `OpError` can include `doc/op_error.h` directly. Avoid deleting the build
+tree or clearing the cache between edits. Compare `ccache -s` before and after a
+build. If reuse is poor, check the compiler, build flags, relative build paths
+and any inherited `CCACHE_BASEDIR` pointing at another checkout. Each machine
+has its own cache. See [Windows builds](../docs/reference/BUILD_WINDOWS.md)
+for the Windows presets.
 
 For browser work, start with [web/README.md](../web/README.md). The Compose path builds
 the browser bundle, native engine and non-AI Python workers without the optional
@@ -125,6 +159,19 @@ scripts/testbox.py --dry-run
 scripts/testbox.py
 scripts/testbox.py --gate
 ```
+
+Add `--dry-run` to inspect the plan. For a committed change, use `--since HEAD^`
+or the last tested commit so the selector can compare actual source revisions.
+Changed tests and direct dependencies stay selected. For edits confined to
+document recovery text or specific rendering helpers, the selector checks
+affected suites and references. A missing baseline or broader edit keeps all
+matched importers. Parallel runs group Python files using the same boundaries
+as the gate. Use `--jobs 1` for per-file isolation and timing.
+
+Review the unmatched paths in the plan and add the relevant `--suite` run
+when needed. A timeout leaves the run incomplete. For large batches, use
+`--budget 1500` (seconds). Before tagging, verify the same commit with the
+[release checks](../docs/reference/RELEASING.md).
 
 The default run selects tests from changes and has a 300-second budget; `--files`,
 `--since` and `--budget` refine it. Named suites cover core and host CTest tests

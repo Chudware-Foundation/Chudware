@@ -47,6 +47,10 @@ Subsystem `AGENTS.md` files exist under `services/agent/`, `services/mcp/`,
 
 ## Build and test
 
+Start with the [fast rebuild guide](.github/CONTRIBUTING.md#fast-rebuilds).
+Keep the same relative Ninja tree in each worktree, reuse the machine's ccache,
+and run `scripts/testbox.py --dry-run` to inspect the selected tests before a batch.
+
 ```bash
 PYTHON=python3.14 scripts/provision_venv.sh pytest              # .venv-mcp (extra args go to pip)
 cmake -S core -B core/build-occt-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON
