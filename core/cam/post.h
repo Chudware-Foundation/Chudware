@@ -36,8 +36,12 @@ struct PostConfig {
     std::string comment_open = "(";
     std::string comment_close = ")";
     bool comments_allowed = true;
+    std::string first_line;         // raw line the controller requires first, before %/O (FireControl version tag)
     std::string program_begin;      // raw lines emitted at the very top (after %/O)
     std::string program_end;        // raw lines before M30/%
+    // raw line after the program end; "{max_feed}" becomes the fastest feed (FireControl "(PS{max_feed})")
+    std::string program_trailer;
+    int max_line = 0;               // longest block the controller accepts (GRBL 80); 0 = no limit
     std::string units_metric = "G21";
     std::string units_imperial = "G20";
     std::string abs_mode = "G90";
@@ -120,6 +124,12 @@ struct PostConfig {
     std::string mark_off;               // marking tool off; "" = torch_off
     std::string material_select;        // e.g. "M190": emitted with P<op extra.plasma_material>
     std::string material_wait;          // block after material_select, e.g. "M66 P3 L3 Q1"
+    // Torch height control and initial height sensing (plasma with head_z). ihs lines run
+    // before each pierce; "{top}" becomes the plate top in program Z. thc_on follows the
+    // move to cut height, thc_off precedes torch_off.
+    std::string ihs;
+    std::string thc_on;
+    std::string thc_off;
 
     // number formats
     NumFmt xyz{3, true, true, false};
@@ -164,9 +174,23 @@ struct PostConfig {
 };
 
 // The dialect registry: builtin presets + lookups.
-const PostConfig& post_dialect(const std::string& id);  // throws if unknown
+const PostConfig& post_dialect(const std::string& id);  // unknown ids fall back to grbl
+bool post_dialect_known(const std::string& id);
 std::vector<std::string> post_dialect_ids();
 json post_dialects_json();   // [{id,name,description,kinds:[...]}] for the GUI/MCP
+
+// Whether a machine can be posted with a dialect. `errors` refuse the post (a lathe dialect on a
+// mill, a plasma dialect on a router, an unknown dialect); `warnings` name what the dialect cannot
+// output for this machine (rotary axes, mist coolant, torch height control).
+struct PostFit {
+    std::vector<std::string> errors;
+    std::vector<std::string> warnings;
+    bool ok() const { return errors.empty(); }
+};
+PostFit post_fit(const Machine&, const std::string& dialect_id, const json& overrides = json::object());
+// Apply PostConfig field overrides (the keys of PostConfig::to_json); unknown keys are listed in
+// `unknown` when given.
+void apply_post_overrides(PostConfig&, const json& overrides, std::vector<std::string>* unknown = nullptr);
 
 // Options influencing a post run (overridable from the Job).
 struct PostOptions {

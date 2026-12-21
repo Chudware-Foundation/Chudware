@@ -18,6 +18,7 @@
 #include <sstream>
 
 #include "cam/feeds.h"
+#include "cam/post.h"
 #include "cam/session.h"
 #include "miniz.h"
 #include "util/stable_hash.h"
@@ -206,7 +207,12 @@ struct Entry {
     std::string origin;  // builtin | starter | user
 };
 
+void canonical_machine_keys(json& e);
+json inherit_machine(const json& parent, const json& child);
+
 // The merged view of one kind: builtin machines, then starter, then user (by id, user wins).
+// Starter machines may name a `based_on` profile listed before them and carry only what
+// differs; they are read with the parent's fields filled in. (User profiles are stored whole.)
 std::vector<Entry> merged(const std::string& kind, json* warnings) {
     std::vector<Entry> out;
     auto upsert = [&](const json& rec, const char* origin) {
@@ -220,7 +226,18 @@ std::vector<Entry> merged(const std::string& kind, json* warnings) {
         for (const auto& r : arr(builtin, "machines")) upsert(r, "builtin");
     }
     const json starter = load_layer(starter_path(), false, warnings);
-    for (const auto& r : arr(starter, kind.c_str())) upsert(r, "starter");
+    for (const auto& r : arr(starter, kind.c_str())) {
+        const std::string parent = str(r, "based_on");
+        const Entry* base = nullptr;
+        if (kind == "machines" && !parent.empty())
+            for (const auto& e : out)
+                if (str(e.rec, "id") == parent) base = &e;
+        if (!base) { upsert(r, "starter"); continue; }
+        json p = base->rec, c = r;
+        canonical_machine_keys(p);
+        canonical_machine_keys(c);
+        upsert(inherit_machine(p, c), "starter");
+    }
     const json user = load_layer(user_path(), false, warnings);
     for (const auto& r : arr(user, kind.c_str())) upsert(r, "user");
     return out;
@@ -300,10 +317,15 @@ json normalize_tool_json(const json& tj) {
 }
 // Validate and canonicalize one entry in place. `check_refs` also requires holder_id/tool_id to
 // name stored library entries (off for format readers, whose references are batch-local).
-void normalize(const std::string& kind, json& e, bool check_refs = true) {
+void normalize_machine(json& e, bool check_refs, json* warnings);
+void normalize(const std::string& kind, json& e, bool check_refs = true, json* warnings = nullptr) {
     if (!e.is_object()) throw OpError("invalid_entry", "library entry must be a JSON object");
     require_id(e);
     e.erase("origin");
+    if (kind == "machines") {
+        normalize_machine(e, check_refs, warnings);
+        return;
+    }
     e.erase("kind");
     if (kind == "tools") {
         e["tool"] = normalize_tool_json(e.value("tool", json()));
@@ -339,13 +361,149 @@ void normalize(const std::string& kind, json& e, bool check_refs = true) {
         if (!tt.empty() && !strict_tool_type(tt))
             throw OpError("invalid_entry", "unknown tool_type '" + tt + "'; use one of: " + tool_type_list());
         e["cutting_data"] = normalize_cutting_data(e.value("cutting_data", json()));
-    } else {
-        const std::string k = str(e, "kind", "mill3");
-        if (!strict_machine_kind(k))
-            throw OpError("invalid_entry", "unknown machine kind '" + k + "'", json{{"kind", k}});
-        if (str(e, "label").empty()) e["label"] = e["name"];
-        e = machine_record_json(machine_record_from_json(e));
     }
+}
+
+// ─────────────────────────────────────────────────────── machine profiles ──
+// The record's own field names for the Machine wire keys a caller may use instead.
+void canonical_machine_keys(json& e) {
+    static const std::pair<const char*, const char*> kAlias[] = {
+        {"travel", "travel_mm"}, {"rapid_xy", "rapid_xy_mm_min"}, {"rapid_z", "rapid_z_mm_min"},
+        {"max_feed", "max_feed_mm_min"}, {"accel", "accel_mm_s2"}};
+    for (const auto& [wire, rec] : kAlias)
+        if (e.contains(wire)) {
+            if (!e.contains(rec)) e[rec] = e[wire];
+            e.erase(wire);
+        }
+}
+
+// A copy of `parent` with the child's fields over it: heads merge by id, kinematics and
+// post_overrides merge field by field, everything else the child names replaces the parent's.
+json inherit_machine(const json& parent, const json& child) {
+    json out = parent;
+    for (const char* k : {"origin", "verified", "sources", "default_head"}) out.erase(k);
+    for (auto it = child.begin(); it != child.end(); ++it) {
+        const std::string& k = it.key();
+        if (k == "heads" && it->is_array() && out.contains("heads") && out["heads"].is_array()) {
+            for (const auto& h : *it) {
+                bool replaced = false;
+                for (auto& ph : out["heads"])
+                    if (str(ph, "id") == str(h, "id")) { ph = h; replaced = true; }
+                if (!replaced) out["heads"].push_back(h);
+            }
+        } else if ((k == "kinematics" || k == "post_overrides") && it->is_object() &&
+                   out.contains(k) && out[k].is_object()) {
+            out[k].merge_patch(*it);
+        } else {
+            out[k] = *it;
+        }
+    }
+    if (!child.contains("default_head") && parent.contains("default_head")) out["default_head"] = parent["default_head"];
+    return out;
+}
+
+void check_machine(const MachineRecord& r, const std::string& what) {
+    const Machine& m = r.machine;
+    const bool lathe = m.kind == MachineKind::Lathe;
+    if (!(m.travel.x > 0) || !(m.travel.z > 0) || (!lathe && !(m.travel.y > 0)) || m.travel.y < 0)
+        throw OpError("invalid_entry", what + "travel must be > 0 mm on every axis (a lathe may leave Y at 0)",
+                      json{{"travel_mm", json::array({m.travel.x, m.travel.y, m.travel.z})}});
+    if (m.min_rpm < 0 || m.max_rpm < m.min_rpm)
+        throw OpError("invalid_entry", what + "spindle range needs 0 <= min_rpm <= max_rpm",
+                      json{{"min_rpm", m.min_rpm}, {"max_rpm", m.max_rpm}});
+    if (!(m.max_feed > 0) || !(m.rapid_xy > 0) || !(m.rapid_z > 0))
+        throw OpError("invalid_entry", what + "max_feed and the rapid rates must be > 0 mm/min");
+    for (const auto& d : m.speed_dial)
+        if (!(d.second > 0)) throw OpError("invalid_entry", what + "speed_dial rpm values must be > 0");
+    for (const RotaryAxis* a : {&m.kinematics.primary, &m.kinematics.secondary})
+        if (!a->letter.empty() && !a->continuous && a->min_deg >= a->max_deg)
+            throw OpError("invalid_entry", what + "rotary " + a->letter + " needs min_deg < max_deg");
+}
+
+// Validate a machine profile, resolve `based_on`, and check that the post can drive the machine
+// with every toolhead it carries. Fit warnings (rotaries the post cannot output, …) are collected.
+void normalize_machine(json& e, bool check_refs, json* warnings) {
+    // The record's own machine kind may come back as `machine_kind` (cam_library_get names the
+    // entry kind `kind`); `kind: "machine"` is the entry kind, not a machine kind.
+    std::string mk = str(e, "machine_kind");
+    const std::string ek = str(e, "kind");
+    if (mk.empty() && ek != "machine" && ek != "machines") mk = ek;
+    e.erase("machine_kind");
+    e.erase("kind");
+    for (const char* k : {"machine", "head", "fit", "summary"}) e.erase(k);  // cam_library_get extras
+    canonical_machine_keys(e);
+    if (str(e, "label").empty() || (e.contains("name") && !e.contains("label"))) e["label"] = e["name"];
+    if (!mk.empty()) e["kind"] = mk;
+    const std::string parent_id = str(e, "based_on");
+    if (!parent_id.empty() && parent_id != str(e, "id")) {
+        const auto all = merged("machines", nullptr);
+        const Entry* parent = find_entry(all, parent_id);
+        if (!parent) {
+            if (check_refs)
+                throw OpError("invalid_entry", "based_on '" + parent_id + "' is not a machine in the library",
+                              json{{"based_on", parent_id}});
+        } else {
+            json base = parent->rec;
+            canonical_machine_keys(base);
+            e = inherit_machine(base, e);
+        }
+    }
+    const std::string k = str(e, "kind", "mill3");
+    if (!strict_machine_kind(k))
+        throw OpError("invalid_entry", "unknown machine kind '" + k + "'", json{{"kind", k}});
+    if (e.contains("post_overrides") && !e["post_overrides"].is_object())
+        throw OpError("invalid_entry", "post_overrides must be an object of post settings (cam_post_dialects)");
+    const std::string name = str(e, "name");
+    MachineRecord rec = machine_record_from_json(e);
+    check_machine(rec, "");
+    // heads
+    std::set<std::string> ids;
+    json heads = json::array();
+    for (const auto& h : arr(e, "heads")) {
+        if (!h.is_object()) throw OpError("invalid_entry", "each toolhead must be an object {id, label, type, ...}");
+        json hh = h;
+        std::string hid = str(hh, "id");
+        if (hid.empty()) hid = slug(str(hh, "label"));
+        if (!valid_id(hid)) throw OpError("invalid_entry", "toolhead needs an id or a label", json{{"head", h}});
+        if (!ids.insert(hid).second)
+            throw OpError("invalid_entry", "toolhead id '" + hid + "' is used twice", json{{"id", hid}});
+        hh["id"] = hid;
+        if (str(hh, "label").empty()) hh["label"] = hid;
+        const std::string type = str(hh, "type", "spindle");
+        if (!valid_head_type(type))
+            throw OpError("invalid_entry", "toolhead '" + hid + "' type '" + type +
+                          "' is unknown; use spindle | router | laser | plasma | waterjet", json{{"type", type}});
+        hh["type"] = type;
+        canonical_machine_keys(hh);
+        heads.push_back(hh);
+    }
+    rec.heads = heads;
+    if (!rec.default_head.empty() && !ids.count(rec.default_head))
+        throw OpError("invalid_entry", "default_head '" + rec.default_head + "' is not one of the toolheads",
+                      json{{"default_head", rec.default_head}});
+    // every configuration (no head, or each head) must be postable
+    std::vector<std::string> configs;
+    if (heads.empty()) configs.push_back("");
+    for (const auto& h : heads) configs.push_back(str(h, "id"));
+    for (const std::string& hid : configs) {
+        const MachineRecord fitted = machine_record_with_head(rec, hid);
+        const std::string what = hid.empty() ? "" : "toolhead '" + hid + "': ";
+        if (!hid.empty()) check_machine(fitted, what);
+        std::vector<std::string> unknown;
+        PostConfig probe = post_dialect("grbl");
+        apply_post_overrides(probe, fitted.post_overrides, &unknown);
+        if (!unknown.empty())
+            throw OpError("invalid_entry", what + "post_overrides key '" + unknown.front() +
+                          "' is not a post setting (cam_post_dialects lists the dialects' settings)");
+        const PostFit fit = post_fit(fitted.machine, fitted.post_dialect, fitted.post_overrides);
+        if (!fit.ok())
+            throw OpError("invalid_entry", what + fit.errors.front(),
+                          json{{"post_dialect", fitted.post_dialect}, {"kind", to_string(fitted.machine.kind)}});
+        if (warnings)
+            for (const std::string& w : fit.warnings) warnings->push_back(what + w);
+    }
+    e = machine_record_json(rec);
+    e["name"] = name.empty() ? rec.label : name;
 }
 
 // ─────────────────────────────────────────────────────────────── summaries ──
@@ -374,6 +532,12 @@ json summary(const std::string& kind, const Entry& en) {
     } else {
         s["machine_kind"] = str(r, "kind");
         s["post_dialect"] = str(r, "post_dialect");
+        s["verified"] = r.value("verified", false);
+        if (!str(r, "based_on").empty()) s["based_on"] = str(r, "based_on");
+        json heads = json::array();
+        for (const auto& h : arr(r, "heads"))
+            heads.push_back(json{{"id", str(h, "id")}, {"label", str(h, "label")}, {"type", str(h, "type")}});
+        if (!heads.empty()) s["heads"] = heads;
     }
     if (r.contains("tags") && r["tags"].is_array()) s["tags"] = r["tags"];
     return s;
@@ -1046,11 +1210,30 @@ json cam_library_search(const json& params) {
                 {"warnings", warnings}};
 }
 
+// A library machine with a toolhead fitted, or OpError for an unknown head.
+MachineRecord fitted_machine(const Entry& e, const std::string& head) {
+    try {
+        return machine_record_with_head(machine_record_from_json(e.rec), head);
+    } catch (const std::invalid_argument& ex) {
+        throw OpError("invalid_params", ex.what(), json{{"head", head}});
+    }
+}
+
 json cam_library_get(const json& params) {
     const std::string kind = plural_kind(str(params, "kind", "tool"));
     Entry e = must_entry(kind, str(params, "id"));
     json r = e.rec;
     r["origin"] = e.origin;
+    if (kind == "machines") {
+        // the profile as a job uses it: the record kind, and the Machine with a head fitted
+        r["machine_kind"] = str(e.rec, "kind", "mill3");
+        const MachineRecord rec = fitted_machine(e, str(params, "head"));
+        r["head"] = rec.default_head;
+        r["machine"] = rec.machine.to_json();
+        r["post_dialect"] = rec.post_dialect;
+        if (!rec.post_overrides.empty()) r["post_overrides"] = rec.post_overrides;
+        r["fit"] = post_fit(rec.machine, rec.post_dialect, rec.post_overrides).warnings;
+    }
     r["kind"] = singular(kind);
     return r;
 }
@@ -1058,7 +1241,8 @@ json cam_library_get(const json& params) {
 json cam_library_save(const json& params) {
     const std::string kind = plural_kind(str(params, "kind", "tool"));
     json entry = params.value("entry", json::object());
-    normalize(kind, entry);
+    json warnings = json::array();
+    normalize(kind, entry, true, &warnings);
     const std::string id = str(entry, "id");
     std::lock_guard<std::mutex> lk(g_lib_mtx);
     json doc = load_layer(user_path(), /*strict=*/true, nullptr);
@@ -1074,7 +1258,7 @@ json cam_library_save(const json& params) {
     if (!replaced) doc[kind].push_back(entry);
     write_user(doc);
     return json{{"id", id}, {"kind", singular(kind)}, {"origin", "user"}, {"replaced", replaced},
-                {"path", user_path().u8string()}, {"entry", entry}};
+                {"path", user_path().u8string()}, {"entry", entry}, {"warnings", warnings}};
 }
 
 json cam_library_delete(const json& params) {
@@ -1394,13 +1578,22 @@ json cam_library_apply(const json& params) {
         Entry m = must_entry(kind, id);
         const Setup* su = pick_setup(job, str(params, "setup_id"));
         if (!su) throw OpError("invalid_op", "the job has no setup to put the machine on");
-        MachineRecord rec = machine_record_from_json(m.rec);
+        const MachineRecord rec = fitted_machine(m, str(params, "head"));
         ops.push_back(json{{"op", "set_machine"}, {"setup_id", su->id}, {"machine", rec.machine.to_json()}});
         if (params.value("set_post", true) && !rec.post_dialect.empty())
-            ops.push_back(json{{"op", "set_post"}, {"post", rec.post_dialect}});
+            ops.push_back(json{{"op", "set_post"}, {"post", rec.post_dialect},
+                               {"post_options", json{{"overrides", rec.post_overrides}}}});
         result["setup_id"] = su->id;
         result["post_dialect"] = rec.post_dialect;
+        if (!rec.default_head.empty()) result["head"] = rec.default_head;
+        json fit = json::array();
+        for (const std::string& w : post_fit(rec.machine, rec.post_dialect, rec.post_overrides).warnings)
+            fit.push_back(w);
+        result["warnings"] = fit;
         notes.push_back("setup " + su->id + " machine set to " + rec.label);
+        if (!rec.verified)
+            notes.push_back("the profile's limits are starting values: measure your machine's travel, "
+                            "speeds and clearance, then save it with verified: true");
     } else {
         Entry tpl = must_entry(kind, id);
         const json& r = tpl.rec;

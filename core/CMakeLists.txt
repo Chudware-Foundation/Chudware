@@ -694,7 +694,8 @@ add_test(NAME spice_sweep COMMAND test_spice_sweep)
 # chudware_cam (which pulls in Clipper2 + miniz). Grows with each CAM wave.
 add_executable(test_cam
   tests/test_cam.cpp
-  tests/test_cam_library.cpp)
+  tests/test_cam_library.cpp
+  tests/test_cam_machines.cpp)
 target_link_libraries(test_cam PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

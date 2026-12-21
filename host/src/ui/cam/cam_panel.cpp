@@ -99,6 +99,27 @@ struct CamUI {
     std::string loadedSetupId;
     std::string loadedOpId;
     int loadedOpRevision = -1;
+
+    // Machine inspector (Job Setup / setup rows): library machine, toolhead, editable copy.
+    struct MachineChoice {
+        std::string id, name, post;
+        bool verified = false;
+        std::vector<std::pair<std::string, std::string>> heads;   // id, label
+    };
+    std::vector<MachineChoice> machines;
+    bool machinesInflight = false;
+    double machinesNextTry = 0.0;
+    int machineIdx = -1;
+    int headIdx = 0;                   // 0 = the profile's default toolhead
+    std::string detailId;              // library machine the edit buffers hold
+    bool detailInflight = false;
+    char mName[64] = "";
+    float mTravel[3] = {0.0f, 0.0f, 0.0f};
+    float mMinRpm = 0.0f, mMaxRpm = 0.0f, mFeed = 0.0f, mRapidXY = 0.0f, mRapidZ = 0.0f;
+    int mPostIdx = -1;
+    std::string machineNote;
+    std::string wantMachine, wantHead;  // shot-only selection, resolved when the list arrives
+    bool openCustomize = false;
 };
 CamUI g;
 
@@ -1258,6 +1279,12 @@ void camDebugSetPlayhead(float frac) {
     g.playT = total * frac;
 }
 
+void camDebugShowMachine(const std::string& id, const std::string& head) {
+    g.selKind = 2;
+    g.wantMachine = id;
+    g.wantHead = head;
+    g.openCustomize = true;
+}
 
 // Adopt a core-created CAM job without retaining source or derived state from the old job.
 void camLoadJob(AppState& st, const std::string& docId) {
@@ -1620,6 +1647,238 @@ void drawSelectedOperationInspector(AppState& st) {
     if (busy) ImGui::EndDisabled();
 }
 
+// Async and cooldown-guarded like refreshDialects; `force` reloads after a save.
+void refreshMachines(AppState& st, bool force = false, const std::string& select = {}) {
+    if (!force && (!g.machines.empty() || ImGui::GetTime() < g.machinesNextTry)) return;
+    if (g.machinesInflight) return;
+    g.machinesInflight = true;
+    st.rpc.call("cam_library_list", {{"kind", "machine"}}, [select](const core::RpcResult& r) {
+        g.machinesInflight = false;
+        if (!r.ok || !r.result.contains("machines") || !r.result["machines"].is_array()) {
+            g.machinesNextTry = ImGui::GetTime() + 10.0;
+            return;
+        }
+        const std::string keep = !select.empty() ? select
+            : (g.machineIdx >= 0 && g.machineIdx < (int)g.machines.size())
+                ? g.machines[g.machineIdx].id : std::string();
+        g.machines.clear();
+        g.machineIdx = -1;
+        for (const auto& m : r.result["machines"]) {
+            CamUI::MachineChoice c;
+            c.id = m.value("id", std::string());
+            c.name = m.value("name", c.id);
+            c.post = m.value("post_dialect", std::string());
+            c.verified = m.value("verified", false);
+            if (m.contains("heads") && m["heads"].is_array())
+                for (const auto& h : m["heads"])
+                    c.heads.emplace_back(h.value("id", std::string()),
+                                         h.value("label", h.value("id", std::string())));
+            if (c.id.empty()) continue;
+            const std::string want = g.wantMachine.empty() ? keep : g.wantMachine;
+            if (c.id == want) {
+                g.machineIdx = (int)g.machines.size();
+                for (int h = 0; h < (int)c.heads.size(); ++h)
+                    if (c.heads[h].first == g.wantHead) g.headIdx = h + 1;
+            }
+            g.machines.push_back(std::move(c));
+        }
+        g.wantMachine.clear();
+        if (g.machines.empty()) g.machinesNextTry = ImGui::GetTime() + 10.0;
+        if (!select.empty()) g.detailId.clear();   // reload the saved machine's fields
+    });
+}
+
+// Fill the edit buffers from the library entry's own (head-less) fields.
+void loadMachineDetail(AppState& st) {
+    if (g.machineIdx < 0 || g.machineIdx >= (int)g.machines.size() || g.detailInflight) return;
+    const std::string id = g.machines[g.machineIdx].id;
+    if (g.detailId == id) return;
+    g.detailInflight = true;
+    st.rpc.call("cam_library_get", {{"kind", "machine"}, {"id", id}},
+                [id](const core::RpcResult& r) {
+        g.detailInflight = false;
+        g.detailId = id;
+        if (!r.ok) {
+            g.machineNote = "cam_library_get: " + (r.err.empty() ? std::string("failed") : r.err);
+            return;
+        }
+        const auto& e = r.result;
+        auto f = [&](const char* key) { return e.contains(key) && e[key].is_number()
+                                                   ? (float)e[key].get<double>() : 0.0f; };
+        if (e.contains("travel_mm") && e["travel_mm"].is_array() && e["travel_mm"].size() == 3)
+            for (int i = 0; i < 3; ++i) g.mTravel[i] = (float)e["travel_mm"][i].get<double>();
+        g.mMinRpm = f("min_rpm");
+        g.mMaxRpm = f("max_rpm");
+        g.mFeed = f("max_feed_mm_min");
+        g.mRapidXY = f("rapid_xy_mm_min");
+        g.mRapidZ = f("rapid_z_mm_min");
+        const std::string post = e.value("post_dialect", std::string());
+        g.mPostIdx = -1;
+        for (int i = 0; i < (int)g.dialects.size(); ++i)
+            if (g.dialects[i] == post) g.mPostIdx = i;
+        const std::string mine = "My " + e.value("name", e.value("label", id));
+        std::snprintf(g.mName, sizeof(g.mName), "%s", mine.c_str());
+        g.machineNote.clear();
+    });
+}
+
+std::string machineTargetSetup() {
+    const auto& setups = g.mirror.setups();
+    if (setups.empty()) return {};
+    return setups[std::clamp(g.selSetup, 0, (int)setups.size() - 1)].id;
+}
+
+// Put library machine `id` (with the chosen toolhead) on the target setup and set the post.
+void applyMachine(AppState& st, const std::string& id, const std::string& head) {
+    nlohmann::json params{{"doc_id", g.docId}, {"kind", "machine"}, {"id", id},
+                          {"setup_id", machineTargetSetup()}};
+    if (!head.empty()) params["head"] = head;
+    nlohmann::json r, tree;
+    if (!camCall(st, "cam_library_apply", params, r)) return;
+    if (camCall(st, "cam_tree", {{"doc_id", g.docId}}, tree)) loadTree(tree);
+    g.status = "machine set — regenerate required";
+    std::string note;
+    if (r.contains("warnings") && r["warnings"].is_array())
+        for (const auto& w : r["warnings"]) if (w.is_string()) note += w.get<std::string>() + "\n";
+    g.machineNote = note;
+}
+
+void drawMachineInspector(AppState& st) {
+    if (g.selKind != 2 && g.selKind != 4) return;
+    refreshMachines(st);
+    fmSectionDivider("Machine");
+    if (g.docId.empty() || g.mirror.setups().empty()) {
+        ImGui::TextDisabled("Add a setup first: Extract Part creates one.");
+        return;
+    }
+    if (g.machines.empty()) {
+        ImGui::TextDisabled(g.machinesInflight ? "loading machines…" : "no machine library");
+        return;
+    }
+    const std::string current = g.mirror.setups()[std::clamp(
+        g.selSetup, 0, (int)g.mirror.setups().size() - 1)].machine;
+    ImGui::TextDisabled("Setup machine: %s  |  post: %s",
+                        current.empty() ? "mill" : current.c_str(), g.mirror.post().c_str());
+
+    const auto* sel = (g.machineIdx >= 0 && g.machineIdx < (int)g.machines.size())
+                          ? &g.machines[g.machineIdx] : nullptr;
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##cam_machine", sel ? sel->name.c_str() : "Choose a machine…")) {
+        for (int i = 0; i < (int)g.machines.size(); ++i) {
+            const bool chosen = (i == g.machineIdx);
+            if (ImGui::Selectable(g.machines[i].name.c_str(), chosen)) {
+                g.machineIdx = i;
+                g.headIdx = 0;
+            }
+            if (chosen) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    sel = (g.machineIdx >= 0 && g.machineIdx < (int)g.machines.size())
+              ? &g.machines[g.machineIdx] : nullptr;
+    if (!sel) return;
+    loadMachineDetail(st);
+
+    std::string head;
+    if (!sel->heads.empty()) {
+        g.headIdx = std::clamp(g.headIdx, 0, (int)sel->heads.size());
+        const char* preview = g.headIdx == 0 ? "Default toolhead"
+                                             : sel->heads[g.headIdx - 1].second.c_str();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##cam_head", preview)) {
+            if (ImGui::Selectable("Default toolhead", g.headIdx == 0)) g.headIdx = 0;
+            for (int i = 0; i < (int)sel->heads.size(); ++i)
+                if (ImGui::Selectable(sel->heads[i].second.c_str(), g.headIdx == i + 1))
+                    g.headIdx = i + 1;
+            ImGui::EndCombo();
+        }
+        if (g.headIdx > 0) head = sel->heads[g.headIdx - 1].first;
+    }
+    if (!sel->verified) {
+        const float* warn = ui::palette.statusWarn;
+        ImGui::PushTextWrapPos();
+        ImGui::TextColored(ImVec4(warn[0], warn[1], warn[2], warn[3]),
+                           "Starting values from published specs: measure your machine's "
+                           "travel and speeds before trusting them.");
+        ImGui::PopTextWrapPos();
+    }
+
+    const bool busy = camBusy();
+    if (busy) ImGui::BeginDisabled();
+    if (ImGui::Button("Use on setup", ImVec2(-FLT_MIN, ui::metrics::camBtnH())))
+        applyMachine(st, sel->id, head);
+
+    if (g.openCustomize) {
+        ImGui::SetNextItemOpen(true);
+        g.openCustomize = false;
+    }
+    if (ImGui::CollapsingHeader("Customize (save as my machine)")) {
+        if (g.detailId != sel->id) {
+            ImGui::TextDisabled("loading…");
+        } else {
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputText("##cam_machine_name", g.mName, sizeof(g.mName));
+            if (ImGui::BeginTable("##cam_machine_fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+                auto label = [](const char* text) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextDisabled("%s", text);
+                    ImGui::TableNextColumn();
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                };
+                label("Travel XYZ (mm)");
+                ImGui::InputFloat3("##travel", g.mTravel, "%.0f");
+                label("Min RPM");
+                ImGui::InputFloat("##min_rpm", &g.mMinRpm, 0.0f, 0.0f, "%.0f");
+                label("Max RPM");
+                ImGui::InputFloat("##max_rpm", &g.mMaxRpm, 0.0f, 0.0f, "%.0f");
+                label("Max feed (mm/min)");
+                ImGui::InputFloat("##max_feed", &g.mFeed, 0.0f, 0.0f, "%.0f");
+                label("Rapid XY (mm/min)");
+                ImGui::InputFloat("##rapid_xy", &g.mRapidXY, 0.0f, 0.0f, "%.0f");
+                label("Rapid Z (mm/min)");
+                ImGui::InputFloat("##rapid_z", &g.mRapidZ, 0.0f, 0.0f, "%.0f");
+                label("Controller (post)");
+                const char* postPreview = (g.mPostIdx >= 0 && g.mPostIdx < (int)g.dialects.size())
+                                              ? g.dialects[g.mPostIdx].c_str() : "(profile's)";
+                if (ImGui::BeginCombo("##machine_post", postPreview)) {
+                    for (int i = 0; i < (int)g.dialects.size(); ++i)
+                        if (ImGui::Selectable(g.dialects[i].c_str(), i == g.mPostIdx))
+                            g.mPostIdx = i;
+                    ImGui::EndCombo();
+                }
+                ImGui::EndTable();
+            }
+            ImGui::TextDisabled("Toolheads come along; the one picked above becomes the default.");
+            if (ImGui::Button("Save as my machine and use it",
+                              ImVec2(-FLT_MIN, ui::metrics::camBtnH()))) {
+                nlohmann::json entry{
+                    {"name", std::string(g.mName)}, {"based_on", sel->id},
+                    {"travel", {g.mTravel[0], g.mTravel[1], g.mTravel[2]}},
+                    {"min_rpm", g.mMinRpm}, {"max_rpm", g.mMaxRpm}, {"max_feed", g.mFeed},
+                    {"rapid_xy", g.mRapidXY}, {"rapid_z", g.mRapidZ}};
+                if (g.mPostIdx >= 0 && g.mPostIdx < (int)g.dialects.size())
+                    entry["post_dialect"] = g.dialects[g.mPostIdx];
+                if (!head.empty()) entry["default_head"] = head;
+                nlohmann::json saved;
+                if (camCall(st, "cam_library_save", {{"kind", "machine"}, {"entry", entry}}, saved)) {
+                    const std::string id = saved.value("id", std::string());
+                    applyMachine(st, id, std::string());
+                    refreshMachines(st, true, id);
+                    g.status = "saved machine '" + id + "' to your library";
+                }
+            }
+        }
+    }
+    if (busy) ImGui::EndDisabled();
+    if (!g.machineNote.empty()) {
+        ImGui::PushTextWrapPos();
+        ImGui::TextDisabled("%s", g.machineNote.c_str());
+        ImGui::PopTextWrapPos();
+    }
+}
+
 void drawSimulationOptions() {
     fmSectionDivider("Simulation");
     ImGui::Checkbox("Gouge", &g.optGouge);
@@ -1956,6 +2215,7 @@ void drawCamTreeBody(AppState& st) {
 
     if (jobOpen) ImGui::TreePop();   // balance the ##cam_job TreeNodeEx (the footer sits outside)
     drawSelectedOperationInspector(st);
+    drawMachineInspector(st);
     drawSimulationOptions();
 
     // ---- footer: one full-width call to action, then the status line ----

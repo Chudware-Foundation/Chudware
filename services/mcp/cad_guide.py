@@ -1547,6 +1547,35 @@ MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
     cam_library_apply("er32_collet_chuck", kind="holder", number=5)
     cam_library_save({"name": "Shop 6mm 4FL", "tool": {"type": "endmill_flat", "diameter": 6,
                       "flutes": 4}, "cutting_data": {"aluminum": {"vc": 280, "fz": 0.05}}})
+  MACHINE PROFILES (kind="machine"): starter machines with real travel, rates and posts —
+  Shapeoko 3 Standard/XL/XXL (belt, Z-Plus, HDZ), Shapeoko Pro/4/5, Nomad 3, X-Carve, X-Carve
+  Pro, Onefinity, LongMill, Avid PRO4848, Genmitsu, Tormach PCNC, Haas VF-2 + HRT210 (4th A),
+  Haas UMC-500/750/1000 (table-table B/C, G234), a head-head gantry, Langmuir CrossFire. Every
+  one says verified=false: starting values, measure before trusting travel or rapids.
+    cam_library_search(kind="machine", query="shapeoko")
+    cam_library_get("shapeoko3_xl_hdz", kind="machine", head="plasma_torch")
+                                                       fitted machine, post_dialect, fit warnings
+    cam_add_setup(machine_profile="shapeoko3_xl_hdz", machine_head="vfd_80mm")
+                                                       setup machine + set_post (+ overrides)
+    cam_library_apply("haas_umc750", kind="machine")   same for an existing job setup
+  Toolheads: heads=[{id, label, type: spindle|router|laser|plasma|waterjet, ...fields it changes
+  (min_rpm, max_rpm, speed_dial, post, kerf, coolant, post_overrides)}], default_head. A laser/
+  plasma head turns the machine into that kind with its cut-head post (grbl_laser, grbl_plasma,
+  firecontrol, ...). A router head with speed_dial=[[dial, rpm], ...] makes the post round the
+  rpm to a dial setting and stop with "set the router speed dial to N" before the spindle starts.
+  Your own machine: cam_library_save({"kind": "machine", "name": "My Shapeoko",
+      "based_on": "shapeoko3_xl_hdz", "max_rpm": 24000, "heads": [{"id": "my_plasma",
+      "type": "plasma", "post": "grbl_plasma", "kerf": 1.5}],
+      "post_overrides": {"ihs": "G38.2 Z-60 F600\\nG92 Z0"}})
+    based_on copies every field you leave out; the save stores the whole machine. post_overrides
+    sets any post setting (cam_post_dialects() lists them: max_line, dwell_seconds, first_line,
+    program_trailer, ihs, thc_on/thc_off, tool_change, coolant_mist, ...); unknown keys are
+    refused. The save is refused when the post cannot drive the machine (lathe/mill, cut head
+    vs spindle, laser post on a plasma) and warns when a 4/5-axis machine has no rotary output.
+  Router controllers: grbl (stock Grbl 1.1: no M6/G43/canned cycles/cutter comp, no M7, 80-char
+  lines), carbide_motion, grblhal, fluidnc, masso (G4 in ms), uccnc, centroid, linuxcnc.
+  Plasma: grbl_plasma (M3/M5 torch), firecontrol (FireControl: (v1.6-af) header, G38.2 IHS,
+  H1/H0 THC, (PS<feed>) trailer), qtplasmac, mach3_plasma.
   cutting_data keys: a cam_materials() id, its group (nonferrous, steel, stainless, cast_iron,
   titanium, plastic, wood, composite, hardened) or "default"; fields vc (m/min) | sfm, fz, fpr
   (mm/rev, drills/turning), stepover, stepdown, feed (mm/min, 2D heads). They win over the
@@ -1607,8 +1636,9 @@ TURNING (machine="lathe"; post with linuxcnc_lathe | fanuc_lathe | haas_lathe)
                on LinuxCNC, G32 + M4 reversal on Fanuc/Haas).
 PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
 plasma, waterjet.
-POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach,
-  grbl_laser, qtplasmac, mach3_plasma, waterjet; lathes: linuxcnc_lathe, fanuc_lathe,
+POSTS: grbl, carbide_motion, grblhal, fluidnc, masso, uccnc, linuxcnc, fanuc, haas, mach3,
+  marlin (laser), siemens (840D), centroid/tormach, grbl_laser, grbl_plasma, firecontrol,
+  qtplasmac, mach3_plasma, waterjet; lathes: linuxcnc_lathe, fanuc_lathe,
   haas_lathe — fully data-driven (cam_post_dialects() lists them); per-controller canned
   cycles, arc IJK/R, work offsets, tool changes, coolant, laser power gating, torch/jet gating.
 REFERENCE: cam_post_dialects(), cam_materials() (cutting-data DB), cam_tool_types(), cam_op_types(),

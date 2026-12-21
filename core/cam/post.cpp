@@ -67,12 +67,29 @@ json PostConfig::to_json() const {
                 {"safe_retract", safe_retract},
                 {"manual_tool_change", manual_tool_change}, {"wait_for_spindle", wait_for_spindle},
                 {"spindle_dwell_s", spindle_dwell_s}, {"coolant_flood", coolant_flood},
-                {"coolant_mist", coolant_mist}, {"coolant_off", coolant_off}};
+                {"coolant_mist", coolant_mist}, {"coolant_off", coolant_off},
+                {"dwell_seconds", dwell_seconds}, {"length_offset", length_offset},
+                {"max_line", max_line}, {"first_line", first_line},
+                {"program_trailer", program_trailer}, {"ihs", ihs}, {"thc_on", thc_on},
+                {"thc_off", thc_off}, {"arc_full_circle_ijk", arc_full_circle_ijk}};
 }
-PostConfig PostConfig::from_json(const json& j) {
-    PostConfig c;  // overrides applied field-by-field (only those present)
-    auto S = [&](const char* k, std::string& d) { if (j.contains(k) && j[k].is_string()) d = j[k].get<std::string>(); };
-    auto B = [&](const char* k, bool& d) { if (j.contains(k) && j[k].is_boolean()) d = j[k].get<bool>(); };
+namespace {
+// The fields of `j` that name PostConfig fields, applied onto `c`; every other key goes to `unknown`.
+void apply_fields(PostConfig& c, const json& j, std::vector<std::string>* unknown) {
+    if (!j.is_object()) return;
+    std::vector<std::string> seen;
+    auto S = [&](const char* k, std::string& d) {
+        seen.push_back(k);
+        if (j.contains(k) && j[k].is_string()) d = j[k].get<std::string>();
+    };
+    auto B = [&](const char* k, bool& d) {
+        seen.push_back(k);
+        if (j.contains(k) && j[k].is_boolean()) d = j[k].get<bool>();
+    };
+    auto D = [&](const char* k, double& d, double lo) {
+        seen.push_back(k);
+        if (j.contains(k) && j[k].is_number()) d = std::max(lo, j[k].get<double>());
+    };
     S("id", c.id); S("name", c.name); S("description", c.description);
     B("program_numbers", c.program_numbers); B("sequence_numbers", c.sequence_numbers);
     B("percent_wrap", c.percent_wrap); B("arcs_supported", c.arcs_supported);
@@ -90,20 +107,48 @@ PostConfig PostConfig::from_json(const json& j) {
     S("spindle_cw", c.spindle_cw); S("spindle_ccw", c.spindle_ccw); S("spindle_off", c.spindle_off);
     S("coolant_flood", c.coolant_flood); S("coolant_mist", c.coolant_mist); S("coolant_off", c.coolant_off);
     S("comment_open", c.comment_open); S("comment_close", c.comment_close);
+    B("comments_allowed", c.comments_allowed);
     S("torch_on", c.torch_on); S("torch_off", c.torch_off);
     S("mark_on", c.mark_on); S("mark_off", c.mark_off);
     S("material_select", c.material_select); S("material_wait", c.material_wait);
-    S("program_begin", c.program_begin);
+    S("first_line", c.first_line); S("program_begin", c.program_begin);
+    S("program_end", c.program_end); S("program_trailer", c.program_trailer);
+    S("ihs", c.ihs); S("thc_on", c.thc_on); S("thc_off", c.thc_off);
     B("power_word", c.power_word); B("head_z", c.head_z); B("controller_pierce", c.controller_pierce);
-    if (j.contains("power_max") && j["power_max"].is_number()) c.power_max = j["power_max"].get<double>();
+    seen.push_back("power_max");
+    if (j.contains("power_max") && j["power_max"].is_number() && j["power_max"].get<double>() > 0)
+        c.power_max = j["power_max"].get<double>();
     S("multiaxis", c.multiaxis); S("tcp_on", c.tcp_on); S("tcp_off", c.tcp_off);
     S("tilt_plane_on", c.tilt_plane_on); S("tilt_plane_orient", c.tilt_plane_orient);
     S("tilt_plane_off", c.tilt_plane_off); S("inverse_time", c.inverse_time);
     S("safe_retract", c.safe_retract);
     B("manual_tool_change", c.manual_tool_change); B("wait_for_spindle", c.wait_for_spindle);
-    if (j.contains("spindle_dwell_s") && j["spindle_dwell_s"].is_number())
-        c.spindle_dwell_s = std::max(0.0, j["spindle_dwell_s"].get<double>());
+    D("spindle_dwell_s", c.spindle_dwell_s, 0.0);
+    B("dwell_seconds", c.dwell_seconds); S("dwell_word", c.dwell_word);
+    B("length_offset", c.length_offset); S("length_offset_code", c.length_offset_code);
+    B("tool_word_before_change", c.tool_word_before_change);
+    B("arc_full_circle_ijk", c.arc_full_circle_ijk);
+    seen.push_back("max_line");
+    if (j.contains("max_line") && j["max_line"].is_number_integer())
+        c.max_line = std::max(0, j["max_line"].get<int>());
+    // r_for_arcs is the switch between the two arc forms
+    if (j.contains("r_for_arcs") && j["r_for_arcs"].is_boolean()) c.arcs_ijk = !c.r_for_arcs;
+    if (unknown)
+        for (auto it = j.begin(); it != j.end(); ++it)
+            if (std::find(seen.begin(), seen.end(), it.key()) == seen.end()) unknown->push_back(it.key());
+}
+}  // namespace
+
+PostConfig PostConfig::from_json(const json& j) {
+    PostConfig c;  // overrides applied field-by-field (only those present)
+    apply_fields(c, j, nullptr);
     return c;
+}
+
+void apply_post_overrides(PostConfig& c, const json& overrides, std::vector<std::string>* unknown) {
+    const std::string id = c.id, name = c.name, description = c.description;
+    apply_fields(c, overrides, unknown);
+    c.id = id; c.name = name; c.description = description;  // an override never renames the dialect
 }
 
 // ───────────────────────────────────────────────────── dialect presets ──
@@ -131,8 +176,34 @@ std::vector<PostConfig> build_dialects() {
         c.canned_drill = false;      // grbl has no G81/G83 -> long-hand
         c.work_offset = true;
         c.arcs_ijk = true; c.r_for_arcs = false;
-        c.coolant_flood = "M8"; c.coolant_mist = "M7"; c.coolant_off = "M9";
+        // stock builds compile M7 out (ENABLE_M7), so mist is not posted
+        c.coolant_flood = "M8"; c.coolant_mist = ""; c.coolant_off = "M9";
+        c.max_line = 80;             // LINE_BUFFER_SIZE: longer blocks halt with error:11
+        c.comp_supported = false;    // G40/G41/G42 are not in Grbl 1.1
         v.push_back(c);
+        // Carbide Motion (Shapeoko, Nomad): Grbl underneath, but the sender stops at M6 and
+        // walks the operator through the change (and the BitSetter, when fitted).
+        PostConfig cm = c;
+        cm.id = "carbide_motion"; cm.name = "Carbide Motion";
+        cm.description = "Carbide 3D Shapeoko/Nomad (Grbl 1.1; Carbide Motion prompts at M6)";
+        cm.tool_change = "M6"; cm.manual_tool_change = false;
+        v.push_back(cm);
+        // grblHAL: Grbl's successor on 32-bit boards. M6 runs its tool-change mode ($341),
+        // canned drilling cycles exist (no G84 tapping), M7 is in, lines are long.
+        PostConfig gh = c;
+        gh.id = "grblhal"; gh.name = "grblHAL";
+        gh.description = "grblHAL (M6 tool change, G81/G82/G83/G73 drilling, M7/M8)";
+        gh.tool_change = "M6"; gh.manual_tool_change = false;
+        gh.canned_drill = true; gh.cycle_tap = ""; gh.cycle_rigidtap = "";
+        gh.coolant_mist = "M7"; gh.max_line = 0;
+        v.push_back(gh);
+        // FluidNC (ESP32): Grbl 1.1 words, no canned cycles; M6 only with an ATC configured,
+        // so tools change by pause like Grbl.
+        PostConfig fn = c;
+        fn.id = "fluidnc"; fn.name = "FluidNC";
+        fn.description = "FluidNC (Grbl 1.1 words on ESP32; manual tool change, no canned cycles)";
+        fn.coolant_mist = "M7"; fn.max_line = 0;
+        v.push_back(fn);
     }
     // LinuxCNC / EMC2 — full canned cycles, IJK arcs, G43, % wrap, O-word optional.
     {
@@ -206,6 +277,23 @@ std::vector<PostConfig> build_dialects() {
         c.multiaxis = "machine"; c.safe_retract = "G53 G0 Z0";
         v.push_back(c);
     }
+    // MASSO G3 (Onefinity Elite, MillRight Pro, many router retrofits): the controller applies
+    // tool lengths itself (no G43), and G4 P is in milliseconds.
+    {
+        PostConfig c = base_mill("masso", "MASSO", "MASSO G3 (M6, no G43, G4 P in milliseconds)");
+        c.percent_wrap = false; c.tool_change = "M6"; c.length_offset = false;
+        c.canned_drill = false; c.dwell_seconds = false;
+        c.wait_for_spindle = true; c.spindle_dwell_s = 3.0;
+        v.push_back(c);
+    }
+    // UCCNC (CNC Drive AXBB/UC300 boards): M6 macro, G43 H; G4 P is milliseconds unless the
+    // "measure time in seconds" setting is on (override dwell_seconds then).
+    {
+        PostConfig c = base_mill("uccnc", "UCCNC", "UCCNC (M6 macro, G43 H, G4 P in milliseconds)");
+        c.percent_wrap = false; c.tool_change = "M6"; c.length_offset = true;
+        c.canned_drill = false; c.dwell_seconds = false;
+        v.push_back(c);
+    }
 
     // ── cut-head dialects (single head, no tool changes, no canned cycles) ──
     auto cut_head = [](PostConfig c, const char* process) {
@@ -268,6 +356,40 @@ std::vector<PostConfig> build_dialects() {
         c.torch_on = "M3\nM8"; c.torch_off = "M9\nM5";
         c.mark_on = "M3"; c.mark_off = "M5";
         c.power_word = false;
+        v.push_back(c);
+    }
+    // Plasma torch on a Grbl router (Shapeoko, X-Carve, LongMill + Hypertherm/Hobart/Cut50):
+    // M3/M5 switch the torch through a relay, no arc-OK input and no height control, so the
+    // pierce is a fixed dwell. With a floating head on the probe input, the ihs override
+    // (e.g. "G91\nG38.2 Z-50 F600\nG38.4 Z5 F100\nG90\nG92 Z{top}") finds the plate first.
+    {
+        PostConfig c = cut_head(base_mill("grbl_plasma", "GRBL plasma",
+                                          "Grbl 1.1 router with a plasma torch: M3/M5 relay, G4 pierce, no THC"),
+                                "plasma");
+        c.torch_on = "M3 S1000"; c.torch_off = "M5";
+        c.power_word = false;
+        c.max_line = 80; c.comp_supported = false;
+        c.program_begin = "(plasma: needs $32=0; torch relay on the spindle output)";
+        c.program_stop = "M2";
+        v.push_back(c);
+    }
+    // Langmuir FireControl (CrossFire tables): Grbl words plus H1/H0 torch height control,
+    // probe-based height sensing before every pierce, a version tag on the first line, the
+    // fastest feed on the last line, and no single-block full circles.
+    {
+        PostConfig c = cut_head(base_mill("firecontrol", "Langmuir FireControl",
+                                          "Langmuir CrossFire: G38.2 height sensing, H1/H0 THC, (PS) trailer"),
+                                "plasma");
+        c.first_line = "(v1.6-af)";
+        c.program_begin = "G90 G94\nG17\nH0";
+        c.torch_on = "M3"; c.torch_off = "M5";
+        c.power_word = false;
+        c.ihs = "G38.2 Z-127 F5080\nG38.4 Z12.7 F508\nG92 Z{top}";
+        c.thc_on = "H1"; c.thc_off = "H0";
+        c.arc_full_circle_ijk = false;
+        c.comp_supported = false;
+        c.program_stop = "M30";
+        c.program_trailer = "(PS{max_feed})";
         v.push_back(c);
     }
     // ── lathes: Move::to.x is a radius internally; X is posted as a diameter ──
@@ -363,7 +485,9 @@ struct NcGen {
     // modal state
     std::string last_motion;
     double last_feed = -1;
+    double max_feed_out = 0;   // fastest F word posted (FireControl's (PS) trailer)
     int last_rpm = -1;
+    double dial_rpm = -1;      // speed-dial rpm the operator was last asked to set
     Vec3 pos{1e9, 1e9, 1e9};
     bool beam_on = false;
     bool lathe = false;
@@ -400,7 +524,18 @@ struct NcGen {
     }
     void comment(const std::string& s) {
         if (!c.comments_allowed || !opt.comments) return;
-        blk(c.comment_open + s + c.comment_close);
+        std::string text = s;
+        // a comment is shortened to fit the controller's line buffer, never wrapped
+        if (c.max_line > 0) {
+            const size_t frame = c.comment_open.size() + c.comment_close.size() +
+                                 ((c.sequence_numbers || opt.sequence_numbers) ? 8 : 0);
+            const size_t room = c.max_line > (int)frame ? c.max_line - frame : 0;
+            if (text.size() > room) text.resize(room);
+        }
+        blk(c.comment_open + text + c.comment_close);
+    }
+    std::string dwell_block(double seconds) const {
+        return c.dwell + " " + c.dwell_word + fmt_num(c.dwell_seconds ? seconds : seconds * 1000, c.feed);
     }
     std::string axis(const char* a, double v, const NumFmt& f) { return std::string(a) + fmt_num(v, f); }
     double nc_feed(double feed_mm_min) const {
@@ -430,6 +565,7 @@ struct NcGen {
         if (moved && output_feed > 0 && (!c.modal_feed || std::fabs(output_feed - last_feed) > 1e-6)) {
             word(feed_word(feed));
             last_feed = output_feed;
+            max_feed_out = std::max(max_feed_out, output_feed);
         }
         pos = to;
         if (!moved) return;  // nothing to say (e.g. a Z-only move on a no-Z dialect)
@@ -440,6 +576,22 @@ struct NcGen {
     }
 
     void arc(const Move& m) {
+        // Controllers that drop single-block full circles get two half circles.
+        if (!lathe && !c.arc_full_circle_ijk && std::fabs(m.to.x - pos.x) < 5e-7 &&
+            std::fabs(m.to.y - pos.y) < 5e-7) {
+            Move half = m;
+            half.to = {2 * m.center.x - pos.x, 2 * m.center.y - pos.y, (pos.z + m.to.z) * 0.5};
+            if (pos.x < 1e8) {
+                const Vec3 end = m.to;
+                arc_block(half);
+                half.to = end;
+                arc_block(half);
+                return;
+            }
+        }
+        arc_block(m);
+    }
+    void arc_block(const Move& m) {
         std::string g = m.ccw ? c.ccw : c.cw;
         std::ostringstream b;
         b << g;
@@ -468,6 +620,7 @@ struct NcGen {
         if (output_feed > 0 && (!c.modal_feed || std::fabs(output_feed - last_feed) > 1e-6)) {
             b << " " << feed_word(m.feed);
             last_feed = output_feed;
+            max_feed_out = std::max(max_feed_out, output_feed);
         }
         blk(b.str());
         pos = m.to;
@@ -479,7 +632,7 @@ struct NcGen {
         if (c.spindle_speed_word) b << "S" << fmt_num(rpm, c.rpm) << " ";
         b << (dir < 0 ? c.spindle_ccw : c.spindle_cw);
         blk(b.str());
-        if (c.wait_for_spindle && c.spindle_dwell_s > 0) blk(c.dwell + " " + c.dwell_word + fmt_num(c.spindle_dwell_s, c.feed));
+        if (c.wait_for_spindle && c.spindle_dwell_s > 0) blk(dwell_block(c.spindle_dwell_s));
         last_rpm = rpm;
     }
     // Coolant is posted only when the machine has it (Machine.has_coolant/has_flood/
@@ -491,7 +644,8 @@ struct NcGen {
         const bool mist = mode == "mist";
         const bool known = mist || mode == "flood" || mode == "through" || mode == "air";
         if (!known) return;
-        const bool have = mach.has_coolant && (mist ? mach.has_mist : mach.has_flood);
+        const bool have = mach.has_coolant && (mist ? mach.has_mist && !c.coolant_mist.empty()
+                                                    : mach.has_flood);
         if (!have) {
             if (std::find(coolant_skipped.begin(), coolant_skipped.end(), mode) == coolant_skipped.end())
                 coolant_skipped.push_back(mode);
@@ -512,6 +666,25 @@ bool path_is_multiaxis(const Toolpath& tp, const Operation* op) {
         if (m.kind != MoveKind::Dwell && m.kind != MoveKind::ToolChange && !axis_is_vertical(m.axis))
             return true;
     return false;
+}
+
+// A hand-dialled router cannot take its speed from the S word: tell the operator which dial
+// setting to turn to whenever the setting changes. With `pause` a running spindle is stopped
+// first and the program waits (M0) for the operator.
+void dial_prompt(NcGen& g, const Machine& m, double rpm, bool pause) {
+    const auto* d = nearest_speed_dial(m, rpm);
+    if (!d || d->second == g.dial_rpm) return;
+    g.dial_rpm = d->second;
+    if (pause && g.last_rpm > 0) g.blk(g.c.spindle_off);
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), " set the router speed dial to %g (about %.0f rpm)%s", d->first,
+                  d->second, pause ? ", then resume" : "");
+    // the pause and the instruction stand even with comments off
+    const bool comments = g.opt.comments;
+    g.opt.comments = true;
+    g.comment(buf);
+    g.opt.comments = comments;
+    if (pause) g.blk("M0");
 }
 
 void emit_lines(NcGen& g, const std::string& lines) {
@@ -840,64 +1013,81 @@ Vec3 to_program(const Setup& setup, const Operation* op, const Vec3& p) {
     return to_wcs_local(w, p);
 }
 
+// ───────────────────────────────────────────────────── machine / post fit ──
+namespace {
+bool cut_head_machine(const Machine& m) {
+    return m.kind == MachineKind::Laser || m.kind == MachineKind::Plasma || m.kind == MachineKind::Waterjet;
+}
+PostFit post_fit_config(const Machine& m, const PostConfig& c) {
+    PostFit f;
+    const std::string kind = to_string(m.kind);
+    if (m.kind == MachineKind::Lathe && !c.lathe) f.errors.push_back("turn_dialect_not_lathe");
+    if (m.kind != MachineKind::Lathe && c.lathe) f.errors.push_back("turn_dialect_requires_lathe");
+    if (!c.process.empty() && !cut_head_machine(m))
+        f.errors.push_back("post_dialect_requires_cut_head: " + c.id + " drives a " + c.process + " machine");
+    else if (!c.process.empty() && c.process != kind)
+        f.errors.push_back("post_dialect_process_mismatch: " + c.id + " is a " + c.process +
+                           " dialect but the machine is " + kind);
+    // A milling dialect on a cut head gates it with spindle words and no process control;
+    // lasers on Marlin (laser_mode) are the one milling dialect made for it.
+    if (c.process.empty() && cut_head_machine(m) && !c.laser_mode)
+        f.warnings.push_back(std::string("post_dialect_not_cut_head: ") + c.id +
+                             " is a milling dialect, so the " + kind +
+                             " head is switched by spindle words; post with a " + kind +
+                             " dialect (cam_post_dialects)");
+    const Kinematics kin = effective_kinematics(m);
+    if (has_rotary(kin) && c.multiaxis.empty())
+        f.warnings.push_back("post_dialect_no_rotary: " + c.id + " does not output rotary axes, so only "
+                             "3-axis operations of this " + kind + " can be posted");
+    else if (is_five_axis(kin) && c.multiaxis == "tcp" && !kin.tcp)
+        f.warnings.push_back("post_machine_no_tcp: the machine has no tool-centre-point control, so " +
+                             c.id + " posts 4/5-axis moves as machine joint positions with inverse-time "
+                             "feed; they are valid only for the rotary pivots in the profile");
+    return f;
+}
+}  // namespace
+
+bool post_dialect_known(const std::string& id) {
+    const auto ids = post_dialect_ids();
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+PostFit post_fit(const Machine& m, const std::string& dialect_id, const json& overrides) {
+    if (!post_dialect_known(dialect_id)) {
+        PostFit f;
+        f.errors.push_back("unknown_post_dialect: '" + dialect_id + "' is not a post dialect (cam_post_dialects lists them)");
+        return f;
+    }
+    PostConfig c = post_dialect(dialect_id);
+    apply_post_overrides(c, overrides);
+    return post_fit_config(m, c);
+}
+
 // ──────────────────────────────────────────────────────────── post_setup ──
 PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::string& dialect_id,
                       const std::vector<Toolpath>& toolpaths, const PostOptions& opt) {
     PostResult res;
+    if (!post_dialect_known(dialect_id)) {
+        res.ok = false;
+        res.error = "unknown_post_dialect: '" + dialect_id + "' is not a post dialect (cam_post_dialects lists them)";
+        return res;
+    }
     PostConfig c = post_dialect(dialect_id);
-    if (opt.overrides.is_object() && !opt.overrides.empty()) {
-        // merge field overrides
-        PostConfig ov = PostConfig::from_json(opt.overrides);
-        // only string/bool overrides supported via from_json; apply selectively
-        if (opt.overrides.contains("canned_drill")) c.canned_drill = ov.canned_drill;
-        if (opt.overrides.contains("sequence_numbers")) c.sequence_numbers = ov.sequence_numbers;
-        if (opt.overrides.contains("r_for_arcs")) { c.r_for_arcs = ov.r_for_arcs; c.arcs_ijk = !ov.r_for_arcs; }
-        if (opt.overrides.contains("lathe")) c.lathe = ov.lathe;
-        if (opt.overrides.contains("diameter_mode")) c.diameter_mode = ov.diameter_mode;
-        if (opt.overrides.contains("css_clamp")) c.css_clamp = ov.css_clamp;
-        if (opt.overrides.contains("turn_arc_ik")) c.turn_arc_ik = ov.turn_arc_ik;
-        // cut-head process words (machine-specific valve / tool numbers)
-        if (opt.overrides.contains("torch_on")) c.torch_on = ov.torch_on;
-        if (opt.overrides.contains("torch_off")) c.torch_off = ov.torch_off;
-        if (opt.overrides.contains("mark_on")) c.mark_on = ov.mark_on;
-        if (opt.overrides.contains("mark_off")) c.mark_off = ov.mark_off;
-        if (opt.overrides.contains("power_max") && ov.power_max > 0) c.power_max = ov.power_max;
-        if (opt.overrides.contains("power_word")) c.power_word = ov.power_word;
-        if (opt.overrides.contains("head_z")) c.head_z = ov.head_z;
-        if (opt.overrides.contains("controller_pierce")) c.controller_pierce = ov.controller_pierce;
-        if (opt.overrides.contains("program_begin")) c.program_begin = ov.program_begin;
+    {
+        std::vector<std::string> unknown;
+        apply_post_overrides(c, opt.overrides, &unknown);
+        for (const std::string& k : unknown)
+            res.warnings.push_back("post override '" + k + "' is not a post setting; ignored");
     }
-    if (setup.machine.kind == MachineKind::Lathe && !c.lathe) {
-        res.ok = false;
-        res.error = "turn_dialect_not_lathe";
-        return res;
+    {
+        const PostFit fit = post_fit_config(setup.machine, c);
+        if (!fit.ok()) {
+            res.ok = false;
+            res.error = fit.errors.front();
+            return res;
+        }
+        for (const std::string& w : fit.warnings) res.warnings.push_back(w);
     }
-    if (setup.machine.kind != MachineKind::Lathe && c.lathe) {
-        res.ok = false;
-        res.error = "turn_dialect_requires_lathe";
-        return res;
-    }
-    const bool head_machine = setup.machine.kind == MachineKind::Laser ||
-                              setup.machine.kind == MachineKind::Plasma ||
-                              setup.machine.kind == MachineKind::Waterjet;
-    if (!c.process.empty() && !head_machine) {
-        res.ok = false;
-        res.error = "post_dialect_requires_cut_head: " + c.id + " drives a " + c.process + " machine";
-        return res;
-    }
-    if (!c.process.empty() && c.process != to_string(setup.machine.kind)) {
-        res.ok = false;
-        res.error = "post_dialect_process_mismatch: " + c.id + " is a " + c.process +
-                    " dialect but the machine is " + to_string(setup.machine.kind);
-        return res;
-    }
-    // A milling dialect on a cut head gates it with spindle words and no process control;
-    // lasers on Marlin (laser_mode) are the one milling dialect made for it.
-    if (c.process.empty() && head_machine && !c.laser_mode)
-        res.warnings.push_back(std::string("post_dialect_not_cut_head: ") + c.id +
-                               " is a milling dialect, so the " + to_string(setup.machine.kind) +
-                               " head is switched by spindle words; post with a " +
-                               to_string(setup.machine.kind) + " dialect (cam_post_dialects)");
     NcGen g(c, opt);
     bool metric = opt.metric;
     const Kinematics kin = effective_kinematics(setup.machine);
@@ -910,6 +1100,7 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
     }
 
     // ── header ──
+    if (!c.first_line.empty()) g.raw(c.first_line);
     if (c.percent_wrap) g.raw("%");
     // The program number is the program's name, never a sequenced block.
     if (c.program_numbers) g.raw("O" + std::to_string(opt.program_number % 10000 == 0 ? 1000 : opt.program_number));
@@ -960,6 +1151,9 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
             }
         int rpm; double cutF, plungeF;
         path_speeds(tp, rpm, cutF, plungeF);
+        // A hand-dialled router runs at its dial setting: post that speed, not the request.
+        if (rpm > 0)
+            if (const auto* d = nearest_speed_dial(setup.machine, rpm)) rpm = (int)std::lround(d->second);
         bool per_rev = op &&
                        op->extra.value("feed_mode", std::string("per_min")) == "per_rev";
         if (per_rev && !g.lathe) {
@@ -1010,6 +1204,7 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                     // pause so the operator changes the tool (and re-zeroes Z).
                     g.blk(c.spindle_off);
                     g.comment(" change to T" + std::to_string(tp.tool_number) + ", set Z zero, resume");
+                    dial_prompt(g, setup.machine, rpm, false);
                     g.blk("M0");
                 }
                 g.blk(tc.str());
@@ -1055,7 +1250,10 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
             g.css_active = false;
             g.last_rpm = -1;
         }
-        if (!head && rpm > 0 && rpm != g.last_rpm) g.spindle(rpm, op ? op->spindle_dir : 1);
+        if (!head && rpm > 0 && rpm != g.last_rpm) {
+            dial_prompt(g, setup.machine, rpm, true);
+            g.spindle(rpm, op ? op->spindle_dir : 1);
+        }
         if (!head && op) g.coolant(op->coolant, setup.machine);
         if (multi) {
             if (!emit_multiaxis(g, setup, op, tp, tools.find(tp.tool_number), kin, res)) {
@@ -1078,7 +1276,8 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
 
         // ── drilling canned cycle path ──
         bool drilled_canned = false;
-        if (op && op->type == OpType::Drill && c.canned_drill && op->geometry.contains("points")) {
+        if (op && op->type == OpType::Drill && c.canned_drill && op->geometry.contains("points") &&
+            !drill_cycle_code(c, op->cycle).empty()) {
             std::string code = drill_cycle_code(c, op->cycle);
             double Rp = op->heights.retract - frame.origin.z;
             double Zb = op->heights.bottom - op->tip_through - frame.origin.z;
@@ -1310,8 +1509,10 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                 g.blk(c.material_wait);
             }
             bool beam_mark = false;
+            bool thc_active = false;
             auto beam_off = [&]() {
                 if (!g.beam_on) return;
+                if (thc_active) { g.blk(c.thc_off); thc_active = false; }
                 g.blk(beam_mark && !c.mark_off.empty() ? c.mark_off : c.torch_off);
                 g.beam_on = false;
             };
@@ -1341,6 +1542,17 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                         g.motion(c.rapid, m.to, 0, false);
                         break;
                     case MoveKind::Plunge:
+                        // initial height sensing: find the plate before each pierce
+                        if (!g.beam_on && prev != MoveKind::Plunge && c.head_z && !c.ihs.empty()) {
+                            std::string lines = c.ihs;
+                            const double top = (op ? op->heights.top : 0) - frame.origin.z;
+                            for (size_t at; (at = lines.find("{top}")) != std::string::npos;)
+                                lines.replace(at, 5, fmt_num(top, c.xyz));
+                            emit_lines(g, lines);
+                            g.pos.z = 1e9;          // the probe left Z where the plate is
+                            g.last_motion.clear();  // G38.x is the modal motion now
+                            g.last_feed = -1;
+                        }
                         if (!g.beam_on && prev == MoveKind::Plunge) beam_on(false);
                         g.motion(c.linear, m.to, m.feed, true);
                         break;
@@ -1359,6 +1571,12 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                             res.error = "operation " + tp.op_id + ": post dialect " + c.id +
                                         " has no marking tool (set mark_on)";
                             return res;
+                        }
+                        // torch height control takes Z once the torch is down at cut height
+                        if (!thc_active && !m.mark && !c.thc_on.empty() &&
+                            (m.kind == MoveKind::Cut || m.kind == MoveKind::Arc)) {
+                            g.blk(c.thc_on);
+                            thc_active = true;
                         }
                         if (m.kind == MoveKind::Arc && c.arcs_supported) g.arc(m);
                         else g.motion(c.linear, m.to, m.feed, true);
@@ -1417,6 +1635,12 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
     if (!c.program_end.empty()) g.blk(c.program_end);
     g.blk(c.program_stop);
     if (c.percent_wrap) g.raw("%");
+    if (!c.program_trailer.empty()) {
+        std::string t = c.program_trailer;
+        const size_t at = t.find("{max_feed}");
+        if (at != std::string::npos) t.replace(at, 10, fmt_num(g.max_feed_out, c.feed));
+        g.raw(t);
+    }
 
     // Tool re-change warning: a tool number that appears in ≥2 non-consecutive
     // op groups within this setup costs extra tool changes.
@@ -1440,11 +1664,31 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
     }
 
     for (const std::string& mode : g.coolant_skipped)
-        res.warnings.push_back("coolant '" + mode + "' not posted: machine '" + setup.machine.name +
+        if (mode == "mist" && setup.machine.has_coolant && setup.machine.has_mist)
+            res.warnings.push_back("coolant 'mist' not posted: " + c.name + " has no mist code (stock "
+                                   "Grbl builds reject M7); set coolant_mist in the post overrides if "
+                                   "yours has it");
+        else res.warnings.push_back("coolant '" + mode + "' not posted: machine '" + setup.machine.name +
                                "' has no " + (mode == "mist" ? "mist" : "flood") +
                                " coolant (set has_coolant on the machine to enable it)");
 
     res.gcode = g.out.str();
+    if (c.max_line > 0) {
+        std::istringstream in(res.gcode);
+        std::string line;
+        int n = 0;
+        while (std::getline(in, line)) {
+            ++n;
+            if ((int)line.size() > c.max_line) {
+                res.ok = false;
+                res.error = "post_line_too_long: line " + std::to_string(n) + " has " +
+                            std::to_string(line.size()) + " characters; " + c.name + " accepts " +
+                            std::to_string(c.max_line) + " (raise max_line if your controller allows more)";
+                res.gcode.clear();
+                return res;
+            }
+        }
+    }
     res.line_count = g.lines;
     res.tool_changes = g.tool_changes;
     res.est_time_s = program_time_s(toolpaths, setup.machine, post_spindle_dwell_s(c, setup.machine));

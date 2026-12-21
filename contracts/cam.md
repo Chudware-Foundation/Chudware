@@ -628,3 +628,75 @@ G32/G33 (lead words are not feeds), G70/G71/G76 cycle blocks, system-A G98/G99 a
 `cam_extract(kind="profile")` returns the outside profile chained from the free end (its face
 included) to the chuck-side corner instead of all section points sorted by Z, and adds
 `bore_profile` for a bored part.
+
+## 14. Machine profiles, toolheads and controller dialects (additive)
+
+### 14.1 Profile fields
+
+`aicad.machines/1` records (§5) and library `machines` entries (§11) gain these optional keys;
+a record without them behaves as before.
+
+- `based_on`: id of another machine. Fields the entry leaves out come from it; `kinematics`
+  and `post_overrides` merge (JSON merge patch), `heads` merge by `id`. `origin`, `verified`
+  and `sources` are not inherited. `cam_library_save` stores the resolved machine whole; the
+  starter library resolves `based_on` when it is read, against entries above it. A save whose
+  `based_on` names no machine is `invalid_params`.
+- `heads`: `[{id, label, type, ...machine fields}]`, `type` one of `spindle | router | laser |
+  plasma | waterjet`. Fitting a head applies its fields over the machine; a `laser`/`plasma`/
+  `waterjet` head sets the machine kind to that process and clears coolant unless the head
+  sets it; a `spindle`/`router` head on a cut-head machine makes it a `router`. The fitted
+  label is `"<machine> - <head>"`. `default_head` names the head fitted when none is asked
+  for (must exist; head ids are unique).
+- `speed_dial`: `[[dial, rpm], ...]` for a hand-set router. Feeds round rpm to the nearest
+  setting; the post stops the spindle, comments `set the router speed dial to N (about R rpm),
+  then resume` and emits `M0` before the spindle starts (and at a manual tool change).
+- `post_overrides`: `PostConfig` fields applied over the machine's dialect (§14.3); unknown
+  keys are refused at save time.
+- `verified` (bool, default false), `sources` (`[url]`), `tags` (`[string]`). Starter profiles
+  are `verified: false`: published figures, not measured.
+- Records now carry every `Machine` field: coolant flags, `kerf`, `rotary_axis`,
+  `rotary_center`, `kinematics`, and the kind given by `machine_kind` (a saved machine no
+  longer collapses to `mill3`).
+
+Saves are validated: positive travel (a lathe may have Y 0), `0 <= min_rpm <= max_rpm`,
+positive feeds and rapids, positive dial rpm, rotary `min < max` unless continuous. The base
+machine and each head are checked against their post (§14.4); an error refuses the save
+(prefixed `toolhead '<id>': ` for a head) and warnings come back in `warnings`.
+
+### 14.2 RPC additions
+
+| RPC | Addition |
+|-----|----------|
+| `cam_library_get` (machine) | param `head`; result adds `machine_kind`, `head`, `machine` (core wire `Machine`), `post_dialect`, `post_overrides`, `fit` (warnings); `kind` stays `"machine"` |
+| `cam_library_save` | result adds `warnings` |
+| `cam_library_apply` (machine) | param `head`; sets the post with `post_options.overrides` = the profile's `post_overrides`; result adds `head`, `warnings` and a `note` when the profile is unverified |
+| `cam_library_list`/`search` (machine) | summaries add `verified`, `based_on`, `heads` |
+| `cam_post` | starts from the job's `post_options.overrides` when it posts with the job's dialect; call `options.overrides` merge over them |
+
+An unknown head id is `invalid_params`.
+
+### 14.3 PostConfig fields and dialects
+
+`PostConfig` (and `cam_post_dialects` JSON) adds `first_line` (emitted before `%`),
+`program_trailer` (after the closing `%`; `{max_feed}` = the highest feed posted), `max_line`
+(0 = no limit), `ihs` (initial-height-sense block before each pierce; `{top}` = stock top in
+the work frame), `thc_on`/`thc_off` (torch height control around cutting moves), and lists
+`dwell_seconds`, `length_offset`, `arc_full_circle_ijk`. When `arc_full_circle_ijk` is false a
+full circle is posted as two half arcs. A canned drill cycle is used only when
+`drill_cycle_code` is set.
+
+Dialects added: `carbide_motion`, `grblhal`, `fluidnc`, `masso` (G4 in milliseconds),
+`uccnc` (G4 in milliseconds), `grbl_plasma` (cut head, plasma) and `firecontrol` (cut head,
+plasma: `(v1.6-af)` first line, G38.2 IHS, H1/H0 THC, `(PS<feed>)` trailer, split circles).
+`grbl` now matches stock Grbl 1.1: no mist code (an op asking for mist posts without it and
+warns), no cutter compensation, `max_line` 80.
+
+### 14.4 Post fit and refusals
+
+`cam_post` refuses an unknown dialect (`unknown_post_dialect: <id>`) instead of posting
+GRBL, and a program with a line longer than `max_line` (`post_line_too_long: line N has X
+characters; <dialect> accepts M`). An override key that is not a post setting is ignored with
+a warning. Fit errors: `turn_dialect_not_lathe`, `turn_dialect_requires_lathe`,
+`post_dialect_requires_cut_head`, `post_dialect_process_mismatch`. Fit warnings:
+`post_dialect_not_cut_head`, `post_dialect_no_rotary` (4/5-axis machine, 3-axis post),
+`post_machine_no_tcp` (simultaneous 5-axis machine without TCP).

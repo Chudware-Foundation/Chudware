@@ -861,12 +861,14 @@ json cam_simulate(const std::string& doc_id, const json& params) {
     return json{{"results", results}};
 }
 
-json cam_post(const std::string& doc_id, const json& params) {
-    std::lock_guard<std::mutex> lk(g_mtx);
-    CamSession& s = must(doc_id);
-    std::string dialect = params.value("dialect", s.job.post);
-    std::string setup_id = params.value("setup_id", std::string());
+// Post options for a call: the job's own post options (the machine profile's controller
+// settings, applied while the job's dialect is used), then the call's `options` over them.
+static PostOptions post_options_for(const Job& job, const std::string& dialect, const json& params) {
     PostOptions po;
+    json overrides = json::object();
+    if (dialect == job.post && job.post_options.is_object() && job.post_options.contains("overrides") &&
+        job.post_options["overrides"].is_object())
+        overrides = job.post_options["overrides"];
     if (params.contains("options")) {
         const json& o = params["options"];
         po.sequence_numbers = o.value("sequence_numbers", po.sequence_numbers);
@@ -876,8 +878,18 @@ json cam_post(const std::string& doc_id, const json& params) {
         po.program_number = o.value("program_number", po.program_number);
         po.multiaxis_mode = o.value("multiaxis_mode", po.multiaxis_mode);
         po.multiaxis_tolerance = o.value("multiaxis_tolerance", po.multiaxis_tolerance);
-        if (o.contains("overrides")) po.overrides = o["overrides"];
+        if (o.contains("overrides") && o["overrides"].is_object()) overrides.merge_patch(o["overrides"]);
     }
+    po.overrides = overrides;
+    return po;
+}
+
+json cam_post(const std::string& doc_id, const json& params) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    CamSession& s = must(doc_id);
+    std::string dialect = params.value("dialect", s.job.post);
+    std::string setup_id = params.value("setup_id", std::string());
+    PostOptions po = post_options_for(s.job, dialect, params);
     // Keep diagnostics paired with cached toolpaths even after an earlier generate/simulate.
     for (Setup& su : s.job.setups) ensure_setup(s, su);
     s.stale = false;
@@ -952,8 +964,7 @@ json cam_post_inline(const json& params) {
     if (params.contains("toolpaths"))
         for (auto& t : params["toolpaths"]) tps.push_back(Toolpath::from_json(t));
     if (job.setups.empty()) throw OpError("invalid_op", "job has no setups", params);
-    PostOptions po;
-    PostResult r = post_setup(job.setups.front(), job.tools, dialect, tps, po);
+    PostResult r = post_setup(job.setups.front(), job.tools, dialect, tps, post_options_for(job, dialect, params));
     return r.to_json();
 }
 
@@ -1122,18 +1133,7 @@ json cam_audit(const std::string& doc_id, const json& params) {
     double post_est = -1;
     // Empty gcode → run the same post path as cam_post in-memory.
     if (gcode.empty()) {
-        PostOptions po;
-        if (params.contains("options")) {
-            const json& o = params["options"];
-            po.sequence_numbers = o.value("sequence_numbers", po.sequence_numbers);
-            po.comments = o.value("comments", po.comments);
-            po.metric = o.value("metric", po.metric);
-            po.program_name = o.value("program_name", po.program_name);
-            po.program_number = o.value("program_number", po.program_number);
-            po.multiaxis_mode = o.value("multiaxis_mode", po.multiaxis_mode);
-            po.multiaxis_tolerance = o.value("multiaxis_tolerance", po.multiaxis_tolerance);
-            if (o.contains("overrides")) po.overrides = o["overrides"];
-        }
+        PostOptions po = post_options_for(s.job, dialect, params);
         if (!setup_id.empty()) {
             Setup* su = find_setup(s.job, setup_id);
             if (!su) throw OpError("unknown_setup", "no such setup", params);
