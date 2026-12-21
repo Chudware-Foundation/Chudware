@@ -3,6 +3,14 @@ description: Use an existing CPython 3.14 or unpack the verified release runtime
 runs:
   using: composite
   steps:
+    - name: Use the runner's temporary directory
+      shell: pwsh
+      run: |
+        # Network Service defaults to an 8.3 path under Windows. Both the gate
+        # and the release need a writable, consistently spelled test root.
+        "TMP=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP" |
+          Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
     - name: Locate Git Bash for the dependency cache
       shell: pwsh
       run: |
