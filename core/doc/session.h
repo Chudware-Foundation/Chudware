@@ -30,11 +30,11 @@
 // assemblies, configurations, copy/paste, derived features, full document
 // validation, and the owner_map topology are DEFERRED (owner_map returns {}).
 #pragma once
+#include "doc/op_error.h"
 #include "harness/geometry.h"
 
 #include <array>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <vector>
 #include <functional>
@@ -47,19 +47,6 @@
 class TopoDS_Shape;
 
 namespace chudware::doc {
-
-// A contract violation (mirrors engine.doc.ops.OpError) -> the host's structured
-// error envelope {code, message, detail}. Thrown across doc_* and converted at the
-// libchudware boundary into a nonzero return carrying that envelope.
-struct OpError : std::runtime_error {
-    std::string code;
-    nlohmann::json detail;
-    OpError(std::string c, const std::string& msg, nlohmann::json d = nlohmann::json::object())
-        : std::runtime_error(msg), code(std::move(c)), detail(std::move(d)) {}
-    nlohmann::json envelope() const {
-        return nlohmann::json{{"code", code}, {"message", what()}, {"detail", detail}};
-    }
-};
 
 // CRASH RECOVERY (P0 deadlock fix). Every doc_* RPC takes the target document's
 // per-doc mutex via DocLock, which releases correctly when a C++

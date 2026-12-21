@@ -11,7 +11,7 @@
 #include <sstream>
 #include <vector>
 
-#include "doc/session.h"  // OpError
+#include "doc/op_error.h"
 #include "geom/booleans.h"  // split_pair — common + both cuts from one intersection
 #include "geom/plane.h"   // chudware::geom::SketchPlane — face-plane frame convention
 #include "geom/profile.h"

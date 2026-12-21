@@ -64,7 +64,7 @@
 #include "doc/formats.h"
 #include "doc/selectors.h"
 #include "doc/stepplus.h"
-#include "doc/session.h"  // OpError
+#include "doc/op_error.h"
 #include "util/expr.h"
 #include "util/resource_governor.h"
 #include "util/sha256.h"

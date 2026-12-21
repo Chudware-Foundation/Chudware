@@ -7,7 +7,7 @@
 #include "doc/native_policy.h"
 #include "doc/picks.h"
 #include "doc/selectors.h"
-#include "doc/session.h"
+#include "doc/op_error.h"
 #include "geom/booleans.h"
 #include "geom/dress.h"
 #include "geom/features.h"

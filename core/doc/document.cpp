@@ -22,7 +22,7 @@
 #include "doc/picks.h"
 #include "doc/scad.h"
 #include "doc/selectors.h"
-#include "doc/session.h"
+#include "doc/op_error.h"
 #include "doc/stepplus.h"
 #include "geom/aicm.h"
 #include "geom/booleans.h"

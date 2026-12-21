@@ -5,7 +5,6 @@
 
 #include "doc/picks.h"
 #include "doc/selectors.h"
-#include "doc/session.h"
 #include "geom/booleans.h"
 #include "geom/face_normal.h"
 #include "geom/features.h"

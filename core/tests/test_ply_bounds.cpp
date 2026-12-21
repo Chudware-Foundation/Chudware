@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 #include "doc/formats.h"
-#include "doc/session.h"
+#include "doc/op_error.h"
 
 namespace chudware::doc {
 #include "../doc/ply_read.inc"

@@ -7,7 +7,6 @@
 #include "doc/picks.h"
 #include "doc/scad.h"
 #include "doc/selectors.h"
-#include "doc/session.h"
 #include "geom/booleans.h"
 #include "geom/curves.h"
 #include "geom/profile.h"

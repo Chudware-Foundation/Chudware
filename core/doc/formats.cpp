@@ -220,7 +220,7 @@
 #include <gp_Mat.hxx>
 #include <gp_XYZ.hxx>
 
-#include "doc/session.h"  // OpError
+#include "doc/op_error.h"
 
 namespace chudware::doc {
 

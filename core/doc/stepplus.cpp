@@ -78,7 +78,7 @@
 #  include <Standard_Version.hxx>
 #endif
 
-#include "doc/session.h"  // OpError
+#include "doc/op_error.h"
 
 #include "sim/sim_cache.h"
 #include "util/time_local.h"
