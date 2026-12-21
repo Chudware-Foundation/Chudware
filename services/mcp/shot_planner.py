@@ -1471,6 +1471,10 @@ def _doc_kind_word(doc_id: str) -> str:
     return "part"
 
 
+def _ranking_label(model: str) -> str:
+    return "the built-in scoring rules" if model == "hand" else model
+
+
 def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                      highlight=None, emphasis_mode: Optional[str] = "emphasis",
                      annotate: bool = True, background=None,
@@ -1526,7 +1530,8 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                 emphasis=emphasis, out_png=cc._tmp(".png"),
                 face_tags=({"max": _TAG_MAX, "priority": prio,
                             "min_px": int(_TAG_MIN_FRAC * W * H)} if annotate else None),
-                reserved=_reserved_rects(W, H), tint=bool(annotate))
+                reserved=_reserved_rects(W, H), tint=bool(annotate),
+                part_bbox=plan.get("part_bbox"))
         if decorate is not None:
             decorate(png, frame, v)
         if annotate:  # annotate=False is a clean shot: no tile letter or axis triad
@@ -1584,13 +1589,12 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
                      "so do not read absent edges/tags/emphasis as absent geometry: "
                      + " | ".join(broken) + ".")
     if len(size) >= 3:
-        parts.append(f"Part bbox {float(size[0]):.4g} x {float(size[1]):.4g} x "
-                     f"{float(size[2]):.4g} mm.")
+        parts.append(f"Part bbox {cc._bbox_dimensions_mm(size)}.")
     model = str(plan.get("model") or "hand")
     note = str(plan.get("model_note") or "")
     # Keep the local weights path in diagnostics, out of the model's caption.
     reason = "" if note.startswith("no trained utility weights at ") else note
-    parts.append(f"Views ranked by {model}" + (f" ({reason})" if reason else "")
+    parts.append(f"Views ranked by {_ranking_label(model)}" + (f" ({reason})" if reason else "")
                  + f" over {plan.get('candidates_scored') or 0} measured candidates.")
     cov = plan.get("coverage") or {}
     if cov.get("all") is not None:

@@ -404,6 +404,45 @@ def test_render_default_matches_plain_iso_and_section_uses_one_camera(block):
         run(doc_id=doc, view="grid", depth="color")
 
 
+def test_fractional_dimensions_match_across_plain_annotated_and_section_views(block, monkeypatch):
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    # The tessellated rim is slightly smaller than the analytic diameter.
+    doc = cc.cb.call("doc_new", {"name": f"Disc_{uuid.uuid4().hex}"})["doc_id"]
+    try:
+        cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            cc.cb.feat("cylinder", "Disc", {"radius": cc.cb.dim(90.25),
+                                            "height": cc.cb.dim(.37525), "axis": "+z"})]})
+        plates = []
+        layout = cc._scale_bar_layout
+
+        def record(draw, font, frame, size, w, h):
+            result = layout(draw, font, frame, size, w, h)
+            plates.append(result["dims"][2])
+            return result
+
+        monkeypatch.setattr(cc, "_scale_bar_layout", record)
+        _, plain = run(doc_id=doc)
+        assert "180.5x180.5x0.37525 mm" in plain
+        _, annotated = run(doc_id=doc, view="top")
+        _, section = run(doc_id=doc, view="top", section="top", depth="color")
+        expected = "180.5 x 180.5 x 0.37525 mm"
+        assert plates == ["part bbox " + expected] * 2
+        for caption in (annotated, section):
+            assert expected in caption and caption.count("180.5") == 2
+            assert "occlusion not modeled" not in caption
+        _, custom = run(doc_id=doc, view={"azimuth": 60, "elevation": 30}, annotate=False)
+        assert "180.5x180.5x0.37525 mm" in custom
+        assert "custom:" not in custom and "occlusion not modeled" not in custom
+        plates.clear()
+        _, grid = run(doc_id=doc, view="grid")
+        assert "Part bbox " + expected in grid
+        assert plates == ["part bbox " + expected] * 4
+    finally:
+        cc.cb.call("doc_close", {"doc_id": doc})
+
+
 def test_component_view_identifies_visible_instances_without_recoloring_source(block, tmp_path, monkeypatch):
     import json
     from pathlib import Path

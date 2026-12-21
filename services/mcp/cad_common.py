@@ -1399,6 +1399,10 @@ def _captioned_render(png: str, doc_id: str, views: list,
             tail = _render_annotation_caption(view_name, annotations)
         except Exception:  # noqa: BLE001
             tail = ""
+    # A complete overlay already describes this camera. A second normals-only
+    # caption can list occluded faces and assumes an isometric camera for custom views.
+    if annotations and annotations.get("bbox_mm") and tail and caption is None:
+        caption = ""
     if extra:
         tail = (tail + " " + extra).strip() if tail else extra.strip()
     if caption is not None:
@@ -6593,6 +6597,9 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
         view["section"] = dict(plane, ghost=True, hatch=True)
     if thickness is not None:
         view["thickness"] = dict(thickness)
+    # The caption and scale plate use the document bounds. A second set of
+    # rounded mesh dimensions in the native header can disagree with both.
+    view["show_dimensions"] = False
     # Principal-side selectors can all pick one curved face in a multibody
     # document. Use the axis triad for orientation and reserve leaders for IDs.
     params = {"doc_id": doc_id, "out_path": out_png, "view": view,
@@ -7372,6 +7379,11 @@ def _nice_step(v: float) -> float:
     return base
 
 
+def _bbox_dimensions_mm(size) -> str:
+    """Use one precision for the scale plate and the single-view and grid captions."""
+    return " x ".join(f"{float(v):.6g}" for v in size[:3]) + " mm"
+
+
 def _scale_bar_layout(draw, font, frame: dict, size_mm: tuple, W: int, H: int) -> dict:
     """Where the bottom-right scale plate goes: {"mm", "rect", "bar", "label", "dims"}.
 
@@ -7383,7 +7395,7 @@ def _scale_bar_layout(draw, font, frame: dict, size_mm: tuple, W: int, H: int) -
     px = max(24, min(px, W // 2))
     # "part bbox", not "bbox": on a close-up this sits next to a 5 mm scale bar while quoting
     # the WHOLE part's 120 mm, and the unqualified word reads as the size of what is in frame.
-    dims = f"part bbox {size_mm[0]:.4g} x {size_mm[1]:.4g} x {size_mm[2]:.4g} mm"
+    dims = "part bbox " + _bbox_dimensions_mm(size_mm)
     # A perspective bar is true only at the look-at depth; say so in the image itself.
     label = f"{mm:.4g} mm" + (" @ target" if frame.get("projection") == "perspective" else "")
 
@@ -7815,7 +7827,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                      face_tags: Optional[dict] = None,
                      reserved: Optional[list] = None,
                      tint: bool = False, depth: Optional[str] = None,
-                     component_colors: bool = False) -> tuple:
+                     component_colors: bool = False,
+                     part_bbox: Optional[dict] = None) -> tuple:
     """Overlay B-rep edges, highlights, feature callouts and a scale bar onto a render.
 
     src_png MUST be the engine render taken along `view_dir` (this reprojects the SAME
@@ -7897,8 +7910,16 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["note"] = "missing or mismatched camera frame"
             return src_png, info
         frame = frame or _mesh_render_frame(mesh, view_dir, W, H)
-        lo = mesh["pos"].min(axis=0); hi = mesh["pos"].max(axis=0)
-        info["bbox_mm"] = tuple(float(x) for x in (hi - lo))
+        # Tessellated cylinders can miss their extremum between two vertices.
+        # Keep the mesh for projection, but use document bounds for dimensions.
+        try:
+            size = (part_bbox or cb.call("doc_bbox", {"doc_id": doc_id})).get("size")
+        except (RuntimeError, ValueError, AttributeError):
+            size = None
+        if isinstance(size, (tuple, list)) and len(size) == 3:
+            info["bbox_mm"] = tuple(float(x) for x in size)
+        else:
+            info["bbox_mm"] = tuple(float(x) for x in np.ptp(mesh["pos"], axis=0))
 
         if frame.get("section"):
             info["section"] = True
@@ -8314,7 +8335,7 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
         name = info.get("part_name")
         bits.append(f"Annotated {view_name} view of "
                     + (f"part {name!r}" if name else "the part")
-                    + f", bbox {s[0]:.4g} x {s[1]:.4g} x {s[2]:.4g} mm"
+                    + f", bbox {_bbox_dimensions_mm(s)}"
                     + (f" (scale bar in image = {info['scale_bar_mm']:.4g} mm)."
                        if info.get("scale_bar_mm") else "."))
     if info.get("edges"):

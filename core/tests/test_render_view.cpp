@@ -237,6 +237,24 @@ TEST_CASE("doc_render_view: named views render labelled PNGs and back-compat hol
     CHECK(is_png(read_bytes(pi)));
 }
 
+TEST_CASE("a client can provide its own dimensions without losing the camera label") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    const std::string png = tmp_png("own_dimensions");
+    json view = {{"dir", {1, 1, .8}}, {"name", "ISO"}};
+    const auto full = doc_render_view(id, png, view, true, nullptr, false);
+    REQUIRE(full.value("ok", false));
+    view["show_dimensions"] = false;
+    const auto label = doc_render_view(id, png, view, true, nullptr, false);
+    REQUIRE(label.value("ok", false));
+    CHECK(label.at("dims") == full.at("dims"));
+    CHECK(label.at("view") == "ISO");
+    const auto& rect = label.at("frame").at("annotation_rects").at(0);
+    CHECK(rect.at(1) == 0);
+    CHECK(rect.at(2).get<int>() > 0);
+    CHECK(rect.at(2).get<int>() < full.at("frame").at("annotation_rects").at(0).at(2).get<int>());
+}
+
 TEST_CASE("direction labels can be suppressed independently of tint and axes") {
     const std::string id = make_box_doc();
     const std::string png = tmp_png("directions");

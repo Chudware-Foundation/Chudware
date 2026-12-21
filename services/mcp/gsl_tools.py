@@ -847,7 +847,7 @@ def _visible_faces(faces: list, direction: tuple) -> list:
 
 
 def _bbox_str(size) -> str:
-    return (f'{size[0]:.0f}x{size[1]:.0f}x{size[2]:.0f} mm'
+    return (f'{size[0]:.6g}x{size[1]:.6g}x{size[2]:.6g} mm'
            if isinstance(size, list) and len(size) == 3 else "unknown size")
 
 
@@ -857,17 +857,21 @@ def _scene_caption(doc_id: str, views: list) -> str:
     occlusion modeling. Dependency-free (doc_id + views only) so render_part/contact_sheet can
     import this straight for their non-vision caption without pulling in the rest of GSL."""
     try:
-        faces = cb.call("doc_query", {"doc_id": doc_id, "query": {"of": "face"}}).get("matches", [])
-    except Exception:  # noqa: BLE001
-        faces = []
-    try:
         bbox = cb.call("doc_bbox", {"doc_id": doc_id})
     except Exception:  # noqa: BLE001
         bbox = {}
     bbs = _bbox_str(bbox.get("size"))
     view_names = views or ["iso"]
     parts = [f'{"/".join(view_names)} view of a {bbs} part.']
-    for name in view_names:
+    # A custom or planned camera cannot be reconstructed from its label.
+    named = [name for name in view_names if name in _VIEW_DIRS]
+    if not named:
+        return parts[0]
+    try:
+        faces = cb.call("doc_query", {"doc_id": doc_id, "query": {"of": "face"}}).get("matches", [])
+    except Exception:  # noqa: BLE001
+        return parts[0]
+    for name in named:
         vis = _visible_faces(faces, _view_dir(name))
         labelled = [f'{f.get("sid")}({f.get("side") or f.get("surf")})' for f in vis[:6]]
         if labelled:
