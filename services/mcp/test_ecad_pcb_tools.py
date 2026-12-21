@@ -722,6 +722,28 @@ def test_autoroute_dry_run_leaves_the_board_and_its_file_alone(tmp_path) -> None
     assert r["ok"] and ecad_session.get_session(s.doc_id).doc["tracks"]
 
 
+def test_autoroute_dry_run_writes_nothing_into_the_project(tmp_path) -> None:
+    """A dry run's trial copy was an unbound session, so routing it bound it to a fresh
+    ``<project>/<board>-N/<board>-N.kicad_pcb``: every dry run left a stray folder holding a
+    routed copy of the board in the user's project. The copy belongs in the cache."""
+    from services import paths
+
+    tools = _tools()
+    board = tmp_path / "electronics" / "dry" / "dry.kicad_pcb"
+    board.parent.mkdir(parents=True)
+    s = ecad_session.open_session(_crossing_four_layer_board(), path=str(board))
+    before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+    for _ in range(2):
+        r = _call(tools, "ecad_autoroute", doc_id=s.doc_id, dry_run=True)
+        assert r["ok"] and r["dry_run"] and r["routed_nets"], r
+    assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == before
+    scratch = Path(paths.CACHE) / "ecad-scratch"
+    assert not scratch.exists() or not any(scratch.iterdir())  # the trial was cleaned up
+    # A real run still saves the board where it is.
+    r = _call(tools, "ecad_autoroute", doc_id=s.doc_id)
+    assert r["ok"] and "(segment" in board.read_text(encoding="utf-8")
+
+
 def test_jlcpcb_bom_and_cpl_columns(tmp_path) -> None:
     """#381: the BOM had a row per part and no LCSC column, so JLCPCB could not take it."""
     import csv
