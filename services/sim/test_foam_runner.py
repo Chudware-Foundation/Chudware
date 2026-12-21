@@ -56,6 +56,48 @@ def test_native_runner_offline_safe():
     assert n.to_case_path(r"C:\foo") == r"C:\foo"  # native = no translation
 
 
+def test_native_runner_launches_the_discovered_utility(tmp_path, monkeypatch):
+    project = tmp_path / "OpenFOAM test" / "OpenFOAM-v2412"
+    bindir = project / "platforms" / "win64" / "bin"
+    bindir.mkdir(parents=True)
+    for app in ("simpleFoam.exe", "blockMesh.exe"):
+        (bindir / app).touch()
+    case = tmp_path / "case"
+    case.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "blockMesh.exe").touch()
+    (other / "snappyHexMesh.exe").touch()
+    monkeypatch.setenv("PATH", str(other))
+    runner = fr.NativeRunner(root=str(project.parent))
+    assert runner._discover()
+    monkeypatch.setattr(runner, "available", lambda: True)
+    calls = []
+    monkeypatch.setattr(fr.subprocess, "Popen", lambda argv, **kwargs: calls.append((argv, kwargs)))
+    monkeypatch.setattr(runner, "_pump", lambda *args: None)
+
+    runner.run(str(case), "blockMesh", ["-help"])
+    argv, kwargs = calls.pop()
+    assert argv == [str((bindir / "blockMesh.exe").resolve()), "-help"]
+    assert kwargs["cwd"] == str(case)
+    assert kwargs["env"]["WM_PROJECT_DIR"] == str(project)
+    assert kwargs["env"]["PATH"].split(os.pathsep)[0] == str(bindir)
+    assert os.environ["PATH"] == str(other)
+    with pytest.raises(fr.FoamError, match="MPI launcher"):
+        runner.run(str(case), "simpleFoam", np=2)
+    for name in ("mpirun.exe", "mpiexec.exe"):
+        launcher = bindir / name
+        launcher.touch()
+        launcher.chmod(0o755)
+        runner.run(str(case), "simpleFoam.exe", np=2)
+        argv, _ = calls.pop()
+        assert argv == [str(launcher.resolve()), "-n", "2",
+                        str((bindir / "simpleFoam.exe").resolve()), "-parallel"]
+    with pytest.raises(fr.FoamError, match="snappyHexMesh.exe missing"):
+        runner.run(str(case), "snappyHexMesh")
+    assert calls == []
+
+
 def test_linux_runner_offline_safe():
     # A bogus root must probe False without raising, on every platform.
     r = fr.LinuxRunner(root="/definitely/not/here")
