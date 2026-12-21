@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any
@@ -31,7 +32,7 @@ class RpcFrameState:
     """One turn's bounded tool-start previews and terminal call identifiers."""
 
     def __init__(self) -> None:
-        self._calls: OrderedDict[str, dict[str, str]] = OrderedDict()
+        self._calls: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._terminals: OrderedDict[str, None] = OrderedDict()
         self._subagents: OrderedDict[str, str] = OrderedDict()
         self._nested_images: OrderedDict[str, set[str]] = OrderedDict()
@@ -132,7 +133,7 @@ class RpcFrameState:
     def image_block_seen(self, digest: str) -> bool:
         return digest in self._image_blocks
 
-    def remember(self, call_id: str, data: Mapping[str, Any]) -> None:
+    def remember(self, call_id: str, data: Mapping[str, Any], *, executing: bool = False) -> None:
         if not call_id or call_id in self._terminals:
             return
         args = data.get("args", data.get("arguments", data.get("input")))
@@ -156,14 +157,22 @@ class RpcFrameState:
         self._calls[call_id] = {
             key: value or previous.get(key, "") for key, value in fields.items()
         }
+        # Streamed tool arguments can arrive well before execution. Time only
+        # the first execution start, and keep its lifetime bounded by this entry.
+        if "started_ns" in previous:
+            self._calls[call_id]["started_ns"] = previous["started_ns"]
+        elif executing:
+            self._calls[call_id]["started_ns"] = time.monotonic_ns()
         self._calls.move_to_end(call_id)
         if len(self._calls) > _MAX_CALLS:
             self._calls.popitem(last=False)
 
-    def complete(self, call_id: str) -> dict[str, str] | None:
+    def complete(self, call_id: str) -> dict[str, Any] | None:
         if not call_id or call_id in self._terminals:
             return None
         saved = self._calls.pop(call_id, {})
+        if "started_ns" in saved:
+            saved["elapsed_ms"] = (time.monotonic_ns() - saved.pop("started_ns")) // 1_000_000
         self._terminals[call_id] = None
         if len(self._terminals) > _MAX_TERMINALS:
             self._terminals.popitem(last=False)
@@ -676,13 +685,14 @@ def _image_refs(result: Any) -> list[dict[str, Any]]:
 def _withheld_images(paths: list[str], attached: int) -> set[str]:
     """The referenced images the model got no pixels for.
 
-    The host attaches one image block per reference it could load
-    (``omp_tools._model_image_blocks``), so a result with fewer blocks than references
-    left some out: the unreadable files first, then the last ones listed.
+    Fallback for older envelopes and runtime tools without explicit delivery flags.
+    Prefer unreadable files, then the last ones listed.
     """
     missing = len(paths) - attached
     if missing <= 0:
         return set()
+    if attached == 0:
+        return set(paths)
     withheld: list[str] = []
     for path in paths:
         try:
@@ -726,7 +736,7 @@ def _tool_end(
     event: str,
     data: Mapping[str, Any],
     context: Mapping[str, Any],
-    saved: Mapping[str, str] | None = None,
+    saved: Mapping[str, Any] | None = None,
     state: RpcFrameState | None = None,
 ) -> tuple[str, dict[str, Any]]:
     saved = saved or {}
@@ -788,7 +798,8 @@ def _tool_end(
         or _digest(result),
         "ok": bool(ok),
         "latency_ms": _int(
-            data, "latencyMs", "latency_ms", "durationMs", "duration_ms"
+            data, "latencyMs", "latency_ms", "durationMs", "duration_ms",
+            default=saved.get("elapsed_ms", 0),
         ),
     }
     if args_preview:
@@ -844,16 +855,22 @@ def _tool_end(
     # views) rides as path references, never inline bytes; failed geometry
     # checks carry diagnostic images too.
     evidence = cad_result_payload(result)
-    referenced = [
-        _cap(ref["path"], _MAX_PREVIEW) for ref in _image_refs(result) if ref["path"].strip()
-    ]
+    referenced = []
+    withheld = set()
+    for ref in _image_refs(result):
+        if ref["path"].strip():
+            path = _cap(ref["path"], _MAX_PREVIEW)
+            referenced.append(path)
+            if ref.get("delivered") is False:
+                withheld.add(path)
+    # An explicit attachment failure also applies to an artifact already listed by OMP.
+    for item in bounded:
+        if item["kind"] == "image" and item["path"] in withheld:
+            item["delivered"] = False
     blocks = tool_images.content_image_blocks(result)
-    # Only a result that carries a content list says what the model was sent.
-    withheld = (
-        _withheld_images(referenced, len(blocks))
-        if isinstance(result, Mapping) and isinstance(result.get("content"), list)
-        else set()
-    )
+    if isinstance(result, Mapping) and isinstance(result.get("content"), list):
+        unmarked = [path for path in referenced if path not in withheld]
+        withheld.update(_withheld_images(unmarked, len(blocks)))
     # A CAD call made from Eval or as a bash tool command has its own row, which
     # already shows its images: the owning row does not repeat them.
     nested = state.nested_images(call_id) if state is not None and call_id else set()
@@ -891,7 +908,7 @@ def _tool_end(
         if state is None or not state.image_block_seen(digest)
     ]
     accounted = state.nested_blocks(call_id) if state is not None and call_id else 0
-    surplus = len(blocks) - max(len(referenced), accounted)
+    surplus = len(blocks) - max(len(referenced) - len(withheld), accounted)
     for block in fresh[-surplus:] if surplus > 0 else []:
         if len(bounded) >= _MAX_ARTIFACTS:
             omitted += 1
@@ -2069,7 +2086,7 @@ def map_rpc_frame(
                     mapped.append(plan)
             return mapped
         if state is not None and event in tool_start:
-            state.remember(call_id, data)
+            state.remember(call_id, data, executing=True)
         return [_tool_progress(event, data, ctx)]
 
     if event in {

@@ -139,18 +139,19 @@ def materialize(data: bytes, mime: str) -> str:
 
 def image_refs(value: Any) -> list[dict[str, Any]]:
     """Every distinct image reference in a JSON-safe tool result, in result order."""
-    found: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    return [dict(refs[0]) for refs in image_ref_groups(value).values()]
+
+
+def image_ref_groups(value: Any) -> dict[str, list[dict[str, Any]]]:
+    """Group references by path so one load describes every occurrence in the envelope."""
+    found: dict[str, list[dict[str, Any]]] = {}
 
     def visit(node: Any, depth: int) -> None:
         if depth > 8:
             return
         if isinstance(node, Mapping):
             if _is_image_ref(node):
-                path = node["path"]
-                if path not in seen:
-                    seen.add(path)
-                    found.append(dict(node))
+                found.setdefault(node["path"], []).append(node if isinstance(node, dict) else dict(node))
                 return
             for item in node.values():
                 visit(item, depth + 1)
@@ -168,7 +169,7 @@ _SAVED_CLAUSE = re.compile(r"saved: (?P<path>.+?) \(\d+ B, sha256 [0-9a-f]+\)")
 
 
 def image_result(value: Any) -> dict[str, Any] | None:
-    """The one mapping shape of a JSON-safe tool result that holds images, else None.
+    """Shape a JSON-safe image result. The attachment pass fills in source dimensions.
 
     Render tools return ``[image, caption]``, a bare image, or images followed by text.
     Eval code reads every CAD result as a mapping (``r.items()``, ``r["ok"]``), and a
@@ -217,7 +218,7 @@ def _image_mapping(items: list[Any]) -> dict[str, Any] | None:
     fields: dict[str, Any] = {}
     for item in items:
         if _is_image_ref(item):
-            images.append(_with_size(item))
+            images.append(dict(item))
         elif isinstance(item, str):
             obj = _json_object(item)
             if obj is not None:
@@ -249,19 +250,6 @@ def _json_object(text: str) -> dict[str, Any] | None:
     except ValueError:
         return None
     return obj if isinstance(obj, dict) else None
-
-
-def _with_size(ref: Mapping[str, Any]) -> dict[str, Any]:
-    """*ref* plus the file's pixel ``width``/``height`` when its header can be read."""
-    described = dict(ref)
-    from PIL import Image, UnidentifiedImageError  # noqa: PLC0415
-
-    try:
-        with Image.open(described["path"]) as img:
-            described["width"], described["height"] = int(img.width), int(img.height)
-    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
-        pass  # load_model_image names an unreadable image in the result
-    return described
 
 
 def read_image_bytes(path: str, *, max_bytes: int = MAX_SOURCE_BYTES) -> bytes:

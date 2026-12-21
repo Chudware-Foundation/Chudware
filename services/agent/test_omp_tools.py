@@ -1851,6 +1851,38 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         self.assertTrue(ref["path"].startswith(str(self.tmp / "cache" / "renders")))
         self.assertEqual(Path(ref["path"]).read_bytes(), data)
 
+    def test_render_size_and_pixels_share_one_bounded_load_per_path(self):
+        from PIL import Image
+
+        from services.agent import tool_images
+
+        path = _png(self.tmp / "render.png")
+        ref = {"kind": "image", "path": path, "mime": "image/png"}
+        with (
+            mock.patch.object(Image, "open", wraps=Image.open) as opened,
+            mock.patch.object(tool_images, "read_image_bytes", wraps=tool_images.read_image_bytes) as read,
+        ):
+            result = host_tool_result([ref, ref, "iso"])
+        read.assert_called_once_with(path)
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual(len(result["content"]), 2)
+        self.assertEqual(result["details"]["images"], [dict(ref, width=64, height=48)] * 2)
+        self.assertNotIn("width", ref)
+
+    def test_render_rejected_before_pillow_if_over_source_limit(self):
+        from PIL import Image
+
+        from services.agent import tool_images
+
+        path = _png(self.tmp / "render.png")
+        with open(path, "ab") as stream:
+            stream.truncate(tool_images.MAX_SOURCE_BYTES + 1)
+        ref = {"kind": "image", "path": path, "mime": "image/png"}
+        with mock.patch.object(Image, "open", wraps=Image.open) as opened:
+            result = host_tool_result([ref, "iso"])
+        opened.assert_not_called()
+        self.assertEqual(result["details"]["images"], [dict(ref, delivered=False)])
+
     def test_oversized_image_is_downscaled_to_the_model_edge_not_dropped(self):
         from mcp.server.fastmcp import Image
 
@@ -1864,6 +1896,8 @@ class HostToolImageDeliveryTests(unittest.TestCase):
             frame, "original 4000x3000", (MAX_EDGE_PX, 1176)
         )
         self.assertIn(_in_json(sheet), text)
+        image = frame["result"]["details"]["images"][0]
+        self.assertEqual((image["width"], image["height"]), (4000, 3000))
 
     def test_image_over_the_byte_limit_is_reencoded_under_it(self):
         from mcp.server.fastmcp import Image
@@ -1949,7 +1983,7 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         )
         details = json.loads(frame["result"]["content"][0]["text"])
         self.assertEqual((details["caption"], details["images"]), ("", [
-            {"kind": "image", "path": gone, "mime": "image/png"}
+            {"kind": "image", "path": gone, "mime": "image/png", "delivered": False}
         ]))
         self.assertIn(f"[image not attached: {gone} is unreadable", details["image_notes"][0])
 
