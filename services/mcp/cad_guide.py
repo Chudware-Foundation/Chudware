@@ -1852,7 +1852,13 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
                     other relations on a whole expanded shape are ambiguous and refuse.
                     reorder_feature accepts same-batch "$N" in both id and before.
           boolean   params.op accepts union/add/join -> "fuse", subtract/difference -> "cut",
-                    intersect -> "common"; targets/bodies/operands become params.a and .b.
+                    intersect -> "common". Build separate bodies before combining them.
+                    Example {"type":"boolean","params":{"op":"fuse","a":"$0","b":["$1","$2"]}}
+                    A single target and tool use params.a/b. Lists become refs.targets and
+                    refs.tools. A transform with copy:true creates a new body without merge.
+                    Use the resulting $N after moving or fusing a body. In one batch, check
+                    assumptions for updated operands after moves, repeated adjacent fuses on
+                    the same target and an immediately following cut. Stored ids stay explicit.
           primitives (box/cylinder/sphere/cone/torus)
                     mode is new|add|boss|cut; new_body/newbody/none normalize to new.
                     Native add is preserved; other union aliases normalize to boss and

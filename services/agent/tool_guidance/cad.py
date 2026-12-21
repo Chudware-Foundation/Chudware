@@ -207,7 +207,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the "
             "part. Inspect its result before retrying. Check assumptions, cut_warnings, effective fillet "
             "radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent "
-            "body). Blind cuts follow the sketch normal unless flipped. Author relations and critical "
+            "body). Booleans take a target a and one or more tools b. Transform copies need no merge. "
+            "Blind cuts follow the sketch normal unless flipped. Author relations and critical "
             "dimensions before auto_define fills residual freedom. Check profiles with check_sketch "
             "before extruding."
         ),
