@@ -1800,6 +1800,11 @@ if(CHUDWARE_WITH_OCCT)
   # chudware_sketch (solve_sketch), and chudware_util (the expr evaluator for expr dims).
   add_library(chudware_doc STATIC
     doc/document.cpp
+    doc/document_dress.cpp
+    doc/document_geometry.cpp
+    doc/document_repair.cpp
+    doc/document_sheet.cpp
+    doc/document_solids.cpp
     doc/scad.cpp
     doc/scad_projection.cpp
     util/scad_process.cpp
@@ -2140,7 +2145,7 @@ if(CHUDWARE_WITH_OCCT)
   set_tests_properties(drawing_provenance PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A3: pattern feature compilers — linear_pattern / circular_pattern ------
-  # core/doc/document.cpp's pattern branches REPLICATE a referenced seed solid with
+  # core/doc/document_dress.cpp's pattern branches REPLICATE a referenced seed solid with
   # rigid transforms (geom/transform.cpp: translate_copy / rotate_copy) and FUSE the
   # copies into one body (the geometry-pattern strategy ported from the retired Python
   # engine, in the simplified id-ref model). The test round-trips a linear + a circular
@@ -2152,7 +2157,7 @@ if(CHUDWARE_WITH_OCCT)
   set_tests_properties(pattern PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A4: mirror feature compiler — reflect a body about a plane ------------
-  # core/doc/document.cpp's mirror branch reflects a referenced seed solid across a
+  # core/doc/document_dress.cpp's mirror branch reflects a referenced seed solid across a
   # plane (a FACE SELECTOR or an explicit plane_point/normal) via a mirror gp_Trsf
   # (geom/transform.cpp: mirror_copy) and either FUSES the reflection into the body
   # (merge:true, default) or keeps it as a separate body (merge:false). The test
@@ -2211,7 +2216,7 @@ if(CHUDWARE_WITH_OCCT)
   set_tests_properties(render_diff PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A5: hole feature compiler — drill simple/cbore/csink bores into a body ---
-  # core/doc/document.cpp's hole branch drills hole(s) at position(s) on a FACE-
+  # core/doc/document_dress.cpp's hole branch drills hole(s) at position(s) on a FACE-
   # SELECTOR-resolved planar face, building a cylinder/cbore/csink tool per position
   # (geom/hole.cpp: make_hole_tool), unioning them, and cutting the union from the
   # body — the SolidWorks Hole Wizard multi-position behaviour, simplified (no thread
