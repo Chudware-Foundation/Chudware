@@ -239,6 +239,8 @@ _TOOL_CALL_GUIDANCE = (
     "Use view='top' to count features, "
     "component_colors=True alone for exterior body IDs, target= for a close-up, "
     "or view='grid' for four complementary views. "
+    "Use render_part(view='measure') for an isometric wireframe with full 3D edge lengths "
+    "in mm, repeat counts and circle spacing. Use measure_page=2 and up for dense parts. "
     "For visible steps and recesses use render_part(view='top', depth='color') for "
     "shading beside sampled depth in mm. Use depth='gray' for grayscale. Combine section with depth='color' "
     "to compare visible pocket floors by distance behind the cut plane. "

@@ -511,6 +511,7 @@
       "services/mcp/test_cad_render_tools_bc.py",
       "services/mcp/test_closeup_camera.py",
       "services/mcp/test_inspect_tools.py",
+      "services/mcp/test_measure_view.py",
       "services/mcp/test_render_artifacts.py",
       "services/mcp/test_shot_planner.py",
       "services/mcp/test_render_resources.py",
