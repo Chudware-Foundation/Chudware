@@ -85,8 +85,14 @@ def test_a_turned_pad_is_turned_once_in_the_drc_box(side, angle):
 
 def test_the_text_render_boxes_a_turned_part():
     fp = {**_part("bottom", 90.0), "graphics": [{"type": "rect", "layer": "B.CrtYd", "p1": [0, 0], "p2": [4, 1]}]}
-    # Turned over: x 0..4, y -1..0; then a quarter turn: x 0..1, y 0..4. Plus the 0.25 margin.
-    assert ascii2d._world_fp_aabb(fp) == pytest.approx((9.75, 19.75, 11.25, 24.25))
+    # Flipping then rotating the authored courtyard gives x 0..1, y 0..4 with clearance already included.
+    assert ascii2d._world_fp_aabb(fp) == pytest.approx((10.0, 20.0, 11.0, 24.0))
+
+
+def test_the_text_render_adds_a_margin_to_a_turned_bare_pad():
+    fp = _part("bottom", 90.0)
+    # The pad is 0.5 by 3 about (11, 22). Only the pad estimate gets a 0.25 mm margin.
+    assert ascii2d._world_fp_aabb(fp) == pytest.approx((10.5, 20.25, 11.5, 23.75))
 
 
 def test_part_extent_uses_the_direction_of_its_pads():
