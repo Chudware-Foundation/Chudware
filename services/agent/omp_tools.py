@@ -171,6 +171,10 @@ class HostToolBinding:
                     prefix_bytes = 0
                 result = host_tool_result(
                     raw,
+                    compact_measurement=(
+                        self.name == "measure_between"
+                        and not (_eval_bridged(tool_call_id) or _command_bridged(tool_call_id))
+                    ),
                     max_bytes=max(_RESULT_MIN_BYTES, _RESULT_TEXT_BYTES - prefix_bytes),
                     spill=lambda value: _spill_full_result(self, value),
                 )
@@ -237,9 +241,24 @@ _TRAILING_NOTE_CHARS = 2000
 _SPILL_KEEP = 100
 
 
+def _measurement_for_model(value: Any) -> Any:
+    """Keep numeric evidence and references, omit the viewer's sampled outlines."""
+    if not isinstance(value, dict) or value.get("ok") is not True:
+        return value
+    reduced = value
+    for side in ("a", "b"):
+        row = value.get(side)
+        if isinstance(row, dict) and isinstance(row.get("polyline"), list) and "anchor" in row:
+            if reduced is value:
+                reduced = value.copy()
+            reduced[side] = {k: v for k, v in row.items() if k != "polyline"}
+    return reduced
+
+
 def host_tool_result(
     result: Any,
     *,
+    compact_measurement: bool = False,
     max_bytes: int = _RESULT_TEXT_BYTES,
     spill: Callable[[Any], str | None] | None = None,
 ) -> dict[str, Any]:
@@ -280,10 +299,13 @@ def host_tool_result(
             return _bounded_result(result, [], [], max_bytes, spill)
         value, trailing = parsed
         safe = _json_safe(value)
-        text = _compact_json_text(result)
+        visible = _measurement_for_model(safe) if compact_measurement else safe
+        text = model_json(visible) + trailing
+        if visible is safe and len(text) >= len(result):
+            text = result
         if _fits(text, max_bytes):
             return {"content": [{"type": "text", "text": text}], "details": safe}
-        return _bounded_result(safe, [trailing], [], max_bytes, spill)
+        return _bounded_result(safe, [trailing.strip()], [], max_bytes, spill)
     safe = _json_safe(result)
     shaped = image_result(safe)
     if shaped is not None:
@@ -299,7 +321,8 @@ def host_tool_result(
     if shaped is not None and notes:
         shaped["image_notes"] = notes
         notes = []
-    text = "\n".join((model_json(safe), *notes))
+    visible = _measurement_for_model(safe) if compact_measurement else safe
+    text = "\n".join((model_json(visible), *notes))
     if _fits(text, max_bytes):
         return {"content": [{"type": "text", "text": text}, *images], "details": safe}
     if (isinstance(safe, dict) and isinstance(safe.get("preview_sheet"), dict)
@@ -383,7 +406,7 @@ def _json_text_value(text: str) -> tuple[Any, str] | None:
         value, end = json.JSONDecoder().raw_decode(stripped)
     except ValueError:
         return None
-    return value, stripped[end:].strip()
+    return value, stripped[end:]
 
 
 def _fits(text: str, max_bytes: int) -> bool:
@@ -737,23 +760,6 @@ def _model_json_node(value: Any, depth: int) -> tuple[str, str]:
         return inline, "[\n" + body + "\n" + " " * depth + "]"
     scalar = json.dumps(value, ensure_ascii=False, default=str)
     return scalar, scalar
-
-
-def _compact_json_text(text: str) -> str:
-    """Re-render a tool's JSON text (plus any trailing prose notes) in model form.
-
-    Text that is not a JSON object/array, or that would not get shorter, is returned
-    unchanged — this is a size optimisation, never a content change.
-    """
-    stripped = text.lstrip()
-    if not stripped.startswith(("{", "[")):
-        return text
-    try:
-        value, end = json.JSONDecoder().raw_decode(stripped)
-    except ValueError:
-        return text
-    rendered = model_json(value) + stripped[end:]
-    return rendered if len(rendered) < len(text) else text
 
 
 def _skill_prefix(

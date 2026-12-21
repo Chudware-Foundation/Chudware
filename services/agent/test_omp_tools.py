@@ -1734,6 +1734,28 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         self.assertNotIn("isError", out, out)
         return out, binding.context["tool_calls"]
 
+    def test_measurement_outlines_stay_in_details_and_programmatic_results(self):
+        row = {"anchor": [1, 2, 3], "polyline": [[i, 1, 2] for i in range(24)]}
+        raw = {"ok": True, "a": row, "b": row, "distance": 4.25,
+               "delta": [0, 0, 4.25], "resolved_refs": ["F1", "F2"]}
+        for data in (raw, json.dumps(raw) + "\nCheck units"):
+            frame, records = self._frame("measure_between", lambda: data)
+            result = frame["result"]
+            content = result["content"][0]["text"]
+            self.assertEqual(result["details"], raw)
+            self.assertEqual(records[-1]["result"], data)
+            self.assertNotIn("polyline", content)
+            expected = dict(raw, a={"anchor": row["anchor"]}, b={"anchor": row["anchor"]})
+            self.assertEqual(json.JSONDecoder().raw_decode(content)[0], expected)
+            if isinstance(data, str):
+                self.assertTrue(content.endswith("Check units"))
+        for call_id in ("js-measure_between-1", "tool:cmd:2"):
+            result, _ = self._frame("measure_between", lambda: raw, toolCallId=call_id)
+            self.assertEqual(json.loads(result["result"]["content"][0]["text"]), raw)
+        for name, data in (("query_geometry", raw), ("measure_between", dict(raw, ok=False))):
+            result, _ = self._frame(name, lambda: data)
+            self.assertEqual(json.loads(result["result"]["content"][0]["text"]), data)
+
     def test_text_guidance_rpc_frame_keeps_details_for_eval(self):
         for name in ("cad_guide", "cad_skill"):
             with self.subTest(name=name):
@@ -3038,3 +3060,14 @@ def test_general_agent_can_page_through_every_bound_tool():
         assert len(names) == category["count"], category["name"]
         found.update(names)
     assert found == {b.name for b in bindings}
+
+
+def test_mission_progress_shows_live_usage_and_context(capsys):
+    from scripts.run_mission import Progress
+
+    progress = Progress()
+    progress.handle({"kind": "agent.usage", "input": 148, "output": 18, "cache_read": 4102})
+    progress.handle({"kind": "agent.context", "used": 4268, "window": 16384})
+    lines = capsys.readouterr().out
+    assert "usage in=148 out=18 cache_read=4102 cache_write=0" in lines
+    assert "context 4268" in lines

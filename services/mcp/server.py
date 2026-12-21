@@ -237,6 +237,7 @@ _TOOL_CALL_GUIDANCE = (
     "For visible steps and recesses use render_part(view='top', depth='color') for "
     "shading beside sampled depth in mm. Use depth='gray' for grayscale. Combine section with depth='color' "
     "to compare visible pocket floors by distance behind the cut plane. "
+    "Use measure_between readings for distances. Sampled outlines are for display. "
     "See cad_guide('review') for visual and numeric checks. "
     "A plain render_part is read-risk; save_path or display_quality makes that call "
     "write-risk. inspect_native_files is write-risk because it can write output_path. "
