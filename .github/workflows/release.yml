@@ -1155,6 +1155,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      pull-requests: read  # release_notes.py reads each PR's release note and screenshots
     env:
       TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -1217,6 +1218,7 @@ jobs:
 
       - name: Write release notes
         env:
+          GH_TOKEN: ${{ github.token }}
           WINDOWS_SIGNED: ${{ needs.windows.outputs.signed }}
           MACOS_SIGNED: ${{ needs.macos.outputs.signed }}
           MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
@@ -1239,7 +1241,7 @@ jobs:
           else
             macos_note='**Not code-signed or notarized.** Gatekeeper blocks the first launch; allow it under System Settings > Privacy & Security > "Open Anyway", or run `xattr -dr com.apple.quarantine /Applications/Chudware.app`.'
           fi
-          cat > "${RUNNER_TEMP}/notes.md" <<EOF
+          cat > "${RUNNER_TEMP}/notes-header.md" <<EOF
           ## Downloads
 
           | Platform | Files |
@@ -1267,6 +1269,11 @@ jobs:
 
           Verify a download with \`sha256sum --check --ignore-missing SHA256SUMS\`.
           EOF
+          # Highlights from the PRs' "Release note" lines, then the screenshots and the
+          # generated PR list, each folded into a <details> block.
+          python packaging/release_notes.py --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" \
+            --header "${RUNNER_TEMP}/notes-header.md" --output "${RUNNER_TEMP}/notes.md"
+          cat "${RUNNER_TEMP}/notes.md"
 
       - name: Create the GitHub Release
         env:
@@ -1279,7 +1286,7 @@ jobs:
             exit 1
           fi
           flags=(--repo "${GITHUB_REPOSITORY}" --verify-tag --title "Chudware ${RELEASE_VERSION}"
-                 --notes-file "${RUNNER_TEMP}/notes.md" --generate-notes)
+                 --notes-file "${RUNNER_TEMP}/notes.md")
           if [ "${PRERELEASE}" = true ]; then
             flags+=(--prerelease)
           fi
