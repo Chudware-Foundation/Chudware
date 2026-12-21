@@ -5454,6 +5454,11 @@ def test_model_history_feedback_shows_each_warning_once_and_counts_info():
         "limitations": ["static"]}})
     assert len(got["findings"]) == 1 and got["finding_count"] == 4
     assert got["info_findings"] == 2 and got["limitations"] == ["static"]
+    assert got["duplicate_findings"] == 1 and got["shown_findings"] == 1
+    paged = M._model_history_feedback({"model_history": {
+        "complete": True, "findings": [dict(row, message=str(i)) for i in range(9)]}})
+    assert paged["complete"] and paged["findings_truncated"]
+    assert paged["shown_findings"] == 8 and paged["omitted_findings"] == 1
     only_info = M._model_history_feedback({"model_history": {
         "complete": True, "findings": [info], "limitations": ["static"]}})
     assert only_info["findings"] == [] and "limitations" not in only_info

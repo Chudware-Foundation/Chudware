@@ -694,7 +694,12 @@ TRUE-ASSEMBLY WORKFLOW
      and reports the original as `earlier_version`; to revise the original instead,
      keep its name and edit it in place (plm_timeline / plm_rollback).
   3. asm_add_component(path, fixed=True) grounds the base (first defaults fixed);
-     add other saved parts as they arrive. `at` gives only a starting pose for
+     doc_id is the destination assembly. To place an open part with a backing file
+     use source_doc_id instead of path, also in components rows. Save a new part first.
+     Compare solve_mates source_status.snapshot across solves for changes to the
+     source inputs, even after a live refresh. check_interference counts component
+     pairs. To check bodies within one component, run it on that source part.
+     `at` gives only a starting pose for
      the solver, never a substitute for mates on moving/fixed interfaces.
      A caller-typed relative path is selected-workspace relative, not relative
      to the assembly file or worker cwd. With no workspace, use an absolute path.
@@ -1260,7 +1265,8 @@ boss_redundant, cut_redundant); ordinary boss/cut overlaps are expected and only
 check_feature_overlap lists them. `attachment_warnings` flags floating, edge-touching and
 overhanging features; a foot wider than its support on opposite sides (a cap on a shaft
 end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
-(info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
+(info_findings). complete describes the analysis. shown_findings and findings_truncated
+describe the reply. check_model_history has them all. ops_file= reads the ops list from a JSON
 file inside the fs_read project root instead of inline ops.
 add_features(..., redundant="keep") (or "redundant":"keep" on one primitive) keeps a boss that
 lies inside existing material as a warning, so a CSG-style recipe's overlapping segments do

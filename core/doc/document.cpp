@@ -7393,6 +7393,14 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // separate with merge:false, instead of returning a plausible-but-wrong solid.
                 auto check_live = [&](const std::string& opnd) {
                     if (consumed.count(opnd)) {
+                        if (superseded_by.count(opnd)) {
+                            const auto owner = live_owner_of(opnd, false).second;
+                            throw std::runtime_error(
+                                "boolean: operand '" + opnd + "' was superseded by '" +
+                                superseded_by.at(opnd) + "'" +
+                                (owner.empty() ? ". Select a live body." :
+                                    ". Use the current body '" + owner + "' as the operand."));
+                        }
                         // Name the feature to rebuild: the one that merged the operand away
                         // (and the body it now lives in), not just "that body".
                         const auto [by, owner] = live_owner_of(opnd);

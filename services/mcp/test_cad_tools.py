@@ -3632,7 +3632,8 @@ def test_check_interference_include_coincident_contacts():
     default, _ = _call("check_interference", {"doc_id": doc})
     assert default["ok"] is True and default["clearances"] == [], default
     assert len(default["contacts"]) == 1 and default["contacts"][0]["touching"], default
-    assert "TOUCH" in default["summary"] and "see contacts" in default["summary"], default
+    assert default["summary"].count("TOUCH") == 1 and "see contacts" in default["summary"], default
+    assert "include_coincident" not in default["summary"]
 
     ci2, _ = _call("check_interference", {"doc_id": doc, "include_coincident": False})
     assert ci2["ok"] is True, ci2

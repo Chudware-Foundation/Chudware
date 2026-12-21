@@ -8443,7 +8443,12 @@ def _model_history_feedback(response: dict) -> Optional[dict]:
         "complete": report.get("complete"),
         "findings": lines[:8],
         "finding_count": len(findings),
+        "shown_findings": min(8, len(lines)),
+        "findings_truncated": len(lines) > 8,
     }
+    duplicates = len(findings) - info - len(lines)
+    if duplicates:
+        out["duplicate_findings"] = duplicates
     if len(lines) > 8:
         out["omitted_findings"] = len(lines) - 8
     if info:
