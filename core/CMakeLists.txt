@@ -37,11 +37,25 @@ endif()
 # SHARED library on ELF platforms (Linux/macOS): GCC/Clang reject non-PIC .o in a .so
 # ("recompile with -fPIC"). No-op on MSVC (DLLs are inherently relocatable).
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+set(CHUDWARE_SESSION_SOURCES
+  doc/session.cpp
+  doc/session_assembly.cpp
+  doc/session_evaluate.cpp
+  doc/session_io.cpp
+  doc/session_motion.cpp
+  doc/session_ops.cpp
+  doc/session_query.cpp
+  doc/session_rebuild.cpp
+  doc/session_render.cpp
+  doc/session_sketch.cpp
+  doc/session_sketch_ops.cpp)
 if(MSVC)
   add_compile_options(/utf-8 /MP)
   # JSON-heavy document persistence (and its doctest suite, once LTO's /GL no longer
   # defers codegen) exceeds the normal COFF section count.
-  set_source_files_properties(doc/session.cpp tests/test_document.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+  set_source_files_properties(${CHUDWARE_SESSION_SOURCES} tests/test_document.cpp
+    PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -1775,7 +1789,7 @@ if(CHUDWARE_WITH_OCCT)
     util/scad_process.cpp
     doc/selectors.cpp
     doc/picks.cpp
-    doc/session.cpp
+    ${CHUDWARE_SESSION_SOURCES}
     doc/motion_dynamics.cpp
     doc/recon.cpp
     doc/assembly.cpp
@@ -1981,7 +1995,7 @@ if(CHUDWARE_WITH_OCCT)
   chudware_doc_test(sketch3d_doc)
   set_tests_properties(sketch3d_doc PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
-  # --- Sketch-on-face DISPLAY fix (doc/session.cpp resolve_sketch_plane) -------
+  # --- Sketch-on-face DISPLAY fix (doc/session_sketch.cpp resolve_sketch_plane) -------
   # A sketch whose refs.plane is a kind=="face" selector must ENTER on that face:
   # doc_sketch_enter's plane_frame origin at the face offset, not SketchPlane::top()
   # (origin 0,0,0 — the reported display bug). Builds a box (rect sketch + extrude H)
@@ -2006,7 +2020,7 @@ if(CHUDWARE_WITH_OCCT)
   # --- Convert Entities / external sketch references ---------------------------
   # Kernel: project_edges_to_plane (recon.cpp) — orthographic GeomProjLib projection then
   # classify (oblique circle -> ellipse, in-plane circle -> circle, perpendicular edge ->
-  # point). Op: sketch_convert (session.cpp) — the op both GUIs emit; was contracted in
+  # point). Op: sketch_convert (session_sketch_ops.cpp) — the op both GUIs emit; was contracted in
   # doc_ops.md C53 but unimplemented (every Convert Entities click failed 'unsupported').
   chudware_doc_test(sketch_convert)
   set_tests_properties(sketch_convert PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
@@ -2020,7 +2034,7 @@ if(CHUDWARE_WITH_OCCT)
 
   # --- 6-axis session regressions (2026-10-10): fix on a solved profile, centroid-only
   # region selectors, refused inert extrude params (sketch.cpp adopt_solved_coordinates /
-  # nonconvergence_reason, validate.cpp unknown_feature_params, session.cpp op path).
+  # nonconvergence_reason, validate.cpp unknown_feature_params, session_ops.cpp op path).
   chudware_doc_test(sixaxis_regressions)
   set_tests_properties(sixaxis_regressions PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
