@@ -683,6 +683,7 @@
    "list_tool_categories",
    "reload_server",
    "restart_engine",
+   "set_project",
    "submit_bug_report",
    "task_list",
    "workspace_doc_events",
@@ -1253,6 +1254,7 @@
   "set_config_suppression": "Suppress (or un-suppress) a feature in a configuration — turn a feature ON/OFF per variant.",
   "set_material": "Set physical material identity (and with it the default look) for a part, body or assembly component.",
   "set_process": "Bind the manufacturing ProcessProfile to the part (persisted in the .step+).",
+  "set_project": "Set this session's project folder when workspace_status shows the wrong one.",
   "set_titleblock": "Fill the drawing's title block. doc_id = drawing_doc_id (either name works). fields is a dict of any of: title, drawn_by, date, material …",
   "set_view": "Move, rescale, reorient, and/or toggle hidden lines for a view.",
   "show_in_app": "Request presentation of an open document without changing the user's focus.",
@@ -3109,6 +3111,9 @@
   },
   "set_process": {
    "prompt_note": "Call once the process is known (FDM default) — its clearance/wall/thread numbers drive later fit-budgeted dims and dfm_check."
+  },
+  "set_project": {
+   "prompt_note": "Sets this session's project folder when workspace_status shows the wrong project_dir; kept across reload_server, never moves another session's."
   },
   "set_titleblock": {
    "prompt_note": "Fill title/drawn_by/date/material/finish/scale/rev/sheet/part_number/company; review material must match the source and audit_drawing decides release completeness."
