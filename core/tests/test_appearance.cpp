@@ -2308,6 +2308,53 @@ TEST_CASE("recovery snapshot reuses a warm assembly display without rebuilding")
     REQUIRE(doc_close(id));
 }
 
+TEST_CASE("filtered nested assembly rendering is stable across display activation") {
+    using namespace chudware::doc;
+    const std::string part = doc_new("part", "Roller").at("doc_id");
+    AppearanceFiles files(part);
+    const auto roller = files.dir / "roller.step+";
+    doc_apply_ops(part, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "cylinder"},
+            {"params", {{"radius", 40}, {"height", 12}}}}}},
+    }), false);
+    REQUIRE(doc_save(part, roller.string()).at("cache").at("written") == true);
+    REQUIRE(doc_close(part));
+
+    // The pair spans a larger box than either cylinder, so meshing it as one
+    // compound changes the chord tolerance. The outer third roller is masked.
+    auto pair = [&](const char* name, const std::filesystem::path& first, double x) {
+        const std::string id = doc_new("assembly", name).at("doc_id");
+        const json at = {1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        doc_apply_ops(id, -1, json::array({
+            {{"op", "asm_insert_component"}, {"source", {{"path", first.string()}}}, {"fixed", true}},
+            {{"op", "asm_insert_component"}, {"source", {{"path", roller.string()}}},
+             {"fixed", true}, {"transform", at}},
+        }), false);
+        const auto path = files.dir / (std::string(name) + ".step+");
+        REQUIRE(doc_save(id, path.string()).at("cache").at("written") == true);
+        REQUIRE(doc_close(id));
+        return path;
+    };
+    const auto child = pair("Rollers", roller, 150);
+    const auto parent = pair("Conveyor", child, 450);
+    const json opened = doc_open(parent.string(), false, true);
+    REQUIRE(opened.at("cache_hit") == true);
+    REQUIRE(opened.at("cache_trust") == "verified");
+    REQUIRE(opened.at("cache_verification_pending") == false);
+    const std::string id = opened.at("doc_id");
+    const json view = {{"dir", {1, 1, 0.8}}, {"name", ""}, {"body_ids", {1}}, {"supersample", true}};
+    const auto png = files.dir / "filtered.png";
+    const auto cold = doc_render_view(id, png.string(), view, false);
+    REQUIRE(cold.at("ok") == true);
+    const auto pixels = file_bytes(png);
+    REQUIRE(doc_activate(id).at("revision") == opened.at("revision"));
+    const auto warm = doc_render_view(id, png.string(), view, false);
+    REQUIRE(warm.at("ok") == true);
+    CHECK(cold.at("frame") == warm.at("frame"));
+    CHECK((pixels == file_bytes(png)));
+    REQUIRE(doc_close(id));
+}
+
 TEST_CASE("persisted assembly cache: detached imports retain warm display and detect changes") {
     using namespace chudware::doc;
     const std::string part = make_box_doc();
