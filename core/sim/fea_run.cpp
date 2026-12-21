@@ -2824,13 +2824,44 @@ std::optional<PointLoadCandidates> point_load_candidates(
     return out;
 }
 
+// Equilibrium checks the loads that reached the mesh. Even perfect balance
+// cannot detect a missed patch. Keep area and vector resultant separate:
+// opposing facets add area while their pressure forces cancel.
+struct PressureReport {
+    json patches = json::array();
+    std::vector<std::string> warnings;
+
+    void record(std::size_t index, const json& faces, double area,
+                const std::array<double, 3>& force) {
+        json patch{{"load", index}, {"mesh_area_mm2", area}, {"applied_force_n", force}};
+        const double cad = faceset_cad_area(faces);
+        if (cad > 0.0 && std::isfinite(cad)) {
+            const double coverage = area / cad;
+            patch["cad_area_mm2"] = cad;
+            patch["coverage"] = coverage;
+            // Same disclosure threshold as thermal. Scaling p cannot repair
+            // a wrong normal, lever arm or distribution on the selected face.
+            if (coverage < 0.98 || coverage > 1.02) {
+                char pct[64];
+                std::snprintf(pct, sizeof(pct), "%.1f%%", 100.0 * coverage);
+                warnings.push_back(
+                    "Pressure on " + selector_label(faces, "loads", index) +
+                    " covers " + pct + " of its CAD area. Pressure was applied unchanged. "
+                    "Check the face selection, refine the mesh and verify the resultant "
+                    "(mesh_quality.pressure_area).");
+            }
+        }
+        patches.push_back(std::move(patch));
+    }
+};
+
 // Deposit a validated load list (study.loads syntax) into `nodal_forces`.
 json deposit_mechanical_load_list(
     const json& loads, const std::vector<double>& points,
     const std::vector<int>& tets, int nodes_per_elem,
     std::vector<double>& nodal_forces, std::vector<std::string>& notes,
     std::vector<std::pair<std::string, std::vector<int>>>* load_selections,
-    const std::string& ctx) {
+    const std::string& ctx, PressureReport* report = nullptr) {
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
     nodal_forces.assign(static_cast<size_t>(n_dof), 0.0);
@@ -2957,10 +2988,15 @@ json deposit_mechanical_load_list(
                     // convention. Depositing +p·n̂ made +20 MPa on a Lamé bore read
                     // σ_hoop = −29.6 MPa (external pressurisation) against Lamé's +33.33,
                     // i.e. every bore/vessel study needed a hand-flipped magnitude.
+                    std::array<double, 3> resultant{};
                     for (int nid : node_ids)
-                        for (int c = 0; c < 3; ++c)
-                            nodal_forces[nid * 3 + c] -=
+                        for (int c = 0; c < 3; ++c) {
+                            const double traction =
                                 pressure * node_nw[static_cast<size_t>(nid) * 3 + c];
+                            nodal_forces[nid * 3 + c] -= traction;
+                            resultant[c] -= traction;
+                        }
+                    if (report) report->record(load_ordinal, faces, loaded_area, resultant);
                     notes.push_back("Pressure on loaded area " + std::to_string(loaded_area) +
                                     " mm2 (work-consistent, +p acts inward)");
                 } else {
@@ -2978,11 +3014,12 @@ json resolve_mechanical_loads(
     const json& study, const std::vector<double>& points,
     const std::vector<int>& tets, int nodes_per_elem,
     std::vector<double>& nodal_forces, std::vector<std::string>& notes,
-    std::vector<std::pair<std::string, std::vector<int>>>* load_selections = nullptr) {
+    std::vector<std::pair<std::string, std::vector<int>>>* load_selections = nullptr,
+    PressureReport* report = nullptr) {
     static const json kAbsent;
     return deposit_mechanical_load_list(
         study.contains("loads") ? study["loads"] : kAbsent, points, tets,
-        nodes_per_elem, nodal_forces, notes, load_selections, "fea_static");
+        nodes_per_elem, nodal_forces, notes, load_selections, "fea_static", report);
 }
 
 // CAD-only load-path preflight. The normal envelope is over WHOLE analytic
@@ -3753,9 +3790,10 @@ static nlohmann::json fea_run_static_impl(
     std::vector<std::pair<std::string, std::vector<int>>> load_selections;
     // ── Force vector (replicate run_static's load loop EXACTLY) ──────────────
     std::vector<double> nodal_forces;
+    PressureReport pressure_report;
     if (json failure = resolve_mechanical_loads(
             study, points, tets, nodes_per_elem, nodal_forces, notes,
-            contact_declared ? &load_selections : nullptr); !failure.is_null())
+            contact_declared ? &load_selections : nullptr, &pressure_report); !failure.is_null())
         return failure;
 
     // ── Fixtures -> fixed nodes (union, sorted unique) ───────────────────────
@@ -5582,6 +5620,11 @@ static nlohmann::json fea_run_static_impl(
                  "(h <= wall thickness), check mesh_quality.thin_wall_ratio, and "
                  "confirm the fixture faces resolved."});
         }
+    }
+    if (!pressure_report.patches.empty()) {
+        out["mesh_quality"]["pressure_area"] = std::move(pressure_report.patches);
+        for (const auto& warning : pressure_report.warnings)
+            out["warnings"].push_back(warning);
     }
     // Same text as the solver note, but in `warnings` too: an analyst reading a packet
     // scans warnings, and the whole failure mode here was a disclosure nobody read.
