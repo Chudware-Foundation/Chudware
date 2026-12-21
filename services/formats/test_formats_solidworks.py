@@ -25,8 +25,7 @@ def _face(points) -> bytes:
     return bytes(out)
 
 
-def _tetra() -> bytes:
-    s = 0.01
+def _tetra(s: float = 0.01) -> bytes:
     a, b, c, d = (0, 0, 0), (s, 0, 0), (0, s, 0), (0, 0, s)
     return b"".join(_face(p) for p in ((a, c, b), (a, b, d), (a, d, c), (b, c, d)))
 
@@ -142,6 +141,131 @@ def _reference(target: str, number: int, shifted: bool = False,
     return (f'<swReference swName="Tetra" swReferenceNumber="{number}" '
             f'swModelRef="{target}" swSuppressed="{"YES" if suppressed else "NO"}" '
             f'swTransform="1 0 0 0 0 1 0 0 0 0 1 0 {"0.02" if shifted else "0"} 0 0 1"/>')
+
+
+def _directory_text(value: str) -> bytes:
+    raw = value.encode("utf-16-le")
+    n = len(raw) // 2
+    size = bytes([n]) if n < 255 else b"\xff" + struct.pack("<H", n)
+    return b"\xff\xfe\xff" + size + raw
+
+
+def _entry(path: str, key: int, ordinal: int | None) -> bytes:
+    shared = ordinal is None
+    return (_u32(1) + _directory_text(path) + _u32(7, 0, 0) +
+            _u32(0, key if shared else 0, 0, 99 if shared else key) +
+            _directory_text("" if shared else "000") +
+            _u32(0xFFFFFFFF if shared else ordinal, 1, 0, 0, 0))
+
+
+def _directory_entries() -> list[bytes]:
+    return [_entry("Tetra-3@Main/Tetra-5@Sub", 1, None),
+            _entry("Tetra-4@Main", 0, None),  # Suppressed.
+            _entry("Tetra-2@Main/Tetra-5@Sub", 1, 2),
+            _entry("Tetra-1@Main", 2, 1),
+            _entry("Tetra-6@Main", 3, 0)]
+
+
+def _configured(tmp_path: Path, directory: bytes) -> Path:
+    # Declaration, traversal and block orders all differ. The inactive
+    # configuration references a fourth model without a saved face block.
+    xml = ('<swSolidWorks><swFile id="pfile" swDocType="PART"/>'
+           '<swFile id="afile" swDocType="ASSEMBLY"/>' +
+           ''.join(f'<swModel id="p{i}" swFileRef="pfile"/>' for i in range(1, 5)) +
+           '<swModel id="old" swName="Old" swFileRef="afile">' + _reference("p4", 1) +
+           '</swModel><swModel id="sub" swName="Sub" swFileRef="afile">' + _reference("p1", 5) +
+           '</swModel><swModel id="main" swName="Main" swFileRef="afile">' +
+           _reference("p2", 1) + _reference("sub", 2, True) + _reference("sub", 3) +
+           _reference("p4", 4, suppressed=True) + _reference("p3", 6) +
+           '</swModel><swConfiguration swModelRef="old"/>'
+           '<swConfiguration swModelRef="main" swMostRecentConfiguration="YES"/></swSolidWorks>')
+    blocks = b''.join(_u32(i, 0, key) + _block()[12:56] + _tetra(key * .01)
+                      for i, key in enumerate((3, 2, 1)))
+    path = tmp_path / "configured.sldasm"
+    path.write_bytes(_container(_chunk("FaceTessellations/000", blocks),
+                                _chunk("FaceTessellations/Directory", directory),
+                                _chunk("swXmlContents/COMPINSTANCETREE", xml.encode())))
+    return path
+
+
+def test_saved_directory_binds_root_paths_and_shared_meshes(tmp_path, monkeypatch):
+    entries = _directory_entries()
+    path = _configured(tmp_path, _u32(2, 7, len(entries)) + b"".join(entries))
+    bodies = _portable_tessellations(path)
+    assert [name for name, _ in bodies] == [
+        "Tetra-1", "Tetra-2/Tetra-5", "Tetra-3/Tetra-5", "Tetra-6"]
+    assert [np.ptp(mesh.verts[:, 0]) for _, mesh in bodies] == pytest.approx([20, 10, 10, 30])
+    assert [mesh.verts[:, 0].min() for _, mesh in bodies] == pytest.approx([0, 20, 0, 0])
+    monkeypatch.setattr(sw, "_MAX_VERTICES", 47)  # 36 source vertices, 48 placed.
+    with pytest.raises(ValueError, match="aggregate vertex budget"):
+        _portable_tessellations(path)
+
+
+def test_extended_directory_names_require_complete_utf16_payload():
+    owner = "x" * 255 + "Ω"
+    models = {"root": sw.ET.fromstring(
+        f'<swModel swName="{owner}">{_reference("p1", 1)}</swModel>')}
+    mesh = object()
+    blocks = [("000", 0, 1 << 32, mesh)]
+    directory = _u32(2, 7, 1) + _entry(f"Tetra-1@{owner}", 1, 0)
+    assert sw._directory_bindings(directory, blocks, "root", models, {"p1"}) == ({"p1": mesh}, 1)
+    for stop in range(len(directory)):
+        with pytest.raises(ValueError, match="Truncated"):
+            sw._directory_bindings(directory[:stop], blocks, "root", models, {"p1"})
+
+
+@pytest.mark.parametrize("extra_xml, reason", [
+    ('<swConfiguration swModelRef="a0" swMostRecentConfiguration="YES"/>', "Ambiguous"),
+    ('<swModel id="a0" swFileRef="pfile"/>', "Duplicate"),
+])
+def test_root_and_model_identities_must_be_unambiguous(tmp_path, extra_xml, reason):
+    path = _branching(tmp_path, 1)
+    xml = sw._modern_streams(path, True)["swXmlContents/COMPINSTANCETREE"]
+    xml = xml.replace(b"</swSolidWorks>", extra_xml.encode() + b"</swSolidWorks>")
+    path.write_bytes(_container(_chunk("FaceTessellations/000", _block()),
+                                _chunk("swXmlContents/COMPINSTANCETREE", xml)))
+    with pytest.raises(ValueError, match=reason):
+        _portable_tessellations(path)
+
+
+@pytest.mark.parametrize("change, reason", [
+    ("alias", "Conflicting SolidWorks meshes"),
+    ("duplicate", "directory binding"),
+    ("missing", "cover active instances"),
+    ("suppressed", "directory path"),
+    ("inactive", "directory path"),
+    ("ordinal", "disagrees with face block"),
+    ("key", "directory binding"),
+    ("truncated", "Truncated"),
+    ("overflow", "Truncated"),
+    ("count", "directory entry count"),
+    ("version", "Unsupported"),
+])
+def test_saved_directory_rejects_untrusted_or_incomplete_mappings(tmp_path, change, reason):
+    entries = _directory_entries()
+    if change == "alias":
+        entries[0] = _entry("Tetra-3@Main/Tetra-5@Sub", 3, None)
+    elif change == "duplicate":
+        entries[0] = _entry("Tetra-2@Main/Tetra-5@Sub", 1, None)
+    elif change == "missing":
+        entries.pop(0)
+    elif change == "suppressed":
+        entries[0] = _entry("Tetra-4@Main", 1, None)
+    elif change == "inactive":
+        entries[0] = _entry("Tetra-1@Old", 1, None)
+    elif change == "ordinal":
+        entries[3] = _entry("Tetra-1@Main", 2, 0)
+    elif change == "key":
+        entries[3] = _entry("Tetra-1@Main", 9, 1)
+    elif change == "truncated":
+        entries[-1] = entries[-1][:-1]
+    elif change == "overflow":
+        entries[-1] = entries[-1][:-16] + _u32(0xFFFFFFFF)
+    version = 3 if change == "version" else 2
+    count = 0xFFFFFFFF if change == "count" else len(entries)
+    path = _configured(tmp_path, _u32(version, 7, count) + b"".join(entries))
+    with pytest.raises(ValueError, match=reason):
+        _portable_tessellations(path)
 
 
 def _branching(tmp_path: Path, levels: int, branching: bool = True,

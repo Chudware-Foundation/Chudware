@@ -232,6 +232,17 @@ transaction. See `contracts/doc_ops.md` §36 and `cad_guide('scad')`.
 | `.x_t`, `.x_b` | native Parasolid read; then SolidWorks COM | `exact_native_brep` / `solidworks_com_step` |
 | `.sldasm` | SolidWorks COM: component feature trees (exact solids where a part cannot be rebuilt); then COM → STEP; then the saved display tessellation | assembly doc / `solidworks_com_step` / `saved_display_tessellation` |
 
+For an assembly with a version 2 saved-display directory, the portable readers
+select the most recent configuration, or the first if none is marked. They match
+each unsuppressed component path to its saved mesh identifier, stream and block
+number. Repeated instances share a source mesh. Conflicting or incomplete
+bindings stop the import. Files without a directory retain the older
+declaration-order mapping.
+
+`saved_display_tessellation` reflects the assembly when it was saved. It can
+differ from the current part file or a different part configuration. Use the
+original solids or an exact STEP export for dimensional and simulation checks.
+
 The native reader is the vendored [sldprt](https://github.com/blussyya/solidworks-converters)
 converter (`extern/sldprt/`, Apache-2.0, pinned in `SLDPRT_ARTIFACT.lock`), run out of process
 by `extern/sldprt/chudware_driver.js`. Local changes cover Parasolid node layouts in

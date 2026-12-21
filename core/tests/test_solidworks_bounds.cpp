@@ -65,8 +65,7 @@ struct Fixture {
     }
 };
 
-std::string tetra() {
-    constexpr float s = 0.01f;
+std::string tetra(float s = 0.01f) {
     const std::array<float, 3> a{0, 0, 0}, b{s, 0, 0}, c{0, s, 0}, d{0, 0, s};
     const std::array<std::array<std::array<float, 3>, 3>, 4> faces{{
         {{a, c, b}}, {{a, b, d}}, {{a, d, c}}, {{b, c, d}}}};
@@ -104,6 +103,74 @@ std::string reference(const std::string& target, int number, bool shifted = fals
            "\" swModelRef=\"" + target + "\" swSuppressed=\"" + (suppressed ? "YES" : "NO") +
            "\" swTransform=\"1 0 0 0 0 1 0 0 0 0 1 0 " + (shifted ? "0.02" : "0") +
            " 0 0 1\"/>";
+}
+
+std::string directory_text(const std::u16string& value) {
+    std::string out("\xff\xfe\xff", 3);
+    if (value.size() < 255) {
+        out.push_back(static_cast<char>(value.size()));
+    } else {
+        out.push_back('\xff');
+        out.push_back(static_cast<char>(value.size()));
+        out.push_back(static_cast<char>(value.size() >> 8));
+    }
+    for (auto c : value) {
+        out.push_back(static_cast<char>(c));
+        out.push_back(static_cast<char>(c >> 8));
+    }
+    return out;
+}
+
+std::string entry(const std::u16string& path, unsigned key, int ordinal = -1) {
+    const bool shared = ordinal < 0;
+    std::string out;
+    u32(out, 1);
+    out += directory_text(path);
+    for (auto value : {7u, 0u, 0u, 0u, shared ? key : 0u, 0u, shared ? 99u : key})
+        u32(out, value);
+    out += directory_text(shared ? u"" : u"000");
+    for (auto value : {static_cast<unsigned>(ordinal), 1u, 0u, 0u, 0u})
+        u32(out, value);
+    return out;
+}
+
+std::vector<std::string> directory_entries() {
+    return {entry(u"Tetra-3@Main/Tetra-5@Sub", 1),
+            entry(u"Tetra-4@Main", 0),  // Suppressed.
+            entry(u"Tetra-2@Main/Tetra-5@Sub", 1, 2),
+            entry(u"Tetra-1@Main", 2, 1), entry(u"Tetra-6@Main", 3, 0)};
+}
+
+std::string configured(const std::vector<std::string>& entries, unsigned version = 2,
+                       std::optional<unsigned> count = std::nullopt) {
+    // Declaration, traversal and block orders all differ. The inactive
+    // configuration references a fourth model without a saved face block.
+    std::string xml = "<swSolidWorks><swFile id=\"pfile\" swDocType=\"PART\"/>"
+                      "<swFile id=\"afile\" swDocType=\"ASSEMBLY\"/>";
+    for (int i = 1; i <= 4; ++i)
+        xml += "<swModel id=\"p" + std::to_string(i) + "\" swFileRef=\"pfile\"/>";
+    xml += "<swModel id=\"old\" swName=\"Old\" swFileRef=\"afile\">" + reference("p4", 1) +
+           "</swModel><swModel id=\"sub\" swName=\"Sub\" swFileRef=\"afile\">" + reference("p1", 5) +
+           "</swModel><swModel id=\"main\" swName=\"Main\" swFileRef=\"afile\">" +
+           reference("p2", 1) + reference("sub", 2, true) + reference("sub", 3) +
+           reference("p4", 4, false, true) + reference("p3", 6) +
+           "</swModel><swConfiguration swModelRef=\"old\"/>"
+           "<swConfiguration swModelRef=\"main\" swMostRecentConfiguration=\"YES\"/></swSolidWorks>";
+    std::string blocks;
+    for (unsigned key : {3u, 2u, 1u}) {
+        u32(blocks, 3 - key);
+        u32(blocks, 0);
+        u32(blocks, key);
+        blocks += block().substr(12, 44) + tetra(key * 0.01f);
+    }
+    std::string directory;
+    u32(directory, version);
+    u32(directory, 7);
+    u32(directory, count.value_or(static_cast<unsigned>(entries.size())));
+    for (const auto& item : entries) directory += item;
+    return container(chunk("FaceTessellations/000", blocks) +
+                     chunk("FaceTessellations/Directory", directory) +
+                     chunk("swXmlContents/COMPINSTANCETREE", xml));
 }
 
 std::string graph_xml(int levels, bool branching = true, bool cycle = false,
@@ -240,6 +307,108 @@ TEST_CASE("SolidWorks compact excessive DAG fails before materializing its leave
     Fixture source(assembly_data(20));  // Tiny source, over a million paths; never expand it.
     CHECK_THROWS_WITH(read_solidworks_tessellation(source.path.string(), true),
                       "SolidWorks instance count budget exceeded");
+}
+
+TEST_CASE("SolidWorks directory binds selected configuration paths and shared meshes") {
+    Fixture source(configured(directory_entries()));
+    const auto bodies = read_solidworks_tessellation(source.path.string(), true);
+    REQUIRE(bodies.size() == 4);
+    const std::array<std::string, 4> names = {
+        "Tetra-1", "Tetra-2/Tetra-5", "Tetra-3/Tetra-5", "Tetra-6"};
+    const std::array<double, 4> sides = {20, 10, 10, 30};
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        CHECK(bodies[i].name == names[i]);
+        const auto& verts = bodies[i].mesh->verts;
+        CHECK(*std::max_element(verts.begin(), verts.end()) == doctest::Approx(sides[i]));
+        CHECK(bodies[i].transform[12] == doctest::Approx(i == 1 ? 0.02 : 0.0));
+    }
+    CHECK(bodies[1].mesh == bodies[2].mesh);
+    Limits limits;
+    limits.vertices = 47;  // 36 source vertices, 48 placed.
+    CHECK_THROWS_WITH(read_solidworks_tessellation_impl(source.path.string(), true, limits),
+                      "SolidWorks aggregate vertex budget exceeded");
+}
+
+TEST_CASE("SolidWorks extended directory strings require a complete UTF-16 payload") {
+    const auto encoded = directory_text(std::u16string(255, u'x') + u"Ω");
+    Bytes data(encoded.begin(), encoded.end());
+    DirectoryReader complete{data};
+    CHECK(complete.text() == std::string(255, 'x') + "Ω");
+    CHECK(complete.pos == data.size());
+    while (!data.empty()) {
+        data.pop_back();
+        DirectoryReader short_read{data};
+        CHECK_THROWS_AS(short_read.text(), std::runtime_error);
+    }
+}
+
+TEST_CASE("SolidWorks root and model identities must be unambiguous") {
+    auto xml = graph_xml(1);
+    SUBCASE("two recent configurations") {
+        xml.insert(xml.find("</swSolidWorks>"),
+                   "<swConfiguration swModelRef=\"a0\" swMostRecentConfiguration=\"YES\"/>");
+        CHECK_THROWS_WITH(parse_assembly_xml(Bytes(xml.begin(), xml.end())),
+                          "Ambiguous SolidWorks assembly root configuration");
+    }
+    SUBCASE("duplicate model id") {
+        xml.insert(xml.find("</swModelList>"), "<swModel id=\"a0\" swFileRef=\"pfile\"/>");
+        CHECK_THROWS_WITH(parse_assembly_xml(Bytes(xml.begin(), xml.end())),
+                          "Duplicate SolidWorks assembly model id");
+    }
+}
+
+TEST_CASE("SolidWorks directory rejects untrusted or incomplete bindings") {
+    auto entries = directory_entries();
+    unsigned version = 2;
+    std::optional<unsigned> count;
+    std::string message;
+    SUBCASE("conflicting shared mesh") {
+        entries[0] = entry(u"Tetra-3@Main/Tetra-5@Sub", 3);
+        message = "Conflicting SolidWorks meshes for a part model";
+    }
+    SUBCASE("duplicate instance path") {
+        entries[0] = entry(u"Tetra-2@Main/Tetra-5@Sub", 1);
+        message = "Invalid SolidWorks tessellation directory binding";
+    }
+    SUBCASE("missing shared instance") {
+        entries.erase(entries.begin());
+        message = "SolidWorks tessellation directory does not cover active instances";
+    }
+    SUBCASE("suppressed instance") {
+        entries[0] = entry(u"Tetra-4@Main", 1);
+        message = "Unresolved SolidWorks tessellation directory path";
+    }
+    SUBCASE("inactive configuration") {
+        entries[0] = entry(u"Tetra-1@Old", 1);
+        message = "Unresolved SolidWorks tessellation directory path";
+    }
+    SUBCASE("wrong ordinal") {
+        entries[3] = entry(u"Tetra-1@Main", 2, 0);
+        message = "SolidWorks tessellation directory disagrees with face block";
+    }
+    SUBCASE("unknown key") {
+        entries[3] = entry(u"Tetra-1@Main", 9, 1);
+        message = "Invalid SolidWorks tessellation directory binding";
+    }
+    SUBCASE("truncated metadata") {
+        entries.back().pop_back();
+        message = "Truncated SolidWorks tessellation directory";
+    }
+    SUBCASE("overflowing metadata count") {
+        entries.back().resize(entries.back().size() - 16);
+        u32(entries.back(), 0xffffffff);
+        message = "Truncated SolidWorks tessellation directory";
+    }
+    SUBCASE("overflowing record count") {
+        count = 0xffffffff;
+        message = "SolidWorks directory entry count budget exceeded";
+    }
+    SUBCASE("unsupported version") {
+        version = 3;
+        message = "Unsupported SolidWorks tessellation directory version";
+    }
+    Fixture source(configured(entries, version, count));
+    CHECK_THROWS_WITH(read_solidworks_tessellation(source.path.string(), true), message.c_str());
 }
 
 TEST_CASE("SolidWorks cycle depth and suppression guards survive DAG admission") {

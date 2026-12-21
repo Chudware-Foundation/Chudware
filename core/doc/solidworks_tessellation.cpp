@@ -153,8 +153,7 @@ std::string decode_stream_name(const Bytes& data, std::size_t offset, std::size_
 
 bool wanted_stream(std::string_view name, bool assembly) {
     if (!assembly) return name == "Contents/DisplayLists";
-    return name == "swXmlContents/COMPINSTANCETREE" ||
-           (starts_with(name, "FaceTessellations/") && name != "FaceTessellations/Directory");
+    return name == "swXmlContents/COMPINSTANCETREE" || starts_with(name, "FaceTessellations/");
 }
 
 Bytes inflate_raw(const std::uint8_t* input, std::size_t input_size, std::size_t output_size,
@@ -477,7 +476,8 @@ AssemblyTree parse_assembly_xml(const Bytes& bytes) {
     AssemblyTree tree;
     std::unordered_map<std::string, std::string> file_types;
     std::vector<std::string> model_stack;
-    std::string first_configuration;
+    bool have_configuration = false;
+    bool have_recent = false;
 
     std::size_t p = 0;
     while ((p = xml.find('<', p)) != std::string::npos) {
@@ -522,7 +522,8 @@ AssemblyTree parse_assembly_xml(const Bytes& bytes) {
             model.name = get("swName");
             model.file_ref = get("swFileRef");
             if (model.id.empty()) throw std::runtime_error("SolidWorks assembly model has no id");
-            tree.model_index[model.id] = tree.models.size();
+            if (!tree.model_index.emplace(model.id, tree.models.size()).second)
+                throw std::runtime_error("Duplicate SolidWorks assembly model id");
             tree.models.push_back(std::move(model));
             if (!self_closing) model_stack.push_back(tree.models.back().id);
         } else if (name == "swReference") {
@@ -536,9 +537,12 @@ AssemblyTree parse_assembly_xml(const Bytes& bytes) {
             ref.transform = parse_matrix(get("swTransform"));
             tree.models.at(tree.model_index.at(model_stack.back())).references.push_back(std::move(ref));
         } else if (name == "swConfiguration") {
-            const std::string model_ref = get("swModelRef");
-            if (first_configuration.empty()) first_configuration = model_ref;
-            if (get("swMostRecentConfiguration") == "YES") tree.root_model = model_ref;
+            const bool recent = get("swMostRecentConfiguration") == "YES";
+            if (recent && have_recent)
+                throw std::runtime_error("Ambiguous SolidWorks assembly root configuration");
+            if (recent || !have_configuration) tree.root_model = get("swModelRef");
+            have_configuration = true;
+            have_recent |= recent;
         }
     }
 
@@ -546,7 +550,6 @@ AssemblyTree parse_assembly_xml(const Bytes& bytes) {
         const auto it = file_types.find(model.file_ref);
         if (it != file_types.end()) model.doc_type = it->second;
     }
-    if (tree.root_model.empty()) tree.root_model = first_configuration;
     if (tree.root_model.empty() || tree.model_index.find(tree.root_model) == tree.model_index.end())
         throw std::runtime_error("SolidWorks assembly has no resolvable root configuration");
     return tree;
@@ -569,6 +572,151 @@ std::string unique_name(std::string candidate, std::unordered_map<std::string, i
     return count == 1 ? candidate : candidate + "-" + std::to_string(count);
 }
 
+using MeshPtr = std::shared_ptr<const MeshData>;
+using ModelMeshes = std::unordered_map<std::string, MeshPtr>;
+
+struct FaceBlock {
+    std::string_view stream;
+    std::uint32_t index;
+    std::uint64_t key;
+    MeshPtr mesh;
+};
+
+std::uint64_t mesh_key(const Bytes& bytes, std::size_t start) {
+    return read_u32(bytes, start) |
+           (static_cast<std::uint64_t>(read_u32(bytes, start + 4)) << 32);
+}
+
+// The v2 directory uses length-prefixed UTF-16 strings. Bound each record
+// against the admitted stream before reading or allocating any of its fields.
+struct DirectoryReader {
+    const Bytes& data;
+    std::size_t pos = 0;
+
+    std::size_t take(std::size_t bytes) {
+        if (bytes > data.size() - pos)
+            throw std::runtime_error("Truncated SolidWorks tessellation directory");
+        pos += bytes;
+        return pos - bytes;
+    }
+
+    std::uint32_t word() { return read_u32(data, take(4)); }
+    std::uint64_t key() { return mesh_key(data, take(8)); }
+
+    std::string text() {
+        const auto prefix = take(4);
+        if (data[prefix] != 0xff || data[prefix + 1] != 0xfe || data[prefix + 2] != 0xff)
+            throw std::runtime_error("Invalid SolidWorks tessellation directory string");
+        std::size_t length = data[prefix + 3];
+        if (length == 255) {
+            const auto offset = take(2);
+            length = data[offset] | (data[offset + 1] << 8);
+            if (length == 65535)
+                throw std::runtime_error("Oversized SolidWorks tessellation directory string");
+        }
+        const auto offset = take(length * 2);
+        std::u16string name(length, 0);
+        for (std::size_t i = 0; i < length; ++i)
+            name[i] = static_cast<char16_t>(data[offset + i * 2] | (data[offset + i * 2 + 1] << 8));
+        const auto utf8 = std::filesystem::path(name).u8string();
+        return {utf8.begin(), utf8.end()};
+    }
+};
+
+// Resolve explicit instance paths from the selected root. Index only owners
+// visited by directory entries, without expanding the shared assembly DAG.
+std::size_t bind_directory(const Bytes& data, const AssemblyTree& tree,
+                           const std::vector<FaceBlock>& blocks, ModelMeshes& by_model,
+                           const Limits& limits) {
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> children;
+    std::size_t work = 0;
+    const auto part_at = [&](std::string_view path) {
+        std::string id = tree.root_model;
+        for (int depth = 0;; ++depth) {
+            if (depth > 64)
+                throw std::runtime_error("SolidWorks assembly nesting exceeds 64 levels");
+            const auto owner = tree.model_index.find(id);
+            if (owner == tree.model_index.end() || tree.models[owner->second].doc_type == "PART")
+                throw std::runtime_error("Unknown SolidWorks tessellation directory owner");
+            const Model& model = tree.models[owner->second];
+            const auto [it, first] = children.try_emplace(id);
+            if (first) {
+                for (const auto& ref : model.references) {
+                    charge(work, 1, limits.work, "instance work");
+                    if (ref.suppressed) continue;
+                    const auto key = ref.name + "-" + ref.number;
+                    if (!it->second.emplace(key, ref.model_ref).second)
+                        throw std::runtime_error("Ambiguous SolidWorks component path");
+                }
+            }
+            const auto sep = path.find('/');
+            const auto segment = path.substr(0, sep);
+            if (segment.size() <= model.name.size())
+                throw std::runtime_error("Unresolved SolidWorks tessellation directory path");
+            const auto at = segment.size() - model.name.size() - 1;
+            if (segment[at] != '@' || segment.substr(at + 1) != model.name)
+                throw std::runtime_error("Unresolved SolidWorks tessellation directory path");
+            const auto child = it->second.find(std::string(segment.substr(0, at)));
+            if (child == it->second.end())
+                throw std::runtime_error("Unresolved SolidWorks tessellation directory path");
+            id = child->second;
+            if (sep == std::string_view::npos) break;
+            path.remove_prefix(sep + 1);
+        }
+        const auto part = tree.model_index.find(id);
+        if (part == tree.model_index.end() || tree.models[part->second].doc_type != "PART")
+            throw std::runtime_error("SolidWorks tessellation directory path does not identify a part");
+        return id;
+    };
+
+    DirectoryReader reader{data};
+    if (reader.word() != 2)
+        throw std::runtime_error("Unsupported SolidWorks tessellation directory version");
+    reader.take(4);  // Save stamp.
+    std::size_t count = 0;
+    charge(count, reader.word(), limits.work, "directory entry count");
+    std::unordered_map<std::uint64_t, const FaceBlock*> sources;
+    for (const auto& block : blocks)
+        if (!sources.emplace(block.key, &block).second)
+            throw std::runtime_error("Duplicate SolidWorks source mesh identifier");
+
+    std::unordered_set<std::uint64_t> bound;
+    std::unordered_set<std::string> paths;
+    std::size_t instances = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        reader.take(4);  // Component number.
+        const auto path = reader.text();
+        reader.take(12);  // Model stamp and reserved fields.
+        const auto shared = reader.key();
+        const auto own = reader.key();
+        const auto stream = reader.text();
+        const auto index = reader.word();
+        const std::size_t triples = reader.word();
+        if (triples > (data.size() - reader.pos) / 12)
+            throw std::runtime_error("Truncated SolidWorks tessellation directory");
+        reader.take(triples * 12);
+        if (stream.empty() && !shared) continue;  // No saved geometry for this instance.
+        const auto key = shared ? shared : own;
+        const auto source = sources.find(key);
+        charge(instances, 1, limits.instances, "instance count");
+        if (source == sources.end() || !paths.insert(path).second)
+            throw std::runtime_error("Invalid SolidWorks tessellation directory binding");
+        const auto& block = *source->second;
+        if (!stream.empty()) {
+            if (shared || !bound.insert(key).second || stream != block.stream || index != block.index)
+                throw std::runtime_error("SolidWorks tessellation directory disagrees with face block");
+        } else if (index != std::numeric_limits<std::uint32_t>::max()) {
+            throw std::runtime_error("Invalid SolidWorks shared mesh reference");
+        }
+        const auto [it, first] = by_model.emplace(part_at(path), block.mesh);
+        if (!first && it->second != block.mesh)
+            throw std::runtime_error("Conflicting SolidWorks meshes for a part model");
+    }
+    if (reader.pos != data.size() || bound.size() != blocks.size())
+        throw std::runtime_error("SolidWorks tessellation directory does not cover saved face blocks");
+    return instances;
+}
+
 // Memoized costs account for every DAG path without materializing instances. Heights
 // retain the depth guard when a model is reached later through a longer path.
 struct ExpansionCost {
@@ -580,7 +728,7 @@ struct ExpansionCost {
 
 ExpansionCost expansion_cost(
     const AssemblyTree& tree,
-    const std::unordered_map<std::string, std::shared_ptr<const MeshData>>& meshes,
+    const ModelMeshes& meshes,
     const Limits& limits) {
     std::unordered_map<std::string, ExpansionCost> memo;
     std::unordered_set<std::string> stack;
@@ -606,6 +754,9 @@ ExpansionCost expansion_cost(
                 charge(cost.instances, 1, limits.instances, "instance count");
                 cost.mesh.add(mesh->second->vertex_count(), mesh->second->triangle_count(), limits);
             } else {
+                const auto target = tree.model_index.find(ref.model_ref);
+                if (target != tree.model_index.end() && tree.models[target->second].doc_type == "PART")
+                    throw std::runtime_error("Missing SolidWorks mesh for an active part model");
                 const ExpansionCost child = self(self, ref.model_ref, depth + 1);
                 charge(cost.instances, child.instances, limits.instances, "instance count");
                 charge(cost.work, child.work, limits.work, "instance work");
@@ -645,9 +796,11 @@ std::vector<SolidWorksTessellationBody> read_solidworks_tessellation_impl(
             "SolidWorks assembly has no component tree; rebuild/save it resolved in SolidWorks");
     AssemblyTree tree = parse_assembly_xml(xml_it->second);
 
-    std::vector<std::shared_ptr<const MeshData>> block_meshes;
+    const auto directory = streams.find("FaceTessellations/Directory");
+    std::vector<FaceBlock> block_meshes;
     for (const auto& [name, bytes] : streams) {
-        if (!starts_with(name, "FaceTessellations/")) continue;
+        constexpr std::string_view prefix = "FaceTessellations/";
+        if (!starts_with(name, prefix) || name == "FaceTessellations/Directory") continue;
         const auto blocks = assembly_blocks(bytes);
         if (blocks.empty())
             throw std::runtime_error("SolidWorks assembly face stream '" + name +
@@ -658,8 +811,10 @@ std::vector<SolidWorksTessellationBody> read_solidworks_tessellation_impl(
             Bytes block(bytes.begin() + static_cast<std::ptrdiff_t>(start),
                         bytes.begin() + static_cast<std::ptrdiff_t>(end));
             const std::uint32_t expected_faces = read_u32(block, 12);
-            block_meshes.push_back(std::make_shared<MeshData>(
-                parse_face_tessellations(block, expected_faces, source_budget, limits)));
+            auto mesh = std::make_shared<MeshData>(
+                parse_face_tessellations(block, expected_faces, source_budget, limits));
+            block_meshes.push_back({std::string_view(name).substr(prefix.size()), read_u32(block, 0),
+                                    mesh_key(block, 4), std::move(mesh)});
         }
     }
     if (block_meshes.empty())
@@ -667,35 +822,37 @@ std::vector<SolidWorksTessellationBody> read_solidworks_tessellation_impl(
             "SolidWorks assembly has no saved face tessellations; resolve/rebuild/save it in "
             "SolidWorks or export STEP");
 
-    std::unordered_set<std::string> active_part_models;
-    for (const Model& owner : tree.models)
-        for (const Reference& ref : owner.references)
-            if (!ref.suppressed) {
-                const auto it = tree.model_index.find(ref.model_ref);
-                if (it != tree.model_index.end() && tree.models[it->second].doc_type == "PART")
-                    active_part_models.insert(ref.model_ref);
-            }
-    std::vector<const Model*> part_models;
-    for (const Model& model : tree.models)
-        if (model.doc_type == "PART") part_models.push_back(&model);
-    if (part_models.size() != block_meshes.size()) {
-        std::vector<const Model*> active;
-        for (const Model* model : part_models)
-            if (active_part_models.find(model->id) != active_part_models.end())
-                active.push_back(model);
-        if (active.size() == block_meshes.size())
-            part_models = std::move(active);
-        else
-            throw std::runtime_error(
-                "SolidWorks assembly component/tessellation mismatch: " +
-                std::to_string(part_models.size()) + " part models but " +
-                std::to_string(block_meshes.size()) + " saved component meshes");
+    ModelMeshes mesh_by_model;
+    std::optional<std::size_t> directory_count;
+    if (directory != streams.end()) {
+        directory_count = bind_directory(directory->second, tree, block_meshes, mesh_by_model, limits);
+    } else {
+        // Preserve the legacy declaration-order reader only for files without a directory.
+        std::vector<const Model*> part_models;
+        for (const Model& model : tree.models)
+            if (model.doc_type == "PART") part_models.push_back(&model);
+        if (part_models.size() != block_meshes.size()) {
+            std::unordered_set<std::string> active;
+            for (const Model& owner : tree.models)
+                for (const Reference& ref : owner.references)
+                    if (!ref.suppressed) active.insert(ref.model_ref);
+            const auto total = part_models.size();
+            part_models.erase(std::remove_if(part_models.begin(), part_models.end(),
+                [&](const Model* model) { return active.find(model->id) == active.end(); }),
+                part_models.end());
+            if (part_models.size() != block_meshes.size())
+                throw std::runtime_error(
+                    "SolidWorks assembly component/tessellation mismatch: " +
+                    std::to_string(total) + " part models but " +
+                    std::to_string(block_meshes.size()) + " saved component meshes");
+        }
+        for (std::size_t i = 0; i < part_models.size(); ++i)
+            mesh_by_model.emplace(part_models[i]->id, block_meshes[i].mesh);
     }
-    std::unordered_map<std::string, std::shared_ptr<const MeshData>> mesh_by_model;
-    for (std::size_t i = 0; i < part_models.size(); ++i)
-        mesh_by_model.emplace(part_models[i]->id, block_meshes[i]);
 
     const ExpansionCost expected = expansion_cost(tree, mesh_by_model, limits);
+    if (directory_count && expected.instances != *directory_count)
+        throw std::runtime_error("SolidWorks tessellation directory does not cover active instances");
     std::size_t instance_count = 0;
     std::size_t work = 0;
     MeshBudget placed_budget;
