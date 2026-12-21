@@ -249,6 +249,10 @@ _TOOL_CALL_GUIDANCE = (
     "close_part(save=False) means discard=True. close_part ok:true means closed; a "
     "document another holder keeps open returns ok:false, code:'document_still_open' with "
     "held_by (list_parts rows carry held_by too), and its name and path stay bound. "
+    "new_part writes no file for a still-empty part (persisted:false, persistence_note): "
+    "its first feature writes the project-folder .step+, and a closed discard deletes "
+    "that auto-saved file again (removed_files) unless save_part, export_part or the app "
+    "saved it; a file that existed before is never deleted. "
     "save_part to a path another open document is bound to returns "
     "path_bound_to_other_doc naming other_doc_id: edit that document, close_part it with "
     "discard=True, or save under a new path. describe_assembly ok describes narration "
@@ -284,7 +288,8 @@ _LITE_INSTRUCTIONS = (
     "and external changes (cad_guide('ecad')). "
     "ecad_autoroute: add pours (ecad_add_zone) first; pour nets "
     "such as GND are stitched to their pour, not routed as traces; an inner layer with a pour "
-    "(or a plane layer_role) gets no signal tracks, layers=[...] picks the signal layers and "
+    "(or a plane layer_role) gets no signal tracks, layers=[...] picks the signal layers (an "
+    "opened inner pour layer is used mostly where the others are full: open_pours, pour_repair) and "
     "skip_nets=[...] leaves nets unrouted; dry_run=True routes a copy and changes nothing. "
     "engine='freerouting' (passes, threads, timeout_s) routes dense multi-layer boards with "
     "Freerouting as a get_job background job and changes the board only when it is done; "
@@ -350,6 +355,8 @@ _LITE_INSTRUCTIONS = (
     "pending; never ask the user to save AI work. With no project folder and no file yet, "
     "a part stays live in the engine with crash recovery (persisted:false, explained once "
     "in persistence_note) until save_part(path=...) gives it a file. "
+    "save_part(cache='result') leaves the build checkpoints out of a part kept in version "
+    "control. "
     "AI recovery is automatic when the backing file is unchanged; conflicts are retained "
     "for agent recovery. A part you only opened stays hidden, and editing a component last "
     "leaves it in view instead of its assembly: end with what the user asked for on screen, "
@@ -477,6 +484,8 @@ _FULL_INSTRUCTIONS = (
         "pending; never ask the user to save AI work. With no project folder and no file yet, "
         "a part stays live in the engine with crash recovery (persisted:false, explained once "
         "in persistence_note) until save_part(path=...) gives it a file. "
+        "save_part(cache='result') leaves the build checkpoints out of a part kept in version "
+        "control. "
         "AI recovery is automatic when the backing file is unchanged; conflicts are retained "
         "for agent recovery. A part you only opened stays hidden, and editing a component last "
         "leaves it in view instead of its assembly: end with what the user asked for on screen, "
@@ -520,8 +529,11 @@ _FULL_INSTRUCTIONS = (
         "add_features' overlap_warnings lists only pairs with a `concern` (one tool wholly "
         "inside the other, so a feature does nothing); ordinary boss/cut overlaps are not "
         "reported there. An ops batch can also come from a JSON file: "
-        "add_features(ops_file=...) under the fs_read project-root jail. If workspace_status "
-        "shows the wrong project_dir, set_project(path=<absolute folder>) sets this session's.\n"
+        "add_features(ops_file=...) under the fs_read project-root jail. "
+        "inspect_native_files(paths, ops_file=...) reports recipe_match per saved file, so "
+        "a .step+ built from an older recipe shows matches:false without opening it. If "
+        "workspace_status shows the wrong project_dir, set_project(path=<absolute folder>) "
+        "sets this session's.\n"
         "SKETCHES: author geometry + relations + critical dims in the SAME add_features call "
         "as the sketch; relations first (never `fix` your own profile), then only critical "
         "dimensions. Prefer symmetric about axes/centerlines, equal, midpoint and point_on axis "
@@ -777,7 +789,8 @@ _FULL_INSTRUCTIONS = (
         "(cad_guide('ecad')). Respect locks and external changes. ecad_autoroute: add "
         "pours (ecad_add_zone) first; pour nets such as GND are stitched to their pour, not "
         "routed as traces; an inner layer with a pour (or a plane layer_role) gets no signal "
-        "tracks, layers=[...] picks the signal layers and skip_nets=[...] leaves nets "
+        "tracks, layers=[...] picks the signal layers (an opened inner pour layer is used "
+        "mostly where the others are full: open_pours, pour_repair) and skip_nets=[...] leaves nets "
         "unrouted; dry_run=True routes a copy and changes nothing. engine='freerouting' "
         "(passes, threads, timeout_s) routes dense multi-layer boards with Freerouting as a "
         "get_job background job, changing the board only when it is done; "
@@ -926,8 +939,9 @@ mcp = FastMCP(
         "export_solidworks sends a part or an assembly back as native SolidWorks features "
         "(COM or a teammate-run macro) - cad_guide('solidworks'). "
         "Siemens NX interop: import_part opens an NX .prt part as an exact B-rep without NX "
-        "(nx_source; Recon recognizes a feature tree) and an NX assembly with its placed "
-        "components from the .prt files beside it; export_nx writes an NXOpen journal that "
+        "(nx_source; resolve_features=True rebuilds a feature tree named after NX's own "
+        "features) and an NX assembly with its placed components from the .prt files beside "
+        "it; export_nx writes an NXOpen journal that "
         "rebuilds a part as NX features when an NX user runs it (not yet run in real NX; "
         "exact-STEP fallback per feature), export_part(fmt='nx') a .prt of exact solids "
         "through an installed NX - cad_guide('nx'). "
@@ -1837,7 +1851,22 @@ def _project_candidate(path: str) -> bool:
         return False
     return not (folder == Path(folder.anchor) or folder == home or folder == repo
                 or repo in folder.parents or folder == system or system in folder.parents
-                or not folder.is_dir() or not os.access(folder, os.W_OK))
+                or not folder.is_dir() or not os.access(folder, os.W_OK)
+                or _inside_chudware_checkout(folder))
+
+
+def _inside_chudware_checkout(folder) -> bool:
+    """Whether `folder` is, or lies in, ANY Chudware source checkout, not just this one.
+
+    A session working in a second checkout (~/Desktop/Chudware beside the server's own
+    ~/Repositories/CAD) listed it as its first root, and the hand-modelling session's
+    project became that checkout instead of its own folder: ops_file and new_part were
+    jailed in the wrong tree."""
+    for candidate in (folder, *folder.parents):
+        if ((candidate / "services" / "mcp" / "server.py").is_file()
+                and (candidate / "core" / "CMakeLists.txt").is_file()):
+            return True
+    return False
 
 
 def _adopt_project_dir(path: str) -> None:

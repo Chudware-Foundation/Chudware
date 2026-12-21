@@ -1354,3 +1354,7 @@ before. `cam_open` reads a stored path in any spelling, drops the `doc_id` store
 and returns `tree.part.path` as the file found (absolute) with
 `found: true|false`. When that file is open, the job is bound to its document without an
 undo step or a change to save.
+
+**Drive-relative paths (2026-12-20).** A drive-relative path (`C:a.step+`, `C:`) names no fixed
+folder on any OS: it is never resolved, not by the moved-project search either, and native file
+inspection reports it unsupported, so relocation refuses it.

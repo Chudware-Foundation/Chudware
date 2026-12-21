@@ -896,7 +896,7 @@ def test_cancelled_connect_does_not_demote(monkeypatch, tmp_path):
         core_bridge._dispatch_call("doc_list")
     assert error.value.code == "cancelled"
     assert core_bridge.active_daemon_mode()
-    assert connection._spawn_fail_streak == 0
+    assert daemon_bridge._SPAWN_GATE.fail_streak == 0
 
 
 def test_spawn_cooldown_does_not_demote(monkeypatch, tmp_path):
@@ -907,14 +907,57 @@ def test_spawn_cooldown_does_not_demote(monkeypatch, tmp_path):
     monkeypatch.setattr(core_bridge, "_DAEMON_FALLBACK_WARNED", False)
     monkeypatch.setattr(daemon_bridge, "_group_session_established", threading.Event())
     connection = DaemonClient()
-    connection._spawn_block_until = time.monotonic() + 60
-    connection._spawn_fail_streak = 1
+    daemon_bridge._SPAWN_GATE.note_failed(60, 60)
     monkeypatch.setattr(daemon_bridge, "client", lambda: connection)
     monkeypatch.setattr(core_bridge, "_load", lambda: pytest.fail("private engine loaded"))
     with pytest.raises(core_bridge.CoreError) as error:
         core_bridge._dispatch_call("doc_list")
     assert error.value.code == "hostd_unavailable"
     assert core_bridge.active_daemon_mode()
+
+
+def _failing_hostd(tmp_path, monkeypatch, exit_code):
+    """A stand-in hostd that exits at once with *exit_code*; counts its spawns."""
+    hostd = tmp_path / "chudware-hostd"
+    hostd.write_text(f"#!/bin/sh\nexit {exit_code}\n")
+    hostd.chmod(0o755)
+    monkeypatch.setenv("CHUDWARE_HOSTD_BIN", str(hostd))
+    monkeypatch.setenv("CHUDWARE_HOSTD_SOCKET", str(tmp_path / "absent.sock"))
+    spawns = []
+    real = daemon_bridge._spawn_hostd_detached
+
+    def counted(path):
+        spawns.append(path)
+        return real(path)
+
+    monkeypatch.setattr(daemon_bridge, "_spawn_hostd_detached", counted)
+    return spawns
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell stand-in for hostd")
+def test_a_payload_that_fails_its_integrity_check_is_named_and_not_respawned(monkeypatch, tmp_path):
+    spawns = _failing_hostd(tmp_path, monkeypatch, daemon_bridge.HOSTD_INTEGRITY_FAILURE_EXIT)
+    started = time.monotonic()
+    with pytest.raises(DaemonError, match="integrity check") as error:
+        DaemonClient().connect(budget_s=15)
+    # Named at once, not after the 2 s rendezvous grace as a "broken rendezvous".
+    assert time.monotonic() - started < 2.0
+    assert "rendezvous" not in str(error.value)
+    # Retrying cannot repair the install: the longest cooldown, armed straight away.
+    assert daemon_bridge._SPAWN_GATE.remaining() > DaemonClient.SPAWN_COOLDOWN_MAX_S - 5
+    assert len(spawns) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell stand-in for hostd")
+def test_one_failed_spawn_holds_off_every_client_in_the_process(monkeypatch, tmp_path):
+    spawns = _failing_hostd(tmp_path, monkeypatch, 1)
+    with pytest.raises(DaemonError):
+        DaemonClient().connect(budget_s=15)
+    # A client per thread and per pooled connection: none of them may fork another.
+    for _ in range(5):
+        with pytest.raises(daemon_bridge.DaemonSpawnBlocked):
+            DaemonClient().connect(budget_s=15)
+    assert len(spawns) == 1
 
 
 def test_agent_startup_failure_does_not_demote(monkeypatch):

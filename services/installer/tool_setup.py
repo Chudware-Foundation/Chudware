@@ -632,12 +632,14 @@ def _drop_stale_downloads() -> None:
 
 def run(*, deadline: float | None = None,
         announce: Callable[[str], None] = lambda _text: None,
-        copilot: Callable[[], dict[str, Any]] | None = None) -> dict[str, Any]:
+        copilot: Callable[[], dict[str, Any]] | None = None,
+        only: set[str] | None = None) -> dict[str, Any]:
     """Install every missing tool; returns what is ready and what failed, and never raises.
 
     ``deadline`` (``time.monotonic``) stops *starting* tools, so an installer stays bounded;
     the app's next start carries on, resuming a partial download. ``copilot`` sets up the
     copilot runtime once the tools are done; until it reports ready, setup is not ready.
+    ``only`` names the tools to set up now, and leaves the rest for later.
     """
     if switched_off():
         return {"state": "off", "installed": 0, "failed": {}}
@@ -645,7 +647,8 @@ def run(*, deadline: float | None = None,
         if not mine:
             return {**status(), "busy": True}
         _drop_stale_downloads()
-        pending = [tool for tool in catalogue() if not installed(tool) and not user_copy(tool)]
+        pending = [tool for tool in catalogue() if not installed(tool) and not user_copy(tool)
+                   and (only is None or tool["name"] in only)]
         failed: dict[str, str] = {}
         finished = 0
         state = "ready"
@@ -688,6 +691,8 @@ def run(*, deadline: float | None = None,
         if state == "ready" and failed:
             state = "incomplete"
         result = {"state": state, "installed": finished, "failed": failed}
+        if only is not None:
+            return result  # the rest is still to do: the next full run writes the state
         if pending or failed:
             _write_status(**result)
         elif status().get("state") != "idle":
@@ -695,10 +700,15 @@ def run(*, deadline: float | None = None,
         return result
 
 
+# Whether start_background() imports the tool registry on its caller's thread (see there).
+PRELOAD_REGISTRY = os.name == "nt"
+
+
 def start_background() -> threading.Thread | None:
     """Do or finish setup on a daemon thread, the copilot runtime first. Does nothing in a web
     cell, when switched off, or in a worker other than the one that claimed setup. Call it
-    before the process starts other threads: it loads the tool registry on the calling thread."""
+    before the process starts other threads: on Windows it loads the tool registry on the calling
+    thread."""
     global _stacks
     from services.agent import request_context
 
@@ -739,8 +749,10 @@ def start_background() -> threading.Thread | None:
     # Load the tool registry's native libraries here, on the caller's thread, before any other
     # thread starts. The worker's prompt warm-up imports them too, and the Store version's
     # first-start setup hung for good when two threads loaded them at once: Windows runs a
-    # DLL's start-up code under its loader lock.
-    import services.mcp.server  # noqa: F401
+    # DLL's start-up code under its loader lock. Elsewhere this cost the worker's first
+    # reply about 0.9 s at every app start, so the warm-up's thread loads it there.
+    if PRELOAD_REGISTRY:
+        import services.mcp.server  # noqa: F401
 
     thread = threading.Thread(target=work, name="chudware-tool-setup", daemon=True)
     thread.start()

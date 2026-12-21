@@ -42,12 +42,19 @@ TopoDS_Shape make_hole_tool(const Eigen::Vector3d& origin,
     if (tool.IsNull()) return TopoDS_Shape();
 
     if (dims.tip_angle_deg > 0.0) {
-        // Drill point: a cone from the shaft's end narrowing to its apex on the axis.
+        // Drill point: a cone from the shaft's end narrowing to its apex on the axis. It is
+        // built from the apex back toward the mouth, so its surface opens along its own axis
+        // (positive semi-angle), the way STEP and Parasolid write a drill point. Built from
+        // the shaft end instead, the semi-angle is negative, and a boolean against an
+        // imported copy of the same cone crashed inside OCCT's face-face intersection
+        // (ProjLib_ComputeApprox, an NX drilled block, 2026-12-19).
         const double t = std::tan(radians(dims.tip_angle_deg / 2.0));
-        const Eigen::Vector3d end = origin + dims.depth * drill_dir.normalized();
-        gp_Ax2 tip_ax(gp_Pnt(end.x(), end.y(), end.z()),
-                      gp_Dir(drill_dir.x(), drill_dir.y(), drill_dir.z()));
-        TopoDS_Shape tip = BRepPrimAPI_MakeCone(tip_ax, r, 0.0, r / (t > 1e-9 ? t : 1e-9)).Shape();
+        const double tip_h = r / (t > 1e-9 ? t : 1e-9);
+        const Eigen::Vector3d apex =
+            origin + (dims.depth + tip_h) * drill_dir.normalized();
+        gp_Ax2 tip_ax(gp_Pnt(apex.x(), apex.y(), apex.z()),
+                      gp_Dir(-drill_dir.x(), -drill_dir.y(), -drill_dir.z()));
+        TopoDS_Shape tip = BRepPrimAPI_MakeCone(tip_ax, 0.0, r, tip_h).Shape();
         if (tip.IsNull()) return TopoDS_Shape();
         tool = fuse(tool, tip);
     }

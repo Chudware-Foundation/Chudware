@@ -1507,6 +1507,7 @@ static const ToolGuidance kToolGuidance[] = {
     {"ecad_find_footprint", "Search installed KiCad footprints with ecad_find_footprint(query='', limit=30); use the returned fpid rather than guessing.", 0, 0, ""},
     {"ecad_find_part", "Always search before placing — never invent a libid/fpid. Feed the exact libid of a hit to ecad_place_symbol.", 0, 0, ""},
     {"ecad_fpga_check", "Schematic-side (not board) bank/pin checks; pass io= to declare IOSTANDARDs or VCCIO inference is a guess.", 0, 0, ""},
+    {"ecad_import_ses", "Only for a .ses an external router wrote from ecad_export(kind='dsn'); ecad_autoroute(engine='freerouting') already does that round trip. Pass dsn_path when the .dsn is not beside the .ses. Locked copper stays.", 180, 0, ""},
     {"ecad_junction", "Electrically join crossing/T wires at exact world coordinates. Exact dialect: ecad_junction(x, y, doc_id=''). Do not use it for a visual crossing that should remain separate. Next: ecad_netlist to confirm membership.", 0, 0, ""},
     {"ecad_kicad_status", "Use ecad_kicad_status() to inspect the KiCad installation and available libraries before checks or exports.", 0, 0, ""},
     {"ecad_label", "Same text+scope merges nets — the clean wire-free connect across a sheet (scope='global' crosses sheets). Names feed ERC, netlist, and SPICE probes.", 0, 0, ""},

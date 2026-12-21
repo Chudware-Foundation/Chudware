@@ -1,3 +1,7 @@
+// OCC_CATCH_SIGNALS below must expand to OCCT's setjmp guard, as it does inside OCCT itself.
+#ifndef _WIN32
+#define OCC_CONVERT_SIGNALS
+#endif
 // Wave 2 milestone verification: the modeling OPERATIONS that turn single profiles
 // into real multi-feature parts — boolean fuse/cut/common (geom/booleans.h) and
 // dress-up fillet/chamfer (geom/dress.h) — composed and round-tripped through the
@@ -104,6 +108,7 @@ extern char** environ;
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Shell.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Ax3.hxx>
@@ -279,6 +284,26 @@ TEST_CASE("unify_same_domain survives a fillet corner patch beside same-domain f
     for (TopExp_Explorer fx(unified, TopAbs_FACE); fx.More() && !patch_kept; fx.Next())
         patch_kept = geom::is_degenerate_patch(TopoDS::Face(fx.Current()));
     CHECK(patch_kept);
+}
+
+// A boolean that went wrong upstream leaves a BRepCheck-invalid solid. On such a finger
+// part, the next cut's UnifySameDomain merged faces without bound until the kernel killed
+// hostd at its 20 GB limit. An invalid shape is handed back untouched.
+TEST_CASE("unify_same_domain leaves an invalid solid alone") {
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    BRep_Builder builder;
+    TopoDS_Shell open_shell;
+    builder.MakeShell(open_shell);
+    int kept = 0;
+    for (TopExp_Explorer fx(box, TopAbs_FACE); fx.More(); fx.Next())
+        if (kept++ < 5) builder.Add(open_shell, fx.Current());  // drop one face
+    TopoDS_Solid broken;
+    builder.MakeSolid(broken);
+    builder.Add(broken, open_shell);
+    REQUIRE_FALSE(BRepCheck_Analyzer(broken).IsValid());
+    CHECK(geom::unify_same_domain(broken).IsSame(broken));
+    // a valid shape is still unified (a copy comes back)
+    CHECK_FALSE(geom::unify_same_domain(box).IsNull());
 }
 
 // The servo_lever screw-hole cut: the cut result has a planar face carrying a degenerated
@@ -3355,3 +3380,34 @@ TEST_CASE("a fillet is validated on the faces it changes, not on an old fold els
     CHECK(result.probes == 1);
     CHECK(fillet_seconds < std::max(2.0, 4.0 * fuse_seconds));
 }
+
+#ifndef _WIN32
+#include <Standard_ErrorHandler.hxx>
+#include <Standard_Failure.hxx>
+#include <csignal>
+
+// A fault inside an OCCT algorithm (ProjLib_ComputeApprox reading a null approximation in a
+// boolean's face-face intersection) killed hostd on Linux. With OCCT's handler installed it
+// reaches the nearest OCC_CATCH_SIGNALS as a Standard_Failure, and SIGTERM stays ours.
+TEST_CASE("a SIGSEGV inside an OCCT guard becomes a Standard_Failure") {
+    struct sigaction before {}, doctest_segv {}, dfl {};
+    sigaction(SIGTERM, nullptr, &before);
+    // doctest has its own SIGSEGV handler, which install leaves in place; hostd has none.
+    dfl.sa_handler = SIG_DFL;
+    sigaction(SIGSEGV, &dfl, &doctest_segv);
+    geom::install_kernel_signal_handlers();
+    geom::install_kernel_signal_handlers();  // idempotent
+    bool caught = false;
+    try {
+        OCC_CATCH_SIGNALS
+        std::raise(SIGSEGV);
+    } catch (const Standard_Failure&) {
+        caught = true;
+    }
+    sigaction(SIGSEGV, &doctest_segv, nullptr);
+    CHECK(caught);
+    struct sigaction after {};
+    sigaction(SIGTERM, nullptr, &after);
+    CHECK(after.sa_handler == before.sa_handler);
+}
+#endif

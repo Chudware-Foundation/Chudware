@@ -1211,13 +1211,15 @@ TEST_CASE("a change to a component file shared by several instances is still det
     for (std::size_t i : mesh_rows) CHECK(rewritten[i].at("size") != edited[i].at("size"));
     CHECK(doc::asm_fingerprints_match(root, base, rewritten));
 
-    // A bare touch: same bytes, later mtime.
+    // A bare touch, or a fresh clone on another machine or OS: same bytes, another
+    // mtime. The content hash still matches, so the saved cache stays usable.
     fs::last_write_time(mesh, fs::last_write_time(mesh) + std::chrono::seconds(5));
-    CHECK_FALSE(doc::asm_fingerprints_match(root, base, rewritten));
+    CHECK(doc::asm_fingerprints_match(root, base, rewritten));
     const json touched = doc::asm_component_fingerprints(root, base);
     for (std::size_t i : mesh_rows) {
         CHECK(touched[i].at("size") == rewritten[i].at("size"));
         CHECK(touched[i].at("mtime") != rewritten[i].at("mtime"));
+        CHECK(touched[i].at("sha256") == rewritten[i].at("sha256"));
     }
 
     // An open assembly session: repeated edits keep matching until the shared file
@@ -1640,4 +1642,32 @@ TEST_CASE("explode steps offset a mate-driven component without touching the sol
     fs::remove(png);
     fs::remove(pa);
     fs::remove(pb);
+}
+
+TEST_CASE("non-native component fingerprints match by content, not by mtime") {
+    // A clone on another machine or OS gives every file a new mtime (and MSVC counts
+    // file_clock ticks from another epoch), so a STEP/BREP source is matched by its bytes.
+    const fs::path part = tmp("fingerprint_content_part.brep");
+    struct Cleanup {
+        fs::path part;
+        ~Cleanup() { std::error_code ec; fs::remove(part, ec); }
+    } cleanup{part};
+    doc::export_bodies({BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape()}, part.string(), "brep");
+    const json root{{"schema", "aicad.asm/1"}, {"components", json::array({
+        {{"id", "a"}, {"fixed", true}, {"source", {{"path", part.string()}}}}})}};
+    json saved = doc::asm_component_fingerprints(root, {});
+    REQUIRE(saved.size() == 1);
+    REQUIRE(saved[0].contains("sha256"));
+    CHECK(saved[0].at("sha256").get<std::string>().size() == 64);
+
+    saved[0]["mtime"] = saved[0].at("mtime").get<long long>() + 1234567;  // a fresh clone
+    CHECK(doc::asm_fingerprints_match(root, {}, saved));
+
+    json legacy = saved;  // saved before content hashes: the stamp still decides
+    legacy[0].erase("sha256");
+    CHECK_FALSE(doc::asm_fingerprints_match(root, {}, legacy));
+
+    json other = saved;
+    other[0]["sha256"] = std::string(64, '0');
+    CHECK_FALSE(doc::asm_fingerprints_match(root, {}, other));
 }

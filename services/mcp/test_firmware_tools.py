@@ -561,3 +561,12 @@ def test_real_pico_sdk_build_returns_elf_and_uf2(tools, family):
     # The payload's family id: RP2040, or RP2350 Arm secure.
     families = {int.from_bytes(block[28:32], "little") for block in blocks}
     assert (0xE48BFF56 if family == "pico" else 0xE48BFF59) in families
+
+
+def test_cmake_source_registration_keeps_the_files_line_endings(tmp_path):
+    from services.mcp.firmware_tools import _ensure_cmake_sources
+    cml = tmp_path / "CMakeLists.txt"
+    cml.write_bytes(b"project(fw C)\r\nadd_executable(fw\r\n    src/main.c\r\n)\r\n")
+    assert _ensure_cmake_sources(tmp_path, ["src/extra.c"]) == ["src/extra.c"]
+    assert cml.read_bytes() == (b"project(fw C)\r\nadd_executable(fw\r\n    src/main.c\r\n"
+                                b"    src/extra.c\r\n)\r\n")

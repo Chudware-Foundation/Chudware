@@ -810,7 +810,7 @@ class Vault:
             tmp: Path | None = None
             try:
                 with tempfile.NamedTemporaryFile(
-                    "w", encoding="utf-8", dir=cfg_path.parent,
+                    "w", encoding="utf-8", newline="\n", dir=cfg_path.parent,
                     prefix=f".{cfg_path.name}.", suffix=".tmp", delete=False,
                 ) as handle:
                     tmp = Path(handle.name)

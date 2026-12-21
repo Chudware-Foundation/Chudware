@@ -308,6 +308,63 @@ def test_bearing_bore_that_breaks_out_of_the_body_warns():
 
 
 @live
+def test_round_ends_of_a_primitive_slot_do_not_warn_as_open_bores():
+    # Two end cylinders and a narrower box between them: each end's wall covers about 254
+    # degrees and opens into the box, which is the slot, not a breakout.
+    doc = _housing("primitive_slot", 55)
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        _round_cut("SlotEndA", 5, 57, [40, 36, -1], "+z"),
+        _round_cut("SlotEndB", 5, 57, [60, 36, -1], "+z"),
+        {"op": "add_feature", "feature": {
+            "type": "box", "name": "SlotMid", "at": [50, 36, 27.5],
+            "params": {"length": 20, "width": 8, "height": 57, "mode": "cut"}}}]})
+    assert r["ok"] and "open_bores" not in (r.get("cut_warnings") or {}), r
+    _call("close_part", {"doc_id": doc, "discard": True})
+
+
+@live
+def test_a_d_bore_whose_flat_a_later_boss_fills_does_not_warn():
+    # The hand session's motor-shaft bore: a round cut, then a box boss across its flat. The
+    # cut's wall covers about 260 degrees, and the boss closes the rest.
+    doc = _call("new_part", {"name": "d_bore", "fresh": True})["doc_id"]
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        {"op": "add_feature", "feature": {"type": "cylinder", "name": "Hub", "at": [0, 0, 0],
+                                          "centered": False, "params": {"radius": 2.5, "height": 6.5}}},
+        _round_cut("ShaftBore", 1.55, 6.5, [0, 0, 0], "+z"),
+        {"op": "add_feature", "feature": {"type": "box", "name": "Flat", "at": [1.5, 0, 3.25],
+                                          "params": {"length": 1.0, "width": 2.6, "height": 6.5,
+                                                     "mode": "boss"}}}]})
+    assert r["ok"] and "open_bores" not in (r.get("cut_warnings") or {}), r
+    _call("close_part", {"doc_id": doc, "discard": True})
+    # The hand's recipe gives the flat no mode at all, which adds material as a boss does.
+    doc = _call("new_part", {"name": "d_bore_default_mode", "fresh": True})["doc_id"]
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        {"op": "add_feature", "feature": {"type": "cylinder", "name": "Flange", "at": [0, 0, 2.5],
+                                          "params": {"radius": 6, "height": 5}}},
+        {"op": "add_feature", "feature": {"type": "cylinder", "name": "Hub", "at": [0, 0, 7.45],
+                                          "params": {"radius": 2.5, "height": 4.9}}},
+        {"op": "add_feature", "feature": {"type": "cylinder", "name": "ShaftBore", "at": [0, 0, 3.25],
+                                          "params": {"radius": 1.55, "height": 6.5}, "mode": "cut"}},
+        {"op": "add_feature", "feature": {"type": "box", "name": "Flat", "at": [1.5, 0, 3.25],
+                                          "params": {"length": 1, "width": 2.6, "height": 6.5}}}]})
+    assert r["ok"] and "open_bores" not in (r.get("cut_warnings") or {}), r
+    _call("close_part", {"doc_id": doc, "discard": True})
+
+
+@live
+def test_a_slab_of_overlapping_rods_that_breaks_out_does_not_warn_per_rod():
+    # Seven r 1.8 rods at 1.2 mm pitch make one slab, which opens through the top face (a
+    # seat). Each middle rod keeps one strip of wall, and the rods' shared edges on its
+    # circle made it read as a bore about 320 degrees closed.
+    doc = _housing("rod_slab", 55)
+    rods = [_round_cut(f"Seat{k}", 1.8, 57, [40 + 1.2 * k, 70.8, -1], [0.3, 0, 0.954])
+            for k in range(7)]
+    r = _call("add_features", {"doc_id": doc, "ops": rods})
+    assert r["ok"] and "open_bores" not in (r.get("cut_warnings") or {}), r
+    _call("close_part", {"doc_id": doc, "discard": True})
+
+
+@live
 def test_sketched_bore_that_breaks_out_warns_and_a_rounded_slot_does_not():
     doc = _housing("open_bore_sketch", 55)
 

@@ -8,9 +8,11 @@
 // Read form: whatever any OS wrote. Both '/' and '\' separate folders, so "..\parts\a.step+"
 // saved on Windows means the same thing on Linux. "C:\...", "\\server\share\..." and
 // "/home/..." are recognised as absolute on every OS, and only used as they are where they
-// mean something. A missing target is then looked for, in this order:
+// mean something. A drive-relative "C:a.step+" names no fixed place on any OS and is never
+// resolved. A missing target is then looked for, in this order:
 //   1. the stored path as written (relative to the base folder);
-//   2. the same path matched without regard to letter case, on a case-sensitive disk;
+//   2. the same path matched without regard to letter case, on a case-sensitive disk
+//      (not on Windows, whose own lookup already ignores letter case);
 //   3. the project-relative path, against the project folder;
 //   4. the file moved together with the project: the stored path's tails (longest first)
 //      against the base folder and its ancestors. A bare file name is only tried in the
@@ -22,6 +24,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cwctype>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -30,9 +33,9 @@
 namespace chudware::util {
 
 struct StoredRef {
-    enum class Kind { Empty, Relative, RootedNoDrive, Drive, Unc };
+    enum class Kind { Empty, Relative, RootedNoDrive, Drive, Unc, DriveRelative };
     Kind kind = Kind::Empty;
-    std::string root;                // "C:" for Drive, "server/share" for Unc
+    std::string root;                // "C:" for Drive and DriveRelative, "server/share" for Unc
     std::vector<std::string> parts;  // folders and file name, "." dropped, ".." kept
 };
 
@@ -53,12 +56,19 @@ inline StoredRef parseStoredRef(const std::string& text) {
     if (!cur.empty()) pieces.push_back(std::move(cur));
     std::size_t first = 0;
     const bool lead_sep = sep(text[0]);
-    if (text.size() >= 2 && sep(text[0]) && sep(text[1]) && pieces.size() >= 2) {
+    const bool drive_letter =
+        !lead_sep && text.size() >= 2 && text[1] == ':' && std::isalpha(static_cast<unsigned char>(text[0]));
+    if (drive_letter && (text.size() == 2 || !sep(text[2]))) {
+        // "C:a.step+": relative to whatever folder drive C: was in when it was written.
+        ref.kind = StoredRef::Kind::DriveRelative;
+        ref.root = std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])))) + ":";
+        pieces[0].erase(0, 2);
+        if (pieces[0].empty()) first = 1;
+    } else if (text.size() >= 2 && sep(text[0]) && sep(text[1]) && pieces.size() >= 2) {
         ref.kind = StoredRef::Kind::Unc;
         ref.root = pieces[0] + "/" + pieces[1];
         first = 2;
-    } else if (!lead_sep && !pieces.empty() && pieces[0].size() == 2 && pieces[0][1] == ':' &&
-               std::isalpha(static_cast<unsigned char>(pieces[0][0]))) {
+    } else if (drive_letter) {
         ref.kind = StoredRef::Kind::Drive;
         ref.root = std::string(1, static_cast<char>(std::toupper(
                                       static_cast<unsigned char>(pieces[0][0])))) + ":";
@@ -76,12 +86,13 @@ inline StoredRef parseStoredRef(const std::string& text) {
 
 // The stored reference as a path on this OS: relative ones joined to `base`. Empty when it
 // is an absolute path that means nothing here (a drive or share path on Linux or macOS, a
-// drive-less root path on Windows), or a relative one with no base.
+// drive-less root path on Windows), a drive-relative one, or a relative one with no base.
 inline std::filesystem::path storedRefHere(const StoredRef& ref, const std::filesystem::path& base) {
     namespace fs = std::filesystem;
     fs::path out;
     switch (ref.kind) {
-    case StoredRef::Kind::Empty: return {};
+    case StoredRef::Kind::Empty:
+    case StoredRef::Kind::DriveRelative: return {};
     case StoredRef::Kind::Relative:
         if (base.empty()) return {};
         out = base;
@@ -122,6 +133,12 @@ inline std::filesystem::path joinIgnoringCase(const std::filesystem::path& dir,
         const fs::path exact = at / fs::u8path(parts[i]);
         std::error_code ec;
         if (fs::exists(exact, ec)) { at = exact; continue; }
+#if defined(_WIN32)
+        // Windows already matched it in any letter case: listing the folder finds nothing
+        // more, and a moved-project search does that for every tail of the path in every
+        // ancestor, ~2.8 ms per missing reference on a local disk (0.5 ms without).
+        return {};
+#else
         const std::string want = fold(parts[i]);
         fs::path match;
         int matches = 0;
@@ -137,8 +154,48 @@ inline std::filesystem::path joinIgnoringCase(const std::filesystem::path& dir,
         }
         if (matches != 1) return {};
         at = match;
+#endif
     }
     return at;
+}
+// `target` relative to `base`, as lexically_relative, except that on Windows folder names
+// match whatever their letter case: "c:\\proj\\parts" and "C:\\Proj" are the same folder
+// there, and MSVC's lexically_relative calls them unrelated, so a path the user typed in
+// another case was written absolute and lost its project_path.
+inline std::filesystem::path relativeTo(const std::filesystem::path& target,
+                                        const std::filesystem::path& base) {
+    namespace fs = std::filesystem;
+    const fs::path a = target.lexically_normal();
+    const fs::path b = base.lexically_normal();
+#if defined(_WIN32)
+    auto same = [](const fs::path& x, const fs::path& y) {
+        const auto& s = x.native();
+        const auto& t = y.native();
+        return s.size() == t.size() &&
+               std::equal(s.begin(), s.end(), t.begin(), [](wchar_t c, wchar_t d) {
+                   return std::towupper(c) == std::towupper(d);
+               });
+    };
+    if (!same(a.root_name(), b.root_name()) || a.has_root_directory() != b.has_root_directory())
+        return {};
+    const fs::path ar = a.relative_path(), br = b.relative_path();
+    auto ai = ar.begin(), bi = br.begin();
+    while (ai != ar.end() && bi != br.end() && same(*ai, *bi)) { ++ai; ++bi; }
+    if (ai == ar.end() && bi == br.end()) return ".";
+    long n = 0;
+    for (auto it = bi; it != br.end(); ++it) {
+        if (*it == "..") --n;
+        else if (!it->empty() && *it != ".") ++n;
+    }
+    if (n < 0) return {};
+    if (n == 0 && ai == ar.end()) return ".";
+    fs::path out;
+    for (long i = 0; i < n; ++i) out /= "..";
+    for (; ai != ar.end(); ++ai) out /= *ai;
+    return out;
+#else
+    return a.lexically_relative(b);
+#endif
 }
 }  // namespace portable_ref_detail
 
@@ -149,6 +206,7 @@ inline std::filesystem::path relocateComponentRef(const std::string& stored,
     namespace fs = std::filesystem;
     if (baseDir.empty()) return {};
     StoredRef ref = parseStoredRef(stored);
+    if (ref.kind == StoredRef::Kind::DriveRelative) return {};
     // "../parts/a.step+": the climbing steps say where the file was, not what it is.
     std::vector<std::string> parts;
     for (const auto& p : ref.parts) if (p != "..") parts.push_back(p);
@@ -182,6 +240,7 @@ inline ResolvedRef resolveStoredRef(const std::string& stored, const std::filesy
     namespace fs = std::filesystem;
     ResolvedRef out;
     const StoredRef ref = parseStoredRef(stored);
+    if (ref.kind == StoredRef::Kind::DriveRelative) return out;
     out.path = storedRefHere(ref, base);
     if (!out.path.empty() && portable_ref_detail::isFile(out.path)) {
         out.found = true;
@@ -247,7 +306,7 @@ inline std::string nativeUtf8(const std::filesystem::path& p) {
 inline std::string portableRef(const std::filesystem::path& target, const std::filesystem::path& base) {
     const auto abs_target = target.lexically_normal();
     const auto dest = base.lexically_normal();
-    const auto relative = abs_target.lexically_relative(dest);
+    const auto relative = portable_ref_detail::relativeTo(abs_target, dest);
     std::size_t up = 0, depth = 0;
     for (const auto& part : relative) if (part == "..") ++up;
     for (const auto& part : dest.relative_path()) if (!part.empty()) ++depth;
@@ -260,7 +319,7 @@ inline std::string portableRef(const std::filesystem::path& target, const std::f
 // `target` relative to `root`, '/'-separated, or empty when it is not inside `root`.
 inline std::string projectRef(const std::filesystem::path& target, const std::filesystem::path& root) {
     if (root.empty()) return {};
-    const auto relative = target.lexically_normal().lexically_relative(root.lexically_normal());
+    const auto relative = portable_ref_detail::relativeTo(target, root);
     if (relative.empty()) return {};
     for (const auto& part : relative) if (part == ".." || part == ".") return {};
     return genericUtf8(relative);
@@ -305,7 +364,7 @@ inline std::filesystem::path projectRootFor(const std::string* climb,
 // `base` is not inside `root`.
 inline std::string projectClimb(const std::filesystem::path& base, const std::filesystem::path& root) {
     if (root.empty()) return {};
-    const auto down = base.lexically_normal().lexically_relative(root.lexically_normal());
+    const auto down = portable_ref_detail::relativeTo(base, root);
     if (down.empty()) return {};
     std::string climb;
     for (const auto& part : down) {

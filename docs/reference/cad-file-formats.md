@@ -328,8 +328,35 @@ assembly unit is not decoded: translations are read as millimetres (`units_assum
 child parts convert in parallel driver processes. Children not found are listed in
 `nx_source.missing`. An assembly none of whose component files are found imports the solids NX
 cached in the assembly file itself, in place, with a warning naming the missing parts. NX
-constraints, feature history and PMI are not read (Recon recognizes an
-editable tree for a part).
+constraints, feature parameters and PMI are not read.
+
+**Feature recognition.** For a part the reader also writes what NX recorded about its features
+to a file beside the STEP (`nx_source.feature_hints`, format `chudware.nx_hints/1`):
+
+- every face's surface in mm and the NX features that made it (`UG2/CMOD_FACR_ATTRIBUTE`:
+  pairs of NX feature tag and face label, several when later features split or merged the face);
+- NX's Parasolid FEATURE groups (types 2 and 4, tagged with `UG2/CMOD_FEAT_ATTRIBUTE`);
+- its chamfers: FEATURE type 9 groups whose `PVM/25_1` holds the two setbacks, the chamfer
+  face being the one whose plane carries `SDL/TYSA_BLEND_ID`;
+- the type names of the part's NX features as its `UG_PART` records spell them (`EXTRUDE`,
+  `SIMPLE HOLE`, `CHAMFER`, `BLEND`, `Pattern Feature`, ...). A record is the eight-byte run
+  `2f a4 7a e1 47 ae 14 7b` after `cd 01 04 01` (NX 8 and later) or `04 01 80 cd` (NX 1-7),
+  with the name in a text frame `03 len name 00` within ten bytes of it. Which tag is which
+  type, and the features' parameters, are not decoded.
+
+`import_part(resolve_features=True)` runs Recon on the exact body with these hints: it matches
+NX's face records to the imported faces, takes NX's chamfer setbacks over measured ones, and
+names the rebuilt features after NX's types in tree order (`Extrude 1`, `Simple Hole 2`,
+`Chamfer 1`). Every batch is still checked against the imported solid by boolean comparison and
+reverted when it lowers the match; the rebuilt tree replaces the import only at a 99.9 % match.
+On import, recognition tries no further batch after 60 s, and a part with several solid bodies
+is not recognized at all (one rebuilt solid cannot stand in for them).
+Recognized: extruded bases, or the stock (the biggest cap's outline over the part's extent)
+when pocket walls hide the base; turned bases; pockets and steps as one cut extrude per floor
+level, and through openings; simple holes with their drill points (`tip_angle`) and 45° rim
+chamfers; hole patterns; fillets and chamfers. Not recognized yet, so the exact import stands:
+modelled threads (fasteners), sheet-metal bends, parts with several bodies, and parts with more
+than 12 floor levels (ribs, lettering).
 
 The format notes came from public reverse-engineering work, with none of its code used:
 [nx2parasolid](https://github.com/Hat000/nx2parasolid) (MIT) and the cadmpeg format notes

@@ -1238,3 +1238,34 @@ def test_get_graph_fingerprint_reuses_single_scan(tmp_path, monkeypatch):
     probe = cad_graph.get_graph(tmp_path, if_mtimes_max=out["sources_mtime_max"],
                                 if_sources_count=out["sources_count"])
     assert probe.get("unchanged") is True
+
+
+def test_component_refs_resolve_in_any_os_spelling(tmp_path: Path):
+    """An assembly in a subfolder, saved on Windows: its `..\\parts\\...` reference is
+    relative to the assembly, and an absolute path from another computer matches by its
+    tail. Neither may land on the root-level part of the same name."""
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "asm").mkdir()
+    _write(tmp_path, "parts/Bracket.step+", _part_a())
+    _write(tmp_path, "parts/Plate.step+", _part_b())
+    decoy = dict(_part_a(), id="uuid-decoy", name="RootBracket")
+    _write(tmp_path, "Bracket.step+", decoy)
+    asm = _assembly()
+    asm["components"][0]["source"] = {"path": "..\\parts\\Bracket.step+"}
+    asm["components"][1]["source"] = {"path": "C:\\Users\\bob\\proj\\parts\\Plate.step+"}
+    asm["components"][2]["source"] = {"path": "../parts/Bracket.step+"}
+    asm["bom"] = []
+    _write(tmp_path, "asm/MainAsm.step+", asm)
+
+    g = cad_graph.build_graph(tmp_path, force=True)
+    nodes = {n["id"]: n for n in g["nodes"]}
+    # Component rows and the BOM rows counted from them each point at their part.
+    targets = [nodes[e["dst"]]["path"] for e in g["edges"] if e["kind"] == "INSTANCE_OF"]
+    assert sorted(set(targets)) == ["parts/Bracket.step+", "parts/Plate.step+"], targets
+    assert targets.count("parts/Bracket.step+") == 2 * targets.count("parts/Plate.step+")
+
+
+def test_norm_path_strips_a_dot_slash_prefix_only():
+    assert cad_graph._norm_path("./parts\\a.step+") == "parts/a.step+"
+    assert cad_graph._norm_path("../parts/a.step+") == "../parts/a.step+"
+    assert cad_graph._norm_path("/home/me/a.step+") == "/home/me/a.step+"
