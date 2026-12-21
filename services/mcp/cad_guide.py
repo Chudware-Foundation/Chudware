@@ -875,17 +875,16 @@ WORKFLOW
                                             the prior live tree/revision; structural_findings uses the
                                             rejected candidate and native feature error. No model is
                                             called on failure; regen_diagnose proposes a fix on request.
-  3. render_part()                          SEE it — ONE call returns a 2x2 grid of the four
-                                            most useful complementary shots (the planner
-                                            measures ~200 cameras in the engine and picks the
-                                            set that shows the most), faces SID-tagged, and a
-                                            caption: what each tile shows, faces NO tile sees
-                                            (by sid), tag legend. render_part(target="f2")
-                                            frames the grid on that feature (painted, rest
-                                            dimmed; a SECTION tile with ghosted outline when it
-                                            is internal). render_part(view="right" |
+  3. render_part()                          Start with a plain isometric view. For counting
+                                            use view="top" or another face-on view. Add
+                                            depth="color" for recesses. component_colors=True
+                                            maps assembly colors to component IDs. Use
+                                            section= for hidden geometry. target="f2" frames
+                                            one close-up. view="grid" requests four planned
+                                            views with face IDs and a coverage caption.
+                                            render_part(view="right" |
                                             {"azimuth":30,"elevation":20} | "auto") = one
-                                            single shot instead ("auto" = the planner's best
+                                            single shot ("auto" = the planner's best
                                             camera); a view name that is not a view is an
                                             ERROR listing the valid ones. distance=0 or null
                                             auto-fits; target="k9" selects an assembly component.
@@ -1961,7 +1960,7 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         sketch_probe a driving dimension before adding it; compare authored_dimensions with
         auto_dimensions. Confirm dof 0 with sketch_health(sketch) or check_sketch.
         After building a solid, use measure_between for critical distances and measure_part for
-        volume and mass. Inspect the annotated render_part() grid. X-ray tiles show hidden geometry
+        volume and mass. Inspect render_part() in plain iso. In view="grid", X-ray tiles show hidden geometry
         through translucent context. Confirm a unique face match with query_geometry before edits.
         Full sketch reference (ops table, rounding rule, face-sketch frame): cad_guide('sketch').
 
@@ -2520,13 +2519,20 @@ def cad_guide_text(topic: str = "") -> str:
         return cleandoc("""\
             Review the current document against the request
 
-            Start with render_part(doc_id=...) for one annotated grid. Read its caption
-            for the chosen cameras, face IDs, occluded targets and unseen faces. Check
-            proportions, missing features, floating parts and access. Reuse this grid
+            Start with render_part(doc_id=...) for one plain isometric view. Check
+            proportions, missing features, floating parts and access. Reuse this view
             until geometry or placement changes. If images are unavailable, use
             describe_scene and measurements and state what remains unseen.
 
             Choose one follow-up for the specific uncertainty.
+            * render_part(view="top") adds visible edges for counting holes or checking a
+              pattern. Choose front or right if it faces the feature more directly.
+            * render_part(component_colors=True) shades assembly instances and reports
+              visible IDs. Colors can repeat on large assemblies. Confirm identity with
+              describe_assembly. Use exploded=True separately to see the parts apart.
+            * render_part(view="grid") plans four complementary angles with face IDs.
+              Read the coverage caption for unseen faces. Combine with target or section
+              for four views of that feature or cut.
             * render_part(target="f2") frames a feature. Use inspect_feature for
               additional close-ups. Confirm ambiguous face IDs with query_geometry.
             * render_part(view="top", depth="color") pairs the shaded view with

@@ -7601,6 +7601,45 @@ def _resolve_highlight_specs(doc_id: str, highlight) -> list:
     return out
 
 
+# A component keeps its hue across cameras, including when one of its bodies is hidden.
+_COMPONENT_PALETTE = (
+    ("slate", (147, 158, 177)), ("amber", (244, 160, 52)), ("teal", (58, 176, 164)),
+    ("purple", (186, 108, 198)), ("lime", (197, 204, 96)), ("coral", (238, 101, 89)),
+    ("sky", (85, 183, 238)), ("pink", (244, 133, 174)), ("violet", (149, 119, 230)),
+    ("green", (127, 200, 110)), ("tan", (213, 160, 123)), ("cyan", (122, 204, 220)),
+)
+
+
+def _color_components(arr, faces, mesh: dict) -> str:
+    """Shade visible fragments by instance, preserving occlusion and surface lighting."""
+    import numpy as np
+
+    owners = mesh.get("body_components") or {}
+    if not owners:
+        raise ValueError("component colors require an assembly with placed components")
+    indices = {key: i for i, key in enumerate(dict.fromkeys(owners.values()))}
+    # Face IDs in the depth pass index the mesh, independent of repeated STEP SIDs.
+    face_owner = np.array([indices.get(owners.get(f["body"]), -1) for f in mesh["faces"]])
+    hit = faces >= 0
+    if not hit.any():
+        raise ValueError("no visible component faces")
+    visible = face_owner[faces[hit]]
+    if visible.min() < 0:
+        raise ValueError("missing assembly component ownership")
+    colors = np.asarray([rgb for _, rgb in _COMPONENT_PALETTE])
+    light = np.clip(arr[hit].mean(axis=1, keepdims=True) / 152, 0.35, 1.1)
+    arr[hit] = colors[visible % len(colors)] * light
+    seen = set(np.unique(visible))
+    legend = [f"{_COMPONENT_PALETTE[i % len(colors)][0]} = {key}"
+              for key, i in indices.items() if i in seen]
+    note = "Component colors identify instances, independent of height or material. "
+    if len(indices) > len(colors):
+        note += "Colors repeat after 12 instances. Confirm IDs with describe_assembly. "
+    if len(legend) > 12:
+        legend = legend[:12] + [f"{len(legend) - 12} more visible components"]
+    return note + ", ".join(legend) + "."
+
+
 def _depth_palette(mode):
     """Near to far, with decreasing luminance and a nonblack far endpoint."""
     import numpy as np
@@ -7665,7 +7704,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                      banner: Optional[list] = None,
                      face_tags: Optional[dict] = None,
                      reserved: Optional[list] = None,
-                     tint: bool = False, depth: Optional[str] = None) -> tuple:
+                     tint: bool = False, depth: Optional[str] = None,
+                     component_colors: bool = False) -> tuple:
     """Overlay B-rep edges, highlights, feature callouts and a scale bar onto a render.
 
     src_png MUST be the engine render taken along `view_dir` (this reprojects the SAME
@@ -7742,7 +7782,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         with PILImage.open(src_png) as im0:
             im = im0.convert("RGB")
         W, H = im.size
-        if depth and (not frame or (frame["W"], frame["H"]) != (W, H)):
+        if (depth or component_colors) and (not frame or (frame["W"], frame["H"]) != (W, H)):
             info["note"] = "missing or mismatched camera frame"
             return src_png, info
         frame = frame or _mesh_render_frame(mesh, view_dir, W, H)
@@ -7762,7 +7802,9 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         keepout = _label_keepout(np.asarray(im), FI)
 
         arr = np.asarray(im, dtype=np.float64)
-        if tint and FI is not None:
+        if component_colors and FI is not None:
+            info["component_legend"] = _color_components(arr, FI, mesh)
+        elif tint and FI is not None:
             info["tinted_px"] = _apply_orientation_tint(arr, FI, mesh)
         topo = _doc_topo_maps(doc_id)
         face_by_topo, edge_by_topo = _mesh_topo_index(mesh)
@@ -8195,7 +8237,9 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
         bits.append(f"{len(info['callouts_omitted'])} further visible feature(s) were NOT "
                     f"labelled to keep the image legible: "
                     + ", ".join(info["callouts_omitted"]) + ".")
-    if info.get("bbox_mm"):
+    if info.get("component_legend"):
+        bits.append(info["component_legend"])
+    elif info.get("bbox_mm"):
         bits.append("Colour key: " + _SIDE_PALETTE_LEGEND + ".")
     cannot = []
     if info.get("hidden_features"):
