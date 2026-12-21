@@ -167,6 +167,7 @@
 #include <StepBasic_Product.hxx>
 #include <StepBasic_ProductDefinition.hxx>
 #include <StepBasic_ProductDefinitionFormation.hxx>
+#include <StepData_StepModel.hxx>
 #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TransferBRep.hxx>
@@ -4176,6 +4177,47 @@ TopoDS_Face sphere_face_for_step(const TopoDS_Face& original, double area) {
     return {};
 }
 
+// Use the same display-safe labels on export and import. Never shorten a name
+// into a different label that could select the wrong component on reimport.
+std::string safe_step_label(std::string name) {
+    if (name.size() > 120) return {};
+    const auto start = name.find_first_not_of(' ');
+    if (start == std::string::npos) return {};
+    name = name.substr(start, name.find_last_not_of(' ') - start + 1);
+    // Validate UTF-8 and reject control characters before walking code points.
+    if (name.find_first_of("<>`\\\"") != std::string::npos ||
+        !nlohmann::json::accept("\"" + name + "\"")) return {};
+    for (NCollection_Utf8Iter it(name.c_str()); *it; ++it) {
+        const auto c = *it;
+        if ((c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) ||
+            c == 0xfeff) return {};
+    }
+    const std::string key = lower(name);
+    if (key.rfind("open cascade step translator", 0) == 0) return {};
+    for (const std::string prefix : {"body", "solid", "compound", "shape", "assembly", "part"}) {
+        if (key.rfind(prefix, 0) == 0 &&
+            key.find_first_not_of(" 0123456789_-", prefix.size()) == std::string::npos)
+            return {};
+    }
+    return name;
+}
+
+// A solid transfer appends a product to the existing model. Only name an
+// unambiguous new product, leaving earlier transfers and their unique IDs alone.
+void label_step_solid(const Handle(StepData_StepModel)& model, int previous,
+                      const std::string& label) {
+    Handle(StepBasic_Product) product;
+    const int end = model->NbEntities();
+    for (int i = previous + 1; i <= end; ++i) {
+        const auto candidate = Handle(StepBasic_Product)::DownCast(model->Value(i));
+        if (candidate.IsNull()) continue;
+        if (!product.IsNull()) return;
+        product = candidate;
+    }
+    if (!product.IsNull()) product->SetName(new TCollection_HAsciiString(label.c_str()));
+}
+
 }  // namespace
 
 StepUnit step_unit(const TopoDS_Shape& unit) {
@@ -4216,7 +4258,8 @@ StepUnit StepUnits::get(const TopoDS_Shape& unit) {
 
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::string& path,
                           const std::string& fmt, const TessOptions& tess,
-                          const ExportProvenance& provenance) {
+                          const ExportProvenance& provenance,
+                          const std::vector<std::string>& step_names) {
     if (bodies.empty())
         throw OpError("export_failed", "export: no bodies to write", {{"format", fmt}});
     const std::string out = abs_path(path);
@@ -4249,13 +4292,15 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             // STEP assembly), and a re-read recovers them all. A body with NO solid (an open
             // sheet/shell surface body) is transferred as-is; mixed bodies retain
             // their uncovered surfaces and curves alongside the solids.
-            std::vector<TopoDS_Shape> units;
-            for (const TopoDS_Shape& b : bodies) {
-                if (b.IsNull()) continue;
-                for (TopoDS_Shape& unit : split_import_bodies(b))
-                    units.push_back(std::move(unit));
+            std::vector<std::pair<TopoDS_Shape, std::string>> units;
+            for (std::size_t i = 0; i < bodies.size(); ++i) {
+                if (bodies[i].IsNull()) continue;
+                const auto name = step_names.size() == bodies.size()
+                                      ? safe_step_label(step_names[i]) : std::string();
+                for (TopoDS_Shape& unit : split_import_bodies(bodies[i]))
+                    units.emplace_back(std::move(unit), name);
             }
-            if (units.empty()) units.push_back(shape);
+            if (units.empty()) units.emplace_back(shape, std::string());
             // compgraph only on the last transfer: OCCT rebuilds the whole model's entity
             // graph after each one when asked, which made an N-solid export O(N^2) (a
             // 3000-solid rover assembly spent 95% of its save in Interface_Graph).
@@ -4264,11 +4309,15 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             const bool write_pcurves = params.WriteSurfaceCurMode;
             StepUnits step_units;
             for (std::size_t i = 0; i < units.size(); ++i) {
-                const StepUnit unit = step_units.get(units[i]);
+                const auto& [input, name] = units[i];
+                const StepUnit unit = step_units.get(input);
+                const bool named = !name.empty() && input.ShapeType() == TopAbs_SOLID;
+                const int previous = named ? w.Model()->NbEntities() : 0;
                 params.WriteSurfaceCurMode = write_pcurves && unit.pcurves;
                 if (w.Transfer(unit.shape, STEPControl_AsIs, params, i + 1 == units.size()) !=
                     IFSelect_RetDone)
                     throw OpError("export_failed", "STEP writer: transfer failed", {{"format", fmt}});
+                if (named) label_step_solid(w.Model(), previous, name);
             }
             if (!provenance.source.empty() && !provenance.doc_hash.empty()) {
                 APIHeaderSection_MakeHeader header(w.Model());
@@ -4558,27 +4607,7 @@ std::string step_product_name(const Handle(StepBasic_ProductDefinition)& definit
     if (product.IsNull() || product->Name().IsNull()) return {};
     const auto& raw = product->Name();
     if (raw->Length() > 120) return {};
-    std::string name(raw->ToCString(), raw->Length());
-    const auto start = name.find_first_not_of(' ');
-    if (start == std::string::npos) return {};
-    name = name.substr(start, name.find_last_not_of(' ') - start + 1);
-    // Validate UTF-8 and reject control characters before walking code points.
-    if (name.find_first_of("<>`\\\"") != std::string::npos ||
-        !nlohmann::json::accept("\"" + name + "\"")) return {};
-    for (NCollection_Utf8Iter it(name.c_str()); *it; ++it) {
-        const auto c = *it;
-        if ((c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) ||
-            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) ||
-            c == 0xfeff) return {};
-    }
-    const std::string key = lower(name);
-    if (key.rfind("open cascade step translator", 0) == 0) return {};
-    for (const std::string prefix : {"body", "solid", "compound", "shape", "assembly", "part"}) {
-        if (key.rfind(prefix, 0) == 0 &&
-            key.find_first_not_of(" 0123456789_-", prefix.size()) == std::string::npos)
-            return {};
-    }
-    return name;
+    return safe_step_label(std::string(raw->ToCString(), raw->Length()));
 }
 
 // Reuse the transfer bindings. An assembly occurrence is already located, whereas

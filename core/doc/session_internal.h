@@ -532,7 +532,8 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
 // Import, export and persistence
 void seed_cached_scratch(Session& scratch, const Session& live);
 std::vector<TopoDS_Shape> gather_export_shapes(Session& s, json* components = nullptr,
-                                                bool refresh = true);
+                                                bool refresh = true,
+                                                std::vector<std::string>* body_names = nullptr);
 json write_back_build_state(Session& s, const std::string& path,
                             const NativeFileStamp& stamp, const std::string& source_hash,
                             const std::string& miss_reason, int features_executed,

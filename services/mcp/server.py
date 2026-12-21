@@ -972,6 +972,8 @@ mcp = FastMCP(
         "Export STL/3MF/STEP deliverables from the native .step+ source, never by converting "
         "another export file; stale_export/stale_sources in an import_part/export_part reply "
         "means that file predates its source - export the named source instead. "
+        "Assembly STEP exports label placed solids with component names when possible. "
+        "Names can repeat. Check the describe_part roster and placement after import. "
         "For large new STEP parts, import_part(display_quality='draft') speeds up display meshing. "
         "For a running STEP import_part, poll get_job(job_id) before using the result. "
         "After engine connection loss, check list_parts() before retrying. "

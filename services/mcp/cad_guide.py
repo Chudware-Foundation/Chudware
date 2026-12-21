@@ -947,6 +947,9 @@ WORKFLOW
                                             edits are pending. save_part(path=...) chooses
                                             an explicit editable destination when needed.
   7. export_part(fmt) / make_drawing()      hand off an interchange/mesh file or drawing.
+     Assembly STEP files carry component names on the placed solids where possible.
+     A component with several solids can repeat a name. Match describe_part(detail=False)
+     refs to list_world_bodies positions after import. Keep the native assembly for mates.
      export_part(fmt="draw+", doc_id=<drawing_id>, path="sheet.draw+") saves a standalone
      native drawing; save_part instead takes its open source part/assembly.
 
