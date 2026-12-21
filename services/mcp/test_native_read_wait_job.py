@@ -385,3 +385,25 @@ def test_native_relocation_inline_reply_retains_warning():
                                                 "scope": "direct_references_in_written_files"},
               "direct_reference_warning": "Required direct references are missing."}
     assert json.loads(cad_doc_tools._native_file_reply(result)) == result
+
+
+def test_native_file_paths_fall_back_to_the_project_folder(monkeypatch, tmp_path):
+    # The hand session's inspect_native_files refused every path (workspace_root_unavailable)
+    # in a project set with set_project and no CHUDWARE_FS_ROOT, as ops_file did in #441.
+    project = tmp_path / "project"
+    (project / "cad").mkdir(parents=True)
+    part = project / "cad" / "part.step+"
+    part.write_text("{}", encoding="utf-8")
+    monkeypatch.delenv("CHUDWARE_FS_ROOT", raising=False)
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(project))
+    resolved = Path(cad_doc_tools._native_file_path(str(part), "paths[0]", native=True))
+    assert resolved == part.resolve()
+    outside = tmp_path / "elsewhere.step+"
+    outside.write_text("{}", encoding="utf-8")
+    with pytest.raises(cad_doc_tools.cb.CoreError) as refused:
+        cad_doc_tools._native_file_path(str(outside), "paths[0]", native=True)
+    assert refused.value.code == "outside_workspace_root"
+    monkeypatch.delenv("CHUDWARE_PROJECT_DIR")
+    with pytest.raises(cad_doc_tools.cb.CoreError) as unset:
+        cad_doc_tools._native_file_path(str(part), "paths[0]", native=True)
+    assert unset.value.code == "workspace_root_unavailable"

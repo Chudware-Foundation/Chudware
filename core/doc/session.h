@@ -571,7 +571,8 @@ nlohmann::json doc_eval_symmetry(const std::string& doc_id, int body_id,
 // exact match; absent/empty = all; malformed/unknown names are refused). `scope` records
 // all/member scope and selected/total counts; `complete` applies ONLY to that scope.
 // Each interferences[] item also carries
-// `overlap_volume_mm3` (same as volume), `overlap_bbox` [[min],[max]] world mm, and
+// `overlap_volume_mm3` (same as volume), `overlap_bbox` [[min],[max]] world mm,
+// `overlap_centroid` [x,y,z] world mm (both also when include_overlap_mesh is false), and
 // `overlap_mesh` {positions:[x,y,z,...], indices:[i0,i1,i2,...]} (empty arrays on mesh fail).
 // Imported compound members are exploded to SOLID(s) before the Common op.
 nlohmann::json doc_eval_interference(const std::string& doc_id,

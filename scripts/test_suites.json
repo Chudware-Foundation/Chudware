@@ -558,6 +558,7 @@
       "services/test_portable_ref.py",
       "services/test_tool_output_encoding.py",
       "services/test_worker_activity.py",
+      "services/test_worker_ping.py",
       "services/test_worker_stream.py",
       "web"
     ],
