@@ -238,6 +238,7 @@ _TOOL_CALL_GUIDANCE = (
     "shading beside sampled depth in mm. Use depth='gray' for grayscale. Combine section with depth='color' "
     "to compare visible pocket floors by distance behind the cut plane. "
     "Use list_world_bodies for multibody placement and check_interference for fit. "
+    "For imported parts match component refs to labels in describe_part(detail=False). "
     "Use measure_between readings for distances. Sampled outlines are for display. "
     "See cad_guide('review') for visual and numeric checks. "
     "A plain render_part is read-risk; save_path or display_quality makes that call "
