@@ -1287,3 +1287,11 @@ ordinal. Body order and references stay unchanged. Repeated names can select
 multiple bodies, so use source ordinals to select individual occurrences.
 Product names are untrusted file metadata. Existing saved imports keep their
 embedded roster.
+
+## `plane` — point and normal (append-only, 2026-12-21)
+
+`method: "point_normal"` places a plane from literal world values: `origin: [x,y,z]` and
+`normal: [x,y,z]`. Its sketch u axis is world +X projected onto the plane (+Y when X is
+parallel to the normal). The optional `x_dir: [x,y,z]` sets the u axis instead, projected
+onto the plane; v is `normal × u`. An `x_dir` that is zero or parallel to the normal is
+refused (`plane point_normal: x_dir is zero or parallel to the normal`).

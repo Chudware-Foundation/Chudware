@@ -666,3 +666,46 @@ TEST_CASE("invalid report_range is refused") {
                                         {"report_range", json::array({0, 2})}}, {});
     CHECK(ok["ok"] == true);
 }
+
+TEST_CASE("a tube keepout is a capsule around another bundle's centreline") {
+    // Another bundle, 3 mm OD, crossing the straight line between the endpoints along Y.
+    const json tube = {{"tube", {{"path", {{0, -20, 0}, {0, 0, 0}, {0, 20, 0}}}, {"od_mm", 3}}},
+                       {"name", "bundle s1"}};
+    json check = {{"path", {{-10, 0, 0}, {10, 0, 0}}}, {"od_mm", 1}, {"min_bend_radius_mm", 1},
+                  {"clearance_mm", 0.5}, {"keepouts", {tube}}};
+    auto r = harness_path_check(check, {});
+    REQUIRE(r["ok"] == true);
+    REQUIRE(r["clearance_violations"].size() == 1);
+    // Crossing the centreline is an intersection with the tube, never "inside a solid".
+    CHECK(r["clearance_violations"][0]["reason"] == "centerline_surface_intersection");
+    CHECK(r["clearance_violations"][0]["body"].get<std::string>().find("bundle s1") != std::string::npos);
+
+    // Parallel at 3 mm between centrelines: 3 - 1.5 - 0.5 = 1 mm surface gap.
+    check["path"] = {{3, -10, 0}, {3, 10, 0}};
+    r = harness_path_check(check, {});
+    REQUIRE(r["ok"] == true);
+    CHECK(r["clearance_violations"].empty());
+    CHECK(r["min_clearance_mm"].get<double>() == doctest::Approx(1.0).epsilon(1e-3));
+    check["clearance_mm"] = 1.5;
+    r = harness_path_check(check, {});
+    CHECK(r["clearance_violations"].size() == 1);
+    CHECK(r["clearance_violations"][0]["distance_mm"].get<double>() == doctest::Approx(1.0).epsilon(1e-3));
+
+    // The router goes over or around it and keeps the clearance to its surface.
+    auto p = request();
+    p["keepouts"] = {tube};
+    p["min_bend_radius_mm"] = 1;
+    p["grid_mm"] = 0.5;
+    auto routed = harness_route(p, {});
+    REQUIRE(routed["ok"] == true);
+    CHECK(routed["min_clearance_mm"].get<double>() >= 0.5 - 1e-3);
+    json recheck = {{"path", routed["path"]}, {"od_mm", 1}, {"min_bend_radius_mm", 1},
+                    {"clearance_mm", 0.5}, {"keepouts", {tube}}};
+    CHECK(harness_path_check(recheck, {})["clearance_violations"].empty());
+
+    json bad = check;
+    bad["keepouts"] = {{{"tube", {{"path", {{0, 0, 0}}}, {"od_mm", 3}}}}};
+    CHECK(harness_path_check(bad, {})["ok"] == false);
+    bad["keepouts"] = {{{"tube", {{"path", {{0, 0, 0}, {1, 0, 0}}}, {"od_mm", 0}}}}};
+    CHECK(harness_path_check(bad, {})["ok"] == false);
+}

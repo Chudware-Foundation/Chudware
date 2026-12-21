@@ -477,6 +477,15 @@ Amended (append-only, 2026-11-06). Existing fields are unchanged; additions:
   previously such a corner produced a micro-arc whose two vertices, nanometres apart, read as
   two `isolated_kink` findings in `harness_path_check`, failing the route's own final check.
 
+Amended (append-only, 2026-12-21). Both RPCs accept a third keepout form,
+`{tube:{path:[[x,y,z],...], od_mm}, name?, clearance_mm?}`: a capsule of diameter `od_mm`
+around a polyline of 2 to 4096 points, used for another cable's centreline. Exactly one of
+`body`, `aabb` and `tube` is required. Distances to a tube are to its surface (centreline
+distance minus `od_mm / 2`), so `distance_mm`, `min_clearance_mm` and the clearance test
+treat it like a solid's surface; a point inside the tube reads as an intersection
+(`reason: "intersection"`). A tube has no inside for containment by ray parity: it never
+makes an endpoint `inside_solid`.
+
 ### Formats (M8; minimal `doc_save`/`doc_open` for `.step+` exist from M1)
 `import_file {path, into?: doc_id}` → ops-response (adds `import` feature(s); dxf/dwg/sat record
 the drawing units as the feature's `source_units` $INSUNITS code; per-entity ACIS problems come back
