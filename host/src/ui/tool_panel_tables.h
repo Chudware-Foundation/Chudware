@@ -4,11 +4,12 @@
 // Data source: host/src/ui/tool_panel_tables.snapshot.json
 #pragma once
 
+#include "tool_panel_catalog.h"
+
 namespace tool_panel_tables {
 
 struct FamTools { const char* fam; const char* const* tools; int n; };
 struct ToolDesc { const char* name; const char* desc; };
-struct ToolGuidance { const char* name; const char* note; int timeout_s; int max_calls; const char* param_defaults_json; };
 
 static const char* kTools_advisor[] = {
     "advise",

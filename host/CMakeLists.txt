@@ -195,6 +195,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/copilot/pending_stack.cpp      # pinned stack under the live turn: pending steers + queued messages
   src/ui/copilot/panel.cpp              # drawAIPanel host + ai_workspace reuse hooks
   src/ui/settings_modal.cpp
+  src/ui/tool_panel_catalog.cpp
   src/ui/onboarding.cpp       # first-run provider/test/workspace wizard
   src/ui/provider_logos.cpp             # provider brand color + badge (Settings -> Providers)
   src/ui/provider_usage.cpp             # shared subscription usage poll (Settings + composer rings)
@@ -1047,6 +1048,16 @@ add_test(NAME test_tess_catchup
   COMMAND test_tess_catchup
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end viewport catch-up ---
+
+# The offline catalog is independent of ImGui and the running worker.
+add_executable(test_tool_panel_catalog
+  src/ui/tool_panel_catalog.cpp
+  tests/test_tool_panel_catalog.cpp)
+target_include_directories(test_tool_panel_catalog PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_tool_panel_catalog PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_tool_panel_catalog COMMAND test_tool_panel_catalog)
 
 # --- OMP worker payload parsing: links the REAL omp_descriptors.cpp (no GL /
 # imgui / AppState). Guards sanitized provider descriptors, streamed login URLs,

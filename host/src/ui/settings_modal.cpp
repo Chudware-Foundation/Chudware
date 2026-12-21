@@ -22,7 +22,7 @@
 #include "imgui_internal.h"  // FindWindowByName: clamp the saved dialog position before Begin
 
 #include "settings_modal.h"
-#include "tool_panel_tables.h"  // generated offline fallback tool catalog (tools/gen_tool_panel_tables.py)
+#include "tool_panel_catalog.h"
 #include "config_panel.h"
 #include "layout.h"  // drawConfigurationsBody fallback
 
@@ -8243,18 +8243,6 @@ static void drawToolsSections(AppState& st, float sc) {
         put("reveng", {"reveng", "research", "cad", "parts"});
     };
 
-    // Offline fallback catalog — generated tables
-    // (tools/gen_tool_panel_tables.py). Whenever the
-    // runtime is up, the LIVE catalog from the worker
-    // ai_tool_catalog RPC replaces them (below).
-    using FamTools = tool_panel_tables::FamTools;
-    static const auto& kFamToolMap = tool_panel_tables::kFamToolMap;
-    static constexpr int kFamToolMapN = tool_panel_tables::kFamToolMapN;
-    static const auto& kToolDescs = tool_panel_tables::kToolDescs;
-    static constexpr int kToolDescsN = tool_panel_tables::kToolDescsN;
-    static const auto& kToolGuidance = tool_panel_tables::kToolGuidance;
-    static constexpr int kToolGuidanceN = tool_panel_tables::kToolGuidanceN;
-
     // Live tool catalog (worker ai_tool_catalog RPC) — the
     // panel shows the agent tools with their real
     // family + live description, and the curated
@@ -8263,8 +8251,7 @@ static void drawToolsSections(AppState& st, float sc) {
     static bool s_liveCatOk = false;
     static bool s_liveCatLoading = false;
     static double s_liveCatAt = -1e9;
-    static std::vector<std::string> s_liveFamilies;
-    static std::map<std::string, std::vector<std::string>> s_liveFamTools;
+    static tool_panel_tables::Families s_liveFamilies;
     static std::map<std::string, std::string> s_liveDescs;
     static nlohmann::json s_liveGuidance = nlohmann::json::object();
 
@@ -8277,12 +8264,8 @@ static void drawToolsSections(AppState& st, float sc) {
             if (it != s_liveDescs.end() && !it->second.empty())
                 return it->second.c_str();
         }
-        // kToolDescs (generated fallback) is sorted by name — linear
-        // scan is fine at this size.
-        for (int i = 0; i < kToolDescsN; ++i) {
-            if (!std::strcmp(tn, kToolDescs[i].name))
-                return kToolDescs[i].desc;
-        }
+        if (const char* desc = tool_panel_tables::description(tn))
+            return desc;
         // Family-aware fallbacks — never the useless generic alone.
         if (std::strncmp(tn, "reveng_", 7) == 0 ||
             std::strncmp(tn, "get_reveng_", 11) == 0 ||
@@ -8308,30 +8291,21 @@ static void drawToolsSections(AppState& st, float sc) {
         return "Agent tool — see Options for AI usage parameters.";
     };
 
-    // Built-in curated guidance (generated kToolGuidance table)
-    // as a json object shaped like the live catalog's guidance
-    // entries — used when the worker ai_tool_catalog RPC has
-    // no entry for this tool. Linear scan, same as toolTooltip.
-    auto builtinGuidance = [&](const char* tn) -> nlohmann::json {
+    // Match the worker guidance shape when a live entry is unavailable.
+    auto builtinGuidance = [](const char* tn) -> nlohmann::json {
         nlohmann::json g = nlohmann::json::object();
         if (!tn || !tn[0]) return g;
-        for (int i = 0; i < kToolGuidanceN; ++i) {
-            if (!std::strcmp(tn, kToolGuidance[i].name)) {
-                if (kToolGuidance[i].note && kToolGuidance[i].note[0])
-                    g["prompt_note"] = kToolGuidance[i].note;
-                if (kToolGuidance[i].timeout_s > 0)
-                    g["timeout_s"] = kToolGuidance[i].timeout_s;
-                if (kToolGuidance[i].max_calls > 0)
-                    g["max_calls_per_turn"] = kToolGuidance[i].max_calls;
-                if (kToolGuidance[i].param_defaults_json &&
-                    kToolGuidance[i].param_defaults_json[0]) {
-                    nlohmann::json pd = nlohmann::json::parse(
-                        kToolGuidance[i].param_defaults_json,
-                        nullptr, false);
-                    if (pd.is_object() && !pd.empty())
-                        g["param_defaults"] = pd;
-                }
-                break;
+        if (const auto* row = tool_panel_tables::guidance(tn)) {
+            if (row->note && row->note[0])
+                g["prompt_note"] = row->note;
+            if (row->timeout_s > 0)
+                g["timeout_s"] = row->timeout_s;
+            if (row->max_calls > 0)
+                g["max_calls_per_turn"] = row->max_calls;
+            if (row->param_defaults_json && row->param_defaults_json[0]) {
+                nlohmann::json pd = nlohmann::json::parse(row->param_defaults_json, nullptr, false);
+                if (pd.is_object() && !pd.empty())
+                    g["param_defaults"] = pd;
             }
         }
         return g;
@@ -8376,7 +8350,7 @@ static void drawToolsSections(AppState& st, float sc) {
                 s_liveCatAt = ImGui::GetTime();
                 return;
             }
-            s_liveFamTools.clear();
+            std::map<std::string, std::vector<std::string>> byFamily;
             s_liveDescs.clear();
             s_liveGuidance = nlohmann::json::object();
             for (const auto& row :
@@ -8384,7 +8358,7 @@ static void drawToolsSections(AppState& st, float sc) {
                 const std::string name = row.value("name", "");
                 const std::string fam = row.value("family", "?");
                 if (name.empty()) continue;
-                s_liveFamTools[fam].push_back(name);
+                byFamily[fam].push_back(name);
                 s_liveDescs[name] = row.value("description", "");
                 if (row.contains("guidance") &&
                     row["guidance"].is_object() &&
@@ -8394,14 +8368,15 @@ static void drawToolsSections(AppState& st, float sc) {
             // Canonical family order (kToolFamilies), then any
             // families the config list does not know yet.
             s_liveFamilies.clear();
-            for (int i = 0; i < kToolFamilyCount; ++i)
-                if (s_liveFamTools.count(kToolFamilies[i]))
-                    s_liveFamilies.push_back(kToolFamilies[i]);
-            for (const auto& kv : s_liveFamTools)
-                if (std::find(s_liveFamilies.begin(),
-                              s_liveFamilies.end(),
-                              kv.first) == s_liveFamilies.end())
-                    s_liveFamilies.push_back(kv.first);
+            s_liveFamilies.reserve(byFamily.size());
+            for (const char* fam : kToolFamilies) {
+                auto it = byFamily.find(fam);
+                if (it == byFamily.end()) continue;
+                s_liveFamilies.emplace_back(it->first, std::move(it->second));
+                byFamily.erase(it);
+            }
+            for (auto& entry : byFamily)
+                s_liveFamilies.emplace_back(entry.first, std::move(entry.second));
             s_liveCatOk = true;
         }, 20000);
     }
@@ -8606,27 +8581,8 @@ static void drawToolsSections(AppState& st, float sc) {
     // show all when filtering so users can find disabled tools).
     const std::set<std::string>& selFams =
         s_roleTools[kRoleKeys[s_roleToolsSel]];
-    // Unified family→tools view: the LIVE catalog when the
-    // worker answered, else the generated fallback tables.
-    std::vector<std::pair<std::string, std::vector<std::string>>> famView;
-    if (s_liveCatOk) {
-        for (const auto& fam : s_liveFamilies)
-            famView.emplace_back(fam, s_liveFamTools[fam]);
-    } else {
-        for (int fi = 0; fi < kFamToolMapN; ++fi) {
-            const FamTools& ft = kFamToolMap[fi];
-            // The fallback snapshot includes external MCP tools. Wait for the
-            // worker to confirm legacy views before offering their settings.
-            auto& tools = famView.emplace_back(ft.fam, std::vector<std::string>{}).second;
-            for (int i = 0; i < ft.n; ++i) {
-                const std::string name = ft.tools[i];
-                if (name == "undo" || name == "redo" || name == "apply_ascii_edits" ||
-                    (name.rfind("render_", 0) == 0 && name.compare(name.size() - 6, 6, "_ascii") == 0))
-                    continue;
-                tools.push_back(name);
-            }
-        }
-    }
+    // Reuse the catalog until the worker supplies a new one.
+    const auto& famView = s_liveCatOk ? s_liveFamilies : tool_panel_tables::offlineFamilies();
     for (const auto& famEntry : famView) {
         const std::string& famName = famEntry.first;
         const std::vector<std::string>& famToolList = famEntry.second;
