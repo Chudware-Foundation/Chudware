@@ -426,6 +426,20 @@ _MAX_MODEL_HINTS = 6
 
 
 
+class _SessionState(dict):
+    """Preserve the wire snapshot while supporting SDK settlement and session identity."""
+
+    @property
+    def is_settled(self) -> bool:
+        # The SDK snapshots its event counter before calling get_state. Keep
+        # that race-free wait and never treat a truthy string as completion.
+        return self.get("isSettled") is True
+
+    @property
+    def session_id(self) -> str:
+        return self["sessionId"]
+
+
 def _model_catalog(client: Any) -> list[Any]:
     # Discovery can report unknown limits/prices as null. Read the catalog at
     # the wire boundary so one such row cannot fail the SDK's eager ModelInfo
@@ -473,6 +487,9 @@ def _describe_model_rejection(client: Any, provider: str, model: str, exc: Excep
             f"Sign in under Settings -> AI -> Providers, or pick a model from a signed-in "
             f"provider in the composer's model chip.{others}"
         )
+    if model in same_provider:
+        return (f"The agent service lists {provider}/{model} but could not confirm selection "
+                f"({type(exc).__name__}).")
     hints = ", ".join(sorted(m for m in same_provider if m)[:_MAX_MODEL_HINTS])
     return (
         f"{model} is not in the agent service's {provider} catalog. Pick a listed {provider} model "
@@ -3408,7 +3425,25 @@ class OmpSessionHost:
                 "Agent service RPC support is unavailable; install the managed "
                 "omp-rpc runtime dependency"
             ) from exc
-        return RpcClient
+
+        class SessionClient(RpcClient):
+            # The runtime updates independently of the typed SDK. Keep model
+            # metadata opaque here, just as we do for get_available_models.
+            def set_model(self, provider, model_id, *, thinking_level=None, role=None):
+                args = {"provider": provider, "modelId": model_id}
+                if thinking_level is not None:
+                    args["thinkingLevel"] = thinking_level
+                if role is not None:
+                    args["role"] = role
+                model = self.request_raw("set_model", **args)
+                if model.get("provider") != provider or model.get("id") != model_id:
+                    raise RuntimeError("Agent service did not confirm the requested model")
+                return model
+
+            def get_state(self):
+                return _SessionState(self.request_raw("get_state"))
+
+        return SessionClient
 
     def _make_client(
         self,
