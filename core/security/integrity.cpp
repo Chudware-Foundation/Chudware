@@ -387,6 +387,71 @@ return p.parent_path();}
 
 FileVerdict verifyManifestEntry(const fs::path& root,std::string_view rel,std::uintmax_t expectedSize,std::string_view expectedHash,std::uint32_t expectedMode){return verifyEntry(root,rel,expectedSize,expectedHash,expectedMode,nullptr);}
 
+#ifndef CHUDWARE_DEVELOPER_BUILD
+namespace {
+struct ManifestRow {
+    std::string kind, sha256;
+    std::uintmax_t size = 0;
+    std::uint32_t mode = 0;
+};
+
+// The last manifest this process authenticated, kept with its exact bytes. Each worker
+// spawn, fillet and client connect checks ONE row, and authenticating the whole manifest
+// for each (parse, canonical re-dump, Ed25519 over every byte) cost ~0.2 s and ~60 MB
+// once the manifest listed the bundled Python runtime's 35k files. The file is still read
+// every time and reused only when byte-for-byte what was authenticated, so a changed or
+// re-signed manifest is authenticated afresh.
+struct AuthenticatedManifest {
+    std::mutex mutex;
+    fs::path root;
+    std::string bytes, signature;
+    std::map<std::string, ManifestRow, std::less<>> rows;  // empty: nothing cached
+};
+
+bool findAuthenticatedRow(const fs::path& executable, std::string_view relativePath,
+                          std::string_view expectedKind, FileVerdict& out, ManifestRow& found) {
+    const fs::path root = installedPayloadRoot(executable);
+    std::string bytes, signature;
+    if (!readFile(root / "payload-manifest.v1.json", bytes, 16 * 1024 * 1024)) {
+        out.reason = IntegrityReason::ManifestMissing; out.detail = "manifest unreadable"; return false;
+    }
+    if (!readFile(root / "payload-manifest.v1.sig", signature, 256)) {
+        out.reason = IntegrityReason::SignatureMissing; out.detail = "signature unreadable"; return false;
+    }
+    static auto* cache = new AuthenticatedManifest;
+    std::lock_guard<std::mutex> lock(cache->mutex);
+    if (cache->rows.empty() || cache->root != root || cache->bytes != bytes ||
+        cache->signature != signature) {
+        const auto authenticated = verifyPayloadManifestBytes(root, bytes, signature,
+                                                               VerifyMode::ManifestOnly, executable);
+        if (!authenticated.ok) {
+            out.reason = authenticated.reason; out.detail = authenticated.detail; return false;
+        }
+        // Authentication rejected unsorted or duplicate paths, so each path is one row.
+        const json manifest = json::parse(bytes);
+        std::map<std::string, ManifestRow, std::less<>> rows;
+        for (const auto& row : manifest["files"])
+            rows.emplace(row["path"].get<std::string>(),
+                         ManifestRow{row["kind"].get<std::string>(), row["sha256"].get<std::string>(),
+                                     row["size"].get<std::uintmax_t>(), row["mode"].get<std::uint32_t>()});
+        cache->root = root;
+        cache->bytes = std::move(bytes);
+        cache->signature = std::move(signature);
+        cache->rows = std::move(rows);
+    }
+    const auto it = cache->rows.find(relativePath);
+    if (it == cache->rows.end()) {
+        out.reason = IntegrityReason::MissingFile; out.detail = "path is not manifest-owned"; return false;
+    }
+    if (it->second.kind != expectedKind) {
+        out.reason = IntegrityReason::InvalidSchema; out.detail = "manifest kind mismatch"; return false;
+    }
+    found = it->second;
+    return true;
+}
+}  // namespace
+#endif
+
 FileVerdict verifyInstalledManifestEntry(const fs::path& executable,
                                          std::string_view relativePath,
                                          std::string_view expectedKind) {
@@ -397,52 +462,10 @@ FileVerdict verifyInstalledManifestEntry(const fs::path& executable,
     out.detail = "developer build";
     return out;
 #else
-    const fs::path root = installedPayloadRoot(executable);
-    std::string bytes;
-    std::string signature;
-    if (!readFile(root / "payload-manifest.v1.json", bytes, 16 * 1024 * 1024)) {
-        out.reason = IntegrityReason::ManifestMissing;
-        out.detail = "manifest unreadable";
-        return out;
-    }
-    if (!readFile(root / "payload-manifest.v1.sig", signature, 256)) {
-        out.reason = IntegrityReason::SignatureMissing;
-        out.detail = "signature unreadable";
-        return out;
-    }
-    const auto authenticated =
-        verifyPayloadManifestBytes(root, bytes, signature, VerifyMode::ManifestOnly, executable);
-    if (!authenticated.ok) {
-        out.reason = authenticated.reason;
-        out.detail = authenticated.detail;
-        return out;
-    }
-    const json manifest = json::parse(bytes, nullptr, false);
-    const json* match = nullptr;
-    for (const auto& row : manifest["files"]) {
-        if (row["path"].get<std::string>() != relativePath) continue;
-        if (match) {
-            out.reason = IntegrityReason::InvalidSchema;
-            out.detail = "duplicate manifest row";
-            return out;
-        }
-        match = &row;
-    }
-    if (!match) {
-        out.reason = IntegrityReason::MissingFile;
-        out.detail = "path is not manifest-owned";
-        return out;
-    }
-    if ((*match)["kind"].get<std::string>() != expectedKind) {
-        out.reason = IntegrityReason::InvalidSchema;
-        out.detail = "manifest kind mismatch";
-        return out;
-    }
-    return verifyManifestEntry(root,
-                               relativePath,
-                               (*match)["size"].get<std::uintmax_t>(),
-                               (*match)["sha256"].get<std::string>(),
-                               (*match)["mode"].get<std::uint32_t>());
+    ManifestRow row;
+    if (!findAuthenticatedRow(executable, relativePath, expectedKind, out, row)) return out;
+    return verifyManifestEntry(installedPayloadRoot(executable), relativePath, row.size, row.sha256,
+                               row.mode);
 #endif
 }
 
@@ -458,34 +481,9 @@ FileVerdict verifyInstalledManifestHeld(const fs::path& executable,
     out.reason = IntegrityReason::DeveloperBuild;
     return out;
 #else
-    const fs::path root = installedPayloadRoot(executable);
-    std::string bytes, signature;
-    if (!readFile(root / "payload-manifest.v1.json", bytes, 16 * 1024 * 1024)) {
-        out.reason = IntegrityReason::ManifestMissing; out.detail = "manifest unreadable"; return out;
-    }
-    if (!readFile(root / "payload-manifest.v1.sig", signature, 256)) {
-        out.reason = IntegrityReason::SignatureMissing; out.detail = "signature unreadable"; return out;
-    }
-    const auto authenticated = verifyPayloadManifestBytes(root, bytes, signature,
-                                                           VerifyMode::ManifestOnly, executable);
-    if (!authenticated.ok) {
-        out.reason = authenticated.reason; out.detail = authenticated.detail; return out;
-    }
-    const json manifest = json::parse(bytes);
-    const json* match = nullptr;
-    for (const auto& row : manifest["files"]) {
-        if (row["path"].get<std::string>() == relativePath) {
-            if (match) { out.reason = IntegrityReason::InvalidSchema; out.detail = "duplicate manifest row"; return out; }
-            match = &row;
-        }
-    }
-    if (!match) { out.reason = IntegrityReason::MissingFile; out.detail = "path is not manifest-owned"; return out; }
-    if ((*match)["kind"].get<std::string>() != expectedKind) {
-        out.reason = IntegrityReason::InvalidSchema; out.detail = "manifest kind mismatch"; return out;
-    }
-    return verifyHeld((*match)["size"].get<std::uintmax_t>(),
-                      (*match)["sha256"].get<std::string>(),
-                      (*match)["mode"].get<std::uint32_t>());
+    ManifestRow row;
+    if (!findAuthenticatedRow(executable, relativePath, expectedKind, out, row)) return out;
+    return verifyHeld(row.size, row.sha256, row.mode);
 #endif
 }
 }
