@@ -277,3 +277,61 @@ and `max_nodes` are read from there; for blocked endpoints, blocked exit stubs
 (`exit_blocked`) and `budget` the `hint` states them. Fix a blocked connector with
 `harness_edit(action="edit_connector")` rather than creating new harnesses or probing with
 extra routes.
+
+## 7. Amendment (2026-12-21): wire colours, housings, board footprints, cable clearance
+
+Additive; it supersedes the earlier text only where stated.
+
+**Family `jst_zh`.** JST ZH, 1.50 mm pitch, one row (JST ZH series catalog); aliases `zh`
+and `jstzh`.
+
+**Cavity layout.** Cavity positions are derived, not stored: cavities sit on the frame's
+row axis `unit(up × normal)` through `frame.origin`, centred, at `pitch_mm`. With `rows`
+> 1, cavity `k` (0-based) is in column `k // rows` and row `k % rows`, rows spaced
+`pitch_mm` along `up`. A connector without `pitch_mm` has no cavity positions: its wires
+leave from `frame.origin`.
+
+**`harness_build_geometry` bodies.** The build plan (`services/harness/geometry3d.py`) makes
+three kinds of solid, each its own body:
+
+- `jacket`: one sweep per routed segment, at the segment's `od_mm`, along its path trimmed at
+  connector ends by the breakout length (`breakout_mm`, default `max(6, 3 × od_mm)`, at most
+  40% of the segment). Its colour is `jacket_color` (default `black`), or the wire's colour
+  when the segment carries one wire.
+- `lead`: one sweep per wire end at a connector, at the wire's `insulation_od_mm`, a spline
+  from its cavity (0.5 mm behind `frame.origin` against `exit_dir`) into a packing slot at
+  the jacket's trimmed end. Its colour is the wire's `color`.
+- `housing`: a nominal box per connector with `pitch_mm`, behind `frame.origin` against
+  `exit_dir`, `(cols + 1) × pitch` along the row axis, `(rows + 1) × pitch` along `up`, and
+  `max(3 × pitch, footprint height_mm)` deep, natural colour. It is a placeholder envelope,
+  not the manufacturer's housing.
+
+Wire colours accept IEC 60757 codes (`BK`, `BN`, `RD`, `OG`, `YE`, `GN`, `BU`, `VT`, `GY`,
+`WH`, `PK`, `TQ`, `GD`, `SR`), their English names, `#rrggbb` and `[r, g, b]`; a striped
+code (`GN/YE`) renders its base colour. An unknown or missing colour renders grey and warns.
+Colours are applied as per-body document appearances (`set_appearance`).
+Parameters added: `breakout_mm?`, `jacket_color?`. The reply adds `body_counts`
+`{jacket, lead, housing}` and `warnings`. The stored geometry record adds `options` and
+`bodies: [{kind, name, feature, body, segment? | wire? | connector?}]`; a rebuild clears
+the appearances of the bodies it replaces. In a part document the colours are keyed by
+body number, so later edits that renumber bodies need a rebuild.
+
+**Board footprint placement.** `harness_add_connector` accepts
+`footprint: {ecad_doc_id, ref, board_to_world?, height_mm?}` instead of `frame`/`attach`
+(combining them is `ambiguous_frame`). The footprint is read from the open ECAD session
+(`unknown_ecad_doc`, `unknown_footprint`); it must be top-side
+(`footprint_side_unsupported`) with numbered pads `1..pins`. The frame origin is the
+centroid of those pads raised `height_mm` (default 0) along the board normal; the row runs
+pad 1 → pad N and `up = normal × row`. `board_to_world` is a row-major 4×4 (16 finite
+numbers, `bad_transform`) mapping the board frame (x, y in the board plane as
+`services.ecad.schema.pad_world` places pads, z = 0 on the top face, out of it) to world mm;
+default identity. The connector stores `footprint: {ref, fpid, height_mm, pad_pitch_mm,
+board}`; a pad pitch that disagrees with the family pitch warns.
+
+**`harness_route` additions.** `bundle_bend_radius_mm?` (positive, `bad_bend_radius`)
+states the datasheet bend radius of every bundle this call creates, in place of the
+3.5 × OD estimate; new segments store it as `override_min_bend_radius_mm`. Re-pathing
+(section 6) does not count this call's own override as an author field. Each route keeps
+clear of the bundles of other, separate trees in the harness: they are sent to the engine
+as tube keepouts (centrelines simplified at 0.05 mm, `od_mm` of the segment) and
+`harness_check` checks a segment against the trees it is not part of.

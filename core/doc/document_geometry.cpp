@@ -1480,7 +1480,17 @@ void DocumentCompiler::build_plane(const json& feat, const std::string& id, Feat
         Eigen::Vector3d normal = req_vec3(feat, "normal");
         if (normal.norm() < 1e-12)
             throw std::runtime_error("plane point_normal: normal is zero-length");
-        results[id] = PlaneResult{chudware::geom::SketchPlane::from(origin, normal)};
+        // Optional literal `x_dir`: the sketch u axis (projected into the plane), so a profile
+        // drawn on the plane has a known in-plane orientation. Without it, u follows the
+        // SketchPlane::from fallback (+X projected, else +Y).
+        std::optional<Eigen::Vector3d> x_dir;
+        if (feat.contains("x_dir")) {
+            x_dir = req_vec3(feat, "x_dir");
+            const Eigen::Vector3d n = normal.normalized();
+            if ((*x_dir - x_dir->dot(n) * n).norm() < 1e-9)
+                throw std::runtime_error("plane point_normal: x_dir is zero or parallel to the normal");
+        }
+        results[id] = PlaneResult{chudware::geom::SketchPlane::from(origin, normal, x_dir)};
 
     } else if (method == "normal_to_curve") {
         // A plane whose NORMAL is the tangent of a curve at a landing point

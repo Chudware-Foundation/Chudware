@@ -655,13 +655,149 @@ def test_engine_routes_around_box_and_checks_clearance(engine_doc, tools):
     built = invoke(tools, "harness_build_geometry", doc_id=engine_doc, harness_id="routed")
     assert built["ok"], built
     ids = built["geometry"]["feature_ids"]
-    assert len(ids) == 4 and len(built["geometry"]["sweep_ids"]) == 1
+    # One jacket and one lead at each connector end, four features each.
+    assert built["body_counts"] == {"jacket": 1, "lead": 2, "housing": 0}, built
+    assert len(ids) == 12 and len(built["geometry"]["bodies"]) == 3
     tree = cb.call("doc_tree", {"doc_id": engine_doc})["tree"]
     assert set(ids) <= {feature["id"] for feature in tree["features"]}
     assert cb.call("eval_mass", {"doc_id": engine_doc})["volume_mm3"] > before
     rebuilt = invoke(tools, "harness_build_geometry", doc_id=engine_doc, harness_id="routed")
     assert rebuilt["ok"] and rebuilt["unchanged"], rebuilt
     assert rebuilt["geometry"]["feature_ids"] == ids
+
+
+@enginetest
+def test_engine_builds_coloured_leads_and_housings(engine_doc, tools):
+    """A ZH lead pair builds as a black jacket, coloured breakout leads and two housings; the
+    colours land on the bodies, and a jacket colour change rebuilds and re-colours them."""
+    from services.harness import geometry3d as G
+
+    assert invoke(tools, "harness_new", doc_id=engine_doc, name="ZH", harness_id="zh")["ok"]
+    for ref, origin, normal in (("M1", [0, 0, 0], [1, 0, 0]), ("J1", [60, 10, 0], [-1, 0, 0])):
+        added = invoke(tools, "harness_add_connector", doc_id=engine_doc, harness_id="zh", ref=ref,
+                       family="jst_zh", pins=6, frame={"origin": origin, "normal": normal, "up": [0, 0, 1]})
+        assert added["ok"], added
+    colors = ["RD", "BK", "YE"]
+    for pin, color in enumerate(colors, start=1):
+        wire = invoke(tools, "harness_add_wire", doc_id=engine_doc, harness_id="zh", from_=f"M1:{pin}",
+                      to=f"J1:{pin}", insulation_od_mm=0.68, gauge_awg=28, color=color,
+                      min_bend_radius_mm=3)
+        assert wire["ok"], wire
+    routed = invoke(tools, "harness_route", doc_id=engine_doc, harness_id="zh", clearance_mm=0.2)
+    assert routed["ok"], routed
+    built = invoke(tools, "harness_build_geometry", doc_id=engine_doc, harness_id="zh")
+    assert built["ok"], built
+    assert built["body_counts"] == {"jacket": 1, "lead": 6, "housing": 2}, built
+    tree = cb.call("doc_tree", {"doc_id": engine_doc})["tree"]
+    looks = tree.get("appearances") or {}
+    bodies = built["geometry"]["bodies"]
+    assert len({b["body"] for b in bodies}) == len(bodies) == 9
+    for b in bodies:
+        look = looks[b["body"]]
+        rgb = look["color"] if isinstance(look, dict) else look
+        want = (G.WIRE_COLORS["black"] if b["kind"] == "jacket" else G.HOUSING_COLOR if b["kind"] == "housing"
+                else G.wire_rgb(colors[int(b["wire"][1:]) - 1]))
+        assert rgb == pytest.approx(want, abs=1e-6), b
+    mass = cb.call("eval_mass", {"doc_id": engine_doc})
+    assert len(mass.get("bodies") or []) == 9
+    housing = next(b for b in bodies if b["kind"] == "housing" and b["connector"] == "M1")
+    world = cb.call("asm_world_bodies", {"doc_id": engine_doc, "explode": False})["bodies"]
+    box = world[int(housing["body"][1:]) - 1]["bbox"]
+    # 10.5 wide along the pin row (+Y), 3 high along up (+Z), 4.5 deep behind the exit face.
+    assert box["size"] == pytest.approx([4.5, 10.5, 3.0], abs=0.05)
+    assert box["max"][0] == pytest.approx(0, abs=0.05)
+
+    recoloured = invoke(tools, "harness_build_geometry", doc_id=engine_doc, harness_id="zh",
+                        jacket_color="GY")
+    assert recoloured["ok"] and not recoloured.get("unchanged"), recoloured
+    tree = cb.call("doc_tree", {"doc_id": engine_doc})["tree"]
+    jacket = next(b for b in recoloured["geometry"]["bodies"] if b["kind"] == "jacket")
+    look = tree["appearances"][jacket["body"]]
+    assert (look["color"] if isinstance(look, dict) else look) == pytest.approx(G.WIRE_COLORS["grey"])
+    assert len(cb.call("eval_mass", {"doc_id": engine_doc}).get("bodies") or []) == 9
+    assert set(tree["appearances"]) == {b["body"] for b in recoloured["geometry"]["bodies"]}
+
+
+@enginetest
+def test_engine_route_uses_a_datasheet_bundle_radius(engine_doc, tools):
+    """A six-core lead of 28 AWG wires: the NASA bundle estimate (3.5 x OD) is replaced by the
+    cable's own radius, stored on the bundle as an explicit override."""
+    assert invoke(tools, "harness_new", doc_id=engine_doc, name="Lead", harness_id="lead")["ok"]
+    for ref, origin, normal in (("M1", [0, 0, 0], [1, 0, 0]), ("J1", [40, 25, 0], [0, -1, 0])):
+        assert invoke(tools, "harness_add_connector", doc_id=engine_doc, harness_id="lead", ref=ref,
+                      family="jst_zh", pins=6, frame={"origin": origin, "normal": normal})["ok"]
+    for pin in range(1, 7):
+        assert invoke(tools, "harness_add_wire", doc_id=engine_doc, harness_id="lead", from_=f"M1:{pin}",
+                      to=f"J1:{pin}", insulation_od_mm=0.68, gauge_awg=28, min_bend_radius_mm=2)["ok"]
+    bad = invoke(tools, "harness_route", doc_id=engine_doc, harness_id="lead", bundle_bend_radius_mm=-1)
+    assert not bad["ok"] and bad["code"] == "bad_bend_radius"
+    routed = invoke(tools, "harness_route", doc_id=engine_doc, harness_id="lead", packing_factor=0.6,
+                    clearance_mm=0.2, bundle_bend_radius_mm=4)
+    assert routed["ok"], routed
+    h = model.load_harness(engine_doc, "lead")
+    seg, = h["segments"]
+    assert seg["override_min_bend_radius_mm"] == 4 and seg["min_bend_radius_mm"] == 4
+    assert seg["bend_radius_confidence"] == "explicit"
+    estimate = model.bundle_requirements([model.get_wire(h, w) for w in seg["wires"]], 0.6)
+    assert estimate["min_bend_radius_mm"] > 7  # 3.5 x the 2.15 mm bundle
+    checked = invoke(tools, "harness_check", doc_id=engine_doc, harness_id="lead", clearance_mm=0.2)
+    assert checked["ok"] and bend_issues(checked) == [], checked
+
+
+@enginetest
+def test_engine_separate_cables_route_clear_of_each_other(engine_doc, tools):
+    """Two cables whose straight runs would cross: the second keeps its clearance to the first
+    (a tube keepout), and harness_check measures bundle-to-bundle clearance."""
+    assert invoke(tools, "harness_new", doc_id=engine_doc, name="Cross", harness_id="cross")["ok"]
+    ends = {"A1": ([0, 0, 0], [1, 0, 0]), "B1": ([40, 0, 0], [-1, 0, 0]),
+            "A2": ([20, -20, 0], [0, 1, 0]), "B2": ([20, 20, 0], [0, -1, 0])}
+    for ref, (origin, normal) in ends.items():
+        assert invoke(tools, "harness_add_connector", doc_id=engine_doc, harness_id="cross", ref=ref,
+                      family="generic", pins=2, frame={"origin": origin, "normal": normal})["ok"]
+    for a, b in (("A1", "B1"), ("A2", "B2")):
+        assert invoke(tools, "harness_add_wire", doc_id=engine_doc, harness_id="cross", from_=f"{a}:1",
+                      to=f"{b}:1", insulation_od_mm=2, gauge_awg=20, min_bend_radius_mm=3)["ok"]
+    for wire in ("w1", "w2"):
+        routed = invoke(tools, "harness_route", doc_id=engine_doc, harness_id="cross", wire_ids=[wire],
+                        clearance_mm=0.5, grid_mm=1)
+        assert routed["ok"], routed
+    h = model.load_harness(engine_doc, "cross")
+    first, second = (next(s for s in h["segments"] if w in s["wires"]) for w in ("w1", "w2"))
+    gap = cb.call("harness_path_check", {"doc_id": engine_doc, "path": second["path"], "od_mm": 2,
+                                         "min_bend_radius_mm": 0, "clearance_mm": 0, "keepouts": [
+                                             {"tube": {"path": first["path"], "od_mm": 2}}]})
+    assert gap["ok"] and gap["min_clearance_mm"] >= 0.5 - 1e-3, gap
+    checked = invoke(tools, "harness_check", doc_id=engine_doc, harness_id="cross", clearance_mm=0.5)
+    assert checked["ok"] and not [i for i in checked["issues"] if i["type"] == "clearance"], checked
+    tight = invoke(tools, "harness_check", doc_id=engine_doc, harness_id="cross",
+                   clearance_mm=gap["min_clearance_mm"] + 2)
+    assert any("bundle" in json.dumps(i) for i in tight["issues"]), tight["issues"]
+
+
+def test_connector_on_an_opened_board_footprint(study_rpc, tools, monkeypatch):
+    from types import SimpleNamespace as NS
+    from services.ecad import session as ecad_session
+
+    pads = [{"number": str(i + 1), "pos": [1.5 * i, 0.0]} for i in range(6)]
+    board = {"name": "handctl", "footprints": [
+        {"ref": "J_M1", "fpid": "JST_ZH", "pos": [10.0, 5.0], "angle": 0.0, "side": "top", "pads": pads}]}
+    monkeypatch.setattr(ecad_session, "get_session",
+                        lambda did: NS(doc=board) if did == "pcb1" else (_ for _ in ()).throw(KeyError(did)))
+    assert invoke(tools, "harness_new", doc_id="doc-a", name="Board", harness_id="board")["ok"]
+    added = invoke(tools, "harness_add_connector", doc_id="doc-a", harness_id="board", ref="J_M1",
+                   family="jst_zh", pins=6, footprint={"ecad_doc_id": "pcb1", "ref": "J_M1", "height_mm": 7})
+    assert added["ok"], added
+    c = added["connector"]
+    assert c["frame"]["origin"] == pytest.approx([13.75, 5.0, 7.0])
+    assert c["footprint"] == {"ref": "J_M1", "fpid": "JST_ZH", "height_mm": 7.0, "pad_pitch_mm": 1.5,
+                              "board": "handctl"}
+    both = invoke(tools, "harness_add_connector", doc_id="doc-a", harness_id="board", ref="J2", family="jst_zh",
+                  pins=6, frame={"origin": [0, 0, 0], "normal": [0, 0, 1]},
+                  footprint={"ecad_doc_id": "pcb1", "ref": "J_M1"})
+    assert not both["ok"] and both["code"] == "ambiguous_frame"
+    missing = invoke(tools, "harness_add_connector", doc_id="doc-a", harness_id="board", ref="J3", family="jst_zh",
+                     pins=6, footprint={"ecad_doc_id": "nope", "ref": "J_M1"})
+    assert not missing["ok"] and missing["code"] == "unknown_ecad_doc"
 
 
 def test_harness_companion_part_is_found_through_its_component(tmp_path, monkeypatch):

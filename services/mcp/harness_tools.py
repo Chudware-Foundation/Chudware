@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
-from services.harness import model as M, formboard as F
+from services.harness import model as M, formboard as F, geometry3d as G
 from services.mcp import core_bridge as cb
 from services.mcp._envelopes import plain_dumps as dumps
 from services.mcp.cad_common import _sanitize_output_path
@@ -117,6 +117,25 @@ def _connector_frame(doc_id: str, frame: Optional[dict], component: Optional[str
     return M.make_frame(origin, normal, attach.get("up"))
 
 
+def _footprint_connector_frame(footprint: dict, pins: int) -> "tuple[dict, dict, list]":
+    """Frame and provenance for a connector on a footprint of a board opened with ecad_open."""
+    from services.ecad import session as ecad_session
+    if not isinstance(footprint, dict) or not footprint.get("ecad_doc_id") or not footprint.get("ref"):
+        raise M.HarnessError("bad_footprint", "footprint needs ecad_doc_id (from ecad_open) and ref")
+    try:
+        sess = ecad_session.get_session(str(footprint["ecad_doc_id"]))
+    except Exception as e:
+        raise M.HarnessError("unknown_ecad_doc", f"no open ECAD document {footprint['ecad_doc_id']!r}: {e}",
+                             hint="open the board with ecad_open(path) and pass its doc_id") from e
+    found = [fp for fp in (sess.doc.get("footprints") or []) if fp.get("ref") == footprint["ref"]]
+    if len(found) != 1:
+        raise M.HarnessError("unknown_footprint", f"board has {len(found)} footprints with ref {footprint['ref']!r}")
+    frame, record, warnings = M.footprint_frame(found[0], int(pins), footprint.get("board_to_world"),
+                                                footprint.get("height_mm") or 0.0)
+    record["board"] = sess.doc.get("name")
+    return frame, record, warnings
+
+
 def _route_endpoint(h: dict, node_id: str) -> dict:
     """Router endpoint at a join node: a connector leaves along its exit direction; a junction
     on an existing bundle has no direction (the wire leaves the bundle with its own bend radius)."""
@@ -190,6 +209,21 @@ def _with_context(exc: "M.HarnessError", label: str, hint: Optional[str] = None,
     return M.HarnessError(exc.code, f"{label}: {exc}", hint=exc.hint or hint, **fields)
 
 
+def _other_bundles(h: dict, comps: dict, exclude: set) -> list:
+    """Tube keepouts for the routed bundles of every tree not in ``exclude`` (component ids), so
+    separate cables keep their clearance to each other. Bundles of one tree meet at junctions by
+    design and are never keepouts for each other."""
+    tubes = []
+    for seg in h["segments"]:
+        if not seg.get("wires") or not seg.get("od_mm") or comps.get(seg["a"]) in exclude:
+            continue
+        path = M.simplify_polyline(seg["path"], 0.05)
+        if len(path) > 4096:
+            path = M.simplify_polyline(seg["path"], 0.5)[:4096]
+        tubes.append({"tube": {"path": path, "od_mm": seg["od_mm"]}, "name": f"bundle {seg['id']}"})
+    return tubes
+
+
 def _check_segment(h: dict, doc_id: str, seg: dict, clearance: float, keepouts: list, ignore: dict) -> dict:
     """harness_path_check of one segment against its own OD and bend radius (0 when none is known).
 
@@ -199,9 +233,10 @@ def _check_segment(h: dict, doc_id: str, seg: dict, clearance: float, keepouts: 
     """
     path, report = M.segment_check_path(h, seg)
     radius = seg.get("min_bend_radius_mm")
+    comps = M.components(h)
     check = _rpc("harness_path_check", {"doc_id": doc_id, "path": path, "od_mm": seg["od_mm"],
         "min_bend_radius_mm": radius if radius is not None else 0.0, "clearance_mm": clearance,
-        "keepouts": keepouts, **({"report_range": report} if report else {}), **ignore})
+        "keepouts": list(keepouts) + _other_bundles(h, comps, {comps.get(seg["a"])}), **({"report_range": report} if report else {}), **ignore})
     if report:
         for key in ("bend_violations", "clearance_violations"):
             if key in check:
@@ -439,6 +474,68 @@ def _motion_check(doc_id: str, h: dict, motion: dict, clearance: float) -> dict:
             "basis": "Conservative transformed AABB test at sampled poses only; conflicts require exact follow-up. Motion between samples is not checked."}
 
 
+def _geometry_ops(harness_id: str, bodies: list, ops: list) -> "tuple[list, list]":
+    """Append the features of every planned body to ``ops``.
+
+    Returns ``(indexes, solids)``: the op indexes of every feature added (for id mapping),
+    and per body the op index of the feature that makes its solid (sweep or extrude)."""
+    from services.mcp.sketch3d_tools import _curves_to_entities
+    indexes, solids = [], []
+    for b in bodies:
+        base = len(ops)
+        label = f"Harness_{harness_id}_{b['kind']}_{b['name']}"
+        if b["kind"] == "housing":
+            box = b["box"]
+            n = box["normal"]
+            back = [box["origin"][i] - n[i] * box["depth_mm"] for i in range(3)]
+            hw, hh = box["width_mm"] / 2, box["height_mm"] / 2
+            corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+            lines = [{"id": f"e{i + 1}", "type": "line", "p1": list(corners[i]), "p2": list(corners[(i + 1) % 4])}
+                     for i in range(4)]
+            ops.append({"op": "add_feature", "feature": {"type": "plane", "name": label + "_plane", "params": {
+                "method": "point_normal", "origin": back, "normal": n, "x_dir": box["x_dir"]}}})
+            ops.append({"op": "add_feature", "feature": {"type": "sketch", "name": label + "_profile",
+                        "params": {"entities": lines, "constraints": []}, "refs": {"plane": f"${base}"}}})
+            ops.append({"op": "add_feature", "feature": {"type": "extrude", "name": label,
+                        "params": {"mode": "boss", "end": "blind", "depth": box["depth_mm"], "merge": False},
+                        "refs": {"profile": [{"kind": "region", "sketch": f"${base + 1}", "centroid": [0, 0]}]}}})
+        else:
+            pts = b["path"]
+            kind = "spline" if b["kind"] == "lead" else "polyline"
+            ops.append({"op": "add_feature", "feature": {"type": "sketch3d", "name": label + "_path", "params": {
+                "entities": _curves_to_entities([{"kind": kind, "pts": pts}]), "constraints": []}}})
+            ops.append({"op": "add_feature", "feature": {"type": "plane", "name": label + "_plane", "params": {
+                "method": "point_normal", "origin": list(pts[0]), "normal": M.vunit(M.vsub(pts[1], pts[0]))}}})
+            ops.append({"op": "add_feature", "feature": {"type": "sketch", "name": label + "_profile", "params": {
+                "entities": [{"id": "e1", "type": "circle", "construction": False, "center": [0.0, 0.0],
+                              "radius": b["od_mm"] / 2}], "constraints": []}, "refs": {"plane": f"${base + 1}"}}})
+            ops.append({"op": "add_feature", "feature": {"type": "sweep", "name": label, "params": {"mode": "new", "merge": False},
+                        "refs": {"profile": [{"kind": "region", "sketch": f"${base + 2}"}], "path": f"${base}"}}})
+        indexes.extend(range(base, len(ops)))
+        solids.append(len(ops) - 1)
+    return indexes, solids
+
+
+def _colour_bodies(doc_id: str, applied: dict, solids: list, bodies: list) -> list:
+    """Give each built body its planned colour; returns the per-body geometry records."""
+    id_map = applied.get("id_map") or {}
+    owner = _rpc("doc_tree", {"doc_id": doc_id}).get("owner_map") or {}
+    records, ops = [], []
+    for index, b in zip(solids, bodies):
+        fid = id_map.get(f"${index}")
+        ordinals = (owner.get(fid) or {}).get("bodies") or []
+        if len(ordinals) != 1:
+            raise M.HarnessError("geometry_build_failed", f"harness {b['kind']} {b['name']} did not make exactly one body",
+                                 feature=fid, bodies=ordinals)
+        key = f"b{ordinals[0]}"
+        ops.append({"op": "set_appearance", "id": key, "color": b["color"]})
+        records.append({"kind": b["kind"], "name": b["name"], "feature": fid, "body": key,
+                        **{k: b[k] for k in ("segment", "wire", "connector") if k in b}})
+    if ops:
+        _rpc("doc_apply_ops", {"doc_id": doc_id, "ops": ops})
+    return records
+
+
 def register_harness_tools(mcp) -> None:
     @mcp.tool()
     def harness_new(doc_id: str, name: str, harness_id: Optional[str] = None, defaults: Optional[dict] = None) -> str:
@@ -469,18 +566,36 @@ def register_harness_tools(mcp) -> None:
                               part_number: Optional[str] = None, variant: Optional[str] = None,
                               gender: Optional[str] = None, component: Optional[str] = None,
                               attach: Optional[dict] = None, exit_dir: Optional[list] = None,
-                              signals: Optional[dict] = None, connector_id: Optional[str] = None) -> str:
-        """Add a connector with a world frame or attach={sid:face_sid}, optionally on an assembly component."""
+                              signals: Optional[dict] = None, connector_id: Optional[str] = None,
+                              footprint: Optional[dict] = None) -> str:
+        """Add a connector with a world frame, attach={sid:face_sid} (optionally on an assembly
+        component), or footprint={ecad_doc_id, ref, board_to_world?, height_mm?}: placed on an
+        opened board's footprint (ecad_open), its cavities on the numbered pads. board_to_world is
+        the row-major 4x4 from board mm (z=0 on the top surface) to world; height_mm raises the
+        wire exit above the board to the mated plug's top."""
         try:
             h = M.load_harness(doc_id, harness_id)
             if attach and attach.get("component"):
                 if component and component != attach["component"]:
                     raise M.HarnessError("ambiguous_component", "component and attach.component disagree")
                 component = attach["component"]
-            f = _connector_frame(doc_id, frame, component, attach)
+            placed = None
+            if footprint is not None:
+                if frame is not None or attach:
+                    raise M.HarnessError("ambiguous_frame", "give one of frame, attach or footprint")
+                f, placed, fp_warnings = _footprint_connector_frame(footprint, pins)
+            else:
+                f, fp_warnings = _connector_frame(doc_id, frame, component, attach), []
             c, warnings = M.add_connector(h, ref=ref, family=family, pins=pins, frame=f, pitch_mm=pitch_mm,
                 rows=rows, part_number=part_number, variant=variant, gender=gender, component=component,
                 attach=attach, exit_dir=exit_dir, signals=signals, connector_id=connector_id)
+            warnings = fp_warnings + warnings
+            if placed is not None:
+                c["footprint"] = placed
+                pad_pitch = placed.get("pad_pitch_mm")
+                if pad_pitch and c.get("pitch_mm") and abs(pad_pitch - c["pitch_mm"]) > 0.02:
+                    warnings.append(f"{ref}: footprint pads are {pad_pitch} mm apart but the connector "
+                                    f"pitch is {c['pitch_mm']} mm")
             if attach or component:
                 warnings.append("The resolved world frame is a snapshot; it does not follow subsequent component motion.")
             return dumps({"ok": True, "harness_id": h["id"], "connector": c, "warnings": warnings, **_save(doc_id, h)})
@@ -627,8 +742,13 @@ def register_harness_tools(mcp) -> None:
                       ignore_bodies: Optional[list] = None, grid_mm: Optional[float] = None,
                       max_nodes: Optional[int] = None, endpoint_relax_mm: Optional[float] = None,
                       packing_factor: Optional[float] = None, reroute: bool = False,
+                      bundle_bend_radius_mm: Optional[float] = None,
                       offset: int = 0, limit: int = 100, page_offsets: Optional[dict] = None) -> str:
         """Route selected wires through the engine, reusing the existing forest and splitting breakouts.
+
+        bundle_bend_radius_mm: the centerline bend radius of the cable these wires form, from its
+        datasheet (e.g. a flexible multi-core lead). Every bundle this call routes is planned for it
+        and stores it as override_min_bend_radius_mm, replacing the NASA bundle estimate.
 
         A route that joins an existing bundle leaves it at a junction (never inside a connector's exit
         stub); the full-wire check judges that junction as a fillet of the wire's own bend radius. The
@@ -662,6 +782,15 @@ def register_harness_tools(mcp) -> None:
                 h["packing_factor_basis"] = "caller supplied"
             if keepouts is not None:
                 h["keepouts"] = keepouts
+            radius_override = None
+            if bundle_bend_radius_mm is not None:
+                try:
+                    rv = float(bundle_bend_radius_mm)
+                except (TypeError, ValueError):
+                    rv = math.nan
+                if not math.isfinite(rv) or rv <= 0:
+                    raise M.HarnessError("bad_bend_radius", "bundle_bend_radius_mm must be a positive number")
+                radius_override = {"override_min_bend_radius_mm": rv}
             M.recompute_derived(h)
             selected = [M.get_wire(h, str(w)) for w in wire_ids] if wire_ids is not None else h["wires"]
             if not selected:
@@ -698,7 +827,7 @@ def register_harness_tools(mcp) -> None:
                     # The bundle every wire that can use the joining path will form, exactly as the
                     # later check sizes it, so the routed arc radius meets that requirement.
                     active = [x for x in h["wires"] if {comps[x["from"]["connector"]], comps[x["to"]["connector"]]} == {comps[a], comps[b]}]
-                    need = M.bundle_requirements(active, h["defaults"]["packing_factor"])
+                    need = M.bundle_requirements(active, h["defaults"]["packing_factor"], radius_override)
                     if need["od_mm"] is None:
                         raise M.HarnessError("packing_factor_required", "bundle packing factor is explicitly unknown",
                                              hint="Supply packing_factor for this route or edit the harness default.")
@@ -732,9 +861,11 @@ def register_harness_tools(mcp) -> None:
                     if prefer_truncated:
                         warnings.append(f"{w['id']}: only the {len(prefer)} existing centrelines nearest its endpoints "
                                         "were offered as bundling preferences (engine limit).")
+                    # Other cables already routed are capsules to keep clear of.
+                    others = _other_bundles(h, comps, {comps[a], comps[b]})
                     params = {"doc_id": doc_id, "start": _route_endpoint(h, start_id), "end": _route_endpoint(h, end_id),
                               "od_mm": od, "min_bend_radius_mm": radius, "clearance_mm": clearance,
-                              "keepouts": keep, "prefer_paths": prefer}
+                              "keepouts": list(keep) + others, "prefer_paths": prefer}
                     for key, val in (("ignore_bodies", ignore_bodies), ("grid_mm", grid_mm), ("max_nodes", max_nodes), ("endpoint_relax_mm", endpoint_relax_mm)):
                         if val is not None:
                             params[key] = val
@@ -753,7 +884,7 @@ def register_harness_tools(mcp) -> None:
                     path = routed.get("path") or []
                     if len(path) < 2:
                         raise M.HarnessError("bad_engine_reply", "router returned no usable path")
-                    seg = M.add_segment(h, start_id, end_id, path)
+                    seg = M.add_segment(h, start_id, end_id, path, **(radius_override or {}))
                     made[seg["id"]] = {"join": joins, "od": od, "radius": radius}
                     joins += 1
                     warnings.extend(routed.get("warnings") or [])
@@ -806,7 +937,10 @@ def register_harness_tools(mcp) -> None:
                     entry = made.get(seg["id"])
                     outgrown = entry is not None and (seg["od_mm"] > entry["od"] + 1e-9
                                                       or seg["min_bend_radius_mm"] > entry["radius"] + 1e-9)
-                    if not outgrown or not set(seg["wires"]) <= selected_ids or M.segment_fields(seg):
+                    # The radius this call itself stored is not an author field it would discard.
+                    authored = {k: v for k, v in M.segment_fields(seg).items()
+                                if not (radius_override and radius_override.get(k) == v)}
+                    if not outgrown or not set(seg["wires"]) <= selected_ids or authored:
                         raise bundle_failure(seg, check, passes)
                     floor = floors.setdefault(entry["join"], {"od": 0.0, "radius": 0.0, "wires": seg["wires"]})
                     if seg["min_bend_radius_mm"] >= floor["radius"]:
@@ -941,23 +1075,36 @@ def register_harness_tools(mcp) -> None:
             return _error(e)
 
     @mcp.tool()
-    def harness_build_geometry(doc_id: str, harness_id: Optional[str] = None, offset: int = 0,
-                               limit: int = 100, page_offsets: Optional[dict] = None) -> str:
-        """Build separate sweep bodies in a part or a persistent harness component in an assembly."""
+    def harness_build_geometry(doc_id: str, harness_id: Optional[str] = None,
+                               breakout_mm: Optional[float] = None, jacket_color: Any = "black",
+                               offset: int = 0, limit: int = 100,
+                               page_offsets: Optional[dict] = None) -> str:
+        """Build the routed harness as coloured bodies: jacketed bundles, per-wire breakout
+        leads to the connector cavities, and nominal connector housings. A part gets them as
+        features; an assembly gets one persistent harness component.
+
+        breakout_mm: how far each jacket stops short of a connector (default max(6, 3 x bundle
+        OD)). jacket_color: bundle jacket colour (IEC 60757 code/name, #rrggbb or [r,g,b]);
+        leads and single-wire segments use each wire's own `color`."""
         try:
-            from services.mcp.sketch3d_tools import _apply_ops, _curves_to_entities, _profile_plane_ops
             h = M.load_harness(doc_id, harness_id)
             M.recompute_derived(h)
             tree = _rpc("doc_tree", {"doc_id": doc_id}).get("tree") or {}
             assembly = tree.get("schema") == "aicad.asm/1"
             active = [s for s in h["segments"] if s.get("wires")]
-            geometry_warnings = (["Ribbon geometry is a circumscribed circular envelope, not a rectangular ribbon; orientation and twists are not modeled."]
-                                 if any(w.get("kind") == "ribbon" for w in h["wires"]) else [])
             if not active:
                 raise M.HarnessError("nothing_routed", "no routed bundle segments to build")
             if any(s.get("od_mm") is None for s in active):
                 raise M.HarnessError("bundle_od_required", "a routed bundle has no calculated OD", hint="Supply a packing factor through harness_route before building geometry.")
-            signature = hashlib.sha256(json.dumps([(s["id"], s["path"], s["od_mm"]) for s in active], sort_keys=True).encode()).hexdigest()
+            plan = G.plan_geometry(h, breakout_mm=breakout_mm, jacket_color=jacket_color)
+            geometry_warnings = plan["warnings"] + (
+                ["Ribbon geometry is a circumscribed circular envelope, not a rectangular ribbon; orientation and twists are not modeled."]
+                if any(w.get("kind") == "ribbon" for w in h["wires"]) else [])
+            if not assembly:
+                geometry_warnings.append("Colours in a part are keyed by body number; editing earlier "
+                                         "features that add or remove bodies can shift them. Rebuild "
+                                         "the harness geometry after such edits.")
+            signature = hashlib.sha256(json.dumps(plan["bodies"], sort_keys=True).encode()).hexdigest()
             old = h.get("geometry") or {}
             features = {f.get("id") for f in tree.get("features", [])}
             components = {c.get("id") for c in tree.get("components", [])}
@@ -976,18 +1123,10 @@ def register_harness_tools(mcp) -> None:
                 if old.get("feature_ids") and not set(old["feature_ids"]) <= features:
                     raise M.HarnessError("geometry_ownership_incomplete", "some previously built harness features are missing; refusing a potentially duplicating rebuild", missing=sorted(set(old["feature_ids"]) - features))
                 ops = [{"op": "delete_feature", "id": fid} for fid in reversed(old.get("feature_ids") or []) if fid in features]
-            indexes = []
-            for s in active:
-                pts = s["path"]
-                base = len(ops)
-                label = f"Harness_{h['id']}_{s['id']}"
-                ops.append({"op": "add_feature", "feature": {"type": "sketch3d", "name": label + "_path", "params": {"entities": _curves_to_entities([{"kind": "polyline", "pts": pts}]), "constraints": []}}})
-                plane, uv, _ = _profile_plane_ops(pts[0], M.vunit(M.vsub(pts[1], pts[0])))
-                plane["feature"]["name"] = label + "_plane"
-                ops.append(plane)
-                ops.append({"op": "add_feature", "feature": {"type": "sketch", "name": label + "_profile", "params": {"entities": [{"id": "e1", "type": "circle", "construction": False, "center": uv, "radius": s["od_mm"] / 2}], "constraints": []}, "refs": {"plane": f"${base+1}"}}})
-                ops.append({"op": "add_feature", "feature": {"type": "sweep", "name": label, "params": {"mode": "new", "merge": False}, "refs": {"profile": [{"kind": "region", "sketch": f"${base+2}"}], "path": f"${base}"}}})
-                indexes.extend(range(base, base+4))
+                # Colours of the old bodies are keyed by body number; clear them with the bodies.
+                ops += [{"op": "set_appearance", "id": b["body"], "color": None}
+                        for b in old.get("bodies") or [] if b.get("body")]
+            indexes, solids = _geometry_ops(h["id"], plan["bodies"], ops)
             if assembly:
                 import uuid
                 target = _sanitize_output_path(f"{h['id']}_harness_{uuid.uuid4().hex}.step+")
@@ -1000,7 +1139,8 @@ def register_harness_tools(mcp) -> None:
                     built = _rpc("doc_apply_ops", {"doc_id": private, "ops": ops})
                     failures = [s for s in (built.get("rebuild") or {}).get("feature_status", []) if not s.get("ok")]
                     if failures:
-                        raise M.HarnessError("geometry_build_failed", "harness part sweep failed", failures=failures)
+                        raise M.HarnessError("geometry_build_failed", "harness part build failed", failures=failures[:20])
+                    records = _colour_bodies(private, built, solids, plan["bodies"])
                     _rpc("doc_save", {"doc_id": private, "path": target, "preserve_path": True})
                 finally:
                     cb.call("doc_close", {"doc_id": private})
@@ -1019,20 +1159,25 @@ def register_harness_tools(mcp) -> None:
                 component_id = (applied.get("id_map") or {}).get(f"${index}")
                 if not component_id:
                     raise M.HarnessError("geometry_ids_missing", "assembly operation did not report the inserted component id", path=target, detail=applied)
-                h["geometry"] = {"signature": signature, "component_id": component_id}
+                h["geometry"] = {"signature": signature, "component_id": component_id,
+                                 "options": plan["options"], "bodies": records}
             else:
+                from services.mcp.sketch3d_tools import _apply_ops
                 applied = _apply_ops(doc_id, ops)
                 ids = [(applied.get("id_map") or {}).get(f"${i}") for i in indexes]
                 if any(not fid for fid in ids):
                     raise M.HarnessError("geometry_ids_missing", "geometry batch was applied but engine did not return all feature IDs", detail=applied)
-                h["geometry"] = {"signature": signature, "feature_ids": ids, "sweep_ids": ids[3::4]}
+                records = _colour_bodies(doc_id, applied, solids, plan["bodies"])
+                h["geometry"] = {"signature": signature, "feature_ids": ids,
+                                 "options": plan["options"], "bodies": records}
             try:
                 saved = _save(doc_id, h)
             except Exception as e:
                 raise M.HarnessError("geometry_not_recorded", f"geometry was built but harness study was not saved: {e}", geometry=h["geometry"], hint="Do not rebuild until these features are reconciled.") from e
             # The reply still says where the companion part went; the study does not store it.
             reported = {**h["geometry"], "path": target} if assembly else h["geometry"]
-            return _paged({"ok": True, "harness_id": h["id"], "geometry": reported,
+            counts = {k: sum(1 for b in plan["bodies"] if b["kind"] == k) for k in ("jacket", "lead", "housing")}
+            return _paged({"ok": True, "harness_id": h["id"], "geometry": reported, "body_counts": counts,
                            "warnings": geometry_warnings, **saved}, offset, limit, page_offsets)
         except Exception as e:
             return _error(e)
