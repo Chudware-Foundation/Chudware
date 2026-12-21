@@ -105,6 +105,8 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>  // ShapeFix_Solid heal of an inverted body (Bug N2)
+#include <TopoDS_Shell.hxx>
+#include <BRepClass3d.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
@@ -1296,6 +1298,62 @@ private:
     NCollection_DataMap<TopoDS_Shape, double> known_;
     const NCollection_DataMap<TopoDS_Shape, double>* prior_;
 };
+
+// Drop the sliver voids a boolean can leave inside a solid: inner shells enclosing less than
+// kSliverVoidMm3. A 504-op palm carried four (1e-6 to 3e-3 mm^3) from earlier sweeps, and
+// every later cut on it came back as those slivers alone (3 solids of ~0 volume), which
+// UnifySameDomain then ran out of memory on. Returns the shape unchanged when it has none;
+// `removed` gets the count and `removed_mm3` their total volume.
+constexpr double kSliverVoidMm3 = 1e-2;
+TopoDS_Shape drop_sliver_voids(const TopoDS_Shape& shape, int& removed, double& removed_mm3) {
+    removed = 0;
+    removed_mm3 = 0.0;
+    if (shape.IsNull()) return shape;
+    bool any = false;
+    for (TopExp_Explorer sx(shape, TopAbs_SOLID); sx.More() && !any; sx.Next()) {
+        int shells = 0;
+        for (TopExp_Explorer hx(sx.Current(), TopAbs_SHELL); hx.More() && shells < 2; hx.Next())
+            ++shells;
+        any = shells > 1;
+    }
+    if (!any) return shape;
+    BRep_Builder builder;
+    TopoDS_Compound rebuilt;
+    builder.MakeCompound(rebuilt);
+    int solids = 0;
+    TopoDS_Shape only;
+    for (TopExp_Explorer sx(shape, TopAbs_SOLID); sx.More(); sx.Next()) {
+        const TopoDS_Solid solid = TopoDS::Solid(sx.Current());
+        const TopoDS_Shell outer = BRepClass3d::OuterShell(solid);
+        TopoDS_Solid kept;
+        builder.MakeSolid(kept);
+        bool dropped = false;
+        for (TopoDS_Iterator it(solid); it.More(); it.Next()) {
+            if (it.Value().ShapeType() == TopAbs_SHELL && !outer.IsNull() &&
+                !it.Value().IsSame(outer)) {
+                TopoDS_Solid alone;
+                builder.MakeSolid(alone);
+                builder.Add(alone, it.Value());
+                GProp_GProps g;
+                BRepGProp::VolumeProperties(alone, g);
+                if (std::abs(g.Mass()) < kSliverVoidMm3) {
+                    ++removed;
+                    removed_mm3 += std::abs(g.Mass());
+                    dropped = true;
+                    continue;
+                }
+            }
+            builder.Add(kept, it.Value());
+        }
+        const TopoDS_Shape piece = dropped ? TopoDS_Shape(kept) : TopoDS_Shape(solid);
+        builder.Add(rebuilt, piece);
+        only = piece;
+        ++solids;
+    }
+    if (!removed) return shape;
+    // A lone solid stays a solid; anything else (a compound of several) stays a compound.
+    return solids == 1 && shape.ShapeType() == TopAbs_SOLID ? only : TopoDS_Shape(rebuilt);
+}
 
 // Total surface area of a shape. Unlike the volume integral this is INDEPENDENT of
 // face orientation, which makes it the only trustworthy "did the heal rebuild
@@ -5730,8 +5788,34 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     // or overlapping primitive's coplanar faces split, and the viewport draws
                     // those splits as seams that read as "not fused" (6-axis arm, 2026-09-27:
                     // upper_arm had 125 faces where 57 describe the solid).
-                    TopoDS_Shape out = (pmode == "cut") ? ::geom::cut_unify(target, solid)
-                                                        : ::geom::fuse_unify(target, solid);
+                    // A raw result whose volume the operands rule out is not unified (that
+                    // can run out of memory) and goes to the retry below. A cut removes at
+                    // most the tool; a fuse keeps at least the larger operand and at most both.
+                    // Checked when the result's solid count changed (the palm's broken cut
+                    // turned one solid into three slivers) or the boolean warned (a crossing
+                    // cut into a finger part left one solid of 76 of 5841 mm^3), so a clean
+                    // boolean costs no extra volume integral.
+                    bool sane = true;
+                    double raw_volume = -1.0;
+                    const auto accept = [&](const TopoDS_Shape& raw, bool warned) {
+                        auto solids = [](const TopoDS_Shape& s) {
+                            int n = 0;
+                            for (TopExp_Explorer e(s, TopAbs_SOLID); e.More(); e.Next()) ++n;
+                            return n;
+                        };
+                        if (!warned && solids(raw) == solids(target)) return true;
+                        const double vt = volumes.mass_or_zero(target);
+                        const double vs = volumes.mass_or_zero(solid);
+                        raw_volume = volumes.mass_or_zero(raw);
+                        const double tol = 1e-6 * std::max(1.0, vt + vs);
+                        sane = pmode == "cut"
+                                   ? raw_volume >= vt - vs - tol && raw_volume <= vt + tol
+                                   : raw_volume >= std::max(vt, vs) - tol &&
+                                         raw_volume <= vt + vs + tol;
+                        return sane;
+                    };
+                    TopoDS_Shape out = (pmode == "cut") ? ::geom::cut_unify(target, solid, accept)
+                                                        : ::geom::fuse_unify(target, solid, accept);
                     if (out.IsNull())
                         throw std::runtime_error("primitive boolean " + pmode +
                                                  " produced an empty shape");
@@ -5742,7 +5826,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     // retry only if it is valid AND its volume is the exact one the
                     // operands imply; otherwise refuse the feature instead of carrying a
                     // broken body forward.
-                    if (!BRepCheck_Analyzer(out).IsValid() && BRepCheck_Analyzer(target).IsValid()) {
+                    if ((!sane || !BRepCheck_Analyzer(out).IsValid()) &&
+                        BRepCheck_Analyzer(target).IsValid()) {
                         auto vol_of = [](const TopoDS_Shape& s) {
                             GProp_GProps g;
                             BRepGProp::VolumeProperties(s, g);
@@ -11882,6 +11967,26 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 }
             } catch (...) {
                 // A diagnostic boolean that throws leaves the feature's result untouched.
+            }
+        }
+
+        // Sliver voids (see drop_sliver_voids) come out of the feature that made them, before
+        // a later boolean trips over them.
+        if (st.ok && results.count(id) && std::holds_alternative<SolidResult>(*results.at(id))) {
+            int slivers = 0;
+            double sliver_mm3 = 0.0;
+            const TopoDS_Shape& shape = std::get<SolidResult>(*results.at(id)).shape;
+            const TopoDS_Shape cleaned = drop_sliver_voids(shape, slivers, sliver_mm3);
+            if (slivers > 0) {
+                SolidResult replaced = std::get<SolidResult>(*results.at(id));
+                replaced.shape = cleaned;
+                results[id] = std::move(replaced);
+                char vol[32];
+                std::snprintf(vol, sizeof vol, "%.2g", sliver_mm3);
+                const std::string w = type + " left " + std::to_string(slivers) +
+                    " sliver void(s) inside the body (" + vol + " mm^3 in all); removed, as "
+                    "later booleans fail on them";
+                st.warning = st.warning.empty() ? w : st.warning + "; " + w;
             }
         }
 

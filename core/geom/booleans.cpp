@@ -114,7 +114,7 @@ bool want_run_parallel_list(const TopTools_ListOfShape& args,
 
 // Run a two-operand boolean in (optionally) parallel deferred form.
 template <class Op>
-TopoDS_Shape run_pair(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+TopoDS_Shape run_pair(const TopoDS_Shape& a, const TopoDS_Shape& b, bool* warned = nullptr) {
     if (a.IsNull()) return TopoDS_Shape();
     TopTools_ListOfShape args, tls;
     args.Append(a);
@@ -126,6 +126,7 @@ TopoDS_Shape run_pair(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     op.SetNonDestructive(Standard_True);  // never mutate cached argument TShapes (see above)
     op.Build();
     if (!op.IsDone()) return TopoDS_Shape();
+    if (warned) *warned = op.HasWarnings();
     if (op_history_recording()) op_history_record(op.History());
     return op.Shape();
 }
@@ -137,6 +138,10 @@ TopoDS_Shape fuse(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 }
 
 TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    return fuse_unify(a, b, BooleanAccept());
+}
+
+TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept) {
     // Run fuse with the deferred API so we can inspect SectionEdges
     // before paying for UnifySameDomain (no-op / expensive walk when disjoint).
     if (b.IsNull()) return a;
@@ -164,6 +169,7 @@ TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     const TopTools_ListOfShape& se = op.SectionEdges();
     const bool merged = solid_count(out) < solid_count(a) + solid_count(b);
     if (se.IsEmpty() && !merged) return out;
+    if (accept && !accept(out, op.HasWarnings())) return out;
     return unify_same_domain(out);
 }
 
@@ -205,11 +211,18 @@ TopoDS_Shape cut(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 }
 
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    return cut_unify(a, b, BooleanAccept());
+}
+
+TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept) {
     // A cut tool flush with an existing face (a pocket floor level with a step, a slot
     // through a wall joint) leaves the survivors of that face split along the tool's
     // boundary; build123d's BuildPart subtract runs clean() for the same reason.
-    const TopoDS_Shape out = cut(a, b);
-    return out.IsNull() ? out : unify_same_domain(out);
+    if (b.IsNull()) return a;
+    bool warned = false;
+    const TopoDS_Shape out = run_pair<BRepAlgoAPI_Cut>(a, b, &warned);
+    if (out.IsNull() || (accept && !accept(out, warned))) return out;
+    return unify_same_domain(out);
 }
 
 // Multi-argument fuse/cut. The modern BRepAlgoAPI_BooleanOperation API takes the operands
