@@ -131,6 +131,7 @@ struct Measurements {
     std::weak_ptr<const AssemblyResult> assembly;
     std::map<std::size_t, Solid> solids;  // ordinal after exploding compounds
     json bounds;
+    std::map<int, json> body_bounds;  // doc_query order, before exploding compounds
     int field_index = 0;
     std::optional<aicm::AicmBody> field_mesh;
     QueryCache queries;

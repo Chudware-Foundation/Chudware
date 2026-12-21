@@ -1068,18 +1068,23 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
 // planes/cylinders/cones/spheres/tori the analytic bound is exact.
 // SetGap(0) removes the residual safety margin (the 2e-7 above) so a reported dimension
 // is the real one; AddOptimal is already called with useShapeTolerance=false.
-json doc_bbox(const std::string& doc_id) {
+json doc_bbox(const std::string& doc_id, int body_id) {
     DocLock lk;
     Session& s = require_session(doc_id);
-    const auto shapes = gather_export_shapes(s);
+    auto shapes = gather_export_shapes(s);
     if (shapes.empty())
         throw_no_bodies(doc_id, ensure_compiled(s), "bound");
-    json& bounds = measurements_for_solve(s).bounds;
+    if (body_id < 0 || static_cast<std::size_t>(body_id) > shapes.size())
+        throw OpError("invalid_op", "doc_bbox: body_id out of range",
+                      {{"body_id", body_id}, {"body_count", shapes.size()}});
+    auto& measurements = measurements_for_solve(s);
+    json& bounds = body_id ? measurements.body_bounds[body_id] : measurements.bounds;
     if (!bounds.is_null()) return bounds;
+    if (body_id) shapes = {shapes[static_cast<std::size_t>(body_id - 1)]};
     // A part whose compile already carries exact_stats (doc_activate computed it) holds this
     // very box: AddOptimal's particle-swarm bound on swept/revolved faces took ~20 s per pass
     // on a 44-sweep harness, so reuse it instead of repeating it.
-    if (!s.is_assembly()) {
+    if (!body_id && !s.is_assembly()) {
         const CompileResult& compiled = ensure_compiled(s);
         if (!compiled.exact_stats.is_null() && compiled.exact_stats.contains("bbox") &&
             compiled.exact_stats["bbox"].is_object()) {
@@ -1109,6 +1114,7 @@ json doc_bbox(const std::string& doc_id) {
         {"size", {xmax - xmin, ymax - ymin, zmax - zmin}},
         {"center", {(xmin + xmax) / 2.0, (ymin + ymax) / 2.0, (zmin + zmax) / 2.0}},
     };
+    if (body_id) result["body_id"] = body_id;
     if (complete) bounds = result;
     return result;
 }

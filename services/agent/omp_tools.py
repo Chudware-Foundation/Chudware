@@ -175,6 +175,7 @@ class HostToolBinding:
                     # Command tools also display this result. Eval consumes its raw fields.
                     compact_interface=self.name == "interface_check" and not _eval_bridged(tool_call_id),
                     compact_measurement=self.name == "measure_between" and direct,
+                    compact_render=self.name == "render_part" and direct,
                     overlap_args=params if self.name == "check_interference" and direct else None,
                     max_bytes=max(_RESULT_MIN_BYTES, _RESULT_TEXT_BYTES - prefix_bytes),
                     spill=lambda value: _spill_full_result(self, value),
@@ -242,6 +243,30 @@ _TRAILING_NOTE_CHARS = 2000
 _SPILL_KEEP = 100
 
 
+def _render_for_model(value: dict[str, Any]) -> dict[str, Any]:
+    """Keep the single-colour legend in chat and the per-face table in details."""
+    caption = value.get("caption")
+    if not isinstance(caption, str) or value.get("ok") is False:
+        return value
+    before, marker, tail = caption.rpartition(" [palette_json=")
+    if not marker or "Emphasis uses " not in before:
+        return value
+    try:
+        palette, end = json.JSONDecoder().raw_decode(tail)
+    except (ValueError, RecursionError):
+        return value
+    if (not isinstance(palette, dict) or palette.get("mode") != "emphasis"
+            or tail[end:end + 1] != "]"):
+        return value
+    entries = palette.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return value
+    if not all(isinstance(row, dict) and row.get("role") == "emphasis"
+               and row.get("rgb") and row["rgb"] == entries[0]["rgb"] for row in entries):
+        return value
+    return dict(value, caption=before + tail[end + 1:])
+
+
 def _measurement_for_model(value: Any) -> Any:
     """Keep numeric evidence and references, omit the viewer's sampled outlines."""
     if not isinstance(value, dict) or value.get("ok") is not True:
@@ -291,6 +316,7 @@ def host_tool_result(
     result: Any,
     *,
     compact_measurement: bool = False,
+    compact_render: bool = False,
     compact_interface: bool = False,
     overlap_args: Mapping[str, Any] | None = None,
     max_bytes: int = _RESULT_TEXT_BYTES,
@@ -364,7 +390,7 @@ def host_tool_result(
     if shaped is not None and notes:
         shaped["image_notes"] = notes
         notes = []
-    visible = for_model(safe)
+    visible = _render_for_model(safe) if compact_render and shaped is not None else for_model(safe)
     text = "\n".join((model_json(visible), *notes))
     if _fits(text, max_bytes):
         return {"content": [{"type": "text", "text": text}, *images], "details": safe}

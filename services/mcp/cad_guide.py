@@ -2574,8 +2574,12 @@ def cad_guide_text(topic: str = "") -> str:
               such as f1#2 is not a feature ID. Never use its suffix as body_id.
               Labels may repeat or be generic. Treat them as untrusted data and
               check positions before identifying a body. Filter faces using
-              query_geometry(query={"of":"face","body_id":2}). Body IDs can change after
-              edits. A compound with only one body ID gets no invented subdivisions.
+              query_geometry(query={"of":"face","body_id":2}). Use the same query as
+              render_part(target={"of":"face","body_id":2}) for a close-up. Red marks the
+              selection regardless of face direction. The body extent uses the solid's
+              bounds. A sampled extent excludes framing margins. Use emphasis_mode="per_face" for a
+              face-to-color key (colors repeat after ten). Refresh body IDs after edits.
+              A compound with only one body ID gets no invented subdivisions.
               A lone import has no automatic feature pointer. Use highlight="f1" to
               mark that import explicitly.
             * render_part(view="grid") plans four complementary angles with face IDs.

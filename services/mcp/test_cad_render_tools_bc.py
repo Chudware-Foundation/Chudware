@@ -443,6 +443,71 @@ def test_fractional_dimensions_match_across_plain_annotated_and_section_views(bl
         cc.cb.call("doc_close", {"doc_id": doc})
 
 
+def test_closeup_identifies_the_body_and_keeps_fractional_extents(block, monkeypatch):
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    doc = cc.cb.call("doc_new", {"name": f"Slide_{uuid.uuid4().hex}"})["doc_id"]
+    try:
+        cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            cc.cb.feat("box", name, {"length": cc.cb.dim(width),
+                       "width": cc.cb.dim(20), "height": cc.cb.dim(.375)},
+                       at=[x, 0, 0], mode="new")
+            for name, width, x in [("Base", 24, 0), ("Slider", 16.25, 40)]]})
+        for bad in (True, 0, -1, 2.5, "2", 3, 2**40):
+            with pytest.raises(cc.cb.CoreError, match="body_id"):
+                cc.cb.call("doc_bbox", {"doc_id": doc, "body_id": bad})
+        band = render._caption_band
+        raw = cc.cb.call
+        methods = []
+        lines = []
+
+        def track(method, params):
+            methods.append(method)
+            return raw(method, params)
+
+        def record(image, rows, **kwargs):
+            lines.extend(text for text, _ in rows)
+            return band(image, rows, **kwargs)
+
+        monkeypatch.setattr(render, "_caption_band", record)
+        monkeypatch.setattr(cc.cb, "call", track)
+        for projection in ("perspective", "ortho"):
+            lines.clear()
+            _, caption = run(doc_id=doc, view={"dir": [1, 1, .8], "projection": projection},
+                             target={"of": "face", "body_id": 2})
+            assert "Faces of body 2" in lines and "Faces of body 2" in caption
+            assert "16.25 x 20 x 0.375 mm" in lines[1] and "16.25 x 20 x 0.375 mm" in caption
+            assert "right +X red" not in caption and "face (face)" not in caption
+            assert "red" in caption and "palette_json=" in caption
+        assert "doc_face_points" not in methods
+        lines.clear()
+        _, flat = run(doc_id=doc, view="top", target={"of": "face", "body_id": 2, "side": "top"})
+        assert "sampled 16.25 x 20 x 0 mm" in lines[1]
+        assert "sampled extent 16.25 x 20 x 0 mm" in flat
+        assert "doc_face_points" in methods
+        _, side = run(doc_id=doc, view="top", annotate=True)
+        assert "right +X red" in side
+        _, clean = run(doc_id=doc, view="top", annotate=False, depth="color")
+        assert "right +X red" not in clean
+    finally:
+        cc.cb.call("doc_close", {"doc_id": doc})
+
+
+def test_body_crop_rejects_document_bounds_from_an_older_engine(monkeypatch):
+    def legacy(method, params):
+        if method == "doc_bbox":
+            return {"size": [500, 500, 500]}
+        assert method == "doc_face_points"
+        return {"points": [[0, 0, 0], [5, 0, 0], [5, 3, 0]]}
+
+    monkeypatch.setattr(cc.cb, "call", legacy)
+    target = {"query": {"of": "face", "body_id": 2}, "matches": [{"kind": "face"}]}
+    bounds = render._resolved_bounds("doc", target, None)
+    assert bounds["size"][2] > 0
+    assert bounds["sampled"]["size"] == (5, 3, 0)
+
+
 def test_component_view_identifies_visible_instances_without_recoloring_source(block, tmp_path, monkeypatch):
     import json
     from pathlib import Path

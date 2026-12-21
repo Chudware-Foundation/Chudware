@@ -4242,3 +4242,13 @@ explicit recovery. A standalone drawing file is outside this mechanism.
 False omits whole-model mesh dimensions from the image header. The view name,
 section marker, focus size, thickness legend and returned `dims` field are unchanged.
 This lets clients display the document bounds once alongside their scale bar.
+
+### Body bounds for close-ups (append-only)
+
+`doc_bbox` accepts an optional positive integer `body_id` in the same one-based
+world body order as `doc_query`. The response echoes that ID with the selected
+body's B-rep bounds in millimeters (`min`, `max`, `size`, `center`). A compound
+counts as one selection. Invalid or out-of-range IDs fail with `invalid_op`.
+Omitting the field retains the whole-document response. A client requesting
+one body must check the echoed ID before using the bounds, since an older
+engine may ignore the field.
