@@ -194,15 +194,13 @@ jobs:
             -r requirements.txt -r packaging/requirements-release.txt
           echo "CHUDWARE_RELEASE_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
 
-      # The container starts empty, so its compiler cache lives in the runner's temp
-      # directory, which the owner's runner keeps between jobs (a GitHub machine starts
-      # it empty). CMake compiles through ccache when it is installed
-      # (core/cmake/Ccache.cmake). The version reaches only chudware_version.h, so a new
-      # tag recompiles just the files that include it; LTO's link still runs in full.
+      # The runner mounts its tool directory into each container. RUNNER_TEMP is
+      # cleared at both job boundaries, even on the owner's machine. Keep ccache
+      # separate from the checkout and the temporary release outputs.
       - name: Keep the compiler cache between releases
         run: |
           {
-            echo "CCACHE_DIR=${RUNNER_TEMP}/ccache"
+            echo "CCACHE_DIR=${RUNNER_TOOL_CACHE}/chudware-linux-release/ccache"
             echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
             echo "CCACHE_NOHASHDIR=true"
             # Every run installs the compiler afresh, so its mtime says nothing.

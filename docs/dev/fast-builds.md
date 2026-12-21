@@ -46,6 +46,10 @@ first two. Its message says what to change.
 - **Releases build only on the owner's machines** (`RELEASE_RUNNERS=self-hosted`):
   Linux on hunter-pc, Windows on the ThinkPad T14 (`WINDOWS_RUNNER_LABEL`). Their
   caches live on local disk and carry over from one release to the next.
+  The Linux release and its preflight share
+  `$RUNNER_TOOL_CACHE/chudware-linux-release/ccache`. The container mounts this
+  directory from the runner. [GitHub Actions clears the temporary directory](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
+  at both job boundaries. Keep `$RUNNER_TEMP` for disposable build outputs.
 - **A GitHub-hosted release always starts cold.** GitHub only lets a tag restore
   caches saved by that tag or by `master`, so no release can reuse another release's
   cache there. A hosted Linux release compiles everything, about 95 minutes.

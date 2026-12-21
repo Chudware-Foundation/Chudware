@@ -72,3 +72,12 @@ def test_the_release_build_is_optimized():
     next(p for p in debug["configurePresets"] if p["name"] == "linux-core")["cacheVariables"]["CMAKE_BUILD_TYPE"] = "RelWithDebInfo"
     assert audit_module.release_findings(workflow, debug) == [
         "CMakePresets.json: release-flags: preset linux-core must set CMAKE_BUILD_TYPE=Release"]
+
+
+def test_linux_release_and_preflight_share_persistent_compiler_cache():
+    workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+    for name in ("release.yml", "runner-check.yml"):
+        text = (workflows / name).read_text(encoding="utf-8")
+        paths = [line.split("CCACHE_DIR=", 1)[1].strip('"')
+                 for line in text.splitlines() if "CCACHE_DIR=" in line and "${" in line]
+        assert paths == ["${RUNNER_TOOL_CACHE}/chudware-linux-release/ccache"], name
