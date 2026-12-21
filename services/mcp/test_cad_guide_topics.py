@@ -41,6 +41,11 @@ def test_topics_state_the_engine_conventions():
     assert "LARGER-AREA" in regions and "INNER DISC" in regions
     material = cad_guide_text("material")
     assert '"key"' in material and "Property table" in material
+    for topic in ("material", "ops", "add_features"):
+        text = " ".join(cad_guide_text(topic).split())
+        assert "registry key string or null" in text
+        assert "mass_g" in text and "build the solid first" in text
+        assert "standalone set_material(material={" in text
 
 
 def test_ops_is_a_readable_index_with_full_pages():

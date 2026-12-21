@@ -298,10 +298,15 @@ def register_preflight_tools(mcp: FastMCP) -> None:
 
         try:
             if tool == "add_features":
-                from .cad_doc_tools import _decode_embedded_structures, _prepare_add_features_ops, _slug
+                from .cad_doc_tools import (
+                    _batch_material_refusal, _decode_embedded_structures, _prepare_add_features_ops, _slug,
+                )
 
                 notes: list = []
                 ops = _decode_embedded_structures(list(ops), notes)
+                refusal = _batch_material_refusal(ops)
+                if refusal is not None:
+                    return json.dumps(refusal)
                 # A leading new_part can create or switch documents when no explicit
                 # target was supplied. A read-only prediction must not do either.
                 while ops and isinstance(ops[0], dict) and _slug(
