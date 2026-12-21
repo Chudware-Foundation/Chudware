@@ -590,6 +590,8 @@ _FULL_INSTRUCTIONS = (
         "saved .step+ parts. doc_id targets the assembly. source_doc_id can replace path for "
         "an open saved part. Compare solve_mates source_status.snapshot across solves. "
         "check_interference compares components. Check internal bodies on the source part. "
+        "For paged in-app threshold checks, set clearance_limit to see unmeasured rows "
+        "and include_parts=true for bounds. "
         "components=[{path,name,fixed,at,rotate,angle},...] places "
         "several in one atomic call. asm_mate(type, a, b) constrains them with plain-word face/edge "
         "queries per component (concentric+coincident = the bolt-in-hole seat) — then "

@@ -353,7 +353,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Check solid bodies or solved assembly components. For overlap only set "
             "clearance_mode='threshold'. Bounds are not measured gaps. Use 'exact' for "
-            "minimum gaps and include_coincident=true for contact. members limits checks "
+            "minimum gaps and include_coincident=true for contact. Set clearance_limit "
+            "for unmeasured rows or include_parts=true for bounds. members limits checks "
             "to pairs inside the selection. Read clear, clearance_status and clearance_tolerance_mm. "
             "within_tolerance is inconclusive. "
             "ok means completed. Use check_feature_overlap within one body."

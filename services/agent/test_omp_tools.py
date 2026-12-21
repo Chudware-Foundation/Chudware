@@ -2292,6 +2292,61 @@ class HostToolResultEdgeTests(unittest.TestCase):
             self.assertEqual(json.load(handle), full)
 
     @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_threshold_overview_keeps_exact_evidence_and_explicit_requests(self):
+        bound = {"a": "a", "b": "b", "distance_status": "lower_bound", "distance_lower_bound_mm": 1}
+        gap = {"a": "a", "b": "c", "distance_status": "exact", "distance": 0.25}
+        contact = {"a": "a", "b": "d", "distance": 0}
+        warning = dict(bound, clearance_status="within_tolerance")
+        report = {"ok": True, "complete": True, "clear": False, "clearance_mode": "threshold",
+                  "parts": [{"name": f"part{i}", "bbox": {"size": [20, 15, 32]}} for i in range(10)],
+                  "parts_total": 10, "pairs_checked": 45, "pairs_total": 45,
+                  "clearances": [bound] * 17 + [gap, warning, {"distance_status": "not_measured"}],
+                  "clearances_total": 43, "clearances_page": {"next_offset": 20},
+                  "contacts": [contact], "interferences": [{"a": "b", "b": "c", "volume": 4}],
+                  "clearance_violations": [warning]}
+        args = {"clearance_mode": "threshold", "include_coincident": True}
+        for data in (report, json.dumps(report)):
+            out, _ = self._execute(lambda **kw: data, args, name="check_interference")
+            self.assertEqual(out["details"], report)
+            body = json.loads(out["content"][0]["text"])
+            self.assertNotIn("parts", body)
+            self.assertEqual(body["clearances"], [gap, warning])
+            self.assertEqual(body["clearances_page"], {"next_offset": 20, "unmeasured_omitted": 18})
+            self.assertEqual(body["contacts_total"], 1)
+            for key in ("contacts", "interferences", "clear", "clearance_violations", "parts_total",
+                        "clearances_total", "pairs_total", "pairs_checked"):
+                self.assertEqual(body[key], report[key])
+        # Never change the text a program reads, a requested page or an incomplete result.
+        for call, options, data in (
+            ("js-check_interference-1", args, report), ("toolu_1:cmd:0", args, report),
+            ("direct", dict(args, clearance_limit=20), report),
+            ("direct", dict(args, clearance_offset=20), report),
+            ("direct", dict(args, include_parts=True), report),
+            ("direct", dict(args, min_clearance_mm=0.3), report),
+            ("direct", {}, dict(report, clearance_mode="exact")),
+            ("direct", args, dict(report, ok=False, complete=False, pair_failures=[{"a": "a"}])),
+            ("direct", args, dict(report, clearances_page=None)),
+        ):
+            out, _ = self._execute(lambda **kw: data, options, name="check_interference", call_id=call)
+            self.assertEqual(json.loads(out["content"][0]["text"]), data)
+
+    def test_overlap_only_does_not_claim_zero_contacts(self):
+        report = {"ok": True, "complete": True, "clear": True, "clearance_mode": "threshold",
+                  "contacts": [], "parts_total": 8, "clearances_total": 28,
+                  "clearances_page": {"next_offset": 20},
+                  "clearances": [{"distance_status": "not_measured"}] * 20}
+        args = {"clearance_mode": "threshold"}
+        out = host_tool_result(json.dumps(report) + "\nExtra", overlap_args=args)
+        body, end = json.JSONDecoder().raw_decode(out["content"][0]["text"])
+        self.assertEqual(out["content"][0]["text"][end:], "\nExtra")
+        self.assertEqual(out["details"], report)
+        self.assertNotIn("contacts", body)
+        self.assertNotIn("contacts_total", body)
+        self.assertIn("include_coincident=true", body["display_note"])
+        out = host_tool_result(report, overlap_args=dict(args, include_coincident=True))
+        self.assertEqual(json.loads(out["content"][0]["text"])["contacts_total"], 0)
+
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
     def test_large_interface_report_keeps_failures_after_advisories_and_skipped_checks(self):
         warning = {"severity": "warn", "check": "hole_pattern", "component_a": "k1",
                    "component_b": "k2", "error_mm": None, "detail": "Unmatched hole"}
