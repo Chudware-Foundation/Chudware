@@ -1,0 +1,67 @@
+# Keeping builds and releases fast
+
+A warm compiler cache turns an hour-long build into minutes, and a release depends on
+it. Nothing fails when the cache stops working: builds just get slow again. This page
+covers what keeps it working, what breaks it, and what is checked for you.
+[CI.md](../reference/CI.md) has the workflows and machines;
+[RELEASING.md](../reference/RELEASING.md) has the release procedure.
+
+## Never trade the app's speed for build speed
+
+Every shipped Linux and Windows release builds `CMAKE_BUILD_TYPE=Release` with
+`CHUDWARE_LTO=ON` and `CHUDWARE_DEVELOPER_BUILD=OFF`. Make builds faster with
+parallelism, caching and skipping dead work, never by lowering optimization, turning
+off LTO, or building shipped programs some other way. `build_audit` fails a change
+to `release.yml` or `CMakePresets.json` that drops one of these settings.
+
+## What breaks the cache
+
+ccache reuses an object only when the compiler command and every input are
+byte-for-byte the same as before. So:
+
+- **No `__DATE__`, `__TIME__` or `__TIMESTAMP__`.** A file that uses them is never
+  cached and its output changes on every build.
+- **No per-build value in compile flags.** The version, commit, build date, dirty flag
+  or a CI run number must never reach `add_compile_definitions`,
+  `target_compile_definitions`, `*_compile_options`, `CMAKE_*_FLAGS` or a
+  `COMPILE_*` property. One such flag changes every command line of the target, so
+  every object misses. Per-build values go in the generated headers
+  (`api/chudware_version.h`, `hostd_gen/version_info.h`), which only a few small
+  sources include (`scripts/test_build_id_sources.py`), and are read at run time.
+- **Don't include a generated, per-build header from a widely used header.** Include
+  it from one `.cpp` and expose a function.
+- **Keep build-tree paths stable.** Each worktree keeps the same relative Ninja tree
+  (`core/build-occt-linux`, `host/build-linux`, `build/<preset>`). `CCACHE_BASEDIR`
+  makes paths under the checkout relative, so worktrees share objects, but a path
+  outside the checkout baked into a flag does not.
+- **Different flags mean different objects.** A gate (developer build, no LTO) and a
+  release (LTO) never share objects. That is expected; keep each machine's role
+  stable (below) so each cache stays warm for its own build.
+
+`build_audit` (in `scripts/check.py`, so on every push and pull request) fails on the
+first two. Its message says what to change.
+
+## Where releases build, and why
+
+- **Releases build only on the owner's machines** (`RELEASE_RUNNERS=self-hosted`):
+  Linux on hunter-pc, Windows on the ThinkPad T14 (`WINDOWS_RUNNER_LABEL`). Their
+  caches live on local disk and carry over from one release to the next.
+- **A GitHub-hosted release always starts cold.** GitHub only lets a tag restore
+  caches saved by that tag or by `master`, so no release can reuse another release's
+  cache there. A hosted Linux release compiles everything, about 95 minutes.
+- **One big build per machine.** The Windows gate runs on yakub-pc
+  (`WINDOWS_GATE_RUNNER_LABEL`), not on the T14, so it never halves a release's CPU.
+- **Run `runner-check` before tagging.** It runs a few-minute job on each of those
+  machines and fails on a rejected job, a full disk or an offline runner, and warns
+  when a cache is missing.
+- **After a repository rename or move, update the runner hooks first.** Each machine's
+  job-started hook only accepts the repository it names, and refuses everything else
+  within seconds.
+
+## Checking that it works
+
+Every release build prints `ccache --show-stats`. On a warm machine almost every
+object should be a hit; only the sources a change touched, plus the few that include
+the version headers, should miss. A release that misses most of its objects on a
+warm machine means something above went wrong: look at what changed in the flags or
+generated headers since the last release.
