@@ -413,6 +413,7 @@ private:
     // the hover loop can do a rect test + segment-distance test. Up to two segments (the diameter
     // leader straddles the circle as two collinear pieces; radius/distance use one).
     struct DimHit {
+        ImVec2 textShift{0, 0};
         std::string cid;
         ImVec2 textMin{0, 0}, textMax{0, 0};   // rendered label bounding rect (already padded)
         ImVec2 seg[2][2];                       // up to nSeg dimension-line segments (endpoints)
@@ -421,7 +422,8 @@ private:
     // Render one dimension annotation (extension/dim lines, arrows, text). placement in (u,v).
     // hitOut (optional) receives the text rect + dim-line segments for SolidWorks-style picking.
     void drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 lineCol, ImU32 textCol,
-                       bool hovered, float pu, float pv, DimHit* hitOut = nullptr) const;
+                       bool hovered, float pu, float pv, DimHit* hitOut = nullptr,
+                       struct LabelLayout* layout = nullptr, ImVec2 shift = {}) const;
     // Compute a sensible default placement (u,v) for a constraint that has none yet.
     bool defaultPlacement(const SketchConstraint& c, float& pu, float& pv) const;
     const SketchEntity* entById(const std::string& id) const;

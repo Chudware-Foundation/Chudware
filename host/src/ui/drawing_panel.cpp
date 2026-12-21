@@ -664,6 +664,9 @@ struct SheetPen {
     float baseRatio = 0.8f;     // baseline below the line top / font size
     std::vector<ImVec2> buf;    // reused per polyline (no per-line allocation)
     std::string textBuf;
+    bool inspectText = false;
+    std::string readout;
+    float nearest = FLT_MAX;
 
     SheetPen(ImDrawList* d, ImVec2 o, float zoom) : dl(d), origin(o), z(zoom) {
         // Paper-space weights, floored at a hairline; thick always reads heavier than thin.
@@ -761,20 +764,34 @@ struct SheetPen {
             }
             const float capPx = (float)djnum(t, "h", 3.5) * z;
             const float fpx = capPx / capRatio;
-            if (fpx < 1.0f) continue;
+            if (fpx <= 0.0f) continue;
             const char* b = txt->c_str();
             const char* e = b + txt->size();
             const ImVec2 a = at(t["pos"][0].get<double>(), t["pos"][1].get<double>());
             const std::string align = djstr(t, "align"), valign = djstr(t, "valign");
             float x = a.x;
+            const bool small = inspectText && fpx < ImGui::GetFontSize();
+            const float w = small || align == "center" || align == "right"
+                ? font->CalcTextSizeA(fpx, FLT_MAX, 0.0f, b, e).x : 0.0f;
             if (align == "center" || align == "right") {
-                const float w = font->CalcTextSizeA(fpx, FLT_MAX, 0.0f, b, e).x;
                 x -= align == "center" ? w * 0.5f : w;
             }
             float baseY = a.y;                          // "base": pos is the baseline
             if (valign == "mid") baseY += capPx * 0.5f; // pos is mid cap-height
             else if (valign == "top") baseY += capPx;   // pos is the top of capitals
-            dl->AddText(font, fpx, ImVec2(x, baseY - baseRatio * fpx), col, b, e);
+            if (small) {
+                // Inspect the actual compiled lettering, including tolerances and symbols.
+                const ImVec2 m = ImGui::GetIO().MousePos;
+                const float dx = m.x - std::clamp(m.x, x, x + w);
+                const float dy = m.y - (baseY - capPx * 0.5f);
+                const float dist = std::hypot(dx, dy);
+                if (dist < nearest && dist < capPx * 0.5f + ui::metrics::px(3)) {
+                    nearest = dist;
+                    readout = *txt;
+                }
+            }
+            if (fpx >= 1.0f)
+                dl->AddText(font, fpx, ImVec2(x, baseY - baseRatio * fpx), col, b, e);
         }
     }
     // One draw block. Missing keys are empty; unknown keys are ignored.
@@ -1675,6 +1692,8 @@ void drawDrawingSheet(AppState& st) {
     const ImU32 ink = sheetCol(pal.sketchInk);
     const ImU32 accent = ui::Palette::toU32(pal.accent);
     SheetPen pen(dl, origin, z);
+    pen.inspectText = overSheet && !anyDrawToolActive(tab) && !panning &&
+                      !tab.viewDragActive && !s_annDragActive;
     if (sheet->contains("frame")) pen.block((*sheet)["frame"], ink);
 
     // ---- views: hatch (thin), hidden (thin dashed), visible (thick), core decorations ----
@@ -1731,6 +1750,8 @@ void drawDrawingSheet(AppState& st) {
             }
         }
     }
+
+    if (!pen.readout.empty()) ImGui::SetTooltip("%s", pen.readout.c_str());
 
     // Clearance boxes are review aids only. Keep the actual lettering and all
     // exported ink unchanged, even while the highlighted text is selected.

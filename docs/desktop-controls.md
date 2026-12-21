@@ -65,3 +65,23 @@ animation preference where available. Choose **Still** to stop the brand
 animation or **Animate** to keep it moving. Under **Liquid Glass**, type a
 value in the field next to **Opacity** or focus its track. Left and Right
 adjust opacity by 0.01×. Home and End select 0.25× and 2.00×.
+
+## Read a crowded board, sketch or drawing
+
+PCB references stay beside their footprints. When the view is crowded, hover a
+part to read its reference, value, side and package. Hover a pad for its number
+and net. Double-click to magnify that area three times, scroll for finer zoom,
+and use Zoom to Fit to return to the whole board.
+
+In a sketch, automatic dimension labels can move a short distance with a leader.
+Drag or double-click the displayed value as usual. Labels you placed stay put.
+In a drawing, hover small text to read it at UI size. These are display aids.
+They leave the sketch constraints, sheet layout and exported geometry unchanged.
+
+For a board preview, ask the copilot for a top or bottom view. Where there is
+room, colored outlines link example parts to enlarged views of nearby passives
+or numbered pad maps. Counts describe matching pad layouts on the same side
+and at the same rotation. Check the actual connections for each instance.
+For example, `render_part(doc_id=board_id, target="U1")` shows that part's
+pad map, board location and net assignments. Omit the view to use its mounting
+side. The bottom view looks up at the board from below.

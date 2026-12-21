@@ -1,6 +1,7 @@
 // Sketch mode UI (C18) implementation. See sketch_mode.h for the design overview.
 #include "sketch_mode.h"
 #include "metrics.h"
+#include "label_layout.h"
 
 #include "camera_anim.h"   // C34: restore the pre-sketch camera on exit
 
@@ -5369,11 +5370,32 @@ bool SketchMode::defaultPlacement(const SketchConstraint& c, float& pu, float& p
 
 // Render one dimension annotation. (pu,pv) is the placement in (u,v).
 void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 lineCol,
-                               ImU32 textCol, bool hovered, float pu, float pv, DimHit* hitOut) const {
+                               ImU32 textCol, bool hovered, float pu, float pv, DimHit* hitOut,
+                               LabelLayout* layout, ImVec2 shift) const {
     // C50g: helper to record the rendered text box (padded) + a dim-line segment for picking.
-    auto recText = [&](ImVec2 pos, ImVec2 size) {
+    auto paintText = [&](ImVec2 pos, ImVec2 size, const std::string& text) {
+        const float pad = ui::metrics::px(4.0f);
+        const LabelBox natural = LabelBox{pos, {pos.x + size.x, pos.y + size.y}}.outset(pad);
+        if (layout && natural.intersects(layout->clip)) {
+            LabelBox box = natural;
+            // Only automatic labels may move. Keep every value even if all four slots fill.
+            if (!c.hasPlacement && !(dimDragging_ && dimDragCid_ == c.id) &&
+                !layout->fits(natural) &&
+                layout->adjacent(natural, {size.x + 2*pad, size.y + 2*pad}, pad, box)) {
+                shift = {box.min.x - natural.min.x, box.min.y - natural.min.y};
+            }
+            layout->occupied.push_back(box);
+        }
+        if (shift.x || shift.y) {
+            const ImVec2 a = natural.center();
+            dl->AddLine(a, {a.x + shift.x, a.y + shift.y}, lineCol, ui::metrics::stroke(1.0f));
+            pos.x += shift.x;
+            pos.y += shift.y;
+        }
+        labelChip(dl, pos, {pos.x + size.x, pos.y + size.y});
+        dl->AddText(pos, textCol, text.c_str());
         if (!hitOut) return;
-        const float pad = 4.0f * ui::uiScale;
+        hitOut->textShift = shift;
         hitOut->textMin = ImVec2(pos.x - pad, pos.y - pad);
         hitOut->textMax = ImVec2(pos.x + size.x + pad, pos.y + size.y + pad);
     };
@@ -5404,8 +5426,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
         const float dx = place.x - anchor.x, dy = place.y - anchor.y;
         const float length = std::hypot(dx, dy);
         if (length > 1e-6f) arrowHead(dl, anchor, -dx / length, -dy / length, asz, lineCol);
-        labelChip(dl, tp, ImVec2(tp.x + size.x, tp.y + size.y));
-        dl->AddText(tp, textCol, text.c_str()); recText(tp, size);
+        paintText(tp, size, text);
         return;
     }
 
@@ -5443,9 +5464,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
             if (c.driven) wl = "(" + wl + ")";
             ImVec2 wts = ImGui::CalcTextSize(wl.c_str());
             ImVec2 tp(place.x + 4.0f * ui::uiScale, place.y - wts.y * 0.5f);
-            labelChip(dl, tp, ImVec2(tp.x + wts.x, tp.y + wts.y));
-            dl->AddText(tp, textCol, wl.c_str());
-            recText(tp, wts);
+            paintText(tp, wts, wl);
             return;
         }
     }
@@ -5473,9 +5492,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
         arrowHead(dl, rim, rimDir.x, rimDir.y, asz, lineCol);
         recSeg(rim, place);
         ImVec2 tp(place.x + 4.0f * ui::uiScale, place.y - ts.y * 0.5f);
-        labelChip(dl, tp, ImVec2(tp.x + ts.x, tp.y + ts.y));
-        dl->AddText(tp, textCol, lbl.c_str());
-        recText(tp, ts);
+        paintText(tp, ts, lbl);
         return;
     }
 
@@ -5499,9 +5516,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
         dl->PathArcTo(vtx, r, ang0, ang1, circleSegs(r) / 2);
         dl->PathStroke(lineCol, 0, th);
         ImVec2 tp(place.x + 4.0f * ui::uiScale, place.y - ts.y * 0.5f);
-        labelChip(dl, tp, ImVec2(tp.x + ts.x, tp.y + ts.y));
-        dl->AddText(tp, textCol, lbl.c_str());
-        recText(tp, ts);
+        paintText(tp, ts, lbl);
         // Approximate the arc's pickable span by its chord (start->end rim points).
         recSeg(ImVec2(vtx.x + std::cos(ang0) * r, vtx.y + std::sin(ang0) * r),
                ImVec2(vtx.x + std::cos(ang1) * r, vtx.y + std::sin(ang1) * r));
@@ -5603,9 +5618,7 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
     ImVec2 mid((dA.x + dB.x) * 0.5f, (dA.y + dB.y) * 0.5f);
     ImVec2 tp(mid.x - ts.x * 0.5f + nx * 8.0f * ui::uiScale,
               mid.y - ts.y * 0.5f + ny * 8.0f * ui::uiScale);
-    labelChip(dl, tp, ImVec2(tp.x + ts.x, tp.y + ts.y));
-    dl->AddText(tp, textCol, lbl.c_str());
-    recText(tp, ts);
+    paintText(tp, ts, lbl);
 }
 
 // Smart Dimension pick: points (endpoints/centers) by priority within ~8px, then whole entities.
@@ -8358,7 +8371,10 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         struct DimDrawn { const SketchConstraint* c; float pu, pv; bool conflict; DimHit hit; };
         std::vector<DimDrawn> drawn;
         drawn.reserve(cons_.size());
-        for (const auto& c : cons_) {
+        LabelLayout labels{{skClipMin, skClipMax}, {}};
+        // Reserve edited dimensions first, regardless of constraint creation order.
+        for (bool fixed : {true, false}) for (const auto& c : cons_) {
+            if ((c.hasPlacement || (dimDragging_ && dimDragCid_ == c.id)) != fixed) continue;
             if (!c.isDimensional()) continue;
             // placement: stored -> autoPlace_ cache -> default (persist into the cache lazily).
             float pu, pv;
@@ -8378,7 +8394,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             ImU32 tc = conflict ? dimErrCol : skipped ? col(pal.statusWarn) :
                        (c.driven || c.automatic ? dimDrivenCol : dimTextCol);
             DimHit hit; hit.cid = c.id;
-            drawDimension(dl, c, lc, tc, false, pu, pv, &hit);
+            drawDimension(dl, c, lc, tc, false, pu, pv, &hit, &labels);
             drawn.push_back({&c, pu, pv, conflict, hit});
         }
         // Resolve hover from the collected geometry. Prefer a TEXT-box hit over a line hit; among
@@ -8419,7 +8435,8 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         if (!newHover.empty()) {
             for (const auto& d : drawn) {
                 if (d.c->id != newHover) continue;
-                drawDimension(dl, *d.c, dimHoverCol, dimHoverCol, true, d.pu, d.pv);
+                drawDimension(dl, *d.c, dimHoverCol, dimHoverCol, true, d.pu, d.pv,
+                              nullptr, nullptr, d.hit.textShift);
                 break;
             }
         }

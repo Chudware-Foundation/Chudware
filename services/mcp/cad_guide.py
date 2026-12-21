@@ -2000,7 +2000,8 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         SKETCH MUTATIONS. Check `sketch_readbacks[]` for the summary, dof and findings
         before editing again. A batch reports up to four sketches and names any omitted ids.
         Use render_sketch(sketch) to see the profile in its own plane. Check the caption
-        for omitted entities or a rejected solve. Auto-definition results arrive in `sketch_definitions[]`
+        for omitted entities or a rejected solve. Use sketch_preview_text for crowded IDs.
+        Auto-definition results arrive in `sketch_definitions[]`
         (notes, dof_before/dof_after, rounded) and parametric/delete ops in `op_reports[]`.
         Relations first, then only critical dimensions (never `fix` your own profile);
         sketch_probe a driving dimension before adding it; compare authored_dimensions with
@@ -2699,7 +2700,10 @@ def cad_guide_text(topic: str = "") -> str:
             "board_readback and schematic_readback for findings. "
             "render_part(doc_id=<board id or .kicad_pcb path>) draws the board (top, "
             "bottom, 3D iso and all copper; view='top'|'bottom'|'iso'|'copper' for one "
-            "view; unfilled pours hatched) without KiCad; ecad_plot plots a schematic.\n"
+            "view; unfilled pours hatched) without KiCad. Top and bottom can show "
+            "enlarged examples of repeated pad layouts. Crowded labels are omitted. "
+            "Use render_part(doc_id=<board>, target='U1') for an exact reference's pad "
+            "map, location and nets. Verify each instance separately. ecad_plot plots a schematic.\n"
             "board_from_schematic and ecad_make_board create the sibling KiCad "
             "board by default; if it exists, open it with ecad_open and use "
             "ecad_update_from_sch. pcb_name or pcb_path selects a separate "

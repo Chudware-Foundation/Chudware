@@ -7465,8 +7465,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const bool wantProject = kindEnv && std::strcmp(kindEnv, "project") == 0;
       const bool wantChecks = kindEnv && std::strcmp(kindEnv, "checks") == 0;
       const bool wantMissing = kindEnv && std::strcmp(kindEnv, "missing") == 0;
+      const bool densePcb = kindEnv && std::strcmp(kindEnv, "dense") == 0;
       const bool wantPcb =
-          !kindEnv || std::strcmp(kindEnv, "pcb") == 0 || wantProject || wantChecks ||
+          densePcb || !kindEnv || std::strcmp(kindEnv, "pcb") == 0 || wantProject || wantChecks ||
           std::strcmp(kindEnv, "hidefront") == 0 || std::strcmp(kindEnv, "netselect") == 0;
       const bool want3d = kindEnv && std::strcmp(kindEnv, "3d") == 0;
       const bool wantAi = kindEnv && std::strcmp(kindEnv, "ai") == 0;
@@ -7673,6 +7674,19 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                          {"width", 0.4},
                          {"p1", {23, 10}},
                          {"p2", {37, 20}}});
+          if (densePcb) {
+            // Reproduce the stacked-reference failure with a real repeated footprint field.
+            const auto resistor = ops[1];
+            for (int row = 0; row < 12; ++row) {
+              for (int col = 0; col < 10; ++col) {
+                auto part = resistor;
+                part["ref"] = "R" + std::to_string(10 + row * 10 + col);
+                part["pos"] = {3.0 + 4.6 * col, 2.0 + 2.5 * row};
+                if (row == 3 || row == 7) continue;
+                ops.push_back(std::move(part));
+              }
+            }
+          }
           if (ecall("ecad_apply_ops",
                     {{"doc_id", pcbId}, {"base_revision", rev}, {"ops", ops}},
                     r)) {
