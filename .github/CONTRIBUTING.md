@@ -49,8 +49,8 @@ it. Do not skip the hooks with `--no-verify`.
 2. Keep each pull request to one change. Open an issue before starting a new module, a
    contract change or a new dependency.
 3. Add or update tests for the behavior you change, and update the docs that describe it.
-4. Run the tests for the area you touched (see [Running tests](#running-tests)) and
-   `scripts/check.py`.
+4. Test locally: the suites for the area you touched and `scripts/check.py` (see
+   [Testing and release batches](#testing-and-release-batches)).
 5. Fill in [the template](PULL_REQUEST_TEMPLATE.md): what changed and why, the suites you
    ran and their results, and anything you could not verify. Anything that changes on screen
    needs screenshots of the real app. The "Release note" line is one plain sentence for
@@ -106,6 +106,31 @@ reuse, check the compiler, build flags, relative build paths and any inherited
 pool. Session implementation changes go in the matching `core/doc/session_*.cpp`; keep
 implementation details out of public headers (code that only needs `OpError` includes
 `doc/op_error.h`).
+
+## Testing and release batches
+
+The full native build and test gates run on a small number of self-hosted machines, and a
+single gate run takes about an hour. To keep that capacity for releases, changes are tested
+locally and gated in batches, not one pull request at a time.
+
+- **You test your change locally, before opening the pull request.** Run the suites for the
+  area you touched and `scripts/check.py` (see [Running tests](#running-tests)), and list
+  the commands and results in the pull request. A pull request with no local test results
+  is not reviewed.
+- **CI on a pull request is deliberately light.** Only `fast-gate` (`scripts/check.py` on
+  Linux and Windows) and `commit-identity` run, plus `packaging-check` when packaging or
+  installer files change. CI does not compile or test your branch.
+- **Don't start the full gates for a pull request.** `linux-gate`, `windows-gate` and
+  `self-host` are started by maintainers, never for a single change.
+- **Merged work ships in batches.** Merges accumulate on `master`. At a checkpoint (before a
+  release tag, or after a batch of merges) a maintainer runs the full gates once on that
+  commit. Failures are fixed together in follow-up pull requests, the gates run again, and
+  the batch is tagged as a release. If your change breaks a checkpoint, expect to be asked
+  to fix it.
+- **Keep pull requests small and focused**, so a checkpoint failure points to one change.
+
+See the [CI map](../docs/reference/CI.md#checkpoints) for the workflows and
+[RELEASING.md](../docs/reference/RELEASING.md) for the release steps.
 
 ## Running tests
 
@@ -170,11 +195,6 @@ Other checks:
   ([troubleshooting](../web/README.md#health-logs-and-troubleshooting)).
 - **Windows:** the `windows-gate` workflow builds the `windows-occt` engine and the GUI
   and runs the suites natively ([BUILD_WINDOWS.md](../docs/reference/BUILD_WINDOWS.md)).
-
-CI runs `scripts/check.py` and the commit identity check on every push and pull request.
-The Linux and Windows gates run by hand at release checkpoints
-([CI map](../docs/reference/CI.md)); before tagging, see
-[RELEASING.md](../docs/reference/RELEASING.md).
 
 ## Code guidelines
 
