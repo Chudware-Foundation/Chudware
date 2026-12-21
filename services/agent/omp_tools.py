@@ -1469,6 +1469,7 @@ _OMP_OMIT_PARAMS = {
 _OMP_BRIEF = frozenset({
     "cad_guide", "new_part", "import_part", "save_part", "check_geometry_health",
     "sketch_health", "check_sketch", "measure_between", "query_geometry", "add_features",
+    "render_part", "measure_part", "list_world_bodies", "check_interference",
 })
 
 

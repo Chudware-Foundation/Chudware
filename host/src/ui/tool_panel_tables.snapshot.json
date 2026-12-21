@@ -1578,7 +1578,7 @@
    "prompt_note": "Read-only. Check all bodies or one 1-based body before mass, meshing, CAM or export. Read sound, findings and not_checked. A partial or unchecked self_intersection leaves uncertainty. Use check_interference between bodies. Repair authored features at their source. For defective imports use heal_body."
   },
   "check_interference": {
-   "prompt_note": "Solve mates first on an assembly so placements are real; intra-part tool overlap → check_feature_overlap. Read clear for the verdict: ok=true only means the check completed. Read clearance_status and clearance_tolerance_mm; within_tolerance (±0.000001 mm) is not a definite pass or violation."
+   "prompt_note": "Check solid bodies or solved assembly components. For overlap only set clearance_mode='threshold'. Bounds are not measured gaps. Use 'exact' for minimum gaps and include_coincident=true for contact. members limits checks to pairs inside the selection. Read clear, clearance_status and clearance_tolerance_mm. within_tolerance is inconclusive. ok means completed. Use check_feature_overlap within one body."
   },
   "check_metadata": {
    "prompt_note": "Read this before verify_battery to pick check names and see cost/platform classes — it is the registry of everything the battery can run."
@@ -1739,7 +1739,7 @@
    "prompt_note": "Needs an open ECAD doc (ecad_new_schematic / ecad_new_pcb) first; narrates stored ERC/DRC numbers only — it never re-runs the checks."
   },
   "describe_part": {
-   "prompt_note": "Make this the first read on any part. Face and edge sids are revision-scoped fingerprints, not permanent unique identities; refresh after edits and resolve ambiguity before using one."
+   "prompt_note": "Start with detail=false for an outline. Request detail=true only for structured topology. For body placement use list_world_bodies. Face and edge sids are revision-scoped fingerprints, not permanent unique identities; refresh after edits and resolve ambiguity before using one."
   },
   "describe_project": {
    "prompt_note": "Pass dag_status()['run'] for live status; a bare brief string is only narrated back — describe_project reports runs, dag_plan creates them."
@@ -2386,7 +2386,7 @@
    "prompt_note": "List the requestable category packs, then unlock with enable_tools(categories=[...])."
   },
   "list_world_bodies": {
-   "prompt_note": "World-placed bboxes per body/component — read right after solve_mates to confirm where everything landed; pair with check_interference for fit."
+   "prompt_note": "Start here for multibody STEP or solved assemblies. Read physical_solid_count, logical_member_count and world boxes. Boxes can include tolerance. A member may group solids. Use current body_id for part faces and member names for scoped check_interference. A member name like f1#2 is not a feature ID."
   },
   "look_around": {
    "prompt_note": "Tiled close-ups of ONE target (planner set, or ranked=False for an even orbit) — only when a targeted close-up leaves the shape ambiguous. n_views is 1-8; more is an error, not a clamp."
@@ -2451,7 +2451,7 @@
    "prompt_note": "Measure sampled deviation in mm from an embedded mesh reference to the part's B-rep using doc_id and reference id. n_samples controls sampling; alignment defaults to world. Sampled deviation is not an exact comparison."
   },
   "measure_part": {
-   "prompt_note": "Applied materials supply density; a body or component without one is NOT weighed (mass.unweighed, mass_complete:false, warnings name it). density_g_cm3 is an override (steel 7.85, not 7850). body_id selects one physical solid. Inertia is g·mm² about the centre of mass, world-aligned."
+   "prompt_note": "Applied materials supply density; a body or component without one is NOT weighed (mass.unweighed, mass_complete:false, warnings name it). density_g_cm3 is an override (steel 7.85, not 7850). body_id selects one physical solid. Read mass.volume_mm3, mass.mass_g, mass.com (mm) and mass.inertia (g·mm² about the centre of mass, world-aligned). For more bodies set body_offset to mass.bodies_page.next_offset."
   },
   "mfg_approval_inspect": {
    "prompt_note": "Pass exactly one approval_id or proposal_id. A frozen approval read adds active/burned/revoked status; a proposal remains unapproved, and this read cannot create or validate either one."
@@ -2778,7 +2778,7 @@
    "prompt_note": "Paged graph for shared edges: face sid and edge between_sids identify neighbors; convex/concave classifies each shared edge. Applies to the last body."
   },
   "query_geometry": {
-   "prompt_note": "Use query={\"of\":\"face\",\"side\":\"top\"} or {\"of\":\"edge\",\"parallel\":\"z\"}. Filter by surf, narrow with near, pick, count or index. Check matches before editing. A live SID must match the requested kind and cannot be combined with other predicates. Requery after edits."
+   "prompt_note": "Use query={\"of\":\"face\",\"side\":\"top\"} or {\"of\":\"edge\",\"parallel\":\"z\"}. Filter by surf, narrow with near, pick, count or index. Keep page_size in 1–100. Only face or edge is valid for of. Find bodies with list_world_bodies, then use query={of:'face',body_id:2}. A live SID must match the requested kind and cannot be combined with other predicates. Requery after edits."
   },
   "read_native_file": {
    "prompt_note": "Read a saved .step+ tree (features with params/refs, components, mates, materials, appearances, meta) without opening it — use this, never unzip/jq. Narrow with sections=[...] / feature_ids / component_ids; embedded BREP and other long strings come back as '<N chars omitted>'. Read-only: to change the file, import_part it and edit the document."
@@ -2820,7 +2820,7 @@
    "timeout_s": 180
   },
   "render_part": {
-   "prompt_note": "Start with plain iso. Count with view='top', add depth='color' for steps. Use render_part(component_colors=true) for assembly or solid body IDs, section= for interiors, combine section and depth='color' for floors behind a cut, target= for a close-up or view='grid' for four angles. Verify dimensions."
+   "prompt_note": "For assembly or solid body IDs set component_colors=true alone on one exterior view. Turn it off for sections, depth, target, highlight, grid or exploded views. Count with view='top', 'front' or 'right'. Custom view={dir:[x,y,z]} points toward the camera. Use depth='color' for recesses. Combine it with section={plane:'top',offset:12} for depth behind a cut in mm. target frames a feature ID, face SID, component or point. highlight keeps the frame. annotate=false hides labels. Verify dimensions with measure_between. PCB views include 'copper'. See cad_guide('review')."
   },
   "render_schematic_ascii": {
    "prompt_note": "Keep its grid+index output — that is the cell contract apply_ascii_edits(kind='schematic') resolves edits against."

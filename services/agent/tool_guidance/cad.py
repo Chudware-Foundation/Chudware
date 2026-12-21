@@ -351,10 +351,12 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "check_interference": {
         "prompt_note": (
-            "Solve mates first on an assembly so placements are real; intra-part tool "
-            "overlap → check_feature_overlap. Read clear for the verdict: ok=true only "
-            "means the check completed. Read clearance_status and clearance_tolerance_mm; "
-            "within_tolerance (±0.000001 mm) is not a definite pass or violation."
+            "Check solid bodies or solved assembly components. For overlap only set "
+            "clearance_mode='threshold'. Bounds are not measured gaps. Use 'exact' for "
+            "minimum gaps and include_coincident=true for contact. members limits checks "
+            "to pairs inside the selection. Read clear, clearance_status and clearance_tolerance_mm. "
+            "within_tolerance is inconclusive. "
+            "ok means completed. Use check_feature_overlap within one body."
         ),
     },
     "check_metadata": {
@@ -644,8 +646,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "list_world_bodies": {
         "prompt_note": (
-            "World-placed bboxes per body/component — read right after solve_mates to "
-            "confirm where everything landed; pair with check_interference for fit."
+            "Start here for multibody STEP or solved assemblies. Read physical_solid_count, "
+            "logical_member_count and world boxes. Boxes can include tolerance. A member may "
+            "group solids. Use current body_id for part faces and member names for scoped "
+            "check_interference. A member name like f1#2 is not a feature ID."
         ),
     },
     "look_around": {
@@ -720,7 +724,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Applied materials supply density; a body or component without one is NOT "
             "weighed (mass.unweighed, mass_complete:false, warnings name it). "
             "density_g_cm3 is an override (steel 7.85, not 7850). body_id selects "
-            "one physical solid. Inertia is g·mm² about the centre of mass, world-aligned."
+            "one physical solid. Read mass.volume_mm3, mass.mass_g, mass.com (mm) and "
+            "mass.inertia (g·mm² about the centre of mass, world-aligned). For more bodies "
+            "set body_offset to mass.bodies_page.next_offset."
         ),
     },
     "mfg_plan_check": {
@@ -776,7 +782,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "query_geometry": {
         "prompt_note": (
             "Use query={\"of\":\"face\",\"side\":\"top\"} or {\"of\":\"edge\",\"parallel\":\"z\"}. Filter by surf, "
-            "narrow with near, pick, count or index. Check matches before editing. A live SID must match "
+            "narrow with near, pick, count or index. Keep page_size in 1–100. Only face or edge is valid for of. "
+            "Find bodies with list_world_bodies, then use query={of:'face',body_id:2}. A live SID must match "
             "the requested kind and cannot be combined with other predicates. Requery after edits."
         ),
     },
@@ -828,10 +835,14 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "render_part": {
         "prompt_note": (
-            "Start with plain iso. Count with view='top', add depth='color' for steps. "
-            "Use render_part(component_colors=true) for assembly or solid body IDs, section= for interiors, "
-            "combine section and depth='color' for floors behind a cut, "
-            "target= for a close-up or view='grid' for four angles. Verify dimensions."
+            "For assembly or solid body IDs set component_colors=true alone on one exterior "
+            "view. Turn it off for sections, depth, target, highlight, grid or exploded views. "
+            "Count with view='top', 'front' or 'right'. Custom view={dir:[x,y,z]} points "
+            "toward the camera. Use depth='color' for recesses. Combine it with "
+            "section={plane:'top',offset:12} for depth behind a cut in mm. "
+            "target frames a feature ID, face SID, component or point. highlight keeps the "
+            "frame. annotate=false hides labels. Verify dimensions with measure_between. "
+            "PCB views include 'copper'. See cad_guide('review')."
         ),
     },
     "render_sketch": {

@@ -1018,6 +1018,8 @@ MAIN_CHAT_MODELING_TOOLS: tuple[str, ...] = (
     "measure_part",
     "measure_between",
     "query_geometry",
+    "list_world_bodies",
+    "check_interference",
     "check_model_history",
     "verify_battery",
     "check_sketch",

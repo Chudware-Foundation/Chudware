@@ -2541,9 +2541,13 @@ def cad_guide_text(topic: str = "") -> str:
               pattern. Choose front or right if it faces the feature more directly.
             * render_part(component_colors=True) shades visible assembly instances or
               separate solid bodies in a part. Read IDs in the caption legend.
+              Use a separate exterior view for colors. Omit component_colors when
+              requesting a section, depth, target, highlight, grid or exploded view.
               Colors repeat after 12. For assemblies
               confirm IDs with describe_assembly. Use exploded=True separately.
-              For multibody STEP parts check the current body ID with
+              For multibody STEP parts use list_world_bodies for the current IDs
+              and world boxes. A member name such as f1#2 is not a feature ID.
+              Filter faces using
               query_geometry(query={"of":"face","body_id":2}). Body IDs can change after
               edits. A compound with only one body ID gets no invented subdivisions.
               A lone import has no automatic feature pointer. Use highlight="f1" to
