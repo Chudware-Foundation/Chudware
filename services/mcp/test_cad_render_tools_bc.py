@@ -279,3 +279,50 @@ def test_bc_sid_tags_are_unique_and_anchor_only_their_winning_pixels(
         assert ("Fouter", "* Fouter") in [(sid, text) for sid, text, _anchor in placed]
         assert {tag["sid"] for tag in info["tags"]} == {
             sid for sid, _text, _anchor in placed}
+
+
+@pytest.mark.parametrize("mode", ["color", "gray"])
+def test_render_depth_is_opt_in_and_uses_one_pass_per_camera(block, monkeypatch, tmp_path, mode):
+    from pathlib import Path
+    from PIL import Image
+
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    doc, _ = block
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    original = cc._mesh_depth_buffer
+    frames = []
+
+    def record(mesh, frame):
+        frames.append(frame)
+        return original(mesh, frame)
+
+    monkeypatch.setattr(cc, "_mesh_depth_buffer", record)
+    image, caption = run(doc_id=doc, view="top", depth=mode, save_path="pair.png")
+    assert len(frames) == 1
+    assert "span 0 mm" in caption
+    assert (tmp_path / "pair.png").read_bytes() == Path(image.path).read_bytes()
+    with Image.open(image.path) as pair:
+        assert pair.width == 2 * frames[0]["W"]
+        assert pair.getpixel((pair.width * 3 // 4, frames[0]["H"] // 2)) == tuple(cc._depth_palette(mode)[0])
+    plain, caption = run(doc_id=doc, view="top", annotate=False)
+    assert "visible mesh depth" not in caption
+    with Image.open(plain.path) as im:
+        assert im.width == frames[0]["W"]
+    _, caption = run(doc_id=doc, view={"dir": [1, 1, 1], "projection": "perspective"}, depth=mode)
+    assert frames[-1]["projection"] == "perspective" and "visible mesh depth" in caption
+
+
+def test_depth_rejects_unsupported_or_unavailable_data(block, monkeypatch):
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    doc, _ = block
+    with pytest.raises(ValueError, match="unsectioned"):
+        run(doc_id=doc, depth="color", section="front")
+    with pytest.raises(ValueError, match="color.*gray"):
+        run(doc_id=doc, depth="rgb")
+    monkeypatch.setattr(cc, "_HLR_TRI_BUDGET", 0)
+    with pytest.raises(ValueError, match="depth unavailable.*budget"):
+        run(doc_id=doc, depth="gray")

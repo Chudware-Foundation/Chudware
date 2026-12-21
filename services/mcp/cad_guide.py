@@ -945,13 +945,14 @@ ASYNCHRONOUS SHARED WORK
   list_parts() plus an explicit doc_id joins existing work without changing the
   human's viewport. Closed handles refuse rather than redirecting to another part.
   Live turns retain opened, attached or read documents between tool calls. If a
-  doc_not_found gives an exact import_part(path=..., resume=True), use that saved
+  doc_not_found gives an exact import_part(path=...), use that saved
   file; otherwise check recover_parts(all=True) before reopening an older file.
   The engine serializes atomic edit batches in arrival order. A later valid edit
   to the same feature wins; this is not a semantic merge. Read current geometry
   before dependent edits, share feature ids and interfaces, and verify the combined
-  part after writers finish. Coordination-board claims are optional work notices,
-  never permission or a reason to wait for release. Save the final native revision.
+  part after writers finish. In-app list_tool_categories(category="handoff")
+  shows available handoff tools. Claims are optional work notices, never permission
+  or a reason to wait for release. Save the final native revision.
 
 EMBEDDED PYTHON EVAL
   Await CAD calls and check ok:false before reading success-only keys. Tool replies
@@ -959,7 +960,7 @@ EMBEDDED PYTHON EVAL
   another tool. Forwarding helpers use a positional-only selector:
     async def cad(tool_name, /, **args):
   This leaves name= (and even tool_name=) available inside **args for the CAD tool.
-  The edit-part skill includes the complete checked transport helper. It returns the
+  cad_guide("eval-helper") gives the checked transport helper. It returns the
   result's details, already decoded: structured results are objects or arrays,
   while cad_guide and cad_skill results are plain text. Do not JSON-decode strings.
   A refused call returns {ok:false, error, ...}, so check ok first. Oversized
@@ -1282,9 +1283,10 @@ not fail the batch or detach the rest of a chain. A cut that removes nothing but
 another body names that body: give the cut body:"<id>".
 inspect_native_files(paths, ops_file=...) compares each saved .step+ with that recipe
 (recipe_match: matches, recipe_features, file_features, missing, extra) to find parts saved
-from an older recipe without opening them. When workspace_status shows the wrong project_dir
-(the client listed several folders), set_project(path="/abs/folder") sets this session's
-project folder, kept across reload_server; it never moves another session's.
+from an older recipe without opening them. In an external MCP session, if workspace_status
+shows the wrong project_dir, set_project(path="/abs/folder") sets this session's project
+folder. It survives reload_server and leaves other sessions unchanged. The app uses its
+workspace folder.
 """
 
 _INTAKE_GUIDE = """\
@@ -1940,7 +1942,7 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         applied_radius, change_fraction), and a change over 50% puts a prominent
         "RADIUS CHANGED" entry in `warning`. `body_valid:false` plus a "result body invalid
         (brep_check)" `warning` means the op left invalid topology (BRepCheck): run
-        check_geometry_health and fix or undo before render_part, which cannot tessellate it.
+        check_geometry_health and repair the failing feature before render_part, which cannot tessellate it.
         VERIFY LOOP: inspect each mutation's result and measure affected geometry with
         measure_part()/query_geometry()/inspect_feature(target). Render when visual judgment
         or a warning warrants it, and review the finished artifact as needed. Before
@@ -2478,7 +2480,7 @@ def cad_guide_text(topic: str = "") -> str:
             "the workspace automatically, save_part(path=...) keeps it and close_part "
             "discards it. Use the returned doc_id explicitly.\n"
             "Live turns retain opened, attached or read documents between tool calls. "
-            "A doc_not_found may provide an exact import_part(path=..., resume=True) for a "
+            "A doc_not_found may provide an exact import_part(path=...) for a "
             "verified saved file; otherwise check recover_parts(all=True) before reopening "
             "a possibly older file.\n"
             "get_part(doc_id=..., summary=True) orients; both summary and full forms put "
@@ -2514,8 +2516,35 @@ def cad_guide_text(topic: str = "") -> str:
             "are objects or arrays. Do not JSON-decode returned strings. For diagnostic "
             "ok:false reports, inspect the findings without declaring them a pass."
         )
-    if topic in ("review", "render", "vision"):
-        return _read_prompt("reviewer.md") or "(reviewer guide unavailable)"
+    if topic in ("review", "render", "vision", "render_part", "depth"):
+        return cleandoc("""\
+            Review the current document against the request
+
+            Start with render_part(doc_id=...) for one annotated grid. Read its caption
+            for the chosen cameras, face IDs, occluded targets and unseen faces. Check
+            proportions, missing features, floating parts and access. Reuse this grid
+            until geometry or placement changes. If images are unavailable, use
+            describe_scene and measurements and state what remains unseen.
+
+            Choose one follow-up for the specific uncertainty.
+            * render_part(target="f2") frames a feature. Use inspect_feature for
+              additional close-ups. Confirm ambiguous face IDs with query_geometry.
+            * render_part(view="top", depth="color") pairs the shaded view with
+              depth along the camera axis in mm from the nearest visible surface.
+              Yellow is near, teal intermediate, violet far. Use depth="gray"
+              for white to dark gray. Black is background. Aim squarely at
+              steps or recessed holes. Each image has its own scale. Through holes
+              may show another surface behind them. This samples the visible mesh.
+            * render_part(section={"plane":"right","offset":12}) shows internals.
+              The cut is hatched and the removed side ghosted. Use inspect_section
+              for section measurements. Use wall_thickness for thickness.
+            * render_sketch shows the profile. check_sketch checks constraints.
+
+            Confirm critical dimensions with measure_between and volume or mass
+            with measure_part. Check assemblies with check_interference and
+            interface_check. Read verify_battery scores, skipped checks and limits.
+            Report remaining uncertainties. Recheck affected geometry after repairs.
+            """)
     if topic in ("harness", "wiring_harness", "wire_harness"):
         return (
             "WIRING HARNESS — connectivity, routing, checks and deliverables\n\n"

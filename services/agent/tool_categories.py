@@ -642,6 +642,11 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "stage_set",
         "advisory_dispute",
     ],
+    # MissionDispatch supplies these in-process, outside the external MCP menu.
+    "handoff": [
+        "coordinate_board", "coordinate_progress", "coordinate_claim", "coordinate_release",
+        "delegate",
+    ],
     "delegate": [
         "delegate",
         "ask_user",
@@ -876,6 +881,7 @@ _CATEGORY_DESCS: dict[str, str] = {
     "mfgplan": "Manufacturing plan scratchpad: process, datums, critical dims, DfM, references",
     "reveng": "Reverse engineering: scan/photo/datasheet intake, reconstruct, verify deviation",
     "advisor": "Stage advisory checks and dispute",
+    "handoff": "Specialist delegation, shared work notices and progress",
     "delegate": "Subagents, ask_user, ledger/dag/buildgraph, mission coordination",
     "plm": "Item lifecycle, checkpoints/rollback, release, product-graph queries",
     "fluid": ("Hydraulic circuits (build, size pumps/motors/cylinders and drives, transient "
@@ -1012,7 +1018,8 @@ MAIN_CHAT_MODELING_TOOLS: tuple[str, ...] = (
     "measure_part",
     "measure_between",
     "query_geometry",
-    "inspect_feature",
+    "check_model_history",
+    "verify_battery",
     "check_sketch",
     "sketch_health",
     "check_geometry_health",
@@ -1055,7 +1062,7 @@ class _MenuGroup:
 
 _MENU_GROUPS: tuple[_MenuGroup, ...] = (
     _MenuGroup("session", ("workspace", "shell"), (),
-               "Session helpers, task list, bug report, run_shell, live doc events"),
+               "Session helpers, bug reporting, shell and live document events"),
     _MenuGroup("harness", ("ecad",), ("harness_",),
                "Wire harness connectivity, routing, checks, electrical analysis and formboard"),
     _MenuGroup("files", ("files",), (),
@@ -1258,7 +1265,7 @@ def resolve_tool_requests(tokens: Iterable[str] | None) -> tuple[set[str], list[
                 out |= found
             else:
                 unknown.append(token)
-        elif token in catalog or token in META_TOOLS or token == "delegate":
+        elif token in catalog or token in META_TOOLS or token in CATEGORY_PACKS["handoff"]:
             out.add(token)
         else:
             unknown.append(token)

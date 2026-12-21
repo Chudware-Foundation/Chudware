@@ -457,27 +457,27 @@ def _real_skills(monkeypatch):
 
 
 def test_skill_body_injected_on_first_triggered_tool(_real_skills):
-    """OMP-style auto-invocation: reaching for describe_part injects edit-part."""
+    """OMP-style auto-invocation: reaching for check_model_history injects edit-part."""
     from services.agent import agent_turn as at
 
     p = _ScriptedProvider([
-        '```json\n{"tool": "describe_part", "args": {}}\n```',
-        '```json\n{"tool": "describe_part", "args": {}}\n```',
+        '```json\n{"tool": "check_model_history", "args": {}}\n```',
+        '```json\n{"tool": "check_model_history", "args": {}}\n```',
         "It is a solid revolve body with a drain boss.",
     ])
     res = at.run_turn(
         "tell me about this thing",  # keyword-clean: no skill fires at turn start
         p,
-        allowed_tools=list(_GENERAL_ALLOW) + ["describe_part"],
+        allowed_tools=list(_GENERAL_ALLOW) + ["check_model_history"],
         max_tool_calls=8,
         tool_dispatch=_dispatch_ok,
         actor="general_agent",
         run_id="t-skillrun",
     )
     assert res.success is True, (res.stop_reason, res.result)
-    # edit-part triggers on describe_part. History accumulates across
+    # edit-part triggers on check_model_history. History accumulates across
     # completions, so dedupe: exactly ONE unique injection message (the
-    # once-per-session guard blocked the second describe_part's injection).
+    # once-per-session guard blocked the second check_model_history's injection).
     skill_msgs = {
         line for batch in p.seen_messages for line in batch
         if "[SKILL: edit-part" in line

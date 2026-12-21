@@ -1023,7 +1023,7 @@ def _doc(doc_id: Optional[str]) -> str:
                 raise _doc_error(
                     f"no such document {raw!r}: its saved native file is {saved_path!r}.",
                     docs, code="doc_not_found",
-                    hint=f"Reopen it with import_part(path={saved_path!r}, resume=True) "
+                    hint=f"Reopen it with import_part(path={saved_path!r}) "
                          "and use the returned doc_id.")
             raise _doc_error(
                 f"no such document {raw!r}: no open document has that id.",
@@ -1032,7 +1032,7 @@ def _doc(doc_id: Optional[str]) -> str:
                       "session — closing the part, doc-GC or an app restart retires it, and "
                       "the engine may later re-issue the same number to a DIFFERENT part. "
                       "Do not substitute an open id unless it is the same part: reopen the "
-                      'part you meant with import_part(path="<its .step+>", resume=True) and '
+                      'part you meant with import_part(path="<its .step+>") and '
                       "use the doc_id it returns."))
         near = _doc_near_misses(docs, raw)
         raise _doc_error(
@@ -7601,6 +7601,61 @@ def _resolve_highlight_specs(doc_id: str, highlight) -> list:
     return out
 
 
+def _depth_palette(mode):
+    """Near to far, with decreasing luminance and a nonblack far endpoint."""
+    import numpy as np
+
+    stops = ([(255, 255, 255), (48, 48, 48)] if mode == "gray" else
+             [(255, 241, 125), (118, 210, 151), (33, 158, 169), (45, 99, 158), (49, 36, 104)])
+    x = np.linspace(0, 1, len(stops))
+    ramp = np.linspace(0, 1, 256)
+    return np.rint(np.stack([np.interp(ramp, x, ch) for ch in zip(*stops)], axis=1)).astype(np.uint8)
+
+
+def _depth_pair(shaded, z, faces, frame, mode):
+    """Pair a single render with axial relief from the same visible fragments."""
+    import numpy as np
+    from PIL import Image as PILImage, ImageDraw
+
+    hit = faces >= 0
+    if not hit.any():
+        raise ValueError("no visible surface samples")
+    samples = z[hit]
+    if frame.get("projection") == "perspective":
+        # The pinhole rasterizer interpolates reciprocal eye-space Z.
+        samples = 1.0 / samples
+        relief = samples - samples.min()
+    else:
+        relief = samples.max() - samples
+    span = float(relief.max())
+    # Suppress floating point noise on a face-on plane. Reserve black for misses.
+    if span < 1e-8:
+        span = 0.0
+    palette = _depth_palette(mode)
+    pixels = np.zeros((*faces.shape, 3), dtype=np.uint8)
+    pixels[hit] = palette[np.rint(255 * relief / span).astype(np.uint8)] if span else palette[0]
+    w, h = shaded.size
+    pair = PILImage.new("RGB", (2 * w, h + 36), (24, 29, 38))
+    pair.paste(shaded, (0, 0))
+    pair.paste(PILImage.fromarray(pixels), (w, 0))
+    draw = ImageDraw.Draw(pair)
+    font = _annot_font(14)
+    draw.text((14, h + 9), "Shaded view", font=font, fill="white")
+    draw.text((w + 14, h + 9), "Visible depth", font=font, fill="white")
+    if span:
+        draw.text((w + 142, h + 9), "0 mm", font=font, fill="white")
+        bar = PILImage.fromarray(palette[None, :, :]).resize((128, 13))
+        pair.paste(bar, (w + 196, h + 12))
+        draw.text((w + 336, h + 9), f"{span:.5g} mm", font=font, fill="white")
+    else:
+        draw.text((w + 142, h + 9), "Single plane (0 mm relief)", font=font, fill="white")
+    colors = "white to dark gray" if mode == "gray" else "yellow through teal to violet"
+    caption = (f"Left shows the shaded view. Right shows visible mesh depth along the camera "
+               f"axis, {colors} from near to far (span {span:.5g} mm). Black is background. "
+               "Zero is the nearest visible surface. Verify dimensions with measure_between.")
+    return pair, caption
+
+
 def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                      highlight=None, callouts: bool = True, edges: bool = True,
                      scale: bool = True, frame: Optional[dict] = None,
@@ -7610,7 +7665,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                      banner: Optional[list] = None,
                      face_tags: Optional[dict] = None,
                      reserved: Optional[list] = None,
-                     tint: bool = False) -> tuple:
+                     tint: bool = False, depth: Optional[str] = None) -> tuple:
     """Overlay B-rep edges, highlights, feature callouts and a scale bar onto a render.
 
     src_png MUST be the engine render taken along `view_dir` (this reprojects the SAME
@@ -7687,6 +7742,9 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         with PILImage.open(src_png) as im0:
             im = im0.convert("RGB")
         W, H = im.size
+        if depth and (not frame or (frame["W"], frame["H"]) != (W, H)):
+            info["note"] = "missing or mismatched camera frame"
+            return src_png, info
         frame = frame or _mesh_render_frame(mesh, view_dir, W, H)
         lo = mesh["pos"].min(axis=0); hi = mesh["pos"].max(axis=0)
         info["bbox_mm"] = tuple(float(x) for x in (hi - lo))
@@ -8084,6 +8142,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["scale_bar_mm"] = _draw_scale_bar(draw, _annot_font(12), frame,
                                                    info["bbox_mm"], W, H, layout=bar)
 
+        if depth and FI is not None:
+            im, info["depth_caption"] = _depth_pair(im, Z, FI, frame, depth)
         out_png = out_png or _tmp(".png")
         im.save(out_png, format="PNG")
         info["available"] = True

@@ -419,11 +419,13 @@ def _register_category_refresh(
                 before = (set(_bootstrap_names(tool_context, list(available))) & available) | restored
                 categories = tool_context["categories"]
                 previous = list(categories)
+                resolved, unknown = resolve_tool_requests(incoming)
                 for value in incoming:
                     name = _text(value)
-                    if name and name not in categories:
+                    if name in resolved and name not in available:
+                        unknown.append(name)
+                    elif name and name not in unknown and name not in categories:
                         categories.append(name)
-                resolved, unknown = resolve_tool_requests(incoming)
                 selected = (set(_bootstrap_names(tool_context, list(available))) & available) | restored
                 updated = recorded | (resolved & selected & authorized)
                 stored = persistent and updated != recorded

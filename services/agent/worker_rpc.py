@@ -3396,7 +3396,7 @@ _RESUMED_CONVERSATION_NOTE = (
     "RESUMED CONVERSATION\n"
     "- The engine restarted since this conversation's previous turn. A doc_id quoted "
     "earlier may be invalid or may now name a different part (a restarted engine "
-    're-issues ids). Reopen a part with import_part(path="<its .step+>", resume=True) '
+    're-issues ids). Reopen a part with import_part(path="<its .step+>") '
     "and use the doc_id it returns, or call list_parts() when you need to know what is open."
 )
 

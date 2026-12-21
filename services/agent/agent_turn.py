@@ -622,7 +622,8 @@ def _directive_parse_error(reply: str) -> str:
 
 def _tool_category_catalog_result(
     query: str | None = None, category: str | None = None,
-    offset: int = 0, limit: int = 30,
+    offset: int = 0, limit: int = 30, *,
+    available: dict[str, str] | None = None,
 ) -> dict:
     """Discover live tools by area or text, with bounded, resumable results."""
     if (query is not None and not isinstance(query, str)) or (
@@ -630,16 +631,25 @@ def _tool_category_catalog_result(
     ) or type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= 100:
         return {"ok": False, "error": "query and category must be strings; offset >= 0 and limit 1..100 must be integers"}
     try:
-        from services.agent.tool_categories import category_catalog, resolve_tool_requests, tool_menu_groups
+        from services.agent.tool_categories import (
+            CATEGORY_PACKS, category_catalog, resolve_tool_requests, tool_menu_groups,
+        )
 
         groups = tool_menu_groups()
+        if available is not None:
+            # Include dispatcher-only calls when bound. Filter before counts and paging.
+            handoff = available.keys() & set(CATEGORY_PACKS["handoff"])
+            if handoff:
+                groups.append(("handoff", dict(category_catalog())["handoff"], sorted(handoff)))
+            groups = [(n, d, [name for name in names if name in available])
+                      for n, d, names in groups if available.keys() & set(names)]
         if not query and not category:
             return {
                 "ok": True,
                 "categories": [
                     {"name": n, "description": d, "count": len(tools)}
                     for n, d, tools in groups
-                ] if groups else [
+                ] if groups or available is not None else [
                     {"name": n, "description": d} for n, d in category_catalog()
                 ],
             }
@@ -651,7 +661,9 @@ def _tool_category_catalog_result(
             resolved = {name for _group, _description, names in groups for name in names}
         from services.agent.omp_tools import _entry_description, _load_registry_entries
 
-        entries = _load_registry_entries(None)
+        if available is not None:
+            resolved.intersection_update(available)
+        entries = _load_registry_entries(None) if available is None else {}
         needle = (query or "").strip().lower()
         requested_names = {term for term in re.split(r"[\s,]+", needle) if term}
         # Keep menu ordering for registered tools; packs can also contain
@@ -667,8 +679,8 @@ def _tool_category_catalog_result(
                        for name in sorted(resolved - seen))
         matches = []
         for name, group in ordered:
-            entry = entries.get(name)
-            description = _entry_description(entry, None).split("\n", 1)[0].strip()
+            description = (available[name] if available is not None else
+                           _entry_description(entries.get(name), None).split("\n", 1)[0].strip())
             if name == "export_part":
                 description = (
                     "Save drawing as standalone native .draw+: "

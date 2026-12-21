@@ -761,8 +761,8 @@ def _check_doc_identity(method: str, doc_id: str, row: Optional[dict]) -> None:
         except Exception:  # noqa: BLE001 — the refusal stands without the suggestion
             pass
         hint = (f'"{old}" is open now as doc_id="{moved}"; use that id.' if moved else
-                f'"{old}" is not open; reopen it with import_part(path="<its .step+>", '
-                "resume=True) and use the doc_id it returns.")
+                f'"{old}" is not open; reopen it with import_part(path="<its .step+>") '
+                "and use the doc_id it returns.")
         raise CoreError(
             f"Refused {method} on doc_id={doc_id!r}: the engine restarted and re-issued that "
             f'id to "{name}", but this session last used it for "{old}". Nothing was '

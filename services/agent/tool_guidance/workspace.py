@@ -17,8 +17,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "set_project": {
         "prompt_note": (
-            "Sets this session's project folder when workspace_status shows the "
-            "wrong project_dir; kept across reload_server, never moves another session's."
+            "External MCP sessions only. If workspace_status shows the wrong project_dir, "
+            "set this session's folder. It survives reload_server and leaves other "
+            "sessions unchanged. The app uses its workspace folder."
         ),
     },
     "workspace_doc_events": {

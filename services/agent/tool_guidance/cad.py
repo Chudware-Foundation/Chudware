@@ -82,22 +82,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "check_geometry_health": {
         "prompt_note": (
-            "Is this solid actually sound? Reports watertight/manifold plus "
-            "the COUNTS AND SIDS that justify it (free edges, non-manifold "
-            "edges, shells, solids, sliver faces, orientation). Run it "
-            "before an expensive FEA mesh, a CAM toolpath or a STEP/STL "
-            "export. `self_intersection` is a REAL kernel check now "
-            "(BOPAlgo_CheckerSI, 20 s per-body budget): a body it flags is "
-            "NOT sound; checked:false + a reason means it did not finish. "
-            "A body too slow to check whole gets `partial` (faces_checked "
-            "of faces, and any interference found among them, which does "
-            "make it unsound). "
-            "Body-vs-body overlap is still check_interference. "
-            "`volume_mm3` is null for a body with no solid. "
-            "repair/fill_holes/fix_normals/fix_winding are REFUSED here: for "
-            "a body YOUR features made, fix the feature using the sids it "
-            "just listed; for an IMPORTED body that arrived broken, call "
-            "heal_body (a recorded ShapeFix repair)."
+            "Read-only. Check all bodies or one 1-based body before mass, meshing, CAM or export. Read "
+            "sound, findings and not_checked. A partial or unchecked self_intersection leaves "
+            "uncertainty. Use check_interference between bodies. Repair authored features at their "
+            "source. For defective imports use heal_body."
         ),
     },
     "inspect_model_integrity": {
@@ -213,33 +201,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "add_features": {
         "prompt_note": (
-            "Batch related ops in ONE call. For existing features use minimal edit_feature "
-            "params/refs patches (cad_guide('edit_part')), preserving untouched values and "
-            "requerying topology after geometry changes. Read the completed reply's interpreted, "
-            "per-feature status, changes, overlap and attachment warnings. A status=running "
-            "reply with job_id is a handoff, not final body_count; wait_job and inspect its result. "
-            "For costly edits from Eval, use background=True and print job_id immediately; "
-            "wait_job must be a direct call outside Eval. Cancellation of Eval is not proof "
-            "the mutation stopped: recover its job or inspect the current revision before retrying. "
-            "Blind cuts start along the sketch normal; params.flip reverses it. Only a "
-            "simple blind cut without explicit direction/flip can retry the other side, "
-            "and only when the first removes no material. A cut into the wrong side "
-            "does not auto-correct. Display volume/deltas are approximate; missing "
-            "revision-correct baselines omit deltas. bore_faces_delta counts faces, not "
-            "holes; body_count is physical solids and logical_member_count compiled entries. "
-            "sketch_fillet radius is driving and clamps to the valid corner range "
-            "(op_reports requested_radius/applied_radius); clamped expressions retain the "
-            "original inside min/max bounds snapshotted from the corner, which later geometry "
-            "changes can invalidate. Conflicts reject atomically. Open rib/sweep "
-            "paths are intentional; a revolve may close to the axis. "
-            "Sketches: relations first (never `fix`), then only critical dimensions; "
-            "sketch_probe before a driving dimension; auto_define (default on, "
-            "auto_define=false opts out) fills the rest as auto constraints "
-            "(authored_dimensions vs auto_dimensions). Use origin/axis.h/axis.v refs, "
-            "construction sketch_convert references, true arcs/slots and symmetric "
-            "centerlines; check_sketch (dof 0, not pinned_only) before extruding. "
-            "op rename relabels a FEATURE by id; no op renames the part — name it in "
-            "new_part(name=…) and its file in save_part(path=…)."
+            "Batch related edits. Use cad_guide(topic) for feature keys and 'edit_part' for patches. "
+            "Requery topology after changes. Pass expect_revision from the prior read, especially for "
+            "retries. On revision_mismatch reread the part. For costly edits use background=True and "
+            "call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the "
+            "part. Inspect its result before retrying. Check assumptions, cut_warnings, effective fillet "
+            "radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent "
+            "body). Blind cuts follow the sketch normal unless flipped. Author relations and critical "
+            "dimensions before auto_define fills residual freedom. Check profiles with check_sketch "
+            "before extruding."
         ),
     },
     "add_gdt": {
@@ -354,19 +324,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "cad_guide": {
         "prompt_note": (
-            "Omit topic for the compact topic index. Request the narrow feature topic "
-            "('hole', 'sweep', 'sketch'), 'edit_part' for existing native files, "
-            "'feature_history' for insertion/reorder/rollback, or the needed domain. "
-            "2D sketch operations such as 'sketch_fully_define' resolve to 'sketch'. "
-            "Hyphens and underscores are interchangeable. 'overview' and 'ops' contain "
-            "the full cheatsheet; 'add_features' is the complete mutation reference. "
-            "The reply is plain text; Eval's tool.cad_guide() result has it, already decoded, in details. "
-            "A refused call returns {ok:false, error, ...}: check ok first; a reply with "
-            "status:'running' and a job_id is NOT applied yet: call wait_job(job_id); oversized results are at "
-            "details._truncated.full_result. If tool.X fails with 'registered but not available', "
-            "call enable_tools(tools=[...]) first. "
-            "A truncated text reply includes its complete-result path; the JSON file "
-            "decodes to the original string."
+            "Omit topic for the index. Ask for a feature ('hole', 'sketch'), 'edit_part' for native "
+            "edits, 'feature_history' for rollback or 'review' for inspection. 'ops' and 'overview' are "
+            "indexes. Use 'add_features' for mutation details or 'ops_full' for the full cheatsheet. "
+            "Eval returns decoded text in details. Recover truncated text from its JSON file."
         ),
     },
     "cad_skill": {
@@ -570,15 +531,12 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "import_part": {
         "prompt_note": (
-            "into=doc_id adds an import feature there; omit for a NEW independent doc "
-            "(resume=False default), even if the source is open. resume=True reuses an "
-            "open document or binds the existing native file for editing, preserving history. "
-            "Use the returned doc_id and its feature ids. "
-            ".sldprt prefers the SW tree; mesh → as_solid=True to sew a solid; an open mesh over "
-            "50,000 triangles lands as a mesh reference (import_fidelity='mesh_reference'). "
-            "Multi-body source: describe_part rosters the bodies, keep_bodies/"
-            "exclude_bodies (ordinals or names) drop the ones you don't want. "
-            "On a format/units error confirm the path/extension and the document units first."
+            "Paths are project-relative or absolute. Native .step+ reuses the live document or opens it "
+            "in place with its history. Use copy=True only for an independent scratch copy and save it "
+            "explicitly to keep it. into=doc_id adds geometry there. Inspect doc_id, import_fidelity, "
+            "feature_recovery and warnings. resolve_features=False keeps source geometry. Set "
+            "as_solid=True to sew a mesh where possible. Check for mesh_reference on large scans. Filter "
+            "bodies by name or ordinal with keep_bodies or exclude_bodies."
         ),
         "timeout_s": 600,
     },
@@ -752,8 +710,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "measure_between": {
         "prompt_note": (
-            "Each side must resolve to exactly one element, including after pick/count/index. "
-            "Cylinders report diameter; two cylinder axes report pitch as axis_distance."
+            "Pass a_query for area, length or diameter. Add b_query for distance and angle. Each must "
+            "resolve to one element, e.g. a_query=\"top\", b_query=\"bottom\". Two cylinder axes report "
+            "pitch as axis_distance."
         ),
     },
     "measure_part": {
@@ -803,11 +762,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "new_part": {
         "prompt_note": (
-            "Returns the new doc_id and makes it current — follow with add_features. "
-            "Iterate on an existing part IN PLACE rather than bumping the name "
-            "(holster_v2, bracket-rev4): versions live in history (plm_timeline/"
-            "plm_rollback). A bumped name is a NEW document; its reply names the open "
-            "original as earlier_version. Use a new name only when the user wants a new file."
+            "Resumes an open part by name or unique file stem. Check duplicates and use the returned "
+            "doc_id for add_features. Edit the existing design in place. A version suffix creates a new "
+            "design. Only use fresh=True to force a separate numbered document."
         ),
     },
     "preflight_ops": {
@@ -818,10 +775,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "query_geometry": {
         "prompt_note": (
-            "Plain-word phrases work for faces AND edges; confirm a pick resolves before "
-            "referencing it. {of:'face',sid:'...'} is accepted only when the live SID "
-            "matches that kind; contradictory kinds and extra predicates are refused. "
-            "Narrow ambiguous matches with pick/near/count/index."
+            "Use query={\"of\":\"face\",\"side\":\"top\"} or {\"of\":\"edge\",\"parallel\":\"z\"}. Filter by surf, "
+            "narrow with near, pick, count or index. Check matches before editing. A live SID must match "
+            "the requested kind and cannot be combined with other predicates. Requery after edits."
         ),
     },
     "recover_parts": {
@@ -943,10 +899,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "save_part": {
         "prompt_note": (
-            "Native editable part/assembly only (.step+ ZIP); not ISO STEP. A drawing id "
-            "is refused: use export_part(fmt='draw+', doc_id=<drawing_id>, path=...) for "
-            "a standalone drawing, or save its open source part to embed drawings. For "
-            "external manufacturing also export_part(fmt='step', path='...step')."
+            "Omit path to save a bound native file in place. Check the returned path and warnings. The "
+            "extension becomes .step+. Never overwrite pending human edits. Save the source part to "
+            "embed its drawings or use export_part(fmt='draw+', doc_id=<drawing_id>, path=...) for a "
+            "standalone drawing. Use export_part for interchange. Resolve hidden features before "
+            "delivery."
         ),
     },
     "set_active_drawing_sheet": {
