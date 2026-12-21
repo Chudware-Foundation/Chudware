@@ -63,6 +63,7 @@ JSON CONTRACT  (interface_check return — consumed by layout_plan_tools; keep s
         "contact_plane": {
             "status": ...,
             "gap_mm": float|null,           # signed: + = gap, - = overlap along the shared normal
+            "face_distance_mm": float|null, # minimum finite-face distance when measured, not contact area
             "parallel_angle_deg": float|null,
             "a_feature": "...", "b_feature": "...",
             "reference_source": "explicit"|"mate:<id>", "fix": "...", "summary": "..."
@@ -126,7 +127,9 @@ V1_SCOPE_NOTE = (
     "axes more than 5 degrees apart. Unmatched holes outside the opposite bounding box "
     "remain listed without a warning. Check partial features with explicit measurements. "
     "Coaxiality/contact-plane use the cylindrical/planar faces the geometry kernel reports; "
-    "contact requires explicit faces or resolvable mate references, and otherwise is unverified. "
+    "contact needs explicit faces or a resolved flush mate (nonzero distances excluded). "
+    "Check contact_plane.status. Skip is unverified. Pass means aligned and within 1e-6 mm "
+    "on the finite faces, including possible edge or point contact, not proof of bearing area. "
     "Different bore diameters are not a positional error; nominal fastener clearance does not "
     "establish head, grommet, or recess fit. Spline/toroidal surfaces are out of scope. "
     "Pass-through assumes straight parallel bores, nominal diameter and an additional radial "
@@ -418,54 +421,74 @@ def _check_coaxiality(a_bosses, b_bores, b_bosses, a_bores, offset_tol, angle_to
                        else "no mating boss/shaft-in-bore features detected"}
 
 
-def _check_contact_plane(a_id, b_id, a_name, b_name, a_planes, b_planes,
-                         angle_tol, gap_tol, findings, reference=None):
-    """Compare named or mate-referenced planes; a heuristic cannot establish intent."""
+def _check_contact_plane(doc_id, a, b, angle_tol, gap_tol, findings, reference):
+    """A flush plane alone says nothing about the distance between its trimmed faces."""
+    from services.mcp import core_bridge as cb
+    from services.mcp.cad_eval_tools import _TOUCH_MM
+
     if reference is None:
-        return {"status": "skip", "gap_mm": None, "parallel_angle_deg": None,
-                "a_feature": None, "b_feature": None,
-                "summary": "contact faces unverified; supply contact_faces or a planar mate"}
-    a_planes, b_planes, source = [reference[0]], [reference[1]], reference[2]
-    best = None
-    for fa in a_planes:
-        na = _unit(_v(fa.get("normal", fa.get("axis", [0, 0, 1]))))
-        ca = _v(fa.get("centroid", [0, 0, 0]))
-        for fb in b_planes:
-            nb = _unit(_v(fb.get("normal", fb.get("axis", [0, 0, 1]))))
-            cb_c = _v(fb.get("centroid", [0, 0, 0]))
-            ang = _axis_angle_deg(na, nb)          # 0..90 (parallel planes)
-            # Explicit or mated references may have same-facing normals.
-            gap = _dot(_sub(cb_c, ca), na)          # signed gap along A's outward normal
-            lateral = _norm(_sub(_sub(cb_c, ca), (gap * na[0], gap * na[1], gap * na[2])))
-            score = abs(gap) + 0.1 * lateral
-            if best is None or score < best[0]:
-                best = (score, gap, ang, fa, fb, lateral)
-    if best is None:
-        return {"status": "skip", "gap_mm": None, "parallel_angle_deg": None,
-                "a_feature": None, "b_feature": None, "summary": "no opposed planar faces found"}
-    _, gap, ang, fa, fb, lateral = best
+        return {"status": "skip", "gap_mm": None, "face_distance_mm": None,
+                "parallel_angle_deg": None, "a_feature": None, "b_feature": None,
+                "summary": "contact unverified; supply contact_faces or a flush planar mate"}
+    fa, fb, source = reference
+    na, nb = (_unit(_v(f.get("normal") or f["axis"])) for f in (fa, fb))
+    gap = _dot(_sub(_v(fb["centroid"]), _v(fa["centroid"])), na)
+    ang = _axis_angle_deg(na, nb)
+    a_name, b_name = a["name"], b["name"]
     a_ref = f"{fa.get('side', 'face')} planar face ({fa.get('sid', 'unknown')})"
     b_ref = f"{fb.get('side', 'face')} planar face ({fb.get('sid', 'unknown')})"
-    ok = abs(gap) <= gap_tol and ang <= angle_tol
-    out = {"status": "pass" if ok else "fail", "gap_mm": round(gap, 4),
+    out = {"status": "fail", "gap_mm": round(gap, 4), "face_distance_mm": None,
            "parallel_angle_deg": round(ang, 4), "a_feature": a_ref, "b_feature": b_ref,
            "reference_source": source,
-           "summary": (f"contact gap {gap:+.3f} mm, {ang:.2f}° out of parallel")}
-    if not ok:
-        if abs(gap) > gap_tol and gap > 0:
-            fix = f"close the {gap:.3f} mm gap — bring {b_name} into contact with {a_name}"
-        elif abs(gap) > gap_tol:
-            fix = f"back off {abs(gap):.3f} mm interference — {b_name} overshoots the {a_name} face"
+           "summary": f"plane gap {gap:+.3f} mm, {ang:.2f}° out of parallel"}
+    error = abs(gap)
+    if abs(gap) > gap_tol:
+        fix = (f"close the {gap:.3f} mm gap — bring {b_name} into contact with {a_name}"
+               if gap > 0 else
+               f"back off {abs(gap):.3f} mm interference — {b_name} overshoots the {a_name} face")
+    elif ang > angle_tol:
+        fix = f"tilt {b_name} mating face {ang:.2f}° to seat flush against {a_name}"
+    else:
+        # Flat world SIDs, not local pick envelopes. eval_measure needs the live
+        # viewport ID even for pattern instances, unlike doc_query's row index.
+        refs = [{"of": "face", "body_id": body["body_id"], "sid": face.get("sid")}
+                for body, face in ((a, fa), (b, fb))]
+        measured = {}
+        if all(ref["body_id"] and ref["sid"] for ref in refs):
+            try:
+                measured = cb.call("eval_measure", {"doc_id": doc_id, "refs": refs})
+            except cb.CoreError:
+                pass  # Failed extrema or stale/ambiguous SIDs cannot establish contact.
+        distance = measured.get("distance") if isinstance(measured, dict) else None
+        parallel = measured.get("parallel_distance") if isinstance(measured, dict) else None
+        out["status"] = "skip"
+        error = None
+        if type(distance) not in (int, float) or not math.isfinite(distance) or distance < 0:
+            out["summary"] += "; finite face distance unavailable, contact unverified"
+            fix = "query the current world face SIDs and retry with contact_faces"
         else:
-            fix = f"tilt {b_name} mating face {ang:.2f}° to seat flush against {a_name}"
-        out["fix"] = fix
-        findings.append({
-            "severity": "fail", "component_a": a_id, "component_b": b_id,
-            "check": "contact_plane", "feature": a_ref, "error_mm": round(abs(gap), 4),
-            "detail": (f"contact faces of {a_name}/{b_name} not flush: gap {gap:+.3f} mm, "
-                       f"{ang:.2f}° out of parallel"),
-            "fix": fix,
-        })
+            out["face_distance_mm"] = distance
+            out["summary"] += f"; minimum face distance {distance:.6g} mm"
+            if distance <= _TOUCH_MM:
+                out["status"] = "pass"
+                return out
+            # Parallel planes with a longer bounded distance are separated in plan.
+            # A mate can align datums without requesting physical contact.
+            separated = (type(parallel) in (int, float) and math.isfinite(parallel)
+                         and parallel >= 0 and distance > parallel + _TOUCH_MM)
+            if source == "explicit" and (distance > gap_tol or separated):
+                out["status"] = "fail"
+                error = distance
+                fix = f"check the selected faces and align the footprints of {a_name} and {b_name}"
+            else:
+                fix = "confirm whether these planes are datums or require physical contact"
+    out["fix"] = fix
+    findings.append({
+        "severity": "fail" if out["status"] == "fail" else "warn",
+        "component_a": a["id"], "component_b": b["id"],
+        "check": "contact_plane", "feature": a_ref, "error_mm": error,
+        "detail": f"contact faces of {a_name}/{b_name}: {out['summary']}", "fix": fix,
+    })
     return out
 
 
@@ -610,12 +633,13 @@ def run_interface_check(
                            "summary": "interface_check needs >=2 components/bodies; nothing to compare.",
                            "scope_note": V1_SCOPE_NOTE})
 
-        # Map component id -> 1-based body_id (doc_query body selection) + metadata.
+        # doc_query uses a 1-based row. eval_measure uses the live viewport body ID.
         comp_meta = []
         for idx, b in enumerate(bodies):
             comp_meta.append({"id": b.get("component") or b.get("name") or f"b{idx+1}",
                               "name": b.get("name") or b.get("component") or f"b{idx+1}",
-                              "bbox": b.get("bbox"), "body_id": idx + 1})
+                              "bbox": b.get("bbox"), "body_id": b.get("body_id"),
+                              "query_body_id": b.get("query_body_id", idx + 1)})
         id_to_meta = {c["id"]: c for c in comp_meta}
         if contact_faces is not None:
             if (not isinstance(contact_faces, list) or len(contact_faces) != 2
@@ -708,24 +732,23 @@ def run_interface_check(
         planes_cache: dict[int, list] = {}
 
         def cylinders_for(meta):
-            bid = meta["body_id"]
+            bid = meta["query_body_id"]
             if bid not in cyl_cache:
                 cyl_cache[bid] = _interface_cylinders(_round_faces_for_body(cb, d, bid))
             return cyl_cache[bid]
 
         def planes_for(meta):
-            bid = meta["body_id"]
+            bid = meta["query_body_id"]
             if bid not in planes_cache:
                 planes_cache[bid] = _planar_faces_for_body(cb, d, bid)
             return planes_cache[bid]
 
         def contact_reference(a, b):
-            a_planes, b_planes = planes_for(a), planes_for(b)
             if contact_faces is not None:
                 refs = {r["component"]: r["sid"] for r in contact_faces}
                 if a["id"] in refs and b["id"] in refs:
-                    aa = [f for f in a_planes if f.get("sid") == refs[a["id"]]]
-                    bb = [f for f in b_planes if f.get("sid") == refs[b["id"]]]
+                    aa = [f for f in planes_for(a) if f.get("sid") == refs[a["id"]]]
+                    bb = [f for f in planes_for(b) if f.get("sid") == refs[b["id"]]]
                     if len(aa) != 1 or len(bb) != 1:
                         raise ValueError("contact_faces must identify one world planar face "
                                          "on each named component")
@@ -735,12 +758,18 @@ def run_interface_check(
                 if (not isinstance(mate, dict) or mate.get("suppressed")
                         or mate.get("type") not in ("coincident", "lock", "distance")):
                     continue
+                if mate["type"] == "distance":
+                    value = mate.get("value")
+                    if isinstance(value, dict):
+                        value = value.get("value")
+                    if value != 0:
+                        continue
                 refs = {r.get("component"): r for r in mate.get("refs", [])
                         if isinstance(r, dict)}
                 if a["id"] not in refs or b["id"] not in refs:
                     continue
-                aa = _mate_face_matches(refs[a["id"]], tree_components, {"face": a_planes})
-                bb = _mate_face_matches(refs[b["id"]], tree_components, {"face": b_planes})
+                aa = _mate_face_matches(refs[a["id"]], tree_components, {"face": planes_for(a)})
+                bb = _mate_face_matches(refs[b["id"]], tree_components, {"face": planes_for(b)})
                 if len(aa) == len(bb) == 1:
                     return aa[0], bb[0], "mate:" + str(mate.get("id", ""))
             return None
@@ -759,8 +788,7 @@ def run_interface_check(
                 a_bosses, b_bores, b_bosses, a_bores, coax_offset_tol_mm, coax_angle_tol_deg,
                 all_findings, a["id"], b["id"], a["name"], b["name"])
             checks["contact_plane"] = _check_contact_plane(
-                a["id"], b["id"], a["name"], b["name"],
-                planes_for(a), planes_for(b), plane_angle_tol_deg, plane_gap_tol_mm, all_findings,
+                d, a, b, plane_angle_tol_deg, plane_gap_tol_mm, all_findings,
                 contact_reference(a, b))
             # Fastener pass-through is through the bore stack.
             checks["fastener_passthrough"] = _check_fastener_passthrough(
@@ -833,8 +861,9 @@ def register_interface_check_tools(mcp: "FastMCP") -> None:
           * COAXIALITY — mating bore/shaft axes: perpendicular offset (mm) + angular tilt (deg).
             Automatic matches require roughly a half-turn of cylinder and axes within 5 degrees.
             Use explicit measurements for smaller arcs or larger tilts.
-          * CONTACT PLANE — explicit or mate-referenced faces: signed gap and parallelism.
-            Without resolvable references the contact check is skipped, not passed.
+          * CONTACT PLANE — signed gap, parallelism and finite-face distance. Name contact_faces
+            to require contact. Nonzero distance mates are excluded. Check contact_plane.status:
+            skip is unverified, pass permits edge or point contact and does not prove bearing area.
           * FASTENER PASS-THROUGH — evaluates nominal straight-shank clearance for matched,
             parallel bores with positional uncertainty; reports ISO 273 metric hole series.
 
