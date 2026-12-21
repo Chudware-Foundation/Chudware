@@ -39,6 +39,7 @@
 #include "anim.h"
 #include "widgets/kit.h"       // ui::kit::elide (active-project label capping)
 #include "settings_modal.h"    // SettingsRoute deep links (ConfigurationManager -> Settings General)
+#include "tour.h"               // guided-tour anchors + File > Guided tour
 
 #include <algorithm>
 #include <filesystem>      // Recent-files menu labels
@@ -686,6 +687,7 @@ struct FilMenuDrawer {
         }
         if (ImGui::MenuItem("Report a problem or AI content..."))
             ui::openExternalHttpUrl("https://chudware.com/contact/#ai-content");
+        if (ImGui::MenuItem("Guided tour")) ui::startStartupTour();
         if (ImGui::MenuItem("About Chudware")) st.showAbout = true;
         ImGui::Separator();
         // Repair/install runtime. A Store package is read-only and Windows repairs it.
@@ -840,6 +842,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   TbIcon::File, iconSz, iconGap);
             // Window-relative span for hit-testing (both Windows WndProc and Linux tick use relX).
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + fileW));
+            ui::tourAnchor("title.file", chipP0, ImVec2(cx + fileW, chipP0.y + chipH));
             if (res.clicked) ImGui::OpenPopup("##file_popup");
             if (shortLabels && res.hovered) ImGui::SetTooltip("File");
             cx += fileW + chipGap;
@@ -849,6 +852,8 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   moreW, chipH, false, chipRound, boldFont,
                                   TbIcon::Settings, iconSz, iconGap);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + moreW));
+            ui::tourAnchor("title.more", ImVec2(cx, barTopScreenY + chipVPad),
+                           ImVec2(cx + moreW, barTopScreenY + chipVPad + chipH));
             if (shortLabels && res.hovered) ImGui::SetTooltip("More");
             if (res.clicked) ImGui::OpenPopup("##toolbar_more");
             ImGui::SetNextWindowPos(ImVec2(cx, barTopScreenY + barH), ImGuiCond_Always);
@@ -888,6 +893,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   false, chipRound, boldFont,
                                   TbIcon::Search, iconSz, iconGap);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + searchW));
+            ui::tourAnchor("title.search", chipP0, ImVec2(cx + searchW, chipP0.y + chipH));
             if (res.clicked) st.showCommandSearch = true;
             cx += searchW + chipGap;
         }
@@ -911,6 +917,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   false, chipRound, boldFont,
                                   TbIcon::Settings, iconSz, iconGap);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + settingsW));
+            ui::tourAnchor("title.settings", chipP0, ImVec2(cx + settingsW, chipP0.y + chipH));
             if (res.clicked) st.openSettings = true;
             cx += settingsW + chipGap;
         }
@@ -936,6 +943,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   st.showWeb, chipRound, boldFont,
                                   TbIcon::Web, iconSz, iconGap);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + webW));
+            ui::tourAnchor("title.web", chipP0, ImVec2(cx + webW, chipP0.y + chipH));
             if (res.clicked) st.showWeb = !st.showWeb;
             cx += webW + chipGap;
         }
@@ -977,6 +985,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
             float ctrlW = 0.0f;
             auto res = drawActiveProjectControl(st, ctrlP0, chipH, boldFont, projectRoom, ctrlW);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + ctrlW));
+            ui::tourAnchor("title.project", ctrlP0, ImVec2(cx + ctrlW, ctrlP0.y + chipH));
             if (res.clicked) {
                 openProjectFolderAction(st);
             }
@@ -1071,6 +1080,8 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   pickerW, chipH, true, chipRound, boldFont,
                                   workspaceIcon, iconSz, iconGap);
             hitLayout.addSpan((int)(pickerX - winX), (int)(pickerX - winX + pickerW));
+            ui::tourAnchor("title.workspaces", ImVec2(pickerX, barTopScreenY + chipVPad),
+                           ImVec2(pickerX + pickerW, barTopScreenY + chipVPad + chipH));
             if (pickerW >= iconW + 2.0f * arrow) {
                 const float x = pickerX + pickerW - padX, y = barTopScreenY + barH * 0.5f;
                 ImGui::GetWindowDrawList()->AddTriangleFilled(
@@ -1107,6 +1118,8 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         float tx = winX + tabsStartRelX;  // current tab x, screen-absolute
+        ui::tourAnchor("title.workspaces", ImVec2(tx, barTopScreenY + tabVPad),
+                       ImVec2(tx + totalTabsW, barTopScreenY + tabVPad + tabH));
         bool drewPrevTab = false;         // gate the between-tab dividers
 
         for (int i = 0; i < kTabCount; ++i) {

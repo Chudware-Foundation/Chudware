@@ -61,6 +61,7 @@
 #include "scad_editor.h"
 #include "parts/parts_internal.h"
 #include "onboarding.h"
+#include "tour.h"
 #include "sim_manager.h"
 #include "sim_topology.h"
 #include "sketch_mode.h"
@@ -23671,6 +23672,9 @@ void ScenarioRunner::tick(AppState& st) {
     // ---------- first-run onboarding scenario (CHUDWARE_SHOT=onboarding) ----------
     runOnboarding(st);
 
+    // ---------- guided tour scenario (CHUDWARE_SHOT=startup_tour) ----------
+    runStartupTour(st);
+
     // ---------- Icon pipeline (CHUDWARE_SHOT=iconpipe) ----------
     runIconPipe(st);
 
@@ -23789,6 +23793,45 @@ void ScenarioRunner::runOnboarding(AppState& st) {
     obDone = true;
     std::printf("onboarding: scenario complete\n");
     std::fflush(stdout);
+}
+
+// Guided tour visual proof: every step is opened through the public seam (the tour never opens
+// by itself under CHUDWARE_SHOT) and captured once its spotlight has settled.
+void ScenarioRunner::runStartupTour(AppState& st) {
+    if (!stInit) {
+        stInit = true;
+        const char* mode = std::getenv("CHUDWARE_SHOT");
+        stWant = st.shot && mode && std::strcmp(mode, "startup_tour") == 0;
+        if (stWant) {
+            const char* repo = std::getenv("CHUDWARE_REPO");
+            stSavePath = std::string(repo ? repo : ".") + "/scratch/startup_tour_shots";
+            std::error_code ec;
+            std::filesystem::create_directories(stSavePath, ec);
+        }
+    }
+    if (!stWant || stDone) return;
+    // The tour picks each step's workspace, Model included; the generic shot pin would put a
+    // previous step's workspace back.
+    st.shotWorkspacePin = -1;
+    if (st.frame < 3 || !stCapture.empty()) return;
+    if (stSettle > 0) {
+        // Wait out the workspace switch and the spotlight glide, then capture.
+        if (--stSettle == 0) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "/startup_tour_%02d.png", stStep + 1);
+            stCapture = stSavePath + name;
+            ++stStep;
+        }
+        return;
+    }
+    if (stStep >= startupTourStepCount()) {
+        stDone = true;
+        std::printf("startup_tour: scenario complete\n");
+        std::fflush(stdout);
+        return;
+    }
+    startStartupTour(stStep);
+    stSettle = 40;
 }
 
 // Icon pipeline (CHUDWARE_SHOT=iconpipe). Recipe-driven clean-viewport icon generator: reads a
@@ -25210,6 +25253,19 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
         }
         swapScenarioFrame(st.win);
         return apDone ? FrameAction::Break : FrameAction::Continue;
+    }
+
+    // guided tour scenario: one capture per step to scratch/startup_tour_shots.
+    if (stWant) {
+        ++st.frame;
+        if (!stCapture.empty()) {
+            writeBackbufferPng(stCapture.c_str(), dw, dh, nullptr);
+            std::printf("startup_tour screenshot -> %s (%dx%d)\n", stCapture.c_str(), dw, dh);
+            std::fflush(stdout);
+            stCapture.clear();
+        }
+        swapScenarioFrame(st.win);
+        return stDone ? FrameAction::Break : FrameAction::Continue;
     }
 
     // onboarding scenario: the single setup page is captured to scratch/onboarding_shots and
