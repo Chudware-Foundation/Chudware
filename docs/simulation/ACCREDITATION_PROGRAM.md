@@ -39,6 +39,14 @@ measurement dataset. Expired, failed, invalidated, malformed, wrong-family, wron
 incompletely chained evidence is ignored. An unreadable registry yields S0 and cannot be
 silently overwritten.
 
+Benchmarks start a chain. Every dependency of a comparison must be a current passing
+benchmark for the same solver source, family and revisions. Every dependency of a field
+record must be a qualifying comparison for that scope. Losing one input invalidates the
+dependent claim, even if its other inputs still pass. An unrelated chain can still qualify.
+A repeated build of the same solver or an identical binary under another name does not
+establish independent agreement. Reviewers must also check for shared implementations
+and common inputs that could explain agreement.
+
 Internal evidence expires at the earlier of its registered expiry or any of these events:
 solver/model revision change, benchmark/reference change, material-model change, unit or mesh
 contract change, discovered benchmark defect, unexplained regression, or field-instrument
