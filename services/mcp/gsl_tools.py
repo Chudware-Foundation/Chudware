@@ -34,6 +34,7 @@ from services.mcp.cad_asm_tools import resolve_component_source, source_states
 from services.mcp.cad_tools import _doc, _dumps, _err
 from services.mcp.cad_eval_tools import compact_interference
 from services.mcp.fit_narration import _format_fit  # single home; loop.py shares it
+from services.mcp.import_roster import import_body_roster
 
 
 def _axis_order(faces: list) -> Optional[dict]:
@@ -279,39 +280,6 @@ def _feature_group_line(fg: dict) -> str:
 # `attributed_faces`, and `reattributed` the number of faces that changed hands.
 
 
-def _kept_import_bodies(names: list, keep, exclude) -> list:
-    """The SURVIVING bodies of an import feature as [(source_ordinal, name), ...].
-
-    Mirrors the compiler's sub-selection (core/doc/document.cpp import branch,
-    contracts/feature_params.md): entries are 1-based SOURCE ordinals or body-name strings
-    (a repeated name selects every match), `keep_bodies` restricts first and
-    `exclude_bodies` drops from whatever survived. Narrating the raw source roster instead
-    told the model about bodies the document does not have. An unresolvable entry is a
-    compile error, so a live doc can only carry resolvable ones — they are skipped here
-    rather than guessed at.
-    """
-    live = [True] * len(names)
-
-    def _apply(entries: list, on: bool) -> None:
-        for e in entries:
-            if isinstance(e, bool):
-                continue
-            if isinstance(e, int):
-                if 1 <= e <= len(names):
-                    live[e - 1] = on
-            elif isinstance(e, str):
-                for i, nm in enumerate(names):
-                    if nm == e:
-                        live[i] = on
-
-    if isinstance(keep, list) and keep:
-        live = [False] * len(names)
-        _apply(keep, True)
-    if isinstance(exclude, list):
-        _apply(exclude, False)
-    return [(i + 1, names[i]) for i in range(len(names)) if live[i]]
-
-
 # describe_part runs inside an Eval cell with a 120-300 s deadline. The face/edge queries are
 # single RPCs, but everything after them (clustering, attribution, adjacency bridging, the
 # per-feature placement narrative) is Python work that grows with face count. Past this budget
@@ -430,15 +398,12 @@ def _digest(doc_id: str) -> dict:
             keep_sel, drop_sel = params.get("keep_bodies"), params.get("exclude_bodies")
             filtered = isinstance(keep_sel, list) or isinstance(drop_sel, list)
             if isinstance(enames, list) and (len(enames) > 1 or filtered):
-                kept = _kept_import_bodies(enames, keep_sel, drop_sel)
-                entry["body_count"] = len(kept)
-                if len(kept) != len(enames):
-                    entry["filtered_from"] = len(enames)
-                entry["bodies"] = [
-                    {"ordinal": j + 1, "name": nm,
-                     "ref": fid if j == 0 else f"{fid}#{j}",
-                     **({"source_ordinal": src} if src != j + 1 else {})}
-                    for j, (src, nm) in enumerate(kept)]
+                kept = import_body_roster(fid, params)
+                if kept:
+                    entry["body_count"] = len(kept)
+                    if len(kept) != len(enames):
+                        entry["filtered_from"] = len(enames)
+                    entry["bodies"] = kept
         # The first solid owns fid, while the others own fid#1, fid#2, etc.
         # Count only the kept refs. No single face or offset locates the group.
         multi = entry.get("body_count", 0) > 1

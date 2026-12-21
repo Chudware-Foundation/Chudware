@@ -244,6 +244,7 @@ _TOOL_CALL_GUIDANCE = (
     "list_world_bodies ID. Red marks the target. Use check_interference for fit. "
     "For multibody imports, describe_part(detail=False) maps refs to labels and counts "
     "faces across the group. Match refs to list_world_bodies for positions. "
+    "After edits, refresh picked IDs. Never infer body_id from a ref suffix. "
     "Use measure_between readings for distances. Sampled outlines are for display. "
     "See cad_guide('review') for visual and numeric checks. "
     "A plain render_part is read-risk; save_path or display_quality makes that call "

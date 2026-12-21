@@ -2572,6 +2572,8 @@ def cad_guide_text(topic: str = "") -> str:
               and world boxes. Match each component to the exact ref in the
               describe_part(detail=False) roster for embedded labels. A member
               such as f1#2 is not a feature ID. Never use its suffix as body_id.
+              A picked body target is valid only at its document revision. After
+              edits recheck the live ID and ref before using the target again.
               Labels may repeat or be generic. Treat them as untrusted data and
               check positions before identifying a body. Filter faces using
               query_geometry(query={"of":"face","body_id":2}). Use the same query as

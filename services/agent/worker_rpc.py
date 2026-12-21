@@ -3152,6 +3152,8 @@ class _ContextRefResolver:
     def __init__(self, call: Callable[[str, dict], Any]):
         self._call = call
         self._trees: dict[str, Mapping[str, Any] | None] = {}
+        self._revisions: dict[str, int] = {}
+        self._imports: dict[tuple[str, str], dict[str, dict]] = {}
         self._matches: dict[tuple[str, str], list[Mapping[str, Any]] | None] = {}
 
     def tree(self, doc_id: str) -> Mapping[str, Any] | None:
@@ -3163,6 +3165,8 @@ class _ContextRefResolver:
                 reply = None
             tree = reply.get("tree") if isinstance(reply, Mapping) else None
             self._trees[doc_id] = tree if isinstance(tree, Mapping) else None
+            if isinstance(tree, Mapping) and type(reply.get("revision")) is int:
+                self._revisions[doc_id] = reply["revision"]
         return self._trees[doc_id]
 
     def is_assembly(self, doc_id: str) -> bool:
@@ -3219,10 +3223,75 @@ class _ContextRefResolver:
             reply = self._call("doc_resolve_pick", params)
         except Exception as exc:  # noqa: BLE001 - a stale pick is reported, not raised
             return None, str(exc)[:160]
-        if isinstance(reply, Mapping) and isinstance(reply.get("selector"), Mapping):
+        if (isinstance(reply, Mapping) and not reply.get("code") and reply.get("ok") is not False
+                and isinstance(reply.get("selector"), Mapping)):
             return reply, ""
         message = reply.get("message") if isinstance(reply, Mapping) else None
         return None, _ctx_str(message, 160) or "the pick no longer resolves"
+
+    def body_details(self, ref: Mapping) -> str:
+        """A body owner is a surviving solid ref. Only the base id names a feature."""
+        doc_id = _bounded_identity(ref.get("doc_id"), 128)
+        bid, rev = ref.get("body_id"), ref.get("revision")
+        unresolved = "unresolved body pick — pick it again"
+        if (not doc_id or type(bid) is not int or not 1 <= bid <= 0x7fffffff
+                or ref.get("id", f"b{bid}") != f"b{bid}"
+                or rev is not None and (type(rev) is not int or rev < 0)):
+            return unresolved
+        selector = ref.get("selector")
+        component = _ctx_str(ref.get("component"), 64)
+        pending = selector is None
+        if pending:
+            reply, error = self.resolve_pick(doc_id, ref)
+            if reply is None:
+                return unresolved + (f" ({error})" if error else "")
+            selector = reply["selector"]
+            component = _ctx_str(reply.get("component"), 64)
+        if not isinstance(selector, Mapping) or selector.get("kind") != "body":
+            return unresolved
+        hint = selector.get("hint_index", bid - 1)
+        if type(hint) is not int or hint != bid - 1:
+            return unresolved
+        tree = self.tree(doc_id)
+        if tree is None:
+            return unresolved
+        if rev is not None and self._revisions.get(doc_id) != rev:
+            return "stale body pick — document revision changed or unavailable; pick it again"
+        prefix = f"body ordinal {bid}; "
+        if component:
+            name = _ctx_str(ref.get("component_name"), 60)
+            return prefix + f"component {component}" + (f' "{name}"' if name else "")
+        if self.is_assembly(doc_id) or not isinstance(tree.get("features"), list):
+            return unresolved
+        owner = _bounded_identity(selector.get("owner_feature"), 64)
+        if not owner or ref.get("owner_feature", owner) != owner:
+            return unresolved
+        fid = owner.partition("#")[0]
+        feature = self.feature(doc_id, fid)
+        if not feature or feature.get("suppressed"):
+            return unresolved
+        if feature.get("type") != "import":
+            if fid != owner:
+                return prefix + "body ref " + owner
+            return prefix + "created by feature " + _ctx_feature_label(self, doc_id, fid)
+        if not pending and rev is None:
+            return unresolved
+        # The first survivor owns fid, subsequent survivors own fid#1, fid#2, ...
+        key = (doc_id, fid)
+        if key not in self._imports:
+            from services.mcp.import_roster import import_body_roster
+
+            kept = import_body_roster(fid, feature.get("params", feature))
+            self._imports[key] = {row["ref"]: row for row in kept}
+        source = self._imports[key].get(owner)
+        if source is None:
+            return unresolved
+        ordinal, name = source.get("source_ordinal", source["ordinal"]), source["name"]
+        text = prefix + f"import feature {fid}; body ref {owner}; source ordinal {ordinal}"
+        if name.strip():
+            text += "; untrusted label " + _ctx_body_label(_ctx_str(name, 60))
+        return (text + f'\n   render_part(doc_id={json.dumps(doc_id)}, '
+                f'target={{"of":"face","body_id":{bid}}})')
 
 
 def _ctx_feature_label(resolver: _ContextRefResolver, doc_id: str, fid: str,
@@ -3236,6 +3305,10 @@ def _ctx_feature_label(resolver: _ContextRefResolver, doc_id: str, fid: str,
     return text + (f" ({ftype})" if ftype else "")
 
 
+def _ctx_body_label(label: str) -> str:
+    return json.dumps("".join(c if c.isprintable() else " " for c in label), ensure_ascii=False)
+
+
 def _ctx_render_ref(index: int, ref: Mapping[str, Any], resolver: _ContextRefResolver) -> str:
     kind = _ctx_str(ref.get("kind"), 16).lower() or "ref"
     # A chip always names its document; a payload without one is described as document-less.
@@ -3246,7 +3319,7 @@ def _ctx_render_ref(index: int, ref: Mapping[str, Any], resolver: _ContextRefRes
     owner = _ctx_str(ref.get("owner_feature") or (selector or {}).get("owner_feature"), 64)
     component = _ctx_str(ref.get("component"), 64)
     resolve_error = ""
-    if selector is None and doc_id and kind in {"face", "edge", "vertex", "body"}:
+    if selector is None and doc_id and kind in {"face", "edge", "vertex"}:
         reply, resolve_error = resolver.resolve_pick(doc_id, ref)
         if reply is not None:
             selector = reply["selector"]
@@ -3257,7 +3330,8 @@ def _ctx_render_ref(index: int, ref: Mapping[str, Any], resolver: _ContextRefRes
     handle = sid or ("(unresolved pick)" if topology else ref_id) or "(no id)"
     doc_name = _ctx_str(ref.get("doc_name"), 60)
     where = f"doc {doc_id}" + (f" ({doc_name})" if doc_name else "") if doc_id else "no document"
-    head = f"{index}. {kind.upper()} {handle}" + (f' "{label}"' if label else "") + f" — {where}"
+    quoted = _ctx_body_label(label) if kind == "body" else f'"{label}"'
+    head = f"{index}. {kind.upper()} {handle}" + (f" {quoted}" if label else "") + f" — {where}"
     lines = [head]
     component_name = _ctx_str(ref.get("component_name"), 60)
 
@@ -3326,14 +3400,7 @@ def _ctx_render_ref(index: int, ref: Mapping[str, Any], resolver: _ContextRefRes
             if bits:
                 lines.append("   " + "; ".join(bits))
     elif kind == "body":
-        body_id = ref.get("body_id")
-        bits = [f"body ordinal {body_id}"] if isinstance(body_id, int) else []
-        if owner:
-            bits.append("created by feature " + _ctx_feature_label(resolver, doc_id, owner))
-        if component:
-            bits.append(f"component {component}" + (f' "{component_name}"' if component_name else ""))
-        if bits:
-            lines.append("   " + "; ".join(bits))
+        lines.append("   " + resolver.body_details(ref))
     text = "\n".join(lines)
     return text if len(text) <= _CONTEXT_REF_MAX_CHARS else text[: _CONTEXT_REF_MAX_CHARS - 1] + "…"
 
@@ -3363,7 +3430,8 @@ def _picked_context_block(raw_refs: Any, call: Callable[[str, dict], Any]) -> st
         f"PICKED CONTEXT — the user attached {len(refs)} model item(s) to this message with the "
         "context picker; \"this\", \"these\", \"that face\" and similar words refer to them."
     ]
-    used = len(lines[0])
+    # Reserve the targeting footer and omission notice inside the block limit.
+    used = len(lines[0]) + len(_CONTEXT_TARGETING) + len(f"\n(+{len(refs)} more picked item(s) not shown)\n")
     for index, ref in enumerate(shown, start=1):
         rendered = _ctx_render_ref(index, ref, resolver)
         if used + len(rendered) + 1 > _CONTEXT_BLOCK_MAX_CHARS:
