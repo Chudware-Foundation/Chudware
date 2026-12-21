@@ -2502,10 +2502,16 @@ def note_touched_doc(doc_id: Optional[str], *, row: Optional[dict] = None) -> No
     except OSError:
         pass
     scope = _touch_scope()
+    start = cb._engine_start_id()
     with _TOUCHED_LOCK:
         _TOUCHED_SEQUENCE += 1
         records = _TOUCHED_DOCS.setdefault(scope, {})
         prior = records.get(str(doc_id), {})
+        if start is not None and prior.get("start") not in (None, start):
+            # The id was issued again by a later engine run, to a different document: the
+            # earlier one's name, revisions and saved file are not this one's (a doc_not_found
+            # hint sent the agent to reopen another part's .step+).
+            prior = {}
         revisions = {}
         stale = False
         for key in ("revision", "metadata_revision"):
@@ -2517,6 +2523,7 @@ def note_touched_doc(doc_id: Optional[str], *, row: Optional[dict] = None) -> No
                 revisions[key] = current
         record = {
             "sequence": _TOUCHED_SEQUENCE,
+            "start": start if start is not None else prior.get("start"),
             "name": (prior.get("name") if stale else row.get("name")) or prior.get("name"),
             "path": (prior.get("path") if stale else row.get("path")) or prior.get("path"),
             **revisions,
