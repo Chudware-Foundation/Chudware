@@ -693,7 +693,7 @@ TEST_CASE("a tube keepout is a capsule around another bundle's centreline") {
 
     // The router goes over or around it and keeps the clearance to its surface.
     auto p = request();
-    p["keepouts"] = {tube};
+    p["keepouts"] = json::array({tube});
     p["min_bend_radius_mm"] = 1;
     p["grid_mm"] = 0.5;
     auto routed = harness_route(p, {});
