@@ -151,6 +151,7 @@ struct CamUI {
     bool savedStocksInflight = false;
     bool savedStocksLoaded = false;
     int savedStockIdx = -1;
+    bool scrollToEditor = false;       // shot-only: bring the opened editor into view
 };
 CamUI g;
 
@@ -1334,6 +1335,7 @@ void camDebugShowMachine(const std::string& id, const std::string& head) {
 }
 
 void camDebugShowEditor(const std::string& which) {
+    g.scrollToEditor = true;
     if (which == "tool" && !g.mirror.tools().empty()) {
         g.selKind = 6;
         g.selTool = 0;
@@ -2046,6 +2048,7 @@ void drawToolEditor(AppState& st) {
     loadToolBuffers(tool);
 
     fmSectionDivider("Cutter");
+    if (g.scrollToEditor) { ImGui::SetScrollHereY(0.0f); g.scrollToEditor = false; }
     ImGui::Text("T%d  %s", tool.number, tool.name.c_str());
     if (g.activeTool == tool.number) {
         ImGui::SameLine();
@@ -2361,6 +2364,7 @@ void drawStockEditor(AppState& st) {
     g.showStock = true;   // the stock box draws against the part while it is being edited
 
     fmSectionDivider("Stock");
+    if (g.scrollToEditor) { ImGui::SetScrollHereY(0.0f); g.scrollToEditor = false; }
     ImGui::TextDisabled("%s  |  mm, part coordinates", s.name.c_str());
     const char* kinds[] = {"Part + allowance", "Fixed box (blank)", "Cylinder (bar)"};
     ImGui::SetNextItemWidth(-FLT_MIN);
