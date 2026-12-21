@@ -130,3 +130,21 @@ def test_solid_palette_keeps_hidden_ids_in_order_and_rejects_partial_assembly():
     mesh["body_components"] = {3: "k1"}
     with pytest.raises(ValueError, match="ownership"):
         cc._color_components(img, hits, mesh)
+
+
+def test_component_key_lifts_dark_finishes_and_prioritizes_reused_hues():
+    # Two faces of k1 are visible. The small face represents the inside of a bore.
+    mesh = {"body_components": {i: f"k{i}" for i in range(1, 14)},
+            "faces": [{"body": b} for b in (*range(1, 14), 1)]}
+    faces = np.repeat(np.arange(13)[None, :], 14, axis=1).repeat(16, axis=0)
+    faces[3:10, 3:10] = 13
+    img = np.full((*faces.shape, 3), 152.0)
+    img[faces == 12] = 8
+    img[0, 0] = 76
+    masks = []
+    legend = cc._color_components(img, faces, mesh, masks)
+    assert "slate = k1," in legend and "slate = k13" in legend and "repeat" in legend
+    np.testing.assert_array_equal(img[0, -1], img[1, 0])
+    np.testing.assert_array_equal(img[0, 0] * 2, img[1, 0])
+    assert {key for key, _ in masks[:2]} == {"k1", "k13"}
+    np.testing.assert_array_equal(dict(masks)["k1"], faces == 0)

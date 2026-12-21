@@ -343,6 +343,80 @@ TEST_CASE("doc_render_view: parametric azimuth/elevation maps to the named-view 
     CHECK(is_png(read_bytes(pd)));
 }
 
+TEST_CASE("doc_render_view: supersampled ortho retains the frame and averages four RGB samples") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    const auto path = tmp_png("supersample");
+    const int w = 173, h = 129;
+    json view{{"name", ""}, {"dir", {1, 2, 3}}, {"width", w}, {"height", h}};
+    auto render = [&](const json& spec) {
+        const auto reply = doc_render_view(id, path, spec, false, json::array({79, 83, 89}));
+        REQUIRE_MESSAGE(reply.value("ok", false), reply.dump());
+        return reply;
+    };
+    const auto original = render(view);
+    const auto baseline = read_bytes(path);
+    json large = view;
+    large["width"] = 2 * w;
+    large["height"] = 2 * h;
+    render(large);
+    const auto src = decode_png(path);
+    REQUIRE(src.ok());
+    REQUIRE(src.w == 2 * w);
+    REQUIRE(src.h == 2 * h);
+
+    view["supersample"] = true;
+    const auto aa = render(view);
+    CHECK(aa.at("frame") == original.at("frame"));
+    CHECK(read_bytes(path) != baseline);
+    const auto dst = decode_png(path);
+    REQUIRE(dst.ok());
+    REQUIRE(dst.w == w);
+    REQUIRE(dst.h == h);
+    auto expected = dst.px;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            for (int c = 0; c < 3; ++c) {
+                const int i = 3 * (2 * y * src.w + 2 * x) + c;
+                const int j = i + 3 * src.w;
+                expected[3 * (y * w + x) + c] = static_cast<unsigned char>(
+                    (src.px[i] + src.px[i + 3] + src.px[j] + src.px[j + 3] + 2) / 4);
+            }
+    CHECK(dst.px == expected);
+    view["supersample"] = false;
+    CHECK(render(view) == original);
+    CHECK(read_bytes(path) == baseline);
+    REQUIRE(doc_close(id));
+}
+
+TEST_CASE("doc_render_view: supersampling leaves other render modes and large images unchanged") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    const auto path = tmp_png("single_sample");
+    auto unchanged = [&](const json& extra, bool annotate = false) {
+        json view{{"name", ""}, {"dir", {1, 2, 3}}, {"width", 192}, {"height", 144}};
+        view.update(extra);
+        const auto before = doc_render_view(id, path, view, annotate);
+        REQUIRE_MESSAGE(before.value("ok", false), before.dump());
+        const auto pixels = read_bytes(path);
+        view["supersample"] = true;
+        CHECK(doc_render_view(id, path, view, annotate) == before);
+        CHECK(read_bytes(path) == pixels);
+    };
+    unchanged(json::object(), true);
+    unchanged({{"name", "ISO"}});
+    unchanged({{"width", 1025}});
+    unchanged({{"height", 1025}});
+    unchanged({{"width", 4294967424ULL}});  // would narrow to 128 on a 32-bit int
+    unchanged({{"focus", {{"center", {0, 0, 0}}, {"radius", 20}}}});
+    unchanged({{"section", {{"point", {0, 0, 0}}, {"normal", {0, 1, 0}}}}});
+    unchanged({{"thickness", {{"min_wall_mm", 2}, {"resolution", 2}}}});
+    unchanged({{"camera", {{"position", {0, -50, 0}}, {"target", {0, 0, 0}},
+                            {"up", {0, 0, 1}}, {"vertical_fov_deg", 70},
+                            {"near", 0.1}, {"far", 200}}}});
+    REQUIRE(doc_close(id));
+}
+
 TEST_CASE("doc_render_view focus: frame echo is orthonormal and reports default viewport") {
     const std::string id = make_box_doc();
     json result = chudware::doc::doc_render_view(id, tmp_png("frame"), "iso");

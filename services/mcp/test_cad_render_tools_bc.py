@@ -458,8 +458,8 @@ def test_fractional_dimensions_match_across_plain_annotated_and_section_views(bl
         plates = []
         layout = cc._scale_bar_layout
 
-        def record(draw, font, frame, size, w, h):
-            result = layout(draw, font, frame, size, w, h)
+        def record(draw, font, frame, size, w, h, **kwargs):
+            result = layout(draw, font, frame, size, w, h, **kwargs)
             plates.append(result["dims"][2])
             return result
 
@@ -723,3 +723,100 @@ def test_display_body_filter_fails_closed_and_can_select_hidden_geometry(assembl
     reply = preview([1])
     assert reply["ok"] and reply["body_ids"] == [1]
     assert reply["frame"]["center"][0] == pytest.approx(0, abs=1e-5)
+
+
+def test_component_tags_land_on_visible_faces_and_skip_face_queries(assembly_pair, monkeypatch):
+    import numpy as np
+
+    doc, ids, tools = assembly_pair
+    original = cc._color_components
+    masks = {}
+    annotations = []
+    annotate = render._annotate_render
+
+    def color(arr, faces, mesh, label_masks=None):
+        result = original(arr, faces, mesh, label_masks)
+        masks.update(label_masks or [])
+        return result
+
+    def record(*args, **kwargs):
+        path, info = annotate(*args, **kwargs)
+        annotations.append(info)
+        return path, info
+
+    def fail(*args):
+        pytest.fail("Visible component IDs and assembly depth need no face catalogue")
+
+    monkeypatch.setattr(cc, "_doc_topo_maps", fail)
+    monkeypatch.setattr(cc, "_feature_roster", fail)
+    monkeypatch.setattr(cc, "_color_components", color)
+    monkeypatch.setattr(render, "_annotate_render", record)
+    draw = tools["render_part"]
+    _, text = draw(doc_id=doc, component_colors=True)
+    assert "assembly" in text and "fully occluded" not in text
+    tags = annotations[-1]["component_tags"]
+    assert {t["id"] for t in tags} == set(ids)
+    for tag in tags:
+        x, y = tag["anchor"]
+        assert np.all(masks[tag["id"]][y - 3:y + 4, x - 3:x + 4])
+    draw(doc_id=doc, component_colors=True, annotate=False)
+    assert not annotations[-1].get("component_tags")
+    draw(doc_id=doc, section="front", depth="color")
+
+
+def test_wide_section_depth_stacks_aligned_panels_and_preserves_explicit_view(block, monkeypatch):
+    from PIL import Image
+    import numpy as np
+
+    doc, _ = block
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    frames = []
+    original = cc._mesh_depth_buffer
+
+    def record(mesh, frame):
+        frames.append(frame)
+        return original(mesh, frame)
+
+    monkeypatch.setattr(cc, "_mesh_depth_buffer", record)
+    image, text = run(doc_id=doc, section="front", depth="color", annotate=False)
+    frame = frames[-1]
+    np.testing.assert_allclose(frame["d"], frame["section"]["normal"])
+    assert "Bottom shows perpendicular depth" in text
+    with Image.open(image.path) as pair:
+        w, h = frame["W"], frame["H"]
+        assert pair.size == (w, 2 * h + 36)
+        assert w > 512 and pair.width * pair.height <= 1024 * 436
+        pixels = np.array(pair)
+        # The shaded section adds a one-pixel contour outside the filled cap.
+        cap = (pixels[h:2 * h] != 0).any(axis=2)
+        shaded = (pixels[:h] != 245).any(axis=2)
+        assert cap.any() and shaded[cap].all()
+        for axis in (0, 1):
+            silhouette = np.flatnonzero(shaded.any(axis=axis))
+            filled = np.flatnonzero(cap.any(axis=axis))
+            assert np.max(np.abs(silhouette[[0, -1]] - filled[[0, -1]])) <= 1
+    _, text = run(doc_id=doc, section="front", view="iso", depth="gray", annotate=False)
+    assert not np.allclose(frames[-1]["d"], frame["section"]["normal"])
+    assert "white to dark gray" in text
+
+
+def test_plain_preview_alone_requests_supersampling(block, monkeypatch):
+    doc, _ = block
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    views = []
+    original = cc._render_rpc
+
+    def record(method, params):
+        if method == "doc_render_view":
+            views.append(params["view"])
+        return original(method, params)
+
+    monkeypatch.setattr(cc, "_render_rpc", record)
+    draw = tools.tools["render_part"]
+    for options in ({}, {"annotate": True}, {"depth": "color", "annotate": False},
+                    {"section": "front", "annotate": False}):
+        draw(doc_id=doc, **options)
+    assert [v.get("supersample", False) for v in views] == [True, False, False, False]
