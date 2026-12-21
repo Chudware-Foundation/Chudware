@@ -156,10 +156,11 @@ hashes every file.
 Store tags need all three. Keep the same product and identity for updates. Chudware's Store ID is `9P8G3S42SP5W`.
 
 For a Store build, push a tag such as `v0.3.2-store.1` from a reviewed
-commit containing the Store workflow. This builds version `0.3.2` with the normal
-Windows tests and its own signed payload. It skips standalone installers, the browser
-image and GitHub publication. It builds on GitHub's `windows-2025` machines without
-LTO, then `store-check.yml` installs a signed copy on another clean machine, starts
+commit containing the Store workflow. This builds version `0.3.2` with its
+own signed payload. It runs no tests: start the Windows gate on the tag by hand
+(`gh workflow run windows-gate.yml --ref <tag>`) unless that commit has already passed. It skips standalone installers, the browser
+image and GitHub publication. It builds with LTO on the same machine as a normal
+release, then `store-check.yml` installs a signed copy on a clean hosted machine, starts
 it, uninstalls it and runs the Windows App Certification Kit. The `store-check-report`
 artifact holds the results; run the workflow by hand to check an earlier run's package.
 The suffix numbers attempts before submission.

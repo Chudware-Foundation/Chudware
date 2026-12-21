@@ -50,6 +50,17 @@ jobs:
     runs-on: ${{ fromJSON(format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
     timeout-minutes: 15
     steps:
+      - name: Find the Windows SDK tools the Store package needs
+        # The last step of a Store build uses them (services/installer/build_msix.py).
+        shell: pwsh
+        run: |
+          foreach ($name in 'makeappx.exe', 'makepri.exe') {
+            $tool = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.0.*\x64\$name" -ErrorAction SilentlyContinue |
+              Select-Object -Last 1
+            if (-not $tool) { throw "$name is missing: install the Windows SDK on this machine" }
+            Write-Output $tool.FullName
+          }
+
       - name: Report the machine and its compiler cache
         shell: pwsh
         run: |
