@@ -15,6 +15,12 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "in a chat turn. Call it before you touch docs you did not create."
         ),
     },
+    "set_project": {
+        "prompt_note": (
+            "Sets this session's project folder when workspace_status shows the "
+            "wrong project_dir; kept across reload_server, never moves another session's."
+        ),
+    },
     "workspace_doc_events": {
         "prompt_note": (
             "Incremental per-doc event stream — pass the count of events you "
