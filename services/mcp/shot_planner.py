@@ -420,6 +420,9 @@ def _join_topology(doc_id: str, metrics: dict, *, topo=None) -> None:
             row["topo"] = t
             row["ordinal"] = (t - 1) if t is not None else None
             row["sid"] = m.get("sid")
+            if m.get("component"):
+                row["component"] = m["component"]
+                row["component_topo"] = m.get("topo")
             for key in ("surf", "side", "axis", "radius", "concavity"):
                 if m.get(key) is not None:
                     row[key] = m.get(key)
@@ -589,7 +592,7 @@ def _section_key(section) -> Optional[tuple]:
             round(_dot(n, section["point"]), 3))
 
 
-def _symmetry(metrics: dict, target_faces=None) -> tuple:
+def _symmetry(metrics: dict, target_faces=None, *, check_mirrors: bool = True) -> tuple:
     """Recover only supported symmetries from face geometry, never from camera scores.
 
     Coaxial revolved surfaces and perpendicular end planes describe a body of revolution.
@@ -599,12 +602,12 @@ def _symmetry(metrics: dict, target_faces=None) -> tuple:
     import numpy as np  # noqa: PLC0415
     d = _uf._dense(metrics)
     ids = list(target_faces) if target_faces else list(range(d["F"]))
+    curved = [j for j in ids if d["revolved"][j]]
     axes = []
     for fi in ids:
         a = _unit(d["axis"][fi])
         if a is None or any(abs(_dot(a, old)) > 0.99 for old in axes):
             continue
-        curved = [j for j in ids if d["revolved"][j]]
         if not curved or any(abs(_dot(a, d["axis"][j])) < 0.99 for j in curved):
             continue
         center = d["centroid"][curved[0]]
@@ -619,11 +622,14 @@ def _symmetry(metrics: dict, target_faces=None) -> tuple:
                 supported = False
             # The centroid of a complete revolution lies on its axis.
             supported &= float(np.linalg.norm(radial)) < scale * 0.015
+            if not supported:
+                break
         if supported:
             axes.append(a)
     mirrors = []
-    if len(ids) >= 2:
+    if check_mirrors and len(ids) >= 2:
         P, N = d["centroid"][ids], d["normal"][ids]
+        surf, area = d["surf"][ids], d["area"][ids]
         center = (P.min(axis=0) + P.max(axis=0)) * 0.5
         tol = max(d["diag"] * 0.005, 1e-5)
         for axis in np.eye(3):
@@ -631,12 +637,12 @@ def _symmetry(metrics: dict, target_faces=None) -> tuple:
             normals = N - 2 * (N @ axis)[:, None] * axis
             supported = True
             for q, j in enumerate(ids):
-                matched = [r for r, f in enumerate(ids)
-                           if d["surf"][f] == d["surf"][j] and
-                           abs(d["area"][f] - d["area"][j]) <= max(d["area"][j] * 0.02, 1e-6)
-                           and np.linalg.norm(P[r] - reflected[q]) <= tol and
-                           (d["revolved"][j] or np.linalg.norm(N[r] - normals[q]) < 0.05)]
-                if not matched:
+                # Filter one row at a time, then stop at the first exact match.
+                candidates = np.flatnonzero((surf == surf[q]) &
+                                             (np.abs(area - area[q]) <= max(area[q] * 0.02, 1e-6)))
+                if not any(np.linalg.norm(P[r] - reflected[q]) <= tol and
+                           (d["revolved"][j] or np.linalg.norm(N[r] - normals[q]) < 0.05)
+                           for r in candidates):
                     supported = False
                     break
             if supported:
@@ -666,11 +672,7 @@ def greedy_select(metrics: dict, score_set: Callable, k: int = 4, *,
     target = np.asarray(list(target_faces or ()), dtype=np.int64)
     target = target[(target >= 0) & (target < dense["F"])]
     pixels = dense["vis_front"][:, target] if target.size else dense["vis_front"]
-    symmetry_axes, mirror_planes = _symmetry(metrics, target.tolist())
-    if target.size:
-        whole_axes, _ = _symmetry(metrics)
-        symmetry_axes += [a for a in whole_axes
-                          if all(abs(_dot(a, b)) < 0.99 for b in symmetry_axes)]
+    symmetry_axes = mirror_planes = None
     tiers = (list(eligibility_tiers) if eligibility_tiers is not None else
              [0 if eligible is None or eligible[i] else 1 for i in range(len(views))])
 
@@ -727,6 +729,14 @@ def greedy_select(metrics: dict, score_set: Callable, k: int = 4, *,
             chosen.append(i)
             cur = u
     while len(chosen) < max(int(k), 1):
+        # The first camera has no earlier shot to duplicate. A single view
+        # or a set already filled by its pins never needs a symmetry search.
+        if chosen and symmetry_axes is None:
+            symmetry_axes, mirror_planes = _symmetry(metrics, target.tolist())
+            if target.size:
+                whole_axes, _ = _symmetry(metrics, check_mirrors=False)
+                symmetry_axes += [a for a in whole_axes
+                                  if all(abs(_dot(a, b)) < 0.99 for b in symmetry_axes)]
         best = None
         taken = set(chosen)
         already_blank = uninformative is not None and any(uninformative[j] for j in chosen)
@@ -1161,10 +1171,11 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
     if tgt and not internal and roles["target"] and sections:
         seen = max((_uf.target_visible_fraction(metrics, v, roles) or 0.0)
                    for v in range(len(cands)))
-        whole_axes, _ = _symmetry(metrics)
+        whole_axes = []
+        if all(m.get("surf") == "plane" for m in matches):
+            whole_axes, _ = _symmetry(metrics, check_mirrors=False)
         planar_cap = bool(whole_axes) and all(
-            m.get("surf") == "plane" and any(
-                abs(_dot(_unit(m.get("normal")) or (0, 0, 0), a)) > 0.99
+            any(abs(_dot(_unit(m.get("normal")) or (0, 0, 0), a)) > 0.99
                 for a in whole_axes) for m in matches)
         if seen < _SEE_ENOUGH or planar_cap:
             extra = section_candidates(part_bb, tgt["bbox"], normals, target_points=pts)

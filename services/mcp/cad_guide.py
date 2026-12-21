@@ -2589,6 +2589,9 @@ def cad_guide_text(topic: str = "") -> str:
             inspect a component with render_part(target="k2"). Component targets reveal
             just the named hidden components. General queries and highlights use the
             full assembly. Hiding does not affect physical checks.
+            Touching faces can share a short face ID even when their normals oppose.
+            Inspect both sides with separate component targets, then use
+            interface_check to confirm the contact.
             Check proportions, missing features, floating parts and access. Reuse this view
             until geometry or placement changes. If images are unavailable, use
             describe_scene and measurements and state what remains unseen.

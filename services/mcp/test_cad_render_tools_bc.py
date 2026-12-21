@@ -636,6 +636,80 @@ def assembly_pair(block, tmp_path):
         cc.cb.call("doc_close", {"doc_id": doc})
 
 
+@pytest.mark.parametrize("view,hide_first", [(None, False), ("front", True)])
+def test_component_detail_reads_only_requested_faces(assembly_pair, monkeypatch, view, hide_first):
+    doc, ids, tools = assembly_pair
+    if hide_first:
+        cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            {"op": "asm_edit_component", "id": ids[0], "hidden": True}]})
+    queries = []
+    call = cc.cb.call
+
+    def spy(method, params):
+        if method == "doc_query" and params["doc_id"] == doc:
+            queries.append(params["query"])
+        return call(method, params)
+
+    monkeypatch.setattr(cc.cb, "call", spy)
+    image, caption = tools["render_part"](doc_id=doc, target=ids[1], view=view)
+    assert image.path and "6 subshapes" in caption and "80 x 40 x 20 mm" in caption
+    assert "target subshapes visible" in caption
+    assert queries == [{"of": "face", "body_id": 2}]
+    assert cc._FOCUSED_TOPO.get() is None
+    topo = cc._doc_topo_maps(doc)
+    assert len(topo["face"]) == 12 and len(topo["edge"]) == 24
+    assert queries[1:] == [{"of": "face"}, {"of": "edge"}]
+
+
+def test_component_detail_requires_complete_mesh_and_no_other_roles(monkeypatch):
+    mesh = {"body_components": {3: "k1", 101: "k1#1"},
+            "faces": [{"body": 3, "face_id": 1}, {"body": 101, "face_id": 1}]}
+    face = {"kind": "face", "component": "k1#1", "body": 2, "topo": 1, "sid": "F001122"}
+    topo = cc._component_face_map(mesh, "k1#1", [face])
+    assert topo["face_sid"] == {"F001122": 2}
+    assert cc._component_face_map(mesh, "k1", [face]) is None
+    assert cc._component_face_map(mesh, "k1#1", [dict(face, topo=2)]) is None
+    assert cc._component_face_map(mesh, "k1#1", [face, face]) is None
+    resolved = {"kind": "component", "label": "k1#1", "matches": [face]}
+    for tree in ({"mates": [{}]}, {"studies": [{}]}):
+        monkeypatch.setattr(cc.cb, "call", lambda *_: {"tree": tree})
+        with render._closeup_topology("d", resolved, None):
+            assert cc._FOCUSED_TOPO.get() is None
+
+
+def test_touching_components_keep_their_own_faces_even_with_shared_sid(assembly_pair):
+    import numpy as np
+
+    doc, ids, _ = assembly_pair
+    # The two horizontal faces at the contact have the same centroid and short SID.
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[1],
+         "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 20, 0, 0, 0, 1]}]})
+    topo = cc._doc_topo_maps(doc)
+    mesh = cc._doc_mesh(doc)
+    contacts = [m for m in topo["face"] if abs(m["normal"][2]) == 1
+                and (m["normal"][2] > 0) == (m["component"] == ids[0])]
+    assert len(contacts) == 2 and contacts[0]["sid"] == contacts[1]["sid"]
+    for m in contacts:
+        rows = cc.cb.call("doc_query", {"doc_id": doc, "query": {
+            "of": "face", "body_id": m["body"]}})["matches"]
+        sel = next(row for row in rows if row["topo"] == m["topo"])
+        index = topo["face"].index(m)
+        assert render._planning_roles(doc, [sel])["target"] == [index]
+        expected = cc._mesh_topo_index(mesh)[0][index + 1]
+        tris = cc._target_mesh_tris(mesh, doc, [sel])
+        assert tris.any() and np.all(mesh["tri_face"][tris] == expected)
+        resolved = {"kind": "component", "label": m["component"], "matches": rows}
+        with render._closeup_topology(doc, resolved, "f1"):
+            assert cc._FOCUSED_TOPO.get() is None
+        with pytest.raises(RuntimeError, match="interrupt"):
+            with render._closeup_topology(doc, resolved, None):
+                assert cc._FOCUSED_TOPO.get() is not None
+                assert np.array_equal(cc._target_mesh_tris(mesh, doc, [sel]), tris)
+                raise RuntimeError("interrupt")
+        assert cc._doc_topo_maps(doc) is topo
+
+
 def test_hidden_components_are_absent_from_images_depth_and_planning(assembly_pair):
     from pathlib import Path
 

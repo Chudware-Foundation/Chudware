@@ -6670,6 +6670,24 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
     return out_png, frame, r
 
 
+def _matched_topo(topo: dict, kind: str, match: dict) -> Optional[int]:
+    """A component pick is more specific than its short SID.
+
+    Two faces at a contact can share a SID despite opposite normals. Use the
+    fast SID lookup for ordinary picks, then disambiguate within the placed part.
+    """
+    sid = str(match.get("sid") or "")
+    t = topo[kind + "_sid"].get(sid)
+    component, local = match.get("component"), match.get("topo")
+    if t is None or not component or local is None:
+        return t
+    rows = topo[kind]
+    if rows[t - 1].get("component") == component and rows[t - 1].get("topo") == local:
+        return t
+    return next((i for i, m in enumerate(rows, 1) if m.get("sid") == sid
+                 and m.get("component") == component and m.get("topo") == local), None)
+
+
 def _target_mesh_tris(mesh: Optional[dict], doc_id: str, matches: list):
     """Boolean array over `mesh["idx"]` rows marking the triangles the target owns.
 
@@ -6683,8 +6701,7 @@ def _target_mesh_tris(mesh: Optional[dict], doc_id: str, matches: list):
     except Exception:  # noqa: BLE001
         return None
     topo = _doc_topo_maps(doc_id)
-    want = {topo["face_sid"][str(m.get("sid"))] for m in (matches or [])
-            if str(m.get("sid") or "") in topo["face_sid"]}
+    want = {t for m in (matches or []) if (t := _matched_topo(topo, "face", m)) is not None}
     if not want:
         return None
     face_by_topo, _e = _mesh_topo_index(mesh)
@@ -7629,14 +7646,57 @@ def _caption_band(im, lines, left=8):
 _TOPO_CACHE: dict = {}            # doc_id -> (aicm_handle, _doc_topo_maps result)
 
 
+# Only the single-component camera and its overlay can use an incomplete roster.
+# Keep it out of the shared revision cache and out of other in-flight tool calls.
+_FOCUSED_TOPO: ContextVar[Optional[tuple]] = ContextVar("focused_topology", default=None)
+
+
+def _component_face_map(mesh: dict, component: str, matches: list) -> Optional[dict]:
+    """Join a complete component query to the visible mesh without reading every other part.
+
+    Hidden components and patterns can leave gaps in world IDs. Match the component
+    key first, then its local TopExp index, retaining scene-wide offsets.
+    """
+    ids = [bid for bid, key in mesh["body_components"].items() if key == component]
+    if len(ids) != 1 or not matches:
+        return None
+    rows = {m.get("topo"): m for m in matches
+            if m.get("component") == component and m.get("kind") == "face" and m.get("sid")}
+    if len(rows) != len(matches) or len({m["sid"] for m in matches}) != len(matches):
+        return None
+    faces = mesh["faces"]
+    by_topo, _ = _mesh_topo_index(mesh)
+    if len(by_topo) != len(faces) or max(by_topo, default=0) != len(faces):
+        return None
+    # The planner scores all triangles but needs selectable names only for the
+    # target. Other faces keep their real mesh normals, occlusion and adjacency.
+    roster = [{}] * len(faces)
+    sids = {}
+    for t, i in by_topo.items():
+        face = faces[i]
+        if face["body"] == ids[0]:
+            m = rows.get(face["face_id"])
+            if m is None:
+                return None
+            roster[t - 1] = m
+            sids[m["sid"]] = t
+    if len(sids) != len(matches):
+        return None
+    return {"face": roster, "edge": [], "face_sid": sids, "edge_sid": {}}
+
+
 def _doc_topo_maps(doc_id: str) -> dict:
     """{"face": [match,...], "edge": [match,...]} in doc_query enumeration order, so index i
     is topo id i+1 — the id the whole document is addressed by. On a multi-body doc that is
     NOT the AICM per-body face_id/edge_id; _mesh_topo_index does that join. Also gives
     sid -> topo lookups. Cached per revision the way _doc_mesh is (the tessellation handle
     carries it): one planner grid asks for these maps once per tile, and the doc_query pair
-    costs ~40 ms on a dense part. Callers must treat the result as read-only."""
+    costs ~40 ms on a dense part. A single component detail may have only that
+    component's face records. Callers must treat the result as read-only."""
     handle, _ = _activate_tess(doc_id)   # "" = no revision to key on: never serve a stale map
+    focused = _FOCUSED_TOPO.get()
+    if focused and focused[:2] == (doc_id, handle):
+        return focused[2]
     selection = _render_selection(doc_id)
     if selection and handle:
         handle = (handle, selection["ids"])
@@ -8059,11 +8119,10 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         def _topos_for(matches: list) -> tuple:
             ftop, etop = set(), set()
             for m in matches or []:
-                sid = str(m.get("sid") or "")
-                if sid in topo["face_sid"]:
-                    ftop.add(topo["face_sid"][sid])
-                elif sid in topo["edge_sid"]:
-                    etop.add(topo["edge_sid"][sid])
+                if (t := _matched_topo(topo, "face", m)) is not None:
+                    ftop.add(t)
+                elif (t := _matched_topo(topo, "edge", m)) is not None:
+                    etop.add(t)
             return ftop, etop
 
         # Exact visible masks; an explicit x-ray uses a second target-only depth pass
@@ -8107,8 +8166,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                     else:
                         rec["hidden_sids"].append(sid)
                     per_target.append({"sid": sid, "mask": mask if mask.any() else None,
-                                       "edge_idx": eidx, "rgb": rgb,
-                                       "label": sid})
+                                       "face_topo": next(iter(ftop), None),
+                                       "edge_idx": eidx, "rgb": rgb, "label": sid})
                 emphasis_mask = target_any
                 xray = bool(emphasis.get("xray")) and not frame.get("section")
                 # In x-ray mode draw the occluding shell as a pale, desaturated
@@ -8275,8 +8334,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         # per sid ("Fc51694", "F3bae34") only says something in per_face mode, where each
         # colour needs its key.
         for t in emp_draw:
-            if tag_faces is not None and t["sid"] in topo["face_sid"]:
-                fi = face_by_topo.get(topo["face_sid"][t["sid"]])
+            if tag_faces is not None and t["face_topo"] is not None:
+                fi = face_by_topo.get(t["face_topo"])
                 winning = tag_faces == fi if fi is not None else None
                 t["mask"] = winning if winning is not None and winning.any() else None
         one_label = (emphasis or {}).get("label") if (
@@ -8291,7 +8350,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                               width=1 if (emphasis and emphasis.get("xray")) else 2)
             if emphasis.get("draw_label") is False:
                 continue   # the caller places its own label clear of the target
-            sid_topo = topo["face_sid"].get(t["sid"])
+            sid_topo = t["face_topo"]
             if sid_topo is not None and (face_tags or sid_topo in sid_labels):
                 continue  # SID chips are drawn once; highlighted form takes precedence.
             if one_label and t is not biggest and not (biggest is None and t is emp_draw[0]):

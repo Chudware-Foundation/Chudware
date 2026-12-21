@@ -51,6 +51,9 @@ from .cad_common import (
     _normalize_view_list,
     _palette_caption_block,
     _render_annotation_caption,
+    _FOCUSED_TOPO,
+    _activate_tess,
+    _component_face_map,
     _RENDER_SELECTION,
     _render_selection,
     _render_bbox,
@@ -169,14 +172,20 @@ def _planning_face_ordinals(metrics: dict, matches: list) -> list:
     for match in matches:
         kind = match.get("kind")
         table = edges if kind == "edge" else faces
-        ordinal = match.get("hint_index")
-        # Filtered doc_query replies can renumber hint_index; accept it only when
-        # the SID agrees with the whole-document roster, otherwise join that SID.
-        rows = [(i, row) for i, row in enumerate(table)
-                if row.get("ordinal") == ordinal and row.get("sid") == match.get("sid")]
-        if not rows:
+        if match.get("component") and match.get("topo") is not None:
             rows = [(i, row) for i, row in enumerate(table)
-                    if row.get("sid") == match.get("sid")]
+                    if row.get("component") == match["component"]
+                    and row.get("component_topo") == match["topo"]
+                    and row.get("sid") == match.get("sid")]
+        else:
+            # A filtered query may renumber hint_index. Trust it only when
+            # its SID agrees, otherwise require a unique SID.
+            ordinal = match.get("hint_index")
+            rows = [(i, row) for i, row in enumerate(table)
+                    if row.get("ordinal") == ordinal and row.get("sid") == match.get("sid")]
+            if not rows:
+                rows = [(i, row) for i, row in enumerate(table)
+                        if row.get("sid") == match.get("sid")]
         if len(rows) != 1:
             continue
         i, row = rows[0]
@@ -958,6 +967,27 @@ def _resolved_bounds(d: str, resolved: dict, part_bb: Optional[dict]) -> dict:
     return _target_bbox(d, resolved["matches"])
 
 
+@contextmanager
+def _closeup_topology(d: str, resolved: dict, highlight):
+    """Use the already resolved component faces for a single camera and its overlay."""
+    focused = None
+    if resolved.get("kind") == "component" and highlight is None:
+        # Study and mate roles may point outside the target component.
+        tree = cb.call("doc_tree", {"doc_id": d})["tree"]
+        if not (tree.get("studies") or tree.get("mates")):
+            handle, _ = _activate_tess(d)
+            mesh = _doc_mesh(d) if handle else None
+            if mesh and mesh.get("body_components"):
+                topo = _component_face_map(mesh, resolved["label"], resolved["matches"])
+                if topo:
+                    focused = (d, handle, topo)
+    token = _FOCUSED_TOPO.set(focused)
+    try:
+        yield
+    finally:
+        _FOCUSED_TOPO.reset(token)
+
+
 def _resolve_camera_target(d: str, target, part_bb: Optional[dict]) -> tuple:
     """(resolved, target_bb, point) for any close-up target: a feature / face / edge / sid
     through _resolve_inspect_target, or a bare world point framed as a cube of `radius`
@@ -1523,7 +1553,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         """Render one plain isometric image and caption by default. Use view="grid" for four views.
 
         Assembly previews omit hidden components. A component target such as "k2"
-        reveals that component. General queries and highlights inspect the full assembly.
+        reveals that component. For touching faces that share an SID, target one
+        component at a time. General queries and highlights inspect the full assembly.
         A PCB board doc_id (or the active board when no part is open) renders top, bottom,
         3D iso and all-copper views; view="top"|"bottom"|"iso"|"copper" gives one. Unfilled
         pours are hatched (ecad_fill_zones computes them). No KiCad needed.
@@ -1717,32 +1748,33 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             else:
                 resolved, target_bb, point = _render_target(d, emp_spec, part_bb)
             matches = resolved["matches"]
-            internal = bool(matches) and _target_is_internal(matches, part_bb)
-            section = sec
-            if auto_view:
-                if sec is not None:
-                    view_dir, view_label, defect, clip = (
-                        _section_cameras(sec)[0], "section", None, False)
+            with _closeup_topology(d, resolved, highlight):
+                internal = bool(matches) and _target_is_internal(matches, part_bb)
+                section = sec
+                if auto_view:
+                    if sec is not None:
+                        view_dir, view_label, defect, clip = (
+                            _section_cameras(sec)[0], "section", None, False)
+                    else:
+                        view_dir, view_label, defect, section = _auto_view(
+                            d, resolved if not whole_persp else {}, matches, target_bb, part_bb,
+                            point)
+                        clip = False
                 else:
-                    view_dir, view_label, defect, section = _auto_view(
-                        d, resolved if not whole_persp else {}, matches, target_bb, part_bb,
-                        point)
-                    clip = False
-            else:
-                view_dir = _check_views("render_part", [view_spec], matches)[0]
-                view_label = view_spec if isinstance(view_spec, str) else "custom"
-                defect = None if sec is not None else _attachment_defect(d, resolved)
-                clip = internal and sec is None
-            projection = cam_opts["projection"] or "perspective"
-            label = str(resolved.get("label") or "target")
-            png, ann_info = _closeup(
-                d, matches, target_bb, view_dir, label=label,
-                stem=_render_stem(d, f"closeup-{view_label}"),
-                emphasis_mode=emphasis_mode or "emphasis",
-                clip_near=clip, annotate=bool(annotate), highlight=highlight,
-                background=bg, projection=projection, fov_deg=cam_opts["fov"],
-                distance=cam_opts["distance"], scene_bbox=part_bb, point=point,
-                defect=defect, section=section, depth=depth, component_colors=component_colors)
+                    view_dir = _check_views("render_part", [view_spec], matches)[0]
+                    view_label = view_spec if isinstance(view_spec, str) else "custom"
+                    defect = None if sec is not None else _attachment_defect(d, resolved)
+                    clip = internal and sec is None
+                projection = cam_opts["projection"] or "perspective"
+                label = str(resolved.get("label") or "target")
+                png, ann_info = _closeup(
+                    d, matches, target_bb, view_dir, label=label,
+                    stem=_render_stem(d, f"closeup-{view_label}"),
+                    emphasis_mode=emphasis_mode or "emphasis",
+                    clip_near=clip, annotate=bool(annotate), highlight=highlight,
+                    background=bg, projection=projection, fov_deg=cam_opts["fov"],
+                    distance=cam_opts["distance"], scene_bbox=part_bb, point=point,
+                    defect=defect, section=section, depth=depth, component_colors=component_colors)
             if component_colors:
                 _require_component_colors(ann_info)
             cam = ann_info.get("camera") or {}
