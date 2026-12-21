@@ -752,12 +752,16 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument('--files', nargs='+', metavar='FILE')
     group.add_argument('--suite', action='append', metavar='NAME',
                        help='run named suites (repeatable or comma-separated); never cut short')
+    parser.add_argument('--python-only', action='store_true',
+                        help='with --suite, build the runtime and run only the selected Python tests')
     parser.add_argument('--list-suites', action='store_true', help='list suite descriptions and test counts')
     parser.add_argument('--budget', type=float, default=300, metavar='SECONDS',
                         help='change-selection time budget; with --suite, the per-suite warm target '
                              'that triggers a split warning')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
+    if args.python_only and (not args.suite or args.list_suites):
+        parser.error('--python-only requires --suite')
     if not (args.suite or args.list_suites) and not 0 < args.budget < float('inf'):
         parser.error('--budget must be a positive finite number of seconds')
     started_ns = time.time_ns()
@@ -775,6 +779,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if suites:
             selection = select_suites(ROOT, manifest, suites)
+            if args.python_only:
+                if not selection.python_tests:
+                    parser.error('no Python tests in the selected suites')
+                # The Windows native job already runs every CTest. Keep the
+                # engine, daemon and shape worker for the Python job.
+                selection.native.clear()
             timings: dict[str, float] = {}
         else:
             changed = changed_files(ROOT, args.since, args.files, started_ns)
