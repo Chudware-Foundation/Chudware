@@ -771,6 +771,14 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         hold none of its pads or vias, and its open connections; a warning names a pour that
         signals on its layer cut apart.
 
+        An inner layer opened to signals with ``layers`` that carries a pour (e.g. the VM pour
+        on In2.Cu) is named in ``open_pours``. Signals there pay extra to run inside another
+        net's pour, so they take the other layers where those have room and cut the pour less. When
+        tracks still cut a pour whose net is left with open connections, the nets in it are
+        rerouted off it and the pour stitched again, kept only when fewer connections stay open
+        (``pour_repair``: one entry per round, at most two, with nets_in_pour, nets_rerouted,
+        kept, the airwires and islands before and after, and seconds).
+
         ``time_budget_s`` (default 20) bounds the routing; when it runs out the call returns what
         was routed with ``timed_out: true``. Only one autoroute runs per board at a time: a
         second call while one is running is refused with code ``busy`` (poll its ``job_id`` with
@@ -1036,6 +1044,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "power_nets": report.get("power_nets", {}),
             "neckdowns": report.get("neckdowns") or [],
             "pour_islands": pour_islands,
+            "open_pours": report.get("open_pours") or {},
+            "pour_repair": report.get("pour_repair") or [],
             "class_widths": report.get("class_widths") or {},
             "elapsed_s": report.get("elapsed_s"),
             "timed_out": timed_out,
