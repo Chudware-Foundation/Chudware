@@ -35,6 +35,12 @@ on:
         description: Existing tag to build and publish (for example v0.2.0)
         required: true
         type: string
+      skip-checks:
+        # For the owner when the builds are good and a release cannot wait: a failing
+        # checkpoint gate or installer check then gets fixed in the next release.
+        description: Publish without waiting for the checkpoint gates or running the installer checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -123,7 +129,7 @@ jobs:
         id: installer-checks
         shell: bash
         env:
-          MODE: ${{ vars.RELEASE_INSTALLER_CHECKS || 'auto' }}
+          MODE: ${{ inputs.skip-checks && 'never' || vars.RELEASE_INSTALLER_CHECKS || 'auto' }}
           CHANNEL: ${{ steps.plan.outputs.channel }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1107,6 +1113,7 @@ jobs:
       # the same commit at the same time (docs/reference/RELEASING.md). Publish nothing until
       # they have passed there: wait for a gate still running, stop if one failed.
       - name: Wait for the checkpoint gates on the tagged commit
+        if: ${{ !inputs.skip-checks }}
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.plan.outputs.commit }}

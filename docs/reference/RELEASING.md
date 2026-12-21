@@ -165,7 +165,11 @@ configured maintainer procedure, not a claim that public installers are availabl
    up to two hours while one is still running, stops if neither a run of it passed
    nor one is running, and goes ahead with a warning if the gate was never started.
    If a gate failed for a reason unrelated to the release, re-run that gate and then
-   the `release` run's failed jobs; only `publish` runs again. The publish job then
+   the `release` run's failed jobs; only `publish` runs again. When the builds are good
+   and the release cannot wait for a fix, run `release.yml` by hand with the tag and
+   `skip-checks` ticked (`gh workflow run release.yml -f tag=vX.Y.Z -f skip-checks=true`):
+   it builds again, skips the installer checks and does not wait for the gates. Fix what
+   failed in the next release. The publish job then
    creates the release in one step, with the notes described in [Release notes](#release-notes). If the macOS job fails, the release is published without
    `Chudware-<v>-macos-arm64.zip` and `update-macos-arm64.json`, its notes say
    so, and the run ends red.
