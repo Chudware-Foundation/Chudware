@@ -1256,6 +1256,10 @@ overhanging features; a foot wider than its support on opposite sides (a cap on 
 end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
 (info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
 file inside the fs_read project root instead of inline ops.
+add_features(..., redundant="keep") (or "redundant":"keep" on one primitive) keeps a boss that
+lies inside existing material as a warning, so a CSG-style recipe's overlapping segments do
+not fail the batch or detach the rest of a chain. A cut that removes nothing but overlaps
+another body names that body: give the cut body:"<id>".
 inspect_native_files(paths, ops_file=...) compares each saved .step+ with that recipe
 (recipe_match: matches, recipe_features, file_features, missing, extra) to find parts saved
 from an older recipe without opening them. When workspace_status shows the wrong project_dir

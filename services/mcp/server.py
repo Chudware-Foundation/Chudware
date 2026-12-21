@@ -530,6 +530,8 @@ _FULL_INSTRUCTIONS = (
         "inside the other, so a feature does nothing); ordinary boss/cut overlaps are not "
         "reported there. An ops batch can also come from a JSON file: "
         "add_features(ops_file=...) under the fs_read project-root jail. "
+        "add_features(redundant='keep') keeps a primitive boss buried in existing material "
+        "as a warning instead of failing (CSG-style recipes). "
         "inspect_native_files(paths, ops_file=...) reports recipe_match per saved file, so "
         "a .step+ built from an older recipe shows matches:false without opening it. If "
         "workspace_status shows the wrong project_dir, set_project(path=<absolute folder>) "

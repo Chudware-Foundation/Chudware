@@ -5743,6 +5743,32 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                    << xb << "," << yb << "," << zb << "]";
                                 return os.str();
                             };
+                            // A cut goes to the current body only. When the tool does reach
+                            // another live body (a palm whose chain broke off a fragment that
+                            // became "current"), name it: body:"fN" is then the fix.
+                            std::string elsewhere;
+                            for (const std::string& other : solid_order) {
+                                if (consumed.count(other) || other == ptgt) continue;
+                                const TopoDS_Shape& ob = require_solid(results, other, "body");
+                                Bnd_Box obb, tbb;
+                                BRepBndLib::Add(ob, obb);
+                                BRepBndLib::Add(solid, tbb);
+                                if (obb.IsOut(tbb)) continue;
+                                if (std::abs(volumes.mass(::geom::cut(ob, solid)) -
+                                             volumes.mass(ob)) < 1e-9)
+                                    continue;
+                                elsewhere += (elsewhere.empty() ? "" : ", ") +
+                                             std::string("'") + other + "' (bbox " +
+                                             box_of(ob) + ")";
+                            }
+                            if (!elsewhere.empty())
+                                throw std::runtime_error(
+                                    type + " cut removed no material from the current body '" +
+                                    ptgt + "' (bbox " + box_of(target) + "), but the tool does "
+                                    "overlap " + elsewhere + ". A cut without `body` goes to "
+                                    "the current (most recent) body only: give body:\"<id>\" "
+                                    "to cut that one, or find why the current body is a "
+                                    "separate fragment (a refused boss earlier in its chain).");
                             throw std::runtime_error(
                                 type + " cut removed no material — the tool and the body "
                                 "do not overlap. Body bbox " + box_of(target) +
@@ -5764,16 +5790,58 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // three calls deep fixing something that was never wrong).
                         const double gb = volumes.mass(target);
                         const double ga = volumes.mass(out);
-                        if (ga <= gb + 1e-9)
-                            throw std::runtime_error(
-                                type + " boss added no material — the fuse with the current "
-                                "body gained zero volume, so this primitive lies entirely "
-                                "inside it. Plausible causes: (a) it is smaller than, and "
-                                "sits inside, the body it merged into; (b) primitives are "
-                                "CENTRED on the origin, so it needs placing on the surface, "
-                                "e.g. at:{\"of\":\"face\",\"side\":\"top\"}, or "
-                                "centered:false; (c) mode:\"cut\" was meant instead of a "
-                                "boss. Check the placement before changing anything else.");
+                        const std::string redundant = feat.value("redundant", std::string("fail"));
+                        if (redundant != "fail" && redundant != "keep")
+                            throw std::runtime_error(type + ": redundant must be \"fail\" or "
+                                                     "\"keep\" (got \"" + redundant + "\")");
+                        if (ga <= gb + 1e-9) {
+                            // No volume gained has two readings: the primitive really lies
+                            // inside the body, or the kernel's fuse failed (often an exact
+                            // or near tangency with existing material).
+                            // Their common volume tells them apart.
+                            const double vs = volumes.mass(solid);
+                            double vc = -1.0;
+                            try {
+                                BRepAlgoAPI_Common common(target, solid);
+                                if (common.IsDone()) vc = volumes.mass(common.Shape());
+                            } catch (const Standard_Failure&) {
+                            }
+                            const bool buried =
+                                vs > 0.0 && std::abs(vc - vs) <= 1e-4 * std::max(1.0, vs);
+                            if (buried && redundant == "keep") {
+                                // CSG-style recipes (OpenSCAD unions) put a boss on every
+                                // segment and some land inside material already there.
+                                // Refusing one left the next boss of its chain detached, and
+                                // every later cut went to that fragment (987 failures on a
+                                // 1302-op palm). Opted in, it stays as a no-op on the target
+                                // unchanged: the fuse of a buried sphere can come back with no
+                                // faces at all, which must not be committed.
+                                out = target;
+                                const std::string w = type + " boss added no material (it "
+                                    "lies inside the body); kept because redundant:\"keep\"";
+                                st.warning = st.warning.empty() ? w : st.warning + "; " + w;
+                            } else if (buried) {
+                                throw std::runtime_error(
+                                    type + " boss added no material — the fuse with the "
+                                    "current body gained zero volume, so this primitive lies "
+                                    "entirely inside it. Plausible causes: (a) it is smaller "
+                                    "than, and sits inside, the body it merged into; (b) "
+                                    "primitives are CENTRED on the origin, so it needs placing "
+                                    "on the surface, e.g. at:{\"of\":\"face\",\"side\":\"top\"}, "
+                                    "or centered:false; (c) mode:\"cut\" was meant instead of a "
+                                    "boss. Check the placement before changing anything else. "
+                                    "In a CSG-style recipe, redundant:\"keep\" keeps it.");
+                            } else {
+                                throw std::runtime_error(
+                                    type + " boss: the fuse with the current body came back "
+                                    "with no added material, but the primitive is not inside "
+                                    "the body (" + std::to_string(vc < 0 ? 0.0 : vc) + " of " +
+                                    std::to_string(vs) + " mm^3 overlaps it). The geometry "
+                                    "kernel failed on this placement, often an exact or "
+                                    "near tangency with existing material: nudge the primitive "
+                                    "(e.g. its radius by 0.01 mm) and apply it again.");
+                            }
+                        }
                     }
                     record_tool(id, pmode == "cut" ? "cut" : "add", solid);
                     consumed.insert(targets.ids.begin(), targets.ids.end());

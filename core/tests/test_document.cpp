@@ -1691,6 +1691,54 @@ TEST_CASE("a cylinder cut that starts inside an earlier channel still cuts") {
     CHECK(a.value("volume", 0.0) - b.value("volume", 0.0) == doctest::Approx(2.27).epsilon(0.05));
 }
 
+// A CSG-style palm recipe put a boss on every channel segment; a refused buried one left the
+// next boss of its chain detached and sent every later cut to that fragment (987 failures in
+// one 1302-op batch). redundant:"keep" keeps it as a no-op, and a cut that misses the current
+// body but overlaps another names that body.
+TEST_CASE("redundant:keep keeps a buried boss, and a missed cut names the body it overlaps") {
+    using chudware::doc::doc_new;
+    using chudware::doc::doc_apply_ops;
+    auto batch = [](const char* redundant) {
+        json o = json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"Base","params":{"length":40,"width":20,"height":10}}},
+          {"op":"add_feature","feature":{"type":"cylinder","name":"Buried","params":{"radius":2,"height":4}}},
+          {"op":"add_feature","feature":{"type":"cylinder","name":"Chain","params":{"radius":2,"height":12},"at":[0,0,3],"centered":false}},
+          {"op":"add_feature","feature":{"type":"cylinder","name":"Hole","params":{"radius":1,"height":30},"at":[10,0,0],"mode":"cut"}}])");
+        if (redundant) o[1]["feature"]["redundant"] = redundant;
+        return o;
+    };
+    const json refused = doc_apply_ops(doc_new("part", "Refused").at("doc_id").get<std::string>(),
+                                       -1, batch(nullptr), false);
+    CHECK(refused.value("volume", 0.0) == 0.0);
+    CHECK(refused.dump().find("boss added no material") != std::string::npos);
+    const json kept = doc_apply_ops(doc_new("part", "Kept").at("doc_id").get<std::string>(), -1,
+                                    batch("keep"), false);
+    INFO(kept.dump().substr(0, 1500));
+    CHECK(kept.value("volume", 0.0) > 8000.0);
+    CHECK(kept["exact"].value("solid_count", 0) == 1);
+    CHECK(kept.dump().find("kept because redundant") != std::string::npos);
+
+    const json frag = doc_apply_ops(doc_new("part", "Fragment").at("doc_id").get<std::string>(), -1,
+        json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"Big","params":{"length":40,"width":20,"height":10}}},
+          {"op":"add_feature","feature":{"type":"box","name":"Frag","params":{"length":2,"width":2,"height":2},"at":[50,0,0]}},
+          {"op":"add_feature","feature":{"type":"cylinder","name":"Hole","params":{"radius":1,"height":30},"at":[10,0,0],"mode":"cut"}}])"),
+        false);
+    CHECK(frag.dump().find("but the tool does overlap 'f1'") != std::string::npos);
+
+    // A kept boss leaves the body exactly as it was (a buried sphere's fuse came back with no
+    // faces and was committed as an empty body).
+    const json sphere = doc_apply_ops(doc_new("part", "Sphere").at("doc_id").get<std::string>(), -1,
+        json::parse(R"([
+          {"op":"add_feature","feature":{"type":"box","name":"Base","params":{"length":20,"width":20,"height":20}}},
+          {"op":"add_feature","feature":{"type":"sphere","name":"Ball","params":{"radius":1.5},"at":[2,3,-4],"redundant":"keep"}}])"),
+        false);
+    INFO(sphere.dump().substr(0, 1500));
+    CHECK(sphere["exact"].value("solid_count", 0) == 1);
+    CHECK(sphere.value("volume", 0.0) == doctest::Approx(8000.0));
+    CHECK(sphere.dump().find("kept because redundant") != std::string::npos);
+}
+
 // c259: a batch deleting a sketch and the extrude that uses it, sketch first, refused the
 // sketch as "referenced by other features" although the same batch deleted the extrude;
 // the agent's cleanup silently failed and left the extra features in the tree.
