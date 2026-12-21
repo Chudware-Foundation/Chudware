@@ -14,8 +14,9 @@ the complete application image through its own Fedora-based Dockerfile.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux and Windows with the audit packages pinned in `requirements.txt`. |
-| `linux-gate.yml` | Manual, at a checkpoint | Runs the strict Linux gate in Fedora 44. It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
-| `windows-gate.yml` | Manual, at a checkpoint | Builds `windows-occt` without LTO and the GUI with CEF and WebView2. Runs all native tests and the Python files in `sim,platform,mesh_fea,geom`. A hosted job checks installers and Store packaging. |
+| `linux-gate.yml` | Manual, at a checkpoint and with each release tag | Runs the strict Linux gate in Fedora 44. It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
+| `windows-gate.yml` | Manual, at a checkpoint and with each release tag | Builds `windows-occt` without LTO and the GUI with CEF and WebView2. Runs all native tests and the Python files in `sim,platform,mesh_fea,geom`, and calls `packaging-check.yml`. |
+| `packaging-check.yml` | Pull requests and pushes to `master` that change `packaging/`, `services/installer/`, `build.bat` or `release.yml`; called by `windows-gate.yml`; manual | A few minutes on hosted runners: the packaging scripts' tests (`pytest packaging`) on Linux, which build real `.deb` and `.rpm` files from a fixture AppDir, and on Windows, and `Setup.exe`, the MSI and the Store package compiled around fixtures. Catches release-packaging breakage on the pull request instead of two hours into a release. |
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release, with highlights from the PRs' release notes and the PR list and UI screenshots folded away ([Release notes](RELEASING.md#release-notes)). See [RELEASING.md](RELEASING.md). |
@@ -28,8 +29,10 @@ without the native test targets. The native job runs all CTests once. A local
 `--suite` run still covers both CTest and pytest by default.
 The native gates omit release packaging and signing. `release.yml` runs every
 core and host CTest on each platform before it packages, which is the same
-set of tests the platform's gate runs. Run a checkpoint (below) before a tag to see
-what will fail; on Windows a tag still packages with failing tests.
+set of tests the platform's gate runs. A release tag starts the Linux and Windows
+gates on the same commit, and the release's `publish` job waits for their result
+([RELEASING.md](RELEASING.md#cutting-a-native-release)); on Windows a tag still
+packages with failing tests, so the Windows gate is what stops it from publishing.
 
 ### Checkpoints
 
@@ -38,8 +41,8 @@ pull request. With dozens of branches in flight a run per push kept every hosted
 busy, and a release tag waited an hour or more for a machine. Only `fast-gate`
 (`scripts/check.py`) and `commit-identity` run on every push and pull request.
 
-The full gates run together at a checkpoint: before a release tag, or whenever a batch
-of merged work should be checked.
+The full gates run together at a checkpoint: with a release tag, on the tagged commit,
+or whenever a batch of merged work should be checked.
 
 ```bash
 gh workflow run linux-gate.yml --ref master
@@ -99,7 +102,7 @@ The Python job builds only the engine DLL, hostd and shape worker. It runs
 `scripts/test_lite.py --python-only --suite sim,platform,mesh_fea,geom`.
 
 With `WINDOWS_GATE_SELF_HOSTED=true`, the runner labelled
-`chudware-windows-gate` runs the Python suites in the native job using
+`chudware-windows-gate` (or `WINDOWS_GATE_RUNNER_LABEL`) runs the Python suites in the native job using
 the same checkout, dependencies and runtime. If the core built successfully,
 a GUI or CTest failure still leaves the Python step eligible to run.
 The installer job stays on a hosted runner.
@@ -252,7 +255,16 @@ must not run as LocalSystem: its profile sits under `C:\Windows`, which the firm
 private-storage check refuses, and the SCAD AppContainer sandbox fails under it.
 `RELEASE_RUNNERS=windows` moves only the Windows jobs to the owner's machine and leaves Linux on
 `ubuntu-24.04`. The Windows gate has its own
-runner switch and label. Forks stay on GitHub-hosted runners.
+runner switch and label: with `WINDOWS_GATE_SELF_HOSTED=true` it runs on the runner labelled
+`chudware-windows-gate` (`thinkpad-t14-gate`, a second runner on the same T14 as
+`thinkpad-t14`), or on the label in the repository variable `WINDOWS_GATE_RUNNER_LABEL`.
+A release tag starts the Windows gate while the release builds, and on one machine the two
+split its CPU. While `WINDOWS_RUNNER_LABEL=chudware-windows-t14` sends releases to the T14,
+set `WINDOWS_GATE_RUNNER_LABEL` to a label only `yakub-pc` carries to run the gate there.
+Not `chudware-windows`: `thinkpad-t14` carries it too, and a gate that takes that runner
+first holds the release's Windows job until the gate finishes. `yakub-pc` needs its own
+label for this (for example `chudware-windows-yakub`, added with the runner's
+`config.cmd` or in the repository's runner settings). Forks stay on GitHub-hosted runners.
 
 For self-hosted Windows gates and releases, `.github/actions/windows-local-tools`
 uses an installed 64-bit CPython 3.14 when available. Otherwise it checks the

@@ -1,0 +1,140 @@
+# The release's packaging code, checked on the pull request that changes it instead of at
+# the end of a two-hour release build: the packaging scripts' own tests on Linux and
+# Windows, and Setup.exe, the MSI and the Store package compiled around fixtures.
+# A few minutes on hosted runners. windows-gate calls it too, so a checkpoint covers it.
+name: packaging-check
+
+on:
+  pull_request:
+    paths:
+      - 'packaging/**'
+      - 'services/installer/**'
+      - 'scripts/run_release_ctest.py'
+      - 'scripts/test_build_bat.py'
+      - 'build.bat'
+      - 'requirements.txt'
+      - '.github/workflows/packaging-check.yml'
+      - '.github/workflows/release.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'packaging/**'
+      - 'services/installer/**'
+      - 'scripts/run_release_ctest.py'
+      - 'scripts/test_build_bat.py'
+      - 'build.bat'
+      - 'requirements.txt'
+      - '.github/workflows/packaging-check.yml'
+      - '.github/workflows/release.yml'
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-check-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scripts:
+    name: Packaging scripts (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      # The .deb and .rpm tests build real packages; ubuntu-24.04 has dpkg-deb but not rpmbuild.
+      - name: Install the RPM tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends rpm
+
+      - name: Install the test dependencies
+        run: |
+          set -euo pipefail
+          req="${RUNNER_TEMP}/packaging-requirements.txt"
+          grep -hiE '^(cryptography|pyyaml|pillow|zstandard)==' requirements.txt packaging/requirements-release.txt \
+            | awk '{print $1}' | sort -u > "${req}"
+          cat "${req}"
+          python -m pip install --disable-pip-version-check pytest -r "${req}"
+
+      - name: Run the packaging tests
+        run: python -m pytest -q packaging
+
+  # Compiles the installers and Store package around fixtures, so a broken
+  # installer script fails here and not at the end of a release build.
+  installers:
+    name: Windows installer scripts
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      WIX_VERSION: 5.0.2
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Install packaging tools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { choco install innosetup --yes --no-progress }
+          if (-not (Test-Path $iscc)) {
+            # Inno Setup 6.7 can install per user, leaving only Chocolatey's shim on a known path.
+            $iscc = @((Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source,
+                      (Join-Path $env:ProgramData 'chocolatey\bin\ISCC.exe')) |
+                    Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'Inno Setup 6 is not available' }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $tools = Join-Path $env:RUNNER_TEMP 'wix'
+          dotnet tool install wix --version $env:WIX_VERSION --tool-path $tools
+          & (Join-Path $tools 'wix.exe') extension add --global "WixToolset.UI.wixext/$env:WIX_VERSION"
+          if ($LASTEXITCODE) { throw 'The WiX UI extension did not install' }
+          & (Join-Path $tools 'wix.exe') extension add --global "WixToolset.Util.wixext/$env:WIX_VERSION"
+          "WIX=$(Join-Path $tools 'wix.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Compile and check the installers
+        run: |
+          python packaging\windows\smoke_installers.py --out (Join-Path $env:RUNNER_TEMP 'installers')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Pack and unpack a signed test payload with the Windows SDK
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $packages = Get-Content requirements.txt | Where-Object { $_ -match '^(pillow|cryptography)==' } |
+            ForEach-Object { ($_ -split '\s+')[0] }
+          python -m pip install --disable-pip-version-check pytest @packages
+          python -m pytest -q services/installer/test_build_msix.py
+
+      - name: Check that build.bat finds the toolchain
+        run: |
+          python -m pytest -q scripts/test_build_bat.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
