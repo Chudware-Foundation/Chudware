@@ -1,57 +1,55 @@
-# Security Policy
+# Security
 
 ## Reporting a vulnerability
 
-Please report security issues privately through GitHub private vulnerability reporting:
-open <https://github.com/Chudware-Foundation/Chudware/security> and choose **Report a vulnerability**
-(direct link: <https://github.com/Chudware-Foundation/Chudware/security/advisories/new>).
+Report it privately through GitHub:
+[open a private advisory](https://github.com/Chudware-Foundation/Chudware/security/advisories/new).
+If you can't use GitHub, email support@chudware.com with the subject "Private security
+report". Never use a public issue, pull request or discussion.
 
-Do not open a public issue, pull request, or discussion for a suspected vulnerability.
-
-A useful report includes:
+Include:
 
 - the affected component (desktop app, `chudware-hostd`, MCP server, updater, installer,
-  browser web app, or the chudware.com website) and the version or commit;
-- the platform (Linux, Windows, macOS, browser);
-- reproduction steps or a proof of concept, and the impact you observed;
-- any suggested fix or mitigation.
+  browser app or chudware.com) and its version or commit;
+- the platform;
+- steps to reproduce or a proof of concept, and the impact;
+- a suggested fix, if you have one.
 
-You should receive an acknowledgement within a few days. Fixes are developed in a private
-security advisory, released, and then disclosed in the advisory with credit to the reporter
-unless you ask to remain anonymous.
+Leave credentials, API keys and personal data out of the report and any attachments.
+
+We acknowledge reports within a few days. Fixes are developed in a private advisory and
+shipped in a release, and the advisory is then published crediting the reporter, unless you
+ask to stay anonymous.
 
 ## Supported versions
 
-Security fixes are made on the default branch and shipped in the next release. Only the
-latest published release is supported. The optional in-app updater offers verified stable
-(non-prerelease) updates when available; its default channel does not offer prereleases.
+Only the latest release is supported. Fixes land on `master` and ship in the next release.
+The in-app updater offers stable releases only, never prereleases.
 
 ## Scope
 
 In scope:
 
-- the native desktop application (`host/`), the engine library and daemon (`core/`,
-  `chudware-hostd`), and the Python services they run (`services/`), including the MCP
-  server and the agent tool surface;
-- the auto-updater and release artifacts (signed update manifests, installers, packages);
-- the experimental self-hosted browser app and its deployment scripts (`web/`);
-- the promotional website source (`website/`).
+- the desktop app (`host/`), the engine and daemon (`core/`, `chudware-hostd`), and the
+  Python services (`services/`), including the MCP server and the agent tools;
+- the updater and release artifacts: signed update manifests, installers and packages;
+- the self-hosted browser app and its deployment scripts (`web/`);
+- the website source (`website/`).
 
 Out of scope:
 
-- vulnerabilities in third-party dependencies that are already fixed upstream (report them
-  upstream; a pull request that bumps the pin is welcome);
-- the third-party model providers an agent session talks to;
-- findings that require an already-compromised local account or physical access.
+- bugs in third-party dependencies that upstream has already fixed (a pull request bumping
+  the pin is welcome);
+- the model providers an agent session connects to;
+- attacks that need an already-compromised local account or physical access.
 
-## Handling secrets
+## How Chudware stores secrets
 
-Never include credentials, API keys, or personal data in a report attachment, an issue, or a
-pull request. Configuration templates live in `docs/reference/config.example.json`; real configuration and
-`.env` files are ignored by git.
+API keys, sign-in tokens and account email addresses live in `config.json` in the user's
+profile. On Windows each is encrypted with DPAPI for the current user: a copied file does not
+reveal them, but any program running as that user can decrypt them. On Linux they are plain
+text in a file only the owner can read. Oh My Pi keeps the copilot credentials you give it in
+its own store.
 
-Chudware keeps API keys, sign-in tokens and account email addresses in `config.json` in the
-user's profile. On Windows each one is encrypted with DPAPI for the current Windows user, so a
-copied file does not reveal them, but any program running as that user can still decrypt them.
-On Linux and macOS they are plain text in a file only the owner can read. Oh My Pi keeps the
-copilot credentials you give it in its own store.
+Real configuration and `.env` files are ignored by git; the template is
+`docs/reference/config.example.json`.
