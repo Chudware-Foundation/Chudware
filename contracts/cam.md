@@ -728,3 +728,30 @@ No envelope changes shape; these are behaviour guarantees of existing operations
   shrinks the entry helix to fit it (warning when it has to).
 - `cam_simulate` removes stock with the tool's profile (ball, bull nose, cone), so a ball
   finish no longer reports gouges a flat disc would have made.
+
+## 16. Cutter and stock editing (additive)
+
+Job tools and stocks are validated by the core whenever an op writes them.
+
+- `add_tool` and `update_tool` refuse with `invalid_tool` when `cam::tool_problem` reports one:
+  `number < 1`, `diameter <= 0`, `corner_radius` outside `[0, diameter/2]`, `tip_angle` outside
+  `[0, 180)`, `flutes < 0`, a negative length or diameter (flute, shoulder, overall, shank,
+  holder), or a flute/shoulder length longer than a positive `overall_length`. Messages start
+  `T<n>: `.
+- `add_setup`, `update_setup` (with `stock`) and `set_stock` (except `from_sim`) refuse with
+  `invalid_stock` when `cam::stock_problem` reports one: a negative or non-finite allowance, an
+  empty material, a `box`/`box_offset` whose `max` is not above `min` on every axis (an all-zero
+  `box_offset` is an unresolved allowance and passes), or a `cylinder` (or a `cylinder_offset`
+  with a radius or height set) without `radius > 0` and `height > 0`.
+- `cam_tree` tool rows carry `detail`: the full tool record (`Tool::to_json`).
+- The machining library gains the kind `stocks` (`kind: "stock"` in search/save/get/apply).
+  An entry is `{id, name, stock}` where `stock.type` is `box`, `box_offset`, `cylinder` or
+  `cylinder_offset`; `from_solid` is refused. Summaries report `stock_type`, `material` and
+  `allowance` (`{off_xy, off_ztop, off_zbot}`), `size` (box) or `radius`/`height` (cylinder).
+- `cam_library_apply(kind: "stock", setup_id?, material?)` emits one `set_stock`. A fixed
+  stock is set as saved. An allowance stock is sized around the setup's part, taken from its
+  current resolved `box_offset` (extent less its allowances); without one it is `invalid_op`.
+  A `cylinder_offset` becomes a `cylinder` around that part (radius = half the larger XY span +
+  `off_radial`, height = Z span + 2 x `off_axial`).
+- The MCP `cam_set_stock`/`cam_new_job` part allowance now stays `type: "box_offset"` with its
+  resolved `min`/`max` (it was written as `box`, which dropped the allowances on read).

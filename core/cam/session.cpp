@@ -238,7 +238,7 @@ json tree_of(const Job& job) {
                              {"diameter", t.diameter},
                              {"holder_diameter", t.holder_diameter},
                              {"holder_length", t.holder_length},
-                             {"tool_material", t.tool_material}});
+                             {"tool_material", t.tool_material}, {"detail", t.to_json()}});
     return json{{"id", job.id}, {"name", job.name}, {"units", job.units}, {"post", job.post},
                 {"part", job.part}, {"tools", tools}, {"setups", setups}};
 }
@@ -554,6 +554,15 @@ OpType op_type_of(const json& opj, OpType fallback) {
     return Operation::from_json(json{{"type", opj["type"]}}).type;  // strict: refuses unknown types
 }
 
+static void check_stock(const Stock& st, const json& op) {
+    const std::string why = stock_problem(st);
+    if (!why.empty()) throw OpError("invalid_stock", why, op);
+}
+static void check_tool(const Tool& t, const json& op) {
+    const std::string why = tool_problem(t);
+    if (!why.empty()) throw OpError("invalid_tool", why, op);
+}
+
 // ── ops vocabulary ──
 void apply_one(CamSession& s, const json& op, json& id_map) {
     std::string kind = op.value("op", std::string());
@@ -572,6 +581,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         if (op.contains("post_options")) job.post_options = op["post_options"];
     } else if (kind == "add_setup") {
         Setup su = op.contains("setup") ? Setup::from_json(op["setup"]) : Setup{};
+        check_stock(su.stock, op);
         if (su.id.empty()) su.id = new_id("setup");
         if (op.contains("ref")) id_map[op["ref"].get<std::string>()] = su.id;
         job.setups.push_back(su);
@@ -580,7 +590,10 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         if (!su) throw OpError("unknown_setup", "no such setup", op);
         if (op.contains("name")) su->name = op["name"].get<std::string>();
         if (op.contains("machine")) su->machine = Machine::from_json(op["machine"]);
-        if (op.contains("stock")) su->stock = Stock::from_json(op["stock"]);
+        if (op.contains("stock")) {
+            su->stock = Stock::from_json(op["stock"]);
+            check_stock(su->stock, op);
+        }
         if (op.contains("wcs")) su->wcs = WCS::from_json(op["wcs"]);
         if (op.contains("workholding")) su->workholding = Workholding::from_json(op["workholding"]);
         if (op.contains("model_bodies")) {
@@ -625,6 +638,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
             su.stock = std::move(st);
         } else {
             su.stock = Stock::from_json(stock_j);
+            check_stock(su.stock, op);
         }
     } else if (kind == "set_wcs") {
         Setup& su = first_or(job, op.value("setup_id", std::string()));
@@ -679,6 +693,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         if (reordered.size() == su.operations.size()) su.operations = reordered;
     } else if (kind == "add_tool") {
         Tool t = Tool::from_json(op.value("tool", json::object()));
+        check_tool(t, op);
         if (op.contains("ref")) id_map[op["ref"].get<std::string>()] = std::to_string(t.number);
         // replace if number exists
         bool repl = false;
@@ -690,7 +705,10 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
             if (e.number == num) {
                 json merged = e.to_json();
                 if (op.contains("tool")) merged.update(op["tool"]);
-                e = Tool::from_json(merged);
+                Tool t = Tool::from_json(merged);
+                t.number = num;
+                check_tool(t, op);
+                e = t;
             }
     } else if (kind == "remove_tool") {
         int num = op.value("number", 0);

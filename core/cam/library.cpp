@@ -32,7 +32,7 @@ namespace {
 
 constexpr const char* kSchema = "aicad.cam_library/1";
 constexpr std::uintmax_t kMaxLibraryBytes = 32ull * 1024ull * 1024ull;
-constexpr const char* kKinds[] = {"tools", "holders", "templates", "machines"};
+constexpr const char* kKinds[] = {"tools", "holders", "templates", "machines", "stocks"};
 
 std::mutex g_lib_mtx;  // serializes read-modify-write of the user library file
 
@@ -122,7 +122,8 @@ std::string plural_kind(const std::string& k) {
     if (s == "holder" || s == "holders") return "holders";
     if (s == "template" || s == "templates" || s == "operation" || s == "operations") return "templates";
     if (s == "machine" || s == "machines") return "machines";
-    throw OpError("invalid_params", "unknown library kind '" + k + "'; use tool | holder | template | machine",
+    if (s == "stock" || s == "stocks") return "stocks";
+    throw OpError("invalid_params", "unknown library kind '" + k + "'; use tool | holder | template | machine | stock",
                   json{{"kind", k}});
 }
 std::string singular(const std::string& plural) { return plural.substr(0, plural.size() - 1); }
@@ -315,6 +316,23 @@ json normalize_tool_json(const json& tj) {
     out.erase("cutting_overrides");  // a library tool carries cutting data in `cutting_data`
     return out;
 }
+// A reusable stock: a fixed box or cylinder, or a part-relative allowance (box_offset /
+// cylinder_offset) whose size comes from the part it is applied to.
+json normalize_stock_json(const json& sj) {
+    if (!sj.is_object()) throw OpError("invalid_entry", "stock record needs a `stock` object (Stock fields)");
+    const std::string type = str(sj, "type", "box_offset");
+    if (type != "box" && type != "box_offset" && type != "cylinder" && type != "cylinder_offset")
+        throw OpError("invalid_entry", "a saved stock is box | box_offset | cylinder | cylinder_offset, not '" + type + "'",
+                      json{{"type", type}});
+    Stock st = Stock::from_json(sj);
+    const std::string why = stock_problem(st);
+    if (!why.empty()) throw OpError("invalid_entry", why);
+    json out = st.to_json();
+    out.erase("lineage_id");
+    out.erase("parent_lineage_id");
+    return out;
+}
+
 // Validate and canonicalize one entry in place. `check_refs` also requires holder_id/tool_id to
 // name stored library entries (off for format readers, whose references are batch-local).
 void normalize_machine(json& e, bool check_refs, json* warnings);
@@ -361,6 +379,8 @@ void normalize(const std::string& kind, json& e, bool check_refs = true, json* w
         if (!tt.empty() && !strict_tool_type(tt))
             throw OpError("invalid_entry", "unknown tool_type '" + tt + "'; use one of: " + tool_type_list());
         e["cutting_data"] = normalize_cutting_data(e.value("cutting_data", json()));
+    } else if (kind == "stocks") {
+        e["stock"] = normalize_stock_json(e.value("stock", json()));
     }
 }
 
@@ -529,6 +549,25 @@ json summary(const std::string& kind, const Entry& en) {
         s["operation_type"] = str(obj(r, "operation"), "type");
         if (!str(r, "tool_id").empty()) s["tool_id"] = str(r, "tool_id");
         if (!str(r, "tool_type").empty()) s["tool_type"] = str(r, "tool_type");
+    } else if (kind == "stocks") {
+        const json& st = obj(r, "stock");
+        s["stock_type"] = str(st, "type");
+        s["material"] = str(st, "material");
+        if (str(st, "type") == "box_offset" || str(st, "type") == "cylinder_offset") {
+            s["allowance"] = json{{"off_xy", num(st, "off_xy")}, {"off_ztop", num(st, "off_ztop")},
+                                  {"off_zbot", num(st, "off_zbot")}, {"off_radial", num(st, "off_radial")},
+                                  {"off_axial", num(st, "off_axial")}};
+        } else if (str(st, "type") == "box") {
+            const json& lo = arr(st, "min");
+            const json& hi = arr(st, "max");
+            if (lo.size() == 3 && hi.size() == 3)
+                s["size"] = json::array({hi[0].get<double>() - lo[0].get<double>(),
+                                         hi[1].get<double>() - lo[1].get<double>(),
+                                         hi[2].get<double>() - lo[2].get<double>()});
+        } else {
+            s["radius"] = num(st, "radius");
+            s["height"] = num(st, "height");
+        }
     } else {
         s["machine_kind"] = str(r, "kind");
         s["post_dialect"] = str(r, "post_dialect");
@@ -1376,7 +1415,7 @@ json cam_library_import(const json& params) {
     std::lock_guard<std::mutex> lk(g_lib_mtx);
     json doc = load_layer(user_path(), /*strict=*/true, nullptr);
     std::map<std::string, std::string> renamed;  // holder id remap within this batch
-    for (const char* kc : {"holders", "machines", "tools", "templates"}) {
+    for (const char* kc : {"holders", "machines", "tools", "templates", "stocks"}) {
         const std::string k = kc;
         std::set<std::string> taken;
         for (const auto& e : merged(k, nullptr)) taken.insert(str(e.rec, "id"));
@@ -1574,6 +1613,43 @@ json cam_library_apply(const json& params) {
                                          {"holder_length", num(h.rec, "length")}}}});
         result["number"] = number;
         notes.push_back("T" + std::to_string(number) + " holder set to " + str(h.rec, "name"));
+    } else if (kind == "stocks") {
+        Entry e = must_entry(kind, id);
+        const Setup* su = pick_setup(job, str(params, "setup_id"));
+        if (!su) throw OpError("invalid_op", "the job has no setup to put the stock on");
+        Stock st = Stock::from_json(obj(e.rec, "stock"));
+        if (!str(params, "material").empty()) st.material = str(params, "material");
+        const bool box_allowance = st.type == StockType::BoxOffset;
+        const bool cyl_allowance = st.type == StockType::CylinderOffset && st.radius == 0 && st.height == 0;
+        if (box_allowance || cyl_allowance) {
+            // The part's box is the setup's current allowance stock less its allowances.
+            const Stock& cur = su->stock;
+            const bool has_part = cur.type == StockType::BoxOffset && cur.max.x > cur.min.x &&
+                                  cur.max.y > cur.min.y && cur.max.z > cur.min.z;
+            if (!has_part)
+                throw OpError("invalid_op",
+                              "stock '" + id + "' is an allowance around the part, and setup " + su->id +
+                              " has no part-sized stock to measure it from; set the stock from the part "
+                              "first (cam_set_stock with type box_offset)",
+                              json{{"setup_id", su->id}});
+            const Vec3 lo{cur.min.x + cur.off_xy, cur.min.y + cur.off_xy, cur.min.z + cur.off_zbot};
+            const Vec3 hi{cur.max.x - cur.off_xy, cur.max.y - cur.off_xy, cur.max.z - cur.off_ztop};
+            if (box_allowance) {
+                st.min = {lo.x - st.off_xy, lo.y - st.off_xy, lo.z - st.off_zbot};
+                st.max = {hi.x + st.off_xy, hi.y + st.off_xy, hi.z + st.off_ztop};
+            } else {
+                // Posted as the grown bar itself: the simulator and the audit read a plain
+                // cylinder the same way.
+                st.type = StockType::Cylinder;
+                st.base = {(lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, lo.z - st.off_axial};
+                st.radius = 0.5 * std::max(hi.x - lo.x, hi.y - lo.y) + st.off_radial;
+                st.height = hi.z - lo.z + 2 * st.off_axial;
+            }
+        }
+        ops.push_back(json{{"op", "set_stock"}, {"setup_id", su->id}, {"stock", st.to_json()}});
+        result["setup_id"] = su->id;
+        result["stock"] = st.to_json();
+        notes.push_back("setup " + su->id + " stock set to " + str(e.rec, "name", id));
     } else if (kind == "machines") {
         Entry m = must_entry(kind, id);
         const Setup* su = pick_setup(job, str(params, "setup_id"));

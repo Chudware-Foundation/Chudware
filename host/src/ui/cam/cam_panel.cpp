@@ -120,6 +120,38 @@ struct CamUI {
     std::string machineNote;
     std::string wantMachine, wantHead;  // shot-only selection, resolved when the list arrives
     bool openCustomize = false;
+
+    // Cutter editor (Tools rows).
+    int activeTool = 0;                // T number new operations use (0 = pick by type)
+    int loadedTool = -1;               // T number + revision the edit buffers hold
+    int loadedToolRevision = -1;
+    bool toolInches = false;
+    char tName[64] = "";
+    int tType = 0;
+    int tFlutes = 2;
+    float tDia = 0, tCorner = 0, tTip = 0, tFlute = 0, tShoulder = 0, tOverall = 0, tShank = 0;
+    float tHolderD = 0, tHolderL = 0;
+    char libQuery[64] = "";
+    nlohmann::json libResults = nlohmann::json::array();
+    bool libInflight = false;
+
+    // Stock editor (Stock Setup row) for the selected setup.
+    std::string loadedStockSetup;
+    int loadedStockRevision = -1;
+    int sKind = 0;                     // 0 part + allowance, 1 fixed box, 2 fixed cylinder
+    float sOffXY = 0, sOffTop = 0, sOffBot = 0;
+    float sMin[3] = {0, 0, 0}, sSize[3] = {0, 0, 0};
+    float sBase[3] = {0, 0, 0}, sRadius = 0, sHeight = 0;
+    int sMaterial = -1;
+    int sZero = 0;                     // program zero preset (0 = leave the work offset alone)
+    char stockName[64] = "";
+    std::vector<std::pair<std::string, std::string>> materials;   // id, name
+    bool materialsInflight = false;
+    std::vector<std::pair<std::string, std::string>> savedStocks; // id, name
+    bool savedStocksInflight = false;
+    bool savedStocksLoaded = false;
+    int savedStockIdx = -1;
+    bool scrollToEditor = false;       // shot-only: bring the opened editor into view
 };
 CamUI g;
 
@@ -129,6 +161,8 @@ void camEndRpc() { if (g.rpcInflight > 0) --g.rpcInflight; }
 
 void doSimulate(AppState& st);
 void doPost(AppState& st);
+void selectToolNumber(int number);
+int nextToolNumber();
 
 void resetOpBuffers() {
     g.loadedSetupId.clear();
@@ -912,7 +946,9 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
             }
             g.lastExtract = s;
             nlohmann::json box = s["stock"]["box"];
-            box["type"] = "box"; box["off_ztop"] = 1.0; box["material"] = "aluminum";
+            box["type"] = "box_offset"; box["off_ztop"] = 1.0; box["material"] = "aluminum";
+            if (box.contains("max") && box["max"].is_array() && box["max"].size() == 3)
+                box["max"][2] = box["max"][2].get<double>() + 1.0;   // the 1 mm top allowance
             applyOps(*stp, nlohmann::json::array({nlohmann::json{
                 {"op", "set_stock"}, {"setup_id", sid}, {"stock", box}}}));
             g.status = "stock set from part";
@@ -946,7 +982,9 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
             // seed a setup from the extracted stock if none exists
             if (g.mirror.setups().empty() && ex.contains("stock")) {
                 nlohmann::json box = ex["stock"]["box"];
-                box["type"] = "box"; box["off_ztop"] = 1.0; box["material"] = "aluminum";
+                box["type"] = "box_offset"; box["off_ztop"] = 1.0; box["material"] = "aluminum";
+                if (box.contains("max") && box["max"].is_array() && box["max"].size() == 3)
+                    box["max"][2] = box["max"][2].get<double>() + 1.0;   // the 1 mm top allowance
                 applyOps(*stp, nlohmann::json::array({nlohmann::json{
                     {"op", "add_setup"},
                     {"setup", {{"name", "Setup1"},
@@ -972,12 +1010,15 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
     }
     if (cmd == "cam_add_tool") {
         if (!ensureJob(st)) return;
-        const int n = (int)g.mirror.tools().size() + 1;
+        const int n = nextToolNumber();
         const nlohmann::json r = applyOps(st, nlohmann::json::array({nlohmann::json{
             {"op", "add_tool"},
             {"tool", {{"number", n}, {"type", "endmill_flat"}, {"diameter", 6},
                       {"flutes", 3}, {"name", "6mm flat endmill"}}}}}));
-        if (r.contains("revision")) g.status = "added tool T" + std::to_string(n);
+        if (r.contains("revision")) {
+            selectToolNumber(n);   // opens the cutter editor on it
+            g.status = "added tool T" + std::to_string(n);
+        }
         return;
     }
     if (cmd == "cam_generate") { doGenerate(st); return; }
@@ -999,8 +1040,15 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
             // Drilling takes the library's first drill, milling its first other tool.
             const bool drilling = std::strcmp(kv.second, "drill") == 0;
             int tool = g.mirror.tools().empty() ? 1 : g.mirror.tools().front().number;
-            for (const auto& t : g.mirror.tools())
-                if ((t.type == "drill") == drilling) { tool = t.number; break; }
+            bool chosen = false;
+            for (const auto& t : g.mirror.tools())   // the cutter picked in the editor first
+                if (t.number == g.activeTool && (t.type == "drill") == drilling) {
+                    tool = t.number;
+                    chosen = true;
+                }
+            if (!chosen)
+                for (const auto& t : g.mirror.tools())
+                    if ((t.type == "drill") == drilling) { tool = t.number; break; }
             addOperation(st, kv.second, tool);
             return;
         }
@@ -1284,6 +1332,16 @@ void camDebugShowMachine(const std::string& id, const std::string& head) {
     g.wantMachine = id;
     g.wantHead = head;
     g.openCustomize = true;
+}
+
+void camDebugShowEditor(const std::string& which) {
+    g.scrollToEditor = true;
+    if (which == "tool" && !g.mirror.tools().empty()) {
+        g.selKind = 6;
+        g.selTool = 0;
+    } else if (which == "stock") {
+        g.selKind = 3;
+    }
 }
 
 // Adopt a core-created CAM job without retaining source or derived state from the old job.
@@ -1879,6 +1937,568 @@ void drawMachineInspector(AppState& st) {
     }
 }
 
+// ─────────────────────────────────────────────────────────────── cutter editor ──
+const char* const kToolTypes[] = {
+    "endmill_flat", "endmill_ball", "endmill_bull", "chamfer_mill", "face_mill", "vbit",
+    "slot_mill", "dovetail_mill", "thread_mill", "drill", "spot_drill", "center_drill", "tap",
+    "reamer", "boring_bar", "turning_general", "grooving_tool", "threading_tool",
+    "parting_tool", "boring_bar_id", "laser_head", "plasma_torch", "waterjet_head", "probe"};
+constexpr int kToolTypeCount = (int)(sizeof(kToolTypes) / sizeof(kToolTypes[0]));
+
+double jd(const nlohmann::json& j, const char* key, double fallback = 0.0) {
+    return j.contains(key) && j[key].is_number() ? j[key].get<double>() : fallback;
+}
+
+// The editor holds mm whatever unit is shown.
+float toMm(float shown) { return g.toolInches ? shown * 25.4f : shown; }
+float fromMm(double mm) { return (float)(g.toolInches ? mm / 25.4 : mm); }
+
+void loadToolBuffers(const CamToolRow& t) {
+    if (g.loadedTool == t.number && g.loadedToolRevision == g.mirror.revision()) return;
+    g.loadedTool = t.number;
+    g.loadedToolRevision = g.mirror.revision();
+    const nlohmann::json& d = t.detail;
+    std::snprintf(g.tName, sizeof(g.tName), "%s", t.name.c_str());
+    g.tType = 0;
+    for (int i = 0; i < kToolTypeCount; ++i)
+        if (t.type == kToolTypes[i]) g.tType = i;
+    g.tDia = (float)jd(d, "diameter", t.diameter);
+    g.tCorner = (float)jd(d, "corner_radius");
+    g.tTip = (float)jd(d, "tip_angle");
+    g.tFlutes = (int)jd(d, "flutes", 2);
+    g.tFlute = (float)jd(d, "flute_length");
+    g.tShoulder = (float)jd(d, "shoulder_length");
+    g.tOverall = (float)jd(d, "overall_length");
+    g.tShank = (float)jd(d, "shank_diameter");
+    g.tHolderD = (float)jd(d, "holder_diameter");
+    g.tHolderL = (float)jd(d, "holder_length");
+}
+
+// The edit buffers as Tool JSON (mm), and what is wrong with them: the core's own checks
+// (cam::tool_problem), asked here first so the user sees them before Apply.
+nlohmann::json editedTool(int number) {
+    return {{"number", number}, {"name", std::string(g.tName)}, {"type", kToolTypes[g.tType]},
+            {"diameter", g.tDia}, {"corner_radius", g.tCorner}, {"tip_angle", g.tTip},
+            {"flutes", g.tFlutes}, {"flute_length", g.tFlute}, {"shoulder_length", g.tShoulder},
+            {"overall_length", g.tOverall}, {"shank_diameter", g.tShank},
+            {"holder_diameter", g.tHolderD}, {"holder_length", g.tHolderL}};
+}
+std::vector<std::string> toolProblems() {
+    std::vector<std::string> out;
+    if (!(g.tDia > 0)) out.push_back("Diameter must be more than 0.");
+    if (g.tCorner < 0 || g.tCorner > g.tDia * 0.5f + 1e-6f)
+        out.push_back("Corner radius must be between 0 and half the diameter.");
+    if (g.tTip < 0 || g.tTip >= 180) out.push_back("Tip angle must be from 0 up to 180 degrees.");
+    if (g.tFlutes < 0) out.push_back("Flutes can't be negative.");
+    const float lengths[] = {g.tFlute, g.tShoulder, g.tOverall, g.tShank, g.tHolderD, g.tHolderL};
+    for (float v : lengths)
+        if (v < 0) { out.push_back("Lengths and diameters can't be negative."); break; }
+    if (g.tOverall > 0 && g.tFlute > g.tOverall + 1e-6f)
+        out.push_back("Flute length is longer than the whole tool.");
+    if (g.tOverall > 0 && g.tShoulder > g.tOverall + 1e-6f)
+        out.push_back("Shoulder length is longer than the whole tool.");
+    return out;
+}
+
+void selectToolNumber(int number) {
+    for (int i = 0; i < (int)g.mirror.tools().size(); ++i)
+        if (g.mirror.tools()[i].number == number) {
+            g.selKind = 6;
+            g.selTool = i;
+        }
+}
+int nextToolNumber() {
+    int n = 1;
+    for (const auto& t : g.mirror.tools()) n = std::max(n, t.number + 1);
+    return n;
+}
+
+void searchToolLibrary(AppState& st) {
+    if (g.libInflight) return;
+    g.libInflight = true;
+    st.rpc.call("cam_library_search",
+                {{"kind", "tool"}, {"query", std::string(g.libQuery)}, {"limit", 30}},
+                [](const core::RpcResult& r) {
+        g.libInflight = false;
+        g.libResults = (r.ok && r.result.contains("results") && r.result["results"].is_array())
+                           ? r.result["results"] : nlohmann::json::array();
+        if (!r.ok) g.status = "cam_library_search: " + (r.err.empty() ? std::string("failed") : r.err);
+    });
+}
+
+// One label | value row of a length shown in the editor's unit.
+bool lengthRow(const char* label, const char* id, float& mm) {
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", label);
+    ImGui::TableNextColumn();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    float shown = fromMm(mm);
+    const bool changed = ImGui::InputFloat(id, &shown, 0.0f, 0.0f, g.toolInches ? "%.4f in" : "%.3f mm");
+    if (changed) mm = toMm(shown);
+    return changed;
+}
+
+void drawToolEditor(AppState& st) {
+    if (g.selKind != 6) return;
+    const auto& tools = g.mirror.tools();
+    if (g.selTool < 0 || g.selTool >= (int)tools.size()) return;
+    const CamToolRow tool = tools[g.selTool];
+    loadToolBuffers(tool);
+
+    fmSectionDivider("Cutter");
+    if (g.scrollToEditor) { ImGui::SetScrollHereY(0.0f); g.scrollToEditor = false; }
+    ImGui::Text("T%d  %s", tool.number, tool.name.c_str());
+    if (g.activeTool == tool.number) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(used for new operations)");
+    }
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputText("##cam_tool_name", g.tName, sizeof(g.tName));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##cam_tool_type", kToolTypes[g.tType])) {
+        for (int i = 0; i < kToolTypeCount; ++i)
+            if (ImGui::Selectable(kToolTypes[i], i == g.tType)) g.tType = i;
+        ImGui::EndCombo();
+    }
+    if (ImGui::RadioButton("mm", !g.toolInches)) g.toolInches = false;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("inch", g.toolInches)) g.toolInches = true;
+
+    if (ImGui::BeginTable("##cam_tool_fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+        lengthRow("Diameter", "##dia", g.tDia);
+        lengthRow("Corner radius", "##corner", g.tCorner);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Tip angle");
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputFloat("##tip", &g.tTip, 0.0f, 0.0f, "%.1f deg");
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Flutes");
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputInt("##flutes", &g.tFlutes);
+        lengthRow("Flute length", "##flute", g.tFlute);
+        lengthRow("Shoulder length", "##shoulder", g.tShoulder);
+        lengthRow("Overall length", "##overall", g.tOverall);
+        lengthRow("Shank diameter", "##shank", g.tShank);
+        lengthRow("Holder diameter", "##holder_d", g.tHolderD);
+        lengthRow("Holder length", "##holder_l", g.tHolderL);
+        ImGui::EndTable();
+    }
+    ImGui::TextDisabled("Simulation checks the holder for collisions.");
+
+    const std::vector<std::string> problems = toolProblems();
+    if (!problems.empty()) {
+        const float* warn = ui::palette.statusWarn;
+        ImGui::PushTextWrapPos();
+        for (const auto& p : problems)
+            ImGui::TextColored(ImVec4(warn[0], warn[1], warn[2], warn[3]), "%s", p.c_str());
+        ImGui::PopTextWrapPos();
+    }
+
+    const float gap = ui::metrics::camBtnGap();
+    const float half = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
+    const ImVec2 btn(half, ui::metrics::camBtnH());
+    const bool busy = camBusy();
+    if (busy) ImGui::BeginDisabled();
+    if (!problems.empty()) ImGui::BeginDisabled();
+    if (ImGui::Button("Apply##tool", btn)) {
+        const nlohmann::json r = applyOps(st, nlohmann::json::array({nlohmann::json{
+            {"op", "update_tool"}, {"number", tool.number}, {"tool", editedTool(tool.number)}}}));
+        if (r.contains("revision")) {
+            selectToolNumber(tool.number);
+            g.status = "T" + std::to_string(tool.number) + " updated — regenerate required";
+        }
+    }
+    ImGui::SameLine(0.0f, gap);
+    if (ImGui::Button("Duplicate", btn)) {
+        const int n = nextToolNumber();
+        nlohmann::json copy = tool.detail.is_object() ? tool.detail : nlohmann::json::object();
+        copy.update(editedTool(n));
+        copy["name"] = std::string(g.tName) + " copy";
+        const nlohmann::json r =
+            applyOps(st, nlohmann::json::array({nlohmann::json{{"op", "add_tool"}, {"tool", copy}}}));
+        if (r.contains("revision")) {
+            selectToolNumber(n);
+            g.status = "duplicated as T" + std::to_string(n);
+        }
+    }
+    if (ImGui::Button("Save to library", btn)) {
+        nlohmann::json t = editedTool(0);
+        t.erase("number");
+        nlohmann::json saved;
+        if (camCall(st, "cam_library_save",
+                    {{"kind", "tool"}, {"entry", {{"name", std::string(g.tName)}, {"tool", t}}}}, saved))
+            g.status = "saved '" + saved.value("id", std::string()) + "' to your machining library";
+    }
+    if (!problems.empty()) ImGui::EndDisabled();
+    ImGui::SameLine(0.0f, gap);
+    if (ImGui::Button("Use for new ops", btn)) {
+        g.activeTool = tool.number;
+        g.status = "new operations use T" + std::to_string(tool.number);
+    }
+    int usedBy = 0;
+    for (const auto& s : g.mirror.setups())
+        for (const auto& o : s.ops) usedBy += o.tool_number == tool.number;
+    if (usedBy > 0) ImGui::BeginDisabled();
+    if (ImGui::Button("Delete tool", ImVec2(-FLT_MIN, ui::metrics::camBtnH()))) {
+        const nlohmann::json r = applyOps(st, nlohmann::json::array({nlohmann::json{
+            {"op", "remove_tool"}, {"number", tool.number}}}));
+        if (r.contains("revision")) {
+            if (g.activeTool == tool.number) g.activeTool = 0;
+            g.selKind = 0;
+            g.selTool = -1;
+            g.status = "removed T" + std::to_string(tool.number);
+        }
+    }
+    if (usedBy > 0) {
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%d operation(s) use this tool; move them to another tool first.", usedBy);
+    }
+
+    fmSectionDivider("Add a cutter from the library");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.7f);
+    const bool enter = ImGui::InputTextWithHint("##cam_lib_query", "e.g. ball 6, vbit, drill 5",
+                                                g.libQuery, sizeof(g.libQuery),
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine(0.0f, gap);
+    if (ImGui::Button("Search", ImVec2(-FLT_MIN, 0)) || enter) searchToolLibrary(st);
+    if (g.libInflight) ImGui::TextDisabled("searching…");
+    if (!g.libResults.empty() &&
+        ImGui::BeginTable("##cam_lib_results", 2, ImGuiTableFlags_SizingStretchProp |
+                                                      ImGuiTableFlags_RowBg)) {
+        for (const auto& e : g.libResults) {
+            const std::string id = e.value("id", std::string());
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%s", e.value("name", id).c_str());
+            ImGui::TableNextColumn();
+            ImGui::PushID(id.c_str());
+            if (ImGui::SmallButton("Add")) {
+                nlohmann::json r;
+                if (camCall(st, "cam_library_apply", {{"doc_id", g.docId}, {"kind", "tool"}, {"id", id}}, r)) {
+                    nlohmann::json tree;
+                    if (camCall(st, "cam_tree", {{"doc_id", g.docId}}, tree)) loadTree(tree);
+                    const int n = r.value("number", 0);
+                    selectToolNumber(n);
+                    g.status = "added " + e.value("name", id) + " as T" + std::to_string(n);
+                }
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (busy) ImGui::EndDisabled();
+}
+
+// ──────────────────────────────────────────────────────────────── stock editor ──
+void refreshMaterials(AppState& st) {
+    if (!g.materials.empty() || g.materialsInflight) return;
+    g.materialsInflight = true;
+    st.rpc.call("cam_materials", nlohmann::json::object(), [](const core::RpcResult& r) {
+        g.materialsInflight = false;
+        if (!r.ok || !r.result.contains("materials")) return;
+        for (const auto& m : r.result["materials"]) {
+            const std::string id = m.value("id", std::string());
+            if (!id.empty()) g.materials.emplace_back(id, m.value("name", id));
+        }
+        g.loadedStockRevision = -1;   // pick the material index up again
+    });
+}
+void refreshSavedStocks(AppState& st, bool force = false) {
+    if ((g.savedStocksLoaded && !force) || g.savedStocksInflight) return;
+    g.savedStocksInflight = true;
+    st.rpc.call("cam_library_list", {{"kind", "stock"}}, [](const core::RpcResult& r) {
+        g.savedStocksInflight = false;
+        g.savedStocksLoaded = true;
+        g.savedStocks.clear();
+        if (!r.ok || !r.result.contains("stocks")) return;
+        for (const auto& s : r.result["stocks"])
+            g.savedStocks.emplace_back(s.value("id", std::string()), s.value("name", std::string()));
+    });
+}
+
+bool vec3Of(const nlohmann::json& j, const char* key, float out[3]) {
+    if (!j.contains(key) || !j[key].is_array() || j[key].size() != 3) return false;
+    for (int i = 0; i < 3; ++i) out[i] = (float)j[key][i].get<double>();
+    return true;
+}
+
+void loadStockBuffers(const CamSetupRow& s) {
+    if (g.loadedStockSetup == s.id && g.loadedStockRevision == g.mirror.revision()) return;
+    g.loadedStockSetup = s.id;
+    g.loadedStockRevision = g.mirror.revision();
+    const nlohmann::json& k = s.stock;
+    const std::string type = k.value("type", std::string("box_offset"));
+    g.sKind = (type == "box") ? 1 : (type == "cylinder" || type == "cylinder_offset") ? 2 : 0;
+    g.sOffXY = (float)jd(k, "off_xy");
+    g.sOffTop = (float)jd(k, "off_ztop");
+    g.sOffBot = (float)jd(k, "off_zbot");
+    float mn[3] = {0, 0, 0}, mx[3] = {0, 0, 0};
+    vec3Of(k, "min", mn);
+    vec3Of(k, "max", mx);
+    for (int i = 0; i < 3; ++i) {
+        g.sMin[i] = mn[i];
+        g.sSize[i] = mx[i] - mn[i];
+    }
+    vec3Of(k, "base", g.sBase);
+    g.sRadius = (float)jd(k, "radius");
+    g.sHeight = (float)jd(k, "height");
+    const std::string mat = k.value("material", std::string("aluminum"));
+    g.sMaterial = -1;
+    for (int i = 0; i < (int)g.materials.size(); ++i)
+        if (g.materials[i].first == mat) g.sMaterial = i;
+    g.sZero = 0;
+}
+
+// The part's box, from a part-sized allowance stock (its extent less its allowances).
+bool partBoxFromStock(const nlohmann::json& k, float lo[3], float hi[3]) {
+    if (k.value("type", std::string()) != "box_offset") return false;
+    float mn[3], mx[3];
+    if (!vec3Of(k, "min", mn) || !vec3Of(k, "max", mx)) return false;
+    if (!(mx[0] > mn[0] && mx[1] > mn[1] && mx[2] > mn[2])) return false;
+    const float xy = (float)jd(k, "off_xy"), top = (float)jd(k, "off_ztop"), bot = (float)jd(k, "off_zbot");
+    lo[0] = mn[0] + xy; lo[1] = mn[1] + xy; lo[2] = mn[2] + bot;
+    hi[0] = mx[0] - xy; hi[1] = mx[1] - xy; hi[2] = mx[2] - top;
+    return hi[0] > lo[0] && hi[1] > lo[1] && hi[2] >= lo[2];
+}
+
+std::string stockMaterial(const CamSetupRow& s) {
+    if (g.sMaterial >= 0 && g.sMaterial < (int)g.materials.size()) return g.materials[g.sMaterial].first;
+    return s.stock.value("material", std::string("aluminum"));
+}
+
+// set_stock (+ set_wcs for a program-zero preset) for the edited stock around part box lo..hi.
+nlohmann::json stockOps(const CamSetupRow& s, const float lo[3], const float hi[3], bool havePart) {
+    nlohmann::json stock = {{"material", stockMaterial(s)}};
+    float mn[3] = {0, 0, 0}, mx[3] = {0, 0, 0};
+    if (g.sKind == 0) {
+        stock["type"] = "box_offset";
+        stock["off_xy"] = g.sOffXY;
+        stock["off_ztop"] = g.sOffTop;
+        stock["off_zbot"] = g.sOffBot;
+        if (havePart) {
+            mn[0] = lo[0] - g.sOffXY; mn[1] = lo[1] - g.sOffXY; mn[2] = lo[2] - g.sOffBot;
+            mx[0] = hi[0] + g.sOffXY; mx[1] = hi[1] + g.sOffXY; mx[2] = hi[2] + g.sOffTop;
+            stock["min"] = {mn[0], mn[1], mn[2]};
+            stock["max"] = {mx[0], mx[1], mx[2]};
+        }
+    } else if (g.sKind == 1) {
+        for (int i = 0; i < 3; ++i) { mn[i] = g.sMin[i]; mx[i] = g.sMin[i] + g.sSize[i]; }
+        stock["type"] = "box";
+        stock["min"] = {mn[0], mn[1], mn[2]};
+        stock["max"] = {mx[0], mx[1], mx[2]};
+    } else {
+        stock["type"] = "cylinder";
+        stock["base"] = {g.sBase[0], g.sBase[1], g.sBase[2]};
+        stock["radius"] = g.sRadius;
+        stock["height"] = g.sHeight;
+        mn[0] = g.sBase[0] - g.sRadius; mn[1] = g.sBase[1] - g.sRadius; mn[2] = g.sBase[2];
+        mx[0] = g.sBase[0] + g.sRadius; mx[1] = g.sBase[1] + g.sRadius; mx[2] = g.sBase[2] + g.sHeight;
+    }
+    nlohmann::json ops = nlohmann::json::array(
+        {nlohmann::json{{"op", "set_stock"}, {"setup_id", s.id}, {"stock", stock}}});
+    const bool sized = g.sKind != 0 || havePart;
+    if (g.sZero > 0 && sized) {
+        nlohmann::json wcs = s.wcs.is_object() ? s.wcs : nlohmann::json::object();
+        const float cx = (mn[0] + mx[0]) * 0.5f, cy = (mn[1] + mx[1]) * 0.5f;
+        if (g.sZero == 1) wcs["origin"] = {cx, cy, mx[2]};
+        else if (g.sZero == 2) wcs["origin"] = {mn[0], mn[1], mx[2]};
+        else wcs["origin"] = {mn[0], mn[1], mn[2]};
+        ops.push_back({{"op", "set_wcs"}, {"setup_id", s.id}, {"wcs", wcs}});
+    }
+    return ops;
+}
+
+void applyStock(AppState& st, const CamSetupRow& s) {
+    float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+    if (g.sKind != 0 || partBoxFromStock(s.stock, lo, hi)) {
+        const nlohmann::json r = applyOps(st, stockOps(s, lo, hi, g.sKind == 0));
+        if (r.contains("revision")) g.status = "stock updated — regenerate required";
+        return;
+    }
+    // No part-sized stock yet: measure the part, then size the allowance around it.
+    const std::string sid = s.id;
+    AppState* stp = &st;
+    extractFromDoc(st, "stock", 0.0, [sid, stp](const nlohmann::json& ex) {
+        if (!ex.contains("stock")) return;
+        g.lastExtract = ex;
+        const nlohmann::json& box = ex["stock"]["box"];
+        float plo[3], phi[3];
+        if (!vec3Of(box, "min", plo) || !vec3Of(box, "max", phi)) return;
+        for (const auto& row : g.mirror.setups())
+            if (row.id == sid) {
+                const nlohmann::json r = applyOps(*stp, stockOps(row, plo, phi, true));
+                if (r.contains("revision")) g.status = "stock sized from the part — regenerate required";
+                break;
+            }
+    });
+}
+
+bool floatRow(const char* label, const char* id, float* v, int n) {
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", label);
+    ImGui::TableNextColumn();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (n == 3) return ImGui::InputFloat3(id, v, "%.2f");
+    return ImGui::InputFloat(id, v, 0.0f, 0.0f, "%.2f mm");
+}
+
+void drawStockEditor(AppState& st) {
+    if (g.selKind != 3 || g.mirror.setups().empty()) return;
+    refreshMaterials(st);
+    refreshSavedStocks(st);
+    const auto& setups = g.mirror.setups();
+    const CamSetupRow s = setups[std::clamp(g.selSetup, 0, (int)setups.size() - 1)];
+    loadStockBuffers(s);
+    g.showStock = true;   // the stock box draws against the part while it is being edited
+
+    fmSectionDivider("Stock");
+    if (g.scrollToEditor) { ImGui::SetScrollHereY(0.0f); g.scrollToEditor = false; }
+    ImGui::TextDisabled("%s  |  mm, part coordinates", s.name.c_str());
+    const char* kinds[] = {"Part + allowance", "Fixed box (blank)", "Cylinder (bar)"};
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::Combo("##cam_stock_kind", &g.sKind, kinds, 3);
+
+    float plo[3] = {0, 0, 0}, phi[3] = {0, 0, 0};
+    const bool havePart = partBoxFromStock(s.stock, plo, phi);
+    if (ImGui::BeginTable("##cam_stock_fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+        if (g.sKind == 0) {
+            floatRow("Around (X/Y)", "##off_xy", &g.sOffXY, 1);
+            floatRow("Above the top", "##off_top", &g.sOffTop, 1);
+            floatRow("Below the bottom", "##off_bot", &g.sOffBot, 1);
+        } else if (g.sKind == 1) {
+            floatRow("Size X Y Z", "##size", g.sSize, 3);
+            floatRow("Min corner", "##min", g.sMin, 3);
+        } else {
+            floatRow("Radius", "##radius", &g.sRadius, 1);
+            floatRow("Length (Z)", "##height", &g.sHeight, 1);
+            floatRow("Base centre", "##base", g.sBase, 3);
+        }
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Material");
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const std::string matNow = stockMaterial(s);
+        const char* matPreview = (g.sMaterial >= 0 && g.sMaterial < (int)g.materials.size())
+                                     ? g.materials[g.sMaterial].second.c_str() : matNow.c_str();
+        if (ImGui::BeginCombo("##cam_stock_mat", matPreview)) {
+            for (int i = 0; i < (int)g.materials.size(); ++i)
+                if (ImGui::Selectable(g.materials[i].second.c_str(), i == g.sMaterial)) g.sMaterial = i;
+            ImGui::EndCombo();
+        }
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Program zero");
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const char* zeros[] = {"Leave as is", "Stock top, centre", "Stock top, front-left corner",
+                               "Stock bottom, front-left corner"};
+        ImGui::Combo("##cam_stock_zero", &g.sZero, zeros, 4);
+        ImGui::EndTable();
+    }
+    if ((g.sKind == 1 || g.sKind == 2) && havePart &&
+        ImGui::Button(g.sKind == 1 ? "Centre the blank on the part" : "Fit the bar around the part")) {
+        if (g.sKind == 1) {
+            for (int i = 0; i < 2; ++i) g.sMin[i] = (plo[i] + phi[i]) * 0.5f - g.sSize[i] * 0.5f;
+            g.sMin[2] = phi[2] - g.sSize[2];   // top flush with the part top
+        } else {
+            g.sBase[0] = (plo[0] + phi[0]) * 0.5f;
+            g.sBase[1] = (plo[1] + phi[1]) * 0.5f;
+            g.sBase[2] = plo[2];
+            g.sRadius = 0.5f * std::max(phi[0] - plo[0], phi[1] - plo[1]) + 1.0f;
+            g.sHeight = phi[2] - plo[2];
+        }
+    }
+
+    // Blocking problems refuse Apply; a part outside the blank is only a warning (a second
+    // setup may machine the rest).
+    std::vector<std::string> problems;
+    if (g.sKind == 0 && (g.sOffXY < 0 || g.sOffTop < 0 || g.sOffBot < 0))
+        problems.push_back("Allowances can't be negative.");
+    if (g.sKind == 1 && !(g.sSize[0] > 0 && g.sSize[1] > 0 && g.sSize[2] > 0))
+        problems.push_back("The blank needs a size in X, Y and Z.");
+    if (g.sKind == 2 && !(g.sRadius > 0 && g.sHeight > 0))
+        problems.push_back("The bar needs a radius and a length.");
+    const bool blocking = !problems.empty();
+    if (g.sKind == 1 && havePart &&
+        (g.sMin[0] > plo[0] || g.sMin[1] > plo[1] || g.sMin[2] > plo[2] + 1e-3f ||
+         g.sMin[0] + g.sSize[0] < phi[0] || g.sMin[1] + g.sSize[1] < phi[1] ||
+         g.sMin[2] + g.sSize[2] < phi[2] - 1e-3f))
+        problems.push_back("The part sticks out of this blank.");
+    const float* warn = ui::palette.statusWarn;
+    ImGui::PushTextWrapPos();
+    for (const auto& p : problems)
+        ImGui::TextColored(ImVec4(warn[0], warn[1], warn[2], warn[3]), "%s", p.c_str());
+    ImGui::PopTextWrapPos();
+
+    const bool busy = camBusy();
+    if (busy) ImGui::BeginDisabled();
+    if (blocking) ImGui::BeginDisabled();
+    if (ImGui::Button("Apply stock", ImVec2(-FLT_MIN, ui::metrics::camBtnH()))) applyStock(st, s);
+    if (blocking) ImGui::EndDisabled();
+
+    fmSectionDivider("Reuse");
+    const float gap = ui::metrics::camBtnGap();
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.65f);
+    ImGui::InputTextWithHint("##cam_stock_name", "e.g. 6061 plate 100x80x12", g.stockName,
+                             sizeof(g.stockName));
+    ImGui::SameLine(0.0f, gap);
+    const bool canSave = !blocking && g.stockName[0] != '\0';
+    if (!canSave) ImGui::BeginDisabled();
+    if (ImGui::Button("Save stock", ImVec2(-FLT_MIN, 0))) {
+        // An allowance is saved without a size: it fits whatever part it is used on.
+        const nlohmann::json ops = stockOps(s, plo, phi, false);
+        nlohmann::json saved;
+        if (camCall(st, "cam_library_save",
+                    {{"kind", "stock"},
+                     {"entry", {{"name", std::string(g.stockName)}, {"stock", ops[0]["stock"]}}}},
+                    saved)) {
+            g.status = "saved stock '" + saved.value("id", std::string()) + "' to your machining library";
+            refreshSavedStocks(st, true);
+        }
+    }
+    if (!canSave) ImGui::EndDisabled();
+    if (!g.savedStocks.empty()) {
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.65f);
+        const bool picked = g.savedStockIdx >= 0 && g.savedStockIdx < (int)g.savedStocks.size();
+        if (ImGui::BeginCombo("##cam_saved_stock",
+                              picked ? g.savedStocks[g.savedStockIdx].second.c_str() : "Saved stocks…")) {
+            for (int i = 0; i < (int)g.savedStocks.size(); ++i)
+                if (ImGui::Selectable(g.savedStocks[i].second.c_str(), i == g.savedStockIdx))
+                    g.savedStockIdx = i;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine(0.0f, gap);
+        if (!picked) ImGui::BeginDisabled();
+        if (ImGui::Button("Use", ImVec2(-FLT_MIN, 0))) {
+            nlohmann::json r, tree;
+            if (camCall(st, "cam_library_apply", {{"doc_id", g.docId}, {"kind", "stock"},
+                                                  {"id", g.savedStocks[g.savedStockIdx].first},
+                                                  {"setup_id", s.id}}, r) &&
+                camCall(st, "cam_tree", {{"doc_id", g.docId}}, tree)) {
+                loadTree(tree);
+                g.status = "stock set to " + g.savedStocks[g.savedStockIdx].second;
+            }
+        }
+        if (!picked) ImGui::EndDisabled();
+    }
+    if (busy) ImGui::EndDisabled();
+}
+
 void drawSimulationOptions() {
     fmSectionDivider("Simulation");
     ImGui::Checkbox("Gouge", &g.optGouge);
@@ -2215,6 +2835,8 @@ void drawCamTreeBody(AppState& st) {
 
     if (jobOpen) ImGui::TreePop();   // balance the ##cam_job TreeNodeEx (the footer sits outside)
     drawSelectedOperationInspector(st);
+    drawToolEditor(st);
+    drawStockEditor(st);
     drawMachineInspector(st);
     drawSimulationOptions();
 

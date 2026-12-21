@@ -398,7 +398,7 @@ def _materialize_offset_stock(st: dict) -> tuple[dict, Optional[str]]:
     otop = float(st.get("off_ztop") or 0.0)
     obot = float(st.get("off_zbot") or 0.0)
     out = dict(st)
-    out["type"] = "box"
+    out["type"] = "box_offset"   # resolved extent; the allowances stay readable
     out["min"] = [lo[0] - oxy, lo[1] - oxy, lo[2] - obot]
     out["max"] = [hi[0] + oxy, hi[1] + oxy, hi[2] + otop]
     return out, (f"stock '{kind}' resolved against the current part's bbox to "
@@ -1499,10 +1499,10 @@ def register_cam_tools(mcp: FastMCP) -> None:
                            diameter: float = 0.0, diameter_min: float = 0.0,
                            diameter_max: float = 0.0, material: str = "", origin: str = "",
                            limit: int = 25) -> str:
-        """Find reusable tools, holders, operation templates and machines in the machining
+        """Find reusable tools, holders, operation templates, machines and stocks in the machining
         library (the shipped starter library plus the user's own). All filters combine:
         query = words that must all appear (name, tags, ISO insert code, ...); kind = tool |
-        holder | template | machine; type = a tool type or operation type; diameter (±0.01)
+        holder | template | machine | stock; type = a tool type or operation type; diameter (±0.01)
         or diameter_min/max in mm; material = a cam_materials() id or group (entries with
         their own cutting data for it; most starter tools have none and take feeds from the
         cutting database, and a warning says when this filter alone emptied the result; an
@@ -1552,7 +1552,9 @@ def register_cam_tools(mcp: FastMCP) -> None:
         head?}, cutting_data?:{<material id|group|"default">:{vc|sfm, fz, fpr, stepover,
         stepdown, feed}}}; a holder {id?, name, interface, diameter, length}; a template
         {id?, name, tool_id? | tool_type?, operation:{type, ...preset fields}, cutting_data?};
-        a machine an aicad.machines/1 record. The id defaults to a slug of the name. Saving
+        a machine an aicad.machines/1 record; a stock {id?, name, stock:{type: box |
+        box_offset | cylinder | cylinder_offset, min/max (box), off_xy/off_ztop/off_zbot
+        (allowances around the part), base/radius/height (cylinder), material}}. The id defaults to a slug of the name. Saving
         a starter id stores a user copy that overrides it. Invalid data is refused, never
         silently substituted.
         Machines: copy a profile and change only what differs with `based_on`, e.g. a spindle
@@ -1648,7 +1650,9 @@ def register_cam_tools(mcp: FastMCP) -> None:
         machine with toolhead `head` fitted (default head when empty), and the job post with
         the machine's controller settings. template: adds the preset operation to the setup, adding
         its library tool if needed (or pass `number` of a job tool), with feeds resolved for
-        the setup's material from the template's cutting data; `operation` merges extra
+        the setup's material from the template's cutting data; stock: sets the setup's stock (an
+        allowance stock is sized from the part the setup's current box_offset stock was made
+        from); `operation` merges extra
         fields such as geometry/heights from cam_extract, `consumable` picks a
         laser/plasma/waterjet consumable (kerf, pierce and cut heights)."""
         try:

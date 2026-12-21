@@ -68,6 +68,8 @@ ViewportHudRect viewportHudRect();
 void camDebugSetPlayhead(float frac);
 // Shot-only: select the Job Setup row with library machine `id` (and toolhead) in the picker.
 void camDebugShowMachine(const std::string& id, const std::string& head);
+// Shot-only: open the cutter editor on the first tool ("tool") or the stock editor ("stock").
+void camDebugShowEditor(const std::string& which);
 // Cached stock-box overlay geometry for the selected setup.
 bool camStockBoxVisible();
 const std::vector<float>* camStockBoxSegments();

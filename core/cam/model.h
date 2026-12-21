@@ -93,6 +93,10 @@ struct Stock {
     json to_json() const;
     static Stock from_json(const json&);
 };
+// Why a stock cannot be machined as given ("" when it can): a box whose max is not above its
+// min, a negative allowance, a cylinder without radius or height, no material. An offset box
+// or cylinder with no extent yet (resolved later against the part) is accepted.
+std::string stock_problem(const Stock& s);
 
 // ────────────────────────────────────────────────────────── work coordinates ──
 struct WCS {
@@ -231,6 +235,9 @@ struct Tool {
     json to_json() const;
     static Tool from_json(const json&);
 };
+// Why a job tool is unusable ("" when it is fine): T number below 1, no diameter, a corner
+// radius over half the diameter, negative lengths, a flute longer than the tool.
+std::string tool_problem(const Tool& t);
 
 struct ToolLibrary {
     std::vector<Tool> tools;
