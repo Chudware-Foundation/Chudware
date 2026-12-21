@@ -513,7 +513,9 @@ def test_default_is_one_plain_iso_without_planner_or_overlays(monkeypatch):
     _tool("render_part")(doc_id="doc-box")
     renders = [p for m, p in calls if m == "doc_render_view"]
     assert len(renders) == 1
-    assert renders[0]["view"]["name"] == "ISO" and renders[0]["annotate"] is False
+    assert renders[0]["view"]["name"] == "" and renders[0]["annotate"] is False
+    assert renders[0]["view"]["dir"] == pytest.approx(
+        [v / math.sqrt(2.64) for v in (1.0, 1.0, 0.8)])
     assert renders[0]["view"]["show_dimensions"] is False
     assert not any(m == "doc_view_metrics" for m, _ in calls)
 

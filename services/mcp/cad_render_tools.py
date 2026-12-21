@@ -1608,6 +1608,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
 
     def _part_view(d, view, grid, emp_spec, emphasis_mode, highlight, annotate, bg,
                    save_to, sec, sec_desc, depth, component_colors):
+        part_bb = None
         if view is None or grid:
             part_bb = _render_bbox(d)
             if not part_bb.get("size"):
@@ -1763,7 +1764,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             # view="auto" is the planner's best single camera for the whole part (or, with a
             # section=, the camera that looks at its cut face). A document with no solid is a
             # drawing: view_dir stays None and the engine's own render / drawing sheet answers.
-            part_bb = _render_bbox(d)
+            part_bb = part_bb or _render_bbox(d)
             if part_bb.get("size"):
                 if sec is not None:
                     view_dir = _section_cameras(sec)[0]
@@ -1783,7 +1784,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         else:
             view_dir = _check_views("render_part", [view_spec])[0]
         if view_dir is not None:
-            png, frame, _r = _render_view_png(d, view_dir, png, name=str(view_name).upper(),
+            title = str(view_name).upper() if annotate else ""
+            png, frame, _r = _render_view_png(d, view_dir, png, name=title,
                                               annotate=bool(annotate), background=bg,
                                               section=sec)
         else:
@@ -1813,7 +1815,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 png, d, render_dir, highlight=highlight, frame=frame,
                 edges=bool(annotate) and sec is None, callouts=bool(annotate),
                 scale=bool(annotate), depth=depth, component_colors=component_colors,
-                out_png=render_output_path(_render_stem(d, view_name), ".png"))
+                part_bbox=part_bb, out_png=render_output_path(_render_stem(d, view_name), ".png"))
 
         extra = auto_note + (_section_caption(d, sec, sec_desc, view_dir)
                              if sec is not None else "")
@@ -1821,8 +1823,16 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             _require_component_colors(ann_info)
         if depth:
             extra += _depth_caption(ann_info)
+        caption = "" if sec is not None else None
+        if not annotate and ann_info is None and sec is None and not _render_selection(d):
+            # A clean image labels no faces. Normals alone include occluded surfaces
+            # and querying every face costs far more than the preview on large models.
+            from .gsl_tools import _bbox_str
+
+            size = (part_bb or _render_bbox(d)).get("size")
+            caption = f"{view_name} view. Bounds {_bbox_str(size)}."
         result = _captioned_render(png, d, [view_name], annotations=ann_info,
-                                   extra=extra.strip(), caption="" if sec is not None else None)
+                                   extra=extra.strip(), caption=caption)
         return _with_save_note(result, _render_save_note(png, save_to))
 
 

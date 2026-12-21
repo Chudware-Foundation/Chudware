@@ -2579,8 +2579,10 @@ def cad_guide_text(topic: str = "") -> str:
         return cleandoc("""\
             Review the current document against the request
 
-            Start with render_part(doc_id=...) for one plain isometric view. The caption
-            and scale bar show bounds in mm before any section cut. Assembly overviews
+            Start with render_part(doc_id=...) for one plain isometric view. Its caption
+            reports bounds in mm. Use view="grid" for visible face IDs. For a single
+            depth or component study without a face roster, pass annotate=False.
+            Bounds and scale refer to the model before the section cut. Assembly overviews
             in render_part, render_views and contact_sheet omit components saved as hidden
             and use the remaining bodies for framing. If all are hidden, show one or
             inspect a component with render_part(target="k2"). Component targets reveal
