@@ -13,8 +13,8 @@ prints, for its active branch, the context the provider was sent:
 
 Token counts come from the provider's ``usage`` on every assistant message, so
 the per-step growth is exact. Splitting one step's growth between its parts
-uses estimates (text by characters, images by pixels when the image files are
-found in the journal's ``.blobs`` store), scaled so they add up to the exact
+uses estimates (text by characters, images by pixels from the image header
+or matched tool attachment metadata), scaled so they add up to the exact
 growth. Images are counted as Anthropic does: width*height/750 after the
 image is fitted inside 1568 px.
 
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import struct
 import sys
 from collections import defaultdict
@@ -39,11 +40,16 @@ CHARS_PER_TOKEN = 3.6  # Starting estimate; each step is rescaled to its exact g
 
 def _load(path: Path) -> list[dict[str, Any]]:
     rows = []
-    with path.open(encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if line:
+    with path.open("rb") as fh:
+        for number, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            try:
                 rows.append(json.loads(line))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                if line.endswith(b"\n"):
+                    raise
+                print(f"Skipping incomplete final journal line {number}", file=sys.stderr)
     return rows
 
 
@@ -62,20 +68,33 @@ def _active_branch(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _image_size(data: str, blob_dir: Path | None) -> tuple[int, int] | None:
-    raw = None
-    if data.startswith(BLOB_PREFIX) and blob_dir is not None:
-        p = blob_dir / data[len(BLOB_PREFIX):]
-        if p.is_file():
-            raw = p.read_bytes()[:64 * 1024]
-    elif not data.startswith(BLOB_PREFIX):
+    if not isinstance(data, str):
+        return None
+    if data.startswith(BLOB_PREFIX):
+        name = data[len(BLOB_PREFIX):]
+        if blob_dir is None or not re.fullmatch(r"[a-f0-9]{64}", name):
+            return None
+        p = blob_dir / name
+        try:
+            if blob_dir.is_symlink() or p.is_symlink() or not p.is_file():
+                return None
+            with p.open("rb") as fh:
+                raw = fh.read(64 * 1024)
+        except OSError:
+            return None
+    else:
         import base64
         try:
-            raw = base64.b64decode(data[:90000] + "=" * (-len(data[:90000]) % 4))
+            prefix = data[:90000]
+            raw = base64.b64decode(prefix + "=" * (-len(prefix) % 4))
         except ValueError:
-            raw = None
-    if not raw:
-        return None
-    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+            return None
+    size = _header_size(raw)
+    return size if size and min(size) > 0 else None
+
+
+def _header_size(raw: bytes) -> tuple[int, int] | None:
+    if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR":
         return struct.unpack(">II", raw[16:24])
     if raw[:2] == b"\xff\xd8":
         i = 2
@@ -92,19 +111,68 @@ def _image_size(data: str, blob_dir: Path | None) -> tuple[int, int] | None:
         return None
     if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         chunk = raw[12:16]
-        if chunk == b"VP8X":
+        if chunk == b"VP8X" and len(raw) >= 30:
             w = 1 + int.from_bytes(raw[24:27], "little")
             h = 1 + int.from_bytes(raw[27:30], "little")
             return w, h
-        if chunk == b"VP8 ":
+        if chunk == b"VP8 " and len(raw) >= 30:
             w, h = struct.unpack("<HH", raw[26:30])
             return w & 0x3FFF, h & 0x3FFF
-        if chunk == b"VP8L":
+        if chunk == b"VP8L" and len(raw) >= 25:
             b = raw[21:25]
             w = 1 + (((b[1] & 0x3F) << 8) | b[0])
             h = 1 + (((b[3] & 0xF) << 10) | (b[2] << 2) | ((b[1] & 0xC0) >> 6))
             return w, h
     return None
+
+
+def _attachment_sizes(msg: dict[str, Any], blocks: list[dict]) -> list[tuple[int, int] | None]:
+    """Match host image references to actual blocks without opening tool-supplied paths."""
+    details = msg.get("details")
+    if msg.get("role") != "toolResult" or not isinstance(details, dict):
+        return []
+    refs = details.get("images")
+    notes = details.get("image_notes", [])
+    if not isinstance(refs, list) or not isinstance(notes, list):
+        return []
+    if not all(isinstance(ref, dict) and ref.get("kind") == "image" for ref in refs):
+        return []
+    sent = [ref for ref in refs if ref.get("delivered") is not False]
+    if len(sent) != len(blocks):
+        return []  # A legacy omission or an extra runtime image makes the order ambiguous.
+    # Host dimensions describe the source. ModelImage.note names any resized attachment.
+    resized = {}
+    for note in notes:
+        if not isinstance(note, str):
+            return []
+        if note.startswith("[image not attached: ") and len(refs) > len(sent):
+            continue
+        match = re.fullmatch(
+            r"\[image (.+) sent as (\d{1,5})x(\d{1,5}) (image/\w+) "
+            r"\(original (\d{1,8})x(\d{1,8})\) to fit model image limits\]", note)
+        if not match:
+            return []
+        path, w, h, mime, ow, oh = match.groups()
+        if path in resized:
+            return []
+        resized[path] = (int(ow), int(oh)), (int(w), int(h)), mime
+
+    sizes = []
+    for ref, block in zip(sent, blocks):
+        size = ref.get("width"), ref.get("height")
+        mime = ref.get("mime")
+        path = ref.get("path")
+        if not isinstance(path, str) or not all(type(n) is int and n > 0 for n in size):
+            return []
+        if path in resized:
+            original, encoded, mime = resized.pop(path)
+            if original != size:
+                return []
+            size = encoded
+        valid = (isinstance(mime, str) and mime == block.get("mimeType")
+                 and all(0 < n <= 1568 for n in size))
+        sizes.append(size if valid else None)
+    return [] if resized else sizes
 
 
 def image_tokens(size: tuple[int, int] | None) -> int:
@@ -155,12 +223,18 @@ def _message_parts(entry: dict[str, Any], blob_dir: Path | None) -> list[Part]:
     tool = msg.get("toolName") or role or "?"
     category = {"toolResult": "tool_text", "user": "user", "bashExecution": "tool_text"}.get(role, role or "?")
     parts: list[Part] = []
+    images = [b for b in content or () if isinstance(b, dict) and b.get("type") == "image"]
+    hints = iter(_attachment_sizes(msg, images) if images else ())
     text = 0
     for block in content or ():
         if not isinstance(block, dict):
             continue
         if block.get("type") == "image":
-            size = _image_size(block.get("data") or "", blob_dir)
+            hint = next(hints, None)
+            data = block.get("data")
+            if not isinstance(data, str) or not data:
+                continue
+            size = _image_size(data, blob_dir) or hint
             parts.append(Part("images", tool, image_tokens(size), [size]))
         else:
             text += len(_text_of(block))
