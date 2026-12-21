@@ -79,6 +79,9 @@ from .cad_common import (
     claim_process_doc,
     normalize_geom_query,
     note_harness_saved_path,
+    forget_minted_scratch_file,
+    note_new_part_doc,
+    remove_minted_scratch_file,
     placement_warnings,
     rollback_hidden_features,
     pose_to_transform16,
@@ -7396,14 +7399,17 @@ _NATIVE_FILE_PLAN_LIMIT = 16 * 1024 * 1024
 
 
 def _native_file_path(value: Any, field: str, *, native: bool = False) -> str:
-    """Resolve and authorize a file through the existing filesystem jail."""
-    from .fs_tools import _canonical_target
+    """Resolve and authorize a file through the existing filesystem jail.
+
+    The jail is CHUDWARE_FS_ROOT, else the turn's project folder, as for
+    add_features(ops_file=) (#441): with no FS root every native file tool refused."""
+    from .fs_tools import _canonical_target, _project_root
 
     if not isinstance(value, str) or not value.strip() or "\0" in value:
         raise ValueError(f"{field} must be a non-empty path string")
     if not Path(value).is_absolute():
         raise ValueError(f"{field} must be an absolute path")
-    target, blocked = _canonical_target(value, allow_missing=True)
+    target, blocked = _canonical_target(value, allow_missing=True, root=_project_root())
     if blocked:
         raise cb.CoreError(blocked["hint"], code=blocked["reason"],
                            detail={"field": field})
@@ -7424,6 +7430,57 @@ def _native_report_path(value: str) -> str:
     if not Path(path).parent.is_dir():
         raise ValueError("output_path parent directory must already exist")
     return path
+
+
+def _apply_redundant(ops: list, redundant: Any, interpreted: list) -> list:
+    """Give every primitive boss in the batch redundant=<value> unless it sets its own."""
+    if redundant not in ("keep", "fail"):
+        raise ValueError(f'add_features: redundant must be "keep" or "fail" (got {redundant!r})')
+    tagged = 0
+    for op in ops:
+        if not isinstance(op, dict) or _slug(op.get("op")) != "add_feature":
+            continue
+        feature = op.get("feature")
+        if not isinstance(feature, dict) or feature.get("type") not in _PRIMITIVE_TYPES:
+            continue
+        params = feature.get("params") if isinstance(feature.get("params"), dict) else {}
+        mode = feature.get("mode", params.get("mode", "boss"))
+        if mode == "cut" or "redundant" in feature or "redundant" in params:
+            continue
+        feature["redundant"] = redundant
+        tagged += 1
+    if tagged and redundant == "keep":
+        interpreted.append(f'redundant="keep" on {tagged} primitive boss(es)')
+    return ops
+
+
+def _recipe_names(ops: list) -> list:
+    """The feature names an add_features batch creates, in order (unnamed features skipped)."""
+    names = []
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        kind = _slug(op.get("op") if op.get("op") is not None else op.get("type"))
+        if kind != "add_feature":
+            continue
+        feature = op.get("feature") if isinstance(op.get("feature"), dict) else op
+        name = feature.get("name")
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return names
+
+
+def _recipe_match(names: list, entry: dict) -> dict:
+    """Compare a saved file's feature tree with the features a recipe builds."""
+    built = [str(f.get("name") or f.get("label") or "") for f in entry.get("features") or []
+             if isinstance(f, dict)]
+    have, want = set(built), set(names)
+    missing = [n for n in names if n not in have]
+    extra = [n for n in built if n and n not in want]
+    return {"matches": not missing and not extra and len(built) == len(names),
+            "recipe_features": len(names), "file_features": len(built),
+            "missing": missing[:20], "missing_count": len(missing),
+            "extra": extra[:20], "extra_count": len(extra)}
 
 
 def _native_file_reply(result: dict, output_path: Optional[str] = None) -> str:
@@ -7591,8 +7648,8 @@ def _native_read_file(path: str, sections: Optional[list[str]],
                        "valid_sections": list(_NATIVE_READ_SECTIONS)})
     try:
         if isinstance(path, str) and path.strip() and not Path(path).is_absolute():
-            from .fs_tools import _canonical_target
-            target, blocked = _canonical_target(path, allow_missing=True)
+            from .fs_tools import _canonical_target, _project_root
+            target, blocked = _canonical_target(path, allow_missing=True, root=_project_root())
             if blocked:
                 raise cb.CoreError(blocked["hint"], code=blocked["reason"],
                                    detail={"field": "path"})
@@ -8135,9 +8192,70 @@ def _open_bores(cuts: dict, faces: list, lines: list) -> list:
             continue
         wall = 2 * max(sides)
         if 185 < wall < 330:
+            # A ring just outside the wall, on the bore's mid-height, all the way round: the
+            # rim edges this finds are any straight edges on the circle, so on a slab of
+            # overlapping rods the opening it implies can point the wrong way.
+            mid = sum(sum(c * a for c, a in zip(face["centroid"], axis)) * face["area_or_len"]
+                      for face, _a, _f in parts) / area
+            u = [m / size for m in mean]
+            v = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2],
+                 axis[0] * u[1] - axis[1] * u[0]]
+            ring = [[f + mid * a + radius * 1.02 * (math.cos(t) * p + math.sin(t) * q)
+                     for f, a, p, q in zip(foot, axis, u, v)]
+                    for t in (math.radians(k * 10) for k in range(36))]
+            # The ring's points in the opening, which faces away from the wall (k = 18).
+            gap = [ring[k] for k in range(36) if abs(180 - k * 10) <= (360 - wall) / 2]
             found.append({"feature": fid, "diameter_mm": round(2 * radius, 3),
-                          "wall_deg": round(wall)})
+                          "wall_deg": round(wall), "_ring": ring, "_gap": gap})
     return found
+
+
+_NAMED_AXES = {"x": (1, 0, 0), "+x": (1, 0, 0), "-x": (-1, 0, 0), "y": (0, 1, 0),
+               "+y": (0, 1, 0), "-y": (0, -1, 0), "z": (0, 0, 1), "+z": (0, 0, 1),
+               "-z": (0, 0, -1)}
+
+
+def _number(v: Any) -> Optional[float]:
+    v = v.get("value") if isinstance(v, dict) else v
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _inside_cut_tool(point: list, feature: dict, mode: str = "cut") -> bool:
+    """`point` lies inside a primitive box or cylinder tool of `mode` (simple placement only)."""
+    params = feature.get("params") if isinstance(feature.get("params"), dict) else {}
+    get = lambda key: params.get(key, feature.get(key))  # noqa: E731
+    # A primitive with no mode adds material, as the engine builds it.
+    if (get("mode") or "boss") != mode or get("at_offset") is not None:
+        return False
+    at = get("at") if get("at") is not None else [0, 0, 0]
+    if not (isinstance(at, list) and len(at) == 3 and all(_number(c) is not None for c in at)):
+        return False
+    at = [_number(c) for c in at]
+    axis = get("axis") if get("axis") is not None else [0, 0, 1]
+    axis = _NAMED_AXES.get(axis) if isinstance(axis, str) else axis
+    if not (isinstance(axis, (list, tuple)) and len(axis) == 3):
+        return False
+    norm = math.sqrt(sum(float(a) ** 2 for a in axis))
+    if norm <= 0:
+        return False
+    axis = [float(a) / norm for a in axis]
+    centered = get("centered") is not False
+    if feature.get("type") == "box":
+        size = [_number(get(k)) for k in ("length", "width", "height")]
+        if None in size or [round(a, 9) for a in axis] != [0, 0, 1]:
+            return False  # rotated boxes are left to the warning
+        lo = [c - (z / 2 if centered else 0) for c, z in zip(at, size)]
+        return all(l < p < l + z for l, p, z in zip(lo, point, size))
+    if feature.get("type") == "cylinder":
+        radius, height = _number(get("radius")), _number(get("height"))
+        if radius is None or height is None:
+            return False
+        base = [c - (a * height / 2 if centered else 0) for c, a in zip(at, axis)]
+        off = [p - b for p, b in zip(point, base)]
+        along = sum(o * a for o, a in zip(off, axis))
+        radial = math.sqrt(max(0.0, sum(o * o for o in off) - along * along))
+        return 0 < along < height and radial < radius
+    return False
 
 
 def _open_bore_warning(doc_id: str, ops: list, id_map: dict, tree: dict) -> Optional[dict]:
@@ -8153,6 +8271,23 @@ def _open_bore_warning(doc_id: str, ops: list, id_map: dict, tree: dict) -> Opti
     lines = (cb.call("doc_query", {"doc_id": doc_id, "query": {
         "of": "edge", "surf": "line"}}) or {}).get("matches") or []
     bores = _open_bores(cuts, faces, lines)
+    # A bore that opens into another cut of the part (the round ends of a slot made from two
+    # cylinders and a box between them, the rods of a slab of overlapping round cuts) is the
+    # designed shape, not a breakout.
+    features = [f for f in tree.get("features") or []
+                if isinstance(f, dict) and not f.get("suppressed")]
+    bores = [b for b in bores if not any(
+        f.get("id") != b["feature"] and _inside_cut_tool(point, f)
+        for f in features for point in b["_ring"])]
+    # Nor is one whose opening a LATER boss fills: a D-bore made as a round cut and then a
+    # box boss across its flat (the hand session's motor bore, about 260 degrees of wall).
+    order = {f.get("id"): i for i, f in enumerate(features)}
+    bores = [b for b in bores if not (b["_gap"] and all(any(
+        order.get(f.get("id"), -1) > order.get(b["feature"], len(features))
+        and _inside_cut_tool(point, f, "boss") for f in features) for point in b["_gap"]))]
+    for b in bores:
+        b.pop("_ring", None)
+        b.pop("_gap", None)
     if not bores:
         return None
     names = {f.get("id"): f.get("name") for f in tree.get("features") or []}
@@ -8707,10 +8842,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         Follow with add_features(...) to build geometry. Each part is a real parametric feature
         tree (undo/redo, editable parameters), not a one-shot mesh.
 
-        A minted part is saved into the project folder when one is configured
-        (persisted:true, saved_path). Without one the reply carries persisted:false and a
-        one-line `warning`; the part is still live and editable — save_part(path="….step+")
-        writes it to a file when you need one.
+        A minted part is still empty, so no file is written yet: the reply carries
+        persisted:false and a `persistence_note`, and the first add_features that gives it
+        content saves it into the project folder when one is configured (persisted:true,
+        saved_path). Without a project folder the reply carries a one-line `warning`; the
+        part is still live and editable — save_part(path="….step+") writes it to a file
+        when you need one. That auto-saved project file is scratch until it is saved on
+        purpose: close_part(doc_id, discard=True) deletes it again (removed_files) unless
+        it was saved by save_part/export_part or the app, or the document stays open.
         """
         try:
             # The name is minted VERBATIM: the engine's resume_if_open keys on it as given,
@@ -8779,8 +8918,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     f'plm_timeline')
                 out["note"] = (f'{out["note"]}; {collision_note}'
                                if out.get("note") else collision_note)
-            # Land the (still empty) part in the user's project folder immediately so it
-            # exists as a real, openable file; add_features refreshes it as geometry grows.
+            # An empty part gets no project file yet (persisted:false, persistence_note):
+            # the first add_features that gives it content writes <project>/<name>.step+.
+            note_new_part_doc(did)
             persist_result(did, out, actual)
             if (out.get("persist_error") or {}).get("code") == "no_project_save_dir":
                 # Expected without a configured project folder, not a failure: one short
@@ -8942,6 +9082,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
     def add_features(ops: Optional[list] = None, doc_id: Optional[str] = None,
                      background: bool = False, auto_define: bool = True,
                      expect_revision: Optional[int] = None, ops_file: Optional[str] = None,
+                     redundant: Optional[str] = None,
                      **extra: Annotated[Any, Field(default=None)]) -> str:
         """Apply an atomic list of document ops to build or edit a part.
 
@@ -9003,6 +9144,13 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         project-root jail as fs_read (CHUDWARE_FS_ROOT; relative paths are root-relative), so
         without a project folder it is refused and ops must be passed inline.
 
+        redundant="keep": a primitive boss that lies inside material already there (it adds
+        no volume) stays in the tree with a warning instead of failing the batch. Use it for
+        CSG-style recipes that union overlapping segments; a refused buried boss otherwise
+        detaches the next boss of its chain, and later cuts then go to that fragment. Set
+        per feature with "redundant":"keep" on a box/cylinder/sphere/cone/torus; an explicit
+        per-feature value wins. Cuts are unaffected.
+
         RETRYING SAFELY: expect_revision=<revision> applies the batch only if the document
         is still at that revision (read it from get_part/list_parts or the previous reply's
         `revision`). A call that timed out or was cancelled mid-run may still have landed;
@@ -9017,7 +9165,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         of listed; every touched, failed, warned or rolled-back feature is still listed. A batch with a
         mode:"cut" feature that removes ~no volume or splits the body adds a
         cut_warnings entry: the cut hit the most recent body, which may not be the one meant.
-        A round cut that breaks out through the side of the body is reported there too.
+        A round cut that breaks out through the side of the body is reported there too,
+        unless its opening lies inside another box/cylinder cut (a slot's round ends).
         Sketch mutations return sketch_readbacks: read them before further sketch edits.
         VERIFY AT MILESTONES: do not render after every mutation. Measure/inspect once the
         features that realize a requirement are in (render when visual judgment is needed),
@@ -9058,6 +9207,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # message that taught the model nothing. Decode once, here, before any pass
             # touches the batch; anything that does not parse is left exactly as it came.
             ops = _decode_embedded_structures(ops, interpreted)
+            if redundant is not None:
+                ops = _apply_redundant(ops, redundant, interpreted)
             # Model-robustness: `new_part` is a top-level TOOL, not a batch op — but models
             # reliably open a build batch with {"op":"new_part","name":…} (or the bare
             # {"type":"new_part",…} — a real rejected batch from the field) because that
@@ -9104,6 +9255,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                         "name": head_name, **_doc_new_scope()})
                 created = r.get("doc_id")
                 minted = not r.get("reused")
+                if minted:
+                    note_new_part_doc(created)
                 _CUR["doc_id"] = created
                 claim_process_doc(created)
                 if fresh and (r.get("name") or head_name) != head_name:
@@ -10324,6 +10477,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         stays open, frozen, and is listed under kept_drawings. doc_id may also name one
         drawing (a dwg-cpp… id) to close just it; discard=True closes it even with
         unsaved edits. A scratch copy (import_part(copy=True)) is always discarded.
+
+        discard=True also deletes the .step+ file new_part created and auto-saved for this
+        document in the project folder, listed in removed_files, when the document really
+        closed and nothing else wrote that file: a file that existed before, or that
+        save_part, export_part or the app saved, is never deleted, and a
+        document_still_open reply keeps it.
         """
         try:
             if isinstance(doc_id, str) and doc_id.strip().lower().startswith("dwg"):
@@ -10355,6 +10514,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             (type(rev) is int and type(saved_rev) is int and rev > saved_rev)):
                         return _dumps({"ok": False, "code": "unsaved_changes", "doc_id": d,
                                        "dirty": True, "message": "Document changed during save."})
+            bound_path = None
+            if discard:
+                bound_path = next((e.get("path") for e in
+                                   (cb.call("doc_list", {}) or {}).get("docs", [])
+                                   if isinstance(e, dict) and e.get("doc_id") == d), None)
             drawings_before = open_drawings(d)
             method = "doc_discard" if discard and cb.active_daemon_mode() else "doc_close"
             r = cb.call(method, {"doc_id": d})
@@ -10367,6 +10531,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             forget_touched_doc(d)
             forget_scratch_doc(d)
             if r.get("detached"):
+                forget_minted_scratch_file(d)  # still open elsewhere: its file stays
                 _unpublish(d)
                 if _CUR["doc_id"] == d:
                     _CUR["doc_id"] = None
@@ -10400,6 +10565,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 _DOC_ALIASES.pop(k, None)
             out = {"ok": True, "closed": r.get("closed", True), "doc_id": d,
                    **({"discarded": r.get("discarded", True)} if discard else {})}
+            removed = (remove_minted_scratch_file(d, bound_path)
+                       if discard and out["closed"] is not False else [])
+            forget_minted_scratch_file(d)
+            if removed:
+                out["removed_files"] = removed
             out.update(_release_drawings_of(drawings_before))
             return _dumps(out)
         except Exception as e:  # noqa: BLE001
@@ -10408,7 +10578,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def inspect_native_files(paths: list[str], output_path: Optional[str] = None) -> str:
+    def inspect_native_files(paths: list[str], output_path: Optional[str] = None,
+                             ops_file: Optional[str] = None) -> str:
         """Inspect native .step+ metadata WITHOUT opening a document or evaluating geometry.
 
         paths: absolute native file paths inside CHUDWARE_FS_ROOT. Returns native schema,
@@ -10422,6 +10593,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         returns counts, bounded failure previews and output_path. Existing files are never
         overwritten. Without output_path, replies above 32 KiB become an explicit summary;
         repeat with output_path or smaller batches for full metadata. Native CAD is read-only.
+
+        ops_file: an add_features recipe (the same JSON ops_file add_features takes). Each
+        file then carries recipe_match: matches, recipe_features / file_features counts and
+        the feature names the recipe builds that the file lacks (missing) or the file has that
+        the recipe does not (extra). A file saved from an older recipe shows up as
+        matches:false without opening it.
         """
         try:
             if not isinstance(paths, list) or not paths:
@@ -10429,7 +10606,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             guarded = [_native_file_path(p, f"paths[{i}]", native=True)
                        for i, p in enumerate(paths)]
             report = _native_report_path(output_path) if output_path is not None else None
+            names = _recipe_names(_read_ops_file(ops_file)) if ops_file is not None else None
             result = cb.call("doc_file_operations", {"action": "inspect", "paths": guarded})
+            if names is not None and isinstance(result, dict):
+                for entry in result.get("files") or []:
+                    if isinstance(entry, dict) and entry.get("ok") is not False:
+                        entry["recipe_match"] = _recipe_match(names, entry)
             return _native_file_reply(result, report)
         except Exception as exc:  # noqa: BLE001
             return _native_file_error(exc, "inspect")
@@ -10548,7 +10730,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def save_part(path: Optional[str] = None, doc_id: Optional[str] = None,
-                  allow_empty: bool = False) -> str:
+                  allow_empty: bool = False, cache: Optional[str] = None) -> str:
         """Save the part as Chudware's NATIVE .step+ — the editable, reopenable format. PREFER THIS.
 
         .step+ is the only format that round-trips the full PARAMETRIC feature tree (so the user
@@ -10595,6 +10777,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
         Agent edits are automatically persisted to their native file or project destination.
         The system reports persistence errors and does not silently save unsaved human edits.
+        cache= picks the rebuild caches a part's file carries: "full" (default: build
+        checkpoints and display mesh), "result" (no build checkpoints: the first edit after
+        reopen rebuilds the tree) or "none" (no checkpoints and no display mesh). Use "result"
+        for a part kept in version control: a long tree's checkpoints can exceed 100 MB. The
+        choice holds for that document's later saves until another is given.
         Empty documents (no bodies, studies or mesh references) are refused without
         writing; allow_empty=True explicitly saves one. A document containing only
         studies, mesh references, or an unbuilt rollback suffix is not empty.
@@ -10674,8 +10861,13 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         "the user sees them live, then save_part(doc_id="
                         f"{holder.get('doc_id')}); or save this document under a new name.")})
             try:
-                r = cb.call("doc_save", {"doc_id": d, "path": out,
-                                          "if_no_human_dirty": True})
+                save_params = {"doc_id": d, "path": out, "if_no_human_dirty": True}
+                if cache is not None:
+                    if cache not in ("full", "result", "none"):
+                        return _dumps({"ok": False, "code": "invalid_cache",
+                                       "error": 'cache must be "full", "result" or "none"'})
+                    save_params["cache"] = cache
+                r = cb.call("doc_save", save_params)
             except cb.CoreError as exc:
                 if exc.code != "path_bound_to_other_doc":
                     raise
@@ -10691,6 +10883,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             retired = None
             if ok:
                 _note_session_saved(d, written)
+                forget_minted_scratch_file(d)  # saved on purpose: the file is kept
                 if path:
                     # An explicit destination supersedes a copy the harness placed itself —
                     # only the file THIS doc lived in until now (doc ids are reused across
@@ -10722,6 +10915,15 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
     # Document edit jobs: their work is one engine rebuild, unlike a long simulation solve.
     _DOC_REBUILD_JOBS = frozenset({"add_features", "simplify_part"})
+
+    def _rebuild_progress() -> Optional[list]:
+        """The engine's rebuilds in flight; None when the engine cannot say (older build)."""
+        try:
+            reply = cb.call("prof_compile_progress", {})
+        except Exception:
+            return None
+        compiles = reply.get("compiles") if isinstance(reply, dict) else None
+        return compiles if isinstance(compiles, list) else None
     _DOC_REBUILD_OVERDUE_S = 300.0
 
     @mcp.tool()
@@ -10731,6 +10933,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
         Returns {status: "running"|"done"|"error", elapsed_s}; when done, the solve `result`
         is included. A document edit job still running after 5 min sets overdue:true.
+        A running add_features/simplify_part job reports rebuild: the engine's live position
+        in each rebuild in flight (feature_index of feature_count, feature id/type/name,
+        feature_elapsed_s on that feature and compile_elapsed_s).
         "done" means execution finished, not that it succeeded: a result with ok:false
         also sets this reply's ok:false and exposes its error, code, reason and detail.
         Polling a long solve this way never trips the per-call transport timeout that would
@@ -10777,6 +10982,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     "behind it. Tell the user which edit is stuck (restarting Chudware ends "
                     "it); meanwhile work on another document, e.g. import_part(copy=True) of "
                     "the last saved file.")
+        if snap["status"] == "running" and snap["kind"] in _DOC_REBUILD_JOBS:
+            rebuild = _rebuild_progress()
+            if rebuild is not None:
+                out["rebuild"] = rebuild
         if snap.get("progress"):
             progress = dict(snap["progress"])  # retain the final phase on done/error, too
             # LBM reports progress via a file the engine writes each checkpoint — fold it in so the

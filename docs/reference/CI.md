@@ -1,7 +1,7 @@
 # Continuous integration
 
 All workflows live in `.github/workflows/` and run on GitHub-hosted runners, except
-the `linux`, `windows-sidecars` and `windows` jobs of `release.yml` (see
+the `linux` and `windows` jobs of `release.yml` (see
 [Release build machines](#release-build-machines)).
 Heavy native Linux jobs run in a `fedora:44` container because the core needs
 OCCT 7.9.x, which Fedora packages as `opencascade-devel`;
@@ -18,7 +18,7 @@ the complete application image through its own Fedora-based Dockerfile.
 | `windows-gate.yml` | Manual, at a checkpoint | Builds `windows-occt` without LTO and the host GUI with both CEF and WebView2. Runs the core and host CTest suites and the WebView2 browser test. The parallel `Windows suites (Python)` job runs `scripts/test_lite.py --suite` for `sim,platform,mesh_fea,geom` against `libchudware.dll` and `chudware-hostd.exe`. A separate job checks the installer scripts and Store packaging. All three jobs must pass. |
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
-| `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release. See [RELEASING.md](RELEASING.md). |
+| `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release, with highlights from the PRs' release notes and the PR list and UI screenshots folded away ([Release notes](RELEASING.md#release-notes)). See [RELEASING.md](RELEASING.md). |
 | `store-check.yml` | Called by `release.yml` for `v*-store.N` tags, manual for an existing run | Installs a signed copy of the `microsoft-store-msix` artifact on a clean `windows-2025` machine, starts it, checks that the first start downloads and sets up the copilot runtime and every helper program by itself (about 3 GB, 11.4 GB on disk; a user can pause it from the status bar), uninstalls it, and runs the Windows App Certification Kit. |
 | `installer-check.yml` | Manual, for a release run with a `release-windows` artifact | Clicks through `Setup.exe` (also as a standard user whose name has a space) and installs the MSI on clean `windows-2025` machines. Checks that the copilot runtime and every helper program are set up before the installer finishes, that the app and its engine start, that the installed programs build a part and run a solver, and that uninstalling removes the app. A silent `Setup.exe`, which the in-app updater uses, must leave the helper programs to the app, which must start on them. |
 | `self-host.yml` | Push to `master` that changes the deployment (`web/`), the daemon or worker the image starts, or what it installs; push of a `v*` tag excluding `v*-store.*`; manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
@@ -186,7 +186,7 @@ requirements. Native payload/update signing remains unchanged.
 
 ## Reproducing a job locally
 
-Source audits (any OS, Python 3.13):
+Source audits (any OS, Python 3.14):
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -223,17 +223,16 @@ and use `macos-arm64`. CI runs native-platform tests on its GitHub Actions runne
 local isolated suite runs use testbox.
 
 The gates build Windows without LTO; only `release.yml` links the Windows engine
-with LTO, on the owner's build machine. On GitHub-hosted runners
-`release.yml` compiles the two Windows Python sidecars as their own jobs beside the
-Windows job, which waits for them after its build and tests and then stages them; on
-the owner's build machine, a single runner, the Windows job compiles them itself.
+with LTO, on the owner's build machine. The Windows and Linux jobs stage the Python
+sidecars themselves, in a minute or two: the pinned CPython runtime with the packages
+installed and Chudware's modules as bytecode (`packaging/stage_python_runtime.py`).
 Microsoft Store tags (`v*-store.N`) are the exception: their Windows jobs run on
 `windows-2025` without LTO, and `store-check.yml` then tests the package.
 
 ## Release build machines
 
 Release builds run on GitHub-hosted runners by default: Windows on `windows-2025` without
-LTO, with the sidecars as their own jobs, and Linux on `ubuntu-24.04` in the `fedora:44`
+LTO, and Linux on `ubuntu-24.04` in the `fedora:44`
 container. With the repository variable `RELEASE_RUNNERS=self-hosted` they run on the owner's
 own machines instead, Windows with LTO:
 `hunter-pc` (Fedora, runner label `chudware-linux`, user `chudci`, rootless podman for
@@ -244,7 +243,9 @@ GitHub gives no idle runner priority over another, so the repository variable
 `WINDOWS_RUNNER_LABEL` can send the Windows jobs to one machine by its own label instead
 (`chudware-windows-t14` for `thinkpad-t14`); unset, either one takes them. The Windows service
 must not run as LocalSystem: its profile sits under `C:\Windows`, which the firmware
-private-storage check refuses, and the SCAD AppContainer sandbox fails under it. Every pull-request and gate job stays on GitHub-hosted runners.
+private-storage check refuses, and the SCAD AppContainer sandbox fails under it.
+`RELEASE_RUNNERS=windows` moves only the Windows jobs to the owner's machine and leaves Linux on
+`ubuntu-24.04`. Every pull-request and gate job stays on GitHub-hosted runners.
 The runner always mounts `/var/run/docker.sock` into job containers, so `hunter-pc`
 links `/run/docker.sock` to `chudci`'s podman socket
 (`/etc/tmpfiles.d/chudware-runner-docker-sock.conf`), and its `_work` directory carries

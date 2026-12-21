@@ -107,6 +107,7 @@ programs, separately installed models or browser-incompatible features are provi
 
 | Package | Version | License (SPDX) | Basis | Notes |
 |---|---|---|---|---|
+| CPython (python-build-standalone 20261215) | 3.14.11 | PSF-2.0 | repository | The interpreter embedded in the release sidecars on Linux and Windows. Its built-in OpenSSL 3 (Apache-2.0), libffi (MIT), SQLite (public domain), zlib and zlib-ng (Zlib), bzip2 (bzip2-1.0.6), liblzma (0BSD), zstd (BSD-3-Clause), mpdecimal (BSD-2-Clause), expat (MIT), libuuid (BSD-3-Clause), libedit (BSD-3-Clause) and ncurses (X11) texts are in `packaging/licenses/python-runtime/` |
 | build123d | 0.11.1 | Apache-2.0 | metadata | |
 | cadquery-ocp-novtk | 7.9.3.1.1 | Apache-2.0 | metadata | Wheel bundles OCCT libraries under LGPL-2.1-only WITH OCCT-exception-1.0 (per upstream) |
 | ocpsvg | 0.6.0 | Apache-2.0 | repository | |
@@ -114,7 +115,7 @@ programs, separately installed models or browser-incompatible features are provi
 | scipy | 1.17.1 | BSD-3-Clause | PyPI | Binary wheels bundle OpenBLAS and the GCC Fortran runtime (per upstream) |
 | trimesh | 4.12.2 | MIT | metadata | |
 | networkx | 3.4.2 | BSD-3-Clause | metadata | |
-| rhino3dm | 8.17.0 | MIT | repository | |
+| rhino3dm | 9.2.0 | MIT | repository | |
 | ezdxf | 1.4.4 | MIT | metadata | |
 | olefile | 0.47 | BSD-2-Clause | PyPI (BSD) | |
 | pywin32 (Windows only) | 312 | PSF-2.0 | PyPI | |
@@ -166,7 +167,7 @@ and install openEMS/CSXCAD into the user's environment.
 
 | Component | Version | License (SPDX) | How incorporated | Upstream |
 |---|---|---|---|---|
-| Nuitka | 4.1.3 | AGPL-3.0-or-later with the Nuitka Runtime Library Exception 1.0 | release-build tool (`packaging/requirements-release.txt`). The compiler is never shipped; its runtime library is linked into the compiled sidecars under the runtime exception | https://github.com/Nuitka/Nuitka |
+| Nuitka | 4.1.3 | AGPL-3.0-or-later with the Nuitka Runtime Library Exception 1.0 | macOS release-build tool (`packaging/requirements-release.txt`). The compiler is never shipped; its runtime library is linked into the compiled macOS sidecars under the runtime exception | https://github.com/Nuitka/Nuitka |
 | ordered-set | 4.1.0 | MIT | release-build tool | https://github.com/rspeer/ordered-set |
 | zstandard | 0.25.0 | BSD-3-Clause | release-build tool | https://github.com/indygreg/python-zstandard |
 | PyYAML, cryptography | 6.0.3, 50.0.0 | MIT; Apache-2.0 OR BSD-3-Clause | release-build tools | see section 3 |

@@ -5,16 +5,17 @@ import os
 import sys
 from pathlib import Path
 
+from services.packaged import packaged, payload_dir
+
 
 def module_argv(module: str) -> list[str]:
     """Command that runs *module*: ``-m`` under an interpreter, or the sidecar's own
     ``--module`` dispatcher (services/compiled_entry.py, which lists the modules it accepts).
 
-    A sidecar is not a Python interpreter, and the ``sys.executable`` Nuitka reports names a
-    file that does not exist. The child runs the unpacked program directly: going through
-    the onefile wrapper would unpack-check for seconds, and needs the user's cache directory.
+    A sidecar is not a plain Python interpreter: its launcher runs only that dispatcher
+    (packaging/launcher/sidecar_launcher.c), so the child starts the same program again.
     """
-    if "__compiled__" in globals():
+    if packaged():
         return [_own_program(), "--module", module]
     return [sys.executable, "-m", module]
 
@@ -36,10 +37,8 @@ def install_dir() -> Path | None:
     """The installation a release sidecar runs from, the folder holding the app, the engine
     library and omp_extension.ts; None when running from source.
 
-    Nuitka reports it as ``containing_dir``: for a Linux onefile program the folder it was
-    started from rather than its unpack directory, and for the Windows standalone programs in
-    ``<app>/sidecars/`` (packaging/windows/build_sidecars.ps1) the parent of their folder.
+    The sidecar launcher names it (services/packaged.py): on Linux the folder holding the
+    launcher, and for the Windows programs in ``<app>/sidecars/``
+    (packaging/windows/build_sidecars.ps1) the parent of their folder.
     """
-    if "__compiled__" not in globals():
-        return None
-    return Path(__compiled__.containing_dir)  # noqa: F821 — defined by Nuitka
+    return payload_dir()

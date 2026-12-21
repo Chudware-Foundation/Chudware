@@ -73,7 +73,7 @@ docker compose -f web/compose.yaml build --pull
 docker compose -f web/compose.yaml up --pull never --no-build -d --wait
 ```
 
-Source builds use Fedora 44, Python 3.13 and Emscripten 6.0.3 and need internet
+Source builds use Fedora 44, Python 3.14 and Emscripten 6.0.3 and need internet
 access for packages, public C++ dependencies, Python wheels and toolchains. As a
 planning allowance, use **16 GiB RAM and 40 GiB free disk** for the build and caches;
 these are estimates, not measured minimums. The default build parallelism is two

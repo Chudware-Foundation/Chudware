@@ -104,6 +104,7 @@
 //   { run_id:str, label?:str, started_utc?:unix seconds, settings:{topology
 //   snapshot used},
 //     result:{RESULT JSON} }
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -210,6 +211,12 @@ bool mergeDfamResult(nlohmann::json &run, const nlohmann::json &reply,
                      const std::string &error = {});
 // Prefer a current print surface; otherwise use the raw reconstructed surface.
 std::string surfaceArtifactKey(const nlohmann::json &result);
+// Where a run file recorded as `stored` (and `projectPath`, relative to the project) is on
+// this machine: the project may have moved, or been saved on another OS, since the run
+// (contracts/doc_ops.md §45). `base` is the document's folder and `root` its project folder;
+// either may be empty. Returns `stored` when the file is not found.
+std::string runFileHere(const std::string &stored, const std::string &projectPath,
+                        const std::filesystem::path &base, const std::filesystem::path &root);
 
 struct SwitchResult {
   bool applied = false;

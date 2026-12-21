@@ -5,7 +5,7 @@ COPY .github/scripts/install-fedora-deps.sh /tmp/install-fedora-deps.sh
 RUN bash /tmp/install-fedora-deps.sh gate && rm /tmp/install-fedora-deps.sh
 
 COPY requirements.txt /tmp/chudware-requirements.txt
-RUN python3.13 -m venv /opt/chudware-venv && \
+RUN python3.14 -m venv /opt/chudware-venv && \
     /opt/chudware-venv/bin/python -m pip install --disable-pip-version-check \
         -r /tmp/chudware-requirements.txt pytest==9.1.1 && \
     rm /tmp/chudware-requirements.txt

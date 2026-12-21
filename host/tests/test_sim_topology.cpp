@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <string>
@@ -673,6 +675,39 @@ void testRetainedSourceIdentity() {
   CHECK(topo::geometryKey(changed) != key);
 }
 
+// Run files are found after the project moves or opens on another OS (doc_ops.md §45).
+void testRunFilesOfAMovedProject() {
+  namespace fs = std::filesystem;
+  const fs::path tmp = fs::temp_directory_path() /
+                       ("chud_topo_runs_" + std::to_string((unsigned long long)std::rand()));
+  const fs::path proj = tmp / "moved" / "Bracket";
+  const fs::path run = proj / "simulation" / "topology" / "study-1" / "topo-1";
+  fs::create_directories(run);
+  std::ofstream(run / "overlay.aicm") << "x";
+  const std::string here = (run / "overlay.aicm").string();
+  const std::string rel = "simulation/topology/study-1/topo-1/overlay.aicm";
+
+  // Recorded on Windows in the project's old place, with its project-relative path.
+  const std::string windows =
+      "C:\\Users\\someone\\Bracket\\simulation\\topology\\study-1\\topo-1\\overlay.aicm";
+  CHECK(fs::equivalent(topo::runFileHere(windows, rel, proj, proj), here));
+  // No project folder known: found from the document's folder by the path's tail.
+  CHECK(fs::equivalent(topo::runFileHere(windows, "", proj, fs::path()), here));
+  // A Linux path from before the move, and a run recorded before project_path existed.
+  CHECK(fs::equivalent(
+      topo::runFileHere("/home/a/Bracket/simulation/topology/study-1/topo-1/overlay.aicm", "",
+                        proj, proj),
+      here));
+  // An existing file is returned as recorded; a file that is gone stays as recorded.
+  CHECK(topo::runFileHere(here, rel, proj, proj) == here);
+  const std::string gone = "C:\\Users\\someone\\Bracket\\simulation\\gone.aicm";
+  CHECK(topo::runFileHere(gone, "simulation/gone.aicm", proj, proj) == gone);
+  // Nothing to search from: nothing is searched.
+  CHECK(topo::runFileHere(windows, rel, fs::path(), fs::path()) == windows);
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+}
+
 } // namespace
 
 int main() {
@@ -688,6 +723,7 @@ int main() {
   testManufacturingIsMeasuredNotRequested();
   testRunComparison();
   testRetainedSourceIdentity();
+  testRunFilesOfAMovedProject();
   std::puts("test_sim_topology: ok");
   return 0;
 }

@@ -97,8 +97,8 @@ def test_module_argv_runs_a_module_from_source():
 
 
 def test_module_argv_re_enters_the_running_sidecar(monkeypatch):
-    monkeypatch.setitem(reentry.__dict__, "__compiled__", True)
-    monkeypatch.setattr(sys, "executable", "/unpacked/python")  # Nuitka names no real file
+    monkeypatch.setitem(sys._xoptions, "chudware_payload", "/opt/chudware/bin")
+    monkeypatch.setattr(sys, "executable", "/elsewhere/python")  # the launcher is what re-enters
     program, *rest = module_argv("services.sim.job_worker")
     assert Path(program).samefile(sys._base_executable)
     assert rest == ["--module", "services.sim.job_worker"]
@@ -131,7 +131,7 @@ def test_compiled_mcp_server_does_not_re_exec_itself(monkeypatch):
     for name in ("CHUDWARE_NO_FAST_MALLOC", "_CHUDWARE_MALLOC_REEXEC", "LD_PRELOAD"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(server, "_MALLOC_CHECKED", False)
-    monkeypatch.setitem(server.__dict__, "__compiled__", True)
+    monkeypatch.setitem(sys._xoptions, "chudware_payload", "/opt/chudware/bin")
     calls = []
     monkeypatch.setattr(server.os, "execve", lambda *args: calls.append(args))
     server._reexec_with_fast_malloc()
@@ -140,12 +140,7 @@ def test_compiled_mcp_server_does_not_re_exec_itself(monkeypatch):
 
 def _compiled_in(monkeypatch, install):
     """Run reentry.install_dir() as a release sidecar of the installation *install*."""
-    from types import SimpleNamespace
-
-    from services import reentry
-
-    monkeypatch.setitem(reentry.__dict__, "__compiled__",
-                        SimpleNamespace(containing_dir=str(install)))
+    monkeypatch.setitem(sys._xoptions, "chudware_payload", str(install))
 
 
 @pytest.mark.parametrize("name", ["chudware-hostd.exe", "chudware-hostd"])

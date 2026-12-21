@@ -2118,6 +2118,65 @@ def note_harness_saved_path(doc_id: Optional[str], path: Optional[str]) -> None:
         _HARNESS_SAVED_PATHS[doc_id] = os.path.abspath(path)
 
 
+# Documents new_part minted that have no file yet. Their first automatic save into the
+# project folder creates one (the path did not exist; _new_project_deliverable_path never
+# reuses one), recorded in _MINTED_SCRATCH_FILES as doc_id -> {"path", "stamp"}. "stamp"
+# is the file as the last automatic save left it: any other write (save_part,
+# export_part, a GUI save) changes it and the file is the user's from then on.
+# close_part(discard=True) deletes the file only while the record still matches, so
+# scratch and repro parts do not litter the project folder.
+_NEW_PART_DOCS: set = set()
+_MINTED_SCRATCH_FILES: dict = {}
+
+
+def note_new_part_doc(doc_id: Optional[str]) -> None:
+    """new_part minted `doc_id`: the file its first automatic save creates is scratch."""
+    if doc_id:
+        _NEW_PART_DOCS.add(doc_id)
+        _MINTED_SCRATCH_FILES.pop(doc_id, None)
+
+
+def forget_minted_scratch_file(doc_id: Optional[str]) -> None:
+    """An explicit save or a close ends new_part's claim on its auto-saved file."""
+    if doc_id:
+        _NEW_PART_DOCS.discard(doc_id)
+        _MINTED_SCRATCH_FILES.pop(doc_id, None)
+
+
+def _note_auto_saved(doc_id: str, written: str, stamp_before: Optional[dict],
+                     created: bool) -> None:
+    """Start (for a new_part document's first file) or advance the minted-file record
+    after an automatic save. A file that was changed by anything else in between drops it."""
+    written = os.path.abspath(written)
+    record = _MINTED_SCRATCH_FILES.get(doc_id)
+    if created and doc_id in _NEW_PART_DOCS:
+        _NEW_PART_DOCS.discard(doc_id)
+        _MINTED_SCRATCH_FILES[doc_id] = {"path": written, "stamp": _file_stamp(written)}
+    elif record is not None:
+        if record["path"] == written and record["stamp"] == stamp_before:
+            record["stamp"] = _file_stamp(written)
+        else:
+            _MINTED_SCRATCH_FILES.pop(doc_id, None)
+
+
+def remove_minted_scratch_file(doc_id: Optional[str], bound_path: Optional[str]) -> list:
+    """After `doc_id` was discarded and really closed, delete the file new_part auto-saved
+    for it, if it is still exactly what the automatic saves left at the path the document
+    was bound to. Returns the removed paths ([] when nothing qualified). Never raises."""
+    record = _MINTED_SCRATCH_FILES.pop(doc_id, None) if doc_id else None
+    _NEW_PART_DOCS.discard(doc_id)
+    if (not record or not bound_path or record["stamp"] is None
+            or os.path.realpath(record["path"]) != os.path.realpath(bound_path)
+            or _file_stamp(record["path"]) != record["stamp"]):
+        return []
+    try:
+        os.remove(record["path"])
+    except OSError:
+        return []
+    _HARNESS_SAVED_PATHS.pop(doc_id, None)
+    return [record["path"]]
+
+
 def retire_harness_copy(doc_id: Optional[str], new_path: Optional[str],
                         prior_path: Optional[str]) -> Optional[str]:
     """After `doc_id` was saved to an explicit `new_path`, delete the harness-chosen copy it
@@ -2248,6 +2307,8 @@ def _project_save(doc_id: Optional[str], name: Optional[str] = None) -> Optional
     Only new/detached documents and recovery snapshots receive that default destination.
     Human-dirty documents are never committed by an automatic save. Errors are
     raised so callers can report an applied mutation separately from persistence.
+    A document that is still empty and has no file yet gets none: its first project file
+    is written by the first change that gives it content.
     """
     if not doc_id:
         return None
@@ -2255,6 +2316,11 @@ def _project_save(doc_id: Optional[str], name: Optional[str] = None) -> Optional
         lock = _PROJECT_SAVE_LOCKS.setdefault(doc_id, threading.Lock())
     with lock:
         return _project_save_locked(doc_id, name)
+
+
+def _is_empty_entry(entry: dict) -> bool:
+    return (entry.get("feature_count") == 0 and not entry.get("component_count")
+            and not entry.get("mesh_reference_count"))
 
 
 def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional[str]:
@@ -2277,6 +2343,13 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
                         detail={"doc_id": doc_id})
     if current:
         path = Path(current)
+    elif root and _is_empty_entry(entry) and not (
+            cb.call("sim_study_list", {"doc_id": doc_id}) or {}).get("studies"):
+        # new_part(fresh=True) followed by no ops left 0-feature r3_little_mc.step+ and
+        # r3_ring_mc.step+ in the project root. An empty part is not a deliverable yet; a
+        # study-only document (a hydraulic circuit, a duct sizing) is, and is saved.
+        raise CoreError("Empty part: its project file is written with its first feature.",
+                        code="empty_not_persisted", detail={"doc_id": doc_id})
     elif root:
         path = Path(_new_project_deliverable_path(
             root, name or entry.get("name"), doc_id, ".step+", open_docs))
@@ -2284,8 +2357,7 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
     else:
         raise CoreError("No native destination or project save directory",
                         code="no_project_save_dir", detail={"doc_id": doc_id})
-    emptied = (entry.get("feature_count") == 0 and not entry.get("component_count")
-               and not entry.get("mesh_reference_count") and cb.doc_content_peak(doc_id) > 0)
+    emptied = _is_empty_entry(entry) and cb.doc_content_peak(doc_id) > 0
     if emptied and path.is_file():
         # Every feature was deleted from a part that had content and a file behind it. An
         # automatic save would overwrite that file with an empty part (HERC audit: a batch
@@ -2296,6 +2368,7 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
             f"version. Undo or rebuild the features, or save_part(path={str(path)!r}) to "
             f"overwrite it with the empty part on purpose.",
             code="empty_tree_not_persisted", detail={"doc_id": doc_id, "path": str(path)})
+    stamp_before = _file_stamp(str(path))
     r = cb.call("doc_save", {"doc_id": doc_id, "path": str(path),
                               "if_no_human_dirty": True})
     if r.get("ok") is False:
@@ -2306,6 +2379,8 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
         raise CoreError(f"doc_save did not write {written}", code="save_failed")
     if chosen_by_harness:
         note_harness_saved_path(doc_id, written)
+    _note_auto_saved(doc_id, written, stamp_before,
+                     chosen_by_harness and stamp_before is None)
     _note_session_saved(doc_id, written)
     try:
         from services.plm import box_mirror
@@ -2335,6 +2410,10 @@ def persist_result(doc_id: str, out: dict, name: Optional[str] = None) -> None:
         out["persisted"] = False
         if getattr(exc, "code", None) == "scratch_not_persisted":
             out["scratch"] = True
+            return
+        if getattr(exc, "code", None) == "empty_not_persisted":
+            out["persistence_note"] = ("The part is still empty, so no file is written yet; "
+                                       "its project file is written with its first feature.")
             return
         out["persist_error"] = {
             "code": getattr(exc, "code", None) or "save_failed",
@@ -2423,10 +2502,16 @@ def note_touched_doc(doc_id: Optional[str], *, row: Optional[dict] = None) -> No
     except OSError:
         pass
     scope = _touch_scope()
+    start = cb._engine_start_id()
     with _TOUCHED_LOCK:
         _TOUCHED_SEQUENCE += 1
         records = _TOUCHED_DOCS.setdefault(scope, {})
         prior = records.get(str(doc_id), {})
+        if start is not None and prior.get("start") not in (None, start):
+            # The id was issued again by a later engine run, to a different document: the
+            # earlier one's name, revisions and saved file are not this one's (a doc_not_found
+            # hint sent the agent to reopen another part's .step+).
+            prior = {}
         revisions = {}
         stale = False
         for key in ("revision", "metadata_revision"):
@@ -2438,6 +2523,7 @@ def note_touched_doc(doc_id: Optional[str], *, row: Optional[dict] = None) -> No
                 revisions[key] = current
         record = {
             "sequence": _TOUCHED_SEQUENCE,
+            "start": start if start is not None else prior.get("start"),
             "name": (prior.get("name") if stale else row.get("name")) or prior.get("name"),
             "path": (prior.get("path") if stale else row.get("path")) or prior.get("path"),
             **revisions,
@@ -2854,6 +2940,9 @@ def save_touched_docs(run_id=None) -> dict:
                 out["skipped_human_edits"].append(item)
             elif getattr(exc, "code", None) == "scratch_not_persisted":
                 out["skipped"].append({**item, "reason": "scratch"})
+                retire(did)
+            elif getattr(exc, "code", None) == "empty_not_persisted":
+                out["skipped"].append({**item, "reason": "empty"})
                 retire(did)
             else:
                 code = getattr(exc, "code", None) or "save_failed"

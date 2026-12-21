@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate a deterministic production-only prompt and role asset table.
 
-The output is a Nuitka build intermediate and must never be copied into a
-customer payload.
+The output is a sidecar build intermediate (the launcher on Linux and Windows, Nuitka on
+macOS) and must never be copied into a customer payload.
 """
 from __future__ import annotations
 

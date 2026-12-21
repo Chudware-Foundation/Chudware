@@ -16,6 +16,7 @@
 // {"error":...} payload so a bug in the C++ core can never crash the host.
 
 #include "api/libchudware.h"
+#include "geom/booleans.h"
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
@@ -1559,6 +1560,12 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         // The on-CPU sampler above sees only the ONE thread holding the lock; this reveals the
         // time OTHER threads spend BLOCKED on it — the dominant cost when many subagents drive
         // one engine. reset=true zeroes the counters + restarts the window (call before a run).
+        // prof_compile_progress {} -> {compiles:[{doc_name, feature_index, feature_count,
+        // feature_id, feature_type, feature_name, feature_elapsed_s, compile_elapsed_s}]}.
+        // Takes no session lock: it answers while a long rebuild holds one.
+        if (m == "prof_compile_progress") {
+            return emit(chudware::doc::compile_progress(), out_json, 0);
+        }
         if (m == "prof_contention") {
             return emit(chudware::doc::contention_report(params.value("reset", false)), out_json, 0);
         }
@@ -2694,7 +2701,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                  params.value("force", false),
                                                  params.value("overwrite_changed", false),
                                                  params.value("expected_disk_stamp", json(nullptr)),
-                                                 params.value("project_dir", std::string())),
+                                                 params.value("project_dir", std::string()),
+                                                 params.value("cache", std::string())),
                             out_json, 0);
             if (m == "doc_open")
                 return emit(chudware::doc::doc_open(params.value("path", std::string()),
@@ -4492,9 +4500,10 @@ CHUDWARE_API int chudware_call(const char* method, const char* params_json, char
 }
 #else
 // Non-Windows: no SEH. The C++ try/catch inside chudware_call_inner already releases locks
-// on any C++ exception; a hardware fault delivers a POSIX signal (SIGSEGV) which is a
-// separate, process-level concern, not a held-mutex deadlock.
+// on any C++ exception. A hardware fault inside OCCT becomes a Standard_Failure once OCCT's
+// own signal handler is installed (see geom::install_kernel_signal_handlers).
 CHUDWARE_API int chudware_call(const char* method, const char* params_json, char** out_json) {
+    geom::install_kernel_signal_handlers();
     return chudware_call_inner(method, params_json, out_json);
 }
 #endif

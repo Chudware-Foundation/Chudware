@@ -17,6 +17,7 @@
 #include "doc/selectors.h"
 #include "doc/picks.h"
 #include "geom/face_normal.h"
+#include "util/stable_hash.h"
 
 #include <algorithm>
 #include <cmath>
@@ -436,7 +437,7 @@ std::optional<std::string> side_word(const std::optional<Eigen::Vector3d>& dir) 
 // can change it. It is NOT a persistent identity and NOT guaranteed unique:
 // two faces whose fingerprints coincide (or a 24-bit hash collision) share one.
 // The format is persisted (face appearances, stored selectors,
-// drawing provenance), so it stays as is; resolve_geom_query reports every shared sid among
+// drawing provenance), so it stays as is and hashes the same on every OS (stable_hash.h); resolve_geom_query reports every shared sid among
 // the matches it returns (QueryPicks::shared_sids) so a caller never binds one silently.
 std::string stable_sid(const TopoInfo& info) {
     auto q = [](double x) -> long long { return std::llround(x * 10.0); };  // 0.1 mm grid
@@ -446,7 +447,7 @@ std::string stable_sid(const TopoInfo& info) {
                     std::to_string(q(info.centroid.z()));
     if (info.radius) k += "|r" + std::to_string(q(*info.radius));
     if (info.concave) k += *info.concave ? "|bore" : "|boss";
-    unsigned v = static_cast<unsigned>(std::hash<std::string>{}(k) & 0xFFFFFFu);
+    unsigned v = static_cast<unsigned>(util::stable_string_hash(k) & 0xFFFFFFu);
     const char* hexd = "0123456789abcdef";
     std::string out(7, '0');
     out[0] = info.kind == "edge" ? 'E' : (info.kind == "vertex" ? 'V' : 'F');

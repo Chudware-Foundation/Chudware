@@ -943,3 +943,18 @@ def test_fs_grep_preserves_request_local_nested_workspace_jail(tmp_path, monkeyp
         result = tools["fs_grep"]("not-admitted", path=".")
         assert result["ok"] and result["count"] == 0
         assert tools["fs_grep"]("ordinary", path=".")["count"] == 1
+
+
+def test_fs_edit_keeps_crlf_endings_and_undecodable_bytes(tmp_path):
+    """A teammate's CRLF file edited with LF text (and the reverse) keeps its endings, and
+    bytes that are not UTF-8 are written back unchanged instead of as U+FFFD."""
+    t = _tools()
+    p = tmp_path / "crlf.txt"
+    p.write_bytes(b"alpha\r\nbeta\r\ngamma \xe9\r\n")
+    r = t["fs_edit"](str(p), "alpha\nbeta", "one\ntwo\nthree")
+    assert r["ok"], r
+    assert p.read_bytes() == b"one\r\ntwo\r\nthree\r\ngamma \xe9\r\n"
+    lf = tmp_path / "lf.txt"
+    lf.write_bytes(b"a\nb\n")
+    assert t["fs_edit"](str(lf), "a\nb", "x\ny")["ok"]
+    assert lf.read_bytes() == b"x\ny\n"
