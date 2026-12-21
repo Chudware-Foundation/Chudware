@@ -1505,6 +1505,20 @@ def _default_ecad_path(kind: str, name: str, path: str = "", *, unique: bool = F
     return target
 
 
+def _ecad_scratch_dir() -> str:
+    """The cache folder for trial copies and round-trip files (``<CACHE>/ecad-scratch``).
+
+    A dry run or an intermediate file must never reach the user's project: an unbound
+    trial copy that a tool resolves is bound by `bind_unbound` to a fresh
+    ``<project>/<name>-N/`` folder, which is how dry runs left routed copies of a board
+    beside it. Bind such copies to a file under here instead.
+    """
+    from services import paths as _paths  # noqa: PLC0415 — alias-aware root, read late
+    root = os.path.join(str(_paths.CACHE), "ecad-scratch")
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
 def _unique_ecad_path(kind: str, name: str) -> str:
     """Choose an unused generated project name; ecad_new still refuses races."""
     target = _default_ecad_path(kind, name)

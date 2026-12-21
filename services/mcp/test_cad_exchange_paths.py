@@ -412,7 +412,7 @@ def test_solidworks_native_exact_import_adopts_only_a_matching_recognition(
     monkeypatch.setattr(M.cb, "call", _native_exact_core(calls))
     seen = []
     monkeypatch.setattr(reveng_common, "_call_reverse_engineer",
-                        lambda src, name=None, hints=None: seen.append((src, name)) or {
+                        lambda src, name=None, hints=None, **_kw: seen.append((src, name)) or {
                             "ok": True, "doc_id": "doc-rebuilt", "match_pct": match,
                             "features": [{"type": "extrude"}]})
     out = json.loads(tools["import_part"](str(source)))
@@ -627,6 +627,36 @@ def test_export_solidworks_refuses_unsupported_features_unless_body_fallback(
                                                  method="macro", allow_body_fallback=True))
     assert body["ok"] is True and body["fidelity"] == "imported_body"
     assert (tmp_path / "block.step").exists() and (tmp_path / "block.swb").exists()
+
+
+def test_export_nx_writes_a_feature_journal_and_its_step(exchange, tmp_path, monkeypatch):
+    tools, calls = exchange
+    monkeypatch.setattr(M.cb, "call", _sw_export_core(calls, _BLOCK))
+    out = json.loads(tools["export_nx"](path=str(tmp_path / "block.prt")))
+    assert out["ok"] is True, out
+    assert out["fidelity"] == "feature_tree" and out["verified"] is None
+    assert out["run_in_nx"] is False and out["path"] == str(tmp_path / "block.nx.py")
+    text = Path(out["path"]).read_text(encoding="utf-8")
+    compile(text, out["path"], "exec")
+    assert 'b.extrude("f2", "Boss1", "Sketch1", [0, 0, 1.0],' in text
+    assert '"volume_mm3": 8000.0' in text and '"com_mm": [10.0, 5.0, 2.5]' in text
+    assert (tmp_path / "block.step").exists()
+
+
+def test_export_nx_refuses_unwritable_features_unless_body_fallback(
+        exchange, tmp_path, monkeypatch):
+    tools, calls = exchange
+    features = _BLOCK + [{"id": "f3", "type": "loft", "name": "Blend", "params": {},
+                          "refs": {}}]
+    monkeypatch.setattr(M.cb, "call", _sw_export_core(calls, features))
+    refused = json.loads(tools["export_nx"](path=str(tmp_path / "block.nx.py")))
+    assert refused["ok"] is False and [u["id"] for u in refused["unsupported"]] == ["f3"]
+    assert "SolidWorks" not in refused["unsupported"][0]["reason"]
+    assert not (tmp_path / "block.nx.py").exists()
+    body = json.loads(tools["export_nx"](path=str(tmp_path / "block.nx.py"),
+                                         allow_body_fallback=True))
+    assert body["ok"] is True and body["fidelity"] == "imported_body"
+    assert "BODY_ONLY = \"loft Blend:" in (tmp_path / "block.nx.py").read_text(encoding="utf-8")
 
 
 def test_solidworks_sidecar_save_refusal_retains_component(exchange, tmp_path, monkeypatch):

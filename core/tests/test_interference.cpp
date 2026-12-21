@@ -251,6 +251,32 @@ TEST_CASE("eval_interference: transform-copied overlapping boxes report the exac
     CHECK(ir.value("ok", true) == false);  // an interference exists -> ok:false
 }
 
+// check_interference asks for no overlap mesh, and still needs to say WHERE each clash is.
+TEST_CASE("eval_interference: an overlap's location comes without its mesh") {
+    json ops = json::array({
+        box("Base", 20, 20, 20, {0, 0, 0}),
+        json{{"op", "add_feature"},
+            {"feature", json{{"type", "transform"}, {"name", "Copy"},
+                {"params", {{"copy", true}, {"translate", json::array({10.0, 0.0, 0.0})}}}}}},
+    });
+    Built b = build("XformOverlapNoMesh", ops);
+    json params = {{"include_overlap_mesh", false}};
+    SUBCASE("exact") {}
+    SUBCASE("threshold") { params["clearance_mode"] = "threshold"; }
+    json ir = doc_eval_interference(b.id, params);
+    REQUIRE(ir.at("interferences").size() == 1);
+    const json& hit = ir["interferences"][0];
+    CHECK_FALSE(hit.contains("overlap_mesh"));
+    REQUIRE(hit.contains("overlap_bbox"));
+    CHECK(hit["overlap_bbox"][0][0].get<double>() == doctest::Approx(10.0).epsilon(1e-3));
+    CHECK(hit["overlap_bbox"][1][0].get<double>() == doctest::Approx(20.0).epsilon(1e-3));
+    REQUIRE(hit.contains("overlap_centroid"));
+    // The common [10,20]x[0,20]x[0,20] is centred on (15, 10, 10).
+    CHECK(hit["overlap_centroid"][0].get<double>() == doctest::Approx(15.0).epsilon(1e-6));
+    CHECK(hit["overlap_centroid"][1].get<double>() == doctest::Approx(10.0).epsilon(1e-6));
+    CHECK(hit["overlap_centroid"][2].get<double>() == doctest::Approx(10.0).epsilon(1e-6));
+}
+
 TEST_CASE("eval_interference: compound intersections count distinct material once") {
     auto block = [](double x, double length) {
         return BRepPrimAPI_MakeBox(gp_Pnt(x, 0, 0), length, 10, 10).Shape();

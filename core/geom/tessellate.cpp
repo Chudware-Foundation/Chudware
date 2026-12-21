@@ -666,6 +666,74 @@ DisplayQuality default_display_quality() {
     return q;
 }
 
+namespace {
+// OCCT 7.9.3's Delabella path can commit a face's triangulation with nodes it never wrote
+// (the Poly_Triangulation::ResizeNodes in BRepMesh_BaseMeshAlgo::collectTriangles; valgrind
+// traces the uninitialised reads to it). The triangulation stays on the shape, and the next
+// boolean sizes its bounding boxes from it (BOPDS_DS::Init): a 98-boss palm came out as one
+// solid in three replays and two in the fourth, and reported volumes of -nan and 5.7e139.
+// A node outside the face's geometric box, or not finite, marks such a face; its mesh is
+// dropped and the face meshed again with Watson. Returns the number of faces re-meshed.
+// Only faces whose triangulation this call replaced are checked: `before` maps each face
+// to the triangulation it had when meshing started.
+using FaceMeshes = NCollection_DataMap<TopoDS_Shape, const Poly_Triangulation*, TopTools_ShapeMapHasher>;
+
+FaceMeshes face_meshes(const TopoDS_Shape& shape) {
+    FaceMeshes out;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        TopLoc_Location loc;
+        out.Bind(ex.Current(), BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc).get());
+    }
+    return out;
+}
+
+int remesh_unwritten_nodes(const TopoDS_Shape& shape, IMeshTools_Parameters params,
+                           const FaceMeshes& before) {
+    if (params.MeshAlgo != IMeshTools_MeshAlgoType_Delabella) return 0;
+    std::vector<TopoDS_Face> bad;
+    TopTools_MapOfShape seen;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        if (!seen.Add(ex.Current())) continue;
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        TopLoc_Location loc;
+        const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+        if (tri.IsNull() || tri->NbNodes() == 0) continue;
+        const Poly_Triangulation* const* had = before.Seek(face);
+        if (had && *had == tri.get()) continue;  // not re-meshed by this call
+        Bnd_Box box;
+        BRepBndLib::Add(face, box, /*useTriangulation=*/Standard_False);
+        if (box.IsVoid()) continue;
+        box.SetGap(0.0);
+        box.Enlarge(std::max(params.Deflection, 1e-4) + BRep_Tool::Tolerance(face));
+        const gp_Trsf to_world = loc.Transformation();
+        for (int i = 1; i <= tri->NbNodes(); ++i) {
+            const gp_Pnt p = tri->Node(i).Transformed(to_world);
+            if (!std::isfinite(p.X()) || !std::isfinite(p.Y()) || !std::isfinite(p.Z()) ||
+                box.IsOut(p)) {
+                bad.push_back(face);
+                break;
+            }
+        }
+    }
+    if (bad.empty()) return 0;
+    BRep_Builder builder;
+    TopoDS_Compound part;
+    builder.MakeCompound(part);
+    for (const TopoDS_Face& face : bad) {
+        TopLoc_Location loc;
+        const Handle(Poly_Triangulation) old = BRep_Tool::Triangulation(face, loc);
+        for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next())
+            builder.UpdateEdge(TopoDS::Edge(ex.Current()), Handle(Poly_PolygonOnTriangulation)(),
+                               old, loc);
+        builder.UpdateFace(face, Handle(Poly_Triangulation)());
+        builder.Add(part, face);
+    }
+    params.MeshAlgo = IMeshTools_MeshAlgoType_Watson;
+    BRepMesh_IncrementalMesh mesher(part, params);
+    return static_cast<int>(bad.size());
+}
+}  // namespace
+
 DisplayDeflections mesh_body(const TopoDS_Shape& shape, double lin_deflection, double ang_deflection) {
     // Use exactly the display mesher settings for both standalone parts and
     // assembly components. In particular, retain the smooth-render angular clamp.
@@ -695,7 +763,9 @@ DisplayDeflections mesh_body(const TopoDS_Shape& shape, double lin_deflection, d
         params.AdjustMinSize = Standard_True;
     }
     const auto start = std::chrono::steady_clock::now();
+    const FaceMeshes before = face_meshes(shape);
     mesh_changed_faces(shape, params);
+    remesh_unwritten_nodes(shape, params, before);
     g_tess_mesh_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count();
     ++g_tess_bodies;

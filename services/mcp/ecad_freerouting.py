@@ -13,7 +13,7 @@ import tempfile
 from typing import Any, Callable, Iterable
 
 from services.ecad import freerouting, specctra
-from .ecad_common import OpError, _compile_of, _job_progress, ecad_session
+from .ecad_common import OpError, _compile_of, _ecad_scratch_dir, _job_progress, ecad_session
 
 _INSTALL_HINT = ("Freerouting is set up with Chudware's other helper programs; the status bar "
                  "shows the progress. On a source checkout, put freerouting-cli on PATH or set "
@@ -36,7 +36,7 @@ def write_dsn(session, dsn_path: str, *, skip_nets: Iterable[str] = (),
         for kind in ("tracks", "vias"):
             doc[kind] = [item for item in doc.get(kind) or [] if item.get("locked")]
     planes = specctra.plane_layers(doc, layers)
-    with tempfile.TemporaryDirectory(prefix="chudware-dsn-board-") as work:
+    with tempfile.TemporaryDirectory(prefix="dsn-board-", dir=_ecad_scratch_dir()) as work:
         trial = ecad_session.open_session(doc)
         try:
             board = os.path.join(work, "board.kicad_pcb")
@@ -115,7 +115,7 @@ def route(session, *, run_drc: Callable[..., str], out_dir: str, passes: int, th
         removal = [{"op": f"pcb_delete_{kind[:-1]}", "id": item["id"]}
                    for kind in ("tracks", "vias")
                    for item in session.doc.get(kind) or [] if not item.get("locked")]
-    work = tempfile.mkdtemp(prefix="chudware-freerouting-")
+    work = tempfile.mkdtemp(prefix="freerouting-", dir=_ecad_scratch_dir())
     try:
         dsn, ses = os.path.join(work, "board.dsn"), os.path.join(work, "board.ses")
         _job_progress(stage="exporting the Specctra DSN")

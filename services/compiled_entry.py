@@ -145,7 +145,7 @@ def main() -> None:
         tool_setup.expose()
     parser = argparse.ArgumentParser(description="Start a compiled Chudware service sidecar.")
     parser.add_argument("--module", required=True, choices=(
-        "worker", "mcp", "prewarm", "services.reveng.gaussian_jobs", "services.vision.gaussian_pipeline",
+        "worker", "mcp", "prewarm", "software-gl", "services.reveng.gaussian_jobs", "services.vision.gaussian_pipeline",
         "services.sim.job_worker", "services.mcp.fs_grep_worker", "services.vision.splat_depth",
     ))
     parser.add_argument("--skip-tools", action="store_true", help="prewarm: leave the helper programs to the app")
@@ -179,6 +179,11 @@ def main() -> None:
         raise SystemExit(grep())
     if args.module == "prewarm":
         raise SystemExit(_prewarm(skip_tools=args.skip_tools))
+    if args.module == "software-gl":
+        # The window had no OpenGL 3.3 before the helper programs were set up
+        # (host/src/platform/software_gl.h): set up Mesa alone, now.
+        done = tool_setup.run(only={"sevenzip-bootstrap", "sevenzip", "mesa"})
+        raise SystemExit(0 if done["state"] == "ready" else 1)
     if args.module == "worker":
         from services.worker_main import serve
 

@@ -46,6 +46,7 @@
 
 #include "../core/app_state.h"
 #include "../core/doc_mirror.h"
+#include "util/portable_ref.h"  // an import's source file, read as any OS wrote it
 #include "../core/engine_events.h"
 #include "../core/sketch_consumers.h"
 #include "../ui_theme.h"
@@ -1819,6 +1820,19 @@ static RowResult featureRow(RowCtx& c, AppState& st) {
                     if (f.contains("params") && f["params"].is_object()) {
                         importSrcPath = jfld(f["params"], "source_path");
                         importIsMeshOnly = !f["params"].value("as_solid", false);
+                        // Saved on another OS, or the project moved since the import
+                        // (contracts/doc_ops.md §45): find the file where it is now.
+                        const std::string docPath =
+                            st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size()
+                                ? st.docTabs[st.activeTab].path : std::string();
+                        if (!importSrcPath.empty() && !docPath.empty()) {
+                            const auto base = std::filesystem::u8path(docPath).parent_path();
+                            const auto found = chudware::util::resolveStoredRef(
+                                importSrcPath, base, {},
+                                chudware::util::projectRootFor(nullptr, base));
+                            if (found.found)
+                                importSrcPath = chudware::util::nativeUtf8(found.path);
+                        }
                     }
                     break;
                 }

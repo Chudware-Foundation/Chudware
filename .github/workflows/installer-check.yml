@@ -34,6 +34,9 @@ jobs:
           - { name: Setup.exe for a user name with a space, file: Chudware-Setup-*.exe, user: Test User }
           - { name: Silent Setup.exe, file: Chudware-Setup-*.exe, user: '', silent: true }
           - { name: MSI, file: Chudware-*.msi, user: '' }
+          # Only Windows' own OpenGL 1.1, as in a virtual machine: the app must draw with the
+          # Mesa that setup installs.
+          - { name: Setup.exe without an OpenGL 3.3 driver, file: Chudware-Setup-*.exe, user: '', software-gl: true }
     defaults:
       run:
         shell: pwsh
@@ -50,6 +53,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Install a software OpenGL driver
+        if: ${{ !matrix.software-gl }}
         uses: ./.github/actions/software-opengl
 
       - name: Install, start, use and uninstall
@@ -57,10 +61,11 @@ jobs:
           INSTALLER: ${{ matrix.file }}
           USER_NAME: ${{ matrix.user }}
           SILENT: ${{ matrix.silent || false }}
+          SOFTWARE_GL: ${{ matrix.software-gl || false }}
         run: |
           $found = @(Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'installers') -Recurse -Filter $env:INSTALLER)
           if ($found.Count -ne 1) { throw "Expected one $env:INSTALLER, found $($found.Count)" }
-          packaging\windows\check_installer.ps1 -Installer $found[0].FullName -UserName $env:USER_NAME -Silent:($env:SILENT -eq 'true') -Out (Join-Path $env:RUNNER_TEMP 'report')
+          packaging\windows\check_installer.ps1 -Installer $found[0].FullName -UserName $env:USER_NAME -Silent:($env:SILENT -eq 'true') -SoftwareGl:($env:SOFTWARE_GL -eq 'true') -Out (Join-Path $env:RUNNER_TEMP 'report')
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

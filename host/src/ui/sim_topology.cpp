@@ -5,6 +5,7 @@
 // links this TU standalone — no ImGui, renderer, AppState or SimManager. The
 // drawing half is excluded in that build; nothing is stubbed.
 #include "sim_topology.h"
+#include "util/portable_ref.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -763,6 +764,17 @@ bool mergeDfamResult(json &run, const json &reply, const std::string &error) {
   }
   mfg["print_ready"] = false;
   return true;
+}
+
+std::string runFileHere(const std::string &stored, const std::string &projectPath,
+                        const std::filesystem::path &base, const std::filesystem::path &root) {
+  std::error_code ec;
+  if (stored.empty() || (base.empty() && root.empty()) ||
+      std::filesystem::is_regular_file(std::filesystem::u8path(stored), ec))
+    return stored;
+  const auto found =
+      chudware::util::resolveStoredRef(stored, base.empty() ? root : base, projectPath, root);
+  return found.found ? chudware::util::nativeUtf8(found.path) : stored;
 }
 
 std::string surfaceArtifactKey(const json &result) {

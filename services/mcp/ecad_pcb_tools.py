@@ -23,6 +23,7 @@ from .ecad_common import (
     _compile_of,
     _default_ecad_path,
     _default_out_dir,
+    _ecad_scratch_dir,
     _default_outline_shapes,
     _dumps,
     _erc_lines,
@@ -770,6 +771,14 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         hold none of its pads or vias, and its open connections; a warning names a pour that
         signals on its layer cut apart.
 
+        An inner layer opened to signals with ``layers`` that carries a pour (e.g. the VM pour
+        on In2.Cu) is named in ``open_pours``. Signals there pay extra to run inside another
+        net's pour, so they take the other layers where those have room and cut the pour less. When
+        tracks still cut a pour whose net is left with open connections, the nets in it are
+        rerouted off it and the pour stitched again, kept only when fewer connections stay open
+        (``pour_repair``: one entry per round, at most two, with nets_in_pour, nets_rerouted,
+        kept, the airwires and islands before and after, and seconds).
+
         ``time_budget_s`` (default 20) bounds the routing; when it runs out the call returns what
         was routed with ``timed_out: true``. Only one autoroute runs per board at a time: a
         second call while one is running is refused with code ``busy`` (poll its ``job_id`` with
@@ -828,22 +837,31 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                                           passes=passes, threads=threads, timeout_s=timeout_s,
                                           clear_existing=clear_existing, dry_run=dry_run)
         if dry_run:
-            # The copy is an unbound session: nothing it does reaches the board's file (#378).
+            # The copy is bound to a file in the cache, so nothing it does reaches the board's
+            # file (#378) or the project: an unbound copy got its own <project>/<board>-N/.
             import copy as _copy
+            import shutil
+            import tempfile
 
             board_id, board_revision = session.doc_id, session.revision
-            trial = ecad_session.open_session(_copy.deepcopy(session.doc))
+            work = tempfile.mkdtemp(prefix="dry-run-", dir=_ecad_scratch_dir())
             reply: dict = {}
             try:
-                reply = json.loads(ecad_autoroute(
-                    pitch=pitch, diff_pairs=diff_pairs, ripup_passes=ripup_passes,
-                    min_clearance=min_clearance, doc_id=trial.doc_id,
-                    clear_existing=clear_existing, time_budget_s=time_budget_s,
-                    power_width=power_width, layers=layers, skip_nets=skip_nets,
-                    neckdown=neckdown))
+                trial = ecad_session.open_session(
+                    _copy.deepcopy(session.doc), os.path.join(work, "trial.kicad_pcb"))
+                try:
+                    reply = json.loads(ecad_autoroute(
+                        pitch=pitch, diff_pairs=diff_pairs, ripup_passes=ripup_passes,
+                        min_clearance=min_clearance, doc_id=trial.doc_id,
+                        clear_existing=clear_existing, time_budget_s=time_budget_s,
+                        power_width=power_width, layers=layers, skip_nets=skip_nets,
+                        neckdown=neckdown))
+                finally:
+                    if not reply.get("auto_backgrounded"):  # a running job still needs it
+                        ecad_session.close_session(trial.doc_id)
             finally:
-                if not reply.get("auto_backgrounded"):  # a running job still needs its copy
-                    ecad_session.close_session(trial.doc_id)
+                if not reply.get("auto_backgrounded"):
+                    shutil.rmtree(work, ignore_errors=True)
             reply.update(dry_run=True, board_changed=False, doc_id=board_id,
                          revision=board_revision)
             if reply.get("ok"):
@@ -1026,6 +1044,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "power_nets": report.get("power_nets", {}),
             "neckdowns": report.get("neckdowns") or [],
             "pour_islands": pour_islands,
+            "open_pours": report.get("open_pours") or {},
+            "pour_repair": report.get("pour_repair") or [],
             "class_widths": report.get("class_widths") or {},
             "elapsed_s": report.get("elapsed_s"),
             "timed_out": timed_out,

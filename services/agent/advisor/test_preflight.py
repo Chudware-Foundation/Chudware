@@ -225,6 +225,21 @@ def test_feature_admission_guard_refuses_before_native_work(monkeypatch):
     assert result["skipped"] == "budget"
 
 
+def test_feature_admission_guard_counts_the_features_a_batch_adds(monkeypatch):
+    monkeypatch.setattr(preflight, "_FEATURE_COUNT_LIMIT", 2)
+
+    def call(method, params):
+        if method != "doc_tree":
+            pytest.fail("oversized preflight performed native candidate work")
+        return {"revision": 7, "tree": {"features": [{"id": "f1"}]}}
+
+    monkeypatch.setattr(core_bridge, "call", call)
+    ops = [{"op": "add_feature", "feature": {"type": "box"}} for _ in range(2)]
+    result = preflight.run_preflight("live", "add_features", ops)
+    assert result["verdict"] == "skipped"
+    assert result["skipped"] == "budget"
+
+
 @pytest.mark.parametrize("method", ["doc_tree", "doc_dry_run_ops"])
 def test_connection_loss_propagates_without_followup_calls(monkeypatch, method):
     failed = False

@@ -523,7 +523,7 @@ if(NOT EMSCRIPTEN)
   # has no AVFoundation backend, needs no extra TU: create() falls through to the
   # stub there. camera_v4l2.cpp is Linux-only and camera_mf.cpp Windows-only.
   if(WIN32)
-    target_sources(Chudware PRIVATE src/platform/camera_mf.cpp)
+    target_sources(Chudware PRIVATE src/platform/camera_mf.cpp src/platform/software_gl_windows.cpp)
   elseif(NOT APPLE)
     target_sources(Chudware PRIVATE src/platform/camera_v4l2.cpp)
   endif()
@@ -1516,7 +1516,8 @@ add_executable(test_sim_topology
   src/ui/sim_topology_bc.cpp
   tests/test_sim_topology.cpp)
 target_compile_definitions(test_sim_topology PRIVATE CHUDWARE_SIM_TOPOLOGY_MODEL_ONLY=1)
-target_include_directories(test_sim_topology PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(test_sim_topology PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_link_libraries(test_sim_topology PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(test_sim_topology PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

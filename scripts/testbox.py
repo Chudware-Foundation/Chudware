@@ -66,8 +66,11 @@ case "$mode" in
 esac
 # Configure every time (like the host tree below): a slot whose cache was left with
 # CHUDWARE_WITH_OCCT=OFF by a custom command would otherwise lose the OCCT tests.
+# Clearing the 3MF/3DM options lets CMake pick its platform default again, the formats
+# a release ships; a cached OFF from an old configure dropped their tests for good.
 if [ -n "$core" ]; then
-    cmake -S core -B "$core" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON
+    cmake -S core -B "$core" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON \
+        -UCHUDWARE_WITH_LIB3MF -UCHUDWARE_WITH_OPENNURBS
 fi
 case "$mode" in
   suite|changes|gate)
