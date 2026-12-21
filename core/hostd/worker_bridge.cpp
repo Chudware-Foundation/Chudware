@@ -2466,16 +2466,18 @@ bool WorkerBridge::activityLocked(std::uint64_t& active, int timeoutMs) {
 }
 
 namespace {
-// A packaged Linux worker is a onefile program that unpacks itself into one per-build folder
-// on its first start. Lanes starting together all unpack into that folder at once, and the
-// losers exit ("failed to open ... for writing"): the Windows Store check's first start lost
-// three or four workers that way, before Windows shipped the worker as a standalone folder.
-// So until one worker of this process has answered, a lane's start waits for the one before
-// it to answer a ping, which it can only do once unpacking is done.
-#ifdef _WIN32
-constexpr bool kWorkerUnpacksOnFirstStart = false;
-#else
+// A packaged macOS worker is a Nuitka onefile program that unpacks itself into one per-build
+// folder on its first start. Lanes starting together all unpack into that folder at once, and
+// the losers exit ("failed to open ... for writing"): the Windows Store check's first start
+// lost three or four workers that way, before Windows shipped the worker as a standalone
+// folder. So until one worker of this process has answered, a lane's start waits for the one
+// before it to answer a ping, which it can only do once unpacking is done. Linux and Windows
+// run the worker from the bundled CPython runtime, which unpacks nothing, so their lanes
+// start together.
+#ifdef __APPLE__
 constexpr bool kWorkerUnpacksOnFirstStart = true;
+#else
+constexpr bool kWorkerUnpacksOnFirstStart = false;
 #endif
 std::mutex firstWorkerMutex;
 std::atomic<bool> firstWorkerAnswered{false};
