@@ -7426,6 +7426,35 @@ def _native_report_path(value: str) -> str:
     return path
 
 
+def _recipe_names(ops: list) -> list:
+    """The feature names an add_features batch creates, in order (unnamed features skipped)."""
+    names = []
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        kind = _slug(op.get("op") if op.get("op") is not None else op.get("type"))
+        if kind != "add_feature":
+            continue
+        feature = op.get("feature") if isinstance(op.get("feature"), dict) else op
+        name = feature.get("name")
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return names
+
+
+def _recipe_match(names: list, entry: dict) -> dict:
+    """Compare a saved file's feature tree with the features a recipe builds."""
+    built = [str(f.get("name") or f.get("label") or "") for f in entry.get("features") or []
+             if isinstance(f, dict)]
+    have, want = set(built), set(names)
+    missing = [n for n in names if n not in have]
+    extra = [n for n in built if n and n not in want]
+    return {"matches": not missing and not extra and len(built) == len(names),
+            "recipe_features": len(names), "file_features": len(built),
+            "missing": missing[:20], "missing_count": len(missing),
+            "extra": extra[:20], "extra_count": len(extra)}
+
+
 def _native_file_reply(result: dict, output_path: Optional[str] = None) -> str:
     """Keep native outcomes intact in an artifact; bound only the chat projection."""
     text = json.dumps(result, ensure_ascii=True, indent=2)
@@ -10408,7 +10437,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def inspect_native_files(paths: list[str], output_path: Optional[str] = None) -> str:
+    def inspect_native_files(paths: list[str], output_path: Optional[str] = None,
+                             ops_file: Optional[str] = None) -> str:
         """Inspect native .step+ metadata WITHOUT opening a document or evaluating geometry.
 
         paths: absolute native file paths inside CHUDWARE_FS_ROOT. Returns native schema,
@@ -10422,6 +10452,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         returns counts, bounded failure previews and output_path. Existing files are never
         overwritten. Without output_path, replies above 32 KiB become an explicit summary;
         repeat with output_path or smaller batches for full metadata. Native CAD is read-only.
+
+        ops_file: an add_features recipe (the same JSON ops_file add_features takes). Each
+        file then carries recipe_match: matches, recipe_features / file_features counts and
+        the feature names the recipe builds that the file lacks (missing) or the file has that
+        the recipe does not (extra). A file saved from an older recipe shows up as
+        matches:false without opening it.
         """
         try:
             if not isinstance(paths, list) or not paths:
@@ -10429,7 +10465,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             guarded = [_native_file_path(p, f"paths[{i}]", native=True)
                        for i, p in enumerate(paths)]
             report = _native_report_path(output_path) if output_path is not None else None
+            names = _recipe_names(_read_ops_file(ops_file)) if ops_file is not None else None
             result = cb.call("doc_file_operations", {"action": "inspect", "paths": guarded})
+            if names is not None and isinstance(result, dict):
+                for entry in result.get("files") or []:
+                    if isinstance(entry, dict) and entry.get("ok") is not False:
+                        entry["recipe_match"] = _recipe_match(names, entry)
             return _native_file_reply(result, report)
         except Exception as exc:  # noqa: BLE001
             return _native_file_error(exc, "inspect")
