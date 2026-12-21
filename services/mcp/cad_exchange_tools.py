@@ -22,6 +22,7 @@ from .cad_common import (
     _dumps,
     _err,
     _note_session_saved,
+    forget_minted_scratch_file,
     _part_has_mesh_references,
     _publish_current,
     note_drawing_file_written,
@@ -38,6 +39,9 @@ _PART_FORMATS = ("step", "step+", "draw+", "stl", "3mf", "iges", "brep", "obj", 
 # A recognized rebuild of a natively imported SolidWorks part replaces the exact body only when
 # it reproduces the source solid (Recon's match_pct = common volume / max volume, in %).
 _RECOGNIZED_MATCH_PCT = 99.9
+# Recognition on the way in gives up trying batches after this long, so an import never waits
+# minutes on a part no pass explains; reverse_engineer itself has no such limit.
+_RECOGNIZE_BUDGET_S = 60.0
 
 
 def _recover_native_features(payload: dict, ref_doc: str, path: str,
@@ -51,9 +55,25 @@ def _recover_native_features(payload: dict, ref_doc: str, path: str,
     stem = os.path.splitext(os.path.basename(path))[0]
     # The exact import keeps the file's name; a trailing-digit stem would otherwise be
     # renumbered by the engine's unique document naming.
-    res = _call_reverse_engineer(ref_doc, name=f"{stem}-features")
+    from services.mcp import recon_nx_hints  # noqa: PLC0415
+    try:
+        cards = cb.call("doc_query", {"doc_id": ref_doc, "query": {"of": "face"}}).get(
+            "matches") or []
+    except CoreError:
+        cards = []
+    bodies = {c.get("body") for c in cards if c.get("body") is not None}
+    if len(bodies) > 1:
+        # one rebuilt solid cannot stand in for several: the exact bodies stay
+        _publish_current(ref_doc)
+        return {**payload, "feature_resolved": False, "feature_recovery": {
+            "ok": False, "ref_doc_id": ref_doc,
+            "error": f"{len(bodies)} solid bodies: feature recognition rebuilds single-body "
+                     "parts; the exact bodies stay current"}}
+    native = recon_nx_hints.load((payload.get("nx_source") or {}).get("feature_hints"))
+    res = _call_reverse_engineer(ref_doc, name=f"{stem}-features", native_hints=native,
+                                 budget_s=_RECOGNIZE_BUDGET_S)
     rec = {"ok": bool(res.get("ok")), "ref_doc_id": ref_doc}
-    for k in ("doc_id", "match_pct", "features", "rejected", "unexplained", "error"):
+    for k in ("doc_id", "match_pct", "features", "rejected", "unexplained", "notes", "error"):
         if k in res:
             rec[k] = res[k]
     if com_reason:
@@ -342,6 +362,73 @@ def _solidworks_export(d: str, path: Optional[str], method: str,
                 "hint": "method='macro' writes a macro a SolidWorks user can run instead."}
 
 
+def _hole_bores(doc_id: str):
+    """The cylinder faces a hole feature made ({centroid, dir, radius, area}, engine space),
+    read with doc_query; [] when the engine cannot list them."""
+    def bores(fid: str) -> list:
+        try:
+            r = cb.call("doc_query", {"doc_id": doc_id,
+                                      "query": {"of": "face", "owner_feature": fid}})
+        except CoreError:
+            return []
+        return [{"centroid": m.get("centroid"), "dir": m.get("axis"), "radius": m.get("radius"),
+                 "area": m.get("area_or_len")}
+                for m in r.get("matches") or []
+                if m.get("owner_feature") == fid and m.get("surf") == "cylinder"]
+    return bores
+
+
+def _nx_export(d: str, path: Optional[str], allow_body_fallback: bool) -> dict:
+    """A part -> an NX journal (`<stem>.nx.py`) that rebuilds it as NX features, with the exact
+    STEP beside it as the fallback. See services/nx_export/journal.py."""
+    from services.nx_export.journal import nx_rows, unwritten, write_journal  # noqa: PLC0415
+    from services.sw_export.plan import build_plan  # noqa: PLC0415
+
+    tree = cb.call("doc_tree", {"doc_id": d}).get("tree") or {}
+    if tree.get("schema") != "aicad.part/1":
+        raise ValueError("the NX journal export takes a part document (send an assembly to "
+                         "NX as STEP: export_part(fmt='step'))")
+    name = str(tree.get("name") or "Part")
+    try:
+        expected = cb.call("eval_mass", {"doc_id": d, "density_g_cm3": 1.0})
+    except CoreError:
+        expected = None
+    plan = build_plan(tree.get("features") or [], name=name,
+                      edge_points=_feature_edge_points(d), expected=expected,
+                      sketch_frame=_sketch_frames(d), hole_bores=_hole_bores(d)).as_dict()
+    out = (_sanitize_output_path(os.path.expanduser(path)) if path
+           else _default_deliverable_path(d, ".nx.py"))
+    if not out.lower().endswith(".nx.py"):
+        out = (out[:-3] if out.lower().endswith(".py") else os.path.splitext(out)[0]) + ".nx.py"
+    base = out[:-len(".nx.py")]
+    unsupported = nx_rows(plan["unsupported"]) + unwritten(plan)
+    summary = {"doc_id": d, "path": out, "steps": len(plan["steps"]),
+               "unsupported": unsupported, "degraded": nx_rows(plan["degraded"]),
+               "verified": None,
+               "run_in_nx": False,
+               "note": "The journal has not been run in real NX by Chudware: NX checks it when "
+                       "it runs, and any feature NX refuses falls back to the exact solid."}
+    if unsupported and not allow_body_fallback:
+        return {"ok": False, **summary,
+                "error": f"{len(unsupported)} feature(s) cannot be written as NX features yet",
+                "hint": "allow_body_fallback=True writes a journal that imports the exact solid "
+                        "instead (no feature tree)."}
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    step = base + ".step"
+    cb.call("export_file", {"doc_id": d, "path": step, "format": "step"})
+    why = "; ".join(f"{u['type']} {u.get('name') or u['id']}: {u['reason']}"
+                    for u in unsupported[:3])
+    write_journal(plan, out, fallback_step=step, body_only=why)
+    stem = os.path.basename(base)
+    return {"ok": True, **summary, "step": step,
+            "fidelity": "imported_body" if unsupported else "feature_tree",
+            "next_step": f"In Siemens NX run {stem}.nx.py (File > Execute > NX Open, or "
+                         f"run_journal) with {stem}.step beside it. NX saves {stem}.prt and "
+                         f"{stem}.report.json, which says whether the part matches Chudware's "
+                         "(volume, centre of mass, body count) and which feature, if any, "
+                         "fell back to the exact solid."}
+
+
 def _then_z_up(xform16: list) -> list:
     """A component placement for a part kept in SolidWorks axes (Y-up): first turn it +90
     degrees about X (SolidWorks (x, y, z) -> engine (x, -z, y)), then place it."""
@@ -593,6 +680,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                     return _dumps(r)
                 written = r.get("path", out)
                 _note_session_saved(d, written)
+                forget_minted_scratch_file(d)  # saved on purpose: the file is kept
                 res = {"ok": os.path.exists(written), "format": "step+",
                        "native": True, "doc_id": d, "path": written,
                        "exists": os.path.exists(written)}
@@ -767,6 +855,37 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
             return _err(e)
 
     @mcp.tool()
+    def export_nx(path: Optional[str] = None, doc_id: Optional[str] = None,
+                  allow_body_fallback: bool = False) -> str:
+        """Send a part to Siemens NX users as an NX journal that rebuilds it as NX features.
+
+        Writes `<path>.nx.py` (an NXOpen Python journal) and `<path>.step` (the exact solid)
+        side by side. Run in NX (File > Execute > NX Open, or run_journal), the journal builds
+        `<stem>.prt` feature by feature: sketches (lines, arcs, circles, splines) on datum
+        planes or model faces; extrude and revolve (new body, join, cut); edge blend; equal
+        chamfer; shell; linear and circular feature patterns; mirror feature; general holes
+        (simple, counterbored, countersunk; blind or through). Primitives come in as a sketch
+        and an extrude or revolve. Each feature is wrapped on its own: the first one NX
+        refuses ends the rebuild and the journal imports the exact STEP instead, so the part is
+        never wrong geometry. At the end it compares volume, centre of mass and body count with
+        Chudware's and writes `<stem>.report.json` (`fidelity` feature_tree | imported_body,
+        `verified`, `checks`, `feature_error`).
+
+        No NX is needed to write the journal; it is not run here (`verified` is null). The
+        journal has not yet been run in real NX by Chudware: say so to the user.
+        Strict fidelity: a feature it cannot write as an NX feature is listed in `unsupported`
+        and the export is refused; `allow_body_fallback=True` writes a journal that imports the
+        exact solid instead. `degraded` lists what is exact in geometry but carries less
+        intent (sketch relations and dimensions are not re-created). Parts only; send an
+        assembly as STEP. For a .prt with exact solids and no feature history through an
+        installed NX, export_part(fmt='nx').
+        """
+        try:
+            return _dumps(_nx_export(_doc(doc_id), path, allow_body_fallback))
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
     def import_part(path: str, into: Optional[str] = None, as_solid: bool = False,
                     resolve_features: bool = True, keep_bodies: Optional[list] = None,
                     exclude_bodies: Optional[list] = None, resume: bool = False,
@@ -824,7 +943,9 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         own Parasolid bodies as exact B-rep (`import_fidelity="exact_native_brep"`, provenance in `nx_source`: which transmit,
         bodies kept, surface census, `uncertaintyMM`); with `resolve_features=True` Recon then
         recognizes an editable feature tree exactly as for a native SolidWorks part
-        (`feature_recovery`). An NX assembly imports its components from the .prt files beside
+        (`feature_recovery`), seeded with NX's own face records (`nx_source.feature_hints`):
+        NX's chamfer setbacks, and feature names after NX's types ("Simple Hole 2"). An NX
+        assembly imports its components from the .prt files beside
         it (or in the folder NX recorded), placed and named per occurrence
         (`component_names`); missing or unreadable component files are listed in `warnings` and
         `nx_source.missing`/`failed`. Assembly positions are taken as millimetres

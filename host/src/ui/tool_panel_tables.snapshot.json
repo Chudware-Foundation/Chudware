@@ -83,6 +83,7 @@
    "eval_geometry_analysis",
    "export_drawing",
    "export_flat_dxf",
+   "export_nx",
    "export_part",
    "export_solidworks",
    "fastener_check",
@@ -256,6 +257,7 @@
    "ecad_find_footprint",
    "ecad_find_part",
    "ecad_fpga_check",
+   "ecad_import_ses",
    "ecad_junction",
    "ecad_kicad_status",
    "ecad_label",
@@ -847,7 +849,7 @@
   "ecad_antenna_analyze": "Antenna resonance / return-loss analysis.",
   "ecad_antenna_design": "Parametric PCB antenna design (patch / monopole / ifa / pifa).",
   "ecad_autoplace": "Connectivity-aware placement on the active board (E1 placer).",
-  "ecad_autoroute": "Auto-route the active board's ratsnest with a grid (Lee/A*) router.",
+  "ecad_autoroute": "Auto-route the active board's ratsnest with a grid (Lee/A*) router on every signal copper layer of the board (2, 4 or 6).",
   "ecad_bom": "Generate a schematic BOM as ``csv`` or ``json``; optionally write it to ``path``.",
   "ecad_bus": "Add a named bus polyline. ``points`` is ``[[x,y], ...]`` with at least two points.",
   "ecad_bus_entry": "Add a bus entry at ``(x,y)``; ``bus`` names its bus and ``member`` one expanded net.",
@@ -861,6 +863,7 @@
   "ecad_find_footprint": "Search installed KiCad footprint libraries by name or description.",
   "ecad_find_part": "Search the component library and return RANKED real parts so you place an actual part instead of inventing a libid.",
   "ecad_fpga_check": "Bank-aware FPGA design checks on the active schematic.",
+  "ecad_import_ses": "Put a Specctra session (.ses) from an external autorouter, such as Freerouting, on the active board.",
   "ecad_junction": "Add an electrical junction at exact world ``(x, y)``.",
   "ecad_kicad_status": "Report the installed KiCad tools, version, and library availability.",
   "ecad_label": "Place a net label ``text`` at ``(x, y)``. Two labels of the same text+scope on a sheet merge their nets; ``scope='global'`` merges across …",
@@ -913,6 +916,7 @@
   "eval_geometry_analysis": "Inspect B-rep geometry defects; page flattened body-local findings with offset/limit.",
   "export_drawing": "Export a 2D DRAWING document to editable vector deliverables.",
   "export_flat_dxf": "Export a sheet-metal flat pattern, not a 3D interchange model.",
+  "export_nx": "Send a part to Siemens NX users as an NX journal that rebuilds it as NX features.",
   "export_part": "Export the current part to an interchange/mesh file; returns the written path.",
   "export_reveng_bundle": "Export the full RE session directory as a zip bundle to *dest*.",
   "export_solidworks": "Send a part or an assembly to SolidWorks users as native, editable SolidWorks files.",
@@ -1854,6 +1858,10 @@
   "ecad_fpga_check": {
    "prompt_note": "Schematic-side (not board) bank/pin checks; pass io= to declare IOSTANDARDs or VCCIO inference is a guess."
   },
+  "ecad_import_ses": {
+   "prompt_note": "Only for a .ses an external router wrote from ecad_export(kind='dsn'); ecad_autoroute(engine='freerouting') already does that round trip. Pass dsn_path when the .dsn is not beside the .ses. Locked copper stays.",
+   "timeout_s": 180
+  },
   "ecad_junction": {
    "prompt_note": "Electrically join crossing/T wires at exact world coordinates. Exact dialect: ecad_junction(x, y, doc_id=''). Do not use it for a visual crossing that should remain separate. Next: ecad_netlist to confirm membership."
   },
@@ -2020,6 +2028,9 @@
   "export_flat_dxf": {
    "prompt_note": "Add sm_flat_pattern first, then export DXF/DWG with OUTLINE, BEND and CUTS layers (PDF is unlayered), then suppress the flat pattern so the part is left folded. Model reliefs as editable through-cuts; legacy display-only caches without flat metadata are refused."
   },
+  "export_nx": {
+   "prompt_note": "For Siemens NX users: writes an NXOpen journal (<stem>.nx.py) that rebuilds a part as NX features, with the exact STEP beside it as the fallback. Nothing runs here (`verified` is null) and the journal has not yet been run in real NX: say so, and point the user at <stem>.report.json after they run it. cad_guide('nx')."
+  },
   "export_part": {
    "prompt_note": "To save a standalone native drawing use fmt='draw+', doc_id=<drawing_id>, path='sheet.draw+'; save_part takes its open source part/assembly instead. fmt='step' is machine-shop exchange; fmt='step+' is the editable native ZIP. Assembly exports resolve nested children or refuse missing paths. Mesh validation_stages report manifold/facet checks (a mesh has no B-rep round trip); a non-manifold edge is refused by every mesh format, naming features."
   },
@@ -2086,7 +2097,7 @@
    "timeout_s": 120
   },
   "fw_build": {
-   "prompt_note": "Cross-compile the project to an ELF — requires project_id from fw_new_project; a missing toolchain returns success=false returncode=-1, not an error, so surface the install hint instead of retrying. Then fw_sim_run with the returned elf_path.",
+   "prompt_note": "Cross-compile the project to an ELF — requires project_id from fw_new_project; a missing toolchain returns success=false returncode=-1, not an error, so surface the install hint instead of retrying. A pico-sdk (RP2040/RP2350) build also returns uf2_path and artifacts [{kind, path, bytes}]. Then fw_sim_run with the returned elf_path.",
    "timeout_s": 300
   },
   "fw_debug_gdb_halt": {
@@ -2134,7 +2145,7 @@
    "timeout_s": 180
   },
   "fw_new_project": {
-   "prompt_note": "Scaffold the firmware project once and keep its project_id — pass name and mcu_family (toolchain defaults to 'cmake'), plus board_doc_ref to link a PCB so mcu_family comes from the BOM and a pinmap.h of PIN_<NET> defines is generated; it returns root_dir, which is OUTSIDE the fs jail. Then author code with fw_sources(write={...}), never fs_write."
+   "prompt_note": "Scaffold the firmware project once and keep its project_id — pass name and mcu_family (toolchain defaults to 'cmake'), plus board_doc_ref to link a PCB so mcu_family comes from the BOM and a pinmap.h of PIN_<NET> defines is generated; it returns root_dir, which is OUTSIDE the fs jail. RP2040/RP2350 boards (pico, pico_w, pico2, pico2_w, rp2350b) get a Pico SDK project (toolchain pico-sdk). Then author code with fw_sources(write={...}), never fs_write."
   },
   "fw_power_profile": {
    "prompt_note": "Derive an aicad.powerprofile/1 duty-cycle current profile from an EXISTING trace — requires trace_path (the <elf>.trace.json fw_sim_run returned); no live emulation. Bookkeeping, not SPICE; its per-rail schedules feed power_budget and run_fea_thermal transients."

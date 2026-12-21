@@ -200,10 +200,12 @@ def _parse_axis(v) -> Optional[list[float]]:
 
 class _Builder:
     def __init__(self, features: list[dict], edge_points: Callable[[str], list],
-                 name: str, sketch_frame: Optional[Callable[[str], Optional[dict]]] = None):
+                 name: str, sketch_frame: Optional[Callable[[str], Optional[dict]]] = None,
+                 hole_bores: Optional[Callable[[str], list]] = None):
         self.features = [f for f in features if not f.get("suppressed")]
         self.edge_points = edge_points
         self.engine_frame = sketch_frame
+        self.hole_bores = hole_bores
         self.plan = Plan(name=name)
         self.by_id = {f.get("id"): f for f in self.features}
         self.sw_name: dict[str, str] = {}      # chudware feature id -> SolidWorks feature name
@@ -807,6 +809,106 @@ class _Builder:
         self.plan.steps.append({"op": "mirror", "id": f.get("id"), "name": self.name_for(f),
                                 "seeds": seeds, "plane": SW_PLANE[plane]})
 
+    def hole(self, f: dict) -> None:
+        """A hole feature (document.cpp "hole"): one step with each bore's mouth on the face it
+        enters and its drill direction, read back from the cylinder faces the hole made
+        (``hole_bores``), since the face frame its positions are measured in is the engine's."""
+        p, r = f.get("params") or {}, f.get("refs") or {}
+        style = p.get("style", "simple")
+        if style == "tap":
+            self.degrade(f, "tapped hole: exported as its plain bore (no thread, as in Chudware)")
+            style = "simple"
+        if style not in ("simple", "cbore", "csink"):
+            return self.refuse(f, f"hole style {style!r} has no export")
+        end = p.get("end", "through_all")
+        if end not in ("through_all", "blind"):
+            return self.refuse(f, f"hole end {end!r} has no export")
+        body = self.body_policy(dict(f, params={k: v for k, v in p.items() if k != "mode"}),
+                                "cut")
+        if body is None:
+            return
+        rows = [b for b in (self.hole_bores(f.get("id")) or [])
+                if _vec3(b.get("centroid")) and _parse_axis(b.get("dir")) and b.get("radius")]
+        groups: list[list[dict]] = []   # coaxial cylinder faces, one list per bore
+        for b in rows:
+            c, d = _vec3(b["centroid"]), _parse_axis(b["dir"])
+            for g in groups:
+                g0 = g[0]
+                rel = _sub(c, g0["c"])
+                if abs(abs(_dot(d, g0["d"])) - 1.0) < 1e-6 and \
+                        math.sqrt(max(_dot(rel, rel) - _dot(rel, g0["d"]) ** 2, 0.0)) < 1e-4:
+                    g.append({"c": c, "d": g0["d"], "r": float(b["radius"]),
+                              "a": float(b.get("area") or 0.0)})
+                    break
+            else:
+                groups.append([{"c": c, "d": d, "r": float(b["radius"]),
+                                "a": float(b.get("area") or 0.0)}])
+        if not groups:
+            return self.refuse(f, "could not read the hole's bores back from the model")
+        want = p.get("world_points") or p.get("positions")
+        if isinstance(want, list) and want and len(want) != len(groups):
+            return self.refuse(f, f"found {len(groups)} bores for {len(want)} hole positions")
+        face = r.get("face") if isinstance(r.get("face"), dict) else {}
+        side_n = _SIDE_NORMAL.get(face.get("side")) if face.get("of") == "face" else None
+        pick_c, pick_a = _vec3(face.get("centroid")), _parse_axis(face.get("axis"))
+        bores = [min(g, key=lambda x: x["r"]) for g in groups]
+        dia = 2.0 * bores[0]["r"]
+        if any(abs(2.0 * b["r"] - dia) > 1e-6 for b in bores):
+            return self.refuse(f, "the hole's bores differ in diameter")
+        lift = 0.05   # the engine's tool mouth sits this far above the face
+        cs_r = cs_t = cone_h = None
+        if style == "cbore":
+            cb_d = _dim(p.get("cbore_d")) or dia * 1.8
+            cb_depth = _dim(p.get("cbore_depth")) or dia
+        elif style == "csink":
+            cs_r = (_dim(p.get("csink_d")) or dia * 2.0) / 2.0
+            cs_t = math.tan(math.radians((_dim(p.get("csink_angle")) or 90.0) / 2.0))
+            cone_h = cs_r / cs_t + lift
+        positions = []
+        for g, bore in zip(groups, bores):
+            d = bore["d"]
+            if side_n is not None:          # a word query: drill against the face's normal
+                d = _scale(list(side_n), -1.0)
+            elif pick_c is not None and pick_a is not None:   # into the material below the pick
+                d = _scale(pick_a, 1.0 if _dot(_sub(bore["c"], pick_c), pick_a) > 0 else -1.0)
+            elif style == "cbore" and len(g) > 1:              # pocket end is the mouth
+                big = max(g, key=lambda x: x["r"])
+                d = _scale(d, 1.0 if _dot(_sub(bore["c"], big["c"]), d) > 0 else -1.0)
+            if abs(abs(_dot(d, bore["d"])) - 1.0) > 1e-6:
+                return self.refuse(f, "a bore does not run along the drilled face's normal")
+
+            def start(x, d=d):   # where a cylinder face begins along the drill direction
+                return _dot(x["c"], d) - x["a"] / (4.0 * math.pi * x["r"])
+            same = [x for x in g if abs(x["r"] - bore["r"]) < 1e-6]
+            s = min(start(x) for x in same)
+            if style == "cbore":
+                big = [x for x in g if x["r"] > bore["r"] + 1e-6]
+                if not big:
+                    return self.refuse(f, "the counterbore pocket was not found on the model")
+                s = min(start(x) for x in big)
+            elif style == "csink":
+                s -= cone_h * (1.0 - bore["r"] / cs_r) - lift
+            if pick_c is not None and pick_a is not None and abs(_dot(pick_a, d)) > 1.0 - 1e-9:
+                s = _dot(pick_c, d)   # a picked face: its own plane is the mouth plane
+            on_axis = _sub(bore["c"], _scale(d, _dot(bore["c"], d)))
+            positions.append({"point": to_sw(_add(on_axis, _scale(d, s))), "dir": to_sw(d)})
+        step = {"op": "hole", "id": f.get("id"), "name": self.name_for(f), "style": style,
+                "diameter": dia, "end": end, "body": body, "positions": positions}
+        if end == "blind":
+            depth = _dim(p.get("depth"))
+            if depth is None:
+                return self.refuse(f, "blind hole has no depth")
+            step["depth"] = depth
+            step["tip_angle"] = _dim(p.get("tip_angle")) or 0.0
+        if style == "cbore":
+            step.update(cbore_d=cb_d, cbore_depth=cb_depth)
+        elif style == "csink":
+            # The engine's cone starts `lift` above the face: at the face it is this wide,
+            # with this included angle.
+            step.update(csink_d=2.0 * cs_r * (1.0 - lift / cone_h),
+                        csink_angle=math.degrees(2.0 * math.atan(cs_r / cone_h)))
+        self.plan.steps.append(step)
+
     def run(self) -> Plan:
         used_datums = set()
         for f in self.features:
@@ -848,6 +950,8 @@ class _Builder:
                 self.circular_pattern(f)
             elif t == "mirror":
                 self.mirror(f)
+            elif t == "hole" and self.hole_bores is not None:
+                self.hole(f)
             elif t == "plane" and f.get("id") in used_datums:
                 continue  # folded into the sketch that uses it
             elif t in ("plane", "axis", "point", "csys"):
@@ -1069,15 +1173,19 @@ def arc_points(e: dict):
 def build_plan(features: list[dict], *, name: str,
                edge_points: Callable[[str], list] = lambda _fid: [],
                expected: Optional[dict] = None,
-               sketch_frame: Optional[Callable[[str], Optional[dict]]] = None) -> Plan:
+               sketch_frame: Optional[Callable[[str], Optional[dict]]] = None,
+               hole_bores: Optional[Callable[[str], list]] = None) -> Plan:
     """Build the SolidWorks plan for a part document's ``features`` (doc_schema §2).
 
     ``edge_points(feature_id)`` returns engine-space points ON each edge a fillet/chamfer
     selects (doc_feature_edges ``mid``). ``sketch_frame(sketch_id)`` returns the engine's
     resolved frame {o, u, v, n} of a sketch on a face or other plane the plan cannot resolve
     itself (doc_sketch_regions ``plane_frame``). ``expected`` is the part's eval_mass
-    ({volume_mm3, com, body_count, inertia, mass_g}) for the macro's verification."""
-    plan = _Builder(features, edge_points, name, sketch_frame).run()
+    ({volume_mm3, com, body_count, inertia, mass_g}) for the macro's verification.
+    ``hole_bores(feature_id)`` returns the cylinder faces a hole made ({centroid, dir, radius,
+    area}, engine space); without it holes stay unsupported (the SolidWorks macro has no hole
+    writer yet), with it they become ``hole`` steps (the NX journal writes them)."""
+    plan = _Builder(features, edge_points, name, sketch_frame, hole_bores).run()
     if expected:
         plan.expected = expected_in_sw(expected)
     return plan

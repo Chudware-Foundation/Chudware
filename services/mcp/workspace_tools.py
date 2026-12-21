@@ -9,6 +9,7 @@ Contract: contracts/advisor.md §12 (leases), §13 (buildgraph), §2.14.
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import sys
 from typing import Any
@@ -138,8 +139,106 @@ def _turn_snapshot(ts: str, detail: bool = True) -> dict:
     return out
 
 
+def _set_project_state_file() -> str | None:
+    """Where a supervised worker keeps its set_project choice for the next worker.
+
+    reload_server starts a new worker under the same supervisor (services/mcp/supervisor.py),
+    and a worker crash does too; the choice lived in the old worker's environment only, so
+    every reload sent saves back to the client's root until set_project was called again.
+    Keyed by the supervisor's pid, so another connection's choice is never picked up."""
+    if not os.environ.get("CHUDWARE_MCP_WORKER"):
+        return None
+    if sys.platform == "win32":
+        import tempfile  # noqa: PLC0415
+
+        folder = os.path.join(tempfile.gettempdir(), "chudware")
+    else:
+        xdg = os.environ.get("XDG_RUNTIME_DIR")
+        if xdg and os.path.isdir(xdg):
+            folder = os.path.join(xdg, "chudware")
+        else:
+            from services.paths import owned_tmp_dir  # noqa: PLC0415
+
+            folder = owned_tmp_dir()
+            if not folder:
+                return None
+    return os.path.join(folder, f"mcp-project-{os.getppid()}.json")
+
+
+def restore_set_project() -> bool:
+    """Re-adopt the folder an earlier worker of this connection chose with set_project."""
+    path = _set_project_state_file()
+    if not path:
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return False
+    folder = state.get("project_dir") if isinstance(state, dict) else None
+    if state.get("supervisor_pid") != os.getppid() or not isinstance(folder, str):
+        return False
+    from services.mcp import server as srv  # noqa: PLC0415 — the server imports this module
+
+    if not srv._project_candidate(folder):
+        return False
+    srv._adopt_project_dir(folder)
+    return True
+
+
+def _set_project_dir(path: str) -> dict:
+    """Adopt `path` as this server process's project folder (see set_project)."""
+    if request_context.in_cell():
+        return {"ok": False, "code": "managed_by_app",
+                "error": "This turn's project folder comes from the app; it is not changed here."}
+    raw = os.path.expanduser(str(path or "").strip())
+    if not raw or not os.path.isabs(raw):
+        return {"ok": False, "code": "absolute_path_required",
+                "error": f"set_project needs an absolute folder path (got {path!r})."}
+    folder = os.path.normpath(os.path.realpath(raw))
+    from services.mcp import server as srv  # noqa: PLC0415 — the server imports this module
+
+    if not srv._project_candidate(folder):
+        return {"ok": False, "code": "not_a_project_folder", "path": folder,
+                "error": ("Not usable as a project folder: it must be an existing, writable "
+                          "folder that is not the home folder, a drive root or a Chudware "
+                          "source checkout.")}
+    previous = _turn_project_dir()
+    srv._adopt_project_dir(folder)
+    srv._roots_checked = True  # never re-adopt a client root over an explicit choice
+    out = {"ok": True, "project_dir": folder, "previous": previous or None}
+    state = _set_project_state_file()
+    if state:
+        try:
+            os.makedirs(os.path.dirname(state), mode=0o700, exist_ok=True)
+            tmp = f"{state}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"supervisor_pid": os.getppid(), "project_dir": folder}, f)
+            os.replace(tmp, state)
+        except OSError:
+            out["warning_reload"] = "could not record the choice; call set_project again after reload_server."
+    fs_root = (os.environ.get("CHUDWARE_FS_ROOT") or "").strip()
+    if fs_root and os.path.normpath(os.path.realpath(fs_root)) != folder:
+        out["warning"] = (f"CHUDWARE_FS_ROOT={fs_root} is set by the server's configuration "
+                          "and still jails fs_read/fs_write and ops_file there.")
+    return out
+
+
 def register_workspace_tools(mcp) -> None:
     """Register workspace tools under the ``workspace`` family."""
+
+    @mcp.tool()
+    def set_project(path: str) -> dict:
+        """Set this session's project folder when workspace_status shows the wrong one.
+
+        path: an absolute, existing, writable folder (not the home folder, a drive root or a
+        Chudware source checkout). New parts save there, relative paths and
+        add_features(ops_file=...) resolve under it, and project_dir in workspace_status
+        follows. It applies to this connection only, so it does not move another session's
+        project, and it survives reload_server; an in-app turn's folder comes from the app and is refused
+        (managed_by_app). Returns project_dir and the previous one.
+        """
+        return _set_project_dir(path)
 
     @mcp.tool()
     @model_selectors("run_id")

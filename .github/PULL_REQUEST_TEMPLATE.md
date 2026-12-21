@@ -2,9 +2,15 @@
 
 <!-- What does this change do, and why? Link related issues with "Fixes #123". -->
 
+## Release note
+
+<!-- One line for the release page's highlights, written for someone installing the app: what they can do now or what got better. "None" for CI, tests, refactors and other internal changes. -->
+
+None
+
 ## Screenshots
 
-<!-- For anything that changes on screen: the running app, before and after where that helps. Otherwise "None". -->
+<!-- For anything that changes on screen: the running app, before and after where that helps, as Markdown images linked from a pr-media commit (they also go on the release page). Otherwise "None". -->
 
 ## Testing
 

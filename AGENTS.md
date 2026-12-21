@@ -175,7 +175,12 @@ Every agent change lands through a pull request that Hunter reviews. Never commi
    are linked by commit so the link keeps working:
    `https://raw.githubusercontent.com/Chudware-Foundation/Chudware/<pr-media commit>/<topic>/<name>.png`.
    Never commit them to the feature branch, and check them for private file names or data.
-5. **After the merge,** remove the worktree and delete the branch.
+   Put them in the PR's "Screenshots" section as Markdown images (`![before](…)`): the release
+   notes copy every such image into their collapsed "UI changes: before / after" block.
+5. **Write the release note.** The template's "Release note" is one plain line for someone
+   installing the app ("Big assemblies open in half the time"), or "None" for CI, tests,
+   refactors and anything else internal. Release pages list these as their highlights.
+6. **After the merge,** remove the worktree and delete the branch.
 
 ## Commits and attribution
 

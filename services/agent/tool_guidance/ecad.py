@@ -220,6 +220,14 @@ ENTRIES: dict[str, dict[str, Any]] = {
         ),
         "timeout_s": 180,
     },
+    "ecad_import_ses": {
+        "prompt_note": (
+            "Only for a .ses an external router wrote from ecad_export(kind='dsn'); "
+            "ecad_autoroute(engine='freerouting') already does that round trip. Pass "
+            "dsn_path when the .dsn is not beside the .ses. Locked copper stays."
+        ),
+        "timeout_s": 180,
+    },
     "ecad_check_diff_impedance": {
         "prompt_note": (
             "Both nets must already be routed. To CHANGE geometry toward a "

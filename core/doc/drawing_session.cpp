@@ -4,6 +4,7 @@
 #include "doc/drawing_session.h"
 
 #include "doc/native_policy.h"
+#include "util/platform_paths.h"
 #include "util/portable_ref.h"
 #include <algorithm>
 #include <limits>
@@ -3530,7 +3531,8 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
                 if (!source_path.empty()) {
                     // Portable across machines and OSes (contracts/doc_ops.md §45).
                     namespace fs = std::filesystem;
-                    const auto model = fs::absolute(fs::u8path(source_path)).lexically_normal();
+                    const auto model = chudware::platform::onDiskSpelling(
+                        fs::absolute(fs::u8path(source_path)).lexically_normal());
                     const auto folder = fs::absolute(fs::u8path(path)).parent_path().lexically_normal();
                     source_ref["step_plus_rel_path"] = chudware::util::portableRef(model, folder);
                     const auto root = chudware::util::findProjectRoot(folder);
