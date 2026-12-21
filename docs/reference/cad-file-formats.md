@@ -233,8 +233,9 @@ transaction. See `contracts/doc_ops.md` §36 and `cad_guide('scad')`.
 | `.sldasm` | SolidWorks COM: component feature trees (exact solids where a part cannot be rebuilt); then COM → STEP; then the saved display tessellation | assembly doc / `solidworks_com_step` / `saved_display_tessellation` |
 
 The native reader is the vendored [sldprt](https://github.com/blussyya/solidworks-converters)
-converter (`extern/sldprt/`, Apache-2.0, pinned in `SLDPRT_ARTIFACT.lock`; upstream files are
-unmodified except the marked Parasolid node layouts in `src/parasolid/xt.js`), run out of process by `extern/sldprt/chudware_driver.js`. The JavaScript runtime is
+converter (`extern/sldprt/`, Apache-2.0, pinned in `SLDPRT_ARTIFACT.lock`), run out of process
+by `extern/sldprt/chudware_driver.js`. Local changes cover Parasolid node layouts in
+`src/parasolid/xt.js` and B-spline evaluation in `src/geom/eval.js`. The JavaScript runtime is
 found in this order: `CHUDWARE_JS_RUNTIME` (a node or bun executable), `CHUDWARE_OMP_BIN` or the
 user's official `omp` install (`PI_INSTALL_DIR`, `%LOCALAPPDATA%\omp` or `~/.local/bin`; run with
 `BUN_BE_BUN=1`), then `node`, `bun`, `omp` on `PATH`. The
