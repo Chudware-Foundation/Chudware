@@ -92,7 +92,7 @@ installs the official release at image build time.
 
 | Component | Version | License (SPDX) | How incorporated | Upstream |
 |---|---|---|---|---|
-| Oh My Pi (`omp`) | 19.4.9 or newer | MIT | separately installed official executable, separate RPC subprocess; not redistributed | https://github.com/can1357/oh-my-pi |
+| Oh My Pi (`omp`) | 19.8.8 or newer | MIT | separately installed official executable, separate RPC subprocess; not redistributed | https://github.com/can1357/oh-my-pi |
 | omp-rpc | 0.1.0 | MIT | Python SDK built from the immutable hash-pinned upstream source archive in `requirements.txt` | https://github.com/can1357/oh-my-pi |
 
 ## 3. Python runtime packages (`requirements.txt`)

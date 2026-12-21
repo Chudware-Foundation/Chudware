@@ -42,6 +42,7 @@ static void test_hidden() {
 
 static void test_visible() {
     const char* visible[] = {
+        "claude-opus-5-6", "claude-sonnet-5-6",
         "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-1",
         "claude-sonnet-5.1", "claude-5-1-opus", "claude-opus-6", "claude-opus-6-1",
         "anthropic/claude-opus-5.5", "claude-sonnet-5-5-20260101",

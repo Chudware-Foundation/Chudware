@@ -171,7 +171,7 @@ at run time are listed in the next table.
 
 | dependency | license | role | posture |
 |---|---|---|---|
-| **Oh My Pi** >= 19.4.9 (`MIN_VERSION` in `services/agent/omp_runtime.py`; RPC protocol 2) | MIT | optional native online-agent runtime: providers, sessions, memory, compaction and agent orchestration | **subprocess** over RPC. Not redistributed: a separately installed runtime obtained from its official source (the user's own install, or omp's build service, SHA-256-checked) and updated by `omp update`. Its license and notices travel with the official binary. |
+| **Oh My Pi** >= 19.8.8 (`MIN_VERSION` in `services/agent/omp_runtime.py`; RPC protocol 2) | MIT | optional native online-agent runtime: providers, sessions, memory, compaction and agent orchestration | **subprocess** over RPC. Not redistributed: a separately installed runtime obtained from its official source (the user's own install, or omp's build service, SHA-256-checked) and updated by `omp update`. Its license and notices travel with the official binary. |
 
 ## External tools (subprocess only)
 
