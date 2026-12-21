@@ -25349,6 +25349,13 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // Resolve the format up front so a bad extension errors before we touch a session.
     std::string f = fmt.empty() ? detect_format(path) : fmt;
     const std::string stem = native_policy::path_utf8(std::filesystem::u8path(path).stem());
+    auto quality = ::geom::default_display_quality();
+    if (f == "step" && body_select.is_object() && body_select.contains("display_quality")) {
+        if (!into.empty() || !body_select["display_quality"].is_string() ||
+            !::geom::display_quality_parse(body_select["display_quality"].get<std::string>(), quality))
+            throw OpError("invalid_op", "import_file: display_quality requires a new STEP part "
+                                        "and draft, standard or fine");
+    }
     if (f == "scad") {
         json params = scad::import_project(authored_path);
         Session& target = into.empty()
@@ -25466,8 +25473,10 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     Session* s = nullptr;
     if (!into.empty())
         s = &require_session(into);  // append to an existing C++ session
-    else
+    else {
         s = &new_part_session_locked(stem.empty() ? std::string("Imported") : stem);
+        if (f == "step") s->display_quality = quality;
+    }
     if (mesh_reference) {
         FailedImportCleanup cleanup{s, into.empty()};
         json resp = mesh_ref_add_locked(*s, {{"path", path}, {"name", stem}});
@@ -25493,6 +25502,30 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
                                  /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
     resp["doc_id"] = s->doc_id;
     if (f == "step") {
+        // The tool needs feature identities, not the embedded B-rep or face maps.
+        // Trim before serializing the RPC reply. The live document stays complete.
+        if (body_select.is_object() && body_select.value("compact_step", false)) {
+            resp["display_quality"] = ::geom::display_quality_name(s->display_quality);
+            json features = json::array();
+            for (const auto& feature : resp["tree"]["features"]) {
+                json summary = json::object();
+                for (const char* key : {"id", "name", "type"})
+                    if (feature.contains(key)) summary[key] = feature.at(key);
+                features.push_back(std::move(summary));
+            }
+            resp.erase("tree");
+            resp["features"] = std::move(features);
+            resp["owner_map_features"] = resp["owner_map"].size();
+            resp.erase("owner_map");
+            if (resp.contains("tess") && resp["tess"].contains("bodies")) {
+                auto& tess = resp["tess"];
+                resp["body_count"] = tess["bodies"].size();
+                if (tess["bodies"].size() > 64) {
+                    tess["bodies_omitted"] = tess["bodies"].size();
+                    tess.erase("bodies");
+                }
+            }
+        }
         json stale = stale_step_export(import_path_);
         if (!stale.is_null()) {
             import_warnings.push_back(stale.at("message").get<std::string>());
