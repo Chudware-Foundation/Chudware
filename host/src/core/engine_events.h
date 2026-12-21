@@ -83,7 +83,8 @@ void watchRevEngReconstruct(const std::string& runId);
 void mirrorRecoveredDocs(AppState& st, const std::vector<std::string>& docIds,
                          bool humanDirty = false, int revision = 0,
                          const std::string& path = {}, bool diskConflict = false,
-                         const nlohmann::json& observedStamp = nullptr);
+                         const nlohmann::json& observedStamp = nullptr,
+                         const nlohmann::json& drawings = nullptr);
 
 // Populate a mirror tab's parked snapshot + mesh cache from the daemon's LOCK-FREE
 // doc_snapshot (hostd serves DocState::lastPush straight out of its registry — no engine

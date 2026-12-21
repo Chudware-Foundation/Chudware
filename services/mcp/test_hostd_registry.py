@@ -1118,6 +1118,84 @@ def _assert_recovered_reference(client, entries, old_doc, ref):
     assert mesh["ok"] and len(mesh["vertices_mm"]) == 9 and len(mesh["indices"]) == 3
 
 
+@pytest.mark.parametrize("saved_part", [False, True])
+def test_drawing_edit_advances_part_recovery(scratch_daemon, monkeypatch, tmp_path, saved_part):
+    """A drawing can change after a part's last snapshot, even when the part is clean."""
+    from zipfile import ZipFile
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "state"))
+    monkeypatch.delenv("CHUDWARE_NATIVE_ROOT", raising=False)
+    a = DaemonClient()
+    a.client_kind = "gui"
+    a.connect()
+    pid = _pid(a)
+    scratch_daemon.append(pid)
+    doc = a.call("doc_new", {"name": "recovery-plate"})["doc_id"]
+    built = a.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
+    assert built["rebuild"]["ok"]
+    root = tmp_path / "state" / "Chudware" / "hostd_autosave" / os.environ["CHUDWARE_INSTANCE_KEY"]
+
+    def snapshot_with(count):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            for path in root.glob("*/*.step+"):
+                try:
+                    with ZipFile(path) as archive:
+                        names = [n for n in archive.namelist() if n.startswith("drawings/")]
+                        if count is None and not names:
+                            return
+                        for name in names:
+                            sheet = json.loads(archive.read(name))["sheets"][0]
+                            if sum(len(v.get("annotations", [])) for v in sheet["views"]) == count:
+                                return
+                except FileNotFoundError:
+                    continue  # superseded by a newer snapshot
+            time.sleep(0.1)
+        pytest.fail(f"drawing recovery snapshot did not reach annotation count {count}")
+
+    if saved_part:
+        saved = a.call("doc_save", {"doc_id": doc, "path": str(tmp_path / "plate.step+")})
+        assert not saved.get("_is_error"), saved
+    else:
+        snapshot_with(None)
+    drawing = a.call("drawing_make", {"source_doc_id": doc, "name": "Plate detail",
+                                      "views": ["front"], "model_items": False})
+    did = drawing["doc_id"]
+    view = a.call("drawing_get", {"doc_id": did})["sheets"][0]["views"][0]
+    snapshot_with(0)
+    left, _, right, top = view["bbox"]
+    dim = a.call("drawing_add_dim", {
+        "doc_id": did, "view_id": view["view_id"], "type": "linear_dim",
+        "a": [left, top], "b": [right, top], "pos": [(left + right) / 2, top + 10],
+    })["annotation"]
+    assert not dim.get("stale")
+    snapshot_with(1)
+    os.kill(pid, _KILL)
+    assert _wait_daemon_gone(pid)
+    scratch_daemon.remove(pid)
+    b = DaemonClient()
+    b.connect()
+    scratch_daemon.append(_pid(b))
+    deadline = time.monotonic() + 60
+    while b.call("daemon_status").get("recovery") != "done":
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+    entries = b.call("recovery_list", {})["entries"]
+    entry = next(row for row in entries if row["doc_id"] == doc)
+    opened = b.call("recovery_open", {"id": entry["id"]})["opened"]
+    restored = next(row for row in opened if row["original_doc_id"] == doc)
+    assert restored["human_dirty"]
+    [recovered] = restored["drawings"]
+    assert recovered["source_doc_id"] == restored["doc_id"]
+    assert recovered["name"] == "Plate detail"
+    sheet = b.call("drawing_get", {"doc_id": recovered["doc_id"]})["sheets"][0]
+    [annotation] = sheet["views"][0]["annotations"]
+    assert annotation["id"] == dim["id"]
+    assert annotation["value"] == pytest.approx(dim["value"])
+    assert not annotation.get("stale")
+
+
 def test_reference_only_part_survives_daemon_crash_recovery(scratch_daemon, monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "state"))  # the same folder on Windows

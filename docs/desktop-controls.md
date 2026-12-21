@@ -36,6 +36,13 @@ In **Interference Detection**, use **Locate** or **Locate pair** to highlight
 the reported bodies. A clearance row gives the gap between them. The highlight
 covers the bodies, so it cannot identify a unique pair of nearest points.
 
+## Recover a drawing with its part
+
+After an unexpected exit, choose **Recover** in the unsaved parts prompt.
+Drawings included in the latest recovery snapshot open in tabs beside their
+part. Select the drawing tab to load its sheets. Check the last edits and
+save the part to keep them. This applies to embedded drawings.
+
 ## Choose the target before changing its appearance
 
 For a multibody part, pick a face on one body and check the target shown in

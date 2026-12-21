@@ -411,11 +411,34 @@ void Autosave::autoRestoreOrphans() {
     }
 }
 
+// Embedded drawings are saved in their source's .step+ but advance their
+// own revision instead of the part's geometry or metadata revision. Read
+// the two registries separately, without holding a lock across the calls.
+static bool listSnapshotSources(json& docs, std::string& err) {
+    if (!core::cpp_core().call("doc_list", json::object(), docs, err) ||
+        !docs.is_object() || !docs.contains("docs") || !docs["docs"].is_array()) return false;
+    if (docs["docs"].empty()) return true;
+    json drawings;
+    if (!core::cpp_core().call("drawing_list", json::object(), drawings, err) ||
+        !drawings.contains("drawings") || !drawings["drawings"].is_array()) return true;
+    std::map<std::string, json> dirty;
+    for (const auto& d : drawings["drawings"]) {
+        const auto source = stringField(d, "source_doc_id");
+        if (source.empty() || !d.value("dirty", false) ||
+            !stringField(d, "standalone_path").empty()) continue;
+        dirty[source][stringField(d, "doc_id")] = numberField(d, "revision");
+    }
+    for (auto& row : docs["docs"]) {
+        auto it = dirty.find(stringField(row, "doc_id"));
+        if (it != dirty.end()) row["drawing_revisions"] = std::move(it->second);
+    }
+    return true;
+}
+
 bool Autosave::docRow(const std::string& id, json& row) {
     json docs;
     std::string err;
-    if (!core::cpp_core().call("doc_list", json::object(), docs, err) ||
-        !docs.is_object() || !docs.contains("docs") || !docs["docs"].is_array()) return false;
+    if (!listSnapshotSources(docs, err)) return false;
     if (annotate_) annotate_(docs);
     for (const auto& d : docs["docs"]) {
         if (d.is_object() && stringField(d, "doc_id") == id) { row = d; return true; }
@@ -426,8 +449,7 @@ bool Autosave::docRow(const std::string& id, json& row) {
 bool Autosave::saveDirtyDocs(bool force) try {
     json docs;
     std::string err;
-    if (!core::cpp_core().call("doc_list", json::object(), docs, err) ||
-        !docs.is_object() || !docs.contains("docs") || !docs["docs"].is_array()) {
+    if (!listSnapshotSources(docs, err)) {
         if (!scanFailureLogged_.exchange(true))
             log().line("autosave: cannot enumerate documents: %s", err.c_str());
         return false;
@@ -438,7 +460,7 @@ bool Autosave::saveDirtyDocs(bool force) try {
         if (!d.is_object()) continue;
         const std::string id = stringField(d, "doc_id");
         if (id.empty() || isInternalDoc(id)) continue;
-        const bool humanDirty = d.value("human_dirty", false);
+        const bool humanDirty = d.value("human_dirty", false) || d.contains("drawing_revisions");
         if (!d.value("dirty", false) && !humanDirty) continue;
         const long rev = numberField(d, "revision");
         const long metaRev = numberField(d, "metadata_revision");
@@ -449,7 +471,8 @@ bool Autosave::saveDirtyDocs(bool force) try {
             const auto path = lastSavedPath_.find(id);
             std::error_code ec;
             if (!force && it != lastSavedRev_.end() && path != lastSavedPath_.end() &&
-                rev >= 0 && metaRev >= 0 && it->second == std::make_pair(rev, metaRev) &&
+                rev >= 0 && metaRev >= 0 && it->second.source == std::make_pair(rev, metaRev) &&
+                it->second.drawings == d.value("drawing_revisions", json()) &&
                 fs::is_regular_file(fs::u8path(path->second), ec)) continue;
         }
         try {
@@ -523,7 +546,7 @@ bool Autosave::captureGuarded(const json& initial, const std::string& directory,
     // A real save may have completed while this capture waited for the guard.
     // Do not publish a stale recovery artifact after that save's prune.
     if (!row.value("dirty", false) && !row.value("human_dirty", false) &&
-        !boundPath.empty() && !isAutosavePath(boundPath)) return false;
+        !row.contains("drawing_revisions") && !boundPath.empty() && !isAutosavePath(boundPath)) return false;
     if (!validId(id) || !chudware_ipc::privateDir(directory)) {
         snapshotFailure(id, revision, metadataRevision, "invalid id or private directory unavailable");
         return false;
@@ -543,7 +566,8 @@ bool Autosave::captureGuarded(const json& initial, const std::string& directory,
     metadataRevision = numberField(result, "metadata_revision", metadataRevision);
     json latest;
     const bool haveLatest = docRow(id, latest);
-    const bool humanDirty = row.value("human_dirty", true) || !haveLatest || latest.value("human_dirty", true);
+    const bool humanDirty = row.value("human_dirty", true) || row.contains("drawing_revisions") ||
+                            !haveLatest || latest.value("human_dirty", true);
     std::string path = stringField(row, "path");
     json stamp = row.value("file_stamp", json());
     if (path.empty()) {
@@ -597,7 +621,7 @@ bool Autosave::snapshotDoc(const json& row) {
     std::lock_guard<std::mutex> lk(revMtx_);
     auto prior = lastSavedRev_.find(id);
     if (snapshotEpoch_[id] != epoch ||
-        (prior != lastSavedRev_.end() && prior->second > std::make_pair(rev, metaRev))) {
+        (prior != lastSavedRev_.end() && prior->second.source > std::make_pair(rev, metaRev))) {
         // Remove only if a successful save or a newer committed snapshot
         // covers both dimensions of this capture.
         const auto cutoff = savedCutoff_.find(id);
@@ -606,8 +630,8 @@ bool Autosave::snapshotDoc(const json& row) {
         const auto priorPath = lastSavedPath_.find(id);
         std::error_code existsError;
         const bool newer = prior != lastSavedRev_.end() && priorPath != lastSavedPath_.end() &&
-                           rev >= 0 && metaRev >= 0 && rev <= prior->second.first &&
-                           metaRev <= prior->second.second &&
+                           rev >= 0 && metaRev >= 0 && rev <= prior->second.source.first &&
+                           metaRev <= prior->second.source.second &&
                            fs::is_regular_file(fs::u8path(priorPath->second), existsError) &&
                            validSnapshot(priorPath->second);
         if (saved || newer) {
@@ -616,7 +640,9 @@ bool Autosave::snapshotDoc(const json& row) {
         }
         return false;
     }
-    lastSavedRev_[id] = {rev, metaRev};
+    // Use the revisions seen before capture. A concurrent annotation must
+    // cause another pass even if the part itself did not change.
+    lastSavedRev_[id] = {{rev, metaRev}, row.value("drawing_revisions", json())};
     lastSavedPath_[id] = base + ".step+";
     failedRev_.erase(id);
     // Only a committed newer snapshot can supersede an older session copy.
