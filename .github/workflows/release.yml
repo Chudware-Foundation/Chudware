@@ -785,11 +785,11 @@ jobs:
               --release-public-key $env:CHUDWARE_RELEASE_PUBLIC_KEY --version $env:RELEASE_VERSION --out $out
             exit $LASTEXITCODE
           }
-          & $python -m services.installer.build_release --finalize-signing $payloadSig `
-            --release-public-key $env:CHUDWARE_RELEASE_PUBLIC_KEY --version $env:RELEASE_VERSION --out $out
+          # Compiles Setup.exe and the MSI at the same time from the one finalized payload.
           $dist = Join-Path $env:RUNNER_TEMP 'dist'
-          & $python -m services.installer.build_msi --payload (Join-Path $out 'Chudware') --out $dist `
-            --version $env:RELEASE_VERSION --release-public-key $env:CHUDWARE_RELEASE_PUBLIC_KEY --wix $env:WIX
+          & $python -m services.installer.build_release --finalize-signing $payloadSig `
+            --release-public-key $env:CHUDWARE_RELEASE_PUBLIC_KEY --version $env:RELEASE_VERSION --out $out `
+            --msi-out $dist --wix $env:WIX
 
           $installer = Join-Path $out "Chudware-Setup-$env:RELEASE_VERSION-x86_64.exe"
           if (-not (Test-Path -LiteralPath $installer)) { throw "Inno Setup did not produce $installer" }

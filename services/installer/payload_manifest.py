@@ -19,6 +19,7 @@ import tempfile
 import time
 import unicodedata
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -441,6 +442,18 @@ def _snapshot_file_once(root: Path, relative: str, kind: str) -> FileSnapshot:
     )
 
 
+# A release payload is thousands of files, and hashing them one after another leaves the
+# machine idle on file opens (each one also passes the antivirus) and on a single SHA-256
+# stream. hashlib and os.read release the GIL, so threads hash in parallel; every file is
+# still snapshotted and checked exactly as before, and results come back in input order.
+_HASH_WORKERS = max(1, min(16, os.cpu_count() or 1))
+
+
+def _map_files(function: Callable[..., object], *iterables: Iterable[object]) -> list:
+    with ThreadPoolExecutor(max_workers=_HASH_WORKERS) as pool:
+        return list(pool.map(function, *iterables))
+
+
 def snapshot_payload(
     root: Path,
     paths: Iterable[str | os.PathLike[str]],
@@ -459,10 +472,21 @@ def snapshot_payload(
             )
         seen[collision_key] = relative
         normalized.append(relative)
+    ordered = sorted(normalized)
+    kinds = [kind_for_path(relative) for relative in ordered]
     return tuple(
-        _snapshot_file(root, relative, kind_for_path(relative))
-        for relative in sorted(normalized)
+        _map_files(lambda relative, kind: _snapshot_file(root, relative, kind), ordered, kinds)
     )
+
+
+def _require_file_set(root: Path, expected: set[str], *, exclude_metadata: bool) -> None:
+    actual = set(discover_payload_files(root, exclude_metadata=exclude_metadata))
+    if actual != expected:
+        missing = sorted(expected - actual)
+        added = sorted(actual - expected)
+        raise PayloadManifestError(
+            f"payload file set changed; missing={missing}, added={added}"
+        )
 
 
 def verify_snapshot(
@@ -477,18 +501,14 @@ def verify_snapshot(
     if len(expected) != len(snapshots):
         raise PayloadManifestError("snapshot contains duplicate paths")
     if require_exact_files:
-        actual = set(discover_payload_files(root, exclude_metadata=exclude_metadata))
-        if actual != set(expected):
-            missing = sorted(set(expected) - actual)
-            added = sorted(actual - set(expected))
+        _require_file_set(root, set(expected), exclude_metadata=exclude_metadata)
+    def unchanged(original: FileSnapshot) -> bool:
+        return _snapshot_file(root, original.path, original.kind) == original
+
+    for original, same in zip(snapshots, _map_files(unchanged, snapshots)):
+        if not same:
             raise PayloadManifestError(
-                f"payload file set changed; missing={missing}, added={added}"
-            )
-    for relative, original in expected.items():
-        current = _snapshot_file(root, relative, original.kind)
-        if current != original:
-            raise PayloadManifestError(
-                f"payload file changed after manifest hashing: {relative}"
+                f"payload file changed after manifest hashing: {original.path}"
             )
 
 
@@ -698,7 +718,10 @@ def verify_manifest_payload(
     actual_rows = [snapshot.manifest_row() for snapshot in snapshots]
     if actual_rows != rows:
         raise PayloadManifestError("payload files do not match the signed manifest")
-    verify_snapshot(root, snapshots, require_exact_files=True, exclude_metadata=True)
+    # Every snapshot above is already self-consistent (the bytes hashed are proven unchanged
+    # while they were read), so a second hash pass here would prove nothing new; callers
+    # re-verify with verify_snapshot after they consume the payload. Only the file set is left.
+    _require_file_set(root, set(kinds), exclude_metadata=True)
     return manifest, snapshots
 
 

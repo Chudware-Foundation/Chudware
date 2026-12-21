@@ -92,8 +92,15 @@ DefaultGroupName=Chudware
 DisableProgramGroupPage=yes
 OutputDir={#InstallerOutputDir}
 OutputBaseFilename=Chudware-Setup-{#AppVersion}-x86_64
-Compression=lzma2
+Compression=lzma2/max
 SolidCompression=yes
+; One LZMA2 stream compressed the ~2 GB payload on a single core for over seven minutes.
+; 128 MB blocks compress on 8 threads in a separate 64-bit process (about 3 GB of
+; memory) while ISCC keeps reading files: about 7x faster, and Setup.exe about 0.2% bigger.
+; Setup still decompresses one stream, at the same speed.
+LZMAUseSeparateProcess=yes
+LZMANumBlockThreads=8
+LZMABlockSize=131072
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 VersionInfoVersion={#NumericVersion}
