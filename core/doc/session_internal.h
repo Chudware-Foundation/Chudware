@@ -131,7 +131,7 @@ struct Measurements {
     std::weak_ptr<const AssemblyResult> assembly;
     std::map<std::size_t, Solid> solids;  // ordinal after exploding compounds
     json bounds;
-    std::map<int, json> body_bounds;  // doc_query order, before exploding compounds
+    std::vector<Bnd_Box> assembly_body_bounds;  // solved placement, before explode
     int field_index = 0;
     std::optional<aicm::AicmBody> field_mesh;
     QueryCache queries;
@@ -492,7 +492,8 @@ std::string publish_doc_aicm(const std::string& doc_id, long revision,
                              std::shared_ptr<const std::vector<uint8_t>> bytes);
 std::string publish_doc_aicm(const std::string& doc_id, long revision,
                              const uint8_t* data, std::size_t size);
-std::vector<Bnd_Box> exact_bounds_per_shape(const std::vector<TopoDS_Shape>& shapes);
+void fill_exact_bounds(const std::vector<TopoDS_Shape>& shapes,
+                       std::vector<Bnd_Box>& boxes, int body_id = 0);
 const json& exact_geometry_stats(const CompileResult& r,
                                  std::initializer_list<const CompileResult*> earlier = {});
 json ops_response(Session& s, const CompileResult& r, const json& id_map, bool with_tess,

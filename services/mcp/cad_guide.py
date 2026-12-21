@@ -2568,8 +2568,12 @@ def cad_guide_text(topic: str = "") -> str:
               requesting a section, depth, target, highlight, grid or exploded view.
               Colors repeat after 12. For assemblies
               confirm IDs with describe_assembly. Use exploded=True separately.
-              For multibody STEP parts use list_world_bodies for the current IDs
-              and world boxes. Match each component to the exact ref in the
+              Use list_world_bodies for the placed solid boxes. Display mesh quality
+              does not affect dimensions. Exploding only translates the boxes.
+              Use the one-based row position for geometry queries and close-ups.
+              Pattern instances can have a different viewport body_id. In that
+              case query_body_id gives the position to use. For multibody STEP
+              parts match each component to the exact ref in the
               describe_part(detail=False) roster for embedded labels. A member
               such as f1#2 is not a feature ID. Never use its suffix as body_id.
               A picked body target is valid only at its document revision. After

@@ -105,6 +105,16 @@ Measurements& measurements_for_solve(Session& s) {
     return *s.measurements;
 }
 
+// Never infer a dimension from display triangles. Filling a single close-up must not
+// measure every other body, and a later roster only needs the remaining shapes.
+const std::vector<Bnd_Box>& body_bounds_for_solve(
+    Session& s, const std::vector<TopoDS_Shape>& shapes, int body_id) {
+    auto& boxes = s.is_assembly() ? measurements_for_solve(s).assembly_body_bounds
+                                  : s.compiled->exact_body_bounds;
+    fill_exact_bounds(shapes, boxes, body_id);
+    return boxes;
+}
+
 }  // namespace session_detail
 
 // Resolve against the exact AICM body identity and UNIQUE topology enumeration.
@@ -1077,10 +1087,8 @@ json doc_bbox(const std::string& doc_id, int body_id) {
     if (body_id < 0 || static_cast<std::size_t>(body_id) > shapes.size())
         throw OpError("invalid_op", "doc_bbox: body_id out of range",
                       {{"body_id", body_id}, {"body_count", shapes.size()}});
-    auto& measurements = measurements_for_solve(s);
-    json& bounds = body_id ? measurements.body_bounds[body_id] : measurements.bounds;
-    if (!bounds.is_null()) return bounds;
-    if (body_id) shapes = {shapes[static_cast<std::size_t>(body_id - 1)]};
+    auto& bounds = measurements_for_solve(s).bounds;
+    if (!body_id && !bounds.is_null()) return bounds;
     // A part whose compile already carries exact_stats (doc_activate computed it) holds this
     // very box: AddOptimal's particle-swarm bound on swept/revolved faces took ~20 s per pass
     // on a 44-sweep harness, so reuse it instead of repeating it.
@@ -1099,9 +1107,14 @@ json doc_bbox(const std::string& doc_id, int body_id) {
     }
     Bnd_Box box;
     bool complete = true;
-    for (const Bnd_Box& part : exact_bounds_per_shape(shapes)) {
-        if (part.IsVoid()) complete = false;
-        else box.Add(part);
+    const auto& boxes = body_bounds_for_solve(s, shapes, body_id);
+    if (body_id) {
+        box = boxes[static_cast<std::size_t>(body_id - 1)];
+    } else {
+        for (const auto& part : boxes) {
+            if (part.IsVoid()) complete = false;
+            else box.Add(part);
+        }
     }
     box.SetGap(0.0);
     if (box.IsVoid())
@@ -1115,7 +1128,7 @@ json doc_bbox(const std::string& doc_id, int body_id) {
         {"center", {(xmin + xmax) / 2.0, (ymin + ymax) / 2.0, (zmin + zmax) / 2.0}},
     };
     if (body_id) result["body_id"] = body_id;
-    if (complete) bounds = result;
+    else if (complete) bounds = result;
     return result;
 }
 
