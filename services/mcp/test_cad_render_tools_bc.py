@@ -394,9 +394,11 @@ def test_component_colors_on_multibody_step_use_current_query_ids(block, tmp_pat
     path = str(tmp_path / "pair.step")
     cb.call("doc_export_step", {"doc_id": block[0], "path": path})
     tools = mcp._tool_manager._tools
+    run = tools["render_part"].fn
+    _, original = run(doc_id=block[0], component_colors=True, view="top")
+    assert "Labelled features in frame:" in original and "f2 Copy" in original
     part = json.loads(tools["import_part"].fn(path=path, resolve_features=False))["doc_id"]
     try:
-        run = tools["render_part"].fn
         before = Path(run(doc_id=part)[0].path).read_bytes()
         _, top = run(doc_id=part, view="top")
         assert "Labelled features in frame:" not in top

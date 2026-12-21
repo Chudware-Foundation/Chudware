@@ -8181,9 +8181,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         # ---- feature callouts (id + name on a leader, largest-first, capped) -----------
         # A feature that already carries a highlight chip — or IS the emphasis target — is
         # skipped: two chips naming the same thing in two colours is worse than one.
-        # One import feature may own every colored body. Use the ID legend
-        # instead of attaching that same generic feature name to just one body.
-        if callouts and not component_colors and FI is not None:
+        if callouts and FI is not None:
             labelled = {str(h["label"]) for h in info["highlights"]}
             if info.get("emphasis") and info["emphasis"].get("label"):
                 labelled.add(str(info["emphasis"]["label"]))

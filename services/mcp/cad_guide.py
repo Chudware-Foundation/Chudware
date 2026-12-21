@@ -2535,8 +2535,8 @@ def cad_guide_text(topic: str = "") -> str:
             * render_part(view="top") adds visible edges for counting holes or checking a
               pattern. Choose front or right if it faces the feature more directly.
             * render_part(component_colors=True) shades visible assembly instances or
-              separate solid bodies in a part. Read IDs in the caption legend. This view
-              omits generic feature pointers. Colors repeat after 12. For assemblies
+              separate solid bodies in a part. Read IDs in the caption legend.
+              Colors repeat after 12. For assemblies
               confirm IDs with describe_assembly. Use exploded=True separately.
               For multibody STEP parts check the current body ID with
               query_geometry(query={"of":"face","body_id":2}). Body IDs can change after
