@@ -1461,7 +1461,8 @@ def write_json_new(directory: Path, name: str, value: Any) -> dict:
     while True:
         target = _fresh_path(directory, name)
         try:
-            with open(target, "x", encoding="utf-8") as fh:
+            # newline="\n": the record hashes these bytes, so they must match on Windows.
+            with open(target, "x", encoding="utf-8", newline="\n") as fh:
                 fh.write(text)
             break
         except FileExistsError:

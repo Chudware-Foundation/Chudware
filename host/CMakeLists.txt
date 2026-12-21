@@ -523,7 +523,7 @@ if(NOT EMSCRIPTEN)
   # has no AVFoundation backend, needs no extra TU: create() falls through to the
   # stub there. camera_v4l2.cpp is Linux-only and camera_mf.cpp Windows-only.
   if(WIN32)
-    target_sources(Chudware PRIVATE src/platform/camera_mf.cpp)
+    target_sources(Chudware PRIVATE src/platform/camera_mf.cpp src/platform/software_gl_windows.cpp)
   elseif(NOT APPLE)
     target_sources(Chudware PRIVATE src/platform/camera_v4l2.cpp)
   endif()

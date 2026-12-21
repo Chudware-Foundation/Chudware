@@ -1667,6 +1667,30 @@ TEST_CASE("add_feature hoists a top-level option into params -> cut is not dropp
     CHECK(vol == doctest::Approx(40212.0).epsilon(0.02));  // real tube, not a fused stub
 }
 
+// #443: a channel cut continuing an earlier same-radius channel (a bent tendon channel) was
+// refused as "removed no material": the two cylinders' seams met, and OCCT's cut removed
+// nothing. The tool is turned about its own axis and cut again.
+TEST_CASE("a cylinder cut that starts inside an earlier channel still cuts") {
+    using chudware::doc::doc_new;
+    using chudware::doc::doc_apply_ops;
+    const json ops = json::parse(R"([
+      {"op":"add_feature","feature":{"type":"cone","name":"Shaft","params":{"r1":6.5,"r2":4.42,"height":9.5},"at":[0,10.7,0],"axis":[0,1,0],"centered":false}},
+      {"op":"add_feature","feature":{"type":"box","name":"Collar","params":{"length":16,"width":2.5,"height":13},"at":[0,9.65,0]}},
+      {"op":"add_feature","feature":{"type":"cylinder","name":"OwnFlexor","params":{"radius":0.6,"height":3},"at":[0,7.4,-5.2],"mode":"cut","axis":[0,1,0],"centered":false}},
+      {"op":"add_feature","feature":{"type":"cylinder","name":"Loop","params":{"radius":0.6,"height":1.6575},"at":[0,10.2513,-5.2196],"mode":"cut","axis":[0,0.991444,0.130533],"centered":false}}])");
+    json without = ops;
+    without.erase(2);
+    const json a = doc_apply_ops(doc_new("part", "LoopOnly").at("doc_id").get<std::string>(), -1,
+                                 without, false);
+    const json b = doc_apply_ops(doc_new("part", "LoopAfterFlexor").at("doc_id").get<std::string>(),
+                                 -1, ops, false);
+    REQUIRE(a.value("volume", 0.0) > 0.0);
+    INFO(b.dump().substr(0, 2000));
+    REQUIRE(b.value("volume", 0.0) > 0.0);
+    // the flexor channel takes its own part (about 2.27 mm^3) out on top of the loop
+    CHECK(a.value("volume", 0.0) - b.value("volume", 0.0) == doctest::Approx(2.27).epsilon(0.05));
+}
+
 // c259: a batch deleting a sketch and the extrude that uses it, sketch first, refused the
 // sketch as "referenced by other features" although the same batch deleted the extrude;
 // the agent's cleanup silently failed and left the extra features in the tree.
@@ -14045,6 +14069,27 @@ TEST_CASE("a chain of cuts measures each body's exact volume once") {
     CHECK(props.Mass() == doctest::Approx(100.0 * 20.0 * 10.0 - kCuts * M_PI * 4.0 * 10.0)
                               .epsilon(1e-9));
     for (const auto& st : r.statuses) CHECK(st.warning.empty());
+}
+
+TEST_CASE("an appended cut reuses the previous compile's exact volume of its target") {
+    json features = json::array(
+        {herc_feat("f0", "box", {{"length", 100}, {"width", 20}, {"height", 10}}),
+         herc_feat("c0", "cylinder", {{"radius", 2}, {"height", 30}, {"at", {-30, 0, 0}},
+                                      {"mode", "cut"}})});
+    const auto integrals = [] {
+        return chudware::doc::compile_cache_stats()
+            .at("volume_integrals").get<long long>();
+    };
+    auto cache = chudware::doc::make_compile_cache();
+    REQUIRE(compile_document(herc_doc(features), json::object(), cache.get()).ok);
+    features.push_back(herc_feat("c1", "cylinder", {{"radius", 2}, {"height", 30},
+                                                    {"at", {30, 0, 0}}, {"mode", "cut"}}));
+    const long long before = integrals();
+    const CompileResult r = compile_document(herc_doc(features), json::object(), cache.get());
+    REQUIRE(r.ok);
+    // Only the new tool and the new result: the target is the last compile's result.
+    CHECK(integrals() - before == 2);
+    CHECK(r.volume == doctest::Approx(100.0 * 20.0 * 10.0 - 2 * M_PI * 4.0 * 10.0));
 }
 
 TEST_CASE("a rejected batch names the edited feature that broke a downstream one") {

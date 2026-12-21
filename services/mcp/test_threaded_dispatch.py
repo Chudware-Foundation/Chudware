@@ -223,6 +223,37 @@ def test_project_dir_from_roots_skips_the_checkout(monkeypatch, tmp_path):
     assert os.environ["CHUDWARE_PROJECT_SAVE_DIR"] == str(project)
 
 
+def test_project_dir_from_roots_skips_another_chudware_checkout(monkeypatch, tmp_path):
+    """A second Chudware checkout listed first (~/Desktop/Chudware) is not the project."""
+    import asyncio
+    import os
+    from types import SimpleNamespace
+
+    for k in srv._PROJECT_ROOT_VARS:
+        monkeypatch.setenv(k, "")
+        monkeypatch.delenv(k)
+    other = tmp_path / "Chudware"
+    (other / "services" / "mcp").mkdir(parents=True)
+    (other / "services" / "mcp" / "server.py").write_text("", encoding="utf-8")
+    (other / "core").mkdir()
+    (other / "core" / "CMakeLists.txt").write_text("", encoding="utf-8")
+    project = tmp_path / "anthrohand-r1"
+    project.mkdir()
+    roots = [SimpleNamespace(uri=other.as_uri()), SimpleNamespace(uri=(other / "core").as_uri()),
+             SimpleNamespace(uri=project.as_uri())]
+
+    async def list_roots():
+        return SimpleNamespace(roots=roots)
+
+    session = SimpleNamespace(
+        client_params=SimpleNamespace(capabilities=SimpleNamespace(roots=object())),
+        list_roots=list_roots)
+    server = SimpleNamespace(get_context=lambda: SimpleNamespace(session=session))
+    monkeypatch.setattr(srv, "_roots_checked", False)
+    asyncio.run(srv._default_project_dir_from_roots(server))
+    assert os.environ["CHUDWARE_PROJECT_DIR"] == str(project)
+
+
 def _get_job(job_id: str) -> dict:
     import asyncio
     import json

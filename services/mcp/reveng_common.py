@@ -820,22 +820,33 @@ def _call_reverse_engineer(
     *,
     name: Optional[str] = None,
     hints: Optional[dict] = None,
+    native_hints: Optional[dict] = None,
+    budget_s: Optional[float] = None,
 ) -> dict:
     """Invoke the recon ``reverse_engineer`` MCP tool programmatically.
 
     Registers tools on a throwaway FastMCP so the pipeline agent_fn does not
-    depend on a live server. Tests may monkeypatch this helper.
+    depend on a live server. Tests may monkeypatch this helper. ``native_hints`` is what the
+    source CAD file recorded about its own features (an NX part's chudware.nx_hints/1).
+    ``budget_s`` bounds the run: once it is spent, no further batch is tried.
     """
     try:
         from mcp.server.fastmcp import FastMCP  # noqa: PLC0415
-        from services.mcp.recon_tools import register_recon_tools  # noqa: PLC0415
+        from services.mcp.recon_tools import (  # noqa: PLC0415
+            BATCH_BUDGET_S, NATIVE_HINTS, register_recon_tools)
 
         mcp = FastMCP("_reveng_internal")
         register_recon_tools(mcp)
         tool = mcp._tool_manager.get_tool("reverse_engineer")
         if tool is None or not getattr(tool, "fn", None):
             return {"ok": False, "error": "reverse_engineer tool not registered"}
-        raw = tool.fn(source=source, name=name, hints=hints)
+        token = NATIVE_HINTS.set(native_hints)
+        budget = BATCH_BUDGET_S.set(budget_s)
+        try:
+            raw = tool.fn(source=source, name=name, hints=hints)
+        finally:
+            BATCH_BUDGET_S.reset(budget)
+            NATIVE_HINTS.reset(token)
         if isinstance(raw, str):
             return _json.loads(raw)
         return raw if isinstance(raw, dict) else {"ok": False, "error": "bad reverse_engineer result"}

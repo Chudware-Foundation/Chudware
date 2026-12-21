@@ -19,6 +19,7 @@
 #include "util/resource_governor.h"
 #include "util/process_isolation.h"
 #include "util/thread_pool.h"
+#include "util/platform_paths.h"  // onDiskSpelling
 #include "util/portable_ref.h"  // component references across machines and OSes
 
 #include <algorithm>
@@ -563,6 +564,9 @@ struct Session {
     json ckpt_memo_report;
     uint64_t ckpt_memo_stamp = 0;
     std::string ckpt_memo_doc_hash;
+    // doc_save(cache=...): which rebuild caches this part's file carries ("full", "result",
+    // "none"). Kept so a later save or build-state write-back does not add them back.
+    std::string save_cache_policy = "full";
     // Only the exact live part solve that wrote the file can reuse its two
     // geometry exports. The fingerprints do not pin geometry or exported text.
     std::weak_ptr<const CompileResult> saved_shapes_source;
@@ -8344,6 +8348,11 @@ const json& exact_geometry_stats(const CompileResult& r,
         solids += solid_map.Extent();
         const bool surface = i < r.bodies_info.size() && r.bodies_info[i].kind == "surface";
         if (surface) continue;
+        // Same integral (exact geometry, defaults) as the compile's VolumeMemo.
+        if (const double* known = r.known_volumes.Seek(shape)) {
+            volume += *known;
+            continue;
+        }
         try {
             GProp_GProps props;
             BRepGProp::VolumeProperties(shape, props, /*OnlyClosed=*/Standard_False,
@@ -11128,6 +11137,7 @@ static void seed_cached_scratch(Session& scratch, const Session& live) {
     scratch.ckpt_memo_report = live.ckpt_memo_report;
     scratch.ckpt_memo_stamp = live.ckpt_memo_stamp;
     scratch.ckpt_memo_doc_hash = live.ckpt_memo_doc_hash;
+    scratch.save_cache_policy = live.save_cache_policy;
 }
 
 // The project folder a saved assembly's `project_path` references are relative to.
@@ -11215,7 +11225,9 @@ static void rebase_component_paths(json& doc, const std::filesystem::path& old_b
         // path that names no place here keeps its text.
         const auto target = component_target(source, old_base, old_root);
         if (target.empty()) continue;
-        const auto absolute = std::filesystem::absolute(target).lexically_normal();
+        // The disk's spelling: Windows found "..\\Parts\\BLOCK.step+" for parts/block.step+.
+        const auto absolute = chudware::platform::onDiskSpelling(
+            std::filesystem::absolute(target).lexically_normal());
         source["path"] = chudware::util::portableRef(absolute, dest);
         const std::string project_path = chudware::util::projectRef(absolute, new_root);
         if (project_path.empty()) source.erase("project_path");
@@ -11815,13 +11827,7 @@ json doc_asm_source_status(const std::string& doc_id) {
     for (size_t i = 0; i < count; ++i) {
         const json& now = i < current.size() ? current[i] : missing;
         const json& old = built && i < cached.size() ? cached[i] : missing;
-        bool same = now.is_object() && old.is_object() && now.value("path", json()) == old.value("path", json());
-        if (same && now.contains("doc_hash") && old.contains("doc_hash"))
-            same = now["doc_hash"] == old["doc_hash"];
-        else if (same)
-            same = !now.value("live_unsaved", false) && !old.value("live_unsaved", false) &&
-                   now.value("size", json()) == old.value("size", json()) &&
-                   now.value("mtime", json()) == old.value("mtime", json());
+        const bool same = asm_fingerprint_rows_same(now, old);
         matches = matches && same;
         json row = {{"path", now.is_object() ? now.value("path", std::string())
                                                : old.value("path", std::string())},
@@ -14891,9 +14897,42 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
     }
 
     // ---- annotation overlay (drawn ON TOP of the shaded mesh) ----------------------------
-    // (a) named-face CALLOUTS: a coloured dot + leader + text at each visible principal face's
-    //     screen position, using the SAME words the model addresses geometry with (TOP/FRONT
-    //     /RIGHT/...). Back-facing labels (normal pointing away from the camera) are culled.
+    // (a) named-face CALLOUTS: a coloured dot on each visible principal face, a leader line out
+    //     to its word (TOP/FRONT/RIGHT/..., the SAME words the model addresses geometry with)
+    //     set in clear background. Text never covers the model: the word takes the free spot
+    //     nearest its dot that keeps kLabelClear px off every model pixel (depth, section cap,
+    //     ghost), the header, the triad and the words already placed; with no such spot the
+    //     callout is left out. Back-facing labels (normal pointing away from the camera) are culled.
+    constexpr int kLabelClear = 3;
+    std::vector<int> busy_sat;   // summed-area table of model pixels, built on first use
+    std::vector<std::array<int, 4>> label_taken;   // [x0, y0, x1, y1) of placed text / fixtures
+    auto model_px = [&](size_t pi) {
+        return zbuf[pi] > -1e29 || (!cap_mask.empty() && cap_mask[pi]) ||
+               (!ghost_depth.empty() && ghost_depth[pi] > -1e29);
+    };
+    auto build_busy = [&]() {
+        busy_sat.assign((size_t)(W + 1) * (H + 1), 0);
+        for (int y = 0; y < H; ++y) {
+            int row = 0;
+            for (int x = 0; x < W; ++x) {
+                row += model_px((size_t)y * W + x) ? 1 : 0;
+                busy_sat[(size_t)(y + 1) * (W + 1) + x + 1] =
+                    busy_sat[(size_t)y * (W + 1) + x + 1] + row;
+            }
+        }
+        if (!header.empty())
+            label_taken.push_back({0, 0, 10 + 12 * (int)sanitize_label(header).size(), 24});
+        if (annotate) label_taken.push_back({0, H - 74, 84, H});
+    };
+    auto rect_clear = [&](int x0, int y0, int x1, int y1) {   // [x0,x1) x [y0,y1), in frame
+        const int a0 = std::max(0, x0 - kLabelClear), b0 = std::max(0, y0 - kLabelClear);
+        const int a1 = std::min(W, x1 + kLabelClear), b1 = std::min(H, y1 + kLabelClear);
+        auto S = [&](int x, int y) { return busy_sat[(size_t)y * (W + 1) + x]; };
+        if (S(a1, b1) - S(a0, b1) - S(a1, b0) + S(a0, b0) != 0) return false;
+        for (const auto& t : label_taken)
+            if (x0 < t[2] + 3 && t[0] < x1 + 3 && y0 < t[3] + 3 && t[1] < y1 + 3) return false;
+        return true;
+    };
     for (const RenderLabel& lb : labels) {
         if (rdot(lb.normal, d) < 0.15) continue;  // face points away from camera -> skip
         // A face whose anchor lies in the sectioned-away half is no longer there to label.
@@ -14912,12 +14951,30 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
         // A label whose anchor projects OUTSIDE the frame is a lie: the text below is clamped
         // back inside, so a close-up used to sprout a giant "R" belonging to a face metres away.
         if (ix < 0 || ix >= W || iy < 0 || iy >= H) continue;
+        if (busy_sat.empty()) build_busy();
+        // Text box incl. the 1 px halo blit_text paints around each glyph.
+        const int tw = 12 * (int)lb.text.size(), th = 16;
+        const int step = std::max(2, std::min(W, H) / 120);
+        long best = -1;
+        int bx = 0, by = 0;
+        for (int y = 2; y + th + 2 <= H; y += step)
+            for (int x = 2; x + tw + 2 <= W; x += step) {
+                const long dx = std::max({0, x - ix, ix - (x + tw)});
+                const long dy = std::max({0, y - iy, iy - (y + th)});
+                const long cost = dx * dx + dy * dy;
+                if ((best >= 0 && cost >= best) || !rect_clear(x, y, x + tw, y + th)) continue;
+                best = cost;
+                bx = x;
+                by = y;
+            }
+        if (best < 0) continue;   // no clear background left: omit rather than cover the part
+        label_taken.push_back({bx, by, bx + tw, by + th});
+        const int lx = std::clamp(ix, bx, bx + tw - 1), ly = std::clamp(iy, by, by + th - 1);
+        draw_line(img, W, H, ix - 1, iy - 1, lx - 1, ly - 1, 20, 20, 20, 3);
+        draw_line(img, W, H, ix, iy, lx, ly, lb.col[0], lb.col[1], lb.col[2], 1);
         fill_disc(img, W, H, ix, iy, 4, 20, 20, 20);
         fill_disc(img, W, H, ix, iy, 3, lb.col[0], lb.col[1], lb.col[2]);
-        // place the text just up-right of the dot, nudged inside the frame
-        int tx = std::min(ix + 7, W - (int)lb.text.size() * 12 - 2);
-        int ty = std::max(2, iy - 8);
-        blit_text(img, W, H, tx, ty, lb.text, 2, lb.col[0], lb.col[1], lb.col[2]);
+        blit_text(img, W, H, bx + 1, by + 1, lb.text, 2, lb.col[0], lb.col[1], lb.col[2]);
     }
     // (b) ORIENTATION GIZMO bottom-left: the three world axes drawn through the SAME camera so
     //     the model can read which way is +X/+Y/+Z (and thus right/back/top). Fixed screen
@@ -22126,6 +22183,16 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
         if (tool_volumes[k] < 0.0) tool_volumes[k] = eval_vol_or_zero(r.tool_recs[k].tool);
         return tool_volumes[k];
     };
+    // Tools whose boxes are apart cannot overlap, so the pair needs no boolean. Every pair
+    // was intersected before: a 489-feature batch made 119k BRepAlgoAPI_Common calls, 71 s.
+    // The boxes come from the exact geometry (not a mesh) and include the tolerances, so
+    // they can only be larger than the tool.
+    std::vector<Bnd_Box> tool_boxes(n);
+    for (std::size_t k = 0; k < n; ++k)
+        if (!r.tool_recs[k].tool.IsNull())
+            BRepBndLib::Add(r.tool_recs[k].tool, tool_boxes[k], /*useTriangulation=*/false);
+    // The pairs to intersect, in the order they are reported.
+    std::vector<std::pair<std::size_t, std::size_t>> candidates;
     for (std::size_t i = 0; i < n; ++i) {
         const ToolRec& a = r.tool_recs[i];
         for (std::size_t j = i + 1; j < n; ++j) {
@@ -22134,17 +22201,36 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
             if (has_filter && !filter.count(a.feature_id) && !filter.count(b.feature_id)) continue;
             if ((a.role != "add" && a.role != "cut") ||
                 (b.role != "add" && b.role != "cut")) continue;
-
-            bool ov_ok = false;
-            double vol = 0.0;
-            try {
-                BRepAlgoAPI_Common common(a.tool, b.tool);
-                if (common.IsDone()) {
-                    vol = eval_vol_or_zero(common.Shape());
-                    ov_ok = true;
-                }
-            } catch (const Standard_Failure&) {
-            }
+            if (!tool_boxes[i].IsVoid() && !tool_boxes[j].IsVoid() &&
+                tool_boxes[i].IsOut(tool_boxes[j])) continue;
+            candidates.emplace_back(i, j);
+        }
+    }
+    // The pairs are independent, so their booleans run on the pool. NonDestructive keeps
+    // each one from editing the tools (shared by every pair and by the compile cache).
+    std::vector<double> common_volumes(candidates.size(), -1.0);  // -1: the boolean failed
+    chudware::pool::shared().parallel_for(static_cast<int>(candidates.size()), [&](int k) {
+        try {
+            BRepAlgoAPI_Common common;
+            TopTools_ListOfShape args, tools;
+            args.Append(r.tool_recs[candidates[k].first].tool);
+            tools.Append(r.tool_recs[candidates[k].second].tool);
+            common.SetArguments(args);
+            common.SetTools(tools);
+            common.SetNonDestructive(Standard_True);
+            common.SetRunParallel(Standard_False);
+            common.Build();
+            if (common.IsDone()) common_volumes[k] = eval_vol_or_zero(common.Shape());
+        } catch (const Standard_Failure&) {
+        }
+    });
+    for (std::size_t k = 0; k < candidates.size(); ++k) {
+        const std::size_t i = candidates[k].first, j = candidates[k].second;
+        const ToolRec& a = r.tool_recs[i];
+        const ToolRec& b = r.tool_recs[j];
+        {
+            const bool ov_ok = common_volumes[k] >= 0.0;
+            const double vol = ov_ok ? common_volumes[k] : 0.0;
             if (!ov_ok) {
                 failed_pairs.push_back({{"a", a.feature_id}, {"b", b.feature_id},
                                         {"reason", "tool_intersection_failed"}});
@@ -22612,13 +22698,29 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 if (f->contains("type")) e["type"] = (*f)["type"];
             if (instances.size() > 1) e["instance"] = inst;
 
-            BRepExtrema_DistShapeShape dss(X, Y);
-            const bool dist_ok = dss.IsDone() && dss.NbSolution() > 0;
-            const double gap = dist_ok ? dss.Value() : 0.0;
+            // X and Y come from one PaveFiller, so where they meet they share its vertices:
+            // a shared vertex means they touch, and the exact distance (every face of X
+            // against every face of the rest of the part, half of this check's time on a
+            // 950-face palm) is only needed when they share none.
+            bool touching = false;
+            gp_Pnt touch_point;
+            {
+                TopTools_IndexedMapOfShape x_vertices;
+                TopExp::MapShapes(X, TopAbs_VERTEX, x_vertices);
+                for (TopExp_Explorer ex(Y, TopAbs_VERTEX); ex.More() && !touching; ex.Next())
+                    if (x_vertices.Contains(ex.Current())) {
+                        touching = true;
+                        touch_point = BRep_Tool::Pnt(TopoDS::Vertex(ex.Current()));
+                    }
+            }
+            std::optional<BRepExtrema_DistShapeShape> dss;
+            if (!touching) dss.emplace(X, Y);
+            const bool dist_ok = touching || (dss->IsDone() && dss->NbSolution() > 0);
+            const double gap = touching ? 0.0 : dist_ok ? dss->Value() : 0.0;
             char buf[512];
             const std::string who = tr.feature_id + " \"" + e["name"].get<std::string>() + "\"";
             if (dist_ok && gap > gap_tol) {
-                const gp_Pnt a = dss.PointOnShape1(1), b = dss.PointOnShape2(1);
+                const gp_Pnt a = dss->PointOnShape1(1), b = dss->PointOnShape2(1);
                 e["verdict"] = "floating";
                 e["gap_mm"] = gap;
                 e["location"] = centroid_of(X);
@@ -22717,7 +22819,8 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             for (FaceSupport& fs : faces)
                 if (fs.sup_area >= min_contact) cands.push_back(&fs);
             if (cands.empty()) {
-                const gp_Pnt a = dist_ok ? dss.PointOnShape1(1) : gp_Pnt();
+                const gp_Pnt a = touching ? touch_point
+                                 : dist_ok ? dss->PointOnShape1(1) : gp_Pnt();
                 e["verdict"] = "barely_touching";
                 e["supported_area_mm2"] = base_sup;
                 e["location"] = pt_json(a);
@@ -25480,7 +25583,9 @@ static int bake_import_features(json& doc) {
 // the tree it actually writes.
 static json persist_build_state(Session& s, const std::string& target, const json& saved_doc,
                                 const std::string* persisted_doc_hash,
-                                bool refresh_assembly = true, bool recovery_sources = false) {
+                                bool refresh_assembly = true, bool recovery_sources = false,
+                                const std::string& requested_cache = {}) {
+    const std::string cache_policy = requested_cache.empty() ? s.save_cache_policy : requested_cache;
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     const bool is_part =
         s.doc.is_object() && s.doc.value("schema", std::string()) == "aicad.part/1";
@@ -25577,7 +25682,10 @@ static json persist_build_state(Session& s, const std::string& target, const jso
             // Build checkpoints (cache.ckpt): the incremental-rebuild state that makes the
             // first edit after reopen execute only the affected tail.
             json ckpt_report;
-            if (!inc_rebuild_enabled()) {
+            if (cache_policy != "full") {
+                ckpt_report = {{"written", false}, {"reason", "cache_policy"},
+                               {"cache", cache_policy}};
+            } else if (!inc_rebuild_enabled()) {
                 ckpt_report = {{"written", false}, {"reason", "inc_rebuild_disabled"}};
             } else {
                 const uint64_t stamp = compile_cache_stamp(*s.compile_cache);
@@ -25603,7 +25711,9 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 if (!blob.empty()) s.extra_entries["cache.ckpt"] = std::move(blob);
             }
             cache_diag["checkpoints"] = std::move(ckpt_report);
-            if (cr.ok && failed.empty() && !cr.aicm.empty()) {
+            if (cache_policy == "none") {
+                cache_diag["skipped_reason"] = "cache_policy";
+            } else if (cr.ok && failed.empty() && !cr.aicm.empty()) {
                 // Allocate the remaining budget to display only after checkpoint
                 // encoding has reserved the solved incremental state.
                 budget = stepplus_optional_cache_budget(s.doc, s.extra_entries);
@@ -26046,7 +26156,12 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
 
 json doc_save(const std::string& doc_id, const std::string& path, bool preserve_path, bool force,
               bool overwrite_changed, const json& expected_disk_stamp,
-              const std::string& project_dir) {
+              const std::string& project_dir, const std::string& cache) {
+    if (!cache.empty() && cache != "full" && cache != "result" && cache != "none")
+        throw OpError("invalid_op",
+                      "doc_save: cache must be \"full\", \"result\" or \"none\" (got \"" +
+                          cache + "\")",
+                      {{"cache", cache}});
     if (!project_dir.empty() && !std::filesystem::u8path(project_dir).is_absolute())
         throw OpError("invalid_op",
                       "doc_save: project_dir '" + project_dir + "' is not an absolute path.",
@@ -26180,7 +26295,8 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         ~ReleaseBuildEntries() { drop_build_entries(session); }
     } release_entries{s};
     json cache_diag = persist_build_state(s, target, saved_doc, nullptr, true,
-                                          s.is_assembly() && bool(s.recovery_sources));
+                                          s.is_assembly() && bool(s.recovery_sources), cache);
+    if (!cache.empty()) s.save_cache_policy = cache;
     if (!s.is_assembly() &&
         (cache_diag.value("skipped_reason", std::string()) == "feature_failed" ||
          cache_diag.value("skipped_reason", std::string()) == "unverified" ||
@@ -26959,7 +27075,8 @@ CompileResult compile_component_with_build_state(const std::string& path, const 
                 }
                 if (report.value("written", false))
                     acknowledge_cache_writeback(path, stamp, part->file_stamp);
-                else if (report.value("reason", std::string()) != "file_changed")
+                else if (const std::string why = report.value("reason", std::string());
+                         why != "file_changed" && why != "kept_locally")
                     std::fprintf(stderr, "component build-state writeback failed for %s: %s\n",
                                  path.c_str(), report.dump().c_str());
             } catch (const std::exception& e) {

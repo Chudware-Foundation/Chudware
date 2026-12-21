@@ -983,7 +983,14 @@ PRESENTATION & SAVE DISCIPLINE
   a file that later edits are saved to. AI recovery is automatic when the backing file
   is unchanged; conflicts are retained for agent recovery. External file rewrites refresh open documents unless
   human edits require conflict resolution. Use save_part for an explicit destination;
+  save_part(cache="result") leaves out the build checkpoints (cache.ckpt), which on a long
+  tree can pass 100 MB, for a part kept in git; "none" also leaves out the display mesh.
   close_part(discard=True), also close_part(save=False), discards scratch docs.
+  A part new_part made gets no file while it is empty (persisted:false with a
+  persistence_note); its first feature writes it into the project folder. When a discard
+  closes the document it also deletes that auto-saved .step+ (removed_files); a file
+  that existed before, or that save_part, export_part or the app saved, is kept, and so
+  is the file of a document another holder keeps open.
   close_part replies ok:true only when the document closed. ok:false with
   code "document_still_open" means you detached but a holder keeps it open (held_by:
   other_writer, unsaved_human_edits, user_document or agent_run_or_edit_hold; list_parts
@@ -1249,6 +1256,9 @@ overhanging features; a foot wider than its support on opposite sides (a cap on 
 end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
 (info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
 file inside the fs_read project root instead of inline ops.
+inspect_native_files(paths, ops_file=...) compares each saved .step+ with that recipe
+(recipe_match: matches, recipe_features, file_features, missing, extra) to find parts saved
+from an older recipe without opening them.
 """
 
 _INTAKE_GUIDE = """\
@@ -2605,7 +2615,10 @@ def cad_guide_text(topic: str = "") -> str:
             "nets unrouted (a skipped pour net is not stitched either; reply class_widths "
             "gives each net class's routed width). A class track wider than a fine-pitch pad "
             "necks down to leave it (reply neckdowns; neckdown=False turns that off). Reply pour_islands (also from "
-            "ecad_fill_zones) shows a pour cut into islands by signals on its layer. "
+            "ecad_fill_zones) shows a pour cut into islands by signals on its layer. An inner pour "
+            "layer opened to signals with layers= (reply open_pours) is used mostly where the "
+            "other layers are full, and nets that still split a pour whose net is left open are "
+            "rerouted off it (reply pour_repair). "
             "dry_run=True routes a copy and reports what a run would do; the "
             "board and its .kicad_pcb are left as they are. Power nets "
             "(VIN, +5V, VBUS, ...) get power_width (0.4 mm) where it fits; *_DP/*_DN and "

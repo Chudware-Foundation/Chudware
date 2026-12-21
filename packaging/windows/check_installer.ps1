@@ -5,11 +5,14 @@
 # Setup.exe is clicked through its wizard: a silent install leaves the helper programs to the
 # app, so it would not show what a person gets. -Silent tests that install, which the in-app
 # updater uses. With -UserName it runs as a new standard user.
+# -SoftwareGl: the machine has only Windows' own OpenGL 1.1, and the app must draw with the
+# Mesa that setup installed (host/src/platform/software_gl.h).
 param(
   [Parameter(Mandatory)] [string] $Installer,
   [Parameter(Mandatory)] [string] $Out,
   [string] $UserName = '',
-  [switch] $Silent
+  [switch] $Silent,
+  [switch] $SoftwareGl
 )
 $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -239,6 +242,11 @@ Start-Sleep -Seconds 60
 Save-Screen 'app'
 $running = @(Get-Installed | ForEach-Object Name)
 foreach ($name in $wanted) { if ($name -notin $running) { $failures.Add("$name is not running a minute after the start") } }
+if ($SoftwareGl) {
+  $mesa = Get-Installed | Where-Object Name -eq 'chudware' | ForEach-Object { $_.Modules } |
+    Where-Object { $_.FileName -like '*\Chudware\tools\mesa\opengl32.dll' }
+  if (-not $mesa) { $failures.Add("The app does not draw with setup's Mesa on a computer without OpenGL 3.3") }
+}
 Copy-Data
 $engineLog = Join-Path $copies 'logs\hostd.log'
 if (-not (Select-String -LiteralPath $engineLog -Pattern 'engine loaded' -SimpleMatch -ErrorAction SilentlyContinue)) {

@@ -632,12 +632,14 @@ def _drop_stale_downloads() -> None:
 
 def run(*, deadline: float | None = None,
         announce: Callable[[str], None] = lambda _text: None,
-        copilot: Callable[[], dict[str, Any]] | None = None) -> dict[str, Any]:
+        copilot: Callable[[], dict[str, Any]] | None = None,
+        only: set[str] | None = None) -> dict[str, Any]:
     """Install every missing tool; returns what is ready and what failed, and never raises.
 
     ``deadline`` (``time.monotonic``) stops *starting* tools, so an installer stays bounded;
     the app's next start carries on, resuming a partial download. ``copilot`` sets up the
     copilot runtime once the tools are done; until it reports ready, setup is not ready.
+    ``only`` names the tools to set up now, and leaves the rest for later.
     """
     if switched_off():
         return {"state": "off", "installed": 0, "failed": {}}
@@ -645,7 +647,8 @@ def run(*, deadline: float | None = None,
         if not mine:
             return {**status(), "busy": True}
         _drop_stale_downloads()
-        pending = [tool for tool in catalogue() if not installed(tool) and not user_copy(tool)]
+        pending = [tool for tool in catalogue() if not installed(tool) and not user_copy(tool)
+                   and (only is None or tool["name"] in only)]
         failed: dict[str, str] = {}
         finished = 0
         state = "ready"
@@ -688,6 +691,8 @@ def run(*, deadline: float | None = None,
         if state == "ready" and failed:
             state = "incomplete"
         result = {"state": state, "installed": finished, "failed": failed}
+        if only is not None:
+            return result  # the rest is still to do: the next full run writes the state
         if pending or failed:
             _write_status(**result)
         elif status().get("state") != "idle":

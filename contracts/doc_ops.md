@@ -1355,7 +1355,11 @@ and returns `tree.part.path` as the file found (absolute) with
 `found: true|false`. When that file is open, the job is bound to its document without an
 undo step or a change to save.
 
-**Topology runs and imported files (2026-12-19).** Each file a retained topology run records
+**Drive-relative paths (2026-12-20).** A drive-relative path (`C:a.step+`, `C:`) names no fixed
+folder on any OS: it is never resolved, not by the moved-project search either, and native file
+inspection reports it unsupported, so relocation refuses it.
+
+**Topology runs and imported files (2026-12-20).** Each file a retained topology run records
 under `runs[].result.artifacts.<key>` keeps `path` (absolute, as written on the machine
 that ran it) and gains `project_path`, its '/'-separated path relative to the project folder
 the run wrote into. The GUI reads a run file that is not at `path` as above: `project_path`

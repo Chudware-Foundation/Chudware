@@ -14,6 +14,7 @@
 #  include <windows.h>
 #  include <appmodel.h>
 #  include <cstring>
+#  include <cwctype>
 #else
 #  include <cerrno>
 #  include <climits>
@@ -213,6 +214,39 @@ bool replaceFile(const std::filesystem::path& from, const std::filesystem::path&
     }
 #endif
     return !ec;
+}
+
+std::filesystem::path onDiskSpelling(const std::filesystem::path& p) {
+#if defined(_WIN32)
+    if (!p.is_absolute()) return p;
+    std::wstring root = p.root_name().native();
+    if (root.size() == 2 && root[1] == L':') root[0] = static_cast<wchar_t>(::towupper(root[0]));
+    std::filesystem::path out = std::filesystem::path(root) / p.root_directory();
+    bool on_disk = true;
+    for (const auto& part : p.relative_path()) {
+        const std::wstring& name = part.native();
+        // FindFirstFile reads '*' and '?' as wildcards; no Windows file has them anyway.
+        if (!on_disk || name.empty() || name == L"." || name == L".." ||
+            name.find_first_of(L"*?") != std::wstring::npos) {
+            out /= part;
+            continue;
+        }
+        const std::filesystem::path next = out / part;
+        WIN32_FIND_DATAW data;
+        const HANDLE found = ::FindFirstFileExW(next.c_str(), FindExInfoBasic, &data,
+                                                FindExSearchNameMatch, nullptr, 0);
+        if (found == INVALID_HANDLE_VALUE) {
+            on_disk = false;
+            out = next;
+            continue;
+        }
+        ::FindClose(found);
+        out /= data.cFileName;
+    }
+    return out;
+#else
+    return p;
+#endif
 }
 
 }  // namespace chudware::platform

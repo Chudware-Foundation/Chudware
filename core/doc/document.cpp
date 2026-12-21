@@ -62,7 +62,8 @@
 #include <BRepTools_WireExplorer.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBndLib.hxx>
-#include <BRepCheck_Analyzer.hxx>  // sweep self-intersection validity check (Bug B3)
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepAlgoAPI_Common.hxx>  // sweep self-intersection validity check (Bug B3)
 #include <BRepCheck_ListOfStatus.hxx>  // heal: name the statuses ShapeFix cleared
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
@@ -697,6 +698,10 @@ struct CompileCache {
     // Bounded by count, oldest dropped first; memory only, never persisted.
     std::unordered_map<uint64_t, std::shared_ptr<const CompileCkpt>> branch_snaps;
     std::deque<uint64_t> branch_order;
+    // Exact volumes the last compile measured or looked up, keyed by shape. The next
+    // compile's boolean guards start from them: an appended feature's target is the
+    // previous compile's result, already measured. Memory only, never persisted.
+    NCollection_DataMap<TopoDS_Shape, double> volumes;
 };
 
 namespace {
@@ -1186,14 +1191,25 @@ double heal_volume(const TopoDS_Shape& shape) {
 // inverted-solid check and the cut warnings; the integral walks every face each time.
 class VolumeMemo {
 public:
+    // `prior`: the volumes an earlier compile kept (CompileCache::volumes), or null.
+    explicit VolumeMemo(const NCollection_DataMap<TopoDS_Shape, double>* prior = nullptr)
+        : prior_(prior) {}
+
     double mass(const TopoDS_Shape& shape) {
         if (const double* known = known_.Seek(shape)) return *known;
+        if (const double* earlier = prior_ ? prior_->Seek(shape) : nullptr) {
+            known_.Bind(shape, *earlier);
+            return *earlier;
+        }
         GProp_GProps props;
         BRepGProp::VolumeProperties(shape, props);
         g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
         known_.Bind(shape, props.Mass());
         return props.Mass();
     }
+
+    // The volume if this memo already measured `shape`, else null; never integrates.
+    const double* known(const TopoDS_Shape& shape) const { return known_.Seek(shape); }
 
     // heal_volume's contract: 0.0 for a null shape or a failed integral.
     double mass_or_zero(const TopoDS_Shape& shape) {
@@ -1205,9 +1221,13 @@ public:
         }
     }
 
+    // Everything this compile measured or looked up, for the next compile to start from.
+    NCollection_DataMap<TopoDS_Shape, double> take() { return std::move(known_); }
+
 private:
     // Keyed by geometry, location and orientation; holding the shape keeps the key valid.
     NCollection_DataMap<TopoDS_Shape, double> known_;
+    const NCollection_DataMap<TopoDS_Shape, double>* prior_;
 };
 
 // Total surface area of a shape. Unlike the volume integral this is INDEPENDENT of
@@ -2609,11 +2629,23 @@ void apply_doc_face_appearances(const json& doc, uint32_t body_num,
         if (!record.is_object() || !record.contains("selector") ||
             !record["selector"].is_object() || !record.contains("appearance")) continue;
         const auto match = inventory.find(record["selector"].value("sid", std::string()));
-        if (match == inventory.end()) continue;
         uint32_t face_id = 0;
         size_t matches = 0;
-        for (const auto& candidate : match->second)
-            if (record["selector"] == candidate.second) { face_id = candidate.first; ++matches; }
+        if (match != inventory.end()) {
+            for (const auto& candidate : match->second)
+                if (record["selector"] == candidate.second) { face_id = candidate.first; ++matches; }
+        } else {
+            // A sid written by another build (older Windows and macOS builds hashed with
+            // their own std::hash): the rest of the fingerprint must still match one face.
+            json wanted = record["selector"];
+            wanted.erase("sid");
+            for (const auto& [sid, candidates] : inventory)
+                for (const auto& candidate : candidates) {
+                    json have = candidate.second;
+                    have.erase("sid");
+                    if (wanted == have) { face_id = candidate.first; ++matches; }
+                }
+        }
         if (matches == 1) overrides.emplace(face_id, &record["appearance"]);
     }
     if (overrides.empty()) return;
@@ -3827,7 +3859,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         return best;
     };
 
-    VolumeMemo volumes;
+    // A volume belongs to its shape, so any earlier compile's is valid to start from.
+    VolumeMemo volumes(cache ? &cache->volumes : nullptr);
 
     // --- post-compile solid sanity (Bug N2) -------------------------------------
     // A deep feature tree could silently commit a B-rep with INVERTED shell
@@ -5472,6 +5505,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // the rotation is skipped outright so every pre-existing primitive keeps
                 // bit-identical topology. A sphere is rotation-invariant, so it accepts
                 // `axis` as a documented geometric no-op rather than erroring.
+                Eigen::Vector3d tool_at(0, 0, 0), tool_axis(0, 0, 1);  // the placed axis line
                 {
                     // (1) The requested axis. `axis` is the canonical feature-level key
                     // (session.cpp hoists it into params, normalize_feature merges params
@@ -5586,6 +5620,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         placed = true;
                     }
                     if (placed) solid = ::geom::translate_copy(solid, at);
+                    tool_at = at;
+                    tool_axis = paxis;
                 }
 
                 const std::string pmode = solid_mode(feat, "boss");
@@ -5608,9 +5644,85 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (out.IsNull())
                         throw std::runtime_error("primitive boolean " + pmode +
                                                  " produced an empty shape");
+                    // OCCT can return an INVALID solid from a boolean of two valid ones (a
+                    // tunnel boss on a finger part lost 140 mm^3 and left the body broken;
+                    // a later cut on it then ran UnifySameDomain out of memory). Retry with
+                    // a small fuzzy value or, for a round tool, a turned seam, and keep a
+                    // retry only if it is valid AND its volume is the exact one the
+                    // operands imply; otherwise refuse the feature instead of carrying a
+                    // broken body forward.
+                    if (!BRepCheck_Analyzer(out).IsValid() && BRepCheck_Analyzer(target).IsValid()) {
+                        auto vol_of = [](const TopoDS_Shape& s) {
+                            GProp_GProps g;
+                            BRepGProp::VolumeProperties(s, g);
+                            return g.Mass();
+                        };
+                        const double vt = vol_of(target), vs = vol_of(solid);
+                        const TopoDS_Shape common = BRepAlgoAPI_Common(target, solid).Shape();
+                        const bool common_ok =
+                            !common.IsNull() && BRepCheck_Analyzer(common).IsValid();
+                        const double vc = common_ok ? vol_of(common) : 0.0;
+                        const double want = pmode == "cut" ? vt - vc : vt + vs - vc;
+                        auto run = [&](const TopoDS_Shape& tool, double fuzzy) {
+                            TopTools_ListOfShape a, b;
+                            a.Append(target);
+                            b.Append(tool);
+                            std::unique_ptr<BRepAlgoAPI_BooleanOperation> op;
+                            if (pmode == "cut") op = std::make_unique<BRepAlgoAPI_Cut>();
+                            else op = std::make_unique<BRepAlgoAPI_Fuse>();
+                            op->SetArguments(a);
+                            op->SetTools(b);
+                            op->SetNonDestructive(Standard_True);
+                            if (fuzzy > 0.0) op->SetFuzzyValue(fuzzy);
+                            op->Build();
+                            return op->IsDone() ? op->Shape() : TopoDS_Shape();
+                        };
+                        std::vector<std::pair<TopoDS_Shape, double>> tries = {
+                            {solid, 1e-5}, {solid, 1e-4}};
+                        if (type == "cylinder" || type == "cone" || type == "torus")
+                            for (double turn : {1.0, 2.5})
+                                tries.push_back(
+                                    {::geom::rotate_copy(solid, tool_at, tool_axis, turn), 0.0});
+                        TopoDS_Shape fixed;
+                        for (const auto& [tool, fuzzy] : tries) {
+                            if (!common_ok || tool.IsNull()) break;
+                            const TopoDS_Shape r = run(tool, fuzzy);
+                            if (r.IsNull() || !BRepCheck_Analyzer(r).IsValid()) continue;
+                            if (std::abs(vol_of(r) - want) > 1e-4 * std::max(1.0, want)) continue;
+                            fixed = ::geom::unify_same_domain(r);
+                            solid = tool;
+                            break;
+                        }
+                        if (fixed.IsNull())
+                            throw std::runtime_error(
+                                type + " " + pmode + ": the geometry kernel produced an invalid "
+                                "solid for this " + type + " against the body (the tool's surface "
+                                "probably touches or runs tangent to an existing face, edge or "
+                                "seam). The body before it is valid; nudge the tool (e.g. its "
+                                "radius by 0.01 mm, or its end off the neighbouring face) and "
+                                "apply it again.");
+                        out = fixed;
+                    }
                     if (pmode == "cut") {
                         const double gb = volumes.mass(target);
-                        const double ga = volumes.mass(out);
+                        double ga = volumes.mass(out);
+                        // A round tool whose seam lies on an earlier same-radius channel's
+                        // seam (a bent channel continuing the last one, #443) can leave
+                        // OCCT's cut with nothing removed. The tool is symmetric about its
+                        // axis: turn it about that axis, which moves only its seam, and cut
+                        // again.
+                        if (std::abs(ga - gb) < 1e-9 &&
+                            (type == "cylinder" || type == "cone" || type == "torus")) {
+                            const TopoDS_Shape spun =
+                                ::geom::rotate_copy(solid, tool_at, tool_axis, 1.0);
+                            const TopoDS_Shape again =
+                                spun.IsNull() ? TopoDS_Shape() : ::geom::cut_unify(target, spun);
+                            if (!again.IsNull() && std::abs(volumes.mass(again) - gb) >= 1e-9) {
+                                solid = spun;
+                                out = again;
+                                ga = volumes.mass(out);
+                            }
+                        }
                         if (std::abs(ga - gb) < 1e-9) {
                             // Bare "primitive cut removed no material" told the model
                             // WHAT happened and nothing about WHY. Live 2026-08-04
@@ -11853,6 +11965,20 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                                         /*SkipShared=*/Standard_False,
                                                         /*UseTriangulation=*/Standard_True);
                             vol = gp.Mass();
+                            // OCCT's mesher can leave nodes it never wrote in a face's
+                            // triangulation (BRepMesh_BaseMeshAlgo::collectTriangles), and a
+                            // finger-boss palm then reported -nan and 5.7e139 mm^3. A volume
+                            // the bounding box cannot hold is recomputed from the geometry.
+                            Bnd_Box box;  // from the geometry: the mesh is what is in doubt
+                            BRepBndLib::Add(shape, box, /*useTriangulation=*/Standard_False);
+                            double x0, y0, z0, x1, y1, z1;
+                            const double cap = box.IsVoid() ? 0.0 : (box.Get(x0, y0, z0, x1, y1, z1),
+                                                                    (x1 - x0) * (y1 - y0) * (z1 - z0));
+                            if (!std::isfinite(vol) || std::abs(vol) > cap) {
+                                GProp_GProps exact;
+                                BRepGProp::VolumeProperties(shape, exact);
+                                vol = exact.Mass();
+                            }
                         } else {
                             area = ::geom::shape_area(shape);
                         }
@@ -11885,6 +12011,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             // A tessellation failure must not crash the rebuild; skip this body.
         }
     }
+    for (const TopoDS_Shape& shape : result.shapes)
+        if (!shape.IsNull())
+            if (const double* v = volumes.known(shape)) result.known_volumes.Bind(shape, *v);
     if (bc) {
         // Truncated compiles (rollback_after / compile_through) only tessellate the
         // active prefix. Merge those bodies into the prior cache so independent
@@ -12083,6 +12212,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         cache->chain = std::move(chain);
         cache->snaps = std::move(new_snaps);
+        cache->volumes = volumes.take();
         if (!truncated && bc) {
             // Rebase slices on this result so a few surviving bodies do not pin
             // an older, much larger AICM packet.

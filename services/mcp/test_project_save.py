@@ -43,11 +43,13 @@ class _FakeEngine:
         self.saves: list = []
         self.exports: list = []
         self.components: dict = {}
+        self.features: dict = {}  # doc_id -> feature_count, as the engine's doc_list says
 
     def call(self, method, params=None):
         p = params or {}
         if method == "doc_new":
             self.names[_DOC] = p.get("name") or "part"
+            self.features[_DOC] = 0
             return {"doc_id": _DOC, "revision": 0}
         if method == "doc_list":
             return {"docs": [{"doc_id": d, "name": n, "revision": 1,
@@ -55,7 +57,9 @@ class _FakeEngine:
                               "native_source_path": self.native_sources.get(d),
                               "native_source_edited": self.source_edited.get(d, False),
                               "origin_kind": self.origins.get(d, "mcp"),
-                              "human_dirty": self.human_dirty.get(d, False)}
+                              "human_dirty": self.human_dirty.get(d, False),
+                              "feature_count": self.features.get(d, 1),
+                              "component_count": len(self.components.get(d, []))}
                              for d, n in self.names.items()]}
         if method == "doc_tree":
             path = self.paths.get(p["doc_id"])
@@ -79,6 +83,7 @@ class _FakeEngine:
         if method == "doc_checkpoint":
             return {"checkpoint": "ck1"}
         if method == "doc_apply_ops":
+            self.features[p["doc_id"]] = self.features.get(p["doc_id"], 0) + 1
             for op in p.get("ops", []):
                 if op.get("op") == "asm_insert_component":
                     components = self.components.setdefault(p["doc_id"], [])
@@ -108,6 +113,19 @@ def _new_part(name):
     return json.loads(_tool("new_part")(name=name))
 
 
+def _add_box(name="Block"):
+    return json.loads(_tool("add_features")(doc_id=_DOC, ops=[
+        {"op": "add_feature", "feature": {"type": "box", "name": name,
+                                          "params": {"length": 4, "width": 3,
+                                                     "height": 2}}}]))
+
+
+def _new_built_part(name):
+    """new_part plus its first feature, the change that writes an empty part's file."""
+    assert _new_part(name)["ok"] is True
+    return _add_box()
+
+
 _TOOL_CACHE: dict = {}
 
 
@@ -132,14 +150,24 @@ def test_unset_env_writes_nothing_and_payload_is_unchanged(engine, monkeypatch, 
     assert not list(tmp_path.glob("*.step+"))
 
 
-def test_new_part_lands_in_project_dir_and_reports_saved_path(engine, monkeypatch,
+def test_new_part_lands_in_project_dir_with_its_first_feature(engine, monkeypatch,
                                                               tmp_path):
+    """new_part(fresh=True) with no ops after it left 0-feature r3_little_mc.step+ and
+    r3_ring_mc.step+ in the project root: an empty part gets no file, its first feature
+    writes it, and the replies say which happened."""
     monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
     r = _new_part("widget")
     assert r["ok"] is True
+    assert r["persisted"] is False and "saved_path" not in r and "persist_error" not in r
+    assert "first feature" in r["persistence_note"]
+    assert engine.saves == [] and not list(tmp_path.glob("*.step+"))
+    assert C.save_touched_docs()["saved"] == []
+    assert not list(tmp_path.glob("*.step+"))
+
     written = tmp_path / "widget.step+"
+    added = _add_box()
+    assert added["persisted"] is True and added["saved_path"] == str(written)
     assert written.is_file()
-    assert r["saved_path"] == str(written)
 
 
 
@@ -176,7 +204,7 @@ def test_bare_save_and_export_keep_temp_fallback_without_project(engine, monkeyp
 
 def test_stem_sanitization_matches_host_rule(engine, monkeypatch, tmp_path):
     monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
-    r = _new_part("my bracket v2 (final)!")
+    r = _new_built_part("my bracket v2 (final)!")
     assert r["ok"] is True
     assert (tmp_path / "my_bracket_v2_final.step+").is_file()
     assert r["saved_path"].endswith("my_bracket_v2_final.step+")
@@ -261,6 +289,8 @@ def test_unwritable_dir_reports_persist_error_without_undoing_creation(engine, m
     blocked.write_text("I am a file")  # mkdir(exist_ok=True) on a file -> failure path
     monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(blocked))
     r = _new_part("widget")
+    assert r["ok"] is True and "persist_error" not in r  # empty: nothing to write yet
+    r = _add_box()
     assert r["ok"] is True
     assert "saved_path" not in r
     assert r["persist_error"]["code"] == "save_failed"
@@ -279,7 +309,7 @@ def test_project_save_propagates_engine_failure_and_tool_reports_it(engine, monk
     with pytest.raises(RuntimeError, match="disk on fire"):
         C._project_save(_DOC, "widget")
     engine.names.clear()
-    r = _new_part("widget")
+    r = _new_built_part("widget")
     assert r["ok"] is True and "saved_path" not in r
     assert r["persist_error"]["message"] == "disk on fire"
 
@@ -500,7 +530,7 @@ def test_persist_study_keeps_the_native_reassigned_identity(monkeypatch):
 def test_explicit_save_retires_only_the_copy_the_harness_placed(engine, monkeypatch,
                                                                   tmp_path):
     monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
-    r = _new_part("Brake Rotor Hat")
+    r = _new_built_part("Brake Rotor Hat")
     harness_copy = Path(r["saved_path"])
     assert harness_copy.parent == tmp_path and harness_copy.is_file()
     destination = tmp_path / "CAD" / "Wheels" / "Brake Rotor Hat.step+"
@@ -960,3 +990,96 @@ def test_scratch_copy_never_lands_in_the_workspace(engine, monkeypatch, tmp_path
         assert r["persisted"] is True and r["saved_path"] == str(kept)
     finally:
         C.forget_scratch_doc(_DOC)
+
+
+def test_discard_removes_the_file_new_part_auto_saved(engine, monkeypatch, tmp_path):
+    """r3_index_pp.step+ / repro_x.step+: a scratch part closed with discard=True left the
+    file new_part minted for it in the user's project folder."""
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    keep = tmp_path / "repro_x.step+"
+    keep.write_text("the user's own file")
+    minted = Path(_new_built_part("repro_x")["saved_path"])
+    assert minted == tmp_path / "repro_x_2.step+" and minted.is_file()
+    assert _add_box("Block2")["saved_path"] == str(minted)
+
+    closed = json.loads(_tool("close_part")(doc_id=_DOC, discard=True))
+    assert closed["ok"] is True and closed["closed"] is True, closed
+    assert closed["removed_files"] == [str(minted)]
+    assert not minted.exists()
+    assert keep.read_text() == "the user's own file"
+    assert [p.name for p in tmp_path.glob("*.step+")] == ["repro_x.step+"]
+
+
+@pytest.mark.parametrize("saver", ["save_part_path", "save_part_bare", "export_native",
+                                   "app_save"])
+def test_discard_keeps_a_file_that_was_saved_on_purpose(engine, monkeypatch, tmp_path,
+                                                        saver):
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    minted = Path(_new_built_part("kept")["saved_path"])
+    if saver == "save_part_path":
+        assert json.loads(_tool("save_part")(path=str(minted), doc_id=_DOC))["ok"]
+    elif saver == "save_part_bare":
+        assert json.loads(_tool("save_part")(doc_id=_DOC))["path"] == str(minted)
+    elif saver == "export_native":
+        assert json.loads(_tool("export_part")(fmt="step+", doc_id=_DOC,
+                                               path=str(minted)))["ok"]
+    else:
+        minted.write_text("saved from the app, outside this process")
+    _add_box("Block2")  # a later automatic save must not win the file back
+
+    closed = json.loads(_tool("close_part")(doc_id=_DOC, discard=True))
+    assert closed["ok"] is True and "removed_files" not in closed, closed
+    assert minted.is_file()
+
+
+def test_discard_keeps_a_file_that_existed_before_the_first_save(engine, monkeypatch,
+                                                                 tmp_path):
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    existing = tmp_path / "raced.step+"
+    existing.write_text("appeared before new_part saved")
+    monkeypatch.setattr(C, "_new_project_deliverable_path", lambda *a, **k: str(existing))
+    assert _new_built_part("raced")["saved_path"] == str(existing)
+
+    closed = json.loads(_tool("close_part")(doc_id=_DOC, discard=True))
+    assert closed["ok"] is True and "removed_files" not in closed, closed
+    assert existing.is_file()
+
+
+def test_detached_discard_and_plain_close_keep_the_file(engine, monkeypatch, tmp_path):
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    minted = Path(_new_built_part("held")["saved_path"])
+    original_call = engine.call
+
+    def held(method, params=None):
+        if method in ("doc_close", "doc_discard"):
+            return {"detached": True, "discarded": False, "note": "still open"}
+        return original_call(method, params)
+
+    monkeypatch.setattr(C.cb, "call", held)
+    closed = json.loads(_tool("close_part")(doc_id=_DOC, discard=True))
+    assert closed["code"] == "document_still_open" and "removed_files" not in closed
+    assert minted.is_file()
+
+    monkeypatch.setattr(C.cb, "call", original_call)
+    minted = Path(_new_built_part("plain")["saved_path"])
+    closed = json.loads(_tool("close_part")(doc_id=_DOC))
+    assert closed["ok"] is True and "removed_files" not in closed, closed
+    assert minted.is_file()
+    # A later discard of a re-used doc id never reaches the old file.
+    _new_built_part("other")
+    closed = json.loads(_tool("close_part")(doc_id=_DOC, discard=True))
+    assert minted.is_file()
+
+
+def test_discard_removes_the_file_of_a_batch_minted_part(engine, monkeypatch, tmp_path):
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    r = json.loads(_tool("add_features")(ops=[
+        {"op": "new_part", "name": "r3_ring_mc", "fresh": True},
+        {"op": "add_feature", "feature": {"type": "box", "name": "Block",
+                                          "params": {"length": 4, "width": 3,
+                                                     "height": 2}}}]))
+    minted = Path(r["saved_path"])
+    assert minted == tmp_path / "r3_ring_mc.step+" and minted.is_file(), r
+
+    closed = json.loads(_tool("close_part")(doc_id=_DOC, discard=True))
+    assert closed["removed_files"] == [str(minted)] and not minted.exists()

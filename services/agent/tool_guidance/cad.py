@@ -521,6 +521,14 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "fidelity='imported_body'. cad_guide('solidworks')."
         ),
     },
+    "export_nx": {
+        "prompt_note": (
+            "For Siemens NX users: writes an NXOpen journal (<stem>.nx.py) that rebuilds a "
+            "part as NX features, with the exact STEP beside it as the fallback. Nothing runs "
+            "here (`verified` is null) and the journal has not yet been run in real NX: say "
+            "so, and point the user at <stem>.report.json after they run it. cad_guide('nx')."
+        ),
+    },
     "export_flat_dxf": {
         "prompt_note": (
             "Add sm_flat_pattern first, then export DXF/DWG with OUTLINE, BEND and CUTS "

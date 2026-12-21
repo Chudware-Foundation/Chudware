@@ -703,7 +703,9 @@ std::string cache_identity() {
         if (count > 0) digest.update(reinterpret_cast<const uint8_t*>(buffer.data()), static_cast<std::size_t>(count));
     }
     if (input.bad()) return {};
-    return exe + ":sha256:" + digest.finish_hex();
+    // The binary's bytes, not where it is installed: the same OpenSCAD at another path
+    // (another user, drive or install folder) must not invalidate a shared file's cache.
+    return "sha256:" + digest.finish_hex();
 }
 json capability() {
     auto exe = discover_executable();

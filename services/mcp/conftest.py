@@ -170,6 +170,16 @@ def _engine_op_vocabulary(_private_engine_daemon):
 
 
 @pytest.fixture(autouse=True)
+def _spawn_cooldown_is_per_test():
+    """The hostd spawn cooldown is process-wide, so one test's failed spawn must not
+    refuse the next test's."""
+    yield
+    from services.mcp import daemon_bridge as _daemon_bridge
+
+    _daemon_bridge._SPAWN_GATE.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_publisher_outlives_its_test():
     """Stop deferred handoff publishes at the end of every test.
 
