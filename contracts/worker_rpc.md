@@ -4278,3 +4278,18 @@ viewport `body_id` differs from N (e.g. a pattern), the row also exposes
 In an exploded assembly the view offset translates the min and max only.
 The size and the collapsed measurements stay unchanged. New placements or
 changed geometry invalidate their cached bounds.
+
+### Assembly preview body selection (append-only)
+
+`doc_render_view` accepts `view.body_ids` and `view.body_revision`.
+`doc_view_metrics` accepts the same fields at the request root. If provided,
+`body_ids` selects assembly bodies by positive viewport ID from `asm_world_bodies`.
+Selection preserves assembly order. Metric body indices remain zero-based within
+the rendered subset. Empty lists, duplicate IDs, unknown IDs and part documents
+are refused. Supplying `body_revision` with a selection checks that revision
+under the document lock before tessellation. A mismatch returns `stale_revision`.
+Success echoes `body_ids` in request order. Clients must check this echo before
+returning a masked preview because older engines may ignore the selection.
+
+Omitting `body_ids` retains the full result. Display filters never change the
+document, its shared display mesh, physical evaluation or exported geometry.

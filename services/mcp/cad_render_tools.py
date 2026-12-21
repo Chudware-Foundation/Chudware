@@ -49,6 +49,9 @@ from .cad_common import (
     _normalize_view_list,
     _palette_caption_block,
     _render_annotation_caption,
+    _RENDER_SELECTION,
+    _render_selection,
+    _render_bbox,
     _render_view_png,
     _resolve_inspect_target,
     _screen_xyz,
@@ -452,7 +455,10 @@ def _section_numbers(d: str, section: dict) -> str:
 def _section_caption(d: str, section: dict, desc: str, view_dir=None) -> str:
     """The caption block for an explicit section= render: which plane was cut, the numbers on
     that same plane, and a warning when the camera cannot see the cut face."""
-    out = f" {desc}. Section numbers (same plane as the image): {_section_numbers(d, section)}."
+    if _render_selection(d):
+        out = f" {desc}. Section area omitted because physical evaluation includes hidden bodies."
+    else:
+        out = f" {desc}. Section numbers (same plane as the image): {_section_numbers(d, section)}."
     if view_dir is not None and _vdot(_vnorm(view_dir), _vnorm(section["normal"])) < 0.05:
         out += (" WARNING: this camera is on the kept side of the cut (or edge-on to it), so the "
                 "hatched cut face is hidden — pass section with \"flip\": true, or a view from "
@@ -877,6 +883,38 @@ def _union_bbox(boxes: list) -> dict:
     hi = tuple(max(float(b["max"][k]) for b in boxes) for k in range(3))
     return {"min": lo, "max": hi, "size": tuple(hi[k] - lo[k] for k in range(3)),
             "center": tuple((hi[k] + lo[k]) * 0.5 for k in range(3))}
+
+
+@contextmanager
+def _assembly_display(d: str, target=None, highlight=None):
+    """Expose requested components without bringing unrelated hidden ones back into view."""
+    targets = target if isinstance(target, list) else [] if target is None else [target]
+    # General queries and highlights resolve on the complete topology. Only exact
+    # component keys identify all requested bodies before the camera is planned.
+    by_id = all(isinstance(t, str) and COMPONENT_KEY_RE.fullmatch(t) for t in targets)
+    selection = None
+    if highlight is None and by_id and _sp._doc_kind_word(d) == "assembly":
+        snapshot = cb.call("doc_tree", {"doc_id": d})
+        hidden = {c["id"] for c in snapshot["tree"].get("components", [])
+                  if c.get("hidden") and not c.get("suppressed")}
+        hidden.difference_update(targets)
+        if hidden:
+            rows = cb.call("asm_world_bodies", {"doc_id": d})["bodies"]
+            # Synthetic pattern instances have independent IDs such as k2#1.
+            visible = [b for b in rows if b["component"] not in hidden]
+            if rows and not visible:
+                raise ValueError("All assembly components are hidden. Show a component "
+                                 f"or inspect one with render_part(target={rows[0]['component']!r}).")
+            if len(visible) < len(rows):
+                selection = dict(doc_id=d, revision=snapshot["revision"],
+                                 ids=tuple(b["body_id"] for b in visible),
+                                 query_ids={b.get("query_body_id", b["body_id"]) for b in visible},
+                                 bbox=_union_bbox([b["bbox"] for b in visible]))
+    token = _RENDER_SELECTION.set(selection)
+    try:
+        yield
+    finally:
+        _RENDER_SELECTION.reset(token)
 
 
 def _normalize_target(value):
@@ -1462,6 +1500,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     component_colors: bool = False) -> list:
         """Render one plain isometric image and caption by default. Use view="grid" for four views.
 
+        Assembly previews omit hidden components. A component target such as "k2"
+        reveals that component. General queries and highlights inspect the full assembly.
         A PCB board doc_id (or the active board when no part is open) renders top, bottom,
         3D iso and all-copper views; view="top"|"bottom"|"iso"|"copper" gives one. Unfilled
         pours are hatched (ecad_fill_zones computes them). No KiCad needed.
@@ -1497,7 +1537,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         The positive side is ghosted and the cut hatched. Add "flip":true to reverse.
         The caption includes the plane and section area.
 
-        The caption and scale plate use whole-document dimensions in mm, including on a cut.
+        The caption and scale plate use the displayed bodies' bounds in mm before cutting.
         Plain iso defaults to annotate=False. Other views and overlays default to True.
         annotate=False suppresses edges, tags, scale, tile letters and axis triads, and the
         planner picks only uncut exterior views (an explicit section= still cuts). background accepts [r,g,b] or "#rrggbb".
@@ -1562,8 +1602,14 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     {"doc_id": d,
                      "quality": str(coerce_json_or_repr(display_quality)).strip().lower()})
         emp_spec = emphasize if emphasize is not None else target
+        with _assembly_display(d, emp_spec, highlight):
+            return _part_view(d, view, grid, emp_spec, emphasis_mode, highlight, annotate, bg,
+                              save_to, sec, sec_desc, depth, component_colors)
+
+    def _part_view(d, view, grid, emp_spec, emphasis_mode, highlight, annotate, bg,
+                   save_to, sec, sec_desc, depth, component_colors):
         if view is None or grid:
-            part_bb = cb.call("doc_bbox", {"doc_id": d}) or {}
+            part_bb = _render_bbox(d)
             if not part_bb.get("size"):
                 if component_colors:
                     raise ValueError("render_part: component colors require an assembly or multibody part.")
@@ -1636,7 +1682,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         whole_persp = emp_spec is None and isinstance(view, dict) and (
             cam_opts["projection"] == "perspective" or cam_opts["distance"] is not None)
         if emp_spec is not None or whole_persp:
-            part_bb = cb.call("doc_bbox", {"doc_id": d}) or {}
+            part_bb = _render_bbox(d)
             if not part_bb.get("size"):
                 raise ValueError("render_part: the part has no geometry to frame yet")
             point = None
@@ -1717,7 +1763,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             # view="auto" is the planner's best single camera for the whole part (or, with a
             # section=, the camera that looks at its cut face). A document with no solid is a
             # drawing: view_dir stays None and the engine's own render / drawing sheet answers.
-            part_bb = cb.call("doc_bbox", {"doc_id": d}) or {}
+            part_bb = _render_bbox(d)
             if part_bb.get("size"):
                 if sec is not None:
                     view_dir = _section_cameras(sec)[0]
@@ -1791,6 +1837,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                       section: Optional[Union[str, dict]] = None) -> list:
         """Render SEVERAL labelled views tiled into ONE image — the fastest multi-angle self-check.
 
+        Assembly overviews omit components saved as hidden. A highlight uses the full assembly.
         Default (no `views`): the planner's 4 most useful complementary views of the whole part
         — the same measured, SID-tagged 2x2 grid render_part(view="grid") returns, with its
         per-tile caption, union coverage and the faces no tile sees (by sid).
@@ -1843,6 +1890,10 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         sec, sec_desc = _parse_section(section, tool="contact_sheet")
         bg = render_background(background)
         d = _doc(doc_id)
+        with _assembly_display(d, highlight=highlight):
+            return _sheet(d, views, highlight, annotate, bg, save_to, sec, sec_desc)
+
+    def _sheet(d, views, highlight, annotate, bg, save_to, sec, sec_desc):
         if not views:
             plan = _sp.plan_shots(d, k=4,
                                   pinned=_section_pins(sec) if sec is not None else None)
@@ -1856,7 +1907,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         _check_views("contact_sheet", view_list)
         # The engine's own sheet has no per-tile image to cut, paint or annotate: it is only
         # used when there is nothing to overlay and no section to apply.
-        if not annotate and highlight is None and sec is None:
+        if not annotate and highlight is None and sec is None and not _render_selection(d):
             png = render_output_path(_render_stem(d, "contact-sheet"), ".png")
             params = {"doc_id": d, "out_path": png, "views": view_list, "annotate": False}
             if bg is not None:
@@ -1898,6 +1949,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                      exploded: bool = False) -> list:
         """Multi-view sheet — by default the planner's 7 most useful complementary views.
 
+        Assembly overviews omit hidden components. Component targets reveal the named
+        components. General queries and highlights inspect the full assembly.
         Default (no `views`): the shot planner measures ~200 candidate cameras in the engine
         and picks the 7-view SET that together shows the most of the part (or of `target`) —
         the angular coverage for manufacturing feature recognition (holes, bosses, undercuts
@@ -1952,6 +2005,10 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         target, highlight = map(_normalize_target, (target, highlight))
         bg = render_background(background)
         d = _doc(doc_id)
+        with _assembly_display(d, target, highlight):
+            return _views(d, views, target, highlight, annotate, bg, save_to)
+
+    def _views(d, views, target, highlight, annotate, bg, save_to):
         if not views:
             plan_target = None
             point = None
@@ -1976,7 +2033,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         if target is None:
             # Native engine sheet only when there is nothing to overlay (it tiles internally,
             # so there is no per-tile image to draw edges or a highlight onto).
-            if not annotate and highlight is None:
+            if not annotate and highlight is None and not _render_selection(d):
                 _check_views("render_views", view_list)
                 png = render_output_path(_render_stem(d, "views"), ".png")
                 params = {"doc_id": d, "out_path": png, "views": view_list, "annotate": False}

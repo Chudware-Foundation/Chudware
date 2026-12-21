@@ -574,3 +574,111 @@ def test_component_colors_on_multibody_step_use_current_query_ids(block, tmp_pat
         assert min(m["centroid"][0] for m in second["matches"]) > 0
     finally:
         cb.call("doc_close", {"doc_id": part})
+
+
+@pytest.fixture
+def assembly_pair(block, tmp_path):
+    part, _ = block
+    child = str(tmp_path / "block.step+")
+    cc.cb.call("doc_save", {"doc_id": part, "path": child})
+    doc = cc.cb.call("doc_new", {"name": "pair_" + uuid.uuid4().hex, "kind": "assembly",
+                                 "resume_if_open": False})["doc_id"]
+    try:
+        edits = [{"op": "asm_insert_component", "fixed": True, "source": {"path": child},
+                  "transform": [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}
+                 for x in (0, 140)]
+        ids = cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": edits})["id_map"]
+        tools = _Tools()
+        render.register_cad_render_tools(tools)
+        yield doc, [ids["$0"], ids["$1"]], tools.tools
+    finally:
+        cc.cb.call("doc_close", {"doc_id": doc})
+
+
+def test_hidden_components_are_absent_from_images_depth_and_planning(assembly_pair):
+    from pathlib import Path
+
+    doc, ids, tools = assembly_pair
+    draw = tools["render_part"]
+    before = Path(draw(doc_id=doc)[0].path).read_bytes()
+    _, both = draw(doc_id=doc, component_colors=True)
+    assert all(" = " + cid in both for cid in ids)
+    volume = cc.cb.call("eval_mass", {"doc_id": doc})["volume_mm3"]
+    faces = cc._doc_topo_maps(doc)["face"]
+    omitted = {f["sid"] for f in faces if f["body"] == 1}
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[0], "hidden": True}]})
+    image, caption = draw(doc_id=doc)
+    assert Path(image.path).read_bytes() != before
+    assert "80 x 40 x 20 mm" in caption and "Hidden assembly components omitted" in caption
+    _, legend = draw(doc_id=doc, component_colors=True)
+    assert " = " + ids[0] not in legend and " = " + ids[1] in legend
+    _, cut = draw(doc_id=doc, section="top", depth="color")
+    assert "Section area omitted" in cut and "80 x 40 x 20 mm" in cut
+    _, grid = draw(doc_id=doc, view="grid")
+    assert "80 x 40 x 20 mm" in grid and not any(sid in grid for sid in omitted)
+    for name in ("render_views", "contact_sheet"):
+        _, tiles = tools[name](doc_id=doc, views=["top", "front"], annotate=False)
+        assert "80 x 40 x 20 mm" in tiles
+    assert len(cc._doc_mesh(doc)["faces"]) == len(cc._doc_topo_maps(doc)["face"]) == 12
+    assert cc.cb.call("eval_mass", {"doc_id": doc})["volume_mm3"] == pytest.approx(volume)
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[0], "hidden": False}]})
+    assert Path(draw(doc_id=doc)[0].path).read_bytes() == before
+
+
+def test_all_hidden_refuses_overview_but_allows_explicit_inspection(assembly_pair):
+    doc, ids, tools = assembly_pair
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": cid, "hidden": True} for cid in ids]})
+    for name in ("render_part", "render_views", "contact_sheet"):
+        with pytest.raises(ValueError, match="All assembly components are hidden"):
+            tools[name](doc_id=doc)
+    with render._assembly_display(doc, ids[1]):
+        assert cc._render_selection(doc)["ids"] == (2,)
+        assert len(cc._doc_mesh(doc)["faces"]) == 6
+    for target in (ids[0], ids[1], ids, {"of": "face", "body_id": 2}):
+        _, caption = tools["render_part"](doc_id=doc, target=target, view="front")
+        assert "CLOSE-UP" in caption
+    assert all(c["hidden"] for c in cc.cb.call("doc_tree", {"doc_id": doc})["tree"]["components"])
+
+
+def test_hidden_preview_rejects_ignored_mask_and_retains_sparse_ids(monkeypatch):
+    def call(method, params):
+        if method == "doc_tree":
+            return {"tree": {"components": [{"id": "k3", "hidden": True}]}, "revision": 8}
+        if method == "asm_world_bodies":
+            return {"bodies": [{"component": "k3", "body_id": 1},
+                               {"component": "k3#1", "body_id": 100001, "query_body_id": 2,
+                                "bbox": {"min": [0, 0, 0], "max": [4, 5, 6]}}]}
+        assert params["view"]["body_ids"] == [100001] and params["view"]["body_revision"] == 8
+        return {"ok": True}
+
+    monkeypatch.setattr(cc.cb, "call", call)
+    monkeypatch.setattr(sp, "_doc_kind_word", lambda d: "assembly")
+    with pytest.raises(ValueError, match="did not confirm"):
+        with render._assembly_display("doc"):
+            assert cc._render_selection("doc")["query_ids"] == {2}
+            assert cc._render_selection("other") is None
+            cc._render_rpc("doc_render_view", {"doc_id": "doc", "view": {}})
+    assert cc._render_selection("doc") is None
+
+
+def test_display_body_filter_fails_closed_and_can_select_hidden_geometry(assembly_pair, tmp_path):
+    doc, ids, _ = assembly_pair
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[0], "hidden": True}]})
+    rev = cc.cb.call("doc_tree", {"doc_id": doc})["revision"]
+    output = tmp_path / "visible.png"
+
+    def preview(mask, revision=rev):
+        return cc.cb.call("doc_render_view", {"doc_id": doc, "out_path": str(output),
+                          "view": {"dir": [1, 1, 1], "body_ids": mask, "body_revision": revision}})
+
+    for mask in ([], [1, 1], [1, 0], [1, 3]):
+        assert not preview(mask)["ok"]
+    assert preview([1], rev - 1)["code"] == "stale_revision"
+    assert not output.exists()
+    reply = preview([1])
+    assert reply["ok"] and reply["body_ids"] == [1]
+    assert reply["frame"]["center"][0] == pytest.approx(0, abs=1e-5)
