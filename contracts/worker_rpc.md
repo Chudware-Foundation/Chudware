@@ -4252,3 +4252,17 @@ counts as one selection. Invalid or out-of-range IDs fail with `invalid_op`.
 Omitting the field retains the whole-document response. A client requesting
 one body must check the echoed ID before using the bounds, since an older
 engine may ignore the field.
+
+### Body picks on imported parts (append-only)
+
+Picked context and `describe_part` share the projection in
+`services/mcp/import_roster.py`. A filter uses original source positions
+or exact names. Each surviving body, in source order, gets a ref starting
+with the feature ID, then `#1`, `#2`, and so on. Only a live document body
+ID can target a close-up. Neither a ref suffix nor a source position is that ID.
+
+The worker reads the tree once per picked document per context block. A
+cached import pick needs a matching revision and surviving ref to supply a
+label and target. Pending picks resolve through `doc_resolve_pick`. A stale
+pick requests a new selection. Labels are bounded, quoted, untrusted data.
+The request and reply fields are unchanged.
