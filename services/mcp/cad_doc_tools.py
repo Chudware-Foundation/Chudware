@@ -9489,6 +9489,15 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         "failed_features": fail,
                         "features": feats,
                     }
+                    # A transport failure says nothing about whether a smaller radius
+                    # would fit. Keep the original feature errors for diagnostics.
+                    if any("fillet isolation or result transport failed" in str(f.get("error") or "")
+                           for f in fail):
+                        fail_result["hint"] = (
+                            "Check that the matching chudware-shape-build-worker can run beside "
+                            "the CAD library. Preserve the radius and edge selection. A preview "
+                            "can succeed while the isolated build fails."
+                        )
                     # The batch failed, so the rewrite is now a SUSPECT: say what we read
                     # the ops as before the model re-sends the same spelling.
                     _attach_notes(fail_result, interpreted, assumptions)
@@ -9505,8 +9514,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                     {"revision": r.get("revision", 0), "tree": failed_tree,
                                      "owner_map": r.get("owner_map") or {},
                                      "rebuild": {"feature_status": fs}})],
-                                "hint": ("no model was called; regen_diagnose(doc_id=...) "
-                                         "can propose a fix on request (it calls a model)"),
+                                "hint": fail_result.get(
+                                    "hint", "no model was called; regen_diagnose(doc_id=...) "
+                                    "can propose a fix on request (it calls a model)"),
                             }
                     except Exception:  # noqa: BLE001 — findings must never mask the failure
                         pass

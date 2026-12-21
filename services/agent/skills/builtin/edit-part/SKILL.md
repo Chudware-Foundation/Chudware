@@ -66,4 +66,6 @@ How to model one solid part in Chudware. Prefer standard editable features over 
 
 ## Eval calls
 
-For the checked helper and recovery instructions, call `cad_guide("eval-helper")`.
+Use `async def cad(tool_name, /, **args)` when forwarding calls. The slash keeps
+`name=` available for `new_part` and other named features. Get the checked helper
+and recovery instructions from `cad_guide("eval-helper")` before batching edits.
