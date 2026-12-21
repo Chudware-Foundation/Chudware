@@ -903,7 +903,7 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // exiting non-zero, when the document never loads or a hidden component does not exist.
 struct DocShot {
     bool init = false, want = false, done = false, failed = false;
-    int step = 0, settle = 0, viewTries = 0;
+    int step = 0, settle = 0;
     float yaw = 35, pitch = 30, zoom = 1;  // CHUDWARE_SHOT_VIEW target
     double started = 0.0;
     std::string doc;
@@ -987,25 +987,26 @@ void docShotTick(AppState& st) {
         D.step = 2;
         return;
     }
-    case 2: {  // request the view until the camera holds it (opening a tab can restore its own camera)
+    case 2: {  // request the view once; the camera must hold it (a racing first-display fit too)
+        if (!idle()) return;
+        static const float kZeroPan[3] = {0, 0, 0};
+        ui::requestCameraAnimation(st, D.yaw, D.pitch, D.zoom, kZeroPan);
+        D.step = 3;
+        D.settle = 30;
+        return;
+    }
+    case 3: {
         if (!idle()) return;
         const float dyaw = std::fabs(std::remainder(st.yaw - D.yaw, 360.0f));
-        if (dyaw < 0.1f && std::fabs(st.pitch - D.pitch) < 0.1f && std::fabs(st.zoom - D.zoom) < 1e-3f) {
-            D.step = 3;
-            D.settle = 30;
-            return;
-        }
-        if (++D.viewTries > 20) {
+        if (dyaw > 0.1f || std::fabs(st.pitch - D.pitch) > 0.1f || std::fabs(st.zoom - D.zoom) > 1e-3f) {
             docShotFail("view_not_applied", "camera yaw " + std::to_string(st.yaw) + " pitch " +
                                                 std::to_string(st.pitch) + " zoom " + std::to_string(st.zoom));
             return;
         }
-        static const float kZeroPan[3] = {0, 0, 0};
-        ui::requestCameraAnimation(st, D.yaw, D.pitch, D.zoom, kZeroPan);
-        D.settle = 10;
+        D.step = 4;
         return;
     }
-    case 3:
+    case 4:
         if (!idle()) return;
         ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);  // no hover highlight in the capture
         D.done = true;
