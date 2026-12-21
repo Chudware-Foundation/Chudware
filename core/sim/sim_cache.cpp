@@ -360,6 +360,10 @@ std::string hash_fea_study(Kind kind, const json& study) {
             s.erase("step_path");
         }
     }
+    // Old transient results sampled the source only at step endpoints.
+    // Invalidate those studies without discarding unrelated solver results.
+    if (kind == Kind::FeaThermal && s.contains("transient"))
+        s["_native_thermal_time_integration"] = "step-mean/1";
     // Cache-control / progress side-channels do not affect solver physics.
     s.erase("progress_path");
     s.erase("_cache");

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "sim/fea_thermal.h"
+#include "sim/sim_cache.h"
 
 namespace {
 
@@ -602,6 +603,122 @@ TEST_CASE("thermal transient: final partial step uses its actual duration") {
     const double short_expected =
         opts.t_init + flux.q * area * opts.t_end / (opts.rho_cp * volume);
     CHECK(short_mean == doctest::Approx(short_expected).epsilon(1e-10));
+}
+
+TEST_CASE("thermal transient: scheduled flux conserves energy across switches and periods") {
+    // Unit right tetrahedron, V = 1/6. An inward flux of 2 over z=0 (area 1/2)
+    // supplies 1 W while on. With no heat sink the added energy in joules is
+    // exactly the area under the schedule, independent of k and step size.
+    Box m;
+    m.pts = {0,0,0, 1,0,0, 0,1,0, 0,0,1};
+    m.tets = {0, 1, 2, 3};
+    const auto quadratic = to_tet10(m);
+    struct Case {
+        chudware::sim::ThermalSchedule schedule;
+        double dt, end, energy;
+    };
+    const Case cases[] = {
+        {{{0, 0.25}, {1, 0}, 1}, 1, 4, 1},       // dt equals a whole cycle
+        {{{0, 0.25}, {1, 0}, 0}, 0.25, 0.25, 0.25}, // switches off at the step end
+        {{{0, 0.4, 0.6}, {0, 3, 0}, 0}, 1, 1, 0.6}, // pulse entirely inside a step
+        {{{0, 0.125}, {1, 0}, 0.5}, 0.37, 1.6, 0.475}, // three pulses + 0.1 s
+        {{{0, 0.25, 0.5}, {1, -0.5, 2}, 1}, 2.6, 5.375, 5 * 1.125 + 0.1875},
+        {{{0, 2.5e-10}, {1, 0}, 1e-9}, 1, 1, 0.25}, // a billion periods in one step
+    };
+    for (const auto& c : cases) {
+        for (int npe : {4, 10}) {
+            for (bool lumped : {false, true}) {
+                INFO("dt=", c.dt, ", end=", c.end, ", nodes=", npe, ", lumped=", lumped);
+                chudware::sim::ThermalFluxLoad flux;
+                flux.nodes = npe == 4 ? std::vector<int>{0, 1, 2}
+                                      : std::vector<int>{0, 1, 2, 4, 5, 6};
+                flux.q = 2.0;
+                flux.schedule = c.schedule;
+                chudware::sim::ThermalTransientOptions opts;
+                opts.rho_cp = 3.0;
+                opts.t_init = 7.0;
+                opts.dt = c.dt;
+                opts.t_end = c.end;
+                opts.lumped = lumped;
+                const auto r = chudware::sim::fea_thermal_transient(
+                    npe == 4 ? m.pts : quadratic.pts, npe == 4 ? m.tets : quadratic.tets,
+                    1.0, {}, {}, {flux}, {}, opts, npe);
+                REQUIRE_MESSAGE(r.ok, r.error);
+                REQUIRE_FALSE(r.frames.empty());
+                const auto& T = r.frames.back().temperature;
+                // Integral of each shape function divided by V. For HRZ use
+                // the normalized integrals of their squares (1/70 and 8/105).
+                double delta = 0.0;
+                for (int i = 0; i < npe; ++i) {
+                    double weight = 0.25;
+                    if (npe == 10) {
+                        if (lumped) weight = i < 4 ? 1.0 / 36.0 : 4.0 / 27.0;
+                        else weight = i < 4 ? -1.0 / 20.0 : 1.0 / 5.0;
+                    }
+                    delta += weight * (T[i] - opts.t_init);
+                }
+                CHECK(opts.rho_cp / 6.0 * delta == doctest::Approx(c.energy).epsilon(1e-10));
+            }
+        }
+    }
+}
+
+TEST_CASE("thermal transient: backward Euler converges at first order on a single free node") {
+    // Hold the base at zero. N3=z, so K33=k*V and C33=rho_cp*V/4 for a
+    // lumped tet4. k=1 and rho_cp=4 give the semidiscrete solution exp(-t).
+    const std::vector<double> points = {0,0,0, 1,0,0, 0,1,0, 0,0,1};
+    chudware::sim::ThermalTransientOptions opts;
+    opts.rho_cp = 4.0;
+    opts.t_init = 1.0;
+    opts.t_end = 1.0;
+    double previous = 0.0;
+    for (int n : {10, 20, 40}) {
+        opts.dt = 1.0 / n;
+        const auto r = chudware::sim::fea_thermal_transient(
+            points, {0, 1, 2, 3}, 1.0, {0, 1, 2}, {0, 0, 0}, {}, {}, opts, 4);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        REQUIRE(r.n_steps == n);
+        REQUIRE(r.frames.size() == 1);
+        const double value = r.frames[0].temperature[3];
+        CHECK(value == doctest::Approx(std::pow(1.0 + opts.dt, -n)).epsilon(1e-12));
+        const double error = std::abs(value - std::exp(-1.0));
+        if (previous > 0.0) {
+            CHECK(previous / error > 1.9);
+            CHECK(previous / error < 2.1);
+        }
+        previous = error;
+    }
+}
+
+TEST_CASE("thermal transient: cached endpoint samples cannot be reused") {
+    namespace cache = chudware::sim::cache;
+    constexpr auto kind = cache::Kind::FeaThermal;
+    nlohmann::json study = {{"transient", {{"t_end_s", 4.0}, {"dt_s", 1.0}}}};
+    const auto old_key = cache::hash_inputs(kind, study);
+    const auto current = cache::hash_fea_study(kind, study);
+    CHECK_FALSE(current.empty());
+    CHECK(current != old_key);
+    study.erase("transient");
+    CHECK(cache::hash_fea_study(kind, study) == cache::hash_inputs(kind, study));
+}
+
+TEST_CASE("thermal transient: frame requests remain distinct at small time scales") {
+    const std::vector<double> points = {0,0,0, 1,0,0, 0,1,0, 0,0,1};
+    chudware::sim::ThermalTransientOptions opts;
+    opts.rho_cp = 4.0;
+    opts.t_init = 1.0;
+    opts.dt = 1e-13;
+    opts.t_end = 3 * opts.dt;
+    opts.frame_times = {opts.dt, 2 * opts.dt, opts.t_end};
+    // The free node has K/C=1/dt. Each backward Euler step halves T.
+    const auto r = chudware::sim::fea_thermal_transient(
+        points, {0, 1, 2, 3}, 1.0 / opts.dt, {0, 1, 2}, {0, 0, 0}, {}, {}, opts, 4);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    REQUIRE(r.frames.size() == 3);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(r.frames[i].time == opts.frame_times[i]);
+        CHECK(r.frames[i].temperature[3] == doctest::Approx(std::pow(0.5, i + 1)).epsilon(1e-12));
+    }
 }
 
 TEST_CASE("thermal: degenerate elements fail instead of contributing zero") {

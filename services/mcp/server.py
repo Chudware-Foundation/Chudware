@@ -336,6 +336,8 @@ _LITE_INSTRUCTIONS = (
     "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
     "FEA mesh refusals name mesh_size_mm (mm); in long solves read progress.summary (a fill's "
     "sub_phase complete is not the job) and cancel only when progress.stalled. "
+    "For pulsed thermal loads, refine dt_s until the peak temperature settles. Each step "
+    "averages the scheduled heat input and can miss a peak within the step. "
     "Asked whether a part is strong enough or will hold: run FEA with real fixtures, loads and "
     "material (assume and state a load case if none is given); a hand calculation is the "
     "cross-check, not the answer (cad_guide('simulation')).\n"
