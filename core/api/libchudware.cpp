@@ -16,6 +16,7 @@
 // {"error":...} payload so a bug in the C++ core can never crash the host.
 
 #include "api/libchudware.h"
+#include "geom/booleans.h"
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
@@ -4493,9 +4494,10 @@ CHUDWARE_API int chudware_call(const char* method, const char* params_json, char
 }
 #else
 // Non-Windows: no SEH. The C++ try/catch inside chudware_call_inner already releases locks
-// on any C++ exception; a hardware fault delivers a POSIX signal (SIGSEGV) which is a
-// separate, process-level concern, not a held-mutex deadlock.
+// on any C++ exception. A hardware fault inside OCCT becomes a Standard_Failure once OCCT's
+// own signal handler is installed (see geom::install_kernel_signal_handlers).
 CHUDWARE_API int chudware_call(const char* method, const char* params_json, char** out_json) {
+    geom::install_kernel_signal_handlers();
     return chudware_call_inner(method, params_json, out_json);
 }
 #endif
