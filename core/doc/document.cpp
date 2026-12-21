@@ -698,6 +698,10 @@ struct CompileCache {
     // Bounded by count, oldest dropped first; memory only, never persisted.
     std::unordered_map<uint64_t, std::shared_ptr<const CompileCkpt>> branch_snaps;
     std::deque<uint64_t> branch_order;
+    // Exact volumes the last compile measured or looked up, keyed by shape. The next
+    // compile's boolean guards start from them: an appended feature's target is the
+    // previous compile's result, already measured. Memory only, never persisted.
+    NCollection_DataMap<TopoDS_Shape, double> volumes;
 };
 
 namespace {
@@ -1187,14 +1191,25 @@ double heal_volume(const TopoDS_Shape& shape) {
 // inverted-solid check and the cut warnings; the integral walks every face each time.
 class VolumeMemo {
 public:
+    // `prior`: the volumes an earlier compile kept (CompileCache::volumes), or null.
+    explicit VolumeMemo(const NCollection_DataMap<TopoDS_Shape, double>* prior = nullptr)
+        : prior_(prior) {}
+
     double mass(const TopoDS_Shape& shape) {
         if (const double* known = known_.Seek(shape)) return *known;
+        if (const double* earlier = prior_ ? prior_->Seek(shape) : nullptr) {
+            known_.Bind(shape, *earlier);
+            return *earlier;
+        }
         GProp_GProps props;
         BRepGProp::VolumeProperties(shape, props);
         g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
         known_.Bind(shape, props.Mass());
         return props.Mass();
     }
+
+    // The volume if this memo already measured `shape`, else null; never integrates.
+    const double* known(const TopoDS_Shape& shape) const { return known_.Seek(shape); }
 
     // heal_volume's contract: 0.0 for a null shape or a failed integral.
     double mass_or_zero(const TopoDS_Shape& shape) {
@@ -1206,9 +1221,13 @@ public:
         }
     }
 
+    // Everything this compile measured or looked up, for the next compile to start from.
+    NCollection_DataMap<TopoDS_Shape, double> take() { return std::move(known_); }
+
 private:
     // Keyed by geometry, location and orientation; holding the shape keeps the key valid.
     NCollection_DataMap<TopoDS_Shape, double> known_;
+    const NCollection_DataMap<TopoDS_Shape, double>* prior_;
 };
 
 // Total surface area of a shape. Unlike the volume integral this is INDEPENDENT of
@@ -3840,7 +3859,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         return best;
     };
 
-    VolumeMemo volumes;
+    // A volume belongs to its shape, so any earlier compile's is valid to start from.
+    VolumeMemo volumes(cache ? &cache->volumes : nullptr);
 
     // --- post-compile solid sanity (Bug N2) -------------------------------------
     // A deep feature tree could silently commit a B-rep with INVERTED shell
@@ -11991,6 +12011,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             // A tessellation failure must not crash the rebuild; skip this body.
         }
     }
+    for (const TopoDS_Shape& shape : result.shapes)
+        if (!shape.IsNull())
+            if (const double* v = volumes.known(shape)) result.known_volumes.Bind(shape, *v);
     if (bc) {
         // Truncated compiles (rollback_after / compile_through) only tessellate the
         // active prefix. Merge those bodies into the prior cache so independent
@@ -12189,6 +12212,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         cache->chain = std::move(chain);
         cache->snaps = std::move(new_snaps);
+        cache->volumes = volumes.take();
         if (!truncated && bc) {
             // Rebase slices on this result so a few surviving bodies do not pin
             // an older, much larger AICM packet.
