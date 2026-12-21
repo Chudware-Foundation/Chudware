@@ -3,6 +3,22 @@ description: Use an existing CPython 3.14 or unpack the verified release runtime
 runs:
   using: composite
   steps:
+    - name: Locate Git Bash for the dependency cache
+      shell: pwsh
+      run: |
+        # A service installation may put only Git\cmd on PATH. Use the
+        # matching shell for seed-onnxruntime, including its Unix tools.
+        $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+        $bin = Join-Path (Split-Path (Split-Path $git)) 'bin'
+        $bash = Join-Path $bin 'bash.exe'
+        if (Test-Path -LiteralPath $bash -PathType Leaf) {
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        } else {
+          $bash = (Get-Command bash.exe -CommandType Application | Select-Object -First 1).Source
+        }
+        & $bash --noprofile --norc -ec 'command -v curl sha256sum cp'
+        if ($LASTEXITCODE) { throw 'The Windows runner needs Git Bash with its Unix utilities' }
+
     - name: Locate the Python build interpreter
       shell: pwsh
       run: |
