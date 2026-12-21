@@ -1924,11 +1924,13 @@ static aicm::AicmBody assembly_render_body(const Session& s, const AsmBodyOut& b
         chunk->second.body_index < s.asm_result->bodies.size() &&
         &s.asm_result->bodies[chunk->second.body_index] == &body) {
         mesh = *chunk->second.local_mesh;
+    } else if (rigid) {
+        // A filtered preview can precede the first display publication. Share its
+        // per-child meshes without building or publishing the omitted components.
+        mesh = *assembly_local_mesh(body, s.display_quality);
     } else {
-        // Small filtered previews need not populate the entire display. A failed
-        // publication can also leave no local mesh. Mirrors/scales need world geometry.
-        TopoDS_Shape shape = rigid ? body.shape_local.Located(TopLoc_Location())
-                                   : placed_world_shape(body, offset);
+        // Mirrors and scales need world geometry.
+        TopoDS_Shape shape = placed_world_shape(body, offset);
         if (shape.IsPartner(body.shape_local))
             shape = BRepBuilderAPI_Copy(shape, Standard_False, Standard_True).Shape();
         const auto d = ::geom::display_deflections(s.display_quality, shape);
