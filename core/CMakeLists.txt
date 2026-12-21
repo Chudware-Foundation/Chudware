@@ -50,11 +50,19 @@ set(CHUDWARE_SESSION_SOURCES
   doc/session_render.cpp
   doc/session_sketch.cpp
   doc/session_sketch_ops.cpp)
+set(CHUDWARE_DOCUMENT_TEST_SOURCES
+  tests/test_document.cpp
+  tests/test_document_features.cpp
+  tests/test_document_history.cpp
+  tests/test_document_modeling.cpp
+  tests/test_document_operations.cpp
+  tests/test_document_references.cpp
+  tests/test_document_sketch.cpp)
 if(MSVC)
   add_compile_options(/utf-8 /MP)
   # JSON-heavy document persistence (and its doctest suite, once LTO's /GL no longer
   # defers codegen) exceeds the normal COFF section count.
-  set_source_files_properties(${CHUDWARE_SESSION_SOURCES} tests/test_document.cpp
+  set_source_files_properties(${CHUDWARE_SESSION_SOURCES} ${CHUDWARE_DOCUMENT_TEST_SOURCES}
     PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 
@@ -1717,7 +1725,7 @@ if(CHUDWARE_WITH_OCCT)
 
   # MSVC /LTCG spends over an hour linking the same document kernel into these
   # small executables. Share that link in optimized Windows builds. CTest still
-  # starts each source in a fresh process with its own labels and environment.
+  # starts each suite in a fresh process with its own labels and environment.
   function(chudware_doc_test name)
     set(target test_${name})
     if(MSVC AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
@@ -1733,13 +1741,18 @@ if(CHUDWARE_WITH_OCCT)
       # Each case's name and time as it ends, written at once on Windows too, so a suite
       # killed at its timeout names the case after the last one listed.
       target_sources(${target} PRIVATE tests/doc_test_unbuffered.cpp)
-      if(target STREQUAL "test_doc_suites")
+      if(target STREQUAL "test_doc_suites" OR name STREQUAL "document")
         target_sources(${target} PRIVATE tests/doc_test_main.cpp)
       else()
         target_compile_definitions(${target} PRIVATE DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN)
       endif()
     endif()
-    target_sources(${target} PRIVATE tests/test_${name}.cpp)
+    if(name STREQUAL "document")
+      set(sources ${CHUDWARE_DOCUMENT_TEST_SOURCES})
+    else()
+      set(sources tests/test_${name}.cpp)
+    endif()
+    target_sources(${target} PRIVATE ${sources})
     if(ARGN)
       target_link_libraries(${target} PRIVATE ${ARGN})
     endif()
@@ -1747,7 +1760,10 @@ if(CHUDWARE_WITH_OCCT)
       # Preserve direct builds and the tests-<suite> dependencies.
       add_custom_target(test_${name})
       add_dependencies(test_${name} ${target})
-      add_test(NAME ${name} COMMAND ${target} "--source-file=*test_${name}.cpp" --no-colors --duration=true)
+      # A comma-separated set of exact filenames selects all parts of this suite.
+      list(TRANSFORM sources REPLACE "^tests/" "*")
+      list(JOIN sources "," source_filter)
+      add_test(NAME ${name} COMMAND ${target} "--source-file=${source_filter}" --no-colors --duration=true)
       # A renamed file must not silently turn into a passing empty test.
       set_tests_properties(${name} PROPERTIES FAIL_REGULAR_EXPRESSION "test cases: +0 +[|]")
     else()
