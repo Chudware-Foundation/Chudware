@@ -2597,7 +2597,9 @@ def cad_guide_text(topic: str = "") -> str:
             * render_part(view="top") adds visible edges for counting holes or checking a
               pattern. Choose front or right if it faces the feature more directly.
             * render_part(component_colors=True) shades visible assembly instances or
-              separate solid bodies in a part. Read IDs in the caption legend.
+              separate solid bodies in a part. Tags point to visible surfaces
+              where space permits. The caption gives the color key. Use
+              annotate=False for the same colors without tags.
               Use a separate exterior view for colors. Omit component_colors when
               requesting a section, depth, target, highlight, grid or exploded view.
               Colors repeat after 12. For assemblies
@@ -2634,11 +2636,13 @@ def cad_guide_text(topic: str = "") -> str:
               steps or recessed holes. Each image has its own scale. Through holes
               may show another surface behind them. This samples the visible mesh.
             * render_part(section={"plane":"right","offset":12}) shows internals.
-              Add depth="color" to compare pocket floors behind the cut. The right
-              panel measures perpendicular distance from the section plane in mm.
-              Gray hatching is cut material at zero. Black means no retained surface
-              on that ray. Look straight into the cut to reduce occlusion.
-              The left view ghosts removed geometry. Use inspect_section
+              Add depth="color" to compare pocket floors behind the cut. The
+              automatic view looks down the section normal. Choose an explicit
+              angle to see a side wall. The shaded view ghosts removed geometry.
+              Depth appears beside it or below wide sections. It measures
+              perpendicular distance from the section plane in mm. Gray hatching
+              is cut material at zero. Black means no retained surface on that ray.
+              Use inspect_section
               for section measurements. Use wall_thickness for thickness.
             * render_sketch shows the profile. check_sketch checks constraints.
 

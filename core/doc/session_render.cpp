@@ -2221,13 +2221,43 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
         const int min_painted = (has_focus || camera) ? 1 : -1;
         unsigned char bg[3];
         const bool has_bg = parse_render_background(background, bg);
-        bool ok = render_view_to_rgb(bodies, labels, W, H, rv.dir, header, img,
+        // Only unlabelled, auto-fit orthographic previews opt in. Keep annotated
+        // pixels, close-ups and scientific views on their native pixel grid.
+        auto small_dimension = [&](const char* key) {
+            const auto it = view.find(key);
+            return it == view.end() || (it->is_number_integer() && *it > 0 && *it <= 1024);
+        };
+        const bool supersample = view.contains("supersample") && view.at("supersample") == true &&
+            !annotate && rv.name.empty() && !camera && !view.contains("focus") &&
+            !view.contains("section") && !view.contains("thickness") &&
+            small_dimension("width") && small_dimension("height");
+        const int factor = supersample ? 2 : 1;
+        bool ok = render_view_to_rgb(bodies, labels, W * factor, H * factor, rv.dir, header, img,
                                      annotate, /*body_alpha=*/nullptr,
                                      /*frame_from=*/nullptr, min_painted,
                                      has_focus ? &fbox : nullptr, &frame, camera,
                                      has_bg ? bg : nullptr,
                                      has_section ? &section : nullptr,
                                      thickness ? &thickness_colors : nullptr);
+        if (supersample && frame.W > 0) {
+            frame.W = W;
+            frame.H = H;
+            frame.scale *= 0.5;
+        }
+        if (ok && supersample) {
+            // Reduce in place. Forward writes stay behind the unread 2x2 RGB blocks.
+            const int stride = 2 * W * 3;
+            size_t dst = 0;
+            for (int y = 0; y < H; ++y) {
+                const auto* top = img.data() + 2 * y * stride;
+                const auto* bottom = top + stride;
+                for (int x = 0; x < stride; x += 6)
+                    for (int c = x; c < x + 3; ++c)
+                        img[dst++] = static_cast<unsigned char>(
+                            (top[c] + top[c + 3] + bottom[c] + bottom[c + 3] + 2) / 4);
+            }
+            img.resize(dst);
+        }
         if (ok) {
             std::string png = encode_png_rgb(W, H, img);
             std::ofstream f(out_path, std::ios::binary | std::ios::trunc);

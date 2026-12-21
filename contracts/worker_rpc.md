@@ -4293,3 +4293,12 @@ returning a masked preview because older engines may ignore the selection.
 
 Omitting `body_ids` retains the full result. Display filters never change the
 document, its shared display mesh, physical evaluation or exported geometry.
+
+## Clean orthographic preview sampling (2026-12-21, additive)
+
+`doc_render_view` accepts the optional boolean `view.supersample` (default false).
+A true hint requests a 2 × 2 box average per output pixel for unnamed orthographic
+views without annotations, focus, section or thickness when each requested
+dimension is at most 1024 pixels. Other modes ignore the hint. The PNG and
+projection frame retain the requested output dimensions and scale. Depth and
+identification overlays use the original single-sample grid.

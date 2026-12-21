@@ -842,11 +842,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Assembly overviews omit components saved as hidden. Use target='k2' for hidden geometry. "
             "Use view='grid' for visible face IDs. Use annotate=false for a clean depth or color study. "
-            "For assembly or solid body IDs set component_colors=true alone on one exterior "
+            "For visible ID tags and a color key set component_colors=true alone on one exterior "
             "view. Turn it off for sections, depth, target, highlight, grid or exploded views. "
             "Count with view='top', 'front' or 'right'. Custom view={dir:[x,y,z]} points "
             "toward the camera. Use depth='color' for recesses. Combine it with "
-            "section={plane:'top',offset:12} for depth behind a cut in mm. "
+            "section={plane:'top',offset:12} for face-on depth in mm, below wide cuts. "
             "target frames a feature ID, face SID, component or point. highlight keeps the "
             "frame. annotate=false hides labels. Verify dimensions with measure_between. "
             "PCB views include 'copper'. See cad_guide('review')."

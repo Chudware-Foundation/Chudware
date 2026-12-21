@@ -26,6 +26,8 @@ from .cad_common import (
     _CLOSEUP_H,
     _CLOSEUP_MARGIN,
     _CLOSEUP_W,
+    _RENDER_H,
+    _RENDER_W,
     _CONTEXT_DESAT,
     _EMPHASIS_GLOW,
     _HIGHLIGHT_PALETTE,
@@ -1472,6 +1474,26 @@ def _require_component_colors(info: dict) -> None:
                          "Retry without component_colors.")
 
 
+def _section_depth_size(view_dir, bbox):
+    """Spend the normal pixel budget on the long axis of a wide elevation."""
+    dimensions = (bbox or {}).get("size")
+    if not dimensions or len(dimensions) != 3:
+        return {}
+    d = _vnorm(view_dir)
+    up = (0, 1, 0) if abs(d[2]) > 0.985 else (0, 0, 1)
+    right = _vnorm(_vcross(up, d))
+
+    def span(axis):
+        return sum(abs(t) * length for t, length in zip(axis, dimensions))
+
+    ratio = span(right) / max(span(_vcross(d, right)), 1e-6)
+    if ratio <= 2:
+        return {}
+    # Keep the standard image area. Reserve room for the scale and the axis triad.
+    width = min(960, int(math.sqrt(_RENDER_W * _RENDER_H * ratio)))
+    return {"W": width, "H": max(152, math.ceil(width / ratio))}
+
+
 def _depth_caption(info: dict) -> str:
     if not info.get("available") or not info.get("depth_caption"):
         reason = info.get("note") or "no usable surface depth"
@@ -1524,13 +1546,15 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
 
         component_colors=True distinguishes assembly instances or separate solid bodies in
         a multibody part (including STEP). The caption gives instance IDs for assemblies
-        and current body_id values for parts. For counts use an annotated face-on view.
+        and current body_id values for parts. Tags point to visible instances where
+        space permits. For counts use an annotated face-on view.
         target or section alone chooses a single camera automatically.
         depth="color" or "gray" pairs one shaded view (default iso) with a
         visible-surface depth map in mm. Use a face-on view for steps and recesses.
         Combine section and depth to compare pocket floors behind the cut. The
         depth map then measures perpendicular to the cut plane, with cut material
-        hatched at zero. Use wall_thickness for thickness.
+        hatched at zero. The automatic camera looks straight into the cut. Wide
+        sections stack above their depth maps. Use wall_thickness for thickness.
 
         section cuts every requested view. Use "top"/"front"/"right" (XY/XZ/YZ through
         world origin), {"plane":name,"offset":mm} or {"origin":[x,y,z],"normal":[nx,ny,nz]}.
@@ -1767,7 +1791,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             part_bb = part_bb or _render_bbox(d)
             if part_bb.get("size"):
                 if sec is not None:
-                    view_dir = _section_cameras(sec)[0]
+                    # A depth pair compares distances along the normal. Look down that
+                    # axis to avoid foreshortening holes or hiding steps behind a wall.
+                    view_dir = tuple(sec["normal"]) if depth else _section_cameras(sec)[0]
                     auto_note = " Auto view: looking at the cut face."
                 else:
                     best = _sp.plan_shots(d, k=1, part_bbox=part_bb, roles=_planning_roles(d),
@@ -1784,10 +1810,16 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         else:
             view_dir = _check_views("render_part", [view_spec])[0]
         if view_dir is not None:
-            title = str(view_name).upper() if annotate else ""
+            size = {}
+            if depth and sec is not None:
+                part_bb = part_bb or _render_bbox(d)
+                size = _section_depth_size(view_dir, part_bb)
+            # Depth, labels and ID overlays must sample the very same native pixels.
+            smooth = not (annotate or sec or depth or component_colors or highlight is not None)
+            title = str(view_name).upper() if annotate and not (component_colors or depth) else ""
             png, frame, _r = _render_view_png(d, view_dir, png, name=title,
                                               annotate=bool(annotate), background=bg,
-                                              section=sec)
+                                              section=sec, supersample=smooth, **size)
         else:
             frame = None
             params = {"doc_id": d, "out_path": png, "annotate": bool(annotate),

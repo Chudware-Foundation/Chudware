@@ -6599,7 +6599,7 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
                      background: Optional[Sequence] = None,
                      camera: Optional[dict] = None,
                      section: Optional[dict] = None,
-                     thickness: dict | None = None) -> tuple:
+                     thickness: dict | None = None, supersample: bool = False) -> tuple:
     """One engine render along `view_dir`, optionally FRAMED on a world AABB.
 
     `focus` is a bbox dict ({"min","max"} — what _target_bbox returns). With it the engine fits
@@ -6647,6 +6647,8 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
     # The caption and scale plate use the document bounds. A second set of
     # rounded mesh dimensions in the native header can disagree with both.
     view["show_dimensions"] = False
+    if supersample:
+        view["supersample"] = True
     # Principal-side selectors can all pick one curved face in a multibody
     # document. Use the axis triad for orientation and reserve leaders for IDs.
     params = {"doc_id": doc_id, "out_path": out_png, "view": view,
@@ -7432,7 +7434,8 @@ def _bbox_dimensions_mm(size) -> str:
     return " x ".join(f"{float(v):.6g}" for v in size[:3]) + " mm"
 
 
-def _scale_bar_layout(draw, font, frame: dict, size_mm: tuple, W: int, H: int) -> dict:
+def _scale_bar_layout(draw, font, frame: dict, size_mm: tuple, W: int, H: int,
+                      *, assembly: bool = False) -> dict:
     """Where the bottom-right scale plate goes: {"mm", "rect", "bar", "label", "dims"}.
 
     Two rows on one dark plate, both measured with the real font so nothing is clipped at the
@@ -7443,7 +7446,7 @@ def _scale_bar_layout(draw, font, frame: dict, size_mm: tuple, W: int, H: int) -
     px = max(24, min(px, W // 2))
     # "part bbox", not "bbox": on a close-up this sits next to a 5 mm scale bar while quoting
     # the WHOLE part's 120 mm, and the unqualified word reads as the size of what is in frame.
-    dims = "part bbox " + _bbox_dimensions_mm(size_mm)
+    dims = ("assembly bbox " if assembly else "part bbox ") + _bbox_dimensions_mm(size_mm)
     # A perspective bar is true only at the look-at depth; say so in the image itself.
     label = f"{mm:.4g} mm" + (" @ target" if frame.get("projection") == "perspective" else "")
 
@@ -7734,7 +7737,7 @@ _COMPONENT_PALETTE = (
 )
 
 
-def _color_components(arr, faces, mesh: dict) -> str:
+def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None) -> str:
     """Shade visible fragments by instance or part body, preserving occlusion and lighting."""
     import numpy as np
 
@@ -7762,15 +7765,33 @@ def _color_components(arr, faces, mesh: dict) -> str:
     if visible.min() < 0:
         raise ValueError("missing component or body ownership")
     colors = np.asarray([rgb for _, rgb in _COMPONENT_PALETTE])
-    light = np.clip(arr[hit].mean(axis=1, keepdims=True) / 152, 0.35, 1.1)
-    arr[hit] = colors[visible % len(colors)] * light
-    seen = set(np.unique(visible))
+    # Normalize each visible instance independently so dark finishes retain the legend hue.
+    intensity = arr[hit].mean(axis=1)
+    peak = np.ones(len(indices))
+    np.maximum.at(peak, visible, intensity)
+    light = np.clip(intensity / peak[visible], 0.45, 1)
+    arr[hit] = colors[visible % len(colors)] * light[:, None]
+    counts = np.bincount(visible, minlength=len(indices))
+    seen = np.flatnonzero(counts)
+    repeat = np.bincount(seen % len(colors), minlength=len(colors))
+    if label_masks is not None:
+        # Prioritize ambiguous hues. Work from the winning fragments, so a bore,
+        # a hidden occurrence or a gap between bodies cannot receive an ID.
+        candidates = [i for i in seen if counts[i] >= 120]
+        candidates.sort(key=lambda i: (repeat[i % len(colors)] == 1, -counts[i]))
+        ids = list(indices)
+        # Stay on one face. A combined mask would treat a through-hole's
+        # inner wall as a good place to put a dot on an annular part.
+        areas = np.bincount(faces[hit], minlength=len(face_owner))
+        for i in candidates[:12]:
+            largest = np.argmax(np.where(face_owner == i, areas, 0))
+            label_masks.append((ids[i], faces == largest))
     legend = [f"{_COMPONENT_PALETTE[i % len(colors)][0]} = {key}"
-              for key, i in indices.items() if i in seen]
-    if len(indices) > len(colors):
+              for key, i in indices.items() if counts[i]]
+    if repeat.max() > 1:
         note += f"Colors repeat after {len(colors)} {item}. Confirm IDs with {verify}. "
-    if len(legend) > len(colors):
-        legend = legend[:len(colors)] + [f"{len(legend) - len(colors)} more visible {item}"]
+    if len(legend) > 20:
+        legend = legend[:20] + [f"{len(legend) - 20} more visible {item}"]
     return note + ", ".join(legend) + "."
 
 
@@ -7842,30 +7863,37 @@ def _depth_pair(shaded, z, faces, frame, mode):
         hatch = (x + y) % 8 < 2
         pixels[y[hatch], x[hatch]] = (102, 102, 102)
     w, h = shaded.size
-    pair = PILImage.new("RGB", (2 * w, h + 36), (24, 29, 38))
+    # Keep both panels at the native scale with pixel columns aligned for comparison.
+    stacked = bool(section) and w >= 640 and w >= 2 * h - 1
+    width, height = (w, 2 * h) if stacked else (2 * w, h)
+    pair = PILImage.new("RGB", (width, height + 36), (24, 29, 38))
     pair.paste(shaded, (0, 0))
-    pair.paste(PILImage.fromarray(pixels), (w, 0))
+    pair.paste(PILImage.fromarray(pixels), (0, h) if stacked else (w, 0))
     draw = ImageDraw.Draw(pair)
     font = _annot_font(14)
-    draw.text((14, h + 9), "Section   /   hatching = cut material" if section else "Shaded view",
-              font=font, fill="white")
-    draw.text((w + 14, h + 9), "From cut plane" if section else "Visible depth",
+    title = "Section   /   hatching = cut material" if section else "Shaded view"
+    if stacked:
+        title = "Section above"
+    draw.text((14, height + 9), title, font=font, fill="white")
+    key = width - 458 if stacked else w + 14
+    draw.text((key, height + 9), "From cut plane" if section else "Visible depth",
               font=font, fill="white")
     if span:
-        draw.text((w + 142, h + 9), "0 mm", font=font, fill="white")
+        draw.text((key + 128, height + 9), "0 mm", font=font, fill="white")
         bar = PILImage.fromarray(palette[None, :, :]).resize((128, 13))
-        pair.paste(bar, (w + 196, h + 12))
-        draw.text((w + 336, h + 9), f"{span:.5g} mm", font=font, fill="white")
+        pair.paste(bar, (key + 182, height + 12))
+        draw.text((key + 322, height + 9), f"{span:.5g} mm", font=font, fill="white")
     else:
-        draw.text((w + 142, h + 9), "At cut plane (0 mm)" if section else "Single plane (0 mm relief)",
-                  font=font, fill="white")
+        flat = "At cut plane (0 mm)" if section else "Single plane (0 mm relief)"
+        draw.text((key + 128, height + 9), flat, font=font, fill="white")
     colors = "white to dark gray" if mode == "gray" else "yellow through teal to violet"
     if not section:
         caption = (f"Left shows the shaded view. Right shows visible mesh depth along the camera "
                    f"axis, {colors} from near to far (span {span:.5g} mm). Black is background. "
                    "Zero is the nearest visible surface. Verify dimensions with measure_between.")
     else:
-        caption = (f"Left shows the section. Right shows perpendicular depth behind the "
+        first, second = ("Top", "Bottom") if stacked else ("Left", "Right")
+        caption = (f"{first} shows the section. {second} shows perpendicular depth behind the "
                    f"cut plane, {colors} from 0 to {span:.5g} mm. Gray hatching marks "
                    "cut material at zero. Black means no retained surface on that ray. "
                    "The removed half is omitted. Verify dimensions with measure_between.")
@@ -7977,6 +8005,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         else:
             info["bbox_mm"] = tuple(float(x) for x in np.ptp(mesh["pos"], axis=0))
 
+        info["assembly"] = bool(mesh.get("body_components"))
         if frame.get("section"):
             info["section"] = True
         buf = _mesh_depth_buffer(mesh, frame)
@@ -8014,12 +8043,18 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         keepout = _label_keepout(np.asarray(im), FI, background=frame.get("background"))
 
         arr = np.asarray(im, dtype=np.float64)
+        component_labels = []
         if component_colors and FI is not None:
-            info["component_legend"] = _color_components(arr, FI, mesh)
+            info["component_legend"] = _color_components(arr, FI, mesh, component_labels)
         elif tint and FI is not None:
             info["tinted_px"] = _apply_orientation_tint(arr, FI, mesh)
-        topo = _doc_topo_maps(doc_id)
-        face_by_topo, edge_by_topo = _mesh_topo_index(mesh)
+        # Instance labels and assembly depth use display ownership alone. Avoid
+        # enumerating every face and edge for inactive feature callouts.
+        mesh_only = info["assembly"] and (component_colors or depth) and not (
+            emphasis or hl_specs or face_tags)
+        if not mesh_only:
+            topo = _doc_topo_maps(doc_id)
+            face_by_topo, edge_by_topo = _mesh_topo_index(mesh)
 
         def _topos_for(matches: list) -> tuple:
             ftop, etop = set(), set()
@@ -8228,7 +8263,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         # Reserve scale after the fixed load vectors and before movable labels.
         bar = None
         if scale and info["bbox_mm"]:
-            layout = _scale_bar_layout(draw, _annot_font(12), frame, info["bbox_mm"], W, H)
+            layout = _scale_bar_layout(draw, _annot_font(12), frame, info["bbox_mm"], W, H,
+                                       assembly=info["assembly"])
             bar = _place_scale_bar(layout, keepout, occupied, taken)
             if bar is not None:
                 taken.append(bar["rect"])
@@ -8322,15 +8358,34 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["tags"] = _draw_face_tags(draw, _annot_font(13), tag_faces, mesh, face_by_topo,
                                            topo, tag_spec, W, H, taken, forbidden, occupied)
 
+        roster = _feature_roster(doc_id) if callouts and FI is not None and not mesh_only else []
+        if callouts and component_labels and not roster:
+            tags = []
+            for key, mask in component_labels:
+                anchor = _largest_cluster_anchor(mask, occupied, FI, taken)
+                if anchor is None:
+                    continue
+                x, y = anchor
+                # The full pointer dot must fit inside this visible component.
+                if (min(x, y, W - x - 1, H - y - 1) < 3
+                        or not mask[y - 3:y + 4, x - 3:x + 4].all()):
+                    continue
+                if _place_label(draw, font, anchor, key, _CALLOUT_RGB, W, H, taken,
+                                forbidden=keepout, faces=FI, occupied=occupied) is not None:
+                    tags.append({"id": key, "anchor": anchor})
+                    if len(tags) >= 8:
+                        break
+            info["component_tags"] = tags
+
         # ---- feature callouts (id + name on a leader, largest-first, capped) -----------
         # A feature that already carries a highlight chip — or IS the emphasis target — is
         # skipped: two chips naming the same thing in two colours is worse than one.
-        if callouts and FI is not None:
+        if roster:
             labelled = {str(h["label"]) for h in info["highlights"]}
             if info.get("emphasis") and info["emphasis"].get("label"):
                 labelled.add(str(info["emphasis"]["label"]))
             scored = []
-            for f in _feature_roster(doc_id):
+            for f in roster:
                 if f"{f['id']} {f['name']}" in labelled or str(f["id"]) in labelled:
                     continue
                 per_face = []
@@ -8369,7 +8424,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                 shown += 1
 
         # ---- what the camera cannot see ------------------------------------------------
-        if FI is not None:
+        if FI is not None and not mesh_only:
             seen = set(np.unique(FI).tolist()) - {-1}
             topo_of_face = {fi: t for t, fi in face_by_topo.items()}
             hidden = []
@@ -8405,9 +8460,10 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
     if info.get("bbox_mm"):
         s = info["bbox_mm"]
         name = info.get("part_name")
+        kind = "assembly" if info.get("assembly") else "part"
         prefix = "" if info.get("clean_study") else "Annotated "
         bits.append(f"{prefix}{view_name} view of "
-                    + (f"part {name!r}" if name else "the part")
+                    + (f"{kind} {name!r}" if name else f"the {kind}")
                     + f", bbox {_bbox_dimensions_mm(s)}"
                     + (f" (scale bar in image = {info['scale_bar_mm']:.4g} mm)."
                        if info.get("scale_bar_mm") else "."))
