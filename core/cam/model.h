@@ -20,6 +20,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -158,6 +159,10 @@ struct Machine {
     double rapid_z = 3000;       // rapid traverse rate, Z (mm/min)
     double max_rpm = 24000;
     double min_rpm = 0;
+    // Hand-set speed dial (trim routers such as the Makita RT0701 or DeWalt 611): the
+    // controller cannot set the speed, so feeds snap to these settings and the post
+    // prompts the operator to turn the dial. Pairs of {dial setting, rpm}, rpm rising.
+    std::vector<std::pair<double, double>> speed_dial;
     double max_feed = 10000;     // controller feed clamp (mm/min)
     double tool_change_s = 6.0;  // dwell budget per tool change (cycle-time estimate)
     double accel = 0;            // axis accel (mm/s^2); 0 = ignore in time estimate
@@ -534,6 +539,11 @@ Region region_from_json(const json&);
 json to_json(const Region&);
 TriMesh trimesh_from_json(const json&);
 json to_json(const TriMesh&);
+// Machine::speed_dial as [[dial, rpm], ...]; the reader drops malformed pairs and sorts by rpm.
+json speed_dial_to_json(const std::vector<std::pair<double, double>>&);
+std::vector<std::pair<double, double>> speed_dial_from_json(const json&);
+// The dial setting nearest `rpm` (nullptr when the machine sets its speed itself).
+const std::pair<double, double>* nearest_speed_dial(const Machine&, double rpm);
 
 }  // namespace cam
 }  // namespace chudware

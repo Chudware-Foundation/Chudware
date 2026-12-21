@@ -1258,8 +1258,10 @@ def test_cam_add_setup_carries_rotary_kinematics(monkeypatch):
         params = dict(params or {})
         if method == "material_cam_id":
             return {"result": "aluminum"}
-        if method == "cam_machines":
-            return profile
+        if method == "cam_library_get":
+            rec = next(m for m in profile["machines"] if m["id"] == params["id"])
+            return {"machine": {"kind": rec["kind"], "kinematics": rec["kinematics"]},
+                    "post_dialect": rec["post_dialect"], "verified": False}
         if method == "cam_apply_ops":
             setup = dict(params["ops"][0]["setup"])
             sent.append(setup)
