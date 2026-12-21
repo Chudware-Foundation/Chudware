@@ -2551,7 +2551,11 @@ def cad_guide_text(topic: str = "") -> str:
               steps or recessed holes. Each image has its own scale. Through holes
               may show another surface behind them. This samples the visible mesh.
             * render_part(section={"plane":"right","offset":12}) shows internals.
-              The cut is hatched and the removed side ghosted. Use inspect_section
+              Add depth="color" to compare pocket floors behind the cut. The right
+              panel measures perpendicular distance from the section plane in mm.
+              Gray hatching is cut material at zero. Black means no retained surface
+              on that ray. Look straight into the cut to reduce occlusion.
+              The left view ghosts removed geometry. Use inspect_section
               for section measurements. Use wall_thickness for thickness.
             * render_sketch shows the profile. check_sketch checks constraints.
 

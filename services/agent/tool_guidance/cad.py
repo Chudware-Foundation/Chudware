@@ -830,6 +830,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Start with plain iso. Count with view='top', add depth='color' for steps. "
             "Use render_part(component_colors=true) for assembly or solid body IDs, section= for interiors, "
+            "combine section and depth='color' for floors behind a cut, "
             "target= for a close-up or view='grid' for four angles. Verify dimensions."
         ),
     },
