@@ -33,6 +33,13 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "^Ninja" AND NOT DEFINED CMAKE_JOB_POOL_LINK
   set_property(GLOBAL PROPERTY JOB_POOLS "${_chudware_link_pools}")
 endif()
 
+# LTCG code generation runs on 4 threads by default, so the engine link, which no
+# pool can split, leaves most of a release runner's cores idle. 8 is the most the
+# linker takes; it changes only the thread count, not the generated code.
+if(MSVC)
+  add_link_options(/CGTHREADS:8)
+endif()
+
 # Run an engine-sized link one at a time when the pools above are in use.
 function(chudware_msvc_lto_large_link)
   get_property(_pools GLOBAL PROPERTY JOB_POOLS)
