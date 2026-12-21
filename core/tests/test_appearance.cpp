@@ -550,6 +550,48 @@ TEST_CASE("set_appearance: out-of-range components are clamped, missing id is re
     CHECK(threw);
 }
 
+TEST_CASE("rendering rigid instances shares local triangles and keeps placements independent") {
+    using namespace chudware::doc;
+    const std::string part = make_box_doc();
+    AppearanceFiles files(part);
+    const auto source = files.dir / "rigid.step+";
+    doc_save(part, source.string());
+    const std::string assembly = doc_new("assembly", "Turned").at("doc_id");
+    const json at = {0.6, -0.8, 0, 57, 0.8, 0.6, 0, -42, 0, 0, 1, 8, 0, 0, 0, 1};
+    doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", source.string()}}}, {"fixed", true}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", source.string()}}},
+         {"transform", at}, {"fixed", true}},
+    }), false);
+    const auto before = doc_tessellate_bodies(assembly);
+    REQUIRE(before.size() == 2);
+    const auto& base = before[0];
+    const auto& turned = before[1];
+    REQUIRE_FALSE(base.idx.empty());
+    CHECK(base.idx.data() == turned.idx.data());
+    REQUIRE(base.pos.size() == turned.pos.size());
+    REQUIRE(base.nrm.size() == turned.nrm.size());
+    for (std::size_t i = 0; i + 2 < base.pos.size(); i += 3) {
+        CHECK(turned.pos[i] == doctest::Approx(0.6 * base.pos[i] - 0.8 * base.pos[i + 1] + 57));
+        CHECK(turned.pos[i + 1] == doctest::Approx(0.8 * base.pos[i] + 0.6 * base.pos[i + 1] - 42));
+        CHECK(turned.pos[i + 2] == doctest::Approx(base.pos[i + 2] + 8));
+    }
+    for (std::size_t i = 0; i + 2 < base.nrm.size(); i += 3) {
+        CHECK(turned.nrm[i] == doctest::Approx(0.6 * base.nrm[i] - 0.8 * base.nrm[i + 1]));
+        CHECK(turned.nrm[i + 1] == doctest::Approx(0.8 * base.nrm[i] + 0.6 * base.nrm[i + 1]));
+        CHECK(turned.nrm[i + 2] == doctest::Approx(base.nrm[i + 2]));
+    }
+    const auto picture = files.dir / "single.png";
+    const auto view = json{{"dir", {1, 1, 1}}, {"body_ids", {2}}};
+    REQUIRE(doc_render_view(assembly, picture.string(), view).value("ok", false));
+    const auto after = doc_tessellate_bodies(assembly);
+    REQUIRE(after.size() == 2);
+    CHECK(after[1].pos.vec() == turned.pos.vec());
+    CHECK(after[0].pos.vec() == base.pos.vec());
+    CHECK(after[0].idx.data() == base.idx.data());
+    doc_close(assembly);
+}
+
 TEST_CASE("assembly appearance: unstyled repeated components match the standalone part") {
     using namespace chudware::doc;
     const std::string part = make_box_doc();
