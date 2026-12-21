@@ -14,7 +14,7 @@ judgment. What IS checkable is that the artifacts a row names actually exist:
   * compiler — a key of ``FEATURE_TYPES`` (core/doc/validate.cpp) that the compiler really
                dispatches (a ``type``/``ftype`` comparison literal in core/doc/document.cpp or
                core/doc/assembly.cpp), or an apply-time macro (``expand_<type>(`` in
-               core/doc/session.cpp). Registry-only types (validated but never dispatched) are
+               core/doc/session_ops.cpp). Registry-only types (validated but never dispatched) are
                reported separately and are NOT compiler evidence.
   * op       — a document op kind in ``kDocOpKinds`` (core/doc/op_registry.cpp) or an ECAD op
                kind in ``kEcadOpKinds`` (core/ecad/op_registry.cpp).
@@ -67,7 +67,7 @@ SPEC = os.path.join(REPO, "docs", "SW_PARITY_SPEC.md")
 VALIDATE = os.path.join(REPO, "core", "doc", "validate.cpp")
 DOCUMENT = os.path.join(REPO, "core", "doc", "document.cpp")
 ASSEMBLY = os.path.join(REPO, "core", "doc", "assembly.cpp")
-SESSION = os.path.join(REPO, "core", "doc", "session.cpp")
+SESSION = os.path.join(REPO, "core", "doc", "session_ops.cpp")
 DOC_OPS = os.path.join(REPO, "core", "doc", "op_registry.cpp")
 ECAD_OPS = os.path.join(REPO, "core", "ecad", "op_registry.cpp")
 LIBCHUDWARE = os.path.join(REPO, "core", "api", "libchudware.cpp")
@@ -141,7 +141,7 @@ def harvest_feature_types() -> tuple[set[str], set[str], set[str]]:
     """(compiled, macros, registry_only) feature types.
 
     compiled      — FEATURE_TYPES keys with a dispatch literal in document.cpp / assembly.cpp.
-    macros        — FEATURE_TYPES keys expanded at apply time by ``expand_<type>(`` in session.cpp
+    macros        — FEATURE_TYPES keys expanded at apply time by ``expand_<type>(`` in session_ops.cpp
                     (they never reach the compiler as themselves).
     registry_only — validated keys with neither: accepted by validation, backed by no handler.
     """

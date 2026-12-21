@@ -18,10 +18,10 @@ include(cmake/Ccache.cmake)
 include(cmake/CompilePools.cmake)
 # Large native sources measured at roughly 1-3 GiB per compiler on GCC -O3.
 chudware_limit_heavy_compiles(
-  doc/session.cpp doc/document.cpp api/libchudware.cpp
+  doc/session_io.cpp doc/document.cpp api/libchudware.cpp
   solver/nsolve.cpp mate/mate.cpp sketch/sketch.cpp
   sim/fea_static.cpp sim/fea_modal.cpp sim/fea_run.cpp
-  tests/test_document.cpp tests/test_topopt_model.cpp)
+  tests/test_topopt_model.cpp)
 include(cmake/EmbedFirmwareBuses.cmake)
 
 # The new pure-C++ engine (libchudware). Wave 1 = the constraint solver core; later
@@ -44,11 +44,33 @@ endif()
 # SHARED library on ELF platforms (Linux/macOS): GCC/Clang reject non-PIC .o in a .so
 # ("recompile with -fPIC"). No-op on MSVC (DLLs are inherently relocatable).
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+set(CHUDWARE_SESSION_SOURCES
+  doc/session.cpp
+  doc/session_assembly.cpp
+  doc/session_evaluate.cpp
+  doc/session_io.cpp
+  doc/session_motion.cpp
+  doc/session_ops.cpp
+  doc/session_query.cpp
+  doc/session_rebuild.cpp
+  doc/session_render.cpp
+  doc/session_sketch.cpp
+  doc/session_sketch_ops.cpp)
+set(CHUDWARE_DOCUMENT_TEST_SOURCES
+  tests/test_document.cpp
+  tests/test_document_features.cpp
+  tests/test_document_history.cpp
+  tests/test_document_modeling.cpp
+  tests/test_document_operations.cpp
+  tests/test_document_references.cpp
+  tests/test_document_sketch.cpp)
 if(MSVC)
   add_compile_options(/utf-8 /MP)
   # JSON-heavy document persistence (and its doctest suite, once LTO's /GL no longer
   # defers codegen) exceeds the normal COFF section count.
-  set_source_files_properties(doc/session.cpp tests/test_document.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+  set_source_files_properties(${CHUDWARE_SESSION_SOURCES} ${CHUDWARE_DOCUMENT_TEST_SOURCES}
+    PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -1680,7 +1702,7 @@ if(CHUDWARE_WITH_OCCT)
 
   # MSVC /LTCG spends over an hour linking the same document kernel into these
   # small executables. Share that link in optimized Windows builds. CTest still
-  # starts each source in a fresh process with its own labels and environment.
+  # starts each suite in a fresh process with its own labels and environment.
   function(chudware_doc_test name)
     set(target test_${name})
     if(MSVC AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
@@ -1698,7 +1720,12 @@ if(CHUDWARE_WITH_OCCT)
         target_sources(${target} PRIVATE tests/doc_test_unbuffered.cpp)
       endif()
     endif()
-    target_sources(${target} PRIVATE tests/test_${name}.cpp)
+    if(name STREQUAL "document")
+      set(sources ${CHUDWARE_DOCUMENT_TEST_SOURCES})
+    else()
+      set(sources tests/test_${name}.cpp)
+    endif()
+    target_sources(${target} PRIVATE ${sources})
     if(ARGN)
       target_link_libraries(${target} PRIVATE ${ARGN})
     endif()
@@ -1706,7 +1733,10 @@ if(CHUDWARE_WITH_OCCT)
       # Preserve direct builds and the tests-<suite> dependencies.
       add_custom_target(test_${name})
       add_dependencies(test_${name} ${target})
-      add_test(NAME ${name} COMMAND ${target} "--source-file=*test_${name}.cpp" --no-colors --duration=true)
+      # A comma-separated set of exact filenames selects all parts of this suite.
+      list(TRANSFORM sources REPLACE "^tests/" "*")
+      list(JOIN sources "," source_filter)
+      add_test(NAME ${name} COMMAND ${target} "--source-file=${source_filter}" --no-colors --duration=true)
       # A renamed file must not silently turn into a passing empty test.
       set_tests_properties(${name} PROPERTIES FAIL_REGULAR_EXPRESSION "test cases: +0 +[|]")
     else()
@@ -1743,12 +1773,17 @@ if(CHUDWARE_WITH_OCCT)
   # chudware_sketch (solve_sketch), and chudware_util (the expr evaluator for expr dims).
   add_library(chudware_doc STATIC
     doc/document.cpp
+    doc/document_dress.cpp
+    doc/document_geometry.cpp
+    doc/document_repair.cpp
+    doc/document_sheet.cpp
+    doc/document_solids.cpp
     doc/scad.cpp
     doc/scad_projection.cpp
     util/scad_process.cpp
     doc/selectors.cpp
     doc/picks.cpp
-    doc/session.cpp
+    ${CHUDWARE_SESSION_SOURCES}
     doc/motion_dynamics.cpp
     doc/recon.cpp
     doc/assembly.cpp
@@ -1954,7 +1989,7 @@ if(CHUDWARE_WITH_OCCT)
   chudware_doc_test(sketch3d_doc)
   set_tests_properties(sketch3d_doc PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
-  # --- Sketch-on-face DISPLAY fix (doc/session.cpp resolve_sketch_plane) -------
+  # --- Sketch-on-face DISPLAY fix (doc/session_sketch.cpp resolve_sketch_plane) -------
   # A sketch whose refs.plane is a kind=="face" selector must ENTER on that face:
   # doc_sketch_enter's plane_frame origin at the face offset, not SketchPlane::top()
   # (origin 0,0,0 — the reported display bug). Builds a box (rect sketch + extrude H)
@@ -1979,7 +2014,7 @@ if(CHUDWARE_WITH_OCCT)
   # --- Convert Entities / external sketch references ---------------------------
   # Kernel: project_edges_to_plane (recon.cpp) — orthographic GeomProjLib projection then
   # classify (oblique circle -> ellipse, in-plane circle -> circle, perpendicular edge ->
-  # point). Op: sketch_convert (session.cpp) — the op both GUIs emit; was contracted in
+  # point). Op: sketch_convert (session_sketch_ops.cpp) — the op both GUIs emit; was contracted in
   # doc_ops.md C53 but unimplemented (every Convert Entities click failed 'unsupported').
   chudware_doc_test(sketch_convert)
   set_tests_properties(sketch_convert PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
@@ -1993,7 +2028,7 @@ if(CHUDWARE_WITH_OCCT)
 
   # --- 6-axis session regressions (2026-10-10): fix on a solved profile, centroid-only
   # region selectors, refused inert extrude params (sketch.cpp adopt_solved_coordinates /
-  # nonconvergence_reason, validate.cpp unknown_feature_params, session.cpp op path).
+  # nonconvergence_reason, validate.cpp unknown_feature_params, session_ops.cpp op path).
   chudware_doc_test(sixaxis_regressions)
   set_tests_properties(sixaxis_regressions PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2083,7 +2118,7 @@ if(CHUDWARE_WITH_OCCT)
   set_tests_properties(drawing_provenance PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A3: pattern feature compilers — linear_pattern / circular_pattern ------
-  # core/doc/document.cpp's pattern branches REPLICATE a referenced seed solid with
+  # core/doc/document_dress.cpp's pattern branches REPLICATE a referenced seed solid with
   # rigid transforms (geom/transform.cpp: translate_copy / rotate_copy) and FUSE the
   # copies into one body (the geometry-pattern strategy ported from the retired Python
   # engine, in the simplified id-ref model). The test round-trips a linear + a circular
@@ -2095,7 +2130,7 @@ if(CHUDWARE_WITH_OCCT)
   set_tests_properties(pattern PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A4: mirror feature compiler — reflect a body about a plane ------------
-  # core/doc/document.cpp's mirror branch reflects a referenced seed solid across a
+  # core/doc/document_dress.cpp's mirror branch reflects a referenced seed solid across a
   # plane (a FACE SELECTOR or an explicit plane_point/normal) via a mirror gp_Trsf
   # (geom/transform.cpp: mirror_copy) and either FUSES the reflection into the body
   # (merge:true, default) or keeps it as a separate body (merge:false). The test
@@ -2154,7 +2189,7 @@ if(CHUDWARE_WITH_OCCT)
   set_tests_properties(render_diff PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A5: hole feature compiler — drill simple/cbore/csink bores into a body ---
-  # core/doc/document.cpp's hole branch drills hole(s) at position(s) on a FACE-
+  # core/doc/document_dress.cpp's hole branch drills hole(s) at position(s) on a FACE-
   # SELECTOR-resolved planar face, building a cylinder/cbore/csink tool per position
   # (geom/hole.cpp: make_hole_tool), unioning them, and cutting the union from the
   # body — the SolidWorks Hole Wizard multi-position behaviour, simplified (no thread
