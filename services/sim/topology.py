@@ -1545,6 +1545,22 @@ def verify_artifacts(artifacts: Any, run_dir: Path, overlay: Any = None) -> tupl
     return out, notes
 
 
+def add_project_paths(artifacts: dict, project_root: Any) -> dict:
+    """Give each artifact inside the project its ``project_path`` ('/'-separated, relative
+    to the project folder), so the run's files are found after the project moves or opens
+    on another OS (contracts/doc_ops.md §45). ``path`` stays this machine's absolute path."""
+    if not project_root:
+        return artifacts
+    root = os.path.realpath(os.fspath(project_root))
+    for entry in artifacts.values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            continue
+        if contained(entry["path"], root):
+            rel = os.path.relpath(os.path.realpath(entry["path"]), root)
+            entry["project_path"] = rel.replace(os.sep, "/")
+    return artifacts
+
+
 def surface_artifact(artifacts: dict, *, intact: bool = True) -> Optional[tuple[str, dict]]:
     """Print surface first, raw surface second, then other supported surface formats."""
     keys = dict.fromkeys(("surface_print_stl", "surface_stl", *artifacts))
