@@ -1,5 +1,7 @@
 // Chudware 'S' shortcut bar (C25).
 #include "shortcut_bar.h"
+#include "metrics.h"
+#include <algorithm>
 
 #include "imgui.h"
 #include "icons.h"
@@ -30,7 +32,9 @@ static const SCmd kSketchCmds[] = {
     { "sk_circle",      "circle",      "Circle"       },
     { "sk_rect_corner", "rect_corner", "Rectangle"    },
     { "sk_arc_3pt",     "arc_3pt",     "3-Pt Arc"     },
-    { "smart_dim",      "smart_dim",   "Smart Dim."   },
+    { "smart_dim",      "smart_dim",   "Smart Dimension" },
+    { "sk_trim",        "trim",        "Trim Entities" },
+    { "sk_relations",   "relations",   "Add Relations" },
     { "sketch_exit",    "ok_check",    "Exit Sketch"  },
 };
 
@@ -64,11 +68,12 @@ static const SCmd* shortcutCommands(ShortcutContext context, int& count) {
 static constexpr float kSBarBtn = 36.0f;   // square button hit size
 static constexpr float kSBarPad = 6.0f;    // pill inset + inter-button gap
 
-static void shortcutBarSize(int nCmds, float& barW, float& barH) {
+static void shortcutBarSize(int nCmds, int columns, float& barW, float& barH) {
     const float s = ui::uiScale;
     const float btnSz = kSBarBtn * s, pad = kSBarPad * s;
-    barW = (float)nCmds * btnSz + (float)(nCmds - 1) * pad + pad * 2.0f;
-    barH = btnSz + pad * 2.0f;
+    const int rows = (nCmds + columns - 1) / columns;
+    barW = columns * (btnSz + pad) + pad;
+    barH = rows * (btnSz + pad) + pad;
 }
 
 // ---- update ------------------------------------------------------------------
@@ -81,16 +86,22 @@ void ShortcutBar::update(AppState& st, bool imgHovered, ShortcutContext context,
         if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { dismiss(); return; }
     }
 
+    int count = 0;
+    shortcutCommands(context, count);
+    const float room = vr1.x - vr0.x - metrics::px(kSBarPad);
+    m_columns = std::clamp(int(room / metrics::px(kSBarBtn + kSBarPad)), 1, count);
+    float width, height;
+    shortcutBarSize(count, m_columns, width, height);
+    if (m_visible) {
+        m_pos.x = std::clamp(m_pos.x, vr0.x, std::max(vr0.x, vr1.x - width));
+        m_pos.y = std::clamp(m_pos.y, vr0.y, std::max(vr0.y, vr1.y - height));
+    }
     // The bar has its own child hit window above the viewport input surface.
     // Treat that child as part of the viewport for the S toggle too.
     bool barHovered = false;
     if (m_visible && !imgHovered) {
-        int nCmds = 0;
-        shortcutCommands(context, nCmds);
-        float barW, barH;
-        shortcutBarSize(nCmds, barW, barH);
-        barHovered = io.MousePos.x >= m_pos.x && io.MousePos.x < m_pos.x + barW &&
-                     io.MousePos.y >= m_pos.y && io.MousePos.y < m_pos.y + barH &&
+        barHovered = io.MousePos.x >= m_pos.x && io.MousePos.x < m_pos.x + width &&
+                     io.MousePos.y >= m_pos.y && io.MousePos.y < m_pos.y + height &&
                      ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
     }
     // Toggle on a bare 'S' — only when the viewport or its bar is hovered and no text widget owns
@@ -104,20 +115,9 @@ void ShortcutBar::update(AppState& st, bool imgHovered, ShortcutContext context,
         }
         m_visible = true;
 
-        const float s     = ui::uiScale;
-        int nCmds = 0;
-        shortcutCommands(context, nCmds);
-        float barW, barH;
-        shortcutBarSize(nCmds, barW, barH);
-
-        // Place top-left at mouse; clamp so bar stays inside the viewport.
-        float px = io.MousePos.x - barW * 0.5f;
-        float py = io.MousePos.y - barH - 4.0f * s;
-        if (px < vr0.x)          px = vr0.x;
-        if (px + barW > vr1.x)   px = vr1.x - barW;
-        if (py < vr0.y)          py = vr0.y;
-        if (py + barH > vr1.y)   py = vr1.y - barH;
-        m_pos = ImVec2(px, py);
+        m_pos.x = std::clamp(io.MousePos.x - width * 0.5f, vr0.x, std::max(vr0.x, vr1.x - width));
+        m_pos.y = std::clamp(io.MousePos.y - height - metrics::U(1), vr0.y,
+                             std::max(vr0.y, vr1.y - height));
     }
 }
 
@@ -133,7 +133,7 @@ void ShortcutBar::draw(AppState& st, ShortcutContext context) {
     const float btnSz = kSBarBtn * s;
     const float pad   = kSBarPad * s;
     float barW, barH;
-    shortcutBarSize(nCmds, barW, barH);
+    shortcutBarSize(nCmds, m_columns, barW, barH);
 
     ImVec2 p0 = m_pos;
     ImVec2 p1 = ImVec2(p0.x + barW, p0.y + barH);
@@ -159,8 +159,8 @@ void ShortcutBar::draw(AppState& st, ShortcutContext context) {
                               ImGuiWindowFlags_NoScrollWithMouse)) {
         ImGui::PushID("##sbar");
         for (int i = 0; i < nCmds; ++i) {
-            float bx = p0.x + pad + (float)i * (btnSz + pad);
-            float by = p0.y + pad;
+            float bx = p0.x + pad + (i % m_columns) * (btnSz + pad);
+            float by = p0.y + pad + (i / m_columns) * (btnSz + pad);
             ImGui::SetCursorScreenPos(ImVec2(bx, by));
             ImGui::PushID(i);
             const CommandAvailability availability = ribbonCommandAvailability(cmds[i].id);
@@ -172,7 +172,7 @@ void ShortcutBar::draw(AppState& st, ShortcutContext context) {
                 dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + btnSz, by + btnSz),
                                   ui::Palette::toU32(pal.accentSoft), 4.0f * s);
             }
-            if (hov || ImGui::IsItemFocused() || (clicked && !enabled)) {
+            if (hov || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused()) || (clicked && !enabled)) {
                 if (enabled) ImGui::SetTooltip("%s", cmds[i].tip);
                 else ImGui::SetTooltip("%s\n%s", cmds[i].tip,
                                        availability.reason ? availability.reason
@@ -182,7 +182,12 @@ void ShortcutBar::draw(AppState& st, ShortcutContext context) {
             // icons keep their pre-colored pixels (white tint = identity, no halo).
             const float iz = 22.0f * s;
             const ImVec2 ic(bx + btnSz * 0.5f, by + btnSz * 0.5f);
-            if (ui::hasIconSdf(cmds[i].icon))
+            const ImU32 ink = enabled ? ImGui::ColorConvertFloat4ToU32(surf.textPrimary)
+                                      : ui::Palette::toU32(pal.textDisabled);
+            if (ui::drawSketchToolIcon(dl, cmds[i].icon, ic, iz, ink,
+                    enabled ? ui::Palette::toU32(pal.accent) : ink)) {
+                // Shared ribbon line art.
+            } else if (ui::hasIconSdf(cmds[i].icon))
                 ui::drawIconGlass(dl, cmds[i].icon, ic, iz,
                                   enabled ? ImGui::ColorConvertFloat4ToU32(surf.textPrimary)
                                           : ui::Palette::toU32(pal.textDisabled),

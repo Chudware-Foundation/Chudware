@@ -717,7 +717,7 @@ private:
     std::string relModelInputScratch_;
     void beginRelations(AppState& st);
     void refreshRelationModelRefs(AppState& st);
-    void drawAddRelations(AppState& st, bool& escHandled);
+    void drawAddRelations(AppState& st, bool& escHandled, ImVec2 lo, ImVec2 hi);
     // One Add Relation reference (sketch handle, virtual axis/origin, or "$0#n" projected model
     // entity with source >= 0) and one relation the rule set offers for a target list. The same
     // rules feed the Add Relation popup and the Sketch-ribbon relations strip.
@@ -734,6 +734,8 @@ private:
                                              int source);
     void addRelationTargets(const std::vector<std::string>& handles,
                             std::vector<RelationTarget>& out) const;
+    std::vector<RelationOffer> availableRelations(const std::vector<RelationTarget>& targets,
+                                                   bool hasModelRefs) const;
     static std::vector<RelationOffer> relationOffers(const std::vector<RelationTarget>& targets,
                                                      bool hasModelRefs);
     // Sketch-ribbon relations strip: apply last frame's clicks, then publish the existing and

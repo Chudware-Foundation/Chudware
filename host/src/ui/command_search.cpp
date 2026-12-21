@@ -205,7 +205,7 @@ void drawCommandSearch(AppState& st) {
                 const float  avail = ImGui::GetContentRegionAvail().x;
                 const bool   hit   = ImGui::Selectable("##row", false, 0,
                                                         ImVec2(avail, rowH));
-                const bool explain = (ImGui::IsItemHovered() || ImGui::IsItemFocused()) &&
+                const bool explain = (ImGui::IsItemHovered() || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused())) &&
                                      !availability.enabled;
                 if (explain)
                     ImGui::SetTooltip("%s", availability.reason ? availability.reason

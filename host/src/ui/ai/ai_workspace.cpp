@@ -1,7 +1,4 @@
-// AI workspace: main conversation plus a project-scoped utility column.
-// Current Run owns the execution trace, sub-agent roster, and single docked inspector;
-// Sub-agents (view 6) is the project-wide sub-agent hub; Plan, Activity, Sessions, Insights and
-// Options occupy the other nav compartments.
+// Conversation and project overview. Keep the detailed run trace on demand.
 #include "ai_workspace.h"
 
 #include <algorithm>
@@ -35,6 +32,7 @@ namespace {
 
 struct AiWsState {
     int view = -1;  // -1 = not yet restored from ai_prefs (agent.ui_ai_view) on first draw.
+    std::string traceSession;
     int compactPane = 0;  // Ephemeral: 0 = Chat, 1 = Workspace; never stored in ai_prefs.
     // Follow live runs: the last run id seen per session. A session is seeded silently on first
     // sight, so switching sessions (whose saved trace carries an old run id) never moves the
@@ -45,6 +43,7 @@ struct AiWsState {
 static AiWsState s_ai;
 
 static void setView(int v) {
+    s_ai.traceSession.clear();
     if (s_ai.view == v) return;
     s_ai.view = v;
     setAiWorkspaceView(v);
@@ -77,26 +76,6 @@ static void sectionHeader(const char* label) {
                            /*first=*/true);
 }
 
-static void emptyState(const char* icon, const char* msg, const char* sub = nullptr) {
-    const CozyDensity density;
-    // These views are full-height columns; a state at the top of one reads as a stray label
-    // rather than the pane's answer. The vertical push is this workspace's own decision.
-    ImGui::Dummy(ImVec2(0, ImGui::GetContentRegionAvail().y * 0.35f));
-    ui::kit::emptyState(icon, msg, sub);
-}
-
-// ---- right-panel vertical nav ----------------------------------------------------
-static bool navRow(int id, const char* label, bool active, int badge = 0) {
-    ImGui::PushID(id);
-    kit::RowStyle style;
-    style.selected = active;
-    const std::string count = badge > 0 ? kit::fmtCount(badge) : std::string();
-    style.meta = count.empty() ? nullptr : count.c_str();
-    const bool hit = kit::row("##navrow", label, style);
-    ImGui::PopID();
-    return hit;
-}
-
 static void drawProjectChip(AppState& st) {
     const std::string projectDir = convProjectDir(st);
     const std::filesystem::path project(projectDir);
@@ -111,51 +90,122 @@ static void drawProjectChip(AppState& st) {
               false, projectDir.empty() ? nullptr : projectDir.c_str());
 }
 
-static void drawNavColumn(AppState& st, float navW) {
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-                        ImVec2(ui::metrics::cpMenuGutter(), ui::metrics::px(8.0f)));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("##ai_ws_nav", ImVec2(navW, 0),
-                      ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-
-    // Liquid-glass slab behind the nav (same recipe as the chat column).
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 w0 = ImGui::GetWindowPos();
-    const ImRect wRect(w0, ImVec2(w0.x + ImGui::GetWindowSize().x,
-                                  w0.y + ImGui::GetWindowSize().y));
-    const AdaptiveSurface& surf =
-        adaptivePanel(panelId("ai_ws_nav_glass"), wRect, GlassGroup::Global);
-    glassPanel(dl, wRect, GlassLevel::Thin, rowRoundDp(), surf);
-
-    kit::sectionHeader("Active project", nullptr, nullptr, -1, true);
-    drawProjectChip(st);
-    kit::gapSection();
-
-    const int live = currentRunLiveCount();
-
-    if (navRow(0, "Current Run", s_ai.view == 0, live)) setView(0);
-    if (navRow(6, "Sub-agents",  s_ai.view == 6, subagentHubLiveCount())) setView(6);
-    if (navRow(1, "Plan",        s_ai.view == 1))       setView(1);
-    if (navRow(2, "Activity",    s_ai.view == 2))       setView(2);
-    if (navRow(3, "Sessions",    s_ai.view == 3))       setView(3);
-    if (navRow(4, "Insights",    s_ai.view == 4))       setView(4);
-
-    // Hairline + the utility section.
-    ImGui::Dummy(ImVec2(0, ui::metrics::cpMenuSectionGap()));
-    {
-        const ImVec2 c = ImGui::GetCursorScreenPos();
-        dl->AddLine(ImVec2(c.x + ui::metrics::cpMenuRowGap(), c.y),
-                    ImVec2(c.x + navW - ui::metrics::cpMenuGutter() * 2.0f, c.y),
-                    ui::Palette::toU32(palette.glassBorder), ui::metrics::stroke(1.0f));
+// Preserve the saved page ids and keep the four frequent destinations in sight.
+static void drawWorkspaceTabs() {
+    static const char* const views[] = {
+        "Overview", "Plan", "Files", "Sessions", "Usage", "Settings", "Agents"
+    };
+    const float more = ImGui::CalcTextSize("More").x + metrics::U(8);
+    const float width = ImGui::GetContentRegionAvail().x;
+    int page = s_ai.view;
+    if (width < metrics::px(416) || page >= 4) {
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::Combo("##workspace_view", &page, views, IM_ARRAYSIZE(views))) setView(page);
+    } else {
+        if (kit::segmented("##workspace_tabs", views, 4, &page,
+                           width - more - ImGui::GetStyle().ItemSpacing.x)) setView(page);
+        ImGui::SameLine();
+        if (kit::secondaryButton("More", true, nullptr, ImVec2(more, 0)))
+            ImGui::OpenPopup("##more_views");
+        if (ImGui::BeginPopup("##more_views")) {
+            for (int i : {6, 4, 5})
+                if (ImGui::MenuItem(views[i], nullptr, s_ai.view == i)) setView(i);
+            ImGui::EndPopup();
+        }
     }
-    ImGui::Dummy(ImVec2(0, ui::metrics::cpMenuHeadGap()));
+    kit::gapRow();
+}
 
-    if (navRow(5, "Options", s_ai.view == 5)) setView(5);
+static void drawOverview(AppState& st, bool busy) {
+    const std::string id = st.activeConvId();
+    const auto summary = agentDagSummary(id);
+    if (!summary.empty && !id.empty() && s_ai.traceSession == id) {
+        if (kit::secondaryButton("Back to overview")) s_ai.traceSession.clear();
+        drawCurrentRunView(st);
+        return;
+    }
+    s_ai.traceSession.clear();
+    if (kit::cardBegin("##work", "This session", "ai_panel")) {
+        const ChatMsg* latest = st.chat.empty() ? nullptr : &st.chat.back();
+        const bool failed = latest && !latest->fromUser && latest->errKind != ERR_NONE;
+        if (busy) kit::spinner(st.livePhase.empty() ? "Working" : st.livePhase.c_str());
+        else if (failed) kit::inlineStatus("Needs attention", kit::Tone::Warn);
+        else if (!st.workerStarted) kit::inlineStatus("Connecting", kit::Tone::Neutral);
+        else kit::chip(latest ? "Idle" : "Ready", kit::Tone::Ok);
+        if (failed && !latest->errorHuman.empty()) ImGui::TextWrapped("%s", latest->errorHuman.c_str());
+        if (st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size())
+            kit::keyValueRow("Active document", st.docTabs[st.activeTab].title.c_str());
+        const auto request = std::find_if(st.chat.rbegin(), st.chat.rend(),
+                                         [](const ChatMsg& m) { return m.fromUser; });
+        if (request != st.chat.rend()) {
+            const auto text = kit::elide(request->text.substr(0, request->text.find('\n')).c_str(),
+                                         ImGui::GetContentRegionAvail().x);
+            ImGui::TextUnformatted(text.c_str());
+            kit::itemTooltip(request->text.c_str());
+        }
+        if (!summary.empty) {
+            std::vector<AgentTraceStep> steps;
+            agentTraceRecentSteps(st, id, "main", 3, steps);
+            for (const auto& step : steps) {
+                if (step.kind == "Thinking" || step.title.empty()) continue;
+                kit::keyValueRow(step.kind.c_str(), step.title.c_str());
+            }
+            if (kit::secondaryButton("View run details")) s_ai.traceSession = id;
+        }
+        const int live = subagentHubLiveCount();
+        if (live > 0) {
+            const std::string label = "Running agents (" + std::to_string(live) + ")";
+            if (kit::secondaryButton(label.c_str())) setView(6);
+        }
+    }
+    kit::cardEnd();
 
-    drawWindowPillScrollbarV(surf);
-    ImGui::EndChild();
+    const auto plan = std::find_if(st.chat.rbegin(), st.chat.rend(),
+                                   [](const ChatMsg& m) { return m.planState.present; });
+    if (plan != st.chat.rend() && !plan->planState.items.empty()) {
+        const auto& tasks = plan->planState.items;
+        int done = 0;
+        const PlanItem* next = nullptr;
+        for (const auto& item : tasks) {
+            if (item.status == "done" || item.status == "pass") ++done;
+            else if (!next || item.status == "running") next = &item;
+        }
+        const std::string progress = std::to_string(done) + " of " + std::to_string(tasks.size());
+        kit::RowStyle row;
+        row.icon = "plan_board";
+        row.meta = progress.c_str();
+        row.secondary = next ? next->title.c_str() : "Complete";
+        if (kit::row("##plan", "Plan", row)) setView(1);
+    }
+
+    kit::gapSection();
+    sectionHeader("Recent sessions");
+    const auto project = convProjectKey(convProjectDir(st));
+    std::vector<int> recent;
+    for (int i = 0; i < (int)st.conversations.size(); ++i) {
+        const auto& c = st.conversations[i];
+        if (i != st.activeConv && !c.archived && !c.msgs.empty() && convProjectKey(c) == project)
+            recent.push_back(i);
+    }
+    const size_t shown = std::min<size_t>(recent.size(), 5);
+    std::partial_sort(recent.begin(), recent.begin() + shown, recent.end(), [&](int a, int b) {
+        return st.conversations[a].msgs.back().ts > st.conversations[b].msgs.back().ts;
+    });
+    for (size_t i = 0; i < shown; ++i) {
+        const auto& c = st.conversations[recent[i]];
+        const auto age = st.convRunning(c.id) ? std::string("Running") : kit::fmtAgo(c.msgs.back().ts);
+        kit::RowStyle row;
+        row.meta = age.c_str();
+        row.icon = "ai_panel";
+        row.tooltip = c.title.c_str();
+        if (kit::row(c.id.c_str(), c.title.c_str(), row)) {
+            switchConversation(st, recent[i]);
+            s_ai.compactPane = 0;
+            return;
+        }
+    }
+    if (!shown) kit::dimText("No other sessions in this project.");
+    if (kit::secondaryButton("Browse sessions")) setView(3);
 }
 
 // ---- center: expanded chat --------------------------------------------------------
@@ -338,7 +388,7 @@ static void drawViewPane(AppState& st, bool busy) {
 
     switch (s_ai.view) {
         case 0:
-            drawCurrentRunView(st);
+            drawOverview(st, busy);
             break;
         case 1:  // Plan: the active session's editable checklist + document checkpoints.
             drawPlanBoardView(st);
@@ -404,16 +454,16 @@ void drawAiWorkspace(AppState& st) {
     // chat keeps its minimum width.
     const float totalW  = ImGui::GetContentRegionAvail().x;
     const float gap     = 10.0f * S;
-    const float navW    = 168.0f * S;
     const float chatMin = 360.0f * S;
     const float viewMin = 300.0f * S;
     const bool hubView  = s_ai.view == 6;
-    const bool compact = totalW < chatMin + navW + gap * 2.0f + viewMin;
-    const float chatShare = hubView ? 0.34f : 0.44f;
-    const float chatCap   = (hubView ? 640.0f : 780.0f) * S;
+    const bool compact = totalW < chatMin + gap + viewMin;
+    const bool overview = s_ai.view == 0 && s_ai.traceSession.empty();
+    const float chatShare = overview ? 0.60f : (hubView ? 0.34f : 0.44f);
+    const float chatCap   = overview ? totalW : (hubView ? 640.0f : 780.0f) * S;
     const float chatW = compact ? totalW :
         std::min(std::max(chatMin, std::min(totalW * chatShare, chatCap)),
-                 totalW - navW - gap * 2.0f - viewMin);
+                 totalW - gap - viewMin);
 
     if (compact) {
         const CozyDensity density;
@@ -471,24 +521,11 @@ void drawAiWorkspace(AppState& st) {
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::PopStyleVar();
 
-        if (compact) {
-            // Display order keeps Sub-agents beside Current Run; values stay the persisted ids.
-            static const char* const compartments[] = {
-                "Current Run", "Sub-agents", "Plan", "Activity", "Sessions", "Insights", "Options"
-            };
-            static const int compartmentView[] = {0, 6, 1, 2, 3, 4, 5};
-            int pick = 0;
-            for (int i = 0; i < 7; ++i)
-                if (compartmentView[i] == s_ai.view) pick = i;
-            ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::Combo("##ai_ws_compartment", &pick, compartments, 7))
-                setView(compartmentView[pick]);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Choose a workspace compartment.");
+        if (!compact) {
+            drawProjectChip(st);
             kit::gapRow();
-        } else {
-            drawNavColumn(st, navW);
-            ImGui::SameLine(0.0f, gap);
         }
+        drawWorkspaceTabs();
         drawViewPane(st, busy);
 
         ImGui::EndChild();  // ##ai_ws_right

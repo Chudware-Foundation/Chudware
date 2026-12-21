@@ -4,6 +4,7 @@
 // stick-to-bottom autoscroll. Card/timeline bodies live in cards.cpp / activity_timeline.cpp.
 
 #include "copilot_internal.h"
+#include "ui/widgets/ribbon.h"
 #include "agent_text.h"
 #include "agent_overview.h"         // the docked Tasks list the plan card defers its checklist to
 #include "image_lightbox.h"       // attachmentImagePreview / openImageLightbox
@@ -1302,6 +1303,34 @@ void chatLogMessageChanged(const ChatMsg& message) noexcept {
     s_logChanges[serial % s_logChanges.size()] = {&message, message.ts, serial};
 }
 
+// The ordinary chat composer is also the circuit brief. Keep the draft
+// available for edits if the design call fails or the user wants a PCB next.
+static void drawCircuitStart(AppState& st) {
+    if (kit::cardBegin("ecad_design", "Design a circuit with AI", "ai_panel")) {
+        kit::dimText("Describe the circuit in chat below. Generate a schematic or build a "
+                     "board with components, an outline and routed traces.");
+        const auto& request = composerText(st);
+        const auto ai = ribbonCommandAvailability("ecad_ai_design");
+        const bool enabled = !request.empty() && ai.visible && ai.enabled;
+        const char* reason = request.empty() ? "Type a circuit description below." : ai.reason;
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float half = (width - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+        const bool row = half >= ImGui::CalcTextSize("Design with AI").x +
+                                 4.0f * ImGui::GetStyle().FramePadding.x;
+        const ImVec2 size(row ? half : width, 0);
+        if (kit::primaryButton("Design with AI", enabled, reason, size)) {
+            st.ecadAiRequest = request;
+            st.ecadAiGo = true;
+        }
+        if (row) ImGui::SameLine();
+        if (kit::secondaryButton("AI Board", enabled, reason, size)) {
+            st.ecadAiRequest = request;
+            st.ecadAiBoardGo = true;
+        }
+    }
+    kit::cardEnd();
+}
+
 void drawChatLogWindowed(AppState& st) {
     ui::Fonts& fonts = st.fonts;
     const float logW    = ImGui::GetContentRegionAvail().x;
@@ -1309,7 +1338,10 @@ void drawChatLogWindowed(AppState& st) {
     // drawn after the rows, so the windowed rows stop where they begin.
     const size_t shown = pendingSteerTail(st.chat);
     if (shown == 0) {
-        chatDrawEmptyState();
+        if (st.activeWorkspace == AppState::Workspace::Electronics && st.chat.empty())
+            drawCircuitStart(st);
+        else
+            chatDrawEmptyState();
         drawPendingMessageStack(st, logW);
         return;
     }

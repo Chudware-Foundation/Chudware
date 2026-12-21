@@ -365,25 +365,23 @@ void drawPlmQuickChip(AppState& st) {
             ImGui::Separator();
         }
 
-        // quick checkpoint (whole project)
-        ImGui::SetNextItemWidth(240 * S);
-        bool enter = ImGui::InputTextWithHint("##qmsg", "checkpoint note (optional)",
+        ImGui::TextUnformatted("Whole project");
+        ImGui::SetNextItemWidth(220 * S);
+        bool enter = ImGui::InputTextWithHint("##qmsg", "Checkpoint note (optional)",
             q.msg, sizeof(q.msg), ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button,
-            ImVec4(pal.accent[0], pal.accent[1], pal.accent[2], 0.85f));
-        if ((ImGui::Button("Checkpoint") || enter) && !q.busy) doCheckpoint(st);
-        ImGui::PopStyleColor();
+        if ((kit::primaryButton("Save checkpoint", !q.busy) || enter) && !q.busy)
+            doCheckpoint(st);
 
-        // release (only meaningful for an In-work item)
         if (q.haveItem && q.lifecycle != "Released") {
-            if (ImGui::SmallButton(q.showRelease ? "Cancel release" : "Release\xe2\x80\xa6"))
+            ImGui::Separator();
+            if (kit::secondaryButton(q.showRelease ? "Cancel release" : "Release this file..."))
                 q.showRelease = !q.showRelease;
             if (q.showRelease) {
-                ImGui::SetNextItemWidth(240 * S);
-                ImGui::InputTextWithHint("##qrel", "release note", q.relNote, sizeof(q.relNote));
+                ImGui::SetNextItemWidth(220 * S);
+                ImGui::InputTextWithHint("##qrel", "Release note", q.relNote, sizeof(q.relNote));
                 ImGui::SameLine();
-                if (ImGui::Button("Release") && !q.busy) doRelease(st);
+                if (kit::primaryButton("Freeze revision", !q.busy)) doRelease(st);
             }
         }
 

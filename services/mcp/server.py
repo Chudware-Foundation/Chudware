@@ -347,6 +347,8 @@ _LITE_INSTRUCTIONS = (
     "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
     "FEA mesh refusals name mesh_size_mm (mm); in long solves read progress.summary (a fill's "
     "sub_phase complete is not the job) and cancel only when progress.stalled. "
+    "Use fea_probe for VTU fields, sim_probe for exact curve samples and sim_report for printable reports "
+    "with study setup, results, probe readings and plots (cad_guide('simulation')). "
     "For pulsed thermal loads, refine dt_s until the peak temperature settles. Each step "
     "averages the scheduled heat input and can miss a peak within the step. "
     "Asked whether a part is strong enough or will hold: run FEA with real fixtures, loads and "

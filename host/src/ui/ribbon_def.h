@@ -116,6 +116,8 @@ const RibbonCmd* getRibbonCmds(int& count);
 // False for a row that is superseded (a later row has the same tab + cmd_id) or retired. Every
 // surface that lists table rows per tab skips inactive rows; `index` is into getRibbonCmds().
 bool ribbonRowActive(int index);
+// Main action of a fixed split button on this tab. Use it for availability and dispatch.
+const char* ribbonPrimaryCommand(const RibbonCmd& cmd);
 // Unknown ids are Mutate. Adding a command without classifying it can only
 // over-block read-only mode, never silently unlock editing.
 CommandCapability ribbonCommandCapability(const char* cmdId);

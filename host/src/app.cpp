@@ -218,6 +218,7 @@ inline void wasmBootReady() {
 #include "ui/plm/graph_tab.h" // plmGraphLoaded — PLM graph shot sync
 #include "ui/plm/plm_quickbar.h" // ui::plmAutoRecordSave — record agent self-saves in PLM
 #include "ui/plm/plm_workspace.h"
+#include "ui/hydraulic_panel.h"
 #include "ui/provider_logos.h" // per-frame provider brand-icon fetch/upload pump
 
 #include <filesystem> // ecad export output dir + W14: flat-pattern DXF export
@@ -2178,6 +2179,9 @@ static bool cmdMakeDrawing(AppState &st, const std::string &cmd) {
 
 // Appearance tab: Display group (cheap — the viewport applies st.displayStyle
 // each frame).
+static constexpr const char *kDisplayCommands[] = {
+    "display_shaded", "display_shaded_edges", "display_hlr", "display_hlv", "display_wireframe"};
+
 static bool cmdDisplayStyle(AppState &st, const std::string &cmd) {
   int ds = -1;
   if (cmd == "display_shaded")
@@ -4999,8 +5003,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     ui::reveng::S().stage = ui::reveng::Stage::Source;
   }
   // CHUDWARE_SHOT=reveng_reference: the From-reference intake with a canned
-  // existing-model search (demo rows, shot-only) and the Summary column pinned
-  // open, so the search-first layout can be verified headlessly.
+  // existing-model search (demo rows, shot-only).
   if (shot && shotMode && std::strcmp(shotMode, "reveng_reference") == 0) {
     st.showRibbon = true;
     st.activeWorkspace = AppState::Workspace::ReverseEng;
@@ -5010,7 +5013,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     rs.stage = ui::reveng::Stage::Source;
     rs.sourceMode = ui::reveng::SourceMode::Reference;
     rs.laneChosenFor = "re_canned_ref";
-    rs.propsIntent = ui::reveng::ColumnIntent::Expanded;
     std::snprintf(rs.ref.queryBuf, sizeof(rs.ref.queryBuf), "%s", "MG996R servo");
     rs.ref.searched = true;
     rs.ref.sitesSearched = 22;
@@ -5086,6 +5088,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       ui::plmSelectTeamPage();
     else if (pg && std::strcmp(pg, "overview") == 0)
       ui::plmSelectOverviewPage();
+    else if (pg && std::strcmp(pg, "history") == 0)
+      ui::plmSelectHistoryPage();
     else if (pg && std::strcmp(pg, "files") == 0)
       ui::plmSelectFilesPage();
     else if (pg && std::strcmp(pg, "graph") == 0)
@@ -5139,7 +5143,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           asmPanels.presetMateTypeForShot(mt);
     }
   }
-  // ribbon shot: show Features tab by default; CHUDWARE_TAB=<0..12> selects which
+  // ribbon shot: show Features tab by default; CHUDWARE_TAB=<0..23> selects which
   // tab to capture (0=Features 1=Sketch 2=Evaluate 3=Simulation 4=Assembly
   // 5=Sheet Metal 6=Weldments 7=PCB 8=Surfaces .. 11=Appearance 12=Manufacture)
   // for headless per-tab verification.
@@ -5155,7 +5159,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           "Chudware: live view of the AI's part — it updates as it builds");
     if (const char *tabEnv = std::getenv("CHUDWARE_TAB")) {
       int t = std::atoi(tabEnv);
-      if (t >= 0 && t <= AppState::RT_Manufacture)
+      if (t >= 0 && t <= ui::kRibbonTabHydraulics)
         st.ribbonTab = t;
     }
     // Named alias for CHUDWARE_TAB so in-context icon verification reads
@@ -5192,6 +5196,22 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         std::fprintf(stderr, "CHUDWARE_RIBBON_TAB: unknown tab '%s'\n", tn);
       }
     }
+  }
+  // Contextual tabs only render in their owning workspace.
+  if (st.wantRibbon) {
+    const int tab = st.ribbonTab;
+    if (tab == AppState::RT_Manufacture)
+      st.activeWorkspace = AppState::Workspace::Manufacture;
+    else if (tab == AppState::RT_PCB || tab == AppState::RT_Schematic)
+      st.activeWorkspace = AppState::Workspace::Electronics;
+    else if (tab == AppState::RT_ViewLayout || tab == AppState::RT_Annotation)
+      st.activeWorkspace = AppState::Workspace::Drawing;
+    else if (tab > AppState::RT_Manufacture)
+      st.activeWorkspace = AppState::Workspace::Simulate;
+    else if (tab == AppState::RT_Simulation)
+      st.showSimulationTools = true;
+    else if (tab == AppState::RT_Assembly)
+      st.addDocTab(/*isAssembly=*/true);
   }
   // pmform shot: open a PropertyManager form headlessly for visual verification
   // of its field layout/sizing. CHUDWARE_PMCMD=<cmd_id> (e.g. "extrude",
@@ -7803,6 +7823,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         st.shot && shotMode &&
         (std::strcmp(shotMode, "siminteractive") == 0 ||
          std::strcmp(shotMode, "uxquality") == 0 ||
+         (st.wantFea && std::getenv("CHUDWARE_FEA_PROBE")) ||
          (st.wantDrawing && std::getenv("CHUDWARE_SHOT_DRAWING_DIMENSION")) ||
          std::strcmp(shotMode, "agentlock") == 0 ||
          std::strcmp(shotMode, "scad_edit") == 0 ||
@@ -8484,6 +8505,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       activeCmd = "sketch_new";
     if (st.profilerRunning && (!activeCmd || !*activeCmd))
       activeCmd = "prof_toggle";
+    if (st.ribbonTab == AppState::RT_Appearance && st.displayStyle >= 0 &&
+        st.displayStyle < static_cast<int>(std::size(kDisplayCommands)))
+      activeCmd = kDisplayCommands[st.displayStyle];
     ui::setRibbonActiveCmd(activeCmd);
     // Sketch tab swaps Exit Sketch <-> New Sketch depending on whether a sketch
     // is being edited.

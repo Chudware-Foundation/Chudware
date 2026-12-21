@@ -46,7 +46,7 @@ namespace {
 // ---- vocabulary ---------------------------------------------------------------------------------
 
 const char* const kScaleMethodIds[3]    = { "aruco_mat", "two_point", "known_dim" };
-const char* const kScaleMethodLabels[3] = { "ArUco mat", "Two-point", "Known dimension" };
+const char* const kScaleMethodLabels[3] = { "ArUco mat", "Two points", "Dimension" };
 const char* const kScaleMethodHelp[3]   = {
     "Print the ArUco mat, lay it flat NEXT TO the part (same plane, same photos), and shoot the "
     "whole set. The solver triangulates the board's known square size out of the sparse "
@@ -62,7 +62,7 @@ const char* const kScaleMethodHelp[3]   = {
 const char* const kPaperLabels[2]     = { "A4", "US Letter" };
 const char* const kKnownSourceIds[4]  = { "caliper", "datasheet", "photo_fiducial", "guessed" };
 const char* const kKnownSourceLabels[4] = { "Caliper", "Datasheet", "Photo fiducial", "Guessed" };
-const char* const kStrategyLabels[2]  = { "Auto (fits + AI)", "Mesh-body fallback" };
+const char* const kStrategyLabels[2]  = { "Auto (fits + AI)", "Mesh body" };
 
 // ---- small text helpers ------------------------------------------------------------------------
 
@@ -169,7 +169,7 @@ std::string meshBackendBlock() {
     if (s.caps.dense)                return {};
     return "This session has no mesh and the dense/mesh backend is not provisioned — " +
            capHint("openmvs", "use Install missing tools in the Session panel (or set OPENMVS_BIN)") +
-           ", then run Reconstruct.";
+           ", then run Build 3D.";
 }
 
 // ---- async unwrap ------------------------------------------------------------------------------
@@ -390,7 +390,7 @@ static bool guardNoSession(const char* what) {
     if (!selectedSessionId().empty()) return false;
     if (kit::EmptyState("part", "No session selected",
                         what,
-                        "Go to Sources")) {
+                        "Go to Source")) {
         S().stage = Stage::Source;
     }
     return true;
@@ -461,9 +461,7 @@ static void kickSetScale(AppState& st) {
             sc2.hasResidual = sc2.hasResidual && std::isfinite(sc2.residualPct) && sc2.residualPct >= 0.0;
             sc2.confirmed   = sj.value("confirmed", false);
         }
-        sc2.okMsg = sc2.confirmed
-            ? "Scale confirmed — reconstruction is unblocked."
-            : "Scale recorded, but not yet confirmed — reconstruction stays gated until it is.";
+        sc2.okMsg = sc2.confirmed ? "Scale confirmed." : "Scale saved. Confirm it before measuring.";
     });
 }
 
@@ -581,8 +579,8 @@ static void drawTwoPointCard() {
     if (s.galleryImages.empty()) {
         if (kit::EmptyState("open", "No photos in this session",
                             "Two-point scaling measures between two pixels on one photo. "
-                            "Add photos in the Sources stage first.",
-                            "Go to Sources")) {
+                            "Add photos in the Source stage first.",
+                            "Go to Source")) {
             s.stage = Stage::Source;
         }
         kit::CardEnd();
@@ -795,7 +793,7 @@ static void drawKnownDimCard(AppState& st) {
                    "against a physical measurement.");
     } else if (session.splatPreviewCurrent && session.splat.hasSplats() &&
                session.splatDisplayedTransform.valid) {
-        kit::FieldLabel("Choose two Gaussian centers", "Orient the splat in Reconstruct first, "
+        kit::FieldLabel("Choose two Gaussian centers", "Orient the splat in Build 3D first, "
                         "then click two points on the same feature. Gaussian centers only approximate the surface.");
         const ImRect rect = kit::Viewport3DPreview("##re_kd_splat",
             ImVec2(ImGui::GetContentRegionAvail().x, M::reThumbLg()), kit::PreviewSlot::Splat);
@@ -926,13 +924,12 @@ static void drawKnownDimCard(AppState& st) {
     kit::CardEnd();
 }
 
-// The scale of record + the plausibility readout. Always rendered, even with no scale set.
 static void drawScaleResultCard() {
     RevEngState& s = S();
     ScaleState& sc = s.scale;
     ScaleLocal& L = SL();
 
-    if (!kit::CardBegin("re_scale_state", "Scale of record", "measure")) {
+    if (!kit::CardBegin("re_scale_state", "Current scale", "measure")) {
         kit::CardEnd();
         return;
     }
@@ -940,18 +937,7 @@ static void drawScaleResultCard() {
     const char* confLabel = sc.confirmed ? "confirmed" : "unconfirmed";
     kit::CardHeaderRight(chipWidth(confLabel));
     kit::StatusChip(confLabel, sc.confirmed ? Level::Ok : Level::Warn,
-                    sc.confirmed
-                        ? "Scale is confirmed — the reconstruct and model stages are unblocked."
-                        : "Reconstruction stays gated until the scale is confirmed.");
-
-    if (!sc.mirrored || !(sc.mmPerUnit > 0.0)) {
-        kit::EmptyState("smart_dim", "No scale set yet",
-                        "Every downstream dimension is multiplied by this one number. A 3 % error "
-                        "here prints a part that does not fit, and nothing later in the pipeline "
-                        "can detect it.\nPick a method below and apply it.");
-        kit::CardEnd();
-        return;
-    }
+                    sc.confirmed ? "Physical scale confirmed." : "Confirm scale before measuring.");
 
     kit::ValueChip("method", sc.curMethod.empty() ? "(unknown)" : sc.curMethod.c_str(),
                    Level::Neutral);
@@ -1012,44 +998,22 @@ void drawScalePanel(AppState& st) {
     L.sync(sid);
     ML().sync(sid);   // the plausibility readout reads the fitted extents
 
-    kit::SectionHeader("Scale \xe2\x80\x94 give the reconstruction a physical size", "measure");
     if (guardNoSession("Scale belongs to a session. Pick one in the rail, or start a capture in "
-                       "the Sources stage.")) {
+                       "the Source stage.")) {
         return;
     }
 
-    drawScaleResultCard();
-    kit::GapCards();
+    if (sc.mirrored && sc.mmPerUnit > 0.0) {
+        drawScaleResultCard();
+        kit::GapCards();
+    }
 
     // ---- method chooser ----
-    if (kit::CardBegin("re_scale_method", "How do you want to set scale?", "smart_dim")) {
+    if (kit::CardBegin("re_scale_method", "Set scale", "smart_dim")) {
         sc.method = std::clamp(sc.method, 0, 2);
+        kit::FieldLabel("Method", kScaleMethodHelp[sc.method]);
         kit::SegmentedControl("##re_scale_method", kScaleMethodLabels, 3, &sc.method,
                               ImGui::GetContentRegionAvail().x);
-        kit::GapControl();
-        // Wrap-safe legend: three "label (?)" pairs that fall to a new line instead of clipping
-        // off the right edge of a narrow card.
-        const float legendW = ImGui::GetContentRegionAvail().x;
-        const float markerW = ImGui::CalcTextSize("(?)").x;
-        float rowX = 0.0f;
-        for (int i = 0; i < 3; ++i) {
-            const float itemW =
-                ImGui::CalcTextSize(kScaleMethodLabels[i]).x + M::reLabelGap() + markerW;
-            if (i > 0) {
-                if (rowX + M::reSectionGap() + itemW <= legendW) {
-                    ImGui::SameLine(0, M::reSectionGap());
-                    rowX += M::reSectionGap();
-                } else {
-                    rowX = 0.0f;
-                }
-            }
-            ImGui::PushStyleColor(ImGuiCol_Text, disabledInk());
-            ImGui::TextUnformatted(kScaleMethodLabels[i]);
-            ImGui::PopStyleColor();
-            ImGui::SameLine(0, M::reLabelGap());
-            kit::HelpMarker(kScaleMethodHelp[i]);
-            rowX += itemW;
-        }
     }
     kit::CardEnd();
     kit::GapCards();
@@ -1082,7 +1046,7 @@ void drawScalePanel(AppState& st) {
             blocked = "A scale solve is already running.";
         } else if (sc.method == 1) {
             if (s.galleryImages.empty()) {
-                blocked = "This session has no photos — add some in the Sources stage.";
+                blocked = "This session has no photos — add some in the Source stage.";
             } else {
                 const double dx = (double)sc.p2[0] - (double)sc.p1[0];
                 const double dy = (double)sc.p2[1] - (double)sc.p1[1];
@@ -1109,14 +1073,10 @@ void drawScalePanel(AppState& st) {
         if (L.failReason == "scale_needs_sparse") {
             // A real, specific, recoverable failure — not a red string.
             if (kit::BlockedState(
-                    "The ArUco solver needs a sparse reconstruction",
-                    L.failHint.empty()
-                        ? "Triangulating the mat's corners into millimetres requires the sparse "
-                          "point cloud, and this session does not have one yet."
-                        : L.failHint.c_str(),
-                    "Run Reconstruct — sparse alone is enough, you do not need dense or a mesh — "
-                    "then come back and apply the ArUco scale again.",
-                    "Go to Reconstruct")) {
+                    "ArUco requires a point cloud",
+                    L.failHint.empty() ? "No sparse reconstruction available." : L.failHint.c_str(),
+                    "Run a sparse reconstruction in Build 3D and retry.",
+                    "Go to Build 3D")) {
                 L.failReason.clear();
                 L.failHint.clear();
                 s.stage = Stage::Reconstruct;
@@ -1646,16 +1606,14 @@ static void drawFitsCard(AppState& st) {
     kit::CardHeaderRight(chipWidth(stateLabel));
     kit::StatusChip(stateLabel, stateLevel);
 
-    dimWrapped("RANSAC segments the reconstructed mesh into primitives and hands them to the "
-               "parametric build as hints. Holes and bosses found here become real features, so "
-               "check the roles before you build.");
+    dimWrapped("Check the fitted features before building the model.");
 
     // The artifact this stage works from.
     const std::string meshPath = !L.fitsMeshPath.empty() ? L.fitsMeshPath : s.artifactMeshPath;
     kit::GapControl();
     kit::Viewport3DPreview("##re_fit_mesh", ImVec2(0, M::reThumbLg()),
                            kit::PreviewSlot::Mesh,
-                           meshPath.empty() ? "No mesh yet — run Reconstruct" : nullptr);
+                           meshPath.empty() ? "Build a mesh in Build 3D first." : nullptr);
     if (!meshPath.empty()) {
         kit::GapControl();
         kit::KeyValueRow("Mesh", baseName(meshPath).c_str());
@@ -1687,16 +1645,10 @@ static void drawFitsCard(AppState& st) {
         kit::GapSection();
         if (m.fitsLoaded && m.fitErr.empty()) {
             if (kit::EmptyState("geometry_analysis", "No primitives found",
-                                "The segmentation ran but nothing matched a cylinder, box, plane, "
-                                "sphere or cone within tolerance. A cleaner mesh or a denser "
-                                "reconstruction usually fixes this.",
-                                "Go to Reconstruct")) {
+                                "Try a denser reconstruction or a cleaner mesh.",
+                                "Back to Build 3D")) {
                 s.stage = Stage::Reconstruct;
             }
-        } else if (!m.fitPending) {
-            kit::EmptyState("geometry_analysis", "Nothing fitted yet",
-                            "Run the fit to see which cylinders, holes, bosses and flats the "
-                            "mesh actually contains.");
         }
         kit::CardEnd();
         return;
@@ -1748,10 +1700,7 @@ static void drawBuildCard(AppState& st) {
     kit::CardHeaderRight(chipWidth(stateLabel));
     kit::StatusChip(stateLabel, stateLevel);
 
-    kit::FieldLabel("Strategy",
-                    "Auto rebuilds editable features from the primitive fits plus AI feature "
-                    "recognition. Mesh-body fallback wraps the mesh as a single non-editable body "
-                    "— honest, but you cannot change a dimension afterwards.");
+    kit::FieldLabel("Strategy", "Auto rebuilds editable features. Mesh body keeps one fixed body.");
     int seg = (m.strategy == 1) ? 1 : 0;
     if (kit::SegmentedControl("##re_build_strategy", kStrategyLabels, 2, &seg,
                               ImGui::GetContentRegionAvail().x)) {
@@ -1764,12 +1713,11 @@ static void drawBuildCard(AppState& st) {
     if (m.buildPending)          buildBlocked = "A build is already launching.";
     else if (!meshBlock.empty()) buildBlocked = meshBlock.c_str();
     else if (approximate)        buildBlocked =
-        "This session is tagged approximate (single-photo tier). Parametric output from one photo "
-        "is reference/preview only, so the honesty gate blocks the normal build. Use "
-        "\"Override (approximate)\" below if you accept that.";
+        "Single-photo model. Use the approximate build option below.";
 
-    if (kit::PrimaryButton(m.buildPending ? "Launching\xe2\x80\xa6" : "Build parametric model",
-                           buildBlocked == nullptr, buildBlocked)) {
+    const char* buildLabel = m.buildPending ? "Launching..."
+                           : m.strategy == 1 ? "Build mesh body" : "Build parametric model";
+    if (kit::PrimaryButton(buildLabel, buildBlocked == nullptr, buildBlocked)) {
         kickBuildParametric(st, m.strategy);
     }
     if (!m.buildRunId.empty()) {
@@ -1779,16 +1727,10 @@ static void drawBuildCard(AppState& st) {
 
     if (approximate) {
         kit::GapSection();
-        kit::SectionHeader("Escape hatch", "warning_badge");
-        kit::HonestyTag("approximate",
-                        "Single-photo reconstruction. Geometry is plausible, not measured.");
+        kit::InlineStatus("Single-photo reconstruction. Dimensions are approximate and for reference only.",
+                          Level::Warn);
         kit::GapControl();
-        kit::InlineStatus(
-            "Overriding drops the honesty gate, not the honesty. The result stays tagged "
-            "approximate everywhere it is used, and every dimension it produces is "
-            "reference-only.", Level::Warn);
-        kit::GapControl();
-        if (kit::DangerButton("Override (approximate)", !m.buildPending,
+        if (kit::DangerButton("Build approximate model", !m.buildPending,
                               "A build is already launching.")) {
             kickBuildParametric(st, 2);
         }
@@ -1823,10 +1765,7 @@ static void drawModelResultCard(AppState& st) {
             break;
 
         case ResultPhase::NotBuilt:
-            kit::EmptyState("results", "Nothing built yet",
-                            "No document has been produced for this session. Run a parametric "
-                            "build above — the result, its match score and its honesty tier "
-                            "appear here.");
+            dimWrapped("Build a model to see the result.");
             break;
 
         case ResultPhase::Failed:
@@ -1873,7 +1812,7 @@ static void drawModelResultCard(AppState& st) {
 
             if (m.descMeshFallback) {
                 kit::GapSection();
-                kit::SectionHeader("Honesty", "warning_badge");
+                kit::SectionHeader("Accuracy", "warning_badge");
                 kit::HonestyTag("low",
                                 "mesh_fallback: the delivered geometry is a wrapped mesh body, not "
                                 "editable parametric features. Dimensions cannot be edited and "
@@ -1889,9 +1828,8 @@ void drawModelPanel(AppState& st) {
     const std::string sid = selectedSessionId();
     ML().sync(sid);
 
-    kit::SectionHeader("Model \xe2\x80\x94 turn the scan into editable geometry", "extrude_boss");
     if (guardNoSession("Fitting and building operate on a session. Pick one in the rail, or start "
-                       "a capture in the Sources stage.")) {
+                       "a capture in the Source stage.")) {
         return;
     }
 
@@ -1946,8 +1884,7 @@ static void drawInsertReferenceCard(AppState& st) {
         kit::CardEnd();
         return;
     }
-    dimWrapped("Embed the reconstructed surface as a translucent, non-solid reference. "
-               "It will be saved in the part and will not contribute to mass or booleans.");
+    dimWrapped("Insert the mesh as a non-solid reference.");
     if (!confirmed) {
         kit::GapControl();
         kit::InlineStatus("Scale is unconfirmed. Dimensions from this scan are not reliable.",
@@ -1963,7 +1900,7 @@ static void drawInsertReferenceCard(AppState& st) {
         blocked = "Confirm the scale or explicitly accept an approximate reference.";
     kit::GapControl();
     if (kit::PrimaryButton(local.insertPending ? "Inserting..." :
-                           "Insert as reference into active part", blocked == nullptr, blocked))
+                           "Insert reference", blocked == nullptr, blocked))
         kickInsertReference(st, !confirmed && local.insertApproximate);
     kit::InlineStatus(local.insertOk.c_str(), Level::Ok);
     kit::InlineStatus(local.insertErr.c_str(), Level::Error);
@@ -2105,14 +2042,6 @@ static void drawDeliverHeroCard() {
                         : "Without a confirmed scale every dimension below is a ratio, not a "
                           "measurement.");
 
-    if (!sc.confirmed || !built) {
-        kit::GapControl();
-        kit::InlineStatus(!built
-                              ? "Deliverable is incomplete: there is no parametric document yet."
-                              : "Deliverable is not dimensionally defensible: the scale is not "
-                                "confirmed.",
-                          Level::Warn);
-    }
     kit::CardEnd();
 }
 
@@ -2135,10 +2064,7 @@ static void drawAttachCard(AppState& st) {
     kit::CardHeaderRight(chipWidth(stateLabel));
     kit::StatusChip(stateLabel, stateLevel);
 
-    dimWrapped("Publishes the built geometry against a parts-hub entry so assemblies, BOMs and "
-               "sourcing can reference it like any catalogue part.");
-
-    kit::FieldLabel("part_ref", "The parts-hub id to attach to, e.g. "
+    kit::FieldLabel("Part ID", "The parts-hub id to attach to, e.g. "
                                 "catalog:grabcad:bracket-123.");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     ImGui::InputTextWithHint("##re_part_ref", "catalog:grabcad:bracket-123",
@@ -2189,8 +2115,7 @@ static void drawExportCard(AppState& st) {
     kit::CardHeaderRight(chipWidth(stateLabel));
     kit::StatusChip(stateLabel, stateLevel);
 
-    dimWrapped("Zips the whole session — photos, sparse model, mesh, fits, the scale solve and "
-               "the build record — so the numbers can be audited or handed to someone else.");
+    dimWrapped("Save the session, source images and results as a ZIP.");
 
     kit::FieldLabel("Destination", "Where the .zip is written.");
     const float browseW = M::reBtnW();
@@ -2318,9 +2243,8 @@ void drawDeliverPanel(AppState& st) {
     DL().sync(sid);
     ML().sync(sid);
 
-    kit::SectionHeader("Deliver \xe2\x80\x94 hand the part off with its evidence", "part");
     if (guardNoSession("Delivery operates on a session. Pick one in the rail, or start a capture "
-                       "in the Sources stage.")) {
+                       "in the Source stage.")) {
         return;
     }
 
@@ -2328,17 +2252,24 @@ void drawDeliverPanel(AppState& st) {
     // straight from Reconstruct to Deliver without ever opening the Model stage.
     loadModelResult(st);
 
-    drawDeliverHeroCard();
+    if (!S().artifactMeshPath.empty() || !S().model.descDocId.empty()) {
+        drawDeliverHeroCard();
+        kit::GapCards();
+    }
+    drawExportCard(st);
     kit::GapCards();
     drawInsertReferenceCard(st);
     kit::GapCards();
     drawAttachCard(st);
-    kit::GapCards();
-    drawExportCard(st);
-    kit::GapCards();
-    drawScaleMatCard(st, DL().matTex, "re_deliver_mat");
-    kit::GapCards();
-    drawBuildRecordCard();
+    if (S().deliver.matPending) ImGui::SetNextItemOpen(true);
+    if (ImGui::TreeNode("Print scale mat")) {
+        drawScaleMatCard(st, DL().matTex, "re_deliver_mat");
+        ImGui::TreePop();
+    }
+    if (ImGui::TreeNode("Build details")) {
+        drawBuildRecordCard();
+        ImGui::TreePop();
+    }
 }
 
 }  // namespace reveng

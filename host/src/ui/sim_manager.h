@@ -31,6 +31,7 @@
 #include "sim/sim_fw_scenario.h"
 
 struct AppState;
+struct ImDrawList;
 
 namespace core {
 class SimClient;
@@ -38,6 +39,7 @@ struct RpcResult;
 }
 
 namespace ui {
+namespace simscene { struct ViewportCtx; }
 struct CommandContext;
 
 
@@ -278,6 +280,12 @@ struct Study {
     // Rich result payload (transient) so the Results panel can show a full metric table, switch
     // colormapped fields with no re-solve, and surface what the solver actually did (transparency).
     nlohmann::json resultSummary;   // solver "summary" object (von Mises / principals / shear / disp / fos)
+    struct Probe {
+        std::string field, label, unit;
+        double value = 0;
+        std::array<float, 3> position{}, displacement{}; // undeformed location and offset (mm)
+    };
+    std::vector<Probe> resultProbes;
     std::string overlayPath;        // cached result overlay .aicm (re-loaded by field, no re-solve)
     int nNodes = 0, nElems = 0, nDof = 0;  // mesh / system size from the last run
     std::vector<float> freqs;       // modal natural frequencies (Hz)
@@ -389,6 +397,8 @@ public:
     }
     // Drop the local result overlay state (called when leaving the tab / deleting a study).
     void clearResultOverlay(AppState& st);
+    bool probingResult() const;
+    bool handleResultProbe(AppState& st, const simscene::ViewportCtx& vp, ImDrawList* dl);
     // Reconcile the viewport with the current view: the result overlay (FEA mesh, colormap, deformed)
     // is shown ONLY while the Simulation tab + the selected study's Results node are active. The
     // moment focus moves elsewhere (another sub-node, another study, another left-pane tab) the real
@@ -627,6 +637,12 @@ private:
     void drawFlowForm(AppState& st, Study& s);     // wind-tunnel setup: fluid, AoA, roughness, ref area
     void syncFlowStudy(AppState& st, Study& s); // normalise flow/thermal-CFD setup outside draw (defined in sim_manager_flow.cpp)
     void drawResultControls(AppState& st, Study& s);
+    void exportStudyReport(AppState& st, const Study& s, nlohmann::json probes = nullptr,
+                           nlohmann::json plots = nullptr);
+    void drawResultAnalysis(AppState& st, Study& s);
+    std::string probingStudyId_;
+    uint64_t probeMeshGeneration_ = 0;
+    bool probePressed_ = false;
     // Results step with no result: spinner while this study runs, else emptyState "Run <type>"
     // (or blockedState + "Go to <step>") — sim_manager_results.cpp.
     void drawResultsEmpty(AppState& st, Study& s);

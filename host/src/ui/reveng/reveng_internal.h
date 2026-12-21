@@ -43,10 +43,6 @@ enum class SourceFocus { None, Photos, Video, Webcam };
 enum class Stage { Source, Scale, Reconstruct, Model, Review, Deliver };
 constexpr int kStageCount = 6;
 
-// User intent for a collapsible side column (see RevEngState::railIntent). Auto = the shell's
-// responsive layout decides; Collapsed / Expanded = the user said so explicitly this session.
-enum class ColumnIntent { Auto, Collapsed, Expanded };
-
 // Per-stage badge state mirrored from session.stages values ("idle"|"pending"|"done"|...).
 struct StageState {
     std::string badge = "idle";  // raw contract badge string
@@ -417,14 +413,6 @@ struct RevEngState {
     // Contact-sheet selection — the gallery drives the Scale stage's two-point picker and the
     // hero preview, so the selected index is shared workspace state rather than panel-local.
     int selectedImage = -1;
-
-    // User intent for the two side columns (rail / properties). The stage body always stays
-    // visible; collapsing rolls a column to a header strip + chevron (same affordance as the pinned columns).
-    // Auto follows the layout, which folds Properties then Sessions when the body is too narrow
-    // for three columns at their minimum widths. That fold is a per-frame LAYOUT decision in the
-    // shell and never written here, so an explicit Expanded survives any window/scale change.
-    ColumnIntent railIntent  = ColumnIntent::Auto;
-    ColumnIntent propsIntent = ColumnIntent::Auto;
 
     // RE-40: per-stage badge mirror of session.stages (contracts/reveng.md §2), indexed by
     // (int)Stage. Stage::Source maps to the manifest's "capture" key; the other five match their

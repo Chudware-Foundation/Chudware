@@ -22,12 +22,9 @@ namespace ui {
 
 // clang-format off
 
-// Simulate standard (2026-10): the Study group every simulation study tab carries. "New Study" is a
-// launcher split button — a plain click always opens the grouped New Study picker (sim_new_picker,
-// SimManager); its arrow lists the study types directly, so Buckling / Contact / Vibration /
-// Thermal FEA are one click away on every tab. Thermal CFD (sim_new_thermal) needs the OpenFOAM
-// backend, so it is offered only by the picker, which shows why it is unavailable. ICON is the
-// tab's own study glyph.
+// New Study keeps a stable split-button id. The face uses the tab's direct action (see
+// ribbonPrimaryCommand), and the arrow always lists the other available study types too.
+// Thermal CFD is only available through the grouped picker in the Simulation Manager.
 #define SIM_NEW_STUDY_ROWS(TAB, ICON) \
     { "sim_new_picker",      "New Study",   ICON,                TAB, "Study", true,  nullptr,          false }, \
     { "sim_new_static",      "Static",      "study_static",      TAB, "Study", false, "sim_new_picker", false }, \
@@ -932,6 +929,27 @@ static const RibbonCmd kCmds[] = {
 
     // The same read-only study is available beside FEA without creating a second command path.
     { "eval_thickness", "Wall Thickness", "thickness", "Static", "Study", true, nullptr, false, CommandCapability::Inspect },
+
+    // Sketch workflow and appearance galleries. Keep command ids and variant parents stable.
+    { "smart_dim",           "Smart Dimension",   "smart_dim",         "Sketch",     "Dimension",   true,  nullptr, false },
+    { "sk_construction",     "Construction",      "construction",      "Sketch",     "Modify",      false, nullptr, false },
+    { "sk_extend",           "Extend",            "extend",            "Sketch",     "Modify",      false, nullptr, false },
+    { "sk_fillet",           "Fillet",            "fillet",            "Sketch",     "Modify",      false, nullptr, false },
+    { "sk_chamfer",          "Chamfer",           "chamfer",           "Sketch",     "Modify",      false, nullptr, false },
+    { "sk_trim",             "Trim Entities",     "trim",              "Sketch",     "Modify",      true,  nullptr, false },
+    { "sk_convert_ent",      "Convert Entities",  "convert_ent",       "Sketch",     "Modify",      true,  nullptr, false },
+    { "sk_offset_ent",       "Offset Entities",   "offset_ent",        "Sketch",     "Modify",      true,  nullptr, false },
+    { "sk_mirror",           "Mirror Entities",   "mirror_ent",        "Sketch",     "Pattern",     false, nullptr, false },
+    { "sk_lin_pattern",      "Linear Pattern",    "pattern_lin_ent",   "Sketch",     "Pattern",     false, nullptr, false },
+    { "sk_circ_pattern",     "Circular Pattern",  "pattern_circ_ent",  "Sketch",     "Pattern",     false, nullptr, false },
+    { "sk_move_entities",    "Move Entities",     "move_ent",          "Sketch",     "Transform",   false, nullptr, false },
+    { "sk_rotate_entities",  "Rotate Entities",   "rotate_ent",        "Sketch",     "Transform",   false, nullptr, false },
+    { "sk_move",             "Point to Point",    "move_ent",          "Sketch",     "Transform",   false, nullptr, false },
+    { "sk_relations",        "Add Relations",     "relations",         "Sketch",     "Relations",   true,  nullptr, false },
+    { "sk_display_relations","Display/Delete",    "display_relations", "Sketch",     "Relations",   false, nullptr, false },
+    { "sk_fully_define",     "Fully Define",      "fully_define",      "Sketch",     "Relations",   false, nullptr, false },
+    { "appr_color",          "Edit Color",        "color_picker",      "Appearance", "Appearance",  true,  nullptr, false },
+    { "appr_clear",          "Clear",             "refresh",           "Appearance", "Appearance",  true,  nullptr, false },
 };
 // clang-format on
 #undef SIM_NEW_STUDY_ROWS
@@ -955,6 +973,20 @@ static const RetiredRow kRetiredRows[] = {
 const RibbonCmd* getRibbonCmds(int& count) {
     count = (int)(sizeof(kCmds) / sizeof(kCmds[0]));
     return kCmds;
+}
+
+const char* ribbonPrimaryCommand(const RibbonCmd& cmd) {
+    if (std::strcmp(cmd.cmd_id, "sim_new_picker") != 0) return cmd.cmd_id;
+    const std::string_view tab(cmd.tab);
+    if (tab == "Static")   return "sim_new_static";
+    if (tab == "Modal")    return "sim_new_modal";
+    if (tab == "Flow")     return "sim_new_flow";
+    if (tab == "Thermal")  return "sim_new_thermal_fea";
+    if (tab == "Fatigue")  return "sim_new_fatigue";
+    if (tab == "Motion")   return "sim_new_motion";
+    if (tab == "Topology") return "sim_new_topology";
+    if (tab == "EM")       return "sim_em_eigen";
+    return cmd.cmd_id;  // The general Simulation tab has no study type.
 }
 
 bool ribbonRowActive(int index) {

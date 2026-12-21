@@ -3223,6 +3223,10 @@ void PipingPanel::drawSolveForm(AppState& st) {
     }
     const int page = page_[(int)Form::Solve];
     if (page == 1) {
+        if (hasResult(Form::Solve) && jbool(solve_, "converged", false) &&
+            kit::secondaryButton("Export report...###pipe_report"))
+            sim::exportReport(st, {{"name", "Pipe network"}, {"type", "piping_network"},
+                                   {"network", network_}}, solve_);
         drawSolveResults();
         return;
     }

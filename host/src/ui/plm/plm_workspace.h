@@ -17,6 +17,7 @@ void plmSelectPlanningPage();
 void plmSelectTeamPage();
 void plmSelectOverviewPage();
 void plmSelectFilesPage();
+void plmSelectHistoryPage();
 void plmSelectVersionsPage();
 void plmSelectGraphPage();
 void plmSelectComparePage();

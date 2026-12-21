@@ -23,6 +23,7 @@ public:
     bool visible() const { return m_visible; }
 
 private:
+    int    m_columns = 1;
     bool   m_visible  = false;
     ImVec2 m_pos      = {0, 0};   // top-left of the bar (clamped inside viewport)
 

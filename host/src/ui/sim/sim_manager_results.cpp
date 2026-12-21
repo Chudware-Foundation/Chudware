@@ -1,5 +1,6 @@
 // SimManager results: result overlays, view sync/restore, result controls, advisor, provenance.
 #include "sim_manager_internal.h"
+#include "sim_scene.h"
 
 #include <filesystem>
 
@@ -39,6 +40,9 @@ static bool flowFieldPresent(const std::vector<std::string> &fields,
 // reload / mesh preview
 
 void SimManager::applyResultField(AppState &st, Study &s) {
+  probeMeshGeneration_ = 0;
+  probingStudyId_.clear();
+  probePressed_ = false;
   if (s.overlayPath.empty() || !st.renderer)
     return;
   // The overlay is normally an aicm-shm:// handoff URI (published to /dev/shm
@@ -57,6 +61,23 @@ void SimManager::applyResultField(AppState &st, Study &s) {
       return;
     }
   }
+  // activeScalarField is shared across studies. Restore a compatible field on a
+  // switch so a fallback mesh never gets the previous study's label or units.
+  const auto supports = [&](const auto &fields) {
+    return std::any_of(std::begin(fields), std::end(fields), [&](const ResultField &field) {
+      return st.activeScalarField == field.chunk;
+    });
+  };
+  if (s.type == StudyType::Static && !supports(kStaticFields))
+    st.activeScalarField = "von_mises";
+  else if (s.type == StudyType::Fatigue && !supports(kFatigueFields))
+    st.activeScalarField = "fatigue_fos";
+  else if (s.type == StudyType::Modal)
+    st.activeScalarField = "mode_amplitude";
+  else if (isFlowFamily(s.type) && (!supports(kFlowFields) ||
+           !flowFieldPresent(s.flowFields, st.activeScalarField.c_str())))
+    st.activeScalarField = (s.type == StudyType::Thermal || s.flowThermal)
+                                ? "temperature" : "pressure_cp";
   // Seed display state BEFORE the mesh load: commitDocMeshFromParsed reads
   // activeScalarField at commit, and setMeshes re-applies a standing nonzero
   // deformScale_.
@@ -89,6 +110,7 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
   st.colormapOn = true;
   st.renderer->setColormapMode(true);
   st.legendOn = st.docMeshHasScalar;
+  probeMeshGeneration_ = st.renderer->meshGeneration();
   // Show the deformed shape at the auto (visible) scale EVERY time the result
   // is (re)applied — not only on a fresh solve. clearResultOverlay() zeroes the
   // renderer's deformScale_ whenever the overlay is hidden (tab/workspace
@@ -153,6 +175,9 @@ std::string SimManager::advisorStatusLine() const {
 // owner-gated)
 
 void SimManager::clearResultOverlay(AppState &st) {
+  probingStudyId_.clear();
+  probeMeshGeneration_ = 0;
+  probePressed_ = false;
   st.colormapOn = false;
   st.legendOn = false;
   st.docMeshHasScalar = false;
@@ -448,8 +473,251 @@ void SimManager::drawResultsEmpty(AppState &st, Study &s) {
   kit::emptyState(studyTypeIcon(s.type), "No results yet", body);
 }
 
+bool SimManager::probingResult() const {
+  return !probingStudyId_.empty() && resultShown_ && node_ == SimNode::Results &&
+         probingStudyId_ == shownStudyId_ && sel_ >= 0 && sel_ < (int)studies_.size() &&
+         studies_[sel_].id == probingStudyId_ && studies_[sel_].hasResult;
+}
+
+bool SimManager::handleResultProbe(AppState &st, const simscene::ViewportCtx &vp, ImDrawList *dl) {
+  if (!probingResult()) return false;
+  if (!st.renderer || st.renderer->meshGeneration() != probeMeshGeneration_ ||
+      !st.colormapOn || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    probingStudyId_.clear();
+    probePressed_ = false;
+    return false;
+  }
+
+  Study &study = studies_[sel_];
+  if (vp.hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+    probePressed_ = vp.hovered;
+  if (vp.navigating || ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left))
+    probePressed_ = false;
+  const bool clicked = probePressed_ && vp.hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+  if (clicked) {
+    probePressed_ = false;
+    float o[3], d[3], raw = 0;
+    simscene::screenRay(vp, ImGui::GetMousePos(), o, d);
+    Vec3 at, offset;
+    if (st.renderer->probeScalar(st.activeScalarField, {o[0],o[1],o[2]}, {d[0],d[1],d[2]},
+                                 at, offset, raw)) {
+      Study::Probe sample;
+      sample.field = st.activeScalarField;
+      double multiplier = 1;
+      fieldMeta(st, sample.field, sample.label, sample.unit, multiplier);
+      if (study.type == StudyType::Topology) {
+        sample.label = study.topoFieldLabel;
+        sample.unit = study.topoFieldUnit;
+        multiplier = study.topoFieldFromSI;
+      }
+      sample.value = raw * multiplier;
+      sample.position = {at.x, at.y, at.z};
+      sample.displacement = {offset.x, offset.y, offset.z};
+      study.resultProbes.push_back(std::move(sample));
+    } else {
+      st.toast(ToastLevel::Info, "No value here. Click a colored result surface.");
+    }
+  }
+
+  // Reproject the sample at the current deformation scale when the user orbits or zooms.
+  dl->PushClipRect(vp.imgMin, vp.imgMax, true);
+  for (size_t i = 0; i < study.resultProbes.size(); ++i) {
+    const auto &sample = study.resultProbes[i];
+    if (sample.field != st.activeScalarField) continue;
+    float p[3];
+    for (int axis = 0; axis < 3; ++axis)
+      p[axis] = sample.position[axis] + st.renderer->deformScale() * sample.displacement[axis];
+    ImVec2 screen;
+    if (!simscene::worldToScreen(vp, p, screen)) continue;
+    const float radius = ImGui::GetTextLineHeight() * 0.75f;
+    const auto id = std::to_string(i + 1);
+    const auto size = ImGui::CalcTextSize(id.c_str());
+    const ImU32 ink = Palette::toU32(palette.text);
+    const float r = std::max(radius, size.x * 0.5f + metrics::U(1));
+    dl->AddCircleFilled(screen, r, Palette::toU32(palette.panelBg));
+    dl->AddCircle(screen, r, ink, 0, metrics::stroke(1.25f));
+    dl->AddText({screen.x - size.x * 0.5f, screen.y - size.y * 0.5f}, ink, id.c_str());
+    if (vp.hovered && ImGui::IsMouseHoveringRect({screen.x-r, screen.y-r}, {screen.x+r, screen.y+r}))
+      ImGui::SetTooltip("%s\n%.6g %s", sample.label.c_str(), sample.value, sample.unit.c_str());
+  }
+  dl->PopClipRect();
+  return clicked;
+}
+
+namespace {
+struct ResultCurve {
+  std::string title, xLabel, yLabel;
+  bool probes = false, continuous = false;
+  std::vector<double> x, y;
+  void append(double a, double b) {
+    if (std::isfinite(a) && std::isfinite(b)) {
+      x.push_back(a);
+      y.push_back(b);
+    }
+  }
+};
+
+std::vector<ResultCurve> resultCurves(const Study &s, const SimManager::UnitSys &units) {
+  std::vector<ResultCurve> plots;
+  for (size_t i = 0; i < s.resultProbes.size(); ++i) {
+    const auto &probe = s.resultProbes[i];
+    const auto title = probe.label + (probe.unit.empty() ? "" : " (" + probe.unit + ")");
+    auto series = std::find_if(plots.begin(), plots.end(),
+                               [&](const ResultCurve &p) { return p.yLabel == title; });
+    if (series == plots.end()) {
+      plots.push_back({"Surface samples", "Probe number", title, true});
+      series = plots.end() - 1;
+    }
+    series->append(i + 1, probe.value);
+  }
+  if (s.type == StudyType::Modal) {
+    plots.push_back({"Modal frequencies", "Mode", "Frequency (Hz)"});
+    for (size_t i = 0; i < s.freqs.size(); ++i) plots.back().append(i + 1, s.freqs[i]);
+  }
+  if (s.type == StudyType::Buckling && s.advResult.contains("modes") &&
+      s.advResult["modes"].is_array()) {
+    plots.push_back({"Buckling modes", "Mode", "Load factor"});
+    int index = 0;
+    for (const auto &mode : s.advResult["modes"]) {
+      ++index;
+      double factor = 0;
+      if (finiteNumber(mode, "load_factor", factor)) plots.back().append(index, factor);
+    }
+  }
+  if (s.type == StudyType::Static && s.adaptPasses.size() > 1) {
+    plots.push_back({"Mesh convergence", "Refinement pass",
+                     std::string("Peak stress (") + units.stress + ")"});
+    for (const auto &pass : s.adaptPasses)
+      plots.back().append(pass.pass, pass.maxVonMisesMpa * units.stressFromMpa);
+  }
+  if (s.type == StudyType::ThermalFea && s.advResult.contains("frames") &&
+      s.advResult["frames"].is_array()) {
+    plots.push_back({"Thermal history", "Time (s)", "Peak temperature (\xc2\xb0" "C)", false, true});
+    for (const auto &frame : s.advResult["frames"]) {
+      double time = 0, peak = 0;
+      if (finiteNumber(frame, "t_s", time) && finiteNumber(frame, "max_temp_c", peak))
+        plots.back().append(time, peak);
+    }
+  }
+  if (s.type == StudyType::FreqResponse && s.frSweep.size() == s.frAccel.size()) {
+    plots.push_back({"Harmonic response", "Frequency (Hz)", "Acceleration (g)", false, true});
+    for (size_t i = 0; i < s.frSweep.size(); ++i)
+      plots.back().append(s.frSweep[i], s.frAccel[i]);
+  }
+  if (isFlowFamily(s.type) && !s.dragTrace.empty()) {
+    plots.push_back({"Drag history", "Solver sample", "Drag (N)"});
+    for (size_t i = 0; i < s.dragTrace.size(); ++i)
+      plots.back().append(1 + i * s.dragTraceStride, s.dragTrace[i]);
+  }
+  plots.erase(std::remove_if(plots.begin(), plots.end(),
+                             [](const ResultCurve &p) { return p.x.empty(); }), plots.end());
+  return plots;
+}
+} // namespace
+
+void SimManager::drawResultAnalysis(AppState &st, Study &s) {
+  const bool surface = resultShown_ && shownStudyId_ == s.id && !s.overlayPath.empty() &&
+                       st.docMeshHasScalar && st.renderer && st.colormapOn &&
+                       st.renderer->meshGeneration() == probeMeshGeneration_;
+  const bool armed = probingResult();
+  const bool together = surface && ImGui::GetContentRegionAvail().x >
+      ImGui::CalcTextSize("Probe surface").x + ImGui::CalcTextSize("Export report...").x +
+      kit::padX() * 5 + ImGui::GetStyle().ItemSpacing.x;
+  if (surface) {
+    if (kit::secondaryButton(armed ? "Stop probing###probe" : "Probe surface###probe")) {
+      probingStudyId_ = armed ? "" : s.id;
+      probePressed_ = false;
+    }
+    kit::itemTooltip("Click the colored surface to sample the viewport field. "
+                     "Values are interpolated from the displayed mesh.");
+    if (together) ImGui::SameLine();
+  }
+  const bool exportReport = kit::secondaryButton("Export report...###export_study_report");
+  if (armed)
+    kit::dimText("Click points on the colored surface. Two samples of a field create a graph. Esc stops probing.");
+
+  if (!s.resultProbes.empty()) {
+    if (disclosureCardBegin("samples", "Surface probes", "results", true)) {
+      kit::dimText("Interpolated values at undeformed coordinates (mm).");
+      for (size_t i = 0; i < s.resultProbes.size(); ++i) {
+        const auto &p = s.resultProbes[i];
+        const auto id = std::to_string(i + 1);
+        kit::keyValueRowId(id.c_str(), (id + ". " + p.label).c_str(),
+                           kit::fmtQuantity(p.value, p.unit.c_str(), 5).c_str());
+        ImGui::TextWrapped("X %.5g   Y %.5g   Z %.5g", p.position[0], p.position[1], p.position[2]);
+      }
+      if (kit::secondaryButton("Undo last probe")) s.resultProbes.pop_back();
+      if (!s.resultProbes.empty() && kit::secondaryButton("Clear probes")) s.resultProbes.clear();
+    }
+    kit::cardEnd();
+  }
+
+  const auto curves = resultCurves(s, unitSys(st));
+  bool copy = false;
+  if (!curves.empty()) {
+    for (size_t i = 0; i < curves.size(); ++i) {
+      const auto &curve = curves[i];
+      if (curve.y.size() < 2) continue;
+      ImGui::PushID((int)i);
+      if (disclosureCardBegin("curve", curve.title.c_str(), "results", true)) {
+        kit::PlotSpec p;
+        p.x = curve.x;
+        p.xAxis.title = curve.xLabel.c_str();
+        p.xAxis.integer = !curve.continuous;
+        p.yAxis.title = curve.yLabel.c_str();
+        p.series.push_back({curve.yLabel.c_str(), curve.y});
+        p.series.back().points = curve.x.size() < 100;
+        kit::linePlot("result_curve", p);
+      }
+      kit::cardEnd();
+      ImGui::PopID();
+    }
+    copy = kit::secondaryButton("Copy data as CSV");
+  }
+
+  if (!copy && !exportReport) return;
+  auto probes = nlohmann::json::array(), plots = nlohmann::json::array();
+  std::string csv = "series,x_label,x,y_label,y,x_mm,y_mm,z_mm\n";
+  auto quoted = [](const std::string &s) {
+    std::string out = "\"";
+    for (char c : s) {
+      if (c == '"') out += '"';
+      out += c;
+    }
+    return out + '"';
+  };
+  for (size_t i = 0; i < s.resultProbes.size(); ++i) {
+    const auto &p = s.resultProbes[i];
+    probes.push_back({{"Probe", i+1}, {"Field", p.label}, {"Value", p.value}, {"Unit", p.unit},
+                      {"X (mm)", p.position[0]}, {"Y (mm)", p.position[1]}, {"Z (mm)", p.position[2]}});
+  }
+  for (const auto &curve : curves) {
+    if (curve.probes && curve.y.size() >= 2)
+      plots.push_back({{"title", curve.title}, {"x_label", curve.xLabel}, {"y_label", curve.yLabel},
+                       {"x", curve.x}, {"y", curve.y}});
+    if (!copy) continue;
+    for (size_t i = 0; i < curve.y.size(); ++i) {
+      csv += quoted(curve.title) + "," + quoted(curve.xLabel) + "," +
+             nlohmann::json(curve.x[i]).dump() + "," + quoted(curve.yLabel) + "," +
+             nlohmann::json(curve.y[i]).dump();
+      if (curve.probes) {
+        const auto &p = s.resultProbes[(size_t)curve.x[i] - 1];
+        for (float coordinate : p.position) csv += "," + nlohmann::json(coordinate).dump();
+      } else csv += ",,,";
+      csv += "\n";
+    }
+  }
+  if (copy) {
+    ImGui::SetClipboardText(csv.c_str());
+    st.toast(ToastLevel::Info, "Copied result data as CSV.");
+  }
+  if (exportReport) exportStudyReport(st, s, std::move(probes), std::move(plots));
+}
+
 void SimManager::drawResultControls(AppState &st, Study &s) {
   if (s.type == StudyType::Topology) {
+    if (s.hasResult) drawResultAnalysis(st, s);
     drawTopologyResults(st, s);
     return;
   }
@@ -461,6 +729,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   }
   // Motion results: timeline + trace plot — no colormap, no metric table.
   if (s.type == StudyType::Motion) {
+    if (s.motionHasResult) drawResultAnalysis(st, s);
     drawMotionResults(st, s);
     return;
   }
@@ -514,7 +783,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                 : "");
   // Same masking as the peak chip: the ring of elements around ideal fixtures
   // is left out of the headline numbers (clamp singularity). When the full
-  // nodal peak there is clearly higher, the chip says so in its label.
+  // nodal peak there is clearly higher, show it separately with the reason.
   const double vmRawMpa = isStatic ? num("max_von_mises_raw_mpa", 0.0) : 0.0;
   const bool peakMasked = vmRawMpa > vmMpa * 1.05;
   // Flow context for the verdict line: the inputs that frame the numbers
@@ -548,15 +817,14 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                                       : "Holds under this load (") +
                   critName + " criterion).";
       }
-      chips.push_back({peakMasked ? "Peak stress (away from fixtures)"
-                                  : "Peak stress",
+      chips.push_back({"Peak stress",
                        kit::fmtQuantity(vmMpa * u.stressFromMpa, stressU),
                        vmExceeds ? kit::Tone::Warn : kit::Tone::Neutral,
                        peakMasked
                            ? "Highest von Mises stress, leaving out the two "
                              "element rings around fixed faces: an ideal clamp "
                              "makes the stress there depend on the mesh. The "
-                             "color legend and 'Peak at fixtures' include those "
+                             "color legend and 'Peak incl. fixtures' include those "
                              "nodes, so they read higher."
                            : "Highest von Mises stress in the part."});
       if (!s.adaptPasses.empty())
@@ -652,6 +920,12 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         "the original model is shown. Numerical results remain available below.",
         kit::Tone::Warn);
 
+  if (peakMasked)
+    kit::dimText("Peak stress excludes the two element rings beside fixed faces. "
+                 "The color scale and surface probes include them.");
+
+  drawResultAnalysis(st, s);
+
   // ---- 3. key metrics, right under the headline: the numbers the chips do
   // not carry (fatigue renders its own multi-theory view below)
   if (isStatic) {
@@ -673,7 +947,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     // so the legend maximum never silently contradicts the headline.
     if (kit::cardBegin("metrics", "Key results", "results")) {
       if (peakMasked)
-        rowWithTip("fixtures", "Peak at fixtures",
+        rowWithTip("fixtures", "Peak incl. fixtures",
                    stress("max_von_mises_raw_mpa"),
                    "Highest nodal von Mises stress, including the nodes beside "
                    "fixed faces; the color legend shows it. The peak stress "
@@ -899,11 +1173,6 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   if (s.type == StudyType::Fatigue)
     drawFatigueGraphs(st, s);
   if (flow && !s.dragTrace.empty()) {
-    kit::PlotSpec p;
-    p.mode = kit::PlotMode::Sparkline;
-    p.caption = "Drag trace";
-    p.series.push_back({"Drag", s.dragTrace});
-    kit::linePlot("drag_trace", p);
     // The live trace is thinned at ingestion so a long run cannot grow it
     // without bound; say so rather than implying every iteration is plotted.
     if (s.dragTraceStride > 1) {
@@ -1017,6 +1286,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     drawOutcomeCard(status, chips, verdict);
   }
 
+  drawResultAnalysis(st, s);
   if (s.type == StudyType::Buckling && haveRes) {
     if (res.contains("modes") && res["modes"].is_array()) {
       const auto &modes = res["modes"];
@@ -1065,16 +1335,6 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                         kit::Tone::Info);
     kit::dimText(res.value("note", std::string()).c_str());
   } else if (s.type == StudyType::FreqResponse && haveRes) {
-    if (!s.frSweep.empty() && s.frSweep.size() == s.frAccel.size()) {
-      kit::PlotSpec p;
-      p.x = s.frSweep;
-      p.xAxis.title = "Frequency";
-      p.xAxis.unit = kit::unitText(kit::Unit::Hz);
-      p.yAxis.title = "Response";
-      p.yAxis.unit = kit::unitText(kit::Unit::gAccel);
-      p.series.push_back({"Acceleration", s.frAccel});
-      kit::linePlot("fr_response", p);
-    }
     if (!s.freqs.empty()) {
       std::vector<kit::KeyValueItem> rows;
       for (size_t i = 0; i < s.freqs.size(); ++i)

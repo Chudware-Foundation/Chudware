@@ -1571,6 +1571,9 @@ void SimManager::drawEmPanel(AppState &st) {
     }
   }
   if (page == kEmResults && result >= 0 && em_.rawResults[fi].is_object()) {
+    if (result == 1 && kit::secondaryButton("Export report...###em_report"))
+      sim::exportReport(st, {{"name", "Waveguide"}, {"type", "electromagnetics"}},
+                        em_.rawResults[fi]);
     if (kit::cardBegin("execution", "Execution details", "study_em", &gEmExecutionOpen)) {
       const auto &raw = em_.rawResults[fi];
       const auto solver = raw.find("solver");

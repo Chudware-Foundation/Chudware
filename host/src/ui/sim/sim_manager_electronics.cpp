@@ -838,6 +838,20 @@ void SimManager::drawElectronicsPanel(AppState &st) {
         gElPage = kPageSetup;
       kit::itemTooltip(el_.error.c_str());
     } else if (shownResult == 1) {
+      if (kit::secondaryButton("Export report...###el_report")) {
+        auto plots = nlohmann::json::array();
+        if (el_.probeIdx >= 0 && el_.probeIdx < (int)el_.probes.size() && !el_.xs.empty()) {
+          const auto &probe = el_.probes[el_.probeIdx];
+          const bool ac = el_.resultAnalysis == 2;
+          const char *unit = ac ? "dB" : probeUnit(probe);
+          plots.push_back({{"title", probe}, {"x", el_.xs}, {"y", el_.ys},
+                           {"x_label", ac ? "Frequency (Hz)" : el_.resultAnalysis == 3
+                                             ? "Time (ms)" : "Source value"},
+                           {"y_label", unit && *unit ? probe + " (" + unit + ")" : probe}});
+        }
+        sim::exportReport(st, {{"name", el_.resultDocTitle}, {"type", "circuit"},
+                               {"analysis", ra}}, el_.raw, nullptr, plots);
+      }
       if (kit::cardBegin("outcome", "Circuit simulation complete", "sch_simulate")) {
         kit::chipFlowBegin("el_outcome");
         kit::chipFlowItem(ImGui::GetTextLineHeight());
@@ -1814,6 +1828,9 @@ void SimManager::drawHandoffPanel(AppState &st) {
   }
   if (!ho_.running && ho_.result.is_object() && ho_.result.value("ok", false)) {
     if (ho_.result.value("solved", false)) {
+      if (kit::secondaryButton("Export report...###ho_report"))
+        sim::exportReport(st, {{"name", "Board thermal analysis"}, {"type", "board_thermal"},
+                               {"id", resultDocId}}, ho_.result);
       const nlohmann::json &env = sim::jobj(ho_.result, "environment");
       kit::chipFlowBegin("ho_outcome");
       kit::chipFlowItem(ImGui::GetTextLineHeight());

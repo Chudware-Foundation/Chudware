@@ -3,6 +3,12 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string_view>
+#include "../file_dialog.h"
+#include "../../core/fs_backend.h"
 #include <utility>
 
 #include "../../core/app_state.h"
@@ -15,6 +21,51 @@ using json = nlohmann::json;
 namespace {
 const char* const kEmDash = "\xe2\x80\x94";
 }  // namespace
+
+void exportReport(AppState& st, const json& study, const json& result,
+                  const json& probes, const json& plots) {
+    std::string name = jstr(study, "name", "Simulation");
+    for (char& c : name)
+        if (std::string_view("\\/:*?\"<>|").find(c) != std::string_view::npos) c = '_';
+    name += " - report.html";
+    const char* shot = st.shot && st.wantFea && std::getenv("CHUDWARE_FEA_PROBE")
+                       ? std::getenv("CHUDWARE_FEA_REPORT") : nullptr;
+    const std::string path = shot ? shot :
+        saveFileDialog("Printable HTML report (*.html)\0*.html\0", "html", name.c_str());
+    if (path.empty()) return;
+    st.rpc.call("deliverables_simulation_report",
+                {{"study", study}, {"result", result}, {"probes", probes}, {"plots", plots}},
+                [&st, path](const core::RpcResult& reply) {
+        if (!reply.ok || !jbool(reply.result, "ok", false) ||
+            !reply.result.contains("html") || !reply.result.at("html").is_string() ||
+            reply.result.at("html").get_ref<const std::string&>().empty()) {
+            st.toast(ToastLevel::Error, "Report failed. " + jstr(reply.result, "error", reply.err));
+            return;
+        }
+        const auto& html = reply.result.at("html").get_ref<const std::string&>();
+#ifdef __EMSCRIPTEN__
+        const auto file = std::filesystem::u8path(path);
+        std::string error;
+        const auto saved = chudware::fsUpload(file.parent_path().generic_string(),
+            file.filename().string(), reinterpret_cast<const uint8_t*>(html.data()), html.size(), error);
+        if (saved.empty()) {
+            st.toast(ToastLevel::Error, "Could not save the report. " + error);
+            return;
+        }
+        afterFileWritten(saved);
+#else
+        std::ofstream out(std::filesystem::u8path(path), std::ios::binary);
+        out.write(html.data(), static_cast<std::streamsize>(html.size()));
+        out.close();
+        if (!out) {
+            st.toast(ToastLevel::Error, "Could not save the report to " + path);
+            return;
+        }
+        afterFileWritten(path);
+#endif
+        st.toast(ToastLevel::Info, "Saved report to " + path);
+    }, 30000);
+}
 
 // ---- JSON accessors -----------------------------------------------------------------------------
 
