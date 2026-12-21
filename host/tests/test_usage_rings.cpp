@@ -10,6 +10,9 @@
 //
 // GL-free: links nothing but the header (pickUsageRings is inline), so it is a real test of the
 // shipped rule rather than a copy of it.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <cstdio>
 #include <string>

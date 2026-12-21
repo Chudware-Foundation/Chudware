@@ -13,6 +13,9 @@
 //     figure was actually present (0 is a real value);
 //   * a compact result may replace the visible chat ONLY with a nonempty explicit payload —
 //     Omp online compaction omits messages, and an empty array must never wipe chat.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <cstdio>
 #include <string>
