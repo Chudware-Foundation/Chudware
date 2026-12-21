@@ -230,6 +230,14 @@ bool pad_shape(const json& fp, const json& pad, int n_cu, Shape& out) {
     out.net = net;
     out.layers = layers;
     out.item_id = pid;
+    if (fp.contains("ref") && fp["ref"].is_string() && fp["ref"] != "") {
+        std::string number = pid;
+        if (pad.contains("number") && pad["number"].is_string() && pad["number"] != "")
+            number = pad["number"].get<std::string>();
+        else if (pad.contains("number") && pad["number"].is_number_integer())
+            number = pad["number"].dump();
+        out.pad_label = fp["ref"].get<std::string>() + "." + number;
+    }
     out.loc = {wx, wy};
     // An unplated hole no smaller than its pad leaves no copper, as KiCad reads it.
     const Point hole = pad_drill(pad);
@@ -1318,7 +1326,11 @@ json run_drc(const json& board, const json& airwires) {
     std::vector<std::pair<Point, Point>> bounds;
     bounds.reserve(shapes.size());
     for (const Shape& shape : shapes) bounds.push_back(shape_bounds(shape));
-    std::set<std::tuple<std::string, std::string, std::string>> reported_clearance_pairs;
+    // Pad ids are local to each footprint. Keep distinct contacts across
+    // footprints and separate copper lands sharing a pin number.
+    using ItemKey = std::pair<std::string, std::string>;
+    const auto item_key = [](const Shape& s) { return ItemKey{s.pad_label, s.item_id}; };
+    std::set<std::tuple<ItemKey, ItemKey, std::string>> reported_clearance_pairs;
     for (size_t i = 0; i < shapes.size(); ++i) {
         for (size_t k = i + 1; k < shapes.size(); ++k) {
             const Shape& a = shapes[i];
@@ -1340,13 +1352,14 @@ json run_drc(const json& board, const json& airwires) {
                 for (const auto& l : a.layers)
                     if (b.layers.count(l)) common.insert(l);
                 std::string layer = *common.begin();
-                const std::string first_id = std::min(a.item_id, b.item_id);
-                const std::string second_id = std::max(a.item_id, b.item_id);
+                const auto ka = item_key(a), kb = item_key(b);
+                const auto& first_id = std::min(ka, kb);
+                const auto& second_id = std::max(ka, kb);
                 if (!reported_clearance_pairs.insert({first_id, second_id, layer}).second)
                     continue;
                 std::string msg = "clearance " + fmt4g(d) + "mm < required " + fmt4g(req) +
-                                  "mm between " + a.item_id + " (net " + repr_net(a.net) + ") and " +
-                                  b.item_id + " (net " + repr_net(b.net) + ")";
+                                  "mm between " + a.label() + " (net " + repr_net(a.net) + ") and " +
+                                  b.label() + " (net " + repr_net(b.net) + ")";
                 out.push_back(make_violation(
                     "clearance", "error",
                     {{a.loc.first, a.loc.second, layer}, {b.loc.first, b.loc.second, layer}},
@@ -1361,7 +1374,7 @@ json run_drc(const json& board, const json& airwires) {
     // against every different-net copper item, independent of the zone-fill operation.
     for (const FilledZonePolygon& polygon : zone_polygons) {
         const Shape zone_shape = zone_metadata_shape(polygon);
-        std::set<std::string> reported_items;
+        std::set<ItemKey> reported_items;
         for (const Shape& shape : shapes) {
             if (same_net(polygon.net, shape.net) || !shape.layers.count(polygon.layer))
                 continue;
@@ -1373,13 +1386,13 @@ json run_drc(const json& board, const json& airwires) {
                 for (const Shape& piece : finer(shape))
                     distance = std::min(distance, polygon_shape_distance(polygon, piece, required));
             }
-            if (distance >= required - kDrcEpsilon - kEps || reported_items.count(shape.item_id))
+            if (distance >= required - kDrcEpsilon - kEps ||
+                !reported_items.insert(item_key(shape)).second)
                 continue;
-            reported_items.insert(shape.item_id);
             const std::string message =
                 "zone " + polygon.zone_id + " polygon " +
                 std::to_string(polygon.polygon_index) + " clearance " + fmt4g(distance) +
-                "mm < required " + fmt4g(required) + "mm to " + shape.item_id + " (net " +
+                "mm < required " + fmt4g(required) + "mm to " + shape.label() + " (net " +
                 repr_net(shape.net) + ")";
             out.push_back(make_violation(
                 "zone_clearance", "error",
@@ -1585,16 +1598,16 @@ json run_drc(const json& board, const json& airwires) {
     double edge_min = getf(rules.contains("edge_clearance") ? rules["edge_clearance"] : json(0.0));
     auto edges = outline_segments(board);
     if (!edges.empty()) {
-        std::set<std::string> reported_edge_items;
+        std::set<ItemKey> reported_edge_items;
         for (const auto& s : shapes) {
             double best = std::numeric_limits<double>::infinity();
             for (const auto& e : edges) best = std::min(best, shape_edge_dist(s, e));
             if (best < edge_min - kDrcEpsilon - kEps &&
-                reported_edge_items.insert(s.item_id).second) {
+                reported_edge_items.insert(item_key(s)).second) {
                 std::string lyr = s.layers.empty() ? "F.Cu" : *s.layers.begin();
                 out.push_back(make_violation(
                     "edge_clearance", "error", {{s.loc.first, s.loc.second, lyr}}, {s.item_id},
-                    "copper " + s.item_id + " is " + fmt4g(best) +
+                    "copper " + s.label() + " is " + fmt4g(best) +
                         "mm from the board edge (< " + fmt4g(edge_min) + "mm)"));
             }
         }

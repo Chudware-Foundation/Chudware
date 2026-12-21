@@ -607,11 +607,10 @@ def _world_fp_aabb(fp: dict) -> tuple[float, float, float, float]:
         wx, wy = _fp_point(fp, [x, y])
         xs.extend([wx - r, wx + r]); ys.extend([wy - r, wy + r])
 
+    layer = "B.CrtYd" if fp.get("side") == "bottom" else "F.CrtYd"
     for g in fp.get("graphics") or []:
-        if g.get("layer") not in ("F.CrtYd", "B.CrtYd", None):
-            # only courtyard layers when present; if graphics lack layer, still use
-            if g.get("layer") not in ("F.CrtYd", "B.CrtYd"):
-                continue
+        if g.get("layer") not in (layer, None):
+            continue
         gtype = g.get("type")
         if gtype == "line":
             for key in ("p1", "p2"):
@@ -631,16 +630,18 @@ def _world_fp_aabb(fp: dict) -> tuple[float, float, float, float]:
         elif gtype == "poly" and g.get("points"):
             for p in g["points"]:
                 add(float(p[0]), float(p[1]))
-    if not xs:
-        for pad in fp.get("pads") or []:
-            try:
-                px, py = _xy(pad.get("pos") or [0, 0])
-            except Exception:
-                px = py = 0.0
-            hx, hy = ecad_schema.pad_local_half(pad, 1.0)
-            for x in (px - hx, px + hx):
-                for y in (py - hy, py + hy):
-                    add(x, y)
+    # An authored courtyard already includes the designer's clearance.
+    if xs:
+        return (min(xs), min(ys), max(xs), max(ys))
+    for pad in fp.get("pads") or []:
+        try:
+            px, py = _xy(pad.get("pos") or [0, 0])
+        except Exception:
+            px = py = 0.0
+        hx, hy = ecad_schema.pad_local_half(pad, 1.0)
+        for x in (px - hx, px + hx):
+            for y in (py - hy, py + hy):
+                add(x, y)
     if not xs:
         return (ox - 1.0, oy - 1.0, ox + 1.0, oy + 1.0)
     # small courtyard margin so bare pads still occupy a cell
@@ -650,7 +651,9 @@ def _world_fp_aabb(fp: dict) -> tuple[float, float, float, float]:
 
 def _aabb_overlap(a: tuple[float, float, float, float],
                   b: tuple[float, float, float, float]) -> bool:
-    return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
+    # Touching edges can differ by roundoff after rotation.
+    return (min(a[2], b[2]) - max(a[0], b[0]) > 1e-9 and
+            min(a[3], b[3]) - max(a[1], b[1]) > 1e-9)
 
 
 def _orient(ax: float, ay: float, bx: float, by: float, cx: float, cy: float) -> float:
@@ -1262,6 +1265,8 @@ def check_board(board: dict) -> list[dict]:
         boxes.append((fp.get("ref") or fp.get("id") or "?", _world_fp_aabb(fp)))
     for i in range(len(boxes)):
         for j in range(i + 1, len(boxes)):
+            if fps[i].get("side", "top") != fps[j].get("side", "top"):
+                continue
             if _aabb_overlap(boxes[i][1], boxes[j][1]):
                 findings.append({
                     "code": "courtyard_overlap",

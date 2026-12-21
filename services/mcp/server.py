@@ -806,6 +806,8 @@ _FULL_INSTRUCTIONS = (
         "run; failed_detail gives the reason per failed net. Placement keeps parts off "
         "each other; a 'now overlaps' warning or a courtyard_overlap DRC error means move a "
         "part, and the placement report's off_board or a fill above ~60% means enlarge the outline. "
+        "ASCII courtyard warnings use same-side bounds. Confirm them with ecad_run_drc. "
+        "Quick clearance messages name pads as REF.PAD. "
         "Enter the board "
         "house and material figures with ecad_set_board_specs before routing. Pre-fab checks: "
         "ecad_run_drc / ecad_run_dfm / ecad_run_sicheck / ecad_check_impedance / "
