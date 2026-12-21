@@ -27,7 +27,7 @@ from services.agent import request_context as tenancy
 from services.agent.tool_images import (
     ImageUnavailable,
     image_ref,
-    image_refs,
+    image_ref_groups,
     image_result,
     load_model_image,
 )
@@ -288,7 +288,7 @@ def host_tool_result(
     shaped = image_result(safe)
     if shaped is not None:
         safe = shaped
-    images, notes = _model_image_blocks(safe)
+    images, notes = _model_image_blocks(safe, describe=shaped is not None)
     if (isinstance(safe, dict) and isinstance(safe.get("preview_sheet"), dict)
             and safe.get("images") and not images):
         indices = [row["index"] for row in safe.get("results", [])
@@ -614,7 +614,9 @@ def _command_bridged(tool_call_id: Any) -> bool:
     return isinstance(tool_call_id, str) and ":cmd:" in tool_call_id
 
 
-def _model_image_blocks(safe: Any) -> tuple[list[dict[str, str]], list[str]]:
+def _model_image_blocks(
+    safe: Any, *, describe: bool = False
+) -> tuple[list[dict[str, str]], list[str]]:
     """Image content blocks for every image reference in *safe*, plus model notes.
 
     An image that cannot be loaded is named in a note rather than silently missing,
@@ -623,13 +625,21 @@ def _model_image_blocks(safe: Any) -> tuple[list[dict[str, str]], list[str]]:
     """
     blocks: list[dict[str, str]] = []
     notes: list[str] = []
-    for ref in image_refs(safe):
-        path = ref["path"]
+    for path, refs in image_ref_groups(safe).items():
+        # The JSON-safe result is a private copy. Record the attachment decision
+        # here so the feed need not guess from files that may have changed.
+        for ref in refs:
+            ref.pop("delivered", None)
         try:
             image = load_model_image(path)
         except ImageUnavailable as exc:
+            for ref in refs:
+                ref["delivered"] = False
             notes.append(f"[image not attached: {exc}]")
             continue
+        if describe:
+            for ref in refs:
+                ref["width"], ref["height"] = image.original_size
         blocks.append(image.block())
         if image.reencoded:
             notes.append(image.note(path))

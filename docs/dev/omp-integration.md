@@ -473,6 +473,11 @@ Eval's start (`status` phase `tool`) creates its running row, which its final `a
 updates in place, so bridged calls nest under it while it runs.
 Copy/export still lists every row. `CHUDWARE_SHOT=toolnest` renders the nesting headlessly.
 
+Tool rows use the runtime's reported latency, including explicit zero. When absent,
+the mapper measures elapsed time between the first execution start and terminal frame
+for the same call ID on a monotonic clock. This includes event handling delays. Streamed
+arguments do not start the clock. An unmatched end retains the zero default.
+
 The transcript shows every image a tool result put in front of the model, at the row of the
 call that produced it. `omp_events._tool_end` lists a CAD payload's image references and also
 writes out the image blocks a runtime tool attached with no path (`read` of an image file, a
@@ -480,6 +485,9 @@ screenshot), so `agent.tool_call.artifacts` covers both; events carry paths, nev
 image also gets a bounded copy under `<data>/cache/agent_images/<conversation>/`
 (`tool_images.transcript_copy`, `thumb_path`), which the 7-day render-cache prune leaves alone
 and the GUI deletes with the conversation, so a reopened chat still shows what the model saw.
+The host loads each distinct render path once per attachment pass. It derives source dimensions
+from the same bytes and marks failed references with `delivered: false`. The event mapper uses
+those flags first and infers any additional omissions from the remaining image blocks.
 A reference with no image block in the result (`delivered: false`) draws a "not shown to the
 model" chip, and `artifacts_omitted` a "+N more" line. An image is listed once: a `bash` row
 skips what its `:cmd:<n>` rows list, and an `eval` row skips the blocks OMP re-attaches for its
