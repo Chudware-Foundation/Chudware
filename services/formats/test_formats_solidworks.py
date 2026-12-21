@@ -75,6 +75,49 @@ def test_modern_part_recovers_saved_triangle_strips(tmp_path):
     assert mesh.volume == pytest.approx(1000.0 / 6.0, rel=1e-5)
 
 
+def _strips(points, lengths):
+    data = _u32(4, 8, 2, len(lengths), *lengths)
+    for array in (points, np.zeros_like(points)):
+        data += _u32(12, 100, 2, len(points)) + np.asarray(array, dtype="<f4").tobytes()
+    return data + _u32(12, 100, 2, 0) * 2
+
+
+def test_strip_winding_survives_short_and_degenerate_strips():
+    points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
+              (2, 0, 0), (3, 1, 0), (4, 0, 0),
+              (0, 0, 1), (1, 0, 1), (2, 0, 1), (1, 1, 1)]
+    data = _strips(points, [0, 4, 1, 2, 4, 0]) + _face(points[:3])
+    # The first triangle on the z=1 strip is collinear. Index parity still
+    # advances there, and resets on the next face.
+    budget = sw._MeshBudget()
+    mesh = sw._mesh_from_face_stream(data, 2, budget)
+    np.testing.assert_array_equal(mesh.tris, [[0, 1, 2], [2, 1, 3], [9, 8, 10], [11, 12, 13]])
+    np.testing.assert_array_equal(mesh.verts, np.asarray(points + points[:3]) * 1000.)
+    assert (budget.vertices, budget.triangles) == (14, 4)
+
+
+def test_long_strip_preserves_winding_and_charges_only_real_triangles(monkeypatch):
+    n = 65545
+    x = np.arange(n)
+    points = np.column_stack((x, x % 2, x * 0))
+    data = _strips(points, [3, n - 3])
+    monkeypatch.setattr(sw, "_MAX_TRIANGLES", n - 4)
+    mesh = sw._mesh_from_face_stream(data)
+    assert mesh.tris.dtype == np.uint32 and mesh.verts.dtype == np.float32
+    assert mesh.triangle_count == n - 4
+    for j in (3, 4, 65534, 65535, 65536, n - 3):
+        odd = (j - 3) % 2
+        assert mesh.tris[j - 2].tolist() == [j + odd, j + 1 - odd, j + 2]
+    monkeypatch.setattr(sw, "_MAX_TRIANGLES", n - 5)
+    with pytest.raises(ValueError, match="aggregate triangle"):
+        sw._mesh_from_face_stream(data)
+
+
+def test_strip_length_sum_does_not_wrap():
+    with pytest.raises(ValueError, match="strip lengths"):
+        sw._mesh_from_face_stream(_strips([(0, 0, 0)] * 3, [2**32 - 1, 4]))
+
+
 def test_modern_assembly_preserves_instances_and_row_vector_transforms(tmp_path):
     bodies = _portable_tessellations(_write(tmp_path, True))
     assert [name for name, _ in bodies] == ["Tetra-1", "Tetra-2"]
