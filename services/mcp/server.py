@@ -243,7 +243,7 @@ _TOOL_CALL_GUIDANCE = (
     "saved as hidden and report the visible bounds in mm. Use target='k2' to inspect a hidden "
     "component. Touching faces can share an ID, so target the component at contacts. "
     "Hiding does not remove mass or interference. "
-    "Use view='top' to count features, "
+    "Clean axis views mark visible height steps. Use view='top' to count features, "
     "component_colors=True alone for visible ID tags and a color key, target= for a close-up, "
     "or view='grid' for four complementary views. "
     "For visible steps and recesses use render_part(view='top', depth='color') for "

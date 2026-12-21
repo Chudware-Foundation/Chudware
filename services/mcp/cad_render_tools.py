@@ -1579,12 +1579,14 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         a multibody part (including STEP). The caption gives instance IDs for assemblies
         and current body_id values for parts. Tags point to visible instances where
         space permits. For counts use an annotated face-on view.
-        target or section alone chooses a single camera automatically.
+        Clean axis views (e.g. view="top", annotate=False) outline visible height
+        steps. target or section alone chooses a single camera automatically.
         depth="color" or "gray" pairs one shaded view (default iso) with a
         visible-surface depth map in mm. Use a face-on view for steps and recesses.
         Combine section and depth to compare pocket floors behind the cut. The
         depth map then measures perpendicular to the cut plane, with cut material
-        hatched at zero. The automatic camera looks straight into the cut. Wide
+        hatched at zero and thin lines between adjacent cut bodies.
+        The automatic camera looks straight into the cut. Wide
         sections stack above their depth maps. Use wall_thickness for thickness.
 
         section cuts every requested view. Use "top"/"front"/"right" (XY/XZ/YZ through
@@ -1848,10 +1850,14 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 size = _section_depth_size(view_dir, part_bb)
             # Depth, labels and ID overlays must sample the very same native pixels.
             smooth = not (annotate or sec or depth or component_colors or highlight is not None)
+            # Parallel flats at different heights otherwise have identical shading
+            # head-on. The ordinary isometric view retains its material-only shading.
+            relief = smooth and sum(abs(c) > 1e-9 for c in view_dir) == 1
             title = str(view_name).upper() if annotate and not (component_colors or depth) else ""
             png, frame, _r = _render_view_png(d, view_dir, png, name=title,
                                               annotate=bool(annotate), background=bg,
-                                              section=sec, supersample=smooth, **size)
+                                              section=sec, supersample=smooth,
+                                              relief_edges=relief, **size)
         else:
             frame = None
             params = {"doc_id": d, "out_path": png, "annotate": bool(annotate),

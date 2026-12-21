@@ -6599,7 +6599,8 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
                      background: Optional[Sequence] = None,
                      camera: Optional[dict] = None,
                      section: Optional[dict] = None,
-                     thickness: dict | None = None, supersample: bool = False) -> tuple:
+                     thickness: dict | None = None, supersample: bool = False,
+                     relief_edges: bool = False) -> tuple:
     """One engine render along `view_dir`, optionally FRAMED on a world AABB.
 
     `focus` is a bbox dict ({"min","max"} — what _target_bbox returns). With it the engine fits
@@ -6649,6 +6650,8 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
     view["show_dimensions"] = False
     if supersample:
         view["supersample"] = True
+    if relief_edges:
+        view["relief_edges"] = True
     # Principal-side selectors can all pick one curved face in a multibody
     # document. Use the axis triad for orientation and reserve leaders for IDs.
     params = {"doc_id": doc_id, "out_path": out_png, "view": view,
@@ -6667,6 +6670,8 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
         frame["orientation_tint"] = bool(annotate) and thickness is None
     if frame is not None and plane is not None:
         frame["section"] = plane
+        if r["frame"].get("section_hatches"):
+            frame["section_hatches"] = r["frame"]["section_hatches"]
     return out_png, frame, r
 
 
@@ -6780,7 +6785,7 @@ def _clip_mesh_halfspace(pos, idx, tri_face, point, normal) -> tuple:
     return out_pos, out_idx, out_face
 
 
-def _mesh_depth_buffer(mesh: dict, frame: dict) -> Optional[tuple]:
+def _mesh_depth_buffer(mesh: dict, frame: dict, *, cap_owner=None) -> Optional[tuple]:
     """Rasterize the mesh into (depth, face_index) buffers matching the engine's render.
 
     Reproduces render_view_to_rgb's barycentric span fill and `depth > zbuf` test exactly,
@@ -6801,7 +6806,8 @@ def _mesh_depth_buffer(mesh: dict, frame: dict) -> Optional[tuple]:
     A frame carrying a `section` plane (a section render) gets the engine's section rule: the
     tessellation is clipped to the kept half-space, back faces are rasterized too, and a pixel
     whose nearest fragment is a back face is the CAP (FI = -2) — without that the far wall of
-    a bore would show through the solid cut face and be reported visible."""
+    a bore would show through the solid cut face and be reported visible. An optional
+    zeroed cap_owner buffer receives the displayed body ID of each cut pixel."""
     import numpy as np  # noqa: PLC0415
     idx = mesh["idx"]
     if idx.shape[0] > _HLR_TRI_BUDGET:
@@ -6870,6 +6876,14 @@ def _mesh_depth_buffer(mesh: dict, frame: dict) -> Optional[tuple]:
             triangles = np.asarray(fans, dtype=np.float64)
             _raster_tris(triangles[:, 0], triangles[:, 1], triangles[:, 2],
                          np.asarray(fan_face), np.asarray(fan_key), Z, FI, first, None)
+    if section and cap_owner is not None:
+        # Each group of eight draw keys belongs to one clipped triangle, including
+        # its perspective fan. A section cap hides the back face but keeps its body.
+        y, x = np.nonzero(FI == -2)
+        indices = tri_face[first[y, x] // 8]
+        known = indices >= 0
+        owners = np.asarray([face["body"] for face in mesh["faces"]], dtype=np.uint32)
+        cap_owner[y[known], x[known]] = owners[indices[known]]
     return Z, FI, S
 
 
@@ -7892,7 +7906,7 @@ def _section_depth(z, hit, frame):
     return np.maximum(0.0, (np.asarray(plane["point"]) - origin) @ n - delta)
 
 
-def _depth_pair(shaded, z, faces, frame, mode):
+def _depth_pair(shaded, z, faces, frame, mode, *, cap_owner=None):
     """Pair a single render with axial relief from the same visible fragments."""
     import numpy as np
     from PIL import Image as PILImage, ImageDraw
@@ -7920,8 +7934,26 @@ def _depth_pair(shaded, z, faces, frame, mode):
     if section:
         y, x = np.nonzero(faces == -2)
         pixels[y, x] = (204, 204, 204)
-        hatch = (x + y) % 8 < 2
+        styles = frame.get("section_hatches")
+        if cap_owner is not None and styles:
+            # Use the native panel's per-body direction and spacing. IDs can be sparse.
+            pattern = dict(styles)
+            ids, inverse = np.unique(cap_owner[y, x], return_inverse=True)
+            lookup = np.array([pattern.get(i, 0) for i in ids], dtype=np.uint8)
+            style = lookup[inverse]
+            stripe = np.where(style & 1, x - y, x + y)
+            hatch = stripe % np.where(style & 2, 6, 8) < 2
+        else:
+            hatch = (x + y) % 8 < 2
         pixels[y[hatch], x[hatch]] = (102, 102, 102)
+        if cap_owner is not None:
+            # One pixel on the upper or left side of adjacent cut bodies,
+            # matching the shaded panel. The measured depth stays untouched.
+            for axis in (0, 1):
+                ids = np.moveaxis(cap_owner, axis, 0)
+                a, b = ids[:-1], ids[1:]
+                seam = (a != 0) & (b != 0) & (a != b)
+                np.moveaxis(pixels, axis, 0)[:-1][seam] = (40, 40, 40)
     w, h = shaded.size
     # Keep both panels at the native scale with pixel columns aligned for comparison.
     stacked = bool(section) and w >= 640 and w >= 2 * h - 1
@@ -7931,10 +7963,13 @@ def _depth_pair(shaded, z, faces, frame, mode):
     pair.paste(PILImage.fromarray(pixels), (0, h) if stacked else (w, 0))
     draw = ImageDraw.Draw(pair)
     font = _annot_font(14)
-    title = "Section   /   hatching = cut material" if section else "Shaded view"
-    if stacked:
-        title = "Section above"
-    draw.text((14, height + 9), title, font=font, fill="white")
+    if section:
+        small = _annot_font(12)
+        title = "Hatched section above" if stacked else "Hatched section at left"
+        draw.text((14, height + 2), title, font=small, fill="white")
+        draw.text((14, height + 18), "Pale outline = removed", font=small, fill="white")
+    else:
+        draw.text((14, height + 9), "Shaded view", font=font, fill="white")
     key = width - 458 if stacked else w + 14
     draw.text((key, height + 9), "From cut plane" if section else "Visible depth",
               font=font, fill="white")
@@ -7956,7 +7991,10 @@ def _depth_pair(shaded, z, faces, frame, mode):
         caption = (f"{first} shows the section. {second} shows perpendicular depth behind the "
                    f"cut plane, {colors} from 0 to {span:.5g} mm. Gray hatching marks "
                    "cut material at zero. Black means no retained surface on that ray. "
-                   "The removed half is omitted. Verify dimensions with measure_between.")
+                   "Pale outlines show removed material only in the shaded panel. "
+                   + ("Seams and changes of hatching distinguish cut bodies. "
+                      if frame.get("section_hatches") else "")
+                   + "Verify dimensions with measure_between.")
     return pair, caption
 
 
@@ -8068,7 +8106,15 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         info["assembly"] = bool(mesh.get("body_components"))
         if frame.get("section"):
             info["section"] = True
-        buf = _mesh_depth_buffer(mesh, frame)
+        cap_owner = None
+        # Mixed solid/surface parts have no component color roster. The native
+        # section still distinguishes every body in the displayed mesh.
+        if (depth and frame.get("section")
+                and len({face["body"] for face in mesh["faces"]}) > 1):
+            cap_owner = np.zeros((H, W), dtype=np.uint32)
+            buf = _mesh_depth_buffer(mesh, frame, cap_owner=cap_owner)
+        else:
+            buf = _mesh_depth_buffer(mesh, frame)
         if buf is None:
             info["note"] = (f"edge outline skipped — mesh over the depth budget "
                             f"({mesh['idx'].shape[0]} triangles > {_HLR_TRI_BUDGET})")
@@ -8079,7 +8125,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
 
         def finish(image):
             if depth and FI is not None:
-                image, info["depth_caption"] = _depth_pair(image, Z, FI, frame, depth)
+                image, info["depth_caption"] = _depth_pair(
+                    image, Z, FI, frame, depth, cap_owner=cap_owner)
             path = out_png or _tmp(".png")
             _caption_band(image, banner_lines).save(path, format="PNG")
             info["available"] = True

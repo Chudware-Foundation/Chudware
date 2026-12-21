@@ -4311,3 +4311,21 @@ views without annotations, focus, section or thickness when each requested
 dimension is at most 1024 pixels. Other modes ignore the hint. The PNG and
 projection frame retain the requested output dimensions and scale. Depth and
 identification overlays use the original single-sample grid.
+
+## Visible depth steps and section contacts (2026-12-21, additive)
+
+`doc_render_view` accepts the optional boolean `view.relief_edges` (default false).
+For unnamed orthographic previews without annotations, focus, section or
+thickness, true draws a contrasting line on the recessed side of a visible depth
+step. The renderer checks the local slope on both sides and excludes background
+pixels. With `view.supersample`, the line spans one output pixel before filtering.
+Other modes ignore the hint. The projection frame and measurements are unchanged.
+
+Section views draw a thin contact line where the winning cut pixels of two
+different bodies meet. The renderer uses the original viewport body IDs even
+when `view.body_ids` selects a subset. A change of face behind the cut within
+one body leaves the hatch continuous. When adjacent caps are hatched, the
+optional `frame.section_hatches` array contains `[body_id, style]` pairs in
+viewport ID order. The low bit reverses the diagonal and the next bit
+reduces line spacing. Absent IDs use style 0. Styles are local to the image
+and can repeat. The depth panel uses the same styles.

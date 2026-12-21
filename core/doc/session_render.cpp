@@ -484,6 +484,7 @@ struct RenderFrame {
     bool clipped = false;
     // Inclusive pixel bounds and leader endpoints for subsequent image overlays.
     std::vector<std::array<int, 4>> annotation_rects, annotation_leaders;
+    std::map<uint32_t, int> section_hatches;  // viewport body ID -> pattern for this cut
 };
 
 // Half-space section: keeps dot(p - point, normal) <= 0 (normal is unit). `ghost` draws the
@@ -871,6 +872,68 @@ constexpr unsigned char kSectionGhostHidden[3] = {187, 196, 206};
 constexpr int kSectionGhostAlpha = 67;
 constexpr int kSectionHatchPitch = 13;
 
+// Alternate hatch direction across a cut, using a tighter pitch at three-way
+// junctions. Assign in viewport ID order, independent of draw order or gaps in
+// the IDs. All islands of the same body keep the same pattern.
+std::map<uint32_t, int> section_hatches(const std::vector<uint32_t>& caps, int W, int H) {
+    std::map<uint32_t, std::set<uint32_t>> earlier;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (size_t)y * W + x;
+            const uint32_t a = caps[i];
+            if (!a) continue;
+            auto edge = [&](uint32_t b) {
+                if (b && b != a) earlier[std::max(a, b)].insert(std::min(a, b));
+            };
+            if (x) edge(caps[i - 1]);
+            if (y) edge(caps[i - W]);
+        }
+    }
+    std::map<uint32_t, int> styles;
+    for (const auto& [id, neighbours] : earlier) {
+        std::array<int, 4> used{};
+        for (uint32_t other : neighbours) ++used[styles[other]];
+        styles[id] = int(std::min_element(used.begin(), used.end()) - used.begin());
+    }
+    return styles;
+}
+
+// Two equally lit, parallel faces can be at different heights. Mark only the
+// recessed side of a jump in visible depth. The two neighbouring slopes reject
+// steep continuous faces, and a miss on either side never outlines empty space.
+void shade_relief_edges(std::vector<unsigned char>& img, const std::vector<double>& z,
+                        int W, int H, double scale, int samples) {
+    const double pixel = samples / scale;
+    std::vector<unsigned char> ink(z.size(), 0);
+    auto check = [&](size_t i, size_t step) {
+        const double a = z[i], b = z[i + step];
+        const double gap = std::abs(a - b);
+        if (gap <= pixel || a <= -1e29 || b <= -1e29) return;
+        const double left = z[i - step], right = z[i + 2 * step];
+        if (left <= -1e29 || right <= -1e29 ||
+            gap <= 2 * std::max(std::abs(a - left), std::abs(right - b))) return;
+        // A larger orthographic Z is closer. Cover one output pixel before
+        // the optional 2x2 box filter, even when the step splits a pixel.
+        ink[a < b ? i : i + step] = 1;
+        if (samples == 2) ink[a < b ? i - step : i + 2 * step] = 1;
+    };
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t i = (size_t)y * W + x;
+            if (x > 0 && x + 2 < W) check(i, 1);
+            if (y > 0 && y + 2 < H) check(i, W);
+        }
+    for (size_t i = 0; i < ink.size(); ++i) {
+        if (!ink[i]) continue;
+        auto* rgb = img.data() + 3 * i;
+        // Midway to light ink on dark finishes, black ink on light finishes.
+        const int luma = 54 * rgb[0] + 183 * rgb[1] + 19 * rgb[2];
+        const int line = luma < 96 * 256 ? 255 : 0;
+        for (int ch = 0; ch < 3; ++ch)
+            rgb[ch] = static_cast<unsigned char>((rgb[ch] + line) / 2);
+    }
+}
+
 // Render the tessellated solids from an arbitrary camera direction into an RGB buffer (no file I/O),
 // labelled + colour-coded like the legacy iso render. `header`, when non-empty, is blitted top-left
 // (view name + units + bbox dims) so a multi-view contact sheet is self-describing. Returns false if
@@ -899,7 +962,7 @@ constexpr int kSectionHatchPitch = 13;
 //                    the colour instead of colour-keying the grey out afterwards.
 //   `section`      — half-space cut (see SectionSpec): kept geometry shaded as usual, pixels whose
 //                    nearest surviving fragment is a back face become the flat hatched CAP, a
-//                    dark 2 px outline traces the cap boundary, and the removed half is ghosted.
+//                    dark outline traces the cap and body boundaries, and the removed half is ghosted.
 //                    Null draws exactly the legacy pixels.
 //   `vertex_rgb`   — per body, 3 floats (0..1) per vertex: a scalar-field colouring (wall
 //                    thickness). A body with a matching array is drawn in those interpolated
@@ -916,7 +979,8 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                         const PerspectiveCamera* perspective_camera = nullptr,
                         const unsigned char* background = nullptr,
                         const SectionSpec* section = nullptr,
-                        const std::vector<std::vector<float>>* vertex_rgb = nullptr) {
+                        const std::vector<std::vector<float>>* vertex_rgb = nullptr,
+                        int relief_samples = 0) {
     const bool perspective = perspective_camera != nullptr;
     // Camera framing reference: the drawn set unless the caller supplied a stable frame set.
     const std::vector<aicm::AicmBody>& frame_bodies =
@@ -1006,7 +1070,7 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
     }
     if (out_frame)
         *out_frame = RenderFrame{c, r, u, d, scale, cu, cv, W, H, clip_depth,
-                                 clip_depth < 1e29, {}, {}};
+                                 clip_depth < 1e29, {}, {}, {}};
     auto toScreen = [&](double pu, double pv, double pd, double& sx, double& sy) {
         vp.to_screen(pu, pv, pd, sx, sy);
     };
@@ -1034,14 +1098,16 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
     long painted = 0;
     // Section cap and the nearest removed-half depth (for solid/dashed ghost edges).
     CameraSection cut;
-    std::vector<unsigned char> cap_mask;
+    // Zero is uncut. The winning body's viewport ID survives filtered assembly
+    // previews, unlike its position in the rendered subset or a local face ID.
+    std::vector<uint32_t> cap_body;
     std::vector<double> ghost_depth;
     if (section) {
         cut = camera_section(vp, *section);
-        cap_mask.assign((size_t)W * H, 0);
+        cap_body.assign((size_t)W * H, 0);
         if (section->ghost) ghost_depth.assign((size_t)W * H, -1e30);
     }
-    bool triangle_faces_away = false;
+    uint32_t triangle_cap = 0;
     // Reuse both clipping buffers across triangles, including the ghost pass.
     std::vector<ProjectedVertex> polygon, scratch;
     // Projection/clipping feeds the one shared edge-function/depth raster path; this plot
@@ -1075,7 +1141,7 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                         img[pi * 3 + 1] = (unsigned char)((a * G + ia * img[pi * 3 + 1]) / 255);
                         img[pi * 3 + 2] = (unsigned char)((a * B + ia * img[pi * 3 + 2]) / 255);
                     }
-                    if (section) cap_mask[pi] = triangle_faces_away ? 1 : 0;
+                    if (section) cap_body[pi] = triangle_cap;
                     ++painted;
                 }
             });
@@ -1224,8 +1290,8 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                 polygon.swap(scratch);
                 const RV3 centroid{(w0.x + w1.x + w2.x) / 3.0, (w0.y + w1.y + w2.y) / 3.0,
                                    (w0.z + w1.z + w2.z) / 3.0};
-                triangle_faces_away =
-                    faces_away(vp, outward_triangle_normal(b, i0, i1, i2, fn), centroid);
+                triangle_cap = faces_away(vp, outward_triangle_normal(b, i0, i1, i2, fn),
+                                          centroid) ? b.body_id : 0;
             }
             for (size_t k = 1; k + 1 < polygon.size(); ++k)
                 raster_triangle(polygon[0], polygon[k], polygon[k + 1], cr, cg, cb, balpha,
@@ -1235,16 +1301,25 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
     const long paint_floor = (min_painted >= 0) ? (long)min_painted : (long)(W * H) / 400;
     if (painted < paint_floor) return false;  // ~nothing drawn — treat as failed render
 
-    // ---- section overlay: cap fill + hatch, cut outline, then the ghosted removed half ------
+    if (relief_samples) shade_relief_edges(img, zbuf, W, H, scale, relief_samples);
+
+    // ---- section overlay: cap fill + hatch, ghost, then the cut outline ------
     if (section) {
+        std::map<uint32_t, int> styles;
+        if (section->hatch && bodies.size() > 1) styles = section_hatches(cap_body, W, H);
         for (int py = 0; py < H; ++py)
             for (int px = 0; px < W; ++px) {
                 const size_t pi = (size_t)py * W + px;
-                if (!cap_mask[pi]) continue;
-                const bool hatch_px = section->hatch && (px + py) % kSectionHatchPitch == 0;
+                if (!cap_body[pi]) continue;
+                const auto it = styles.find(cap_body[pi]);
+                const int style = it == styles.end() ? 0 : it->second;
+                const int pitch = (style & 2) ? 9 : kSectionHatchPitch;
+                const int stripe = (style & 1) ? px - py : px + py;
+                const bool hatch_px = section->hatch && stripe % pitch == 0;
                 const unsigned char* col = hatch_px ? kSectionHatch : kSectionCap;
                 img[pi * 3] = col[0]; img[pi * 3 + 1] = col[1]; img[pi * 3 + 2] = col[2];
             }
+        if (out_frame) out_frame->section_hatches = std::move(styles);
         // Draw the cut boundary after the removed-half ghost so it remains the darkest
         // continuous contour even where an outer ghost edge crosses the plane.
         if (section->ghost) {
@@ -1298,26 +1373,30 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                     }
                 }
         }
-            for (int py = 0; py < H; ++py)
-                for (int px = 0; px < W; ++px) {
-                    if (!cap_mask[(size_t)py * W + px]) continue;
-                    bool boundary = false;
-                    for (int oy = -1; oy <= 1 && !boundary; ++oy)
-                        for (int ox = -1; ox <= 1; ++ox) {
-                            const int qx = px + ox, qy = py + oy;
-                            if (qx >= 0 && qy >= 0 && qx < W && qy < H &&
-                                !cap_mask[(size_t)qy * W + qx]) boundary = true;
-                        }
-                    if (boundary)
-                        put_px(img, W, H, px, py, kSectionOutline[0],
-                               kSectionOutline[1], kSectionOutline[2]);
-                }
+        for (int py = 0; py < H; ++py)
+            for (int px = 0; px < W; ++px) {
+                const uint32_t body = cap_body[(size_t)py * W + px];
+                if (!body) continue;
+                bool boundary = false;
+                for (int oy = -1; oy <= 1 && !boundary; ++oy)
+                    for (int ox = -1; ox <= 1; ++ox) {
+                        const int qx = px + ox, qy = py + oy;
+                        if (qx < 0 || qy < 0 || qx >= W || qy >= H) continue;
+                        const uint32_t other = cap_body[(size_t)qy * W + qx];
+                        // Ink a contact only on its left or upper side. The
+                        // back wall can change face within one continuous cut.
+                        if (!other || (other != body && ox + oy == 1)) boundary = true;
+                    }
+                if (boundary)
+                    put_px(img, W, H, px, py, kSectionOutline[0],
+                           kSectionOutline[1], kSectionOutline[2]);
+            }
     }
 
     // Native and downstream overlays share the same occupied pixels. Keep a
     // gutter around each word and its leader, including the header and axes.
     auto model_px = [&](size_t pi) {
-        return zbuf[pi] > -1e29 || (!cap_mask.empty() && cap_mask[pi]) ||
+        return zbuf[pi] > -1e29 || (!cap_body.empty() && cap_body[pi]) ||
                (!ghost_depth.empty() && ghost_depth[pi] > -1e29);
     };
     auto reserve = [&](int x0, int y0, int x1, int y1) {
@@ -2227,10 +2306,11 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
             const auto it = view.find(key);
             return it == view.end() || (it->is_number_integer() && *it > 0 && *it <= 1024);
         };
-        const bool supersample = view.contains("supersample") && view.at("supersample") == true &&
-            !annotate && rv.name.empty() && !camera && !view.contains("focus") &&
-            !view.contains("section") && !view.contains("thickness") &&
-            small_dimension("width") && small_dimension("height");
+        const bool clean_ortho = !annotate && rv.name.empty() && !camera && !view.contains("focus") &&
+            !view.contains("section") && !view.contains("thickness");
+        const bool supersample = clean_ortho && view.contains("supersample") &&
+            view.at("supersample") == true && small_dimension("width") && small_dimension("height");
+        const bool relief = clean_ortho && view.contains("relief_edges") && view.at("relief_edges") == true;
         const int factor = supersample ? 2 : 1;
         bool ok = render_view_to_rgb(bodies, labels, W * factor, H * factor, rv.dir, header, img,
                                      annotate, /*body_alpha=*/nullptr,
@@ -2238,7 +2318,8 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
                                      has_focus ? &fbox : nullptr, &frame, camera,
                                      has_bg ? bg : nullptr,
                                      has_section ? &section : nullptr,
-                                     thickness ? &thickness_colors : nullptr);
+                                     thickness ? &thickness_colors : nullptr,
+                                     relief ? factor : 0);
         if (supersample && frame.W > 0) {
             frame.W = W;
             frame.H = H;
@@ -2297,6 +2378,8 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
                 {"clip_depth", frame.clipped ? frame.clip_depth : 0.0},
                 {"focused", has_focus}, {"clip_near", frame.clipped}};
         }
+        if (ok && !frame.section_hatches.empty())
+            out["frame"]["section_hatches"] = frame.section_hatches;
         if (ok && !frame.annotation_rects.empty()) {
             out["frame"]["annotation_rects"] = frame.annotation_rects;
             out["frame"]["annotation_leaders"] = frame.annotation_leaders;

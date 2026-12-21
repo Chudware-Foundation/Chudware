@@ -446,6 +446,49 @@ TEST_CASE("doc_render_view section: caps and ghosts the cut, absent section stay
     CHECK(refused.value("code", std::string()) == "section_invalid");
 }
 
+TEST_CASE("doc_render_view section keeps the contact between selected pattern instances") {
+    const auto part = make_holed_box("SectionSeed");
+    const std::string file = (fs::temp_directory_path() / ("section_" + part + ".step+")).string();
+    rpc("doc_save", {{"doc_id", part}, {"path", file}});
+    const auto assembly = rpc("doc_new", {{"kind", "assembly"}, {"name", "SectionPattern"}})
+                              .at("doc_id").get<std::string>();
+    const json insert{{"op", "asm_insert_component"}, {"source", {{"path", file}}}, {"fixed", true}};
+    const auto seed = rpc("doc_apply_ops", {{"doc_id", assembly}, {"base_revision", -1},
+                                            {"ops", json::array({insert})}}).at("id_map").at("$0");
+    const json pattern{{"op", "add_feature"}, {"feature", {
+        {"type", "asm_linear_pattern"}, {"name", "Touching"},
+        {"refs", {{"components", json::array({seed})}, {"dir1", "axis.y"}}},
+        {"params", {{"count1", 3}, {"spacing1", 30}}}}}};
+    rpc("doc_apply_ops", {{"doc_id", assembly}, {"base_revision", -1},
+                          {"ops", json::array({pattern})}});
+    const auto bodies = rpc("asm_world_bodies", {{"doc_id", assembly}}).at("bodies");
+    REQUIRE(bodies.size() == 3);
+    // Omit the seed. The two copies have identical local face IDs, sparse
+    // viewport IDs and a shared horizontal edge at the centre of the image.
+    const auto ids = json::array({bodies[2]["body_id"], bodies[1]["body_id"]});
+    REQUIRE(ids[1] != 2);
+    const json view{{"dir", {0, 0, 1}}, {"name", ""}, {"width", 320}, {"height", 240},
+                    {"body_ids", ids}, {"section", {{"normal", {0, 0, 1}}, {"point", {0, 0, 0}},
+                                                    {"ghost", false}, {"hatch", false}}}};
+    const auto path = tmp_png("filtered_cut");
+    const auto result = rpc("doc_render_view", {{"doc_id", assembly}, {"view", view},
+                                                {"annotate", false}, {"out_path", path}});
+    REQUIRE_MESSAGE(result.value("ok", false), result.dump());
+    CHECK(result.at("body_ids") == ids);
+    const auto cut = decode_png(path);
+    REQUIRE(cut.ok());
+    REQUIRE(cut.width == 320);
+    REQUIRE(cut.height == 240);
+    for (int x = 150; x < 170; ++x) {
+        CHECK(cut.pixels[3 * (118 * cut.width + x)] > 180);
+        CHECK(cut.pixels[3 * (119 * cut.width + x)] < 60);
+        CHECK(cut.pixels[3 * (120 * cut.width + x)] > 180);
+    }
+    rpc("doc_close", {{"doc_id", assembly}});
+    rpc("doc_close", {{"doc_id", part}});
+    fs::remove(file);
+}
+
 #if defined(__linux__)
 // doc_compile_cpp hands its mesh to another process as a shared-memory object it can open
 // only after the reply; no document owns the object, so old ones must not pile up.

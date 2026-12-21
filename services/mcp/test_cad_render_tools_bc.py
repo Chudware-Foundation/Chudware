@@ -894,3 +894,89 @@ def test_plain_preview_alone_requests_supersampling(block, monkeypatch):
                     {"section": "front", "annotate": False}):
         draw(doc_id=doc, **options)
     assert [v.get("supersample", False) for v in views] == [True, False, False, False]
+
+
+@pytest.mark.parametrize("mode, roster", [("color", True), ("gray", True), ("color", False)])
+def test_adjacent_cut_bodies_keep_an_interface_in_both_panels(assembly_pair, mode, roster,
+                                                             monkeypatch):
+    import numpy as np
+    from PIL import Image
+
+    doc, ids, tools = assembly_pair
+    # Adjacent 80 mm wide blocks have one shared boundary at the middle column.
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_edit_component", "id": ids[1],
+         "transform": [1, 0, 0, 80, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}]})
+    if not roster:
+        # Mixed solid/surface parts keep face ownership without a color roster.
+        doc_mesh = cc._doc_mesh
+        monkeypatch.setattr(cc, "_doc_mesh", lambda d: dict(
+            doc_mesh(d), body_components={}, solid_body_ids=set()))
+    image, caption = tools["render_part"](doc_id=doc, view="top", section="top",
+                                          depth=mode, annotate=False)
+    assert "from 0 to 0 mm" in caption and "Pale outlines" in caption
+    with Image.open(image.path) as pair:
+        w, h = pair.width, (pair.height - 36) // 2
+        rgb = np.asarray(pair)
+        assert w >= 640
+        row = rgb[h // 2, w // 2 - 6:w // 2 + 6]
+        depth = rgb[h + h // 2, w // 2 - 6:w // 2 + 6]
+        upper = np.flatnonzero((row == [27, 31, 39]).all(axis=1))
+        lower = np.flatnonzero((depth == [40, 40, 40]).all(axis=1))
+        assert len(upper) == 1 and abs(upper[0] - 6) <= 1
+        np.testing.assert_array_equal(upper, lower)
+        assert set(depth[:, 0]) == {40, 102, 204}
+        assert "changes of hatching" in caption
+        # Each depth hatch spans two pixels. Find the start of a stripe.
+        def slope(x):
+            tile = rgb[h + h // 2 - 12:h + h // 2 + 12, x - 1:x + 2, 0]
+            start = np.flatnonzero((tile[:-1, 1] == 204) & (tile[1:, 1] == 102))[0] + 1
+            return tile[start - 1, 2] == 102
+        assert slope(w // 2 - 30) != slope(w // 2 + 30)
+
+
+def test_three_way_section_changes_pitch_and_keeps_one_pattern_per_body(block, tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    doc, _ = block
+    # Two half-width boxes sit on the block, touching each other and the base.
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        cc.cb.feat("box", name, {"length": cc.cb.dim(40), "width": cc.cb.dim(40),
+                                 "height": cc.cb.dim(20), "mode": "new"}, at=[x, 0, 20])
+        for name, x in (("Left", -20), ("Right", 20))]})
+    png, frame, _ = cc._render_view_png(doc, (0, -1, 0), str(tmp_path / "junction.png"),
+                                       section={"point": [0, 0, 0], "normal": [0, -1, 0]},
+                                       annotate=False)
+    patterns = dict(frame["section_hatches"])
+    assert sorted(patterns.values()) == [0, 1, 2]
+    owners = np.zeros((frame["H"], frame["W"]), dtype=np.uint32)
+    z, faces, _ = cc._mesh_depth_buffer(cc._doc_mesh(doc), frame, cap_owner=owners)
+    with Image.open(png) as image:
+        pair, _ = cc._depth_pair(image, z, faces, frame, "gray", cap_owner=owners)
+    panel = np.asarray(pair)[:frame["H"], frame["W"]:, 0]
+    for body, style in patterns.items():
+        hatch = panel[owners == body]
+        assert (hatch == 102).mean() == pytest.approx(1 / 3 if style == 2 else 1 / 4, abs=0.01)
+
+
+def test_relief_edges_only_on_clean_axis_aligned_overviews(block, monkeypatch):
+    doc, _ = block
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    views = []
+    original = cc._render_rpc
+
+    def record(method, params):
+        if method == "doc_render_view":
+            views.append(params["view"])
+        return original(method, params)
+
+    monkeypatch.setattr(cc, "_render_rpc", record)
+    for view, options in [(None, {}), ("iso", {}), ("top", {}),
+                          ("front", {"annotate": False}), ("right", {"annotate": False}),
+                          ("top", {"annotate": False, "depth": "color"}),
+                          ("front", {"annotate": False, "section": "front"})]:
+        tools.tools["render_part"](doc_id=doc, view=view, **options)
+    assert [bool(v.get("relief_edges")) for v in views] == [
+        False, False, False, True, True, False, False]
