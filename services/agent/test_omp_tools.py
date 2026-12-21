@@ -2291,6 +2291,49 @@ class HostToolResultEdgeTests(unittest.TestCase):
         with open(body["_truncated"]["full_result"], encoding="utf-8") as handle:
             self.assertEqual(json.load(handle), full)
 
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_large_interface_report_keeps_failures_after_advisories_and_skipped_checks(self):
+        warning = {"severity": "warn", "check": "hole_pattern", "component_a": "k1",
+                   "component_b": "k2", "error_mm": None, "detail": "Unmatched hole"}
+        failure = dict(warning, severity="fail", check="coaxiality", component_b="k3",
+                       error_mm=1.25, detail="Offset bore", fix="Shift the bore")
+        report = {"ok": True, "tool": "interface_check", "status": "fail", "version": 1,
+                  "summary": "Misaligned", "scope_note": "Contact unverified",
+                  "pairs": [{"a": "k1", "b": "k2", "checks": {"coaxiality": {"status": "pass"}}},
+                            {"a": "k1", "b": "k3", "checks": {"coaxiality": {"status": "fail"},
+                                                              "contact_plane": {"status": "skip"}}}],
+                  "findings": [warning] * 400 + [failure]}
+        for call_id, data in (("toolu_1", json.dumps(report)), ("toolu_1:cmd:0", report)):
+            out, _ = self._execute(lambda: data, name="interface_check", call_id=call_id)
+            text = out["content"][0]["text"]
+            self.assertLess(len(text.encode()), 4000)
+            body = json.loads(text)
+            self.assertEqual(out["details"], body)
+            self.assertEqual(body["status"], "fail")
+            self.assertEqual(body["scope_note"], report["scope_note"])
+            self.assertEqual(body["pair_count"], 2)
+            self.assertEqual(body["check_counts"]["coaxiality"], {"pass": 1, "fail": 1, "skip": 0})
+            self.assertEqual(body["check_counts"]["contact_plane"]["skip"], 1)
+            self.assertEqual(body["finding_counts"], {"warn": 400, "fail": 1})
+            self.assertEqual(body["finding_examples"][0], failure)
+            with open(body["_truncated"]["full_result"], encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle), report)
+        # One failing check must not crowd another out, even if saving fails.
+        other = dict(failure, check="contact_plane", error_mm=0.1, fix="Seat the plate")
+        many = dict(report, findings=report["findings"] + [failure] * 10 + [other])
+        limited = host_tool_result(many, compact_interface=True)["details"]
+        self.assertIn(other, limited["finding_examples"])
+        self.assertEqual(limited["finding_counts"]["fail"], 12)
+        self.assertIsNone(limited["_truncated"]["full_result"])
+        self.assertIn("components=", limited["_truncated"]["note"])
+        # Eval keeps the ordinary structured envelope. Small reports need no projection.
+        out, _ = self._execute(lambda: report, name="interface_check", call_id="js-interface_check-1")
+        self.assertIn("findings", out["details"])
+        self.assertNotIn("finding_examples", out["details"])
+        small = dict(report, findings=[failure])
+        out, _ = self._execute(lambda: small, name="interface_check")
+        self.assertEqual(out["details"], small)
+
     def test_oversized_result_is_valid_json_under_budget_with_the_full_value_saved(self):
         faces = [{"sid": f"F{i:05d}", "area": i * 1.5, "side": "top"} for i in range(6000)]
         full = {"ok": True, "doc_id": "doc-9", "summary": "6000 faces", "faces": faces}

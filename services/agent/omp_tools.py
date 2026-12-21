@@ -171,6 +171,8 @@ class HostToolBinding:
                     prefix_bytes = 0
                 result = host_tool_result(
                     raw,
+                    # Command tools also display this result. Eval consumes its raw fields.
+                    compact_interface=self.name == "interface_check" and not _eval_bridged(tool_call_id),
                     compact_measurement=(
                         self.name == "measure_between"
                         and not (_eval_bridged(tool_call_id) or _command_bridged(tool_call_id))
@@ -259,6 +261,7 @@ def host_tool_result(
     result: Any,
     *,
     compact_measurement: bool = False,
+    compact_interface: bool = False,
     max_bytes: int = _RESULT_TEXT_BYTES,
     spill: Callable[[Any], str | None] | None = None,
 ) -> dict[str, Any]:
@@ -299,13 +302,17 @@ def host_tool_result(
             return _bounded_result(result, [], [], max_bytes, spill)
         value, trailing = parsed
         safe = _json_safe(value)
-        visible = _measurement_for_model(safe) if compact_measurement else safe
-        text = model_json(visible) + trailing
-        if visible is safe and len(text) >= len(result):
-            text = result
+        if compact_interface and len(result) > max_bytes:
+            # Try compact JSON before a spill, without pretty-printing every nested hole.
+            text = json.dumps(safe, ensure_ascii=False, separators=(",", ":")) + trailing
+        else:
+            visible = _measurement_for_model(safe) if compact_measurement else safe
+            text = model_json(visible) + trailing
+            if visible is safe and len(text) >= len(result):
+                text = result
         if _fits(text, max_bytes):
             return {"content": [{"type": "text", "text": text}], "details": safe}
-        return _bounded_result(safe, [trailing.strip()], [], max_bytes, spill)
+        return _bounded_result(safe, [trailing.strip()], [], max_bytes, spill, compact_interface=compact_interface)
     safe = _json_safe(result)
     shaped = image_result(safe)
     if shaped is not None:
@@ -328,7 +335,7 @@ def host_tool_result(
     if (isinstance(safe, dict) and isinstance(safe.get("preview_sheet"), dict)
             and isinstance(safe.get("results"), list) and safe.get("images")):
         return _bounded_part_search(safe, max_bytes, spill)
-    return _bounded_result(safe, notes, images, max_bytes, spill)
+    return _bounded_result(safe, notes, images, max_bytes, spill, compact_interface=compact_interface)
 
 
 def _bounded_part_search(
@@ -413,12 +420,50 @@ def _fits(text: str, max_bytes: int) -> bool:
     return len(text.encode("utf-8")) <= max_bytes
 
 
+def _interface_for_model(value: Any) -> dict[str, Any] | None:
+    """Count pair checks before sampling findings. Unmatched holes can bury every failure."""
+    if (not isinstance(value, dict) or value.get("ok") is not True
+            or value.get("tool") != "interface_check" or value.get("version") != 1
+            or not isinstance(value.get("pairs"), list) or not isinstance(value.get("findings"), list)):
+        return None
+    checks: dict[str, dict[str, int]] = {}
+    for pair in value["pairs"]:
+        for name, result in pair["checks"].items():
+            counts = checks.setdefault(name, {"pass": 0, "fail": 0, "skip": 0})
+            status = result["status"]
+            counts[status] = counts.get(status, 0) + 1
+
+    by_severity = {"fail": [], "warn": []}
+    for finding in value["findings"]:
+        by_severity[finding["severity"]].append(finding)
+    failures, warnings = by_severity["fail"], by_severity["warn"]
+    # Reserve one example per failing check, then fill by error magnitude. Keep
+    # each record intact, including component IDs, angular detail and fix direction.
+    failures.sort(key=lambda row: abs(row.get("error_mm") or 0), reverse=True)
+    first = {}
+    more = []
+    for row in failures:
+        if row["check"] in first:
+            more.append(row)
+        else:
+            first[row["check"]] = row
+    examples = [*first.values(), *more[:8]][:8] + warnings[:2]
+    return {
+        **{k: v for k, v in value.items() if k not in ("components", "pairs", "findings")},
+        "pair_count": len(value["pairs"]), "check_counts": checks,
+        "finding_counts": {"fail": len(failures), "warn": len(warnings)},
+        "finding_examples": examples,
+    }
+
+
 def _bounded_result(
     value: Any,
     notes: Sequence[str],
     images: list[dict[str, str]],
     max_bytes: int,
     spill: Callable[[Any], str | None] | None,
+    *,
+    compact_interface: bool = False,
 ) -> dict[str, Any]:
     """Shorten an over-budget result, preserving plain text as text.
 
@@ -459,7 +504,15 @@ def _bounded_result(
         for note in notes
         if note
     ]
-    holder = [json.loads(json.dumps(value, ensure_ascii=False, default=str))]
+    summary = None
+    if compact_interface:
+        try:
+            summary = _interface_for_model(value)
+        except (AttributeError, KeyError, TypeError) as exc:
+            # An unexpected check schema still gets the normal bounded result.
+            _debug_fallback("interface summary", exc)
+    visible = summary if summary is not None else value
+    holder = [json.loads(json.dumps(visible, ensure_ascii=False, default=str))]
     shortened: dict[str, int] = {}
     kept: dict[str, str] = {}
     original_type = (
@@ -469,6 +522,15 @@ def _bounded_result(
     )
     for _round in range(_SHORTEN_ROUNDS):
         body = _with_truncation_marker(holder[0], shortened, full_bytes, max_bytes, path, original_type)
+        if summary is not None:
+            marker = body[_TRUNCATED_KEY]
+            marker["omitted"] = {key: len(value[key]) for key in ("components", "pairs", "findings")
+                                 if isinstance(value.get(key), list)}
+            marker["note"] = (
+                "Interface summary with selected examples. Skipped checks remain unverified. "
+                + ("Load all pairs and findings with json.load(open(path)) in eval using full_result."
+                   if path else "Full result unavailable. Narrow the check with components=[id_a, id_b].")
+            )
         text = "\n".join((model_json(body), *tail))
         if _fits(text, max_bytes):
             return {"content": [{"type": "text", "text": text}, *images], "details": body}

@@ -779,6 +779,9 @@ TRUE-ASSEMBLY WORKFLOW
      query_geometry on an assembly gives each match's component (+ component_name, body,
      topo, and owner_feature in that component's own part when it is a native part), so
      coaxial faces of different components are told apart by id, not coordinates.
+     For large in-app interface_check summaries, read status, check_counts (skipped
+     checks remain unverified), finding_counts and finding_examples. Load the complete
+     JSON from _truncated.full_result when available or narrow components to two IDs.
      Additional checks include assembly_dof, mate_fit_check, fastener_check,
      tool_access_check, disassembly_check and bom_consistency_check. They do not
      replace interference or interface checks: inspect each result's scope,
