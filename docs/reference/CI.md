@@ -249,8 +249,8 @@ The gates build Windows without LTO; only `release.yml` links the Windows engine
 with LTO, on the owner's build machine. The Windows and Linux jobs stage the Python
 sidecars themselves, in a minute or two: the pinned CPython runtime with the packages
 installed and Chudware's modules as bytecode (`packaging/stage_python_runtime.py`).
-Microsoft Store tags (`v*-store.N`) are the exception: their Windows jobs run on
-`windows-2025` without LTO, and `store-check.yml` then tests the package.
+Microsoft Store tags (`v*-store.N`) build the same way on the same machine, so they share
+its compiler cache, and `store-check.yml` then tests the package on a clean `windows-2025`.
 
 ## Release build machines
 

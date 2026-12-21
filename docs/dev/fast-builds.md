@@ -45,7 +45,10 @@ first two. Its message says what to change.
 
 - **Releases build only on the owner's machines** (`RELEASE_RUNNERS=self-hosted`):
   Linux on hunter-pc, Windows on the ThinkPad T14 (`WINDOWS_RUNNER_LABEL`). Their
-  caches live on local disk and carry over from one release to the next.
+  caches live on local disk and carry over from one release to the next. Microsoft
+  Store tags build on the T14 too, from the same cache. The engine's objects are
+  shared; the host app has a second set, because its browser flag (WebView2 instead of
+  CEF) is on every host command line. Later Store builds reuse that set.
   The Linux release and its preflight share
   `$RUNNER_TOOL_CACHE/chudware-linux-release/ccache`. The container mounts this
   directory from the runner. [GitHub Actions clears the temporary directory](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
@@ -53,8 +56,9 @@ first two. Its message says what to change.
 - **A GitHub-hosted release always starts cold.** GitHub only lets a tag restore
   caches saved by that tag or by `master`, so no release can reuse another release's
   cache there. A hosted Linux release compiles everything, about 95 minutes.
-- **One big build per machine.** The Windows gate runs on yakub-pc
-  (`WINDOWS_GATE_RUNNER_LABEL`), not on the T14, so it never halves a release's CPU.
+- **Avoid two big builds on one machine.** The Windows gate has its own runner on the
+  T14 (`WINDOWS_GATE_RUNNER_LABEL`), so a gate and a release that overlap split its CPU:
+  both slow down, and a timing test can miss its limit.
 - **Run `runner-check` before tagging.** It runs a few-minute job on each of those
   machines and fails on a rejected job, a full disk or an offline runner, and warns
   when a cache is missing.

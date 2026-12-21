@@ -465,9 +465,9 @@ jobs:
     name: Windows x86_64
     needs: plan
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
-    # moves the Windows jobs there. Store builds always run there: the package comes from a
-    # clean machine.
-    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || (vars.RELEASE_RUNNERS != 'self-hosted' && vars.RELEASE_RUNNERS != 'windows')) && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
+    # moves the Windows jobs there. Store tags build on the same machine as releases and
+    # share its compiler cache; store-check then tests the package on a clean machine.
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || (vars.RELEASE_RUNNERS != 'self-hosted' && vars.RELEASE_RUNNERS != 'windows')) && '"windows-2025"' || format('["self-hosted", "{0}"]', vars.WINDOWS_RUNNER_LABEL || 'chudware-windows')) }}
     timeout-minutes: 600
     outputs:
       signed: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || steps.signing.outputs.signed }}
@@ -478,9 +478,9 @@ jobs:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       CORE_PRESET: windows-occt
       # The LTO link alone takes most of a hosted runner's six hours.
-      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && needs.plan.outputs.channel != 'store' && (vars.RELEASE_RUNNERS == 'self-hosted' || vars.RELEASE_RUNNERS == 'windows') && 'ON' || 'OFF' }}
+      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && (vars.RELEASE_RUNNERS == 'self-hosted' || vars.RELEASE_RUNNERS == 'windows') && 'ON' || 'OFF' }}
       # Whether this runs on a GitHub-hosted machine (the runs-on condition above).
-      HOSTED_RUNNER: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || (vars.RELEASE_RUNNERS != 'self-hosted' && vars.RELEASE_RUNNERS != 'windows') }}
+      HOSTED_RUNNER: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || (vars.RELEASE_RUNNERS != 'self-hosted' && vars.RELEASE_RUNNERS != 'windows') }}
       HOST_BUILD_DIR: host/build-win
       WIX_VERSION: 5.0.2
     defaults:
