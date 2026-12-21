@@ -404,6 +404,47 @@ def test_render_default_matches_plain_iso_and_section_uses_one_camera(block):
         run(doc_id=doc, view="grid", depth="color")
 
 
+def test_clean_views_do_not_query_unlabelled_faces_or_bake_a_title(block, monkeypatch):
+    from PIL import Image
+
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    doc, _ = block
+    methods = []
+    original = cc.cb.call
+
+    def record(method, *args, **kwargs):
+        methods.append(method)
+        return original(method, *args, **kwargs)
+
+    monkeypatch.setattr(cc.cb, "call", record)
+    plain, caption = run(doc_id=doc)
+    assert "iso" in caption.lower() and "mm" in caption
+    assert "occlusion not modeled" not in caption and "doc_query" not in methods
+    assert methods.count("doc_bbox") == 1
+    with Image.open(plain.path) as image:
+        corner = image.convert("RGB").crop((0, 0, 70, 24))
+        assert len(corner.getcolors() or []) == 1
+    _, depth = run(doc_id=doc, view="top", depth="gray", annotate=False)
+    assert "visible mesh depth" in depth and "doc_query" not in methods
+    assert "fully occluded" not in depth and "Annotated" not in depth
+    _, annotated = run(doc_id=doc, view="top", annotate=True)
+    assert "doc_query" in methods and "Annotated" in annotated
+
+
+def test_clean_component_study_keeps_legend_without_face_roster(assembly_pair, monkeypatch):
+    doc, ids, tools = assembly_pair
+
+    def fail(*args):
+        pytest.fail("A clean component legend does not need face or edge queries")
+
+    monkeypatch.setattr(cc, "_doc_topo_maps", fail)
+    _, caption = tools["render_part"](doc_id=doc, component_colors=True, annotate=False)
+    assert all(" = " + cid in caption for cid in ids)
+    assert "occluded" not in caption and "Annotated" not in caption
+
+
 def test_fractional_dimensions_match_across_plain_annotated_and_section_views(block, monkeypatch):
     tools = _Tools()
     render.register_cad_render_tools(tools)

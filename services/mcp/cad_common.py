@@ -7987,6 +7987,28 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         else:
             Z, FI, _S = buf
             info["hlr"] = True
+
+        def finish(image):
+            if depth and FI is not None:
+                image, info["depth_caption"] = _depth_pair(image, Z, FI, frame, depth)
+            path = out_png or _tmp(".png")
+            _caption_band(image, banner_lines).save(path, format="PNG")
+            info["available"] = True
+            info["part_name"] = _handoff_doc_name(doc_id) or None
+            return path, info
+
+        # A plain depth or component study needs only the visible mesh fragments.
+        # Skip the face and edge catalogues, hidden ID roster and label layout.
+        if (FI is not None and (depth or component_colors)
+                and not (edges or callouts or scale or hl_specs or tint or emphasis
+                         or face_tags or arrows or banner)):
+            info["clean_study"] = True
+            if component_colors:
+                arr = np.asarray(im, dtype=np.float64)
+                info["component_legend"] = _color_components(arr, FI, mesh)
+                im = PILImage.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB")
+            return finish(im)
+
         # Every chip below sits in open background, never on the part: its leader line is the
         # only thing that reaches the model. Taken from the engine render as it came in.
         keepout = _label_keepout(np.asarray(im), FI, background=frame.get("background"))
@@ -8367,13 +8389,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["scale_bar_mm"] = _draw_scale_bar(draw, _annot_font(12), frame,
                                                    info["bbox_mm"], W, H, layout=bar)
 
-        if depth and FI is not None:
-            im, info["depth_caption"] = _depth_pair(im, Z, FI, frame, depth)
-        out_png = out_png or _tmp(".png")
-        _caption_band(im, banner_lines).save(out_png, format="PNG")
-        info["available"] = True
-        info["part_name"] = _handoff_doc_name(doc_id) or None
-        return out_png, info
+        return finish(im)
     except Exception as e:  # noqa: BLE001
         info["note"] = f"overlay failed ({type(e).__name__}: {e})"
         return src_png, info
@@ -8389,7 +8405,8 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
     if info.get("bbox_mm"):
         s = info["bbox_mm"]
         name = info.get("part_name")
-        bits.append(f"Annotated {view_name} view of "
+        prefix = "" if info.get("clean_study") else "Annotated "
+        bits.append(f"{prefix}{view_name} view of "
                     + (f"part {name!r}" if name else "the part")
                     + f", bbox {_bbox_dimensions_mm(s)}"
                     + (f" (scale bar in image = {info['scale_bar_mm']:.4g} mm)."
@@ -8422,6 +8439,8 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
         bits.append(info["component_legend"])
     elif not info.get("emphasis") and (info.get("orientation_tint") or info.get("tinted_px")):
         bits.append("Colour key: " + _SIDE_PALETTE_LEGEND + ".")
+    if info.get("clean_study"):
+        return " ".join(bits)
     cannot = []
     if info.get("hidden_features"):
         cannot.append("features with nothing visible here: "
