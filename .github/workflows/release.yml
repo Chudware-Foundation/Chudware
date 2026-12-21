@@ -6,7 +6,8 @@
 #   windows   Inno Setup installer, MSI, and optional Microsoft Store upload
 #   windows-installers  install, start, use and uninstall Setup.exe and the MSI on clean machines
 #   macos     Apple-silicon app zip (only when vars.CHUDWARE_RELEASE_MACOS is true)
-#   publish   signed update manifests, SHA256SUMS and the GitHub Release
+#   publish   wait for linux-gate/windows-gate on the commit, then signed update
+#             manifests, SHA256SUMS and the GitHub Release
 #
 # Every payload carries a manifest signed with the Ed25519 release key
 # (secret CHUDWARE_RELEASE_SIGNING_KEY, or the same seed under its earlier name
@@ -1078,8 +1079,10 @@ jobs:
     # still ends red. docs/reference/RELEASING.md explains how to add them later.
     if: ${{ !cancelled() && needs.plan.outputs.channel != 'store' && needs.linux-distros.result == 'success' && needs.windows.result == 'success' && needs.windows-installers.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Up to two hours of it is waiting for a checkpoint gate still running on the commit.
+    timeout-minutes: 150
     permissions:
+      actions: read        # release_gates.py reads the linux-gate and windows-gate runs
       contents: write
       pull-requests: read  # release_notes.py reads each PR's release note and screenshots
     env:
@@ -1100,6 +1103,15 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+
+      # A release is tagged once fast-gate passes, with linux-gate and windows-gate started on
+      # the same commit at the same time (docs/reference/RELEASING.md). Publish nothing until
+      # they have passed there: wait for a gate still running, stop if one failed.
+      - name: Wait for the checkpoint gates on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: python packaging/release_gates.py --sha "${COMMIT}"
 
       - name: Install the manifest signer's dependency
         run: python -m pip install --disable-pip-version-check "$(grep -iE '^cryptography==' packaging/requirements-release.txt)"
