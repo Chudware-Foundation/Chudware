@@ -77,7 +77,12 @@ def perspective_camera(target_bbox: dict, view_dir, W: int, H: int, *,
 
     Returns the engine `view.camera` dict plus ``distance`` (mm) and ``fit_distance``."""
     corners = _box_corners(target_bbox)
-    if points is not None and len(points) >= 2:
+    has_points = points is not None and len(points) >= 2
+    cloud = None
+    if has_points and np is not None:
+        cloud = np.asarray(points, dtype=np.float64)[:, :3]
+        center = tuple((cloud.min(axis=0) + cloud.max(axis=0)) * 0.5)
+    elif has_points:
         pts = [tuple(float(v) for v in p[:3]) for p in points]
         lo = [min(p[k] for p in pts) for k in range(3)]
         hi = [max(p[k] for p in pts) for k in range(3)]
@@ -98,6 +103,19 @@ def perspective_camera(target_bbox: dict, view_dir, W: int, H: int, *,
     fill = 1.0 / (1.0 + 2.0 * max(0.0, min(float(margin), 4.0)))
 
     def _fit(ctr):
+        if cloud is not None:
+            # Keep the scalar multiply/add order for stable subpixel framing.
+            x, y, z = (cloud - ctr).T
+
+            def project(axis):
+                return x * axis[0] + y * axis[1] + z * axis[2]
+
+            depth, u, v = project(d), project(right), project(up)
+            span_ = 2.0 * math.sqrt(float((x * x + y * y + z * z).max())) or 1.0
+            z_front_ = float(depth.max())
+            fit_ = float((depth + np.maximum(abs(u) / (tan_x * fill),
+                                             abs(v) / (tan_y * fill))).max())
+            return (depth, u, v), span_, z_front_, max(fit_, z_front_ + 0.05 * span_)
         rel = [(c[0] - ctr[0], c[1] - ctr[1], c[2] - ctr[2]) for c in corners]
         span_ = max(math.sqrt(_dot(r, r)) for r in rel) * 2.0 or 1.0
         z_front_ = max(_dot(r, d) for r in rel)
@@ -106,13 +124,20 @@ def perspective_camera(target_bbox: dict, view_dir, W: int, H: int, *,
         return rel, span_, z_front_, max(fit_, z_front_ + 0.05 * span_)
 
     rel, span, z_front, fit = _fit(center)
-    if points is not None and len(points) >= 2:
+    if has_points:
         # A symmetric fit about the box centre leaves a lopsided silhouette off-centre (and
         # small). Aim at the middle of the PROJECTED extent instead, then refit.
         for _ in range(2):
-            sx = [_dot(r, right) / max(fit - _dot(r, d), 1e-9) for r in rel]
-            sy = [_dot(r, up) / max(fit - _dot(r, d), 1e-9) for r in rel]
-            ox, oy = (max(sx) + min(sx)) * 0.5 * fit, (max(sy) + min(sy)) * 0.5 * fit
+            if cloud is not None:
+                depth, u, v = rel
+                denom = np.maximum(fit - depth, 1e-9)
+                sx, sy = u / denom, v / denom
+                ox = float(sx.max() + sx.min()) * 0.5 * fit
+                oy = float(sy.max() + sy.min()) * 0.5 * fit
+            else:
+                sx = [_dot(r, right) / max(fit - _dot(r, d), 1e-9) for r in rel]
+                sy = [_dot(r, up) / max(fit - _dot(r, d), 1e-9) for r in rel]
+                ox, oy = (max(sx) + min(sx)) * 0.5 * fit, (max(sy) + min(sy)) * 0.5 * fit
             center = tuple(center[k] + right[k] * ox + up[k] * oy for k in range(3))
             rel, span, z_front, fit = _fit(center)
     dist = fit

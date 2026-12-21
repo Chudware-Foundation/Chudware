@@ -56,6 +56,25 @@ def test_fit_distance_frames_every_corner_inside_the_margin(view_dir):
     assert np.allclose(np.asarray(cam["position"]) - c, d * cam["distance"])
 
 
+@pytest.mark.parametrize("direction", [(1, 1, .8), (0, -1, 0), (0, 0, 1), (1e-9, 0, -1)])
+@pytest.mark.parametrize("scale", [.001, 1., 1000.])
+def test_mesh_fit_matches_scalar_camera_with_all_vertices(direction, scale, monkeypatch):
+    # A thin, off-centre arc with one outlier exercises both recentering passes.
+    pts = [(scale * (100 + 4 * math.cos(t)), scale * math.sin(t), scale * .01 * t)
+           for t in np.linspace(0, 1.9, 513)]
+    pts.append((109 * scale, 1.5 * scale, 0))
+    args = dict(points=pts, clip_near=True, scene_bbox=_BOX, margin=.16)
+    accelerated = vp.perspective_camera(_BOX, direction, 512, 400, **args)
+    with monkeypatch.context() as m:
+        m.setattr(vp, "np", None)
+        scalar = vp.perspective_camera(_BOX, direction, 512, 400, **args)
+    for key in ("position", "target", "up", "near", "far", "distance", "fit_distance"):
+        assert accelerated[key] == pytest.approx(scalar[key], rel=1e-12, abs=1e-12)
+    pixels = vp.perspective_project(pts, _perspective_frame(accelerated))
+    assert np.all(np.isfinite(pixels))
+    assert np.all((pixels[:, :2] >= 0) & (pixels[:, :2] <= [512, 400]))
+
+
 def test_nearer_is_bigger_and_depth_is_reciprocal():
     cam = vp.perspective_camera(_BOX, (0, -1, 0), 400, 400, fov_deg=40)
     fr = _perspective_frame(cam)
