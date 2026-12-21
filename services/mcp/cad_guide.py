@@ -74,6 +74,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face
+  Check mesh_quality.pressure_area for each nonzero pressure. Compare mesh_area_mm2,
+  coverage (mesh/CAD area, when available) and applied_force_n against the intended
+  loaded region. Opposite normals cancel in the resultant. A warning above 2% area
+  mismatch calls for checking the selection and refining the mesh. The solver leaves
+  pressure unchanged. Even exact force balance can coexist with a missed patch.
   material : "steel" | "aluminum" | "titanium" | "stainless" | "brass" | "abs" | "pla"
              (or an explicit dict with E_mpa / nu / density_g_cm3 / yield_mpa).
   Returns max von-Mises stress (MPa), max displacement (mm), and the min factor of safety

@@ -298,6 +298,76 @@ TEST_CASE("pressure load acts along the INWARD face normal (sign convention)") {
         CHECK(std::abs(v[i] - u[i]) < 1e-12);
 }
 
+TEST_CASE("static pressure reports the actual loaded patch independently of equilibrium") {
+    json study = cube_study(nullptr);
+    auto top = study["loads"][0]["faces"];
+    top["selector"] = "top";
+    top["cad_area_mm2"] = 1.0;
+    study["loads"][0]["vector"] = {0., 0., -1.};
+    study["loads"].push_back({{"type", "pressure"}, {"magnitude", 10.}, {"faces", top}});
+    auto& faces = study["loads"][1]["faces"];
+
+    SUBCASE("one of two triangles is missed but the solver still balances") {
+        faces["points"].erase(3);
+        const auto out = fea_run_static(study);
+        REQUIRE_MESSAGE(out.value("ok", false), out.dump());
+        const auto& checks = out.at("mesh_quality").at("pressure_area");
+        REQUIRE(checks.size() == 1);
+        const auto& patch = checks.at(0);
+        CHECK(patch.at("load") == 1);
+        CHECK(patch.at("mesh_area_mm2").get<double>() == doctest::Approx(0.5));
+        CHECK(patch.at("cad_area_mm2") == 1.);
+        CHECK(patch.at("coverage").get<double>() == doctest::Approx(0.5));
+        CHECK(patch.at("applied_force_n").at(2).get<double>() == doctest::Approx(-5.));
+        CHECK(out.at("reactions").at("applied_force_n").at(2).get<double>() ==
+              doctest::Approx(-6.));
+        CHECK(out.at("reactions").at("reaction_force_n").at(2).get<double>() ==
+              doctest::Approx(6.));
+        CHECK(out.at("reactions").at("equilibrium_error_pct").get<double>() < 1e-6);
+        REQUIRE(out.contains("warnings"));
+        CHECK(out.at("warnings").dump().find("top (loads[1])") != std::string::npos);
+        CHECK(out.at("warnings").dump().find("50.0%") != std::string::npos);
+    }
+    SUBCASE("two perpendicular faces contribute to different force components") {
+        json right{{"points", {{1, 0, 0}, {1, 1, 0}, {1, 0, 1}, {1, 1, 1}}},
+                   {"tol_mm", 0.01}, {"cad_area_mm2", 1.}};
+        faces = {{"facesets", json::array({top, right})}};
+        const auto out = fea_run_static(study);
+        REQUIRE_MESSAGE(out.value("ok", false), out.dump());
+        const auto& patch = out.at("mesh_quality").at("pressure_area").at(0);
+        CHECK(patch.at("mesh_area_mm2").get<double>() == doctest::Approx(2.));
+        CHECK(patch.at("coverage").get<double>() == doctest::Approx(1.));
+        const auto& f = patch.at("applied_force_n");
+        CHECK(f.at(0).get<double>() == doctest::Approx(-10.));
+        CHECK(std::abs(f.at(1).get<double>()) < 1e-12);
+        CHECK(f.at(2).get<double>() == doctest::Approx(-10.));
+        CHECK(out.value("warnings", json::array()).dump().find("pressure_area") ==
+              std::string::npos);
+    }
+    SUBCASE("excess area warns and separate pressures retain their signs") {
+        faces["cad_area_mm2"] = 0.5;
+        study["loads"].push_back({{"type", "pressure"}, {"magnitude", -4.}, {"faces", top}});
+        const auto out = fea_run_static(study);
+        REQUIRE_MESSAGE(out.value("ok", false), out.dump());
+        const auto& checks = out.at("mesh_quality").at("pressure_area");
+        REQUIRE(checks.size() == 2);
+        CHECK(checks.at(0).at("coverage").get<double>() == doctest::Approx(2.));
+        CHECK(checks.at(1).at("coverage").get<double>() == doctest::Approx(1.));
+        CHECK(checks.at(0).at("applied_force_n").at(2).get<double>() == doctest::Approx(-10.));
+        CHECK(checks.at(1).at("applied_force_n").at(2).get<double>() == doctest::Approx(4.));
+        CHECK(out.at("warnings").dump().find("200.0%") != std::string::npos);
+    }
+    SUBCASE("without CAD evidence the solver cannot claim full coverage") {
+        faces.erase("cad_area_mm2");
+        const auto out = fea_run_static(study);
+        REQUIRE_MESSAGE(out.value("ok", false), out.dump());
+        const auto& patch = out.at("mesh_quality").at("pressure_area").at(0);
+        CHECK(patch.at("mesh_area_mm2").get<double>() == doctest::Approx(1.));
+        CHECK_FALSE(patch.contains("coverage"));
+        CHECK_FALSE(patch.contains("cad_area_mm2"));
+    }
+}
+
 TEST_CASE("public FEA run wrappers return JSON failures for malformed mesh setup") {
     json malformed_mesh = {
         {"points", {0.0, 0.0, 0.0, 1.0, 0.0, 0.0,

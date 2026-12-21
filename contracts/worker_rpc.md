@@ -4048,6 +4048,20 @@ is applied as given. `run_fea_thermal` accepts `mesh_size_mm` and `min_size_mm` 
 mutually exclusive with a non-default `mesh_fineness`), and stamps each load faceset with
 its `selector`.
 
+## Static pressure footprint (append-only)
+
+For a successful `sim_run_static`, `mesh_quality.pressure_area` lists each nonzero
+pressure in study order. Each entry gives the zero-based index `load` in the original
+loads array, the integrated `mesh_area_mm2` and `applied_force_n`, the signed world
+XYZ resultant of that pressure alone. When every selected face supplies its CAD
+area the entry also gives `cad_area_mm2` and `coverage = mesh_area_mm2 / cad_area_mm2`.
+Without that comparison there is no claim about completeness.
+
+Coverage outside [0.98, 1.02] adds a top-level warning. This is a diagnostic threshold.
+Pressure stays in MPa and acts inward for positive values. An area ratio cannot
+correct the directions or lever arms on a curved or partially selected face.
+Equal areas alone do not establish correct load placement.
+
 ## Unweighed bodies and material appearance (append-only, 2026-12-17)
 
 `eval_mass` accepts `unknown_density: "exclude"`. Without an explicit `density_g_cm3`, a
