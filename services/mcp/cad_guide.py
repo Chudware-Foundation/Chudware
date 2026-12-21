@@ -2599,6 +2599,9 @@ def cad_guide_text(topic: str = "") -> str:
             Choose one follow-up for the specific uncertainty.
             * render_part(view="top") adds visible edges for counting holes or checking a
               pattern. Choose front or right if it faces the feature more directly.
+              Set annotate=False for a clean axis view. Fine outlines on the lower
+              surface help distinguish abrupt height changes between parallel faces.
+              Use depth="color" to tell which surface is higher.
             * render_part(component_colors=True) shades visible assembly instances or
               separate solid bodies in a part. Tags point to visible surfaces
               where space permits. The caption gives the color key. Use
@@ -2645,8 +2648,10 @@ def cad_guide_text(topic: str = "") -> str:
               Depth appears beside it or below wide sections. It measures
               perpendicular distance from the section plane in mm. Gray hatching
               is cut material at zero. Black means no retained surface on that ray.
-              Use inspect_section
-              for section measurements. Use wall_thickness for thickness.
+              Thin seams and changes in hatch direction or spacing distinguish
+              cut bodies. A pattern can repeat. Verify contacts with interface_check
+              and section dimensions with inspect_section.
+              Use wall_thickness for thickness.
             * render_sketch shows the profile. check_sketch checks constraints.
 
             Confirm critical dimensions with measure_between and volume or mass

@@ -212,6 +212,22 @@ std::string make_box_doc() {
     return id;
 }
 
+// The two halves meet at x = 0. Their top faces have identical lighting and
+// a 4 mm step. A section at z = 0 cuts material on both sides of that step.
+std::string make_stepped_doc(bool separate) {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "RenderStep").at("doc_id");
+    json ops = json::array();
+    for (int i = 0; i < 2; ++i)
+        ops.push_back({{"op", "add_feature"}, {"feature", {
+            {"type", "box"}, {"name", i ? "Tall" : "Short"},
+            {"params", {{"length", 20}, {"width", 24}, {"height", i ? 16 : 8},
+                        {"at", {i ? 10 : -10, 0, 0}}, {"mode", i && !separate ? "add" : "new"}}}}}});
+    const auto result = doc_apply_ops(id, -1, ops, false);
+    REQUIRE(result.value("volume", 0.0) == doctest::Approx(20 * 24 * (8 + 16)));
+    return id;
+}
+
 }  // namespace
 
 TEST_CASE("doc_render_view: named views render labelled PNGs and back-compat holds") {
@@ -415,6 +431,140 @@ TEST_CASE("doc_render_view: supersampling leaves other render modes and large im
                             {"up", {0, 0, 1}}, {"vertical_fov_deg", 70},
                             {"near", 0.1}, {"far", 200}}}});
     REQUIRE(doc_close(id));
+}
+
+TEST_CASE("doc_render_view: a relief line occupies the recessed side of a visible step") {
+    using namespace chudware::doc;
+    const auto id = make_stepped_doc(false);
+    const auto path = tmp_png("relief");
+    for (bool supersample : {false, true})
+        for (int side : {-1, 1}) {
+            json view{{"name", ""}, {"dir", {0, 0, side}}, {"width", 320}, {"height", 240},
+                      {"supersample", supersample}};
+            const auto original = doc_render_view(id, path, view, false);
+            REQUIRE(original.value("ok", false));
+            const auto plain = decode_png(path);
+            REQUIRE(plain.ok());
+            view["relief_edges"] = true;
+            CHECK(doc_render_view(id, path, view, false) == original);
+            const auto marked = decode_png(path);
+            REQUIRE(marked.ok());
+            REQUIRE(marked.w == plain.w);
+            REQUIRE(marked.h == plain.h);
+            // Looking up reverses screen X. Neither the silhouette nor any
+            // other pixels on these flat faces should acquire a contour.
+            const int recessed = side > 0 ? 159 : 160;
+            // This step is exactly on a pixel boundary. Halving both
+            // subpixels must leave the same contrast as a native sample.
+            const size_t centre = 3 * (marked.h / 2 * marked.w + recessed);
+            CHECK(marked.px[centre] == plain.px[centre] / 2);
+            int changed = 0;
+            for (int y = 0; y < marked.h; ++y)
+                for (int x = 0; x < marked.w; ++x) {
+                    const size_t p = 3 * (y * marked.w + x);
+                    if (marked.px[p] == plain.px[p]) continue;
+                    REQUIRE(x == recessed);
+                    REQUIRE(marked.px[p] < plain.px[p]);
+                    ++changed;
+                }
+            CHECK(changed > 150);
+            view["relief_edges"] = false;
+            CHECK(doc_render_view(id, path, view, false) == original);
+            CHECK(decode_png(path).px == plain.px);
+        }
+    REQUIRE(doc_close(id));
+}
+
+TEST_CASE("doc_render_view: the edge of a dark recess remains visible") {
+    using namespace chudware::doc;
+    const auto id = make_stepped_doc(false);
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "set_appearance"}, {"id", "b1"}, {"color", {0.04, 0.05, 0.10}}},
+    }), false);
+    const auto path = tmp_png("dark_step");
+    json view{{"name", ""}, {"dir", {0, 0, 1}}, {"width", 320}, {"height", 240},
+              {"supersample", true}, {"relief_edges", true}};
+    REQUIRE(doc_render_view(id, path, view, false).value("ok", false));
+    const auto marked = decode_png(path);
+    REQUIRE(marked.ok());
+    const size_t centre = 3 * (marked.h / 2 * marked.w + 159);
+    for (int ch = 0; ch < 3; ++ch) {
+        CHECK(marked.px[centre + ch] - marked.px[centre + ch - 3] > 80);
+        CHECK(marked.px[centre + ch - 3] == marked.px[centre + ch + 3]);
+    }
+    REQUIRE(doc_close(id));
+}
+
+TEST_CASE("doc_render_view: relief edges skip steep slopes and non-preview views") {
+    using namespace chudware::doc;
+    const auto box = make_box_doc();
+    const auto step = make_stepped_doc(true);
+    const auto path = tmp_png("no_relief");
+    auto unchanged = [&](const std::string& doc, json view, bool annotate = false) {
+        const auto reply = doc_render_view(doc, path, view, annotate);
+        REQUIRE_MESSAGE(reply.value("ok", false), reply.dump());
+        const auto baseline = read_bytes(path);
+        view["relief_edges"] = true;
+        CHECK(doc_render_view(doc, path, view, annotate) == reply);
+        CHECK(read_bytes(path) == baseline);
+    };
+    unchanged(box, {{"name", ""}, {"dir", {0.15, 0, 1}}});
+    json view{{"name", ""}, {"dir", {0, 0, 1}}};
+    unchanged(step, view, true);
+    view["focus"] = {{"center", {0, 0, 0}}, {"radius", 25}};
+    unchanged(step, view);
+    REQUIRE(doc_close(box));
+    REQUIRE(doc_close(step));
+}
+
+TEST_CASE("doc_render_view: only separate bodies draw a contact inside a section cap") {
+    using namespace chudware::doc;
+    const auto path = tmp_png("cut_contact");
+    for (bool separate : {false, true}) {
+        const auto id = make_stepped_doc(separate);
+        for (bool ghost : {false, true}) {
+            json view{{"name", ""}, {"dir", {0, 0, 1}}, {"width", 320}, {"height", 240},
+                      {"section", {{"normal", {0, 0, 1}}, {"point", {0, 0, 0}},
+                                   {"ghost", ghost}, {"hatch", true}}}};
+            const auto result = doc_render_view(id, path, view, false);
+            REQUIRE(result.value("ok", false));
+            const auto& frame = result.at("frame");
+            if (separate) {
+                const auto& styles = frame.at("section_hatches");
+                REQUIRE(styles.is_array());
+                REQUIRE(styles.size() == 2);
+                CHECK(styles[0][1] == 0);
+                CHECK(styles[1][1] == 1);
+            } else {
+                CHECK_FALSE(frame.contains("section_hatches"));
+            }
+            const auto cut = decode_png(path);
+            REQUIRE(cut.ok());
+            REQUIRE(cut.w == 320);
+            REQUIRE(cut.h == 240);
+            if (!ghost) {
+                // At the centre of each half the hatch lines run in opposite
+                // directions only when these boxes are separate solids.
+                auto rising = [&](int x) {
+                    for (int y = 90; y < 120; ++y) {
+                        const int i = y * cut.w + x;
+                        if (cut.px[3 * i] == 207)
+                            return cut.px[3 * (i + cut.w - 1)] == 207;
+                    }
+                    FAIL("no hatch in the section interior");
+                    return false;
+                };
+                CHECK((rising(100) != rising(220)) == separate);
+            }
+            for (int y = 60; y < 180; ++y) {
+                int dark = 0;
+                for (int x = 156; x < 164; ++x)
+                    if (cut.px[3 * (y * cut.w + x)] < 60) ++dark;
+                REQUIRE(dark == (separate ? 1 : 0));
+            }
+        }
+        REQUIRE(doc_close(id));
+    }
 }
 
 TEST_CASE("doc_render_view focus: frame echo is orthonormal and reports default viewport") {
