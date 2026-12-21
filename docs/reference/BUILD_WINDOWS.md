@@ -128,8 +128,8 @@ one at a time, while compilation remains parallel. Concurrent engine-sized LTCG 
 exhausted the 8 GiB native verification guest (`C1002`/`LNK1257`); an engine link
 peaks near 13 GiB. Every test executable is also an LTCG link, of 0.2 to 6 GiB, so
 the other links share a second pool sized at configure from physical memory: 16 GiB
-kept for an engine link, then one link per 4 GiB, at most one per two logical cores.
-Below 24 GiB every link runs alone, as before. An explicitly supplied
+kept for an engine link, then one link per 6 GiB, at most one per two logical cores.
+Below 28 GiB every link runs alone, as before. An explicitly supplied
 `CMAKE_JOB_POOL_LINK` remains the caller's policy, and existing pool definitions
 are preserved. The generated miniz export and embedded firmware-source headers
 are content-stable across unchanged configuration, so reconfiguring does not

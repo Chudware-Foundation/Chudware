@@ -8,9 +8,10 @@
 if(MSVC AND CMAKE_GENERATOR MATCHES "^Ninja" AND NOT DEFINED CMAKE_JOB_POOL_LINK)
   cmake_host_system_information(RESULT _chudware_memory QUERY TOTAL_PHYSICAL_MEMORY)
   cmake_host_system_information(RESULT _chudware_cores QUERY NUMBER_OF_LOGICAL_CORES)
-  # Keep 16 GiB for an engine link and its neighbours, then 4 GiB per other
-  # link. Each LTCG link runs several code generation threads of its own.
-  math(EXPR _chudware_links "(${_chudware_memory} - 16384) / 4096")
+  # Keep 16 GiB for an engine link and its neighbours, then 6 GiB, the largest
+  # test link, per other link. Each LTCG link runs several code generation
+  # threads of its own.
+  math(EXPR _chudware_links "(${_chudware_memory} - 16384) / 6144")
   math(EXPR _chudware_link_cores "${_chudware_cores} / 2")
   if(_chudware_links GREATER _chudware_link_cores)
     set(_chudware_links ${_chudware_link_cores})
