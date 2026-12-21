@@ -264,6 +264,7 @@
       "test_provider_stop",
       "test_stream_rows",
       "test_switch_hold",
+      "test_tool_panel_catalog",
       "test_tool_phrase",
       "test_usage_rings"
     ],
