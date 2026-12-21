@@ -1443,6 +1443,10 @@ TYPICAL LOOP
                    clamped to fit (a 2.2 mm hole with a 2 mm tool gets a 0.1 mm helix).
        bore2d      diameter (or geometry.holes [{x,y,dia}] from cam_extract kind="holes"):
                    helical descent, then full circles out to the diameter.
+       vcarve      engrave with a vbit (tip_angle set): extra={"vcarve": 1} carves the closed
+                   geometry.regions along their medial axis, deeper where they are wider;
+                   areas wider than the bit reaches stay at that depth (pocket2d their floors).
+     3D finishing ops touch the mesh exactly (no gouge); stock_to_leave offsets the cutter.
   6. cam_generate()    build the toolpaths (per setup / op).
   7. cam_simulate()    material-removal sim: removed/remaining volume, gouge + rapid-collision
                        checks, estimated cycle time.

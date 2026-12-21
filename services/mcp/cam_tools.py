@@ -871,7 +871,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
         length}, or "none"/0/false, or a number = arc radius), ramp ({type:helix|zigzag|plunge,
         angle, diameter}: the helix diameter is clamped to fit the pocket), tab_count/tab_width/
         tab_height. bore2d takes `diameter` (or geometry.holes [{x,y,dia}] from
-        cam_extract(kind="holes")) and helixes out to it. An unknown name is REFUSED with the
+        cam_extract(kind="holes")) and helixes out to it. engrave with a vbit takes
+        extra={"vcarve": 1} to V-carve geometry.regions (depth from the local width). An unknown name is REFUSED with the
         valid ones (plunge_feed -> plunge, helix_radius -> ramp.diameter, ...), never dropped.
         `params.extra` may carry `datum` and `fixture_notes`; cam_setup_sheet prints them beside
         this operation's effective WCS. Feeds/speeds auto-resolve from material+tool unless you

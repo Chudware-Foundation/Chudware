@@ -53,6 +53,8 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | nlohmann/json | 3.11.3 | MIT | fetched at build | https://github.com/nlohmann/json |
 | miniz | 3.0.2 | MIT | fetched at build | https://github.com/richgel999/miniz |
 | Clipper2 | 1.5.4 | BSL-1.0 | fetched at build | https://github.com/AngusJohnson/Clipper2 |
+| OpenCAMLib | commit `1a450b7c3d3b` | LGPL-2.1-or-later | fetched at build, compiled unmodified as the shared library `ocl.dll` / `libocl.so` beside the engine; dynamically linked. Corresponding source: the upstream repository at that commit | https://github.com/aewallin/opencamlib |
+| Boost (Polygon, Graph, Math and Foreach headers) | 1.93.0 | BSL-1.0 | upstream release archive fetched at build (SHA-256 pinned); header-only, unmodified | https://github.com/boostorg/boost |
 | doctest | 2.4.11 | MIT | fetched at build; test binaries only, not shipped | https://github.com/doctest/doctest |
 | Polyhedral-FEA (mesher and mesh advisor model) | commit `e14c773d3b332bdade0937de4f3b7def0b530e64` | BSD-3-Clause | fetched at build and statically linked; advisor model files shipped beside the engine | repository URL recorded in `core/cmake/ProvisionPolymesh.cmake` |
 | ONNX Runtime | 1.28.0 | MIT | prebuilt, fetched at build; Windows x64 and Linux x86-64 only | https://github.com/microsoft/onnxruntime |
