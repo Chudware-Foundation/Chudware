@@ -7465,8 +7465,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const bool wantProject = kindEnv && std::strcmp(kindEnv, "project") == 0;
       const bool wantChecks = kindEnv && std::strcmp(kindEnv, "checks") == 0;
       const bool wantMissing = kindEnv && std::strcmp(kindEnv, "missing") == 0;
+      const bool wantRf = kindEnv && std::strcmp(kindEnv, "rf") == 0;
       const bool wantPcb =
-          !kindEnv || std::strcmp(kindEnv, "pcb") == 0 || wantProject || wantChecks ||
+          wantRf || !kindEnv || std::strcmp(kindEnv, "pcb") == 0 || wantProject || wantChecks ||
           std::strcmp(kindEnv, "hidefront") == 0 || std::strcmp(kindEnv, "netselect") == 0;
       const bool want3d = kindEnv && std::strcmp(kindEnv, "3d") == 0;
       const bool wantAi = kindEnv && std::strcmp(kindEnv, "ai") == 0;
@@ -7758,6 +7759,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         } else {
           ecadAdopt(st, r);
         }
+        if (wantRf) ui::ecadEditorShowRf();
         if (wantHideFront)
           ui::ecadEditorMirror().setLayerVisible("F.Cu", false);
         if (wantNetSelect)

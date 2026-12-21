@@ -1,5 +1,33 @@
 # Full-wave electromagnetic simulation (EM sim family)
 
+## PCB Manager
+
+Open a board and select **RF** beside **Checks** in the PCB Manager. The panel
+keeps settings and results with that board. Use a normal desktop session with
+the shared engine running for live board checks and edits.
+
+- **Impedance** checks one routed net or two distinct nets as a differential
+  pair. Enter the target in ohms, tolerance in percent and frequency in GHz.
+  Check the minimum and maximum impedance, off-target length, delay and
+  insertion loss. An incomplete reference plane prevents a passing result.
+  The 2D solver uses the board stackup and excludes bends, vias and connectors.
+- **Traces** post-processes routed copper. Choose **Whole board** to use declared
+  impedance targets, or choose a net and enter its single-ended target.
+  **Organic bends** requests tangent arcs on eligible bends. The standard pass
+  rounds right angles and adds teardrops. **Apply and save traces** persists the
+  edit and other pending board edits. Recheck impedance, fill zones and run DRC.
+- **Antenna** previews a patch, monopole, IFA or PIFA at a board origin in mm.
+  Enter the physical dielectric thickness, relative permittivity, copper
+  thickness and feed impedance. Set **Elements** above one for a linear array.
+  Pitch zero uses half a free-space wavelength. Steering is in degrees off
+  broadside. The array factor assumes ideal elements and excludes mutual
+  coupling. Confirm the copper bounds, feed placement and ground clearance
+  before **Place and save antenna**, then fill zones and run DRC.
+  **Analyze antenna** checks the isolated design. For a single element, request
+  a full-wave sweep to see S11 if the solver succeeds. A skipped simulation
+  provides no S11 measurement.
+
+
 Eigenmode/modal analysis of waveguide cross-sections, frequency-domain driven S-parameters,
 and broadband time-domain response are available
 behind a pluggable solver adapter layer with openEMS (FDTD) as the primary full-wave engine.
