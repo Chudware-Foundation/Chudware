@@ -2609,11 +2609,23 @@ void apply_doc_face_appearances(const json& doc, uint32_t body_num,
         if (!record.is_object() || !record.contains("selector") ||
             !record["selector"].is_object() || !record.contains("appearance")) continue;
         const auto match = inventory.find(record["selector"].value("sid", std::string()));
-        if (match == inventory.end()) continue;
         uint32_t face_id = 0;
         size_t matches = 0;
-        for (const auto& candidate : match->second)
-            if (record["selector"] == candidate.second) { face_id = candidate.first; ++matches; }
+        if (match != inventory.end()) {
+            for (const auto& candidate : match->second)
+                if (record["selector"] == candidate.second) { face_id = candidate.first; ++matches; }
+        } else {
+            // A sid written by another build (older Windows and macOS builds hashed with
+            // their own std::hash): the rest of the fingerprint must still match one face.
+            json wanted = record["selector"];
+            wanted.erase("sid");
+            for (const auto& [sid, candidates] : inventory)
+                for (const auto& candidate : candidates) {
+                    json have = candidate.second;
+                    have.erase("sid");
+                    if (wanted == have) { face_id = candidate.first; ++matches; }
+                }
+        }
         if (matches == 1) overrides.emplace(face_id, &record["appearance"]);
     }
     if (overrides.empty()) return;

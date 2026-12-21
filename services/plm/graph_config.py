@@ -49,7 +49,8 @@ def _save(project_dir: str | os.PathLike, data: dict[str, Any]) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     data["schema"] = SCHEMA
     tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=False), encoding="utf-8")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=False), encoding="utf-8",
+                   newline="\n")
     tmp.replace(p)
 
 

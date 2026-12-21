@@ -46,6 +46,7 @@ import io
 import zlib
 import json
 import os
+import posixpath
 import re
 import tempfile
 import time
@@ -821,11 +822,13 @@ def build_graph(
 
     # --- resolve __resolve__: targets --------------------------------------
     resolved_edges: list[dict[str, Any]] = []
+    node_paths = {n["id"]: n.get("path") for n in nodes}
     for e in edges:
         dst = e["dst"]
         if isinstance(dst, str) and dst.startswith("__resolve__:"):
             ref = dst[len("__resolve__:"):]
-            target = _resolve_doc_node(ref, path_to_doc_node, uuid_to_doc_node)
+            target = _resolve_doc_node(ref, path_to_doc_node, uuid_to_doc_node,
+                                       node_paths.get(e["src"]))
             if target is None:
                 continue  # drop unresolved
             e = dict(e, dst=target)
@@ -2316,7 +2319,16 @@ def _doc_materials(doc: dict) -> list[str]:
 
 
 def _norm_path(p: str) -> str:
-    return str(p).replace("\\", "/").lstrip("./")
+    """A stored reference with '/' separators, as any OS may have written it, without a
+    leading "./" (a prefix, not characters: "../a" and "/abs" keep theirs)."""
+    out = str(p).replace("\\", "/")
+    while out.startswith("./"):
+        out = out[2:]
+    return out
+
+
+def _is_absolute(path: str) -> bool:
+    return path.startswith("/") or (len(path) > 1 and path[1] == ":" and path[0].isalpha())
 
 
 def _stem(path: str) -> str:
@@ -2505,15 +2517,30 @@ def _resolve_doc_node(
     ref: str,
     path_to_doc_node: dict[str, str],
     uuid_to_doc_node: dict[str, str],
+    consumer_path: str | None = None,
 ) -> str | None:
     if not ref:
         return None
     n = _norm_path(ref)
+    # A component path is relative to the consuming assembly's folder; graph keys are
+    # relative to the project folder.
+    if consumer_path and not _is_absolute(n):
+        joined = posixpath.normpath(
+            posixpath.join(posixpath.dirname(_norm_path(consumer_path)), n))
+        if joined in path_to_doc_node:
+            return path_to_doc_node[joined]
     if n in path_to_doc_node:
         return path_to_doc_node[n]
     if ref in uuid_to_doc_node:
         return uuid_to_doc_node[ref]
-    st = _stem(ref)
+    if _is_absolute(n):
+        # An absolute path from another computer: the key that is its longest tail.
+        low = n.lower()
+        tails = [k for k in path_to_doc_node
+                 if ("/" in k or "." in k) and low.endswith("/" + k.lower())]
+        if tails:
+            return path_to_doc_node[max(tails, key=len)]
+    st = _stem(n)
     if st in path_to_doc_node:
         return path_to_doc_node[st]
     # try with .step+ suffix

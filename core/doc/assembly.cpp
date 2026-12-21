@@ -10,6 +10,7 @@
 #define _USE_MATH_DEFINES
 #include "doc/asm_disk_cache.h"
 #include "util/portable_ref.h"
+#include "util/sha256.h"
 
 #include <algorithm>
 #include <atomic>
@@ -22,6 +23,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <future>
+#include <vector>
+#include <tuple>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -2392,6 +2396,36 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
     return res;
 }
 
+// SHA-256 of a non-native source file's bytes, memoized per (path, size, mtime) so a
+// fingerprint pass reads each unchanged STEP/STL source once per process. "" on error.
+static std::string file_content_sha256(const std::filesystem::path& file, uint64_t size,
+                                       long long mtime) {
+    static std::mutex mu;
+    static std::map<std::tuple<std::string, uint64_t, long long>, std::string> memo;
+    const auto key = std::make_tuple(native_policy::path_utf8(file), size, mtime);
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (const auto it = memo.find(key); it != memo.end()) return it->second;
+    }
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return {};
+    util::Sha256 hash;
+    std::vector<char> buf(1 << 20);
+    uint64_t read = 0;
+    while (in) {
+        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const auto n = static_cast<std::size_t>(in.gcount());
+        hash.update(reinterpret_cast<const uint8_t*>(buf.data()), n);
+        read += n;
+    }
+    if (in.bad() || read != size) return {};
+    std::string digest = hash.finish_hex();
+    std::lock_guard<std::mutex> lk(mu);
+    if (memo.size() > 4096) memo.clear();
+    memo.emplace(key, digest);
+    return digest;
+}
+
 // The spelling a dependency row stores: relative to the assembly's folder, with POSIX
 // separators, whenever the two share a folder ("parts/a.step+", "../parts/a.step+"), so a
 // saved assembly's dependency list still matches after the project folder is copied to
@@ -2434,6 +2468,11 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
             auto ft = std::filesystem::last_write_time(absolute, ec);
             if (!ec) mtime = static_cast<long long>(ft.time_since_epoch().count());
             row->second = {{"path", stored}, {"size", size}, {"mtime", mtime}};
+            const std::string low = lower(stored);
+            if (size > 0 && !ends_with(low, ".step+") && !ends_with(low, ".stepplus")) {
+                const std::string digest = file_content_sha256(absolute, size, mtime);
+                if (!digest.empty()) row->second["sha256"] = digest;
+            }
         }
         fp.push_back(row->second);
     };
@@ -2513,24 +2552,27 @@ json asm_live_component_fingerprints(const json& doc, const std::string& base_di
     return component_fingerprints(doc, base_dir, true);
 }
 
+bool asm_fingerprint_rows_same(const json& now, const json& saved) {
+    if (!now.is_object() || !saved.is_object() ||
+        now.value("path", json()) != saved.value("path", json()))
+        return false;
+    const auto now_hash = now.find("doc_hash");
+    const auto saved_hash = saved.find("doc_hash");
+    if (now_hash != now.end() && saved_hash != saved.end()) return *now_hash == *saved_hash;
+    // Older disk fingerprints may lack hashes. They cannot certify a live
+    // unsaved source, even if the unchanged disk stamp happens to match.
+    if (now.value("live_unsaved", false) || saved.value("live_unsaved", false)) return false;
+    if (now.value("size", json()) != saved.value("size", json())) return false;
+    const auto now_sha = now.find("sha256");
+    const auto saved_sha = saved.find("sha256");
+    if (now_sha != now.end() && saved_sha != saved.end()) return *now_sha == *saved_sha;
+    return now.value("mtime", json()) == saved.value("mtime", json());
+}
+
 static bool fingerprints_match(const json& now, const json& fp) {
     if (!fp.is_array() || now.size() != fp.size()) return false;
-    for (std::size_t i = 0; i < now.size(); ++i) {
-        const json& cur = now[i];
-        const json& saved = fp[i];
-        if (!saved.is_object() || cur.at("path") != saved.value("path", json())) return false;
-        const auto now_hash = cur.find("doc_hash");
-        const auto saved_hash = saved.find("doc_hash");
-        if (now_hash != cur.end() && saved_hash != saved.end()) {
-            if (*now_hash != *saved_hash) return false;
-            continue;
-        }
-        // Older disk fingerprints may lack hashes. They cannot certify a live
-        // unsaved source, even if the unchanged disk stamp happens to match.
-        if (cur.value("live_unsaved", false) || saved.value("live_unsaved", false)) return false;
-        if (cur.at("size") != saved.value("size", json()) ||
-            cur.at("mtime") != saved.value("mtime", json())) return false;
-    }
+    for (std::size_t i = 0; i < now.size(); ++i)
+        if (!asm_fingerprint_rows_same(now[i], fp[i])) return false;
     return true;
 }
 

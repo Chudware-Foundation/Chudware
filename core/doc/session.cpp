@@ -11818,13 +11818,7 @@ json doc_asm_source_status(const std::string& doc_id) {
     for (size_t i = 0; i < count; ++i) {
         const json& now = i < current.size() ? current[i] : missing;
         const json& old = built && i < cached.size() ? cached[i] : missing;
-        bool same = now.is_object() && old.is_object() && now.value("path", json()) == old.value("path", json());
-        if (same && now.contains("doc_hash") && old.contains("doc_hash"))
-            same = now["doc_hash"] == old["doc_hash"];
-        else if (same)
-            same = !now.value("live_unsaved", false) && !old.value("live_unsaved", false) &&
-                   now.value("size", json()) == old.value("size", json()) &&
-                   now.value("mtime", json()) == old.value("mtime", json());
+        const bool same = asm_fingerprint_rows_same(now, old);
         matches = matches && same;
         json row = {{"path", now.is_object() ? now.value("path", std::string())
                                                : old.value("path", std::string())},
@@ -27013,7 +27007,8 @@ CompileResult compile_component_with_build_state(const std::string& path, const 
                 }
                 if (report.value("written", false))
                     acknowledge_cache_writeback(path, stamp, part->file_stamp);
-                else if (report.value("reason", std::string()) != "file_changed")
+                else if (const std::string why = report.value("reason", std::string());
+                         why != "file_changed" && why != "kept_locally")
                     std::fprintf(stderr, "component build-state writeback failed for %s: %s\n",
                                  path.c_str(), report.dump().c_str());
             } catch (const std::exception& e) {
