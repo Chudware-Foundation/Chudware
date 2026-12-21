@@ -7399,14 +7399,17 @@ _NATIVE_FILE_PLAN_LIMIT = 16 * 1024 * 1024
 
 
 def _native_file_path(value: Any, field: str, *, native: bool = False) -> str:
-    """Resolve and authorize a file through the existing filesystem jail."""
-    from .fs_tools import _canonical_target
+    """Resolve and authorize a file through the existing filesystem jail.
+
+    The jail is CHUDWARE_FS_ROOT, else the turn's project folder, as for
+    add_features(ops_file=) (#441): with no FS root every native file tool refused."""
+    from .fs_tools import _canonical_target, _project_root
 
     if not isinstance(value, str) or not value.strip() or "\0" in value:
         raise ValueError(f"{field} must be a non-empty path string")
     if not Path(value).is_absolute():
         raise ValueError(f"{field} must be an absolute path")
-    target, blocked = _canonical_target(value, allow_missing=True)
+    target, blocked = _canonical_target(value, allow_missing=True, root=_project_root())
     if blocked:
         raise cb.CoreError(blocked["hint"], code=blocked["reason"],
                            detail={"field": field})
@@ -7623,8 +7626,8 @@ def _native_read_file(path: str, sections: Optional[list[str]],
                        "valid_sections": list(_NATIVE_READ_SECTIONS)})
     try:
         if isinstance(path, str) and path.strip() and not Path(path).is_absolute():
-            from .fs_tools import _canonical_target
-            target, blocked = _canonical_target(path, allow_missing=True)
+            from .fs_tools import _canonical_target, _project_root
+            target, blocked = _canonical_target(path, allow_missing=True, root=_project_root())
             if blocked:
                 raise cb.CoreError(blocked["hint"], code=blocked["reason"],
                                    detail={"field": "path"})
