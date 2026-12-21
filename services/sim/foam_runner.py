@@ -459,10 +459,23 @@ class NativeRunner(FoamRunner):
         if not self.available():
             raise FoamError(app, -1, "no native OpenFOAM")
         args = args or []
-        exe = app if app.lower().endswith(".exe") else app + ".exe"
+        # Windows resolves a bare command before the child's PATH takes
+        # effect. Use the detected installation even when the parent has a
+        # different OpenFOAM release (or none) on PATH.
+        def installed(name: str) -> Optional[str]:
+            return next((str(path.resolve()) for folder in self._bin_dirs
+                         if (path := Path(folder) / name).is_file()), None)
+
+        name = app if app.lower().endswith(".exe") else app + ".exe"
+        exe = installed(name)
+        if not exe:
+            raise FoamError(app, -1, f"{name} missing from {self._proj_dir}")
         if np > 1:
             # The official Windows build brings Microsoft's mpiexec; blueCFD has an mpirun.
-            launcher = shutil.which("mpiexec", path=os.pathsep.join(self._bin_dirs)) or "mpirun"
+            launcher = (shutil.which("mpiexec.exe", path=os.pathsep.join(self._bin_dirs))
+                        or installed("mpirun.exe"))
+            if not launcher:
+                raise FoamError(app, -1, "no OpenFOAM MPI launcher found")
             argv = [launcher, "-n", str(np), exe, "-parallel", *args]
         else:
             argv = [exe, *args]
@@ -471,6 +484,7 @@ class NativeRunner(FoamRunner):
                 argv, cwd=case_dir, env=self._child_env(),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 encoding="utf-8", errors="replace", bufsize=1,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except OSError as exc:
             raise FoamError(app, -1, str(exc)) from exc
