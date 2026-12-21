@@ -1843,7 +1843,22 @@ def _project_candidate(path: str) -> bool:
         return False
     return not (folder == Path(folder.anchor) or folder == home or folder == repo
                 or repo in folder.parents or folder == system or system in folder.parents
-                or not folder.is_dir() or not os.access(folder, os.W_OK))
+                or not folder.is_dir() or not os.access(folder, os.W_OK)
+                or _inside_chudware_checkout(folder))
+
+
+def _inside_chudware_checkout(folder) -> bool:
+    """Whether `folder` is, or lies in, ANY Chudware source checkout, not just this one.
+
+    A session working in a second checkout (~/Desktop/Chudware beside the server's own
+    ~/Repositories/CAD) listed it as its first root, and the hand-modelling session's
+    project became that checkout instead of its own folder: ops_file and new_part were
+    jailed in the wrong tree."""
+    for candidate in (folder, *folder.parents):
+        if ((candidate / "services" / "mcp" / "server.py").is_file()
+                and (candidate / "core" / "CMakeLists.txt").is_file()):
+            return True
+    return False
 
 
 def _adopt_project_dir(path: str) -> None:
