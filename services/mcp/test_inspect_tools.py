@@ -695,6 +695,7 @@ class TestInspectToolsE2E:
         assert os.path.exists(getattr(img, "path", img))
         cs = [p for m, p in calls if m == "doc_render_contact_sheet"]
         assert cs and cs[0].get("views") == ["front", "top", "iso"]
+        assert cs[0]["annotate"] is False
         assert "front" in caption.lower() and "iso" in caption.lower()
 
     def test_render_views_target_framed(

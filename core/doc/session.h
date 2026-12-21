@@ -353,14 +353,16 @@ chudware::harness::Scene doc_harness_scene(const std::string& doc_id);
 // text-only review). Never throws.
 // annotate=false renders a CLEAN product shot (no face callouts / orientation triad / orientation
 // tint) so the true material colour shows — used for parts-library thumbnails. Default true keeps
-// the legacy annotated iso for the agent vision review.
+// the legacy annotated iso. All three solid render entries accept direction_labels=false
+// to omit side words and their leader lines while keeping the orientation triad and tint.
 // `background`, when it is a 3-element [r,g,b] array in 0-255, is the colour the frame is
 // cleared to; omitted / null / malformed keeps the engine's flat 245 light grey, so an
 // existing caller's pixels are unchanged. Shading, tinting and overlays are untouched — this
 // replaces colour-keying the constant grey out of a finished frame.
 nlohmann::json doc_render_png(const std::string& doc_id, const std::string& out_path,
                               bool annotate = true,
-                              const nlohmann::json& background = nlohmann::json());
+                              const nlohmann::json& background = nlohmann::json(),
+                              bool direction_labels = true);
 
 // doc_render_view: render ONE on-request view to a labelled PNG (task 03). `view` is a view spec:
 // a named view ("front"|"back"|"top"|"bottom"|"left"|"right"|"iso"), an {"azimuth","elevation"}
@@ -388,7 +390,8 @@ nlohmann::json doc_render_png(const std::string& doc_id, const std::string& out_
 // the removed half; echoed as `section`. Absent/null leaves the pixels byte-identical.
 nlohmann::json doc_render_view(const std::string& doc_id, const std::string& out_path,
                                const nlohmann::json& view, bool annotate = true,
-                               const nlohmann::json& background = nlohmann::json());
+                               const nlohmann::json& background = nlohmann::json(),
+                               bool direction_labels = true);
 
 // doc_view_metrics: measure what each of N exact perspective cameras (camera_pose.v1, the dict
 // doc_render_view accepts at view.camera) actually sees of the doc's display mesh — per-face
@@ -407,7 +410,8 @@ nlohmann::json doc_view_metrics(const nlohmann::json& params);
 // `background`: optional [r,g,b] 0-255, applied to every tile (gutters stay dark grey).
 nlohmann::json doc_render_contact_sheet(const std::string& doc_id, const std::string& out_path,
                                         const nlohmann::json& views,
-                                        const nlohmann::json& background = nlohmann::json());
+                                        const nlohmann::json& background = nlohmann::json(),
+                                        bool annotate = true, bool direction_labels = true);
 
 // drawing_render_png: rasterize a 2D DRAWING document (its projected views) to a PNG at
 // `out_path` so the AI can SEE and self-review a drawing the same way it does a 3D part

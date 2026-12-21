@@ -2779,7 +2779,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("out_path", std::string()),
                                 params.value("annotate", true),
                                 params.contains("background") ? params.at("background")
-                                                              : json(nullptr)),
+                                                              : json(nullptr),
+                                params.value("direction_labels", true)),
                             out_json, 0);
             if (m == "doc_render_view")
                 return emit(chudware::doc::doc_render_view(
@@ -2788,7 +2789,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.contains("view") ? params.at("view") : json(nullptr),
                                 params.value("annotate", true),
                                 params.contains("background") ? params.at("background")
-                                                              : json(nullptr)),
+                                                              : json(nullptr),
+                                params.value("direction_labels", true)),
                             out_json, 0);
             // Exact per-camera visibility metrics for the shot planner (contracts/worker_rpc.md
             // "doc_view_metrics"); the whole params object carries doc_id/size/cameras/sections.
@@ -2804,7 +2806,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("out_path", std::string()),
                                 params.contains("views") ? params.at("views") : json::array(),
                                 params.contains("background") ? params.at("background")
-                                                              : json(nullptr)),
+                                                              : json(nullptr),
+                                params.value("annotate", true),
+                                params.value("direction_labels", true)),
                             out_json, 0);
             if (m == "drawing_render_png")
                 return emit(chudware::doc::drawing_render_png(

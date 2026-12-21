@@ -1717,7 +1717,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                                               section=sec)
         else:
             frame = None
-            params = {"doc_id": d, "out_path": png, "annotate": bool(annotate)}
+            params = {"doc_id": d, "out_path": png, "annotate": bool(annotate),
+                      "direction_labels": False}
             if bg is not None:
                 params["background"] = bg
             r = cb.call("doc_render_png", params)
@@ -1832,7 +1833,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         # used when there is nothing to overlay and no section to apply.
         if not annotate and highlight is None and sec is None:
             png = render_output_path(_render_stem(d, "contact-sheet"), ".png")
-            params = {"doc_id": d, "out_path": png, "views": view_list}
+            params = {"doc_id": d, "out_path": png, "views": view_list, "annotate": False}
             if bg is not None:
                 params["background"] = bg
             r = cb.call("doc_render_contact_sheet", params)
@@ -1953,7 +1954,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             if not annotate and highlight is None:
                 _check_views("render_views", view_list)
                 png = render_output_path(_render_stem(d, "views"), ".png")
-                params = {"doc_id": d, "out_path": png, "views": view_list}
+                params = {"doc_id": d, "out_path": png, "views": view_list, "annotate": False}
                 if bg is not None:
                     params["background"] = bg
                 r = cb.call("doc_render_contact_sheet", params)

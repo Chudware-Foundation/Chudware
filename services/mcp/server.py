@@ -225,7 +225,7 @@ _TOOL_CALL_GUIDANCE = (
     "A closed circular edge works alone. Use surf_ruled for two open rails. "
     "Use g0 for sketches or shared solid edges. G1 needs one supporting face per free edge. "
     "Native surface sweep/loft do not support guide/centerline refs; see cad_guide('surfacing'). "
-    "In annotated renders follow each label to its dot. A visible face can be unlabelled "
+    "Use the XYZ triad for orientation. Follow ID labels to their dots. A visible face can be unlabelled "
     "if its pointer or text would obscure another label. "
     "render_views accepts render_part's world-point target with radius; points are "
     "crosshairs, not face queries (cad_guide('gsl')). "

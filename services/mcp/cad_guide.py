@@ -885,7 +885,8 @@ WORKFLOW
                                             section= for hidden geometry. target="f2" frames
                                             one close-up. view="grid" requests four planned
                                             views with face IDs and a coverage caption.
-                                            Follow each pointer to its dot. A visible face
+                                            Use the XYZ axes for orientation and follow
+                                            ID pointers to their dots. A visible face
                                             can lack a tag when there is no clear path
                                             to a label off the part.
                                             render_part(view="right" |
@@ -2534,11 +2535,14 @@ def cad_guide_text(topic: str = "") -> str:
             * render_part(view="top") adds visible edges for counting holes or checking a
               pattern. Choose front or right if it faces the feature more directly.
             * render_part(component_colors=True) shades visible assembly instances or
-              separate solid bodies in a part. Colors repeat after 12. For assemblies
+              separate solid bodies in a part. Read IDs in the caption legend. This view
+              omits generic feature pointers. Colors repeat after 12. For assemblies
               confirm IDs with describe_assembly. Use exploded=True separately.
               For multibody STEP parts check the current body ID with
               query_geometry(query={"of":"face","body_id":2}). Body IDs can change after
               edits. A compound with only one body ID gets no invented subdivisions.
+              A lone import has no automatic feature pointer. Use highlight="f1" to
+              mark that import explicitly.
             * render_part(view="grid") plans four complementary angles with face IDs.
               Read the coverage caption for unseen faces. Combine with target or section
               for four views of that feature or cut.

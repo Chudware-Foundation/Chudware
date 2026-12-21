@@ -4184,3 +4184,13 @@ When `doc_render_view` paints annotations, its `frame` may also include
 endpoints and cover the native header, axes and face words. Leaders run from
 the visible face dot to the end of the line near its word. Clients adding
 overlays should keep text and lines clear of both lists. Missing lists are empty.
+
+### Render direction labels (append-only)
+
+`doc_render_png`, `doc_render_view` and `doc_render_contact_sheet` accept the optional
+top-level boolean `direction_labels` (default true). False skips the six principal
+face queries and their direction words and leaders. With `annotate=true`, the
+orientation tint and XYZ triad remain enabled. The view header is independent.
+`doc_render_contact_sheet` also accepts the same `annotate` flag as the single
+renders (default true). False suppresses direction labels, tint and axes on all
+tiles. The sheet keeps its view headers.
