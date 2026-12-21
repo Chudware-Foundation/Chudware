@@ -203,7 +203,8 @@ bool asm_live_fingerprints_match(const nlohmann::json& doc, const std::string& b
 AssemblyResult compile_assembly(const nlohmann::json& doc,
                                 const std::string& base_dir = std::string(),
                                 const std::optional<chudware::mate::WarmMap>& warm = std::nullopt,
-                                const std::optional<chudware::mate::Drag>& drag = std::nullopt);
+                                const std::optional<chudware::mate::Drag>& drag = std::nullopt,
+                                double solve_tol = 1e-9);
 
 // Fingerprints of every non-suppressed component's resolved source file, followed by
 // nested descendants and legacy file-backed imports ([{path, size, mtime, doc_hash?,

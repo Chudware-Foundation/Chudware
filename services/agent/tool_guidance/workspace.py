@@ -15,6 +15,13 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "in a chat turn. Call it before you touch docs you did not create."
         ),
     },
+    "set_project": {
+        "prompt_note": (
+            "External MCP sessions only. If workspace_status shows the wrong project_dir, "
+            "set this session's folder. It survives reload_server and leaves other "
+            "sessions unchanged. The app uses its workspace folder."
+        ),
+    },
     "workspace_doc_events": {
         "prompt_note": (
             "Incremental per-doc event stream — pass the count of events you "
@@ -25,11 +32,6 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Only for OUR bugs (a schema-conformant call still fails, a crash, "
             "an unknown method) — never for ordinary retry-and-fix errors."
-        ),
-    },
-    "set_project": {
-        "prompt_note": (
-            "External MCP sessions only. In the app the project folder comes from the workspace."
         ),
     },
     "reload_server": {

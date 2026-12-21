@@ -836,13 +836,12 @@ bool drawAiSettingsSection(AppState& st, bool busy, AiSettingsSection section) {
 
     auto drawGeneration = [&]() {
     if (!s.offlineMode) {
-        const ui::BridgeModelMeta* meta = s.composerFollowRoles ? nullptr :
-            ui::bridgeModelMeta(s.ompProvider, s.model);
+        const ui::BridgeModelMeta* meta = composerModelMeta(st);
         ui::kit::FieldGroup group("ai_generation", "Model capabilities");
         const std::string context = meta && meta->contextWindow > 0
-            ? std::to_string(meta->contextWindow) : "unknown";
+            ? fmtTokens(modelContextWindow(meta->provider, meta->id, meta->contextWindow)) : "unknown";
         const std::string output = meta && meta->maxTokens > 0
-            ? std::to_string(meta->maxTokens) : "unknown";
+            ? fmtTokens(meta->maxTokens) : "unknown";
         ui::kit::fieldReadout("ctx_readout", "Context window", context.c_str());
         ui::kit::fieldReadout("output_readout", "Max response tokens", output.c_str());
         ui::kit::fieldReadout("effort_readout", "Thinking",
@@ -1653,14 +1652,8 @@ bool bridgeProviderIsLocalFree(const std::string& providerId) {
 std::string bridgeModelSublabel(const ui::BridgeModelMeta& m) {
     // "ctx 200k \xc2\xb7 $3/$15 \xc2\xb7 tools vision" — Omp model-browser row format.
     std::string out;
-    if (m.contextWindow > 0) {
-        char buf[24];
-        if (m.contextWindow >= 1000000)
-            std::snprintf(buf, sizeof(buf), "ctx %dM", m.contextWindow / 1000000);
-        else
-            std::snprintf(buf, sizeof(buf), "ctx %dk", m.contextWindow / 1000);
-        out = buf;
-    }
+    if (m.contextWindow > 0)
+        out = "ctx " + fmtTokens(modelContextWindow(m.provider, m.id, m.contextWindow));
     // Price, or the honest absence of one. `hasCost` is true for every catalog row, so it can
     // only gate the FORMAT — `priced` decides whether there is a number to show at all.
     if (!out.empty()) out += " \xc2\xb7 ";
@@ -1693,12 +1686,9 @@ std::string bridgeModelCostDetail(const ui::BridgeModelMeta& m) {
     } else {
         out = "no price in the model catalog \xe2\x80\x94 spend can't be computed for this model";
     }
-    if (m.maxTokens > 0) {
-        char buf[24];
-        std::snprintf(buf, sizeof(buf), "%smax out %dk", out.empty() ? "" : " \xc2\xb7 ",
-                      m.maxTokens / 1000);
-        out += buf;
-    }
+    if (modelContextWindow(m.provider, m.id, m.contextWindow) > m.contextWindow)
+        out += " \xc2\xb7 max in " + fmtTokens(m.contextWindow);
+    if (m.maxTokens > 0) out += " \xc2\xb7 max out " + fmtTokens(m.maxTokens);
     return out;
 }
 

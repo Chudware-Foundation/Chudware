@@ -5,7 +5,7 @@
 #
 #   install-fedora-deps.sh            native core + host build and ctest
 #   install-fedora-deps.sh gate       + scripts/gate.sh extras (Xvfb, ngspice, CEF runtime)
-#   install-fedora-deps.sh release    + packaging tools (AppImage, .deb, .rpm, Nuitka)
+#   install-fedora-deps.sh release    + packaging tools (AppImage, .deb, .rpm)
 #
 # Developers on Fedora can run the same script with sudo to provision a
 # workstation that matches CI.
@@ -14,8 +14,9 @@ set -euo pipefail
 packages=(
     # Toolchain
     gcc-c++ cmake ninja-build git make pkgconf-pkg-config binutils ccache
-    # The product virtualenvs use Python 3.13: every pinned requirement ships cp313 wheels.
-    python3 python3-pip python3.13 python3.13-devel
+    # The product virtualenvs use Fedora 44's own Python 3.14: every pinned requirement
+    # ships cp314 wheels.
+    python3 python3-pip python3-devel
     # Core libraries
     opencascade-devel suitesparse-devel libcurl-devel gperftools-devel
     # KiCad CLI for electronics checks and fabrication output

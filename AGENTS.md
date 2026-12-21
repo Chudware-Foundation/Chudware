@@ -48,7 +48,7 @@ Subsystem `AGENTS.md` files exist under `services/agent/`, `services/mcp/`,
 ## Build and test
 
 ```bash
-PYTHON=python3.13 scripts/provision_venv.sh pytest              # .venv-mcp (extra args go to pip)
+PYTHON=python3.14 scripts/provision_venv.sh pytest              # .venv-mcp (extra args go to pip)
 cmake -S core -B core/build-occt-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON
 ./build.sh all                                                   # core, GUI, daemon
 ./build.sh                                                       # GUI only → host/build-linux/bin/chudware

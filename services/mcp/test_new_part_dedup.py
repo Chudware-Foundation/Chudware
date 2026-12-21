@@ -489,14 +489,17 @@ def test_add_features_head_mints_a_versioned_name_verbatim(engine):
     assert "doc-part" in json.dumps(r)
 
 
-def test_add_features_head_keeps_a_name_that_is_already_open_verbatim(engine):
+def test_add_features_head_refuses_to_edit_by_name(engine):
     fake = engine([
         {"doc_id": "doc-cpp00000051", "name": "bracket_v2", "revision": 2,
          "feature_count": 4},
     ])
     r = _add_features([{"op": "new_part", "name": "bracket_v2"}, _BOX])
 
-    assert fake.new_calls == [], "the open bracket_v2 is the document, not a new bracket"
+    assert fake.new_calls == []
+    assert not r["ok"] and r["code"] == "part_name_taken" and not r["applied"]
+    assert r["feature_count"] == 4 and r["revision"] == 2 and "created_doc" not in r
+    assert C._CUR["doc_id"] is None
     assert r["doc_id"] == "doc-cpp00000051"
 
 

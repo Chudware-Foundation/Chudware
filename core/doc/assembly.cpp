@@ -2080,7 +2080,8 @@ std::string dangling_ref_reason(const json& ref, int i, bool component_loaded) {
 
 AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
                                 const std::optional<chudware::mate::WarmMap>& warm,
-                                const std::optional<chudware::mate::Drag>& drag) {
+                                const std::optional<chudware::mate::Drag>& drag,
+                                double solve_tol) {
     AssemblySourceScope source_scope;
     AssemblyResult res;
 
@@ -2266,7 +2267,7 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
                                     {"fixed", c.value("fixed", false)}, {"suppressed", false}});
     }
     chudware::mate::MateSolveResult solve_res =
-        chudware::mate::solve_mates(solve_components, mates, resolved_geometry, warm, drag);
+        chudware::mate::solve_mates(solve_components, mates, resolved_geometry, warm, drag, solve_tol);
 
     // --- build placed bodies --------------------------------------------
     int ordinal = 0;

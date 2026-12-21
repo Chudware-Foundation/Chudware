@@ -247,7 +247,7 @@ bool provisionRuntime(bool force, std::string &log) {
       !fileExists(pl.srcDir + "\\extern\\python\\RUNTIME_WHEELS.lock")) {
     log = "no reviewed runtime wheelhouse (wheelhouse\\ + extern\\python\\RUNTIME_WHEELS.lock) "
           "to provision from. For a source checkout, create a venv with "
-          "`py -3.13 -m venv .venv-mcp` and `.venv-mcp\\Scripts\\python -m pip install -r "
+          "`py -3.14 -m venv .venv-mcp` and `.venv-mcp\\Scripts\\python -m pip install -r "
           "requirements.txt`, then set CHUDWARE_PYTHON to .venv-mcp\\Scripts\\python.exe.";
     return false;
   }

@@ -25,6 +25,7 @@ from .cad_common import (
     forget_minted_scratch_file,
     _part_has_mesh_references,
     _publish_current,
+    _solve_sync_or_handoff,
     note_drawing_file_written,
     _sanitize_output_path,
     placement_warnings,
@@ -889,7 +890,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
     def import_part(path: str, into: Optional[str] = None, as_solid: bool = False,
                     resolve_features: bool = True, keep_bodies: Optional[list] = None,
                     exclude_bodies: Optional[list] = None, resume: bool = False,
-                    copy: bool = False) -> str:
+                    copy: bool = False, display_quality: Optional[str] = None) -> str:
         """Import a CAD/mesh file (STEP/IGES/BREP/STL/3MF/OBJ/PLY/glTF/3DM/DXF/DWG/
         STEP+/DRAW+/SCAD/…) as a body or SCAD source feature, or open a native standalone drawing.
         Lets you assemble components built or exported separately, or recover geometry from a file
@@ -901,6 +902,12 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         and glTF fails with `mesh_too_large`.
         Relative paths use the selected session workspace, not the worker's working
         directory. Without a configured workspace, supply an absolute path.
+
+        For a large new .step/.stp part, display_quality="draft" speeds up the first
+        display mesh while retaining exact geometry. Also accepts "standard" or "fine".
+        Omit for the engine default. Existing documents keep their own setting.
+        Long STEP imports return status="running". Poll get_job(job_id) for progress
+        and the final result before using the document or submitting another import.
 
         Native files attach to the live document bound to that path, or open it bound
         if none exists. Use `copy=True` for an independent scratch copy (to try a variant or a
@@ -994,6 +1001,11 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                                        "against the selected session workspace. Run fs_list "
                                        "on the containing directory for the exact name, "
                                        "or pass an absolute path."})
+            is_step = path_abs.lower().endswith((".step", ".stp"))
+            if display_quality is not None and (not is_step or into or
+                                                 display_quality not in ("draft", "standard", "fine")):
+                raise ValueError("display_quality requires a new .step/.stp part and "
+                                 "draft, standard or fine")
             # SolidWorks feature-tree resolution (opening as a NEW editable part/assembly).
             portable_fallback_reason: Optional[str] = None
             if resolve_features and not into and path_abs.lower().endswith((".sldprt", ".sldasm")):
@@ -1112,70 +1124,99 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                 params["keep_bodies"] = list(keep_bodies)
             if exclude_bodies is not None:
                 params["exclude_bodies"] = list(exclude_bodies)
-            r = cb.call("import_file", params)
-            if r.get("ok") is False:
-                return _dumps(r)
-            new_id = r.get("doc_id") or into
-            # An import feature that FAILS to compile (keep_bodies/exclude_bodies naming a
-            # body the source does not have, an unreadable source, a filter that dropped
-            # every body) still produces a DOCUMENT — an empty one. Reporting ok:true there
-            # sent the model on to model against nothing, so carry the engine's per-feature
-            # reasons the way add_features' fail_result does (cad_doc_tools.py).
-            fs = (r.get("rebuild") or {}).get("feature_status") or []
-            failed = [{"id": s.get("id"), "error": s.get("error")} for s in fs
-                      if isinstance(s, dict) and not s.get("ok")]
-            if failed:
+            progress: dict = {}
+
+            def run_import() -> dict:
+                progress["phase"] = "import_file"
+                try:
+                    r = cb.call("import_file", params)
+                except CoreError as exc:
+                    if exc.code != "engine_connection_lost" or "source_bytes" not in progress:
+                        raise
+                    detail = dict(exc.detail or {})
+                    unsent = detail.get("outcome") == "not_dispatched"
+                    hint = ("STEP import did not start. Run list_parts() and recheck document IDs before retrying."
+                            if unsent else
+                            "STEP import may have applied. Run list_parts() and inspect the target before retrying.")
+                    detail.update(source_bytes=progress["source_bytes"], into=into, hint=hint)
+                    raise CoreError(f"{exc} {hint}", code=exc.code, detail=detail) from exc
+                progress["phase"] = "processing_reply"
+                if r.get("ok") is False:
+                    return r
+                new_id = r.get("doc_id") or into
+                # An import feature that FAILS to compile (keep_bodies/exclude_bodies naming a
+                # body the source does not have, an unreadable source, a filter that dropped
+                # every body) still produces a DOCUMENT — an empty one. Reporting ok:true there
+                # sent the model on to model against nothing, so carry the engine's per-feature
+                # reasons the way add_features' fail_result does (cad_doc_tools.py).
+                fs = (r.get("rebuild") or {}).get("feature_status") or []
+                failed = [{"id": s.get("id"), "error": s.get("error")} for s in fs
+                          if isinstance(s, dict) and not s.get("ok")]
+                if failed:
+                    if new_id:
+                        _publish_current(new_id)   # mirror the (empty) doc, don't claim a part
+                    parts = []
+                    for f in failed:
+                        why = str(f.get("error") or "").strip() or "no reason reported"
+                        parts.append(f'{f.get("id") or "?"}: {why}')
+                    return {
+                        "ok": False, "doc_id": new_id, "imported_from": path, "into": into,
+                        "error": "import failed, nothing was imported — " + "; ".join(parts),
+                        "failed_features": failed, "feature_status": fs}
+                if new_id and not into:
+                    _CUR["doc_id"] = new_id
                 if new_id:
-                    _publish_current(new_id)   # mirror the (empty) doc, don't claim a part
-                parts = []
-                for f in failed:
-                    why = str(f.get("error") or "").strip() or "no reason reported"
-                    parts.append(f'{f.get("id") or "?"}: {why}')
-                return _dumps({
-                    "ok": False, "doc_id": new_id, "imported_from": path, "into": into,
-                    "error": "import failed, nothing was imported — " + "; ".join(parts),
-                    "failed_features": failed, "feature_status": fs})
-            if new_id and not into:
-                _CUR["doc_id"] = new_id
-            if new_id:
-                _publish_current(new_id)
-            payload = {**r, "ok": True, "doc_id": new_id, "imported_from": path,
-                       "into": into}
-            # The engine echoes the WHOLE document tree, and an import feature's params
-            # carry the embedded source B-rep as base64: 430 KB of a 455 KB reply in the
-            # HERC rover runs, so import_part(into=...) overflowed the client's result cap
-            # (29x) and the agent could not tell whether the import landed. Name the
-            # features instead; get_part(feature_ids=[...]) reads one in full.
-            tree = payload.pop("tree", None)
-            if isinstance(tree, dict) and isinstance(tree.get("features"), list):
-                payload["features"] = [
-                    {k: f.get(k) for k in ("id", "name", "type") if k in f}
-                    for f in tree["features"] if isinstance(f, dict)]
-            # owner_map (every face/edge credited to its feature) was 22-33 KB of each
-            # TBOT import reply (2026-11-17) and is read by tools, not the agent: query_geometry
-            # and find-by-owner selectors resolve ownership on demand.
-            owner_map = payload.pop("owner_map", None)
-            if isinstance(owner_map, dict):
-                payload["owner_map_features"] = len(owner_map)
-            if portable_fallback_reason and r.get("import_fidelity") == "saved_display_tessellation":
-                payload["feature_fallback_reason"] = portable_fallback_reason
-            if (resolve_features and not into and new_id
-                    and r.get("import_fidelity") == "exact_native_brep"
-                    and path_abs.lower().endswith(".prt")
-                    and "components" not in (r.get("nx_source") or {})):
-                # An NX part has no feature tree Chudware reads: recognize one from the exact
-                # body, kept current only when it matches (same rule as SolidWorks parts).
-                return _dumps(_recover_native_features(payload, new_id, path_abs, None))
-            if (resolve_features and not into and new_id
-                    and r.get("import_fidelity") == "exact_native_brep"
-                    and path_abs.lower().endswith(".sldprt")):
-                resolved, why = _resolve_native_tree(payload, new_id, path_abs)
-                if resolved is not None:
-                    return _dumps(resolved)
-                payload = _recover_native_features(payload, new_id, path_abs,
-                                                   "; ".join(x for x in (portable_fallback_reason,
-                                                                         why) if x))
-            return _dumps(payload)
+                    _publish_current(new_id)
+                payload = {**r, "ok": True, "doc_id": new_id, "imported_from": path,
+                           "into": into}
+                # The engine echoes the WHOLE document tree, and an import feature's params
+                # carry the embedded source B-rep as base64: 430 KB of a 455 KB reply in the
+                # HERC rover runs, so import_part(into=...) overflowed the client's result cap
+                # (29x) and the agent could not tell whether the import landed. Name the
+                # features instead; get_part(feature_ids=[...]) reads one in full.
+                tree = payload.pop("tree", None)
+                if isinstance(tree, dict) and isinstance(tree.get("features"), list):
+                    payload["features"] = [
+                        {k: f.get(k) for k in ("id", "name", "type") if k in f}
+                        for f in tree["features"] if isinstance(f, dict)]
+                # owner_map (every face/edge credited to its feature) was 22-33 KB of each
+                # TBOT import reply (2026-11-17) and is read by tools, not the agent: query_geometry
+                # and find-by-owner selectors resolve ownership on demand.
+                owner_map = payload.pop("owner_map", None)
+                if isinstance(owner_map, dict):
+                    payload["owner_map_features"] = len(owner_map)
+                if portable_fallback_reason and r.get("import_fidelity") == "saved_display_tessellation":
+                    payload["feature_fallback_reason"] = portable_fallback_reason
+                if (resolve_features and not into and new_id
+                        and r.get("import_fidelity") == "exact_native_brep"
+                        and path_abs.lower().endswith(".prt")
+                        and "components" not in (r.get("nx_source") or {})):
+                    # An NX part has no feature tree Chudware reads: recognize one from the exact
+                    # body, kept current only when it matches (same rule as SolidWorks parts).
+                    return _recover_native_features(payload, new_id, path_abs, None)
+                if (resolve_features and not into and new_id
+                        and r.get("import_fidelity") == "exact_native_brep"
+                        and path_abs.lower().endswith(".sldprt")):
+                    resolved, why = _resolve_native_tree(payload, new_id, path_abs)
+                    if resolved is not None:
+                        return resolved
+                    payload = _recover_native_features(payload, new_id, path_abs,
+                                                       "; ".join(x for x in (portable_fallback_reason,
+                                                                             why) if x))
+                return payload
+
+            if not is_step:
+                return _dumps(run_import())
+            params["compact_step"] = True
+            if display_quality is not None:
+                params["display_quality"] = display_quality
+            progress.update(phase="queued", source_bytes=os.path.getsize(path_abs))
+            reply = _solve_sync_or_handoff("import_part", run_import, progress, doc_id=into)
+            if reply.get("auto_backgrounded"):
+                reply["progress"] = dict(progress)
+                reply["note"] = (f"STEP import is still running. Poll get_job('{reply['job_id']}') "
+                                 "for the result in this session. Do not resubmit the import.")
+            return _dumps(reply)
         except Exception as e:  # noqa: BLE001
             return _err(e)
 

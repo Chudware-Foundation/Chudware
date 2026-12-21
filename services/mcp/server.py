@@ -47,7 +47,9 @@ def _reexec_with_fast_malloc() -> None:
     _MALLOC_CHECKED = True
     if os.name == "nt":
         return
-    if "__compiled__" in globals():
+    from services.packaged import packaged
+
+    if packaged():
         return  # no interpreter to re-exec; the sidecar rejects its own path as an argument
     if os.environ.get("CHUDWARE_NO_FAST_MALLOC") or os.environ.get("_CHUDWARE_MALLOC_REEXEC"):
         return
@@ -246,8 +248,9 @@ _TOOL_CALL_GUIDANCE = (
     "check_interference members or components accept member names or component IDs "
     "(a suppressed or unknown ID is refused by name). "
     "inspect_section target_center is a visual hint: properties cover the whole plane. "
-    "A leading {op:'new_part'} in add_features resumes an open part of that name "
-    "(resumed_doc) unless it carries fresh:true; created_doc means a new document. "
+    "In add_features, a leading new_part followed by edits refuses an open name "
+    "(part_name_taken). Use fresh:true for a separate part or doc_id to edit the open one. "
+    "A lone new_part can resume (resumed_doc). created_doc means a new document. "
     "fresh=True with a taken name mints a numbered name, reported as name with "
     "requested_name. "
     "close_part(save=False) means discard=True. close_part ok:true means closed; a "
@@ -537,9 +540,9 @@ _FULL_INSTRUCTIONS = (
         "add_features(redundant='keep') keeps a primitive boss buried in existing material "
         "as a warning instead of failing (CSG-style recipes). "
         "inspect_native_files(paths, ops_file=...) reports recipe_match per saved file, so "
-        "a .step+ built from an older recipe shows matches:false without opening it. If "
-        "workspace_status shows the wrong project_dir, set_project(path=<absolute folder>) "
-        "sets this session's.\n"
+        "a .step+ built from an older recipe shows matches:false without opening it. "
+        "In an external MCP session, if workspace_status shows the wrong project_dir, "
+        "set_project(path=<absolute folder>) sets the folder for this session.\n"
         "SKETCHES: author geometry + relations + critical dims in the SAME add_features call "
         "as the sketch; relations first (never `fix` your own profile), then only critical "
         "dimensions. Prefer symmetric about axes/centerlines, equal, midpoint and point_on axis "
@@ -567,8 +570,11 @@ _FULL_INSTRUCTIONS = (
         "ASSEMBLIES: new_assembly(name) creates an assembly doc (an open assembly of exactly "
         "that name is resumed; any other name, a '_v2' included, is a new document and the "
         "reply's earlier_version names the open original); asm_add_component(path) places "
-        "saved .step+ parts (components=[{path,name,fixed,at,rotate,angle},...] places "
-        "several in one atomic call); asm_mate(type, a, b) constrains them with plain-word face/edge "
+        "saved .step+ parts. doc_id targets the assembly. source_doc_id can replace path for "
+        "an open saved part. Compare solve_mates source_status.snapshot across solves. "
+        "check_interference compares components. Check internal bodies on the source part. "
+        "components=[{path,name,fixed,at,rotate,angle},...] places "
+        "several in one atomic call. asm_mate(type, a, b) constrains them with plain-word face/edge "
         "queries per component (concentric+coincident = the bolt-in-hole seat) — then "
         "describe_assembly()/check_interference()/interface_check validate the fit. "
         "interface_check separates bore diameter differences from positional alignment; pass "
@@ -590,7 +596,10 @@ _FULL_INSTRUCTIONS = (
         "detail='full' requests all poses subject to the reply cap; the digest lists every "
         "colliding frame's pairs. With several drivers read driver_values and "
         "interference.first_collision_values (keyed by mate_id). An angle mate's value is b's "
-        "right-hand rotation relative to a about the hinge axis. Dynamics uses component material densities or explicit "
+        "right-hand rotation relative to a about the hinge axis. A virtual hinge starts at the authored "
+        "pose. asm_edit_mate reads world pin coordinates unless axis_frame='local'. "
+        "Read first_overlap_step for solid collisions and first_clearance_violation_step for gaps. "
+        "Dynamics uses component material densities or explicit "
         "density/mass inputs. Sweep envelopes are conservative sampled AABBs, not continuous "
         "clearance proofs (cad_guide('motion')).\n"
         "DONE MEANS VERIFIED: before reporting a design as finished, call verify_battery(doc_id=doc_id) "
@@ -807,6 +816,8 @@ _FULL_INSTRUCTIONS = (
         "run; failed_detail gives the reason per failed net. Placement keeps parts off "
         "each other; a 'now overlaps' warning or a courtyard_overlap DRC error means move a "
         "part, and the placement report's off_board or a fill above ~60% means enlarge the outline. "
+        "ASCII courtyard warnings use same-side bounds. Confirm them with ecad_run_drc. "
+        "Quick clearance messages name pads as REF.PAD. "
         "Enter the board "
         "house and material figures with ecad_set_board_specs before routing. Pre-fab checks: "
         "ecad_run_drc / ecad_run_dfm / ecad_run_sicheck / ecad_check_impedance / "
@@ -938,6 +949,9 @@ mcp = FastMCP(
         "Export STL/3MF/STEP deliverables from the native .step+ source, never by converting "
         "another export file; stale_export/stale_sources in an import_part/export_part reply "
         "means that file predates its source - export the named source instead. "
+        "For large new STEP parts, import_part(display_quality='draft') speeds up display meshing. "
+        "For a running STEP import_part, poll get_job(job_id) before using the result. "
+        "After engine connection loss, check list_parts() before retrying. "
         "SolidWorks interop: import_part opens .sldprt/.x_t/.x_b as an exact B-rep without "
         "SolidWorks, then rebuilds a part's own SolidWorks feature tree read from the file "
         "(feature_source='solidworks_tree') or recognizes one (import_fidelity, "

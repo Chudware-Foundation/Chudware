@@ -1,5 +1,5 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <algorithm>
 #include <array>
@@ -20,28 +20,24 @@
 #include "cam/turn/plan.h"
 #include "cam/turn/process.h"
 
-#ifndef CHUDWARE_MFG_FIXTURES
-#define CHUDWARE_MFG_FIXTURES "testdata/fixtures/mfg"
-#endif
-
 using namespace chudware::cam;
 
 namespace {
 
 json read_json(const std::string& relative) {
-    std::ifstream input(std::string(CHUDWARE_MFG_FIXTURES) + "/" + relative);
+    std::ifstream input(chudware::source::path("testdata/fixtures/mfg/" + relative));
     REQUIRE(input.good());
     return json::parse(input);
 }
 
 std::string read_text(const std::string& relative) {
-    std::ifstream input(std::string(CHUDWARE_MFG_FIXTURES) + "/" + relative);
+    std::ifstream input(chudware::source::path("testdata/fixtures/mfg/" + relative));
     REQUIRE(input.good());
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
 std::vector<cut::PlasmaEvent> read_plasma(const std::string& relative) {
-    std::ifstream input(std::string(CHUDWARE_MFG_FIXTURES) + "/" + relative);
+    std::ifstream input(chudware::source::path("testdata/fixtures/mfg/" + relative));
     REQUIRE(input.good());
     std::vector<cut::PlasmaEvent> events;
     std::string line;

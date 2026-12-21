@@ -1,8 +1,8 @@
 // Smoke-load every core/mate/corpus/*.json fixture through solve_mates_json.
 // Python parity is checked by the differential harness; here we only prove the C++
 // solver accepts the full fixture set without throwing and returns the expected schema.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include "mate/mate.h"
 
@@ -16,7 +16,7 @@ using json = nlohmann::json;
 namespace {
 
 std::filesystem::path corpus_dir() {
-    return std::filesystem::path(__FILE__).parent_path().parent_path() / "mate" / "corpus";
+    return chudware::source::path("core/mate/corpus");
 }
 
 json load_fixture(const std::filesystem::path& p) {

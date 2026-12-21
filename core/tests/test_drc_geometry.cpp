@@ -1420,3 +1420,24 @@ TEST_CASE("DFM names thin silk once per library footprint and pads as REF.PAD") 
     CHECK(sliver[0]["message"].get<std::string>().find("between pads R1.1 and R1.2") !=
           std::string::npos);
 }
+
+TEST_CASE("clearance identifies each footprint even when local pad ids repeat") {
+    json b = board();
+    for (int i = 0; i < 4; ++i) {
+        json p = pad(i % 2 ? "p2" : "p1", i % 2 ? "A" : "B", i / 2 * 5.0, 0.0);
+        p["number"] = i % 2 ? "2" : "A1";
+        add_pad(b, p, "fp" + std::to_string(i));
+        b["footprints"].back()["ref"] = "U" + std::to_string(i + 1);
+    }
+    std::set<std::string> messages;
+    for (const auto& v : run_drc(b)) {
+        if (v.at("rule") != "clearance") continue;
+        CHECK(v.at("items") == json::array({"p1", "p2"}));
+        messages.insert(v.at("message").get<std::string>());
+    }
+    REQUIRE(messages.size() == 2);
+    CHECK(messages.begin()->find("U1.A1") != std::string::npos);
+    CHECK(messages.begin()->find("U2.2") != std::string::npos);
+    CHECK(messages.rbegin()->find("U3.A1") != std::string::npos);
+    CHECK(messages.rbegin()->find("U4.2") != std::string::npos);
+}

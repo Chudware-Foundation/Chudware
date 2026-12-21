@@ -961,7 +961,7 @@
   "fw_status": "Firmware provisioning doctor — call FIRST before any fw_* work.",
   "fw_verify_board": "Firmware↔board co-verification: check the firmware BACK against the PCB before fab and return ERC/DRC-shaped findings.",
   "gear_check": "AGMA spur-gear tooth bending and contact (pitting) stress check.",
-  "get_job": "Poll a background job started by run_cfd_flow/run_fea_*(background=True).",
+  "get_job": "Poll a background job including a long STEP import_part or simulation.",
   "get_part": "Return a part's revision and feature tree at tree.features.",
   "get_reveng_coverage": "Return measured capture coverage against the 11-shot orbit plan.",
   "get_reveng_deviation": "Compute mesh-vs-mesh (or mesh-vs-B-Rep tessellation) deviation (RE-16).",
@@ -3113,7 +3113,7 @@
    "prompt_note": "Call once the process is known (FDM default) — its clearance/wall/thread numbers drive later fit-budgeted dims and dfm_check."
   },
   "set_project": {
-   "prompt_note": "External MCP sessions only. In the app the project folder comes from the workspace."
+   "prompt_note": "External MCP sessions only. If workspace_status shows the wrong project_dir, set this session's folder. It survives reload_server and leaves other sessions unchanged. The app uses its workspace folder."
   },
   "set_titleblock": {
    "prompt_note": "Fill title/drawn_by/date/material/finish/scale/rev/sheet/part_number/company; review material must match the source and audit_drawing decides release completeness."

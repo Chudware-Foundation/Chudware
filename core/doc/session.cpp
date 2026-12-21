@@ -68,6 +68,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepTools.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <BndLib_AddSurface.hxx>
@@ -5059,13 +5060,50 @@ void resolve_edited_mate_refs(json& mate, const json& doc, std::size_t idx) {
                   {{"index", idx}, {"mate", mid}, {"reason", "unresolved_refs"}});
 }
 
+// The file and native edit op store a pin in A's local frame. Resolve a world
+// edit here so earlier component moves and replacement refs in this batch count.
+json local_mate_patch(const json& doc, const json& mate, const json& op, std::size_t idx) {
+    json patch = op.at("value");
+    const auto frame = op.value("axis_frame", std::string("local"));
+    if (frame == "local") return patch;
+    if (frame != "world" || !patch.is_object())
+        throw OpError("invalid_op", "asm_edit_mate: expected axis_frame world or local and a value object",
+                      {{"index", idx}});
+    const auto& refs = op.contains("refs") ? op.at("refs") : mate.at("refs");
+    if (!refs.is_array() || refs.empty() || !refs.front().is_object())
+        throw OpError("invalid_op", "asm_edit_mate: missing first reference", {{"index", idx}});
+    const auto cid = refs.front().value("component", std::string());
+    for (const auto& c : doc.at("components")) {
+        if (c.value("id", std::string()) != cid) continue;
+        const auto t = c.value("transform", std::vector<double>(kIdent16.begin(), kIdent16.end()));
+        if (t.size() != 16) break;
+        const Eigen::Map<const Eigen::Matrix<double, 4, 4, Eigen::RowMajor>> pose(t.data());
+        for (const char* key : {"axis", "reference_axis", "axis_point"}) {
+            if (!patch.contains(key) || patch[key].is_null()) continue;
+            const auto& v = patch.at(key);
+            if (!v.is_array() || v.size() != 3 ||
+                !std::all_of(v.begin(), v.end(), [](const json& n) { return n.is_number(); }))
+                throw OpError("invalid_op", "asm_edit_mate: expected a 3-vector for " + std::string(key),
+                              {{"index", idx}});
+            Eigen::Vector3d world(v[0].get<double>(), v[1].get<double>(), v[2].get<double>());
+            if (std::string(key) == "axis_point") world -= pose.topRightCorner<3, 1>();
+            const Eigen::Vector3d local = pose.topLeftCorner<3, 3>().transpose() * world;
+            patch[key] = {local.x(), local.y(), local.z()};
+        }
+        return patch;
+    }
+    throw OpError("invalid_op", "asm_edit_mate: cannot resolve the first component's frame",
+                  {{"index", idx}});
+}
+
 void op_asm_edit_mate(json& doc, const json& op, std::size_t idx) {
     const std::string mid = assembly_op_id(op, idx, "mate");
     for (auto it = op.begin(); it != op.end(); ++it)
         if (it.key() != "op" && it.key() != "id" && it.key() != "value" &&
-            it.key() != "align" && it.key() != "suppressed" && it.key() != "refs")
+            it.key() != "align" && it.key() != "suppressed" && it.key() != "refs" &&
+            it.key() != "axis_frame")
             throw OpError("invalid_op", "asm_edit_mate: unsupported key '" + it.key() +
-                              "'; allowed keys are op, id, value, align, suppressed, refs",
+                              "'; allowed keys are op, id, value, align, suppressed, refs, axis_frame",
                           {{"index", idx}, {"reason", "unsupported_key"}, {"key", it.key()}});
     if (doc.contains("mates") && doc["mates"].is_array())
         for (json& m : doc["mates"])
@@ -5074,11 +5112,15 @@ void op_asm_edit_mate(json& doc, const json& op, std::size_t idx) {
                     if (!op.contains(k) || op[k].is_null()) continue;
                     // A partial value edit ({"value":{"value":60}}) must preserve
                     // an angle mate's axis and axis_point.
-                    if (std::string(k) == "value" && m.contains(k) &&
-                        m[k].is_object() && op[k].is_object())
-                        m[k].merge_patch(op[k]);
-                    else
+                    if (std::string(k) == "value") {
+                        const json patch = local_mate_patch(doc, m, op, idx);
+                        if (m.contains(k) && m[k].is_object() && patch.is_object())
+                            m[k].merge_patch(patch);
+                        else
+                            m[k] = patch;
+                    } else {
                         m[k] = op[k];
+                    }
                 }
                 if (op.contains("refs")) {
                     m["refs"] = op["refs"];
@@ -21371,7 +21413,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                          const std::vector<std::string>& component_ids = {},
                          bool include_overlap_mesh = true, bool classify_threshold = false,
                          InterferenceSweepCache* sweep_cache = nullptr,
-                         const InterferenceBooleanOverrides* overrides = nullptr) {
+                         const InterferenceBooleanOverrides* overrides = nullptr,
+                         std::vector<TopoDS_Shape>* overlap_shapes = nullptr) {
     const std::size_t n = members.size();
     // The cache is deliberately confined to motion's fixed, scalar threshold request.
     if (!classify_threshold || include_overlap_mesh || sweep_cache == nullptr ||
@@ -21520,8 +21563,10 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                     json reused = cached->result;
                     reused.update(pair);
                     reused["reused"] = true;
-                    if (cached->kind == InterferenceSweepCache::Kind::interference)
+                    if (cached->kind == InterferenceSweepCache::Kind::interference) {
                         interferences.push_back(std::move(reused));
+                        if (overlap_shapes) overlap_shapes->emplace_back();
+                    }
                     else if (cached->kind == InterferenceSweepCache::Kind::contact)
                         contacts.push_back(std::move(reused));
                     else
@@ -21695,6 +21740,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                     pair["overlap_centroid"] = json::array({centre.X(), centre.Y(), centre.Z()});
                 if (include_overlap_mesh) pair["overlap_mesh"] = eval_overlap_mesh(common_shape);
                 interferences.push_back(std::move(pair));
+                if (overlap_shapes) overlap_shapes->push_back(common_shape);
             } else if (classify_threshold &&
                        (min_clearance_mm <= 0.0 || gap_lb > min_clearance_mm + kClearanceTol) &&
                        (!include_coincident || gap_lb > kCoincidentTol)) {
@@ -22007,6 +22053,67 @@ json doc_eval_envelope_clearance(const std::string& doc_id, const json& params) 
 //                    s.is_assembly branch — without it an assembly always reported "no interference"
 //                    because compile_document(asm).shapes is empty.
 // `params` (B4): see the interference_report doc comment for include_coincident/min_clearance_mm.
+namespace {
+
+// A point inside `face` (not on its boundary), from a few UV samples; false if none is.
+bool interference_face_point(const TopoDS_Face& face, gp_Pnt& out) {
+    try {
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        if (!std::isfinite(u0) || !std::isfinite(u1) || !std::isfinite(v0) || !std::isfinite(v1))
+            return false;
+        BRepAdaptor_Surface surface(face);
+        static constexpr double kFractions[] = {0.5, 0.25, 0.75, 0.1, 0.9};
+        for (double fu : kFractions)
+            for (double fv : kFractions) {
+                const gp_Pnt2d uv(u0 + fu * (u1 - u0), v0 + fv * (v1 - v0));
+                BRepClass_FaceClassifier classifier(face, uv, Precision::Confusion());
+                if (classifier.State() != TopAbs_IN) continue;
+                out = surface.Value(uv.X(), uv.Y());
+                return true;
+            }
+    } catch (const Standard_Failure&) {
+    }
+    return false;
+}
+
+// 1-based TopExp indices of the faces of `member` that the overlap `common` lies on: each
+// face of the common solid is part of a face of one operand (or both, where they touch).
+std::set<int> interference_bounding_faces(const TopoDS_Shape& member, const TopoDS_Shape& common) {
+    std::set<int> found;
+    if (member.IsNull() || common.IsNull()) return found;
+    try {
+        Bnd_Box overlap_box;
+        BRepBndLib::Add(common, overlap_box);
+        overlap_box.Enlarge(1e-3);
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(member, TopAbs_FACE, faces);
+        std::vector<std::pair<int, Bnd_Box>> near;
+        for (int k = 1; k <= faces.Extent(); ++k) {
+            Bnd_Box box;
+            BRepBndLib::Add(faces.FindKey(k), box);
+            box.Enlarge(1e-3);
+            if (!box.IsOut(overlap_box)) near.emplace_back(k, box);
+        }
+        TopTools_IndexedMapOfShape common_faces;
+        TopExp::MapShapes(common, TopAbs_FACE, common_faces);
+        for (int c = 1; c <= common_faces.Extent(); ++c) {
+            gp_Pnt point;
+            if (!interference_face_point(TopoDS::Face(common_faces.FindKey(c)), point)) continue;
+            const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(point);
+            for (const auto& [k, box] : near) {
+                if (found.count(k) || box.IsOut(point)) continue;
+                BRepExtrema_DistShapeShape distance(vertex, faces.FindKey(k));
+                if (distance.IsDone() && distance.Value() <= 1e-4) found.insert(k);
+            }
+        }
+    } catch (const Standard_Failure&) {
+    }
+    return found;
+}
+
+}  // namespace
+
 json doc_eval_interference(const std::string& doc_id, const json& params) {
     DocLock lk;
     Session& s = require_session(doc_id);
@@ -22021,6 +22128,9 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
 
     std::vector<std::pair<std::string, TopoDS_Shape>> members;
     std::vector<std::string> component_ids;
+    // Per member: its index in asm_result->bodies or the compile's shapes (npos: none).
+    constexpr std::size_t kNoSource = static_cast<std::size_t>(-1);
+    std::vector<std::size_t> sources;
     json source_failures = json::array();
     if (s.is_assembly()) {
         ensure_assembly_current(s);
@@ -22036,6 +22146,7 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
                 }
                 members.emplace_back(body.name, eval_interference_member_shape(world));
                 component_ids.push_back(body.component_id);
+                sources.push_back(static_cast<std::size_t>(&body - ares->bodies.data()));
             }
             for (const auto& status : ares->component_status) {
                 if (status.ok) continue;
@@ -22049,6 +22160,7 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
                     component_ids.end()) {
                     members.emplace_back(name, TopoDS_Shape());
                     component_ids.push_back(status.id);
+                    sources.push_back(kNoSource);
                 }
             }
             for (const auto& status : ares->feature_status)
@@ -22062,6 +22174,7 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
             const std::string id = "b" + std::to_string(i + 1);
             members.emplace_back(id, eval_interference_member_shape(r.shapes[i]));
             component_ids.push_back(id);
+            sources.push_back(i);
         }
         for (const auto& status : r.statuses)
             if (!status.ok)
@@ -22100,14 +22213,17 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
             scope["requested_members"] = requested;
             std::vector<std::pair<std::string, TopoDS_Shape>> filtered;
             std::vector<std::string> filtered_ids;
+            std::vector<std::size_t> filtered_sources;
             filtered.reserve(members.size());
             for (std::size_t i = 0; i < members.size(); ++i) {
                 if (!keep.count(members[i].first)) continue;
                 filtered.push_back(std::move(members[i]));
                 filtered_ids.push_back(std::move(component_ids[i]));
+                filtered_sources.push_back(sources[i]);
             }
             members.swap(filtered);
             component_ids.swap(filtered_ids);
+            sources.swap(filtered_sources);
             json filtered_failures = json::array();
             for (auto& failure : source_failures)
                 if (!failure.contains("name") || keep.count(failure["name"].get<std::string>()))
@@ -22147,9 +22263,74 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
     const bool include_overlap_mesh = !params.contains("include_overlap_mesh") ||
                                       !params["include_overlap_mesh"].is_boolean() ||
                                       params["include_overlap_mesh"].get<bool>();
+    std::vector<TopoDS_Shape> overlap_shapes;
     json report = interference_report(members, include_coincident, min_clearance_mm, quick,
                                       component_ids, include_overlap_mesh,
-                                      clearance_mode == "threshold");
+                                      clearance_mode == "threshold", nullptr, nullptr,
+                                      &overlap_shapes);
+    // The features on each side whose faces bound each overlap, so a clash names the two
+    // bosses to move. Interfering pairs only; a member without owners (an imported body,
+    // a non-native component) has no list.
+    if (report.contains("interferences") && report["interferences"].is_array() &&
+        report["interferences"].size() == overlap_shapes.size()) {
+        std::map<std::string, std::size_t> by_name;
+        for (std::size_t i = 0; i < members.size(); ++i)
+            if (!by_name.emplace(members[i].first, i).second) by_name[members[i].first] = kNoSource;
+        std::map<std::pair<int, int>, std::string> part_owner;  // (body ordinal, face) -> feature
+        const CompileResult* part = s.is_assembly() ? nullptr : &ensure_compiled(s);
+        if (part && part->owner_map.is_object())
+            for (auto it = part->owner_map.begin(); it != part->owner_map.end(); ++it) {
+                if (!it.value().is_object() || !it.value().contains("faces") ||
+                    !it.value()["faces"].is_array()) continue;
+                for (const json& f : it.value()["faces"])
+                    if (f.is_array() && f.size() == 2 && f[0].is_number_integer() &&
+                        f[1].is_number_integer())
+                        part_owner[{f[0].get<int>(), f[1].get<int>()}] = it.key();
+            }
+        const AssemblyResult* ares = s.is_assembly() ? s.asm_result.get() : nullptr;
+        const std::string base_dir = ares ? component_source_base(s) : std::string();
+        auto owners_of = [&](const std::string& name, const TopoDS_Shape& common) {
+            json ids = json::array();
+            const auto found = by_name.find(name);
+            if (found == by_name.end() || found->second == kNoSource) return ids;
+            const std::size_t src = sources[found->second];
+            if (src == kNoSource) return ids;
+            TopoDS_Shape shape;
+            if (part && src < part->shapes.size()) {
+                shape = part->shapes[src];
+            } else if (ares && src < ares->bodies.size()) {
+                try {
+                    shape = placed_world_shape(ares->bodies[src], std::nullopt);
+                } catch (const Standard_Failure&) {
+                    return ids;
+                }
+            }
+            std::set<std::string> features;
+            for (int face : interference_bounding_faces(shape, common)) {
+                std::string owner;
+                if (part) {
+                    const auto it = part_owner.find({static_cast<int>(src) + 1, face});
+                    if (it != part_owner.end()) owner = it->second;
+                } else {
+                    owner = component_pick_owner(s.doc, base_dir, ares->bodies[src], "face", face);
+                }
+                owner = owner.substr(0, owner.find('#'));  // a split piece -> its feature
+                if (!owner.empty()) features.insert(owner);
+            }
+            for (const std::string& f : features) ids.push_back(f);
+            return ids;
+        };
+        json& rows = report["interferences"];
+        for (std::size_t k = 0; k < rows.size(); ++k) {
+            json& row = rows[k];
+            if (overlap_shapes[k].IsNull() || !row.is_object() || !row.contains("a") ||
+                !row.contains("b") || !row["a"].is_string() || !row["b"].is_string()) continue;
+            json a = owners_of(row["a"].get<std::string>(), overlap_shapes[k]);
+            json b = owners_of(row["b"].get<std::string>(), overlap_shapes[k]);
+            if (!a.empty()) row["a_features"] = std::move(a);
+            if (!b.empty()) row["b_features"] = std::move(b);
+        }
+    }
     report["scope"] = std::move(scope);
     if (!source_failures.empty()) {
         report["ok"] = false;
@@ -25209,6 +25390,13 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // Resolve the format up front so a bad extension errors before we touch a session.
     std::string f = fmt.empty() ? detect_format(path) : fmt;
     const std::string stem = native_policy::path_utf8(std::filesystem::u8path(path).stem());
+    auto quality = ::geom::default_display_quality();
+    if (f == "step" && body_select.is_object() && body_select.contains("display_quality")) {
+        if (!into.empty() || !body_select["display_quality"].is_string() ||
+            !::geom::display_quality_parse(body_select["display_quality"].get<std::string>(), quality))
+            throw OpError("invalid_op", "import_file: display_quality requires a new STEP part "
+                                        "and draft, standard or fine");
+    }
     if (f == "scad") {
         json params = scad::import_project(authored_path);
         Session& target = into.empty()
@@ -25326,8 +25514,10 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     Session* s = nullptr;
     if (!into.empty())
         s = &require_session(into);  // append to an existing C++ session
-    else
+    else {
         s = &new_part_session_locked(stem.empty() ? std::string("Imported") : stem);
+        if (f == "step") s->display_quality = quality;
+    }
     if (mesh_reference) {
         FailedImportCleanup cleanup{s, into.empty()};
         json resp = mesh_ref_add_locked(*s, {{"path", path}, {"name", stem}});
@@ -25353,6 +25543,30 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
                                  /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
     resp["doc_id"] = s->doc_id;
     if (f == "step") {
+        // The tool needs feature identities, not the embedded B-rep or face maps.
+        // Trim before serializing the RPC reply. The live document stays complete.
+        if (body_select.is_object() && body_select.value("compact_step", false)) {
+            resp["display_quality"] = ::geom::display_quality_name(s->display_quality);
+            json features = json::array();
+            for (const auto& feature : resp["tree"]["features"]) {
+                json summary = json::object();
+                for (const char* key : {"id", "name", "type"})
+                    if (feature.contains(key)) summary[key] = feature.at(key);
+                features.push_back(std::move(summary));
+            }
+            resp.erase("tree");
+            resp["features"] = std::move(features);
+            resp["owner_map_features"] = resp["owner_map"].size();
+            resp.erase("owner_map");
+            if (resp.contains("tess") && resp["tess"].contains("bodies")) {
+                auto& tess = resp["tess"];
+                resp["body_count"] = tess["bodies"].size();
+                if (tess["bodies"].size() > 64) {
+                    tess["bodies_omitted"] = tess["bodies"].size();
+                    tess.erase("bodies");
+                }
+            }
+        }
         json stale = stale_step_export(import_path_);
         if (!stale.is_null()) {
             import_warnings.push_back(stale.at("message").get<std::string>());
@@ -31268,7 +31482,19 @@ json doc_simulate_motion(const std::string& doc_id,
         drivers.push_back(std::move(driver));
     }
     const std::string mate_id = drivers.front().id;
-    const AssemblyResult initial = compile_assembly(sweep_doc, base_dir, warm);
+    // A measured pin rounded to six decimals can leave ~1e-7 mm between
+    // redundant hinge constraints. Keep the usual solver for distance sweeps
+    // and the independent pose check for every driver.
+    const bool drives_angle = std::any_of(drivers.begin(), drivers.end(),
+        [](const MotionDriver& d) { return d.type == "angle"; });
+    const auto solve_frame = [&] {
+        auto solved = compile_assembly(sweep_doc, base_dir, warm);
+        if (drives_angle && !solved.converged && solved.max_residual > solved.tolerance &&
+            solved.max_residual <= 1e-7)
+            return compile_assembly(sweep_doc, base_dir, warm, std::nullopt, 1e-7);
+        return solved;
+    };
+    const AssemblyResult initial = solve_frame();
     auto unresolved = [&](const std::string& reason, const std::string& error) -> json {
         json failures = json::array();
         for (const auto& status : initial.component_status)
@@ -31346,6 +31572,8 @@ json doc_simulate_motion(const std::string& doc_id,
     json trajectory = json::array();
     json reference_bodies = json::array();
     json reference_transforms = json::object();
+    json first_overlap_step = nullptr;
+    json first_clearance_step = nullptr;
     json first_collision_step = nullptr;
     json first_collision_value = nullptr;
     json first_collision_detail = json::array();
@@ -31386,7 +31614,7 @@ json doc_simulate_motion(const std::string& doc_id,
                 motion_seed_driver(drivers[k], driver_values.at(drivers[k].id).get<double>(),
                                    seed_poses, *warm);
         }
-        AssemblyResult solved = compile_assembly(sweep_doc, base_dir, warm);
+        AssemblyResult solved = solve_frame();
         // Never replace the warm state with a failed solver result.
         if (solved.converged) warm = solved.warm;
         if (i == 0 && solved.converged) {
@@ -31512,6 +31740,8 @@ json doc_simulate_motion(const std::string& doc_id,
                       {"bodies", bodies_j}, {"pose_check", pose_check}};
         if (!issues.empty()) frame["issues"] = issues;
         frame["interference"] = nullptr;
+        frame["overlap"] = nullptr;
+        frame["below_min_clearance"] = nullptr;
         frame["interference_complete"] = false;
         frame["collisions"] = json::array();
         frame["collision_detail"] = json::array();
@@ -31566,6 +31796,12 @@ json doc_simulate_motion(const std::string& doc_id,
             for (const json& pair : report.value("clearances", json::array()))
                 if (pair.value("warning", std::string()) == "below min clearance")
                     detail.push_back(pair);
+            const bool overlap = !report["interferences"].empty();
+            const bool below = detail.size() > report["interferences"].size();
+            if (overlap && first_overlap_step.is_null()) first_overlap_step = i;
+            if (below && first_clearance_step.is_null()) first_clearance_step = i;
+            if (overlap || complete) frame["overlap"] = overlap;
+            if (below || complete) frame["below_min_clearance"] = below;
             const bool collision = !detail.empty();
             frame["interference"] = collision ? json(true) : complete ? json(false) : json(nullptr);
             frame["collision_detail"] = detail;
@@ -31595,6 +31831,8 @@ json doc_simulate_motion(const std::string& doc_id,
         {"frames_checked", frames_checked},
         {"pair_failures", std::move(pair_failures)},
         {"geometry_failures", std::move(geometry_failures)},
+        {"first_overlap_step", first_overlap_step},
+        {"first_clearance_violation_step", first_clearance_step},
         {"first_collision_step", first_collision_step},
         {"first_collision_value", first_collision_value},
         {"detail", had_collision ? first_collision_detail : json::array()}};
@@ -31606,9 +31844,12 @@ json doc_simulate_motion(const std::string& doc_id,
     else if (!check_interference) summary += "interference not checked";
     else if (!interference_complete) summary += "interference check incomplete";
     else if (!had_collision) summary += "no interference detected";
-    if (had_collision)
+    if (!first_overlap_step.is_null())
         summary += (summary.back() == ' ' ? "" : " | ") +
-            std::string("interference/clearance violation at step ") + first_collision_step.dump();
+            std::string("solid overlap at step ") + first_overlap_step.dump();
+    if (!first_clearance_step.is_null())
+        summary += (summary.back() == ' ' ? "" : " | ") +
+            std::string("below minimum clearance at step ") + first_clearance_step.dump();
 
     json result = {
         {"ok", all_converged && (!check_interference || interference_complete)},

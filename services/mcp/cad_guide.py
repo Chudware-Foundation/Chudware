@@ -630,13 +630,19 @@ HOW TO USE
      (reused=true) at unchanged relative poses count toward pairs_checked, not missing work.
      Known hits survive incomplete checks. The loop playback copy is not another check.
      interference.first_collision_step / first_collision_values ({mate_id: value}) and
-     detail describe ONLY the first colliding sample. With several drivers read
+     detail describe the first hit of either kind. For each kind read frame.overlap
+     and below_min_clearance, and interference.first_overlap_step and
+     first_clearance_violation_step. With several drivers read
      driver_values and first_collision_values: frame.value, mate_id and
      first_collision_value name only a single driver and are omitted then. The top-level
      pose_check is {ok, failed_frames}; each frame keeps its own pose_check. tolerance is per frame, 1e-9 x max(1, L/100 mm)
      (capped at 1e-6) for the largest coordinate L the solve touches, so it moves as parts
-     move; converged means every mate residual <= that frame's tolerance.
+     move. Angle sweeps retry a failed residual <= 1e-7 with base 1e-7 (cap 1e-6).
+     Converged means every mate residual <= that frame's tolerance.
      Live poses/mates/history never change: it solves a snapshot.
+     For a virtual hinge, zero preserves the authored relative orientation, including
+     any initial yaw. asm_edit_mate takes a WORLD pin like asm_mate. To reuse the
+     stored pin, set axis_frame:"local" on the edit. Scalar edits preserve the pin.
      ANGLE SIGN: an angle mate's value is b's rotation relative to a about the hinge axis,
      right-hand rule (thumb along the axis, b turns the way the fingers curl). The axis is
      value.axis as authored; a derived pin axis points along a's +X/+Y/+Z for a pin on that
@@ -688,7 +694,12 @@ TRUE-ASSEMBLY WORKFLOW
      and reports the original as `earlier_version`; to revise the original instead,
      keep its name and edit it in place (plm_timeline / plm_rollback).
   3. asm_add_component(path, fixed=True) grounds the base (first defaults fixed);
-     add other saved parts as they arrive. `at` gives only a starting pose for
+     doc_id is the destination assembly. To place an open part with a backing file
+     use source_doc_id instead of path, also in components rows. Save a new part first.
+     Compare solve_mates source_status.snapshot across solves for changes to the
+     source inputs, even after a live refresh. check_interference counts component
+     pairs. To check bodies within one component, run it on that source part.
+     `at` gives only a starting pose for
      the solver, never a substitute for mates on moving/fixed interfaces.
      A caller-typed relative path is selected-workspace relative, not relative
      to the assembly file or worker cwd. With no workspace, use an absolute path.
@@ -1001,6 +1012,14 @@ PRESENTATION & SAVE DISCIPLINE
   Sharing edits or presenting a document never requires exclusive ownership.
   An edit refused because the user has a feature form open on that document changed
   nothing: ask them to finish or close the form, or work on another document meanwhile.
+  For large new STEP parts, import_part(display_quality="draft") builds a lighter
+  display mesh with the same exact geometry. Omit display_quality when using into.
+  A slow STEP import_part returns a job_id. Poll get_job(job_id) in the same session
+  for elapsed time, source bytes and the final result. During display meshing,
+  rebuild rows identify the body being tessellated in each active compile. For
+  more than 64 bodies, read body_count instead of tess.bodies. After connection loss,
+  not_dispatched means the request never started. Otherwise it may already have
+  applied. Check list_parts() and verify the target before retrying.
   Relative import_part/save_part/export_part paths (e.g. "parts/redesign/base.step+") use
   the selected workspace: request-scoped CHUDWARE_PROJECT_DIR, then CHUDWARE_FS_ROOT, independent of
   worker cwd or continuation. A selected nested workspace is not widened to a parent
@@ -1255,7 +1274,8 @@ boss_redundant, cut_redundant); ordinary boss/cut overlaps are expected and only
 check_feature_overlap lists them. `attachment_warnings` flags floating, edge-touching and
 overhanging features; a foot wider than its support on opposite sides (a cap on a shaft
 end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
-(info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
+(info_findings). complete describes the analysis. shown_findings and findings_truncated
+describe the reply. check_model_history has them all. ops_file= reads the ops list from a JSON
 file inside the fs_read project root instead of inline ops.
 add_features(..., redundant="keep") (or "redundant":"keep" on one primitive) keeps a boss that
 lies inside existing material as a warning, so a CSG-style recipe's overlapping segments do
@@ -1263,9 +1283,10 @@ not fail the batch or detach the rest of a chain. A cut that removes nothing but
 another body names that body: give the cut body:"<id>".
 inspect_native_files(paths, ops_file=...) compares each saved .step+ with that recipe
 (recipe_match: matches, recipe_features, file_features, missing, extra) to find parts saved
-from an older recipe without opening them. When workspace_status shows the wrong project_dir
-(the client listed several folders), set_project(path="/abs/folder") sets this session's
-project folder, kept across reload_server; it never moves another session's.
+from an older recipe without opening them. In an external MCP session, if workspace_status
+shows the wrong project_dir, set_project(path="/abs/folder") sets this session's project
+folder. It survives reload_server and leaves other sessions unchanged. The app uses its
+workspace folder.
 """
 
 _INTAKE_GUIDE = """\
@@ -1840,9 +1861,10 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
             The type cannot change. An unknown id, an empty patch or a wrong field is refused.
           A leading {"op":"new_part","name":…} (or bare {"type":"new_part",…}) is also
             accepted as a convenience: it mints the document and the rest of the batch
-            builds into it, so you can create-and-build in one call. Like the tool, it
-            RESUMES an open part of that name (the reply says resumed_doc; created_doc
-            only when it minted one); "fresh":true forces a new document as
+            builds into it. If the name is open, a batch with edits stops before applying
+            them (part_name_taken). Inspect the returned doc_id and pass it explicitly
+            without new_part to continue that part. A lone new_part can resume it
+            (resumed_doc). Only a new document gets created_doc. "fresh":true works as
             new_part(fresh=True) does. Any other key is refused. Everywhere else
             new_part is the standalone tool, not an op.
           Live list: engine doc_list_ops (sourced from core/doc/op_registry — single source).
@@ -2640,6 +2662,9 @@ def cad_guide_text(topic: str = "") -> str:
             "enlarge the outline before routing. A footprint edit that lands a part on "
             "another returns a 'now overlaps' warning naming both, and DRC reports "
             "courtyard_overlap: move one apart, as an overlap can never be routed.\n"
+            "PCB ASCII readback compares same-side courtyard bounds and estimates missing "
+            "outlines from pads. Confirm warnings with ecad_run_drc. Quick clearance messages "
+            "identify numbered pads by REF.PAD.\n"
             "AUTOROUTE: place parts and add pours (ecad_add_zone) first, then "
             "ecad_autoroute(clear_existing=True). Pour nets (GND) are stitched to their pour "
             "with a short track and via instead of being routed as traces. An inner layer "
@@ -4092,7 +4117,12 @@ def cad_guide_text(topic: str = "") -> str:
             "     (assemblies: world-placed components). Response includes\n"
             "     ok (the check completed), clear (the verdict: no interference),\n"
             "     interferences[{a,b,volume,overlap_volume_mm3,overlap_bbox,\n"
-            "     overlap_centroid}] (world mm: where each clash is),\n"
+            "     overlap_centroid,a_features,b_features}] (world mm: where each\n"
+            "     clash is; a/b_features: the feature ids on each side whose faces\n"
+            "     bound it, absent for imported bodies; a face fused from several\n"
+            "     features names only one of them). The first clash on a part\n"
+            "     compiles that part's feature owners once: on a ~340-op part that\n"
+            "     is about a minute, and a re-check reuses it,\n"
             "     clearances[{a,b,distance}], contacts, parts[{name,bbox,volume}].\n"
             "     clearance_mode='threshold' rows carry distance_lower_bound_mm only when\n"
             "     the bound is positive; otherwise distance_status='not_measured'.\n"

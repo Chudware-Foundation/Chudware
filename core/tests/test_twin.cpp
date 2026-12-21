@@ -1,5 +1,6 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include "environment_test_support.h"
 #include "twin/twin.h"
@@ -17,10 +18,6 @@
 #include <utility>
 #include <vector>
 
-
-#ifndef CHUDWARE_SOURCE_DIR
-#define CHUDWARE_SOURCE_DIR "."
-#endif
 
 namespace {
 using namespace chudware::twin;
@@ -45,7 +42,7 @@ TwinConfig config() {
 }
 
 std::vector<std::string> fixtureProgram() {
-    std::ifstream input(std::string(CHUDWARE_SOURCE_DIR) + "/testdata/fixtures/mfg/twin/replay/program.nc");
+    std::ifstream input(chudware::source::path("testdata/fixtures/mfg/twin/replay/program.nc"));
     if (!input) throw std::runtime_error("unable to read twin replay fixture");
     std::vector<std::string> lines;
     for (std::string line; std::getline(input, line);) if (!line.empty()) lines.push_back(std::move(line));
@@ -377,7 +374,7 @@ TEST_CASE("twin-authored source and strings contain no prohibited claim phrase")
     };
     std::string source;
     for (const std::string relative : {"core/twin/twin.h", "core/twin/twin.cpp"}) {
-        std::ifstream input(std::string(CHUDWARE_SOURCE_DIR) + "/" + relative);
+        std::ifstream input(chudware::source::path(relative));
         REQUIRE(input.is_open());
         source.append(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     }

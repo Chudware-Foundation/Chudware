@@ -1488,7 +1488,8 @@ def resolve_agent_path(path: str, arg: str) -> str:
     raise ValueError(
         f"{arg} {path!r} is relative, but this session has no project root "
         "(CHUDWARE_PROJECT_DIR and CHUDWARE_FS_ROOT are unset), so it has no base to "
-        f"resolve against. Pass an ABSOLUTE {arg}, e.g. '/home/you/project/{path.strip()}'.")
+        f"resolve against. Pass an ABSOLUTE {arg} or use set_project(path=<absolute folder>) "
+        "to select the base for relative paths.")
 
 
 # --- never overwrite an artifact: archive the old set first -----------------------------
