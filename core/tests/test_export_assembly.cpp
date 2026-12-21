@@ -216,6 +216,25 @@ TEST_CASE("assembly exports via doc_export_step (was: no bodies to export)") {
     fs::remove(a); fs::remove(b); fs::remove(out);
 }
 
+TEST_CASE("body bounds follow the current world placement without changing document bounds") {
+    using namespace chudware::doc;
+    const auto did = make_two_part_assembly(tmp("bounds_a.step"), tmp("bounds_b.step"));
+    CHECK(doc_bbox(did).at("size")[0].get<double>() == doctest::Approx(60));
+    const auto second = doc_bbox(did, 2);
+    CHECK(second.at("body_id") == 2);
+    CHECK(second.at("min")[0].get<double>() == doctest::Approx(50));
+    CHECK(doc_bbox(did, 1).at("min")[0].get<double>() == doctest::Approx(0));
+    CHECK(doc_bbox(did, 2) == second);
+    CHECK_FALSE(doc_bbox(did).contains("body_id"));
+    CHECK_THROWS(doc_bbox(did, 3));
+    doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_edit_component"}, {"id", "k2"}, {"fixed", true},
+         {"transform", {1, 0, 0, 10.25, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}}
+    }), false);
+    CHECK(doc_bbox(did, 2).at("min")[0].get<double>() == doctest::Approx(60.25));
+    CHECK(doc_bbox(did).at("size")[0].get<double>() == doctest::Approx(70.25));
+}
+
 TEST_CASE("STEP export preserves assembly names on their own placed solids") {
     using namespace chudware::doc;
     const fs::path plate = tmp("plate.step"), pin = tmp("pin.step");

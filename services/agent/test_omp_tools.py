@@ -1785,6 +1785,38 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         self.assertNotIn(images[0]["data"], json.dumps(frame["result"]["details"]))
         return text
 
+    def test_shared_target_colour_is_compact_only_in_direct_render_text(self):
+        from mcp.server.fastmcp import Image
+        from services.mcp.cad_common import _build_emphasis_palette, _palette_caption_block
+
+        png = _png(self.tmp / "render.png")
+        matches = [{"sid": f"F{i:06x}"} for i in range(80)]
+        prefix = "Body 2 faces. 5 visible."
+        suffix = " Depth from the cut plane. [more]"
+
+        def read(caption, call_id="toolu_render"):
+            frame, _ = self._frame("render_part", lambda: [Image(path=png), caption],
+                                   toolCallId=call_id)
+            result = frame["result"]
+            self.assertEqual(result["details"]["caption"], caption)
+            self.assertEqual(result["content"][1]["type"], "image")
+            return json.loads(result["content"][0]["text"])["caption"]
+
+        full = prefix + _palette_caption_block(_build_emphasis_palette(matches)) + suffix
+        brief = read(full)
+        self.assertTrue(brief.startswith(prefix) and brief.endswith(suffix))
+        self.assertIn("red", brief)
+        self.assertNotIn("palette_json=", brief)
+        self.assertLess(len(brief), 300)
+        for call_id in ("js-render_part-1", "tool:cmd:2"):
+            self.assertEqual(read(full, call_id), full)
+        for text in (prefix + _palette_caption_block(_build_emphasis_palette(matches[:3], "per_face")),
+                     full.replace('"role":"emphasis"', '"role":"other"', 1),
+                     full.replace('"rgb":[255,64,64]', '"rgb":[0,1,2]', 1),
+                     full[:full.index("palette_json=")] + 'palette_json={"mode":"emphasis"}]' + suffix,
+                     full[:full.index("palette_json=")] + "palette_json=truncated"):
+            self.assertEqual(read(text), text)
+
     def test_oversized_image_caption_preserves_image_and_structured_result(self):
         from mcp.server.fastmcp import Image
 

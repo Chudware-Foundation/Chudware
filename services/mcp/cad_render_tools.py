@@ -32,6 +32,7 @@ from .cad_common import (
     _SID_RE,
     _as_face_query,
     _annotate_render,
+    _bbox_dimensions_mm,
     _build_emphasis_palette,
     _camera_dir_for_target,
     _captioned_render,
@@ -792,13 +793,15 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
         return
     if not show_text and point is None and not defect:
         return
-    size = target_bb.get("size") or (0, 0, 0)
-    lo, hi = target_bb.get("min") or (0, 0, 0), target_bb.get("max") or (0, 0, 0)
+    span = target_bb.get("sampled", target_bb)
+    basis = "sampled" if "sampled" in target_bb else "frame" if point is not None else "extent"
+    size = span.get("size") or (0, 0, 0)
+    lo, hi = span.get("min") or (0, 0, 0), span.get("max") or (0, 0, 0)
     cam = (f"persp {camera['vertical_fov_deg']:.0f}deg @ {camera['distance']:.3g} mm"
            if camera else "ortho")
     lines = [(label[:48], (240, 242, 248)),
-             (f"extent {size[0]:.3g} x {size[1]:.3g} x {size[2]:.3g} mm  "
-              f"z {lo[2]:.3g}..{hi[2]:.3g}  {cam}", (200, 206, 218))] + _defect_lines(defect)
+             (f"{basis} {_bbox_dimensions_mm(size)}  "
+              f"z {lo[2]:.6g}..{hi[2]:.6g}  {cam}", (200, 206, 218))] + _defect_lines(defect)
     with PILImage.open(png) as im0:
         im = im0.convert("RGB")
     draw = ImageDraw.Draw(im)
@@ -902,6 +905,19 @@ def _point_of(target) -> Optional[tuple]:
     return None
 
 
+def _resolved_bounds(d: str, resolved: dict, part_bb: Optional[dict]) -> dict:
+    """Skip per-face sampling only for an unfiltered document or body query."""
+    q = resolved.get("query") or {}
+    if q == {"of": "face"} and part_bb and part_bb.get("size"):
+        return part_bb
+    if set(q) == {"of", "body_id"} and q["of"] == "face" and type(q["body_id"]) is int:
+        body = cb.call("doc_bbox", {"doc_id": d, "body_id": q["body_id"]})
+        # An older daemon ignores body_id and returns the document bounds.
+        if body.get("body_id") == q["body_id"]:
+            return body
+    return _target_bbox(d, resolved["matches"])
+
+
 def _resolve_camera_target(d: str, target, part_bb: Optional[dict]) -> tuple:
     """(resolved, target_bb, point) for any close-up target: a feature / face / edge / sid
     through _resolve_inspect_target, or a bare world point framed as a cube of `radius`
@@ -927,7 +943,7 @@ def _resolve_camera_target(d: str, target, part_bb: Optional[dict]) -> tuple:
     p = _point_of(target)
     if p is None:
         resolved = _resolve_inspect_target(d, target)
-        return resolved, _target_bbox(d, resolved["matches"]), None
+        return resolved, _resolved_bounds(d, resolved, part_bb), None
     radius = target.get("radius") if isinstance(target, dict) else None
     if radius is None:
         diag = math.sqrt(sum(float(s) ** 2 for s in (part_bb or {}).get("size") or (20, 20, 20)))
@@ -952,7 +968,11 @@ def _render_target(d: str, spec, part_bb: dict) -> tuple:
                 "label": ", ".join(str(rs.get("label") or sp)
                                    for (rs, _bb, _p), sp in zip(parts, specs)),
                 "kind": "emphasis"}
-    return resolved, _union_bbox([bb for _rs, bb, _p in parts]), None
+    boxes = [bb for _rs, bb, _p in parts]
+    bounds = _union_bbox(boxes)
+    if any("sampled" in b for b in boxes):
+        bounds["sampled"] = _union_bbox([b.get("sampled", b) for b in boxes])
+    return resolved, bounds, None
 
 
 def _point_view_dir(point: tuple, part_bb: Optional[dict]) -> tuple:
@@ -974,17 +994,21 @@ def _visibility_note(info: Optional[dict]) -> str:
     emp = (info or {}).get("emphasis") or {}
     if not emp:
         return ""
+    if emp.get("note"):
+        return f" Target visibility unverified ({emp['note']})."
     seen, hidden = emp.get("visible_sids") or [], emp.get("hidden_sids") or []
     edges = emp.get("edge_sids") or []
     bits = []
     if seen:
         bits.append(f"{len(seen)} of {len(seen) + len(hidden) + len(edges)} target subshape"
                     f"{'s' if len(seen) + len(hidden) + len(edges) != 1 else ''} visible from "
-                    f"this camera ({emp.get('coverage', 0) * 100:.1f}% of the frame)")
+                    f"this camera ({emp.get('coverage', 0) * 100:.1f}% of the frame) "
+                    + ", ".join(seen[:6]) + (f" and {len(seen) - 6} more" if len(seen) > 6 else ""))
     if edges:
         bits.append("emphasized edge(s) " + ", ".join(edges[:4]) + " stroked in target colour")
     if hidden:
         bits.append("NOT visible from here: " + ", ".join(hidden[:6])
+                    + (f" and {len(hidden) - 6} more" if len(hidden) > 6 else "")
                     + " — call inspect_section or look_around for another angle")
     occ = emp.get("occluded_frac")
     if occ and occ >= 0.02:
@@ -1449,7 +1473,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         target frames and paints a feature ID/name, component ID, face/edge SID, geometry query,
         [x,y,z] or {"point":[x,y,z],"radius":mm}. A list frames several targets.
         highlight paints without reframing. Structured targets
-        also accept JSON strings. Use emphasis_mode="per_face" for distinct face colours.
+        also accept JSON strings. To frame a solid use target={"of":"face","body_id":2}
+        with a current list_world_bodies ID. Red marks the selection by default.
+        Use emphasis_mode="per_face" for individual colours (ten before repeating).
 
         For a single camera use "auto", "front", "back", "top", "bottom", "left",
         "right", "iso", {"azimuth":deg,"elevation":deg} (0 front, 90 right), or
@@ -1649,12 +1675,13 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             if component_colors:
                 _require_component_colors(ann_info)
             cam = ann_info.get("camera") or {}
-            size = target_bb.get("size") or (0, 0, 0)
+            span = target_bb.get("sampled", target_bb)
+            basis = "sampled extent" if "sampled" in target_bb else "frame" if point is not None else "target extent"
             caption_extra = (
                 f"CLOSE-UP of {label!r} ({len(matches)} subshape"
-                f"{'s' if len(matches) != 1 else ''}), target extent "
-                f"{size[0]:.3g} x {size[1]:.3g} x {size[2]:.3g} mm, z "
-                f"{target_bb['min'][2]:.3g}..{target_bb['max'][2]:.3g}. Camera {view_label} "
+                f"{'s' if len(matches) != 1 else ''}), {basis} "
+                f"{_bbox_dimensions_mm(span['size'])}, z "
+                f"{span['min'][2]:.6g}..{span['max'][2]:.6g}. Camera {view_label} "
                 f"dir [{view_dir[0]:.2f}, {view_dir[1]:.2f}, {view_dir[2]:.2f}]"
                 + (f", perspective fov {cam['vertical_fov_deg']:.0f} deg at "
                    f"{cam['distance']:.4g} mm from the target centre (scale bar true at that "
@@ -2388,8 +2415,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         d = _doc(doc_id)
         resolved = _resolve_inspect_target(d, target)
         matches = resolved["matches"]
-        target_bb = _target_bbox(d, matches)
         part_bb = cb.call("doc_bbox", {"doc_id": d})
+        target_bb = _resolved_bounds(d, resolved, part_bb)
         if not part_bb or not part_bb.get("size"):
             raise ValueError("no part bounding box — build geometry first")
 
@@ -2493,8 +2520,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         d = _doc(doc_id)
         resolved = _resolve_inspect_target(d, target)
         matches = resolved["matches"]
-        target_bb = _target_bbox(d, matches)
         part_bb = cb.call("doc_bbox", {"doc_id": d})
+        target_bb = _resolved_bounds(d, resolved, part_bb)
         if not part_bb or not part_bb.get("size"):
             raise ValueError("no part bounding box — build geometry first")
 

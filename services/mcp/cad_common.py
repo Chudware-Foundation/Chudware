@@ -5820,10 +5820,16 @@ def _query_target_result(doc_id: str, q: dict, target) -> dict:
             f"query_geometry(...) explores faces/edges, describe_part(doc_id) lists every "
             f"face/edge sid, or name a feature: {_roster_text(feats)}.")
     kind = matches[0].get("kind") or q.get("of") or "face"
+    detail = q.get("side") or q.get("surf")
     if isinstance(target, str):
         label = target.strip()
+    elif q.get("body_id") and all(m.get("body") == q["body_id"] for m in matches):
+        noun = kind if len(matches) == 1 else {"vertex": "vertices"}.get(kind, kind + "s")
+        label = f'{noun.capitalize()} of body {q["body_id"]}' + (f" ({detail})" if detail else "")
+    elif q == {"of": "face"}:
+        label = "All faces"
     else:
-        label = f'{kind} ({q.get("side") or q.get("surf") or kind})'
+        label = f'{kind} ({detail})' if detail else kind
     return {"matches": matches, "query": q, "label": label, "kind": kind}
 
 
@@ -5958,12 +5964,13 @@ def _bbox_from_points(pts: list) -> dict:
     mx = (max(xs), max(ys), max(zs))
     size = (mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2])
     center = ((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5)
+    sampled = {"min": mn, "max": mx, "size": size}
     # Degenerate (point/edge) — pad so projection has non-zero extent.
     pad = max(max(size) * 0.05, 0.5)
     size = (max(size[0], pad), max(size[1], pad), max(size[2], pad))
     mn = (center[0] - size[0] * 0.5, center[1] - size[1] * 0.5, center[2] - size[2] * 0.5)
     mx = (center[0] + size[0] * 0.5, center[1] + size[1] * 0.5, center[2] + size[2] * 0.5)
-    return {"min": mn, "max": mx, "size": size, "center": center}
+    return {"min": mn, "max": mx, "size": size, "center": center, "sampled": sampled}
 
 
 def _target_bbox(doc_id: str, matches: list) -> dict:
@@ -6043,9 +6050,9 @@ def _measure_match(doc_id: str, match: dict) -> dict:
 def _inspect_caption(doc_id: str, resolved: dict, target_bbox: dict, view_dir: tuple,
                      method: str, n_matches: int) -> str:
     """Text caption: what's framed + key dims so non-vision models still get a read."""
-    size = target_bbox.get("size") or (0, 0, 0)
+    size = target_bbox.get("sampled", target_bbox).get("size") or (0, 0, 0)
     center = target_bbox.get("center") or (0, 0, 0)
-    dims = (f"{size[0]:.3g}×{size[1]:.3g}×{size[2]:.3g} mm"
+    dims = (f"{size[0]:.6g}×{size[1]:.6g}×{size[2]:.6g} mm"
             if isinstance(size, (list, tuple)) and len(size) >= 3 else "?")
     cstr = (f"[{center[0]:.3g}, {center[1]:.3g}, {center[2]:.3g}]"
             if isinstance(center, (list, tuple)) and len(center) >= 3 else "?")
@@ -6078,7 +6085,7 @@ def _inspect_caption(doc_id: str, resolved: dict, target_bbox: dict, view_dir: t
     parts = [
         f"Close-up of {resolved.get('label')!r} "
         f"({n_matches} subshape{'s' if n_matches != 1 else ''}).",
-        f"Target bbox {dims} centered at {cstr}.",
+        ("Sampled target" if "sampled" in target_bbox else "Target") + f" bbox {dims} centered at {cstr}.",
         f"Camera dir (scene→camera) {dir_s}.",
         method_note,
     ]
@@ -6615,6 +6622,7 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
         for key in ("annotation_rects", "annotation_leaders"):
             frame[key] = r["frame"].get(key, [])
         frame["background"] = bg or [245, 245, 245]
+        frame["orientation_tint"] = bool(annotate) and thickness is None
     if frame is not None and plane is not None:
         frame["section"] = plane
     return out_png, frame, r
@@ -7910,6 +7918,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["note"] = "missing or mismatched camera frame"
             return src_png, info
         frame = frame or _mesh_render_frame(mesh, view_dir, W, H)
+        info["orientation_tint"] = frame.get("orientation_tint", False)
         # Tessellated cylinders can miss their extremum between two vertices.
         # Keep the mesh for projection, but use document bounds for dimensions.
         try:
@@ -8339,9 +8348,7 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
                     + (f" (scale bar in image = {info['scale_bar_mm']:.4g} mm)."
                        if info.get("scale_bar_mm") else "."))
     if info.get("edges"):
-        bits.append("Dark outlines are the B-rep edges, depth-tested against the "
-                    "tessellation, so hidden lines are removed and only edges you could "
-                    "actually see from this camera are drawn.")
+        bits.append("Dark lines show visible B-rep edges.")
     elif info.get("note"):
         bits.append(f"No edge outline: {info['note']}.")
     hl = info.get("highlights") or []
@@ -8366,15 +8373,15 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
                     + ", ".join(info["callouts_omitted"]) + ".")
     if info.get("component_legend"):
         bits.append(info["component_legend"])
-    elif info.get("bbox_mm"):
+    elif not info.get("emphasis") and (info.get("orientation_tint") or info.get("tinted_px")):
         bits.append("Colour key: " + _SIDE_PALETTE_LEGEND + ".")
     cannot = []
     if info.get("hidden_features"):
         cannot.append("features with nothing visible here: "
                       + ", ".join(info["hidden_features"]))
-    if info.get("section"):
-        # A cut can remove a face entirely. Normals on the original body do not
-        # establish what survived, and invisible faces need not be occluded.
+    if info.get("section") or info.get("emphasis"):
+        # Cuts and target crops can remove faces entirely. Count them without
+        # diagnosing occlusion or listing unrelated faces outside the frame.
         if info.get("hidden_faces"):
             bits.append(f"{info['hidden_faces']} faces are outside the retained view or hidden.")
         return " ".join(bits)
@@ -8479,7 +8486,11 @@ def _normalize_view_list(views: Optional[list]) -> list:
 def _palette_caption_block(palette: Optional[dict]) -> str:
     if not palette:
         return ""
-    return (f" Emphasis palette ({palette.get('mode')}): {palette.get('legend')}. "
+    legend = f"Emphasis palette ({palette.get('mode')}): {palette.get('legend')}"
+    if palette.get("mode") == "emphasis" and palette.get("entries"):
+        colour = _emphasis_color_name(palette["entries"][0]["rgb"])
+        legend = f"Emphasis uses {colour} for the selection regardless of face direction"
+    return (f" {legend}. "
             f"[palette_json={json.dumps({'mode': palette.get('mode'), 'entries': palette.get('entries'), 'glow_rgb': palette.get('glow_rgb')}, separators=(',', ':'))}]")
 
 
