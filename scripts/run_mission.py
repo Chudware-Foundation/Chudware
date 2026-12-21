@@ -15,9 +15,11 @@ its worker for exactly one turn. Ctrl-C sends ``agent_cancel`` through the priva
 control socket (``worker_control_info``) and then shuts the worker down.
 
 ``--result-json <path>`` additionally writes the terminal record (driver verdict, the raw
-``agent_admin_turn`` response with ok/reason/stop_reason/turn/usage/persistence, the
-``run_finished`` event and timing) for machine consumers such as
-``benchmarks/artifact_validity/runner.py``.
+``agent_admin_turn`` response, the ``run_finished`` event and timing) for machine consumers
+such as ``benchmarks/artifact_validity/runner.py``. The separate ``root_request_usage``
+counts distinct ``agent.usage`` requests observed during this invocation, including when
+resuming. It keeps input, output, cache_read and cache_write separate and is null when
+no usage was reported. It excludes subagents and does not estimate cost.
 
 Example
 -------
@@ -217,13 +219,34 @@ def _short(value: Any, limit: int = PREVIEW) -> str:
 class Progress:
     """Compact one-line-per-event console view; assistant deltas coalesce."""
 
-    def __init__(self) -> None:
+    def __init__(self, run_id: str = "") -> None:
+        self._run_id = run_id
+        self._usage_ids: set[str] = set()
+        self._tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
         self._buf: list[str] = []
         self._channel = ""
         self._t0 = time.monotonic()
         self.terminal: dict | None = None
         self.saw_output = False
         self.failed = ""
+
+    def _record_root_usage(self, data: dict) -> None:
+        # agent.usage carries one root request per id. Replays keep that id.
+        if self._run_id and data.get("run_id") and data["run_id"] != self._run_id:
+            return
+        request_id = data.get("id")
+        if not isinstance(request_id, str) or not request_id or request_id in self._usage_ids:
+            return
+        if any(type(data.get(key)) is not int or data[key] < 0 for key in self._tokens):
+            return
+        self._usage_ids.add(request_id)
+        for key in self._tokens:
+            self._tokens[key] += data[key]
+
+    def root_request_usage(self) -> dict[str, int] | None:
+        if not self._usage_ids:
+            return None
+        return {"requests": len(self._usage_ids), **self._tokens}
 
     def _stamp(self) -> str:
         return f"{time.monotonic() - self._t0:7.1f}s"
@@ -266,6 +289,7 @@ class Progress:
                 f"tool {ok} {data.get('tool_name') or '?'}{suffix}", _short(detail)
             )
         elif kind == "agent.usage":
+            self._record_root_usage(data)
             self._emit(
                 "usage",
                 f"in={data.get('input')} out={data.get('output')} "
@@ -369,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         "--result-json", default="",
         help="also write the machine-readable terminal record (verdict, the raw "
              "agent_admin_turn response with ok/reason/stop_reason/turn/usage/"
-             "persistence, run_finished event, timing) to this path",
+             "persistence, this turn's root_request_usage, run_finished event, timing) to this path",
     )
     args = parser.parse_args(argv)
     if not math.isfinite(args.timeout_s) or args.timeout_s < 0:
@@ -425,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
     exit_code = 1
     with log_path.open("w", encoding="utf-8") as log_file:
         worker = Worker(proc, log_file, args.quiet_worker)
-        progress = Progress()
+        progress = Progress(run_id)
         worker.on_event(progress.handle)
 
         control_info: dict = {}
@@ -544,6 +568,10 @@ def main(argv: list[str] | None = None) -> int:
                     f"--sessions-dir {sessions_dir} --session-id {session_id} "
                     f"--resume {turn.get('omp_session_file')} --prompt-file <next.txt>"
                 )
+        root_usage = progress.root_request_usage()
+        summary = (" ".join(f"{key}={value}" for key, value in root_usage.items())
+                   if root_usage else "unavailable")
+        print(f"Root usage this turn   {summary}")
         print(f"\nevent log: {log_path}")
         worker.shutdown()
         if args.result_json:
@@ -557,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
                 "session_id": session_id,
                 "request": {k: v for k, v in params.items() if k != "request"},
                 "response": result,
+                "root_request_usage": root_usage,
                 "run_finished": progress.terminal,
                 "saw_output": progress.saw_output,
                 "started_at": started_at,
