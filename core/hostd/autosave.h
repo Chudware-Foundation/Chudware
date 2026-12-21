@@ -104,7 +104,11 @@ private:
     nlohmann::json idRemap_ = nlohmann::json::object();
     // Protected together so saves/close invalidate in-flight snapshot publication.
     std::mutex revMtx_;
-    std::map<std::string, std::pair<long, long>> lastSavedRev_;
+    struct SnapshotRevision {
+        std::pair<long, long> source;
+        nlohmann::json drawings;
+    };
+    std::map<std::string, SnapshotRevision> lastSavedRev_;
     std::map<std::string, std::string> lastSavedPath_;
     std::map<std::string, std::pair<long, long>> savedCutoff_;
     std::map<std::string, std::pair<long, long>> failedRev_;

@@ -2782,30 +2782,29 @@ static void recoverNextOrphan(AppState &st, std::shared_ptr<OrphanRecoveryRun> r
   st.rpc.callPrimary(
       "recovery_open", nlohmann::json{{"id", entry.id}},
       [&st, run, entry](const core::RpcResult &r) {
-        std::vector<std::string> ids;
-        bool diskConflict = false;
-        nlohmann::json observedStamp;
+        int opened = 0;
         if (r.ok && r.result.is_object() && r.result.contains("opened") &&
             r.result["opened"].is_array()) {
           for (const auto &o : r.result["opened"]) {
-            if (o.is_object() && o.contains("doc_id") && o["doc_id"].is_string()) {
-              ids.push_back(o["doc_id"].get<std::string>());
-              diskConflict = diskConflict || o.value("disk_conflict", false);
-              if (o.value("disk_conflict", false))
-                observedStamp = o.value("observed_stamp", nlohmann::json());
-            }
+            if (!o.is_object() || !o.contains("doc_id") || !o["doc_id"].is_string())
+              continue;
+            const auto id = o["doc_id"].get<std::string>();
+            if (id.empty())
+              continue;
+            core::mirrorRecoveredDocs(st, {id}, entry.humanDirty, 0, entry.path,
+                                      o.value("disk_conflict", false),
+                                      o.value("observed_stamp", nlohmann::json()),
+                                      o.value("drawings", nlohmann::json()));
+            ++opened;
           }
         }
-        if (ids.empty()) {
+        if (!opened) {
           run->failed.push_back(entry.name);
           st.addLog("[recovery] " + entry.name + " not reopened: " +
                     (r.ok ? r.result.value("message", std::string("no document"))
                           : r.err));
-        } else {
-          core::mirrorRecoveredDocs(st, ids, entry.humanDirty, 0, entry.path,
-                                    diskConflict, observedStamp);
-          run->opened += static_cast<int>(ids.size());
         }
+        run->opened += opened;
         recoverNextOrphan(st, run);
       },
       core::kLongEngineCallTimeoutMs);

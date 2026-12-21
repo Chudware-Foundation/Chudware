@@ -1993,6 +1993,9 @@ json Server::dispatch(ClientConn& c, const std::string& method, json params,
                                       {"original_doc_id", origId}, {"origin_kind", origin},
                                       {"human_dirty", humanDirty}, {"disk_conflict", diskConflict},
                                       {"observed_stamp", observedStamp}});
+                if (result.contains("drawings") && result["drawings"].is_array() &&
+                    !result["drawings"].empty())
+                    opened.back()["drawings"] = std::move(result["drawings"]);
                 if (autosave_->snapshotNow(newId)) return true;
                 log().line("recovery_open: kept orphan %s (session snapshot of %s failed)",
                            id.c_str(), newId.c_str());

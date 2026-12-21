@@ -336,6 +336,17 @@ struct RecoveredInfo {
     std::string path;
     bool diskConflict;
     json observedStamp;
+    json drawings;
+
+    // A new mirror attaches asynchronously. Append its drawing tabs only once
+    // the part tab exists so an unloaded drawing cannot take the first slot.
+    void adoptDrawings(AppState& st, const std::string& source) const {
+        if (!drawings.is_array()) return;
+        for (const auto& d : drawings) {
+            if (!d.is_object() || d.value("source_doc_id", std::string()) != source) continue;
+            st.adoptDrawingTab(d.value("doc_id", std::string()), d.value("name", std::string()), source);
+        }
+    }
 };
 std::map<std::string, RecoveredInfo> recoveredDocs;
 // Obligations cover active and parked tabs until the matching mesh commits.
@@ -417,6 +428,7 @@ bool openMirrorTab(AppState& st, const std::string& docId, const std::string& na
                 st.docTabs[existing].diskConflict = true;
                 st.docTabs[existing].diskConflictStamp = recovered->second.observedStamp;
             }
+            recovered->second.adoptDrawings(st, docId);
             recoveredDocs.erase(recovered);
         }
         pendingOpen.erase(docId);  // a deferred reveal is satisfied — don't retry every frame
@@ -551,6 +563,7 @@ bool openMirrorTab(AppState& st, const std::string& docId, const std::string& na
         pendingPaths.erase(saved);
     }
     t.handoffDocId = docId;
+    const int idx = (int)st.docTabs.size();
     st.docTabs.push_back(std::move(t));
     if (recovered != recoveredDocs.end()) {
         if (recovered->second.humanDirty)
@@ -559,13 +572,13 @@ bool openMirrorTab(AppState& st, const std::string& docId, const std::string& na
             st.docTabs.back().diskConflict = true;
             st.docTabs.back().diskConflictStamp = recovered->second.observedStamp;
         }
+        recovered->second.adoptDrawings(st, docId);
         recoveredDocs.erase(recovered);
         pendingHumanDirty.erase(docId);
     } else if (auto dirty = pendingHumanDirty.find(docId); dirty != pendingHumanDirty.end()) {
         st.applyHumanDirty(docId, dirty->second);
         pendingHumanDirty.erase(dirty);
     }
-    const int idx = (int)st.docTabs.size() - 1;
     // Give the mirror its DocSession NOW, not on first switch-in. The background doc.changed
     // branch below parks the daemon's pushed snapshot + aicm_path on tab.session and prewarms
     // its mesh (cacheBackgroundDocMeshAsync) — every one of those writes is guarded on
@@ -1959,12 +1972,12 @@ void engineEventsTick(AppState& st) {
 
 void mirrorRecoveredDocs(AppState& st, const std::vector<std::string>& docIds,
                          bool humanDirty, int revision, const std::string& path, bool diskConflict,
-                         const json& observedStamp) {
+                         const json& observedStamp, const json& drawings) {
     if (!engine::daemonMode() || !engine::client()) return;
     for (const auto& id : docIds) {
         if (id.empty()) continue;
-        if (humanDirty || !path.empty())
-            recoveredDocs[id] = {humanDirty, revision, path, diskConflict, observedStamp};
+        if (humanDirty || !path.empty() || !drawings.empty())
+            recoveredDocs[id] = {humanDirty, revision, path, diskConflict, observedStamp, drawings};
         openMirrorTab(st, id);
     }
 }

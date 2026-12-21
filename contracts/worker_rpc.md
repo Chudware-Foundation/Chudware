@@ -4222,3 +4222,16 @@ displayed body at the same revision. The live face id remains the highlight
 target. Keep the picked face's original owner on the input selector. If the
 list or row is absent, keep ordinary pick resolution. Never use these rows
 to rewrite a saved reference after an upstream edit.
+
+### Drawing tabs after recovery (append-only)
+
+Each row in `recovery_open.opened` may also carry `drawings`, an array of
+`{doc_id, name, source_doc_id}` records as returned by `doc_open`. These are
+already registered drawing sessions. Their source is the newly opened part.
+An absent array means there are no drawing tabs to attach. Clients can show
+the tabs beside their source and fetch the sheets on first use.
+
+A dirty embedded drawing can advance its part's recovery snapshot even when
+the part revision is unchanged. The drawing revision alone cannot establish
+who edited it, so a snapshot with pending drawing changes is offered for
+explicit recovery. A standalone drawing file is outside this mechanism.
