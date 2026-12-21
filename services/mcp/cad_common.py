@@ -7279,7 +7279,7 @@ def _label_route(anchor, bw, bh, forbidden, blocked, faces):
 
 def _place_label(draw, font, anchor: tuple, text: str, rgb: tuple,
                  W: int, H: int, taken: list, *, forbidden=None, faces=None,
-                 occupied=None) -> Optional[tuple]:
+                 occupied=None, max_leader_px=None) -> Optional[tuple]:
     """Place a chip and reserve its pointer for later chips and leaders.
     No route means no chip. Never force a label onto geometry or earlier ink."""
     from PIL import ImageDraw
@@ -7291,7 +7291,7 @@ def _place_label(draw, font, anchor: tuple, text: str, rgb: tuple,
     if occupied is None:
         occupied = _occupied_pixels(W, H)
     route = _label_route(anchor, bw, bh, forbidden, _blocked_pixels(occupied, taken), faces)
-    if route is None:
+    if route is None or (max_leader_px is not None and math.dist(anchor, route[1]) > max_leader_px):
         return None
     rect, end = route
     ax, ay = anchor
@@ -7458,6 +7458,11 @@ def _nice_step(v: float) -> float:
         if v >= m * base:
             return m * base
     return base
+
+
+def _section_vector(v) -> str:
+    """Keep small section offsets and suppress signed zero in every caption."""
+    return "[" + ", ".join(f"{float(x) or 0:.6g}" for x in v[:3]) + "]"
 
 
 def _bbox_dimensions_mm(size) -> str:
@@ -7811,7 +7816,8 @@ _COMPONENT_PALETTE = (
 )
 
 
-def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None) -> str:
+def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None,
+                      *, visible_ids: Optional[list] = None) -> str:
     """Shade visible fragments by instance or part body, preserving occlusion and lighting."""
     import numpy as np
 
@@ -7848,6 +7854,8 @@ def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None
     counts = np.bincount(visible, minlength=len(indices))
     seen = np.flatnonzero(counts)
     repeat = np.bincount(seen % len(colors), minlength=len(colors))
+    if visible_ids is not None:
+        visible_ids.extend(key for key, i in indices.items() if counts[i])
     if label_masks is not None:
         # Prioritize ambiguous hues. Work from the winning fragments, so a bore,
         # a hidden occurrence or a gap between bodies cannot receive an ID.
@@ -7857,7 +7865,7 @@ def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None
         # Stay on one face. A combined mask would treat a through-hole's
         # inner wall as a good place to put a dot on an annular part.
         areas = np.bincount(faces[hit], minlength=len(face_owner))
-        for i in candidates[:12]:
+        for i in candidates[:16]:
             largest = np.argmax(np.where(face_owner == i, areas, 0))
             label_masks.append((ids[i], faces == largest))
     legend = [f"{_COMPONENT_PALETTE[i % len(colors)][0]} = {key}"
@@ -7867,6 +7875,32 @@ def _color_components(arr, faces, mesh: dict, label_masks: Optional[list] = None
     if len(legend) > 20:
         legend = legend[:20] + [f"{len(legend) - 20} more visible {item}"]
     return note + ", ".join(legend) + "."
+
+
+def _component_anchors(mask, occupied, faces, taken):
+    """Fit the entire pointer dot on one visible face, even beside a diagonal edge or hole."""
+    import numpy as np
+
+    h, w = mask.shape
+    if min(h, w) < 7:
+        return
+    # A radius-three dot needs an unbroken 7x7 patch. Find its possible centres
+    # before ranking regions so a single bad corner cannot suppress the label.
+    clear = mask & ~_blocked_pixels(occupied, taken)
+    rows = np.logical_and.reduce([clear[i:i + h - 6] for i in range(7)])
+    centres = np.zeros_like(clear)
+    centres[3:-3, 3:-3] = np.logical_and.reduce([rows[:, i:i + w - 6] for i in range(7)])
+    anchor = _largest_cluster_anchor(centres, occupied, faces, taken)
+    if anchor is None:
+        return
+    yield anchor
+    # A central anchor can require a leader across the assembly. Try the four
+    # exposed extremes of this face before giving up on a short route.
+    ys, xs = np.nonzero(centres)
+    for k in dict.fromkeys((ys.argmin(), ys.argmax(), xs.argmin(), xs.argmax())):
+        point = int(xs[k]), int(ys[k])
+        if point != anchor:
+            yield point
 
 
 def _depth_palette(mode):
@@ -8150,14 +8184,15 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         keepout = _label_keepout(np.asarray(im), FI, background=frame.get("background"))
 
         arr = np.asarray(im, dtype=np.float64)
-        component_labels = []
+        component_labels, visible_ids = [], []
         if component_colors and FI is not None:
-            info["component_legend"] = _color_components(arr, FI, mesh, component_labels)
+            info["component_legend"] = _color_components(
+                arr, FI, mesh, component_labels, visible_ids=visible_ids)
         elif tint and FI is not None:
             info["tinted_px"] = _apply_orientation_tint(arr, FI, mesh)
-        # Instance labels and assembly depth use display ownership alone. Avoid
-        # enumerating every face and edge for inactive feature callouts.
-        mesh_only = info["assembly"] and (component_colors or depth) and not (
+        # A feature may create several solids. In component mode the visible
+        # body ID is the reference named in the key, even on an editable part.
+        mesh_only = (component_colors or (info["assembly"] and depth)) and not (
             emphasis or hl_specs or face_tags)
         if not mesh_only:
             topo = _doc_topo_maps(doc_id)
@@ -8465,23 +8500,19 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                                            topo, tag_spec, W, H, taken, forbidden, occupied)
 
         roster = _feature_roster(doc_id) if callouts and FI is not None and not mesh_only else []
-        if callouts and component_labels and not roster:
+        if callouts and component_colors and FI is not None and not roster:
             tags = []
             for key, mask in component_labels:
-                anchor = _largest_cluster_anchor(mask, occupied, FI, taken)
-                if anchor is None:
-                    continue
-                x, y = anchor
-                # The full pointer dot must fit inside this visible component.
-                if (min(x, y, W - x - 1, H - y - 1) < 3
-                        or not mask[y - 3:y + 4, x - 3:x + 4].all()):
-                    continue
-                if _place_label(draw, font, anchor, key, _CALLOUT_RGB, W, H, taken,
-                                forbidden=keepout, faces=FI, occupied=occupied) is not None:
-                    tags.append({"id": key, "anchor": anchor})
-                    if len(tags) >= 8:
+                for anchor in _component_anchors(mask, occupied, FI, taken):
+                    if _place_label(draw, font, anchor, key, _CALLOUT_RGB, W, H, taken,
+                                    forbidden=keepout, faces=FI, occupied=occupied,
+                                    max_leader_px=56) is not None:
+                        tags.append({"id": key, "anchor": anchor})
                         break
             info["component_tags"] = tags
+            tagged = {tag["id"] for tag in tags}
+            info["visible_components"] = len(visible_ids)
+            info["untagged"] = [key for key in visible_ids if key not in tagged][:6]
 
         # ---- feature callouts (id + name on a leader, largest-first, capped) -----------
         # A feature that already carries a highlight chip — or IS the emphasis target — is
@@ -8599,6 +8630,16 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
                     + ", ".join(info["callouts_omitted"]) + ".")
     if info.get("component_legend"):
         bits.append(info["component_legend"])
+        visible = info.get("visible_components", 0)
+        labelled = len(info.get("component_tags") or [])
+        if labelled < visible:
+            noun = "instances" if info.get("assembly") else "bodies"
+            bits.append(f"ID labels mark {labelled} of {visible} visible {noun}.")
+            missing = info.get("untagged") or []
+            if missing:
+                extra = visible - labelled - len(missing)
+                suffix = f" and {extra} more" if extra else ""
+                bits.append(f"No tag for {', '.join(missing)}{suffix}.")
     elif not info.get("emphasis") and (info.get("orientation_tint") or info.get("tinted_px")):
         bits.append("Colour key: " + _SIDE_PALETTE_LEGEND + ".")
     if info.get("clean_study"):
@@ -8624,8 +8665,7 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
                       "inspect_section(...) for a cut through internal geometry, or "
                       "describe_part() for the full text roster.")
     else:
-        bits.append("Internal geometry is never visible in a shaded exterior view: use "
-                    "inspect_section(...) or describe_part() to confirm bores and pockets.")
+        bits.append("Use inspect_section(...) to check the interior of a bore or pocket.")
     return " ".join(bits)
 
 

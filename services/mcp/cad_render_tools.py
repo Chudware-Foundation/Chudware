@@ -19,6 +19,7 @@ from . import cad_viewpoint as _vp
 from . import shot_planner as _sp
 from .cad_common import (
     _err,
+    _section_vector,
     render_failure_reason,
     coerce_json_or_repr,
     COMPONENT_KEY_RE,
@@ -312,10 +313,6 @@ _SECTION_HELP = (
     'through the WORLD ORIGIN unless offset moves it, exactly like inspect_section.')
 
 
-def _vec(v) -> str:
-    return "[" + ", ".join(f"{float(c):.4g}" for c in v) + "]"
-
-
 def _check_views(tool: str, view_list: list, matches: Optional[list] = None) -> list:
     """The camera direction of every entry of an explicit view list, or a teaching ValueError
     naming the first entry that is not a view. A bad name never degrades to some other camera:
@@ -416,12 +413,12 @@ def _parse_section(section, *, tool: str) -> tuple:
         n = tuple(c / mag for c in raw_n)
         if offset:
             point = tuple(p + offset * c for p, c in zip(point, n))
-        what = f"custom plane through {_vec(point)}" + (
+        what = f"custom plane through {_section_vector(point)}" + (
             f" (moved {offset:g} mm along its normal)" if offset else "")
     if flip:
         n = tuple(-c for c in n)
         what += ", flipped"
-    desc = (f"SECTION by {what}: the half on the +normal side {_vec(n)} is removed and drawn as "
+    desc = (f"SECTION by {what}: the half on the +normal side {_section_vector(n)} is removed and drawn as "
             f"a ghost outline, the cut face is hatched")
     return {"point": [float(c) for c in point], "normal": [float(c) for c in n]}, desc
 
@@ -452,7 +449,8 @@ def _section_numbers(d: str, section: dict) -> str:
     the engine's view.section), so a caption never describes a different cut than the image."""
     plane = {"origin": [float(c) for c in section["point"]],
              "normal": [float(c) for c in section["normal"]]}
-    where = f"plane through {_vec(plane['origin'])} normal {_vec(plane['normal'])}"
+    where = (f"plane through {_section_vector(plane['origin'])} "
+             f"normal {_section_vector(plane['normal'])}")
     try:
         res = cb.call("eval_section_props", {"doc_id": d, "plane": plane}) or {}
     except Exception as e:  # noqa: BLE001 — the image stands; the caption says why no numbers
@@ -1578,7 +1576,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         component_colors=True distinguishes assembly instances or separate solid bodies in
         a multibody part (including STEP). The caption gives instance IDs for assemblies
         and current body_id values for parts. Tags point to visible instances where
-        space permits. For counts use an annotated face-on view.
+        space permits. Check the caption for incomplete ID coverage.
+        For counts use an annotated face-on view.
         Clean axis views (e.g. view="top", annotate=False) outline visible height
         steps. target or section alone chooses a single camera automatically.
         depth="color" or "gray" pairs one shaded view (default iso) with a
