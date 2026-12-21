@@ -134,6 +134,12 @@ short structural summary drawn from that public spec.
   build123d as the parity oracle). The `.step+` native container contract
   (`contracts/stepplus.md`) embeds an AP214 `geometry.step` snapshot alongside the
   full parametric document.
+- On a new multibody STEP import, `describe_part()` lists each product name
+  beside its body reference when the reader can match it to that exact solid
+  and placement. Unnamed or ambiguous bodies retain labels such as `Body3`.
+  If a product occurs more than once, select an individual occurrence by its
+  source ordinal in `keep_bodies`. Reopening a saved import keeps the names
+  recorded when it was imported.
 
 ## 7. IGES — Initial Graphics Exchange Specification
 

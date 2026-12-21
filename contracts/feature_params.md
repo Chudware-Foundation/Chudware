@@ -1276,3 +1276,14 @@ For a new neutral STEP part, `import_file(display_quality="draft"|"standard"|"fi
 sets the initial display tessellation tier. The optional flag keeps the engine
 default when omitted and is rejected with `into` on STEP. Compact STEP replies
 include the effective `display_quality`. The source B-rep stays unchanged.
+
+### STEP product names (append-only)
+
+For new STEP imports, `embedded_body_names` retains a source product name when
+the reader binds it to an exact solid at the same location. Assembly containers
+do not name their children. Absent, conflicting, generic or unsafe names and
+names over 120 UTF-8 bytes fall back to `BodyN` with the original 1-based
+ordinal. Body order and references stay unchanged. Repeated names can select
+multiple bodies, so use source ordinals to select individual occurrences.
+Product names are untrusted file metadata. Existing saved imports keep their
+embedded roster.
