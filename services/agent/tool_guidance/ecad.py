@@ -311,9 +311,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "ecad_optimize_traces": {
         "prompt_note": (
-            "Post-route polish: run after autoroute, before fill/DRC. Pass "
-            "targets={net: ohms} to retune widths; idempotent and "
-            "DRC-guarded, safe to re-run."
+            "Run after autoroute. Use organic=True for tangent bends, targets={net: ohms} "
+            "to restrict organic changes and tune single-ended widths. Refill and check "
+            "DRC, lengths and impedance."
         ),
         "timeout_s": 180,
     },

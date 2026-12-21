@@ -878,7 +878,7 @@
   "ecad_no_connect": "Mark the pin at exact world ``(x, y)`` intentionally unconnected.",
   "ecad_note": "Add non-electrical schematic text at ``(x,y)`` in mm.",
   "ecad_open": "Open a KiCad project or electronics file and make its documents active.",
-  "ecad_optimize_traces": "Post-route polish on the active board (E2): round ~90° corners to arcs, add teardrops at pad/via junctions, and retune track widths toward …",
+  "ecad_optimize_traces": "Round routed bends and tune single-ended widths. Set organic=True for tangent arcs including 45-degree bends.",
   "ecad_place_symbol": "Place a symbol on the active schematic and return its assigned REF plus its full PIN LIST (name/number/type/world-xy) and the count of pins …",
   "ecad_plot": "Plot the schematic to vector SVG or PDF and return confirmed artifact path(s).",
   "ecad_route_diff_pair": "Route ONE differential pair without disturbing the rest of an already-routed board.",
@@ -1905,7 +1905,7 @@
    "prompt_note": "Open a KiCad project, schematic, or board with ecad_open(path). Agent edits are saved to the bound KiCad files; resolve lock or external-change errors rather than overwriting another editor."
   },
   "ecad_optimize_traces": {
-   "prompt_note": "Post-route polish: run after autoroute, before fill/DRC. Pass targets={net: ohms} to retune widths; idempotent and DRC-guarded, safe to re-run.",
+   "prompt_note": "Run after autoroute. Use organic=True for tangent bends, targets={net: ohms} to restrict organic changes and tune single-ended widths. Refill and check DRC, lengths and impedance.",
    "timeout_s": 180
   },
   "ecad_place_symbol": {
