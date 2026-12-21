@@ -184,6 +184,57 @@ TEST_CASE("asm_insert_component places a component into the assembly tree") {
     fs::remove(part2);
 }
 
+TEST_CASE("assembly face and edge queries keep the local owners across repeated multibody parts") {
+    const auto part = tmp("pick_owners.step+");
+    const auto saved = tmp("pick_owners_assembly.step+");
+    struct Cleanup {
+        fs::path part, saved;
+        std::string id;
+        ~Cleanup() {
+            close_session_when_idle(id);
+            std::error_code ec;
+            fs::remove(part, ec);
+            fs::remove(saved, ec);
+        }
+    } cleanup{part, saved, {}};
+    doc::stepplus_save({{"schema", "aicad.part/1"}, {"features", json::array({
+        {{"id", "base"}, {"type", "box"}, {"params", {
+            {"length", 12}, {"width", 8}, {"height", 2}, {"mode", "new"}}}},
+        {{"id", "post"}, {"type", "box"}, {"params", {
+            {"length", 3}, {"width", 4}, {"height", 6}, {"at", {20, 0, 0}}, {"mode", "new"}}}}
+    })}}, part.string(), {});
+    const json assembly{{"schema", "aicad.asm/1"}, {"components", json::array({
+        {{"id", "k1"}, {"fixed", true}, {"source", {{"path", part.string()}}},
+         {"transform", pose_tx(0)}},
+        {{"id", "k2"}, {"fixed", true}, {"source", {{"path", part.string()}}},
+         {"transform", pose_tx(50)}}
+    })}};
+    doc::stepplus_save(assembly, saved.string(), {});
+    cleanup.id = doc::doc_open(saved.string(), false, true).at("doc_id").get<std::string>();
+    for (const std::string kind : {"face", "edge"}) {
+        const int per_box = kind == "face" ? 6 : 12;
+        const json all = doc::doc_query(cleanup.id, {{"of", kind}}).at("matches");
+        const json second = doc::doc_query(cleanup.id, {{"of", kind}, {"body_id", 2}}).at("matches");
+        REQUIRE(all.size() == 4 * per_box);
+        REQUIRE(second.size() == 2 * per_box);
+        for (const auto& m : all) {
+            const int topo = m.at("topo").get<int>();
+            const int body = m.at("body").get<int>();
+            const auto pick = doc::doc_resolve_pick(cleanup.id, body, kind, topo);
+            CHECK(m.at("component") == (body == 1 ? "k1" : "k2"));
+            CHECK(m.at("owner_feature") == (topo <= per_box ? "base" : "post"));
+            CHECK(m.at("owner_feature") == pick.at("owner_feature"));
+            if (body == 2)
+                CHECK(m.at("owner_feature") == second.at(topo - 1).at("owner_feature"));
+        }
+    }
+    const auto built = doc::compile_assembly(assembly);
+    REQUIRE(built.bodies.size() == 2);
+    const auto subset = doc::component_pick_owners(assembly, {}, built.bodies.back(),
+                                                    "face", {9, 0, 1, 19, 9});
+    CHECK(subset == std::vector<std::string>{"post", "", "base", "", "post"});
+}
+
 TEST_CASE("missing component paths retain other geometry and usable assembly history") {
     const fs::path part = tmp("missing_source_part.brep");
     const fs::path saved = tmp("missing_source_assembly.step+");

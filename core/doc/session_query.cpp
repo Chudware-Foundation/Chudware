@@ -632,6 +632,9 @@ json doc_query(const std::string& doc_id, const json& query_in) {
                           : whole_faces.Extent() == total_faces &&
                             whole_edges.Extent() == total_edges);
         const std::string base_dir = component_source_base(s);
+        // A roster can contain thousands of matches for one native part. Group
+        // by placement and kind without changing selector order or query numbering.
+        std::map<std::pair<std::size_t, std::string>, std::vector<json*>> groups;
         for (json& m : qp.selectors) {
             if (!joinable || !m.is_object() || !m.contains("hint_index") ||
                 !m["hint_index"].is_number_integer())
@@ -651,8 +654,16 @@ json doc_query(const std::string& doc_id, const json& query_in) {
             m["topo"] = h + 1;
             m["component"] = bodies[b].component_id;
             m["component_name"] = bodies[b].name;
-            const std::string owner = component_pick_owner(s.doc, base_dir, bodies[b], kind, h + 1);
-            if (!owner.empty()) m["owner_feature"] = owner;
+            groups[{b, kind}].push_back(&m);
+        }
+        for (const auto& [key, rows] : groups) {
+            std::vector<int> ids;
+            ids.reserve(rows.size());
+            for (const auto* row : rows) ids.push_back(row->at("topo").get<int>());
+            const auto owners = component_pick_owners(s.doc, base_dir, bodies[key.first],
+                                                       key.second, std::move(ids));
+            for (std::size_t i = 0; i < rows.size(); ++i)
+                if (!owners[i].empty()) (*rows[i])["owner_feature"] = owners[i];
         }
     }
     // Stamp both join keys on every face/edge match so a caller joins exactly on a multi-body
