@@ -216,6 +216,39 @@ def test_windows_suite_builds_preset_runtime_and_runs_selected_labels(tmp_path, 
         'services/alpha/test_two.py', 'services/beta/test_three.py']
 
 
+def test_python_only_skips_native_suites_but_preserves_runtime_and_pytest(tmp_path, monkeypatch):
+    build = 'build/windows-occt'
+    monkeypatch.setattr(lite, 'WINDOWS', True)
+    monkeypatch.setattr(lite, 'CORE_TREES', (build,))
+    monkeypatch.setattr(lite, 'HOST_TREE', 'host/build-windows')
+    monkeypatch.setattr(lite, 'ROOT', tmp_path)
+    suite_root(tmp_path, (build, lite.HOST_TREE))
+    calls = []
+
+    def run(command, root, env, timeout, allow_no_tests):
+        calls.append(command)
+        assert env['CHUDWARE_LIBCHUDWARE'] == str(tmp_path / build / 'bin/libchudware.dll')
+        assert env['CHUDWARE_HOSTD_BIN'] == str(tmp_path / build / 'bin/chudware-hostd.exe')
+        return 'PASS', 0.1, ''
+
+    monkeypatch.setattr(lite, 'run_command', run)
+    assert lite.main(['--suite', 'sketch,infra', '--python-only']) == 0
+    assert calls[0] == ['ninja', '-C', build, '-k', '0', *lite.RUNTIME_TARGETS]
+    assert all('pytest' in command for command in calls[1:])
+    selection = lite.select_suites(tmp_path, lite.test_suites.load(tmp_path), ('sketch', 'infra'))
+    assert calls[1:] == [cmd for _, cmd, unit in lite.commands(selection) if unit]
+    assert not (tmp_path / lite.STAMP).exists()
+
+
+def test_python_only_requires_suites_with_python_tests(tmp_path, monkeypatch):
+    monkeypatch.setattr(lite, 'ROOT', tmp_path)
+    suite_manifest(tmp_path)
+    for args in ([], ['--suite', 'sketch'], ['--list-suites']):
+        with pytest.raises(SystemExit) as exc:
+            lite.main(['--python-only', *args])
+        assert exc.value.code == 2
+
+
 def test_windows_tree_maps_backslash_objects_and_exe_registrations(tmp_path):
     build = 'build/windows-occt'
     put(tmp_path, 'core/tests/test_parts.cpp')

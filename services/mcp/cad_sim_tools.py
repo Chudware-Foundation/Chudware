@@ -6246,9 +6246,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
           specific_heat_j_kgk : cp override; else material dict, else a typical value.
         hot_faces/cold_faces/loads all accept the plural "faces": [q1, q2] key (fanned out to
         one entry per face, siblings kept) and a face SID ("F58db6d") as a face query.
-        Returns frame times + per-frame max temperature, the PEAK temperature over the
-        whole run (max-temp envelope) and when it occurred. Full nodal frames stay in
-        the study result inside the doc.
+        Returns frame times, per-frame maxima and the highest nodal temperature across
+        the initial condition and all time steps, with its time. The solver averages
+        each scheduled heat flux over the step to preserve input energy. A short pulse
+        can peak between steps. Reduce dt_s until the peak converges. Full nodal
+        frames stay in the study result inside the doc.
 
         conductivity_w_mk : thermal conductivity override (W/m·K); else from material
                             (falls back to a typical value for the named material).

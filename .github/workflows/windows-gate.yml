@@ -23,7 +23,7 @@
 # Setup and WiX system-wide.
 #
 # Both native jobs must pass. The windows job runs every core and host CTest.
-# The suites job runs the selected CTest labels and their pytest files.
+# The suites job builds the runtime and runs the selected pytest files.
 name: windows-gate
 
 on:
@@ -145,12 +145,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      # test_lite builds the selected CTest targets and the Python runtime.
+      # The native job owns all CTests. This tree needs the runtime only.
       - name: Configure the core
         uses: ./.github/actions/windows-core-build
 
-      # Use the same file-level scheduling as the Linux gate. Bound both CTest
-      # and pytest to two workers since each worker can run its own engine.
+      # Use the same file-level scheduling as the Linux gate. Bound
+      # pytest to two workers since each worker can run its own engine.
       - name: Install parallel test workers
         run: .venv-mcp\Scripts\python -m pip install --disable-pip-version-check pytest-xdist==3.8.0 execnet==2.1.2
 
@@ -158,7 +158,7 @@ jobs:
         env:
           CTEST_PARALLEL_LEVEL: '2'
         run: |
-          .venv-mcp\Scripts\python scripts\test_lite.py --suite $env:WINDOWS_SUITES
+          .venv-mcp\Scripts\python scripts\test_lite.py --python-only --suite $env:WINDOWS_SUITES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # Compiles the installers and Store package around fixtures, so a broken

@@ -236,8 +236,14 @@ An off/no-replacement response is reported as skipped.
 
 Main chat starts with `measure_part` for mass and volume and `render_part`
 for visual review. Check critical distances with `measure_between` first,
-then inspect one planned four-view image. Use `target` for a feature or face
-and add `view="auto"` for one close-up. The sketch tools include
+then inspect one plain isometric image. Use `target` for one feature close-up,
+`section` for a cut, or `view="grid"` for the four planned views. Named orthographic
+views default to annotations for checking patterns. Plain iso skips the overlay
+unless requested. `component_colors=True` shades visible assembly instances by
+component ID. On multibody parts, including STEP imports, it uses the current
+solid body IDs shared by the mesh and display metadata. A single compound body
+keeps one ID even when it contains disconnected geometry. The overlay leaves
+saved appearances intact. The sketch tools include
 `render_sketch(sketch)` for the local profile and `sketch_health` for solver
 diagnostics. Explicit solid views such as `views=["top", "iso"]` show the part
 around a sketch. A rejected solve shows the authored seed and says so.

@@ -4,11 +4,12 @@
 // Data source: host/src/ui/tool_panel_tables.snapshot.json
 #pragma once
 
+#include "tool_panel_catalog.h"
+
 namespace tool_panel_tables {
 
 struct FamTools { const char* fam; const char* const* tools; int n; };
 struct ToolDesc { const char* name; const char* desc; };
-struct ToolGuidance { const char* name; const char* note; int timeout_s; int max_calls; const char* param_defaults_json; };
 
 static const char* kTools_advisor[] = {
     "advise",
@@ -1178,7 +1179,7 @@ static const ToolDesc kToolDescs[] = {
     {"render_ascii", "[EXPERIMENTAL] Single-view silhouette ASCII of a 3D part for non-vision models."},
     {"render_board_ascii", "Per-layer ASCII grid of a PCB + net connectivity summary + checks."},
     {"render_document", "Render a supported file to downscaled preview PNGs (≤1024 px, <1 MB) + a resource_link."},
-    {"render_part", "Render one annotated four-view image with a caption, or pass view for one shot."},
+    {"render_part", "Render one plain isometric image and caption by default. Use view=\"grid\" for four views."},
     {"render_schematic_ascii", "ASCII grid of an electrical schematic sheet + cell index + checks."},
     {"render_sim_ascii", "Deterministic plaintext of a SPICE circuit / deck / sim results."},
     {"render_sketch", "Show a 2D sketch in its own plane with entity IDs and solver status."},
@@ -1459,7 +1460,7 @@ static const ToolGuidance kToolGuidance[] = {
     {"compare_parts", "Re-prove any manual rebuild/edit against the reference (doc_a). No alignment is done — a moved copy scores low; degraded:true means the boolean itself failed.", 0, 0, ""},
     {"composite_layup", "See cad_guide('composites'). Use tool-to-bag order, cured thickness and loads per unit width. Verify the exact material system before relying on strengths.", 0, 0, ""},
     {"confirm_dimensions", "The only way to close fit-critical demands: typed caliper values, not photo reads. Pass run_id so DAG gates never re-ask.", 0, 0, ""},
-    {"contact_sheet", "Same planner 2x2 grid as render_part without a view; pass views=[...] only when you need specific named angles (a name that is not a view is an error listing the valid ones). section=\"top\"|{plane,offset}|{origin,normal} cuts every tile on that plane. Failed tiles are reported in the caption.", 0, 0, ""},
+    {"contact_sheet", "Same planner grid as render_part(view='grid'). Pass views=[...] only when you need specific named angles (a name that is not a view is an error listing the valid ones). section=\"top\"|{plane,offset}|{origin,normal} cuts every tile on that plane. Failed tiles are reported in the caption.", 0, 0, ""},
     {"convert_face_to_sketch", "Creates a NEW sketch on one planar face; to trace into an open sketch use project_into_sketch. Get face sids from describe_part, then extrude/cut/revolve the regions.", 0, 0, ""},
     {"dag_abort", "Cancels a gate-paused run (decision=reject); omit run_id to hit this session's latest run. autonomy_default must match dag_run.", 0, 0, ""},
     {"dag_approve", "The continue-button after dag_run returns interrupted — resumes execution to the next gate; autonomy_default must match dag_run.", 600, 0, ""},
@@ -1648,7 +1649,7 @@ static const ToolGuidance kToolGuidance[] = {
     {"import_artifact", "Import an acquired CAD artifact_path (from a done scrape job or fetch_cad_model(import_part=False)); afterwards reverse_engineer(source=doc_id) can recover features.", 0, 0, ""},
     {"import_part", "Paths are project-relative or absolute. Native .step+ reuses the live document or opens it in place with its history. Use copy=True only for an independent scratch copy and save it explicitly to keep it. into=doc_id adds geometry there. Inspect doc_id, import_fidelity, feature_recovery and warnings. resolve_features=False keeps source geometry. Set as_solid=True to sew a mesh where possible. Check for mesh_reference on large scans. Filter bodies by name or ordinal with keep_bodies or exclude_bodies.", 600, 0, ""},
     {"import_scan_mesh", "Bypasses photogrammetry when a scan mesh already exists; scale_mm is millimetres per input unit, not the size of a physical feature.", 0, 0, ""},
-    {"inspect_feature", "Planner close-ups (hero/alt/alt2, a section for internal features) + whole-part context of one feature — only when render_part(target=...)'s grid is ambiguous. A panel that fails to render is listed in the caption; section numbers in it are for the plane the panel shows.", 0, 0, ""},
+    {"inspect_feature", "Planner close-ups (hero/alt/alt2, a section for internal features) + whole-part context of one feature — only when a targeted close-up is ambiguous. A panel that fails to render is listed in the caption; section numbers in it are for the plane the panel shows.", 0, 0, ""},
     {"inspect_model_integrity", "Read-only census of EVERY solid, including disconnected children inside assembly components. Inspect complete, source_failures, pair_failures, isolated_solids and nearest; ok only means the query ran. proximity_mm is a search radius, not approved clearance; a positive gap is not contact. Increase pair_budget_s (maximum60) when exact checks time out, never treat unknown evidence as clean. Geometric islands, overlaps and fixed flags do not establish fastening, mechanical capture or a load path.", 0, 0, ""},
     {"inspect_native_files", "Inventory .step+ metadata without import/open/compile/solve. Pass absolute project-root paths and a NEW .json output_path for large inventories; full results live there, not in the bounded chat summary. document_hash is native canonical FNV, not SHA256. Unsupported dependencies and failures are evidence, not permission to unzip or hand-edit CAD containers.", 0, 0, ""},
     {"inspect_part", "Single close-up = render_part(target=..., view=\"auto\") plus framing knobs (zoom_factor, margin, cutaway); same target and view vocabulary. section=\"top\"|{plane,offset}|{origin,normal} cuts on a plane YOU name (datum planes pass through the world origin; give origin+normal through the feature); it cannot be combined with cutaway.", 0, 0, ""},
@@ -1673,7 +1674,7 @@ static const ToolGuidance kToolGuidance[] = {
     {"list_standard_parts", "Catalog browse for make_standard_part (family keys, sizes, lengths) — standard-before-custom: check here before modeling hardware by hand.", 0, 0, ""},
     {"list_tool_categories", "List the requestable category packs, then unlock with enable_tools(categories=[...]).", 0, 0, ""},
     {"list_world_bodies", "World-placed bboxes per body/component — read right after solve_mates to confirm where everything landed; pair with check_interference for fit.", 0, 0, ""},
-    {"look_around", "Tiled close-ups of ONE target (planner set, or ranked=False for an even orbit) — only when render_part(target=...)'s grid leaves the shape ambiguous. n_views is 1-8; more is an error, not a clamp.", 0, 0, ""},
+    {"look_around", "Tiled close-ups of ONE target (planner set, or ranked=False for an even orbit) — only when a targeted close-up leaves the shape ambiguous. n_views is 1-8; more is an error, not a clamp.", 0, 0, ""},
     {"machining_ref_get", "Fetch one curated record by stable record_id for its full conditions, units and source citation. Lookup facts are advisory; a delegate_tool record points to the canonical calculator/tool instead of duplicating its values.", 0, 0, ""},
     {"machining_ref_index_pdf", "Index a user-owned local PDF into the project-local page FTS store; content is never bundled or uploaded. Set project_root when no project is active; scanned pages without extractable text are reported honestly, not OCR-guessed.", 300, 0, ""},
     {"machining_ref_search", "Search the curated cited machining dataset with optional topic/material/process filters. When a hit returns delegate_tool, call that named canonical tool for the value instead of quoting or copying the reference row.", 0, 0, ""},
@@ -1811,13 +1812,13 @@ static const ToolGuidance kToolGuidance[] = {
     {"render_ascii", "Experimental last resort for no-vision models — prefer describe_part / render_part; only its own p-handle callouts are addressable here, not sids.", 0, 0, ""},
     {"render_board_ascii", "Board mutations already append a compact auto-readback — read that first; use this uncapped full render as the final review before declaring a board done.", 0, 0, ""},
     {"render_document", "Previews a saved artifact (pptx/docx/xlsx/pdf/…); office formats need LibreOffice on PATH else converter_missing — the artifact itself is untouched.", 180, 0, ""},
-    {"render_part", "Check numbers first. Reuse the grid until geometry changes. If a feature is unclear, frame it with target= or cut through it with section=.", 0, 0, ""},
+    {"render_part", "Start with plain iso. Count with view='top', add depth='color' for steps. Use render_part(component_colors=true) for assembly or solid body IDs, section= for interiors, target= for a close-up or view='grid' for four angles. Verify dimensions.", 0, 0, ""},
     {"render_schematic_ascii", "Keep its grid+index output — that is the cell contract apply_ascii_edits(kind='schematic') resolves edits against.", 0, 0, ""},
     {"render_sim_ascii", "Topological, not spatial — the read after ecad_simulate (or pass offline JSON); for cell-addressed sheet edits use render_schematic_ascii.", 0, 0, ""},
     {"render_sketch", "Omit views for the 2D sketch plane with entity IDs and solver status. A rejected solve shows the authored seed. Named camera views show the solid. Use sketch_health for constraints and closure.", 0, 0, ""},
     {"render_sketch_ascii", "add_features batches already append a compact auto-readback — read that first; pair this with sketch_health for the final verify loop.", 0, 0, ""},
     {"render_study_setup", "The fixture/load FIGURE an FEA report needs beside its stress plot: fixtures painted magenta, load faces violet, rest desaturated, plus ONE ARROW PER LOAD ENTRY (tip on that entry's face centroid, along its own force vector, scaled to its magnitude) and the resultant burned into a band at the bottom, so two cases on the same faces are different figures. fixtures/load are EXACTLY run_fea_static's dialect and are resolved by the same gates, so pass the identical arguments and draw this BEFORE the solve — a refusal here is the setup error the solver would have raised. Omit view to let the shot planner pick the camera that shows the most of those faces; save_path also writes the embeddable PNG.", 0, 0, ""},
-    {"render_views", "Planner set of 7 complementary views (or views=[...] for a fixed drawing set) — heavier than render_part's 4-tile grid; only when four views leave a face unseen.", 0, 0, ""},
+    {"render_views", "Planner set of 7 complementary views (or views=[...] for a fixed drawing set) — heavier than render_part(view='grid'); only when four views leave a face unseen.", 0, 0, ""},
     {"replan_request", "Routing dry-run only — reports required approvers, changes nothing; apply with dag_replan once ruled on.", 0, 0, ""},
     {"req_create", "doc_id embeds the brief in the .step+, req_path writes a standalone .req.json; then add needs/requirements with req_update.", 0, 0, ""},
     {"req_report", "markdown (default) is the read-only diff-stable view; format='json' returns the raw aicad.req/1 object for programmatic reads.", 0, 0, ""},

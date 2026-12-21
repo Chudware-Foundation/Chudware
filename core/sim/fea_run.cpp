@@ -2503,6 +2503,7 @@ namespace {
 FacesetFacetGroups compound_faceset_groups(const json& fs,
                                           const std::vector<double>& points) {
     FacesetFacetGroups groups;
+    if (!fs.contains("facesets") && !fs.contains("plane_edges")) return groups;
     const FacesetLookup lookup(points);
     auto append = [&](const json& child) {
         FacesetFacetGroup group;
@@ -2776,6 +2777,53 @@ json validate_mechanical_boundary_conditions(const json& study) {
         study.contains("loads") ? study["loads"] : kAbsent, kContext);
 }
 
+// Only plain Euclidean point selectors share the same exterior-node test.
+// Normals, trims and curved faces all have their own facet ownership rules.
+const json* force_point(const json& load) {
+    if (load["type"] != "force" || !nonzero3(load["vector"])) return nullptr;
+    const auto& fs = load["faces"];
+    if (fs.contains("facesets") || fs.contains("face_normal") ||
+        fs.contains("plane_edges") || fs.contains("surface")) return nullptr;
+    const auto& samples = fs["points"];
+    if (samples.size() == 1) return &samples[0];
+    if (samples.size() == 3 && finite_vec3_json(samples)) return &samples;
+    return nullptr;
+}
+
+struct PointLoadCandidates {
+    std::vector<int> nodes;
+    std::vector<double> coordinates;
+};
+
+std::optional<PointLoadCandidates> point_load_candidates(
+    const json& loads, const std::vector<double>& points,
+    const std::vector<int>& tets, int nodes_per_elem) {
+    constexpr size_t min_batch = 16;
+    if (loads.size() < min_batch || chudware::governor::low_memory_now()) return {};
+    json samples = json::array();
+    double reach = 0.0;
+    for (const auto& load : loads) {
+        if (const auto* point = force_point(load)) {
+            samples.push_back(*point);
+            reach = std::max(reach, load["faces"].value("tol_mm", 1.0));
+        }
+    }
+    if (samples.size() < min_batch) return {};
+
+    // Use the widest tolerance to collect a superset of eligible exterior
+    // nodes in one mesh pass. Each load still applies its own exact distance
+    // test to that subset. No loads or force vectors are combined.
+    const json cloud = {{"points", std::move(samples)}, {"tol_mm", reach}};
+    PointLoadCandidates out;
+    out.nodes = boundary_faceset_membership(cloud, points, tets, nodes_per_elem);
+    out.coordinates.reserve(3 * out.nodes.size());
+    for (int node : out.nodes) {
+        const double* p = &points[3 * size_t(node)];
+        out.coordinates.insert(out.coordinates.end(), p, p + 3);
+    }
+    return out;
+}
+
 // Equilibrium checks the loads that reached the mesh. Even perfect balance
 // cannot detect a missed patch. Keep area and vector resultant separate:
 // opposing facets add area while their pressure forces cancel.
@@ -2819,6 +2867,7 @@ json deposit_mechanical_load_list(
     nodal_forces.assign(static_cast<size_t>(n_dof), 0.0);
     std::size_t loads_seen = 0;
     if (loads.is_array()) {
+        const auto candidates = point_load_candidates(loads, points, tets, nodes_per_elem);
         for (const auto& load : loads) {
             const std::size_t load_ordinal = loads_seen++;
             const json faces = load.contains("faces") ? load["faces"] : json::object();
@@ -2839,9 +2888,17 @@ json deposit_mechanical_load_list(
             if ((type == "force" && !nonzero3(load["vector"])) ||
                 (type == "pressure" && load["magnitude"].get<double>() == 0.0))
                 continue;
-            const auto groups = compound_faceset_groups(faces, points);
-            std::vector<int> node_ids =
-                boundary_faceset_membership(faces, points, tets, nodes_per_elem, groups);
+            FacesetFacetGroups groups;
+            std::vector<int> node_ids;
+            if (candidates && force_point(load)) {
+                node_ids = nodes_in_faceset(candidates->coordinates,
+                                            faceset_sample_local(faces["points"]), tol,
+                                            nullptr, 0.0);
+                for (int& id : node_ids) id = candidates->nodes[id];
+            } else {
+                groups = compound_faceset_groups(faces, points);
+                node_ids = boundary_faceset_membership(faces, points, tets, nodes_per_elem, groups);
+            }
             if (node_ids.empty())
                 return json{{"ok", false},
                             {"error", ctx + ": load faces resolved to 0 mesh nodes "

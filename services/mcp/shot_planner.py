@@ -1265,14 +1265,21 @@ def plan_shots(doc_id: str, *, target=None, roles: Optional[dict] = None, k: int
 # ------------------------------------------------------------------------------ rendering
 def draw_triad(draw, frame: dict, H: int) -> None:
     """World X/Y/Z triad bottom-left, through the render's own camera basis."""
-    ox, oy, L = 26, H - 26, 18
+    ox, oy, L = 30, H - 29, 15
+    labels = []
     for axis, rgb, name in (((1, 0, 0), (220, 80, 80), "X"), ((0, 1, 0), (95, 185, 95), "Y"),
                             ((0, 0, 1), (90, 140, 225), "Z")):
         su = sum(axis[i] * frame["r"][i] for i in range(3))
         sv = sum(axis[i] * frame["u"][i] for i in range(3))
+        length = math.hypot(su, sv)
+        if length < 0.15:
+            continue  # looking along this axis
         ex, ey = ox + su * L, oy - sv * L
         draw.line([(ox, oy), (ex, ey)], fill=rgb, width=2)
-        draw.text((ex + (3 if su >= 0 else -9), ey - 6), name, fill=rgb)
+        x, y = ox + 22 * su / length, oy - 22 * sv / length
+        if all(abs(x - a) > 9 or abs(y - b) > 11 for a, b in labels):
+            labels.append((x, y))
+            draw.text((x, y), name, fill=rgb, font=cc._annot_font(11), anchor="mm")
 
 
 def _letter(j: int) -> str:
@@ -1290,17 +1297,20 @@ def _stamp_tile(png: str, letter: str, frame: Optional[dict]) -> None:
     with PILImage.open(png) as im0:
         im = im0.convert("RGB")
     draw = ImageDraw.Draw(im)
-    font = cc._annot_font(22)
-    draw.rectangle([4, 4, 36, 34], fill=(18, 19, 22), outline=(235, 240, 248))
-    try:
-        bb = draw.textbbox((0, 0), letter, font=font)
-        tw, th = bb[2] - bb[0], bb[3] - bb[1]
-        draw.text((20 - tw / 2 - bb[0], 19 - th / 2 - bb[1]), letter, font=font,
-                  fill=(250, 250, 252))
-    except Exception:  # noqa: BLE001 — bitmap font without textbbox
-        draw.text((14, 12), letter, fill=(250, 250, 252))
-    if frame is not None and frame.get("r") is not None and frame.get("u") is not None:
-        draw_triad(draw, frame, im.size[1])
+    # Check the finished tile too: a crop, section ghost or crosshair may
+    # extend into a reserved corner. Tile order remains explicit in the caption.
+    badge, axes = _reserved_rects(*im.size)
+    bg = tuple((frame or {}).get("background") or (245, 245, 245))
+
+    def clear(rect):
+        colours = im.crop(rect).getcolors(1)
+        return colours and colours[0][1] == bg
+
+    if clear(badge):
+        draw.rectangle([4, 4, 36, 34], fill=(18, 19, 22), outline=(235, 240, 248))
+        draw.text((20, 19), letter, font=cc._annot_font(22), anchor="mm", fill=(250, 250, 252))
+    if frame and frame.get("r") is not None and frame.get("u") is not None and clear(axes):
+        draw_triad(draw, frame, im.height)
     im.save(png, format="PNG")
 
 
@@ -1564,8 +1574,8 @@ def render_shot_grid(doc_id: str, plan: dict, tile: tuple = (TILE_W, TILE_H), *,
     size = bb.get("size") or ()
     parts = [f"SHOT GRID of {what}: {len(records)} planner-chosen perspective view"
              f"{'s' if len(records) != 1 else ''}, tiles {W}x{H} "
-             + (f"lettered {letters[0]}-{letters[-1]} left-to-right, top-to-bottom, each with "
-                "a world X/Y/Z triad bottom-left." if annotate else
+             + (f"{letters[0]}-{letters[-1]} left-to-right, top-to-bottom, with letters and "
+                "a world axis triad where the corners are clear." if annotate else
                 f"{letters[0]}-{letters[-1]} in reading order, unlabelled (annotate=False).")]
     broken = [f"tile {r['letter']}: {'; '.join(r['overlay_problems'])}" for r in records
               if r["overlay_problems"]]

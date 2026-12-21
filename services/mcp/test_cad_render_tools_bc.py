@@ -1,4 +1,4 @@
-"""Persisted simulation/mate boundaries must be visible in the default render grid."""
+"""Persisted simulation/mate boundaries must be visible in the requested render grid."""
 from __future__ import annotations
 
 import uuid
@@ -122,7 +122,7 @@ def test_persisted_fixed_and_loaded_faces_are_covered(block, monkeypatch, target
     monkeypatch.setattr(sp, "plan_shots", plan)
     tools = _Tools()
     render.register_cad_render_tools(tools)
-    tools.tools["render_part"](doc_id=doc, target=top["sid"] if targeted else None)
+    tools.tools["render_part"](doc_id=doc, view="grid", target=top["sid"] if targeted else None)
     bc = {faces.index(fixed), faces.index(loaded)}
     assert set(observed["roles"]["bc"]) == bc
     planned = observed["plan"]
@@ -326,3 +326,86 @@ def test_depth_rejects_unsupported_or_unavailable_data(block, monkeypatch):
     monkeypatch.setattr(cc, "_HLR_TRI_BUDGET", 0)
     with pytest.raises(ValueError, match="depth unavailable.*budget"):
         run(doc_id=doc, depth="gray")
+
+
+def test_render_default_matches_plain_iso_and_section_uses_one_camera(block):
+    from PIL import Image, ImageChops
+
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    doc, _ = block
+    plain, _ = run(doc_id=doc)
+    explicit, _ = run(doc_id=doc, view="iso", annotate=False)
+    with Image.open(plain.path) as a, Image.open(explicit.path) as b:
+        assert a.size == b.size == (512, 400)
+        assert ImageChops.difference(a.convert("RGB"), b.convert("RGB")).getbbox() is None
+    section, caption = run(doc_id=doc, section="front")
+    assert "section" in caption.lower()
+    with Image.open(section.path) as im:
+        assert im.size == (512, 400)
+    with pytest.raises(ValueError, match="assembly"):
+        run(doc_id=doc, component_colors=True)
+    with pytest.raises(ValueError, match="one view"):
+        run(doc_id=doc, view="grid", depth="color")
+
+
+def test_component_view_identifies_visible_instances_without_recoloring_source(block, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from services.mcp.server import mcp
+
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+
+    def call(name, /, **args):
+        return json.loads(mcp._tool_manager._tools[name].fn(**args))
+
+    path = str(tmp_path / "block.step+")
+    assert call("save_part", doc_id=block[0], path=path)["ok"]
+    doc = call("new_assembly", name="pair", fresh=True)["doc_id"]
+    try:
+        for x in (-55, 55):
+            assert call("asm_add_component", doc_id=doc, path=path, at=[x, 0, 0], fixed=True)["ok"]
+        run = mcp._tool_manager._tools["render_part"].fn
+        before = Path(run(doc_id=doc)[0].path).read_bytes()
+        image, text = run(doc_id=doc, component_colors=True, save_path="components.png")
+        assert "slate = k1" in text and "amber = k2" in text
+        assert "flat faces are tinted" not in text
+        assert before != Path(image.path).read_bytes() == (tmp_path / "components.png").read_bytes()
+        assert Path(run(doc_id=doc)[0].path).read_bytes() == before
+        with pytest.raises(ValueError, match="one exterior"):
+            run(doc_id=doc, view="grid", component_colors=True)
+        monkeypatch.setattr(cc, "_HLR_TRI_BUDGET", 0)
+        with pytest.raises(ValueError, match="component colors unavailable.*budget"):
+            run(doc_id=doc, component_colors=True)
+    finally:
+        cc.cb.call("doc_close", {"doc_id": doc})
+
+
+def test_component_colors_on_multibody_step_use_current_query_ids(block, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from services.mcp.server import mcp
+
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    cb = cc.cb
+    cb.call("doc_apply_ops", {"doc_id": block[0], "ops": [
+        cb.feat("transform", "Copy", {"translate": [100, 0, 0], "copy": True})]})
+    path = str(tmp_path / "pair.step")
+    cb.call("doc_export_step", {"doc_id": block[0], "path": path})
+    tools = mcp._tool_manager._tools
+    part = json.loads(tools["import_part"].fn(path=path, resolve_features=False))["doc_id"]
+    try:
+        run = tools["render_part"].fn
+        before = Path(run(doc_id=part)[0].path).read_bytes()
+        image, text = run(doc_id=part, component_colors=True, annotate=False)
+        assert "slate = body_id=1" in text and "amber = body_id=2" in text
+        assert "instances" not in text and "describe_assembly" not in text
+        assert Path(image.path).read_bytes() != before
+        assert Path(run(doc_id=part)[0].path).read_bytes() == before
+        second = json.loads(tools["query_geometry"].fn(
+            doc_id=part, query={"of": "face", "body_id": 2}))
+        assert len(second["matches"]) == 6
+        assert min(m["centroid"][0] for m in second["matches"]) > 0
+    finally:
+        cb.call("doc_close", {"doc_id": part})

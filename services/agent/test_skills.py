@@ -813,4 +813,5 @@ def test_review_guide_is_for_the_live_agent():
     review = cad_guide_text("review")
     assert review == cad_guide_text("render_part") == cad_guide_text("depth")
     assert 'depth="color"' in review and "measure_between" in review
+    assert all(word in review for word in ("plain isometric", "component_colors=True", 'view="grid"'))
     assert "NO tools" not in review and "CHEAP EARLY EXIT" not in review

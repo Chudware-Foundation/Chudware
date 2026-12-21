@@ -497,7 +497,7 @@ def test_annotate_false_grid_has_no_letters_triads_or_planner_sections(monkeypat
     real_plan = sp.plan_shots
     monkeypatch.setattr(sp, "plan_shots",
                         lambda *a, **k: planned.append(k.get("sections")) or real_plan(*a, **k))
-    img, caption = _tool("render_part")(doc_id="doc-box", annotate=False)
+    img, caption = _tool("render_part")(doc_id="doc-box", view="grid", annotate=False)
     assert planned == [False]
     assert not any(p.get("section") for m, p in calls if m == "doc_render_view")
     from PIL import Image as PILImage
@@ -507,10 +507,20 @@ def test_annotate_false_grid_has_no_letters_triads_or_planner_sections(monkeypat
     assert "unlabelled (annotate=False)" in caption and "triad" not in caption
 
 
-def test_the_default_render_is_one_lettered_grid_listing_the_faces_no_tile_sees(monkeypatch):
+def test_default_is_one_plain_iso_without_planner_or_overlays(monkeypatch):
+    calls = _install(monkeypatch, _box(), _BOX_BB)
+    monkeypatch.setattr(ct_render, "_annotate_render", lambda *a, **k: pytest.fail("overlay"))
+    _tool("render_part")(doc_id="doc-box")
+    renders = [p for m, p in calls if m == "doc_render_view"]
+    assert len(renders) == 1
+    assert renders[0]["view"]["name"] == "ISO" and renders[0]["annotate"] is False
+    assert not any(m == "doc_view_metrics" for m, _ in calls)
+
+
+def test_explicit_grid_lists_the_faces_no_tile_sees(monkeypatch):
     hidden = _face("Fhidden", "top", (0, 0, 5), (0, 0, 1), 50, _hidden=True)
     calls = _install(monkeypatch, _box(hidden), _BOX_BB)
-    img, caption = _tool("render_part")(doc_id="doc-box")
+    img, caption = _tool("render_part")(doc_id="doc-box", view="grid")
     renders = [p for m, p in calls if m == "doc_render_view"]
     assert len(renders) == 4
     # Every tile is an exact planner camera at the tile size.
@@ -720,13 +730,13 @@ def test_sid_chip_keepout_includes_its_bottom_and_right_outline_pixels():
     font = cc._annot_font(12)
     draw = ImageDraw.Draw(Image.new("RGB", (W, H)))
     first = cc._place_label(draw, font, (180, 150), "Fedge", cc._EMPHASIS_GLOW,
-                            W, H, [], strict=True)
+                            W, H, [])
     x0, y0, x1, y1 = first
     forbidden = np.zeros((H, W), dtype=bool)
     forbidden[y1, x0:x1 + 1] = True
     forbidden[y0:y1 + 1, x1] = True
     placed = cc._place_label(draw, font, (180, 150), "Fedge", cc._EMPHASIS_GLOW,
-                             W, H, [], strict=True, forbidden=forbidden)
+                             W, H, [], forbidden=forbidden)
     assert placed is not None
     x0, y0, x1, y1 = placed
     assert not forbidden[y0:y1 + 1, x0:x1 + 1].any()
@@ -767,7 +777,7 @@ def test_sid_chips_that_cannot_fit_inside_the_tile_are_omitted():
     before = image.tobytes()
     taken = []
     placed = cc._place_label(ImageDraw.Draw(image), cc._annot_font(12), (16, 12),
-                             "F123456789", cc._EMPHASIS_GLOW, 32, 24, taken, strict=True)
+                             "F123456789", cc._EMPHASIS_GLOW, 32, 24, taken)
     assert placed is None and taken == []
     assert image.tobytes() == before
 
@@ -786,3 +796,106 @@ def test_sid_tag_on_tile_boundary_keeps_its_face_winning_anchor():
     assert [tag["sid"] for tag in tags] == ["Frim"]
     ax, ay = tags[0]["anchor"]
     assert winners[ay, ax] == 0
+
+
+@pytest.mark.skipif(not ct.cb.available(), reason="engine library not staged")
+def test_native_and_feature_pointers_share_clearance_on_a_drilled_plate(monkeypatch, tmp_path):
+    from PIL import Image, ImageDraw
+    from services.mcp import cad_common as cc
+
+    cb = ct.cb
+    d = cb.call("doc_new", {"name": "DrilledPlate", "resume_if_open": False})["doc_id"]
+    try:
+        cb.call("doc_apply_ops", {"doc_id": d, "ops": [
+            cb.feat("box", "Plate", {"length": cb.dim(60), "width": cb.dim(40),
+                                     "height": cb.dim(10)}),
+            cb.feat("hole", "Bore", {"style": "simple", "end": "through_all",
+                                     "diameter": cb.dim(12)},
+                    {"face": {"of": "face", "side": "top"}})]})
+        direction = (1, 1, .8)
+        png, frame, _ = cc._render_view_png(d, direction, str(tmp_path / "plate.png"))
+        _, faces, _ = cc._mesh_depth_buffer(cc._doc_mesh(d), frame)
+        rects = list(frame["annotation_rects"])
+        leaders = list(frame["annotation_leaders"])
+        assert len(leaders) == 3
+        # The centroid of the top face lies inside the hole.
+        top = cc._doc_topo_maps(d)["face"]
+        x, y = leaders[0][:2]
+        assert faces[y, x] >= 0 and top[faces[y, x]]["side"] == "top"
+
+        route = cc._label_route
+
+        def record(anchor, *args):
+            result = route(anchor, *args)
+            if result:
+                rect, end = result
+                rects.append(rect)
+                leaders.append((*anchor, *end))
+            return result
+
+        monkeypatch.setattr(cc, "_label_route", record)
+        _, info = cc._annotate_render(png, d, direction, frame=frame,
+                                      out_png=str(tmp_path / "annotated.png"))
+        assert info["available"] and "f1 Plate" in info["callouts"], info
+        ink = Image.new("L", (frame["W"], frame["H"]))
+        for line in leaders:
+            stroke = Image.new("L", ink.size)
+            ImageDraw.Draw(stroke).line(line, fill=255, width=3)
+            assert not (np.asarray(ink) & np.asarray(stroke)).any()
+            ink.paste(stroke, mask=stroke)
+        for x0, y0, x1, y1 in rects:
+            assert (faces[y0:y1+1, x0:x1+1] < 0).all()
+            assert not np.asarray(ink)[y0:y1+1, x0:x1+1].any()
+            ImageDraw.Draw(ink).rectangle((x0, y0, x1, y1), fill=255)
+    finally:
+        cb.call("doc_close", {"doc_id": d})
+
+
+def test_distant_labels_cannot_route_through_text_or_an_earlier_line():
+    from services.mcp import cad_common as cc
+
+    # The only space for text is beyond an existing annotation. The former
+    # whole-frame fallback checked just the destination rectangle.
+    forbidden = np.ones((240, 512), dtype=bool)
+    forbidden[90:150, 410:490] = False
+    for lines, rects in (([], [(200, 70, 260, 170)]), ([(230, 30, 230, 210)], [])):
+        blocked = cc._blocked_pixels(cc._occupied_pixels(512, 240, lines), rects)
+        assert cc._label_route((100, 120), 60, 18, forbidden, blocked, None) is None
+    forbidden[10:50, 400:500] = False
+    route = cc._label_route((100, 120), 60, 18, forbidden,
+                            cc._blocked_pixels(cc._occupied_pixels(512, 240),
+                                               [(200, 100, 260, 140)]), None)
+    assert route and route[0][1] < 50
+
+
+def test_short_detour_spares_a_small_neighbouring_face():
+    from services.mcp import cad_common as cc
+
+    faces = np.zeros((240, 320), dtype=np.int32)
+    faces[:40] = -1
+    faces[68:86, 150:170] = 1
+    mask = cc._label_keepout(FI=faces)
+    _, (x, y) = cc._label_route((160, 120), 52, 18, mask, np.zeros_like(mask), faces)
+    assert y < 40
+    for row in range(68, 86):
+        assert faces[row, round(160 + (x - 160) * (row - 120) / (y - 120))] == 0
+
+
+def test_full_crop_keeps_corner_text_and_caption_off_geometry(tmp_path):
+    from PIL import Image, ImageDraw
+    from services.mcp import cad_common as cc
+
+    path = tmp_path / "crop.png"
+    im = Image.new("RGB", (320, 200), (80, 120, 140))
+    im.save(path)
+    frame = {"r": [1, 0, 0], "u": [0, 1, 0], "scale": 5, "background": [245] * 3}
+    keepout = cc._label_keepout(im, background=frame["background"])
+    plate = cc._scale_bar_layout(ImageDraw.Draw(im), cc._annot_font(12), frame,
+                                 (40, 20, 10), *im.size)
+    assert cc._place_scale_bar(plate, keepout, cc._occupied_pixels(*im.size), []) is None
+    sp._stamp_tile(path, "A", frame)
+    ct_render._draw_closeup_chip(path, frame, "Bore", {"size": [8, 8, 10]},
+                                 {"vertical_fov_deg": 30, "distance": 45}, None)
+    with Image.open(path) as out:
+        assert out.height > im.height
+        assert out.crop((0, 0, *im.size)).tobytes() == im.tobytes()

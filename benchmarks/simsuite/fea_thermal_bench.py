@@ -11,11 +11,15 @@ the seam behind cad_tools.run_fea_thermal's transient branch):
                             Fourier series Σ 4T0/(nπ)·sin(nπx/L)·exp(-n²π²Fo)
   transient_lumped_cooling  cube, films all faces, Bi<<0.1 → θ/θ0=exp(-t/τ),
                             τ=ρcpV/(hA) (lumped capacitance, Incropera §5.1)
+  transient_scheduled_energy  insulated box, pulsed face, one step per period
+                            → stored energy = flux × area × total on-time
   transient_oracle_parity   duty-scheduled flux, engine vs the Python oracle
                             (services/sim/fea_thermal_transient.py) on the
                             SAME mesh/steps — differential, ref = oracle value
-  steady_ccx_bar            CalculiX *HEAT TRANSFER STEADY STATE box bar (the
-                            run_fea_thermal steady backend) → mid-plane mean
+  steady_ccx_bar            prescribed hot/cold ends, mid-plane rise → Fourier
+                            conduction and independent CalculiX hexahedral solve
+  steady_ccx_flux_slab      prescribed flux and cold end, heated-face rise
+                            → qL/k and independent CalculiX hexahedral solve
   transient_realmesh_cool   (full mode only) doc box → STEP → Polyhedral-FEA mesh →
                             lumped cooling on the real mesh path. target_size_mm=5 keeps
                             element size above the 1.5 mm face-point tolerance; finer
@@ -29,8 +33,10 @@ Meshes are tiny (<4k nodes); no resguard gating needed beyond install().
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
+import re
 import sys
 import tempfile
 import time
@@ -53,6 +59,9 @@ def _case(case: str, **kw) -> dict:
 
 def _finish(c: dict, t0: float, metric: float, ref, tol: float, detail: str = "") -> dict:
     c["total_s"] = time.time() - t0
+    if not math.isfinite(metric) or (ref is not None and not math.isfinite(ref)):
+        c.update(status="fail", detail="non-finite thermal result or reference")
+        return c
     c["metric"] = float(metric)
     if ref is not None:
         c["ref"] = float(ref)
@@ -79,6 +88,107 @@ def _inline_study(pts, tets, material, fixtures, loads, transient=None) -> dict:
     if transient is not None:
         st["transient"] = transient
     return st
+
+
+def _steady_ccx(cb, engine_skip: str, quick: bool, *, flux: bool) -> dict:
+    """Check both solvers against Fourier's law and against each other."""
+    import numpy as np
+    from services.mcp import fea_advanced as fa
+    from services.sim.fea_thermal_transient import box_mesh
+
+    t0 = time.time()
+    c = _case("steady_ccx_flux_slab" if flux else "steady_ccx_bar")
+    if cb is None:
+        return dict(c, status="skip", detail=engine_skip)
+    ccx_path = fa.ccx_path()
+    if ccx_path is None:
+        return dict(c, status="skip", detail="ccx (CalculiX) not on PATH/CHUDWARE_CCX")
+
+    try:
+        with open(ccx_path, "rb") as exe:
+            c["ccx_sha256"] = hashlib.file_digest(exe, "sha256").hexdigest()
+        # The native solver receives millimetre geometry and SI properties.
+        # The external deck uses metres throughout with a different hex mesh.
+        if flux:
+            length, width, height, k, cold = 30.0, 10.0, 5.0, 8.0, 20.0
+            q = 12000.0  # W/m² into x=0
+            rise = q * (length * 1e-3) / k
+        else:
+            length, width, height, k, cold = 200.0, 20.0, 20.0, 50.0, 0.0
+            hot = 100.0
+            rise = hot - cold
+        pts, tets, x0, xL = box_mesh(length, width, height, 12 if quick else 32, 3, 2)
+        fixtures = [dict(_faceset(pts, xL), temp_c=cold)]
+        loads = []
+        if flux:
+            loads.append({"faces": _faceset(pts, x0), "type": "flux", "magnitude": q})
+        else:
+            fixtures.append(dict(_faceset(pts, x0), temp_c=hot))
+        study = _inline_study(pts, tets, {"k_w_mk": k}, fixtures, loads)
+
+        nx, ny, nz = (8 if quick else 40), 2, 2
+        nodes, elems, nnx, nny, nnz = fa._hex_box_nodes_elems(
+            length / 1000, width / 1000, height / 1000, nx, ny, nz)
+        nid = fa._nid_fn(nnx, nny)
+
+        def plane(i):
+            return [nid(i, j, z) for z in range(nnz) for j in range(nny)]
+
+        probe = plane(0 if flux else nx // 2)
+        deck = nodes + elems + [
+            "*NSET, NSET=NCOLD", *fa._set_lines(plane(nx)),
+            "*NSET, NSET=NPROBE", *fa._set_lines(probe),
+            "*NSET, NSET=NLEFT", *fa._set_lines(plane(0)),
+            "*MATERIAL, NAME=MAT", "*CONDUCTIVITY", str(k),
+            "*SOLID SECTION, ELSET=EALL, MATERIAL=MAT",
+            "*STEP", "*HEAT TRANSFER, STEADY STATE", "*BOUNDARY",
+            f"NCOLD, 11, 11, {cold}",
+        ]
+        if flux:
+            # x is the fast index. S6 is x=0 on each row's first C3D8
+            # (CalculiX 2.24 manual, *DFLUX, www.dhondt.de/ccx_2.24.pdf).
+            deck += ["*DFLUX", *[f"{1 + i * nx}, S6, {q}" for i in range(ny * nz)]]
+        else:
+            deck.append(f"NLEFT, 11, 11, {hot}")
+        deck += ["*NODE PRINT, NSET=NPROBE", "NT", "*END STEP"]
+        c["setup_s"] = time.time() - t0
+        ts = time.time()
+        native = cb.call("sim_run_thermal", {"study": study})
+        if not native.get("ok"):
+            raise ValueError(native.get("error") or "native thermal solve failed")
+        c["engine_build_id"] = native.get("provenance", {}).get("engine_build_id", "unknown")
+        ccx = fa.run_ccx("\n".join(deck) + "\n", job=c["case"], timeout=240.0)
+        c["solve_s"] = time.time() - ts
+        version = re.search(r"CalculiX Version ([^,\s]+)", ccx.get("stdout", ""))
+        if version:
+            c["ccx_version"] = version.group(1)
+        if not ccx.get("ok") or not ccx.get("dat_path"):
+            raise ValueError(ccx.get("error") or ccx.get("stderr") or "missing CalculiX results")
+        # Check the nine printed values separately so transverse errors cannot
+        # cancel in the probe mean. The deck prints only this single plane.
+        probe_c = [fa.parse_dat_nodal(ccx["dat_path"], "NT", [n]) for n in probe]
+        if any(value is None or not math.isfinite(value) for value in probe_c):
+            raise ValueError("incomplete or non-finite CalculiX temperature output")
+        field = np.asarray(native["temperature"], dtype=float)
+        if field.shape != (len(pts),) or not np.isfinite(field).all():
+            raise ValueError("incomplete or non-finite native temperature field")
+        expected = rise if flux else rise / 2
+        measured = float(np.mean(field[x0 if flux else _plane(pts, 0, length / 2)])) - cold
+        reference = math.fsum(probe_c) / len(probe_c) - cold
+        # No heat generation and insulated sides give a linear field.
+        # Independently bound each error so a shared bias cannot pass.
+        exact = cold + rise * (1.0 - pts[:, 0] / length)
+        error = max(float(np.max(np.abs(field - exact))),
+                    max(abs(value - cold - expected) for value in probe_c))
+        c["analytic_rise_k"] = expected
+        c["max_abs_error_k"] = error
+        _finish(c, t0, measured, reference, 1e-6,
+                f"K rise, native tet4 vs CalculiX C3D8, analytic {expected:g} K")
+        if error > 1e-5:
+            c.update(status="fail", detail=f"error against Fourier profile {error:.6g} K > 1e-5 K")
+    except Exception as exc:
+        c.update(status="fail", detail=str(exc)[:300], total_s=time.time() - t0)
+    return c
 
 
 def run(quick: bool = False) -> list:
@@ -216,6 +326,29 @@ def run(quick: bool = False) -> list:
             _finish(c, t0, got, ref, 0.02, "degC")
         cases.append(c)
 
+        # An endpoint sample sees full power at every step. Only a quarter
+        # of each second is on. Check the energy actually stored in the mesh.
+        t0 = time.time()
+        pts, tets, x0, _ = box_mesh(30.0, 10.0, 10.0, 6, 2, 2)
+        c = _case("transient_scheduled_energy", setup_s=time.time() - t0)
+        ts = time.time()
+        res = cb.call("sim_run_thermal", {"study": _inline_study(
+            pts, tets, {"k_w_mk": 50.0, "cp_j_kgk": 500.0, "density_g_cm3": 8.0}, [],
+            [{"faces": _faceset(pts, x0), "type": "flux", "magnitude": 1e4,
+              "schedule": {"duty": 0.25, "period_s": 1.0}}],
+            transient={"t_end_s": 4.0, "dt_s": 1.0, "t_init_c": 20.0})})
+        c["solve_s"] = time.time() - ts
+        if not res.get("ok"):
+            c.update(status="fail", detail=res.get("error", ""), total_s=time.time() - t0)
+        else:
+            # All Kuhn tets have equal volume. Their mean nodal temperature
+            # is the exact spatial average of the linear shape functions.
+            field = np.asarray(res["frames"][-1]["temperature"])
+            stored = 8000.0 * 500.0 * (0.030 * 0.010 * 0.010) * np.mean(field[tets] - 20.0)
+            expected = 1e4 * (0.010 * 0.010) * (0.25 * 4.0)
+            _finish(c, t0, stored, expected, 1e-9, "J (adiabatic energy gain)")
+        cases.append(c)
+
         # 5. duty-schedule differential parity vs the Python oracle --------------
         t0 = time.time()
         L, Tc, q_mm2, duty = 30.0, 40.0, 0.01, 0.5
@@ -319,7 +452,7 @@ def run(quick: bool = False) -> list:
     if cb is None:
         for name in ("steady_slab_mid_temp", "steady_fin_tip_temp",
                      "transient_slab_quench", "transient_lumped_cooling",
-                     "transient_oracle_parity"):
+                     "transient_scheduled_energy", "transient_oracle_parity"):
             cases.append(_case(name, status="skip", detail=engine_skip))
         if not quick:
             cases.append(_case("transient_realmesh_cool", status="skip",
@@ -327,33 +460,8 @@ def run(quick: bool = False) -> list:
     else:
         engine_cases()
 
-    # 6. CalculiX steady bar ----------------------------------------------------
-    t0 = time.time()
-    c = _case("steady_ccx_bar")
-    try:
-        from services.mcp import fea_advanced as fa
-        if fa.ccx_path() is None:
-            c.update(status="skip", detail="ccx (CalculiX) not on PATH/CHUDWARE_CCX",
-                     total_s=time.time() - t0)
-        else:
-            nx = 8 if quick else 40
-            gen = fa.build_thermal_bar_inp(200.0, 20.0, 20.0, 50.0, 100.0, 0.0, nx=nx)
-            c["setup_s"] = time.time() - t0
-            ts = time.time()
-            run_r = fa.run_ccx(gen["inp"], job="simsuite_thermal", timeout=240.0)
-            c["solve_s"] = time.time() - ts
-            if run_r.get("skipped") or not run_r.get("ok") or not run_r.get("dat_path"):
-                c.update(status="fail" if not run_r.get("skipped") else "skip",
-                         detail=(run_r.get("stderr", "") or str(run_r))[-300:],
-                         total_s=time.time() - t0)
-            else:
-                mid = fa.parse_dat_nodal(run_r["dat_path"], "NT", gen["mid_nodes"],
-                                         component=1)
-                # 1-D linear conduction ⇒ mid-plane = (Th+Tc)/2 = 50
-                _finish(c, t0, float(mid), gen["expected_mid_T"], 1e-3, "degC")
-    except Exception as exc:  # noqa: BLE001
-        c.update(status="fail", detail=str(exc)[:300], total_s=time.time() - t0)
-    cases.append(c)
+    cases.append(_steady_ccx(cb, engine_skip, quick, flux=False))
+    cases.append(_steady_ccx(cb, engine_skip, quick, flux=True))
 
     return cases
 

@@ -19,5 +19,5 @@
     "chudware_nx.js",
     "SLDPRT_ARTIFACT.lock"
   ],
-  "modifications": "src/parasolid/xt.js: base layouts for node types 90 FEATURE, 91 MEMBER_OF_FEATURE, 96 SHORT_VALUES, 97 BOX_VALUES and 99 FIELD_NAMES (Parasolid XT Format Reference), which Siemens NX transmits carry. Every other upstream file is byte-identical to the pinned commit"
+  "modifications": "src/parasolid/xt.js: base layouts for node types 90 FEATURE, 91 MEMBER_OF_FEATURE, 96 SHORT_VALUES, 97 BOX_VALUES and 99 FIELD_NAMES (Parasolid XT Format Reference), which Siemens NX transmits carry. src/geom/eval.js: reuse the lower-degree B-spline basis for derivatives and accumulate coordinates without temporary vectors. Every other upstream file is byte-identical to the pinned commit"
 }

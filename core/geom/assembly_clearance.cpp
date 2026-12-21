@@ -3,16 +3,22 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAbs_SurfaceType.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopTools_MapOfOrientedShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Ax2.hxx>
@@ -93,11 +99,65 @@ TopoDS_Shape fuse(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     if (!BRepCheck_Analyzer(op.Shape()).IsValid()) throw std::runtime_error("sweep_fuse_invalid");
     return op.Shape();
 }
-double overlap(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-    BRepAlgoAPI_Common op(a, b);
-    if (!op.IsDone() || op.Shape().IsNull()) throw std::runtime_error("common_failed");
-    return volume(op.Shape());
+struct PartChecks {
+    TopTools_MapOfOrientedShape seen, bounded;
+};
+// Use analytic, tolerance-expanded bounds. A box around the faces of an
+// inverted solid does not bound its material, which includes infinity.
+// When the proof fails, keep the original Boolean and its failure reporting.
+Bnd_Box material_bounds(const TopoDS_Shape& shape, PartChecks* parts = nullptr) {
+    Bnd_Box fallback;
+    fallback.SetWhole();
+    if (shape.IsNull()) return fallback;
+    try {
+        // Rigid instances share validity and inside/outside orientation, but
+        // every placement needs its own world-space box.
+        const auto& tr = shape.Location().Transformation();
+        const auto key = tr.ScaleFactor() == 1.0 && !tr.IsNegative()
+            ? shape.Located(TopLoc_Location()) : shape;
+        // A full validity check can cost more than one Common. Defer it
+        // until a second probe or a second instance can amortize that cost.
+        if (parts && parts->seen.Add(key)) return {};
+        if (!parts || !parts->bounded.Contains(key)) {
+            if (!BRepCheck_Analyzer(shape).IsValid()) return fallback;
+            for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) {
+                BRepClass3d_SolidClassifier classifier(it.Current());
+                classifier.PerformInfinitePoint(Precision::Confusion());
+                if (classifier.State() != TopAbs_OUT) return fallback;
+            }
+            if (parts) parts->bounded.Add(key);
+        }
+        Bnd_Box box;
+        BRepBndLib::Add(shape, box, Standard_False);
+        if (box.IsVoid() || box.IsOpen() || !std::isfinite(box.SquareExtent())) return fallback;
+        return box;
+    } catch (const Standard_Failure&) { return fallback; }
+      catch (const std::exception&) { return fallback; }
 }
+// Per report only. Resolve bounds on first use so ignored members and members
+// after a first blocker never trigger kernel work.
+struct OverlapChecks {
+    explicit OverlapChecks(const std::vector<Member>& input) : members(input), boxes(input.size()) {}
+    const std::vector<Member>& members;
+    std::vector<Bnd_Box> boxes;
+    PartChecks parts;
+
+    double overlap(const TopoDS_Shape& tool, Bnd_Box& bounds, std::size_t i) {
+        const auto& shape = members[i].shape;
+        Bnd_Box& box = boxes[i];
+        if (box.IsVoid()) {
+            if (!has_solid(shape)) throw std::runtime_error("missing_solid");
+            box = material_bounds(shape, &parts);
+        }
+        if (!box.IsVoid() && !box.IsWhole()) {
+            if (bounds.IsVoid()) bounds = material_bounds(tool);
+            if (bounds.IsOut(box)) return 0;
+        }
+        BRepAlgoAPI_Common op(tool, shape);
+        if (!op.IsDone() || op.Shape().IsNull()) throw std::runtime_error("common_failed");
+        return volume(op.Shape());
+    }
+};
 // The exact sweep is the original solid union every boundary-face prism.
 // Only planar faces exactly parallel to the displacement have zero swept
 // volume; curved faces must not be filtered using sampled normals.
@@ -161,6 +221,7 @@ json removal_report(const std::vector<Member>& members, const json& params) {
     const double limit = threshold(params);
     require(!params.contains("stop_at_first_hit") || params["stop_at_first_hit"].is_boolean(), "stop_at_first_hit must be boolean");
     const bool stop = params.value("stop_at_first_hit", true);
+    OverlapChecks checks(members);
     json results = json::array();
     bool complete = true;
     for (const auto& q : params["queries"]) {
@@ -176,11 +237,12 @@ json removal_report(const std::vector<Member>& members, const json& params) {
             try { swept = sweep(moving.shape, gp_Vec(dir) * distance); }
             catch (const Standard_Failure& e) { row["failed"].push_back({{"component", moving.id}, {"reason", error_message(e)}}); }
             catch (const std::exception& e) { row["failed"].push_back({{"component", moving.id}, {"reason", e.what()}}); }
-            if (!swept.IsNull()) for (const auto& other : members) {
+            Bnd_Box bounds;
+            if (!swept.IsNull()) for (std::size_t i = 0; i < members.size(); ++i) {
+                const auto& other = members[i];
                 if (other.id == moving.id || ignore.count(other.id)) continue;
                 try {
-                    if (!has_solid(other.shape)) throw std::runtime_error("missing_solid");
-                    const double v = overlap(swept, other.shape);
+                    const double v = checks.overlap(swept, bounds, i);
                     if (v > limit) {
                         row["blockers"].push_back({{"component", other.id}, {"name", other.name}, {"overlap_mm3", v}});
                         if (stop) { row["stopped_at_first_hit"] = true; break; }
@@ -208,6 +270,7 @@ json envelope_report(const std::vector<Member>& members, const json& params) {
     require(params.contains("solids") && params["solids"].is_array() && !params["solids"].empty() && params["solids"].size() <= 64, "solids must contain 1 to 64 envelopes");
     const auto ignore = ignored(params, members);
     const double limit = threshold(params);
+    OverlapChecks checks(members);
     json results = json::array();
     bool complete = true;
     std::size_t index = 0;
@@ -219,11 +282,12 @@ json envelope_report(const std::vector<Member>& members, const json& params) {
         try { envelope = make_envelope(spec); }
         catch (const Standard_Failure& e) { row["failed"].push_back({{"reason", error_message(e)}}); }
         if (envelope.IsNull() && row["failed"].empty()) row["failed"].push_back({{"reason", "envelope_construction_failed"}});
-        if (!envelope.IsNull()) for (const auto& member : members) {
+        Bnd_Box bounds;
+        if (!envelope.IsNull()) for (std::size_t i = 0; i < members.size(); ++i) {
+            const auto& member = members[i];
             if (ignore.count(member.id)) continue;
             try {
-                if (!has_solid(member.shape)) throw std::runtime_error("missing_solid");
-                const double v = overlap(envelope, member.shape);
+                const double v = checks.overlap(envelope, bounds, i);
                 if (v > limit) row["hits"].push_back({{"component", member.id}, {"name", member.name}, {"overlap_mm3", v}});
             } catch (const Standard_Failure& e) { row["failed"].push_back({{"component", member.id}, {"reason", error_message(e)}}); }
               catch (const std::exception& e) { row["failed"].push_back({{"component", member.id}, {"reason", e.what()}}); }

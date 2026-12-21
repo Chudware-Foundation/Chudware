@@ -6124,7 +6124,7 @@ def _tile_pngs_grid(png_paths: list, out_png: str, labels: Optional[list] = None
         raise ValueError("no tiles to compose")
     imgs = [PILImage.open(p).convert("RGB") for p in png_paths]
     try:
-        tw, th = imgs[0].size
+        tw, th = max(im.width for im in imgs), max(im.height for im in imgs)
         cols = max(int(cols), 1)
         rows = (len(imgs) + cols - 1) // cols
         gap = 4
@@ -6144,7 +6144,7 @@ def _tile_pngs_grid(png_paths: list, out_png: str, labels: Optional[list] = None
                 draw.rectangle([x, y, x + tw - 1, y + band - 1], fill=(18, 19, 22))
                 draw.text((x + 7, y + 4), str(labels[i]).upper(), font=font,
                           fill=(235, 240, 248))
-            sheet.paste(im.resize((tw, th)), (x, y + band))
+            sheet.paste(im, (x + (tw - im.width) // 2, y + band))
         sheet.save(out_png, format="PNG")
         return out_png
     finally:
@@ -6308,7 +6308,8 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
     Returns {"pos": (N,3) float64, "idx": (M,3) int32, "tri_face": (M,) int32 (index into
     "faces", -1 for raw-mesh triangles), "faces": [{body, face_id, first_tri, tri_count,
     surf_type}] with GLOBAL triangle indices, "edges": [{body, edge_id, pts (K,3)}],
-    "last_body": int, "body_components": {body_id: assembly_component}}.
+    "last_body": int, "body_components": {body_id: assembly_component},
+    "solid_body_ids": IDs for an all-solid multibody part, otherwise empty}.
     `face_id`/`edge_id` are the OCCT topo ids, which are exactly the
     1-based doc_query enumeration index on that body (the same join doc_tree.owner_map and
     _feature_owned_matches use), so a sid or a feature id maps straight onto mesh geometry.
@@ -6377,11 +6378,20 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
     tri_face = np.full(idx.shape[0], -1, dtype=np.int32)
     for fi, fr in enumerate(faces):
         tri_face[fr["first_tri"]:fr["first_tri"] + fr["tri_count"]] = fi
+    metadata = (rb.get("tess") or {}).get("bodies") or []
+    # A STEP import can be a single feature with several separately addressable
+    # bodies. Only trust IDs shared by the display metadata and this tessellation.
+    components = {int(b["body_id"]): b["component"] for b in metadata if b.get("component")}
+    solid_ids = set()
+    if not components and len(metadata) == len(bodies) > 1:
+        solid_ids = {b.get("body_id") for b in metadata if b.get("kind") == "solid"}
+        if (len(solid_ids) != len(bodies) or None in solid_ids or 0 in solid_ids
+                or solid_ids != {b.get("body_id") for b in bodies}):
+            solid_ids.clear()
     mesh = {"pos": pos, "idx": idx, "tri_face": tri_face, "faces": faces,
             "edges": edges, "last_body": last_body,
-            "body_components": {int(b["body_id"]): b["component"]
-                                for b in (rb.get("tess") or {}).get("bodies") or []
-                                if b.get("component")}}
+            "solid_body_ids": solid_ids,
+            "body_components": components}
     _MESH_CACHE.clear()  # one doc's mesh at a time — these arrays are the big allocation
     _MESH_CACHE[doc_id] = (handle, mesh)
     return mesh
@@ -6592,6 +6602,10 @@ def _render_view_png(doc_id: str, view_dir, out_png: str, *,
     if not r.get("ok") or not os.path.exists(out_png):
         raise ValueError(f"Render failed: {render_failure_reason(doc_id, r)}")
     frame = _frame_from_rpc(r)
+    if frame is not None:
+        for key in ("annotation_rects", "annotation_leaders"):
+            frame[key] = r["frame"].get(key, [])
+        frame["background"] = bg or [245, 245, 245]
     if frame is not None and plane is not None:
         frame["section"] = plane
     return out_png, frame, r
@@ -6956,17 +6970,6 @@ def _visible_runs(pts, frame: dict, Zref, eps: float, *, hidden: bool = False) -
             if e - s > 1]
 
 
-def _mask_anchor(mask) -> Optional[tuple]:
-    """A pixel INSIDE `mask` closest to its centroid — where a leader line should land."""
-    import numpy as np  # noqa: PLC0415
-    ys, xs = np.nonzero(mask)
-    if xs.size == 0:
-        return None
-    cx, cy = float(xs.mean()), float(ys.mean())
-    k = int(np.argmin((xs - cx) ** 2 + (ys - cy) ** 2))
-    return (int(xs[k]), int(ys[k]))
-
-
 def _mask_outline(draw, mask, rgb: tuple, width: int = 2) -> None:
     """Trace `mask`'s boundary pixels so a highlighted face reads as an outlined region
     even where the tint is subtle against its own shading."""
@@ -7073,19 +7076,19 @@ def _apply_orientation_tint(arr, FI, mesh: dict) -> int:
 _LABEL_CLEARANCE_PX = 3   # gap a label chip keeps from the model silhouette
 
 
-def _label_keepout(src_rgb=None, FI=None, grow: int = _LABEL_CLEARANCE_PX):
+def _label_keepout(src_rgb=None, FI=None, grow: int = _LABEL_CLEARANCE_PX, background=None):
     """Pixels no label chip may cover: the model's own pixels (the depth pass `FI`, when it ran)
     plus anything the engine already drew over the plain background of `src_rgb` (shaded faces,
     a section ghost, its face words, the axis triad, the header), grown by `grow` pixels. The
-    background colour is the median of the frame border. Labels then sit in open space and
-    reach the part through their leader lines only."""
+    known clear colour works even on a tight crop with no background at the border."""
     import numpy as np  # noqa: PLC0415
     mask = None
     if src_rgb is not None:
         a = np.asarray(src_rgb, dtype=np.int16)
-        border = np.concatenate((a[0], a[-1], a[:, 0], a[:, -1]))
-        bg = np.median(border, axis=0)
-        mask = np.abs(a - bg).max(axis=2) > 10
+        if background is None:
+            border = np.concatenate((a[0], a[-1], a[:, 0], a[:, -1]))
+            background = np.median(border, axis=0)
+        mask = (a != np.asarray(background, dtype=np.int16)).any(axis=2)
     if FI is not None:
         mask = (FI >= 0) if mask is None else (mask | (FI >= 0))
     if mask is None:
@@ -7103,116 +7106,119 @@ def _label_keepout(src_rgb=None, FI=None, grow: int = _LABEL_CLEARANCE_PX):
     return mask
 
 
-def _nearest_clear_rect(forbidden, taken: list, ax: int, ay: int, bw: int, bh: int,
-                        W: int, H: int) -> Optional[tuple]:
-    """The chip rect (x0, y0, x0+bw, y0+bh) nearest the anchor that touches no `forbidden`
-    pixel (PIL's inclusive end row/column included) and keeps 3 px off every `taken` rect,
-    scanning the whole frame on a coarse grid; None when the frame has no such spot."""
+def _occupied_pixels(W, H, leaders=()):
+    """Shared by *all* overlay passes, including the native face pointers."""
+    from PIL import Image, ImageDraw
+    occupied = Image.new("L", (W, H))
+    pen = ImageDraw.Draw(occupied)
+    for x, y, lx, ly in leaders:
+        pen.line((x, y, lx, ly), fill=255, width=9)
+        pen.ellipse((x-6, y-6, x+6, y+6), fill=255)
+    return occupied
+
+
+def _clear_positions(forbidden, blocked, bw, bh):
+    """Top-lefts of clear inclusive rectangles on a screen-sized grid. A summed
+    area table checks the entire chip, including its outline, in one lookup."""
     import numpy as np  # noqa: PLC0415
-    if bw + 4 > W or bh + 4 > H:
-        return None
-    sat = np.zeros((H + 1, W + 1), dtype=np.int32)
-    sat[1:, 1:] = np.asarray(forbidden, dtype=np.int32).cumsum(0).cumsum(1)
+    H, W = blocked.shape
     step = max(2, min(W, H) // 120)
-    xs = np.arange(2, W - bw - 2, step)
-    ys = np.arange(2, H - bh - 2, step)
-    if not xs.size or not ys.size:
+    xs = np.arange(2, W - bw - 1, step)
+    ys = np.arange(2, H - bh - 1, step)[:, None]
+    sat = np.zeros((H + 1, W + 1), dtype=np.int32)
+    busy = blocked if forbidden is None else blocked | forbidden
+    np.cumsum(busy, axis=0, out=sat[1:, 1:])
+    np.cumsum(sat, axis=1, out=sat)
+    x1, y1 = xs + bw + 1, ys + bh + 1
+    iy, ix = np.nonzero(sat[y1, x1] - sat[ys, x1] - sat[y1, xs] + sat[ys, xs] == 0)
+    return xs[ix], ys[iy, 0]
+
+
+def _blocked_pixels(occupied, taken):
+    import numpy as np  # noqa: PLC0415
+    blocked = np.asarray(occupied) != 0
+    for x0, y0, x1, y1 in taken:
+        blocked[max(0, y0-3):y1+4, max(0, x0-3):x1+4] = True
+    return blocked
+
+
+def _label_route(anchor, bw, bh, forbidden, blocked, faces):
+    """Find a short straight route. Check the nearest clear chip in each
+    direction, sampling every pixel along the leader, even for distant chips."""
+    import numpy as np  # noqa: PLC0415
+    ax, ay = anchor
+    H, W = blocked.shape
+    if not (0 <= ax < W and 0 <= ay < H) or blocked[ay, ax]:
         return None
-    X, Y = np.meshgrid(xs.astype(np.int64), ys.astype(np.int64))
-    x1 = np.minimum(X + bw + 1, W)
-    y1 = np.minimum(Y + bh + 1, H)
-    ok = (sat[y1, x1] - sat[Y, x1] - sat[y1, X] + sat[Y, X]) == 0
-    for o in taken:
-        ok &= ((X + bw + 3 < o[0]) | (X > o[2] + 3) | (Y + bh + 3 < o[1]) | (Y > o[3] + 3))
-    if not ok.any():
+    x, y = _clear_positions(forbidden, blocked, bw, bh)
+    # Attach to the middle of a side, leaving the chip corners clear.
+    above_below = (ay < y) | (ay > y + bh)
+    dx = np.where(above_below, x + bw // 2, np.clip(ax, x, x + bw)) - ax
+    dy = np.where(above_below, np.clip(ay, y, y + bh), y + bh // 2) - ay
+    dist = np.hypot(dx, dy)
+    order = np.argsort(dist, kind="stable")
+    order = order[dist[order] >= 14]
+    if not order.size:
         return None
-    dx = np.maximum(np.maximum(X - ax, ax - (X + bw)), 0)
-    dy = np.maximum(np.maximum(Y - ay, ay - (Y + bh)), 0)
-    cost = np.where(ok, dx * dx + dy * dy, np.iinfo(np.int64).max)
-    k = np.unravel_index(int(np.argmin(cost)), cost.shape)
-    x0, y0 = int(X[k]), int(Y[k])
-    return (x0, y0, x0 + bw, y0 + bh)
+    angles = np.rint(np.arctan2(dy[order], dx[order]) * 90 / np.pi)
+    _, first = np.unique(angles, return_index=True)
+    k = order[first]
+    steps = np.maximum(abs(dx[k]), abs(dy[k]))[:, None]
+    t = np.minimum(np.arange(steps.max() + 1) / steps, 1.)
+    u = ax + np.rint(dx[k, None] * t).astype(int)
+    v = ay + np.rint(dy[k, None] * t).astype(int)
+    clear = ~blocked[v, u].any(axis=1)
+    if not clear.any():
+        return None
+    cost = dist[k]
+    if faces is not None:
+        along = faces[v, u]
+        # Prefer exiting through the named face, avoiding small features (two
+        # extra boundary crossings) even when a detour is a few pixels longer.
+        cost += 0.75 * ((along >= 0) & (along != faces[ay, ax])).sum(axis=1)
+        cost += 12 * (along[:, 1:] != along[:, :-1]).sum(axis=1)
+    elif forbidden is not None:
+        cost += forbidden[v, u].sum(axis=1)
+    i = k[np.argmin(np.where(clear, cost, np.inf))]
+    left, top = int(x[i]), int(y[i])
+    # Leave a visible break before the chip border.
+    scale = 1 - 3 / dist[i]
+    return ((left, top, left + bw, top + bh),
+            (ax + round(dx[i] * scale), ay + round(dy[i] * scale)))
 
 
 def _place_label(draw, font, anchor: tuple, text: str, rgb: tuple,
-                 W: int, H: int, taken: list, strict: bool = False,
-                 forbidden=None, faces=None, occupied=None) -> Optional[tuple]:
-    """Draw a leader line from `anchor` to a non-overlapping text chip and record its rect.
-
-    Prefer short pointers into open space. A face tag may sit on a broad uninterrupted
-    surface, but must never cover a face boundary. `forbidden` pixels (the model keep-out
-    from _label_keepout) are never covered: when no nearby candidate clears them, the nearest
-    clear spot anywhere in the frame takes the chip on a longer leader, and with none left the
-    label is omitted (None) rather than drawn over the part. Without `forbidden` the chip is
-    forced next to the anchor when no candidate clears — or, with `strict`, nothing is drawn
-    and None is returned. A chip too large for the frame is always omitted."""
-    try:
-        tb = draw.textbbox((0, 0), text, font=font)
-    except Exception:  # noqa: BLE001
-        tb = (0, 0, 7 * len(text), 12)
-    tw, th = tb[2] - tb[0], tb[3] - tb[1]
-    pad = 3
-    bw, bh = tw + 2 * pad, th + 2 * pad
+                 W: int, H: int, taken: list, *, forbidden=None, faces=None,
+                 occupied=None) -> Optional[tuple]:
+    """Place a chip and reserve its pointer for later chips and leaders.
+    No route means no chip. Never force a label onto geometry or earlier ink."""
+    from PIL import ImageDraw
+    tb = draw.textbbox((0, 0), text, font=font)
+    pad = 4
+    bw, bh = tb[2] - tb[0] + 2 * pad, tb[3] - tb[1] + 2 * pad
     if bw + 4 > W or bh + 4 > H:
         return None
+    if occupied is None:
+        occupied = _occupied_pixels(W, H)
+    route = _label_route(anchor, bw, bh, forbidden, _blocked_pixels(occupied, taken), faces)
+    if route is None:
+        return None
+    rect, end = route
     ax, ay = anchor
-    best, score = None, float("inf")
-    for dist in (18, 30, 46, 70, 96, 124, 168, 208, 256, 320):
-        if dist >= score:
-            break
-        for dx, dy in ((0, -1), (0, 1), (1, 0), (-1, 0), (1, -1), (1, 1), (-1, -1), (-1, 1)):
-            x = ax + dx * dist - (bw // 2 if dx == 0 else (bw if dx < 0 else 0))
-            y = ay + dy * dist - (bh // 2 if dy == 0 else (bh if dy < 0 else 0))
-            if x < 2 or x + bw > W - 2 or y < 2 or y + bh > H - 2:
-                continue
-            rect = (x, y, x + bw, y + bh)
-            if any(not (rect[2] + 3 < o[0] or rect[0] > o[2] + 3
-                        or rect[3] + 3 < o[1] or rect[1] > o[3] + 3) for o in taken):
-                continue
-            # PIL rectangle endpoints are inclusive: its outline also clears the mask.
-            if forbidden is not None and forbidden[y:y + bh + 1, x:x + bw + 1].any():
-                continue
-            cost = dist * (1.414 if dx and dy else 1)
-            if faces is not None:
-                patch = faces[y-2:y+bh+3, x-2:x+bw+3]
-                if (patch != patch[0, 0]).any():
-                    continue
-                if patch[0, 0] >= 0:
-                    cost += 44
-            if cost >= score:
-                continue
-            if occupied is not None:
-                if occupied.crop((x-2, y-2, x+bw+3, y+bh+3)).getbbox():
-                    continue
-                if any(occupied.getpixel((ax + i * dx, ay + i * dy)) for i in range(dist)):
-                    continue
-            best, score = rect, cost
-    if best is None and forbidden is not None:
-        best = _nearest_clear_rect(forbidden, taken, ax, ay, bw, bh, W, H)
-    if best is None:
-        if strict or forbidden is not None:
-            return None
-        best = (max(2, min(ax + 26, W - bw - 2)), max(2, min(ay - 26, H - bh - 2)))
-        best = (best[0], best[1], best[0] + bw, best[1] + bh)
-    lx = max(best[0], min(ax, best[2]))
-    ly = max(best[1], min(ay, best[3]))
-    if occupied is not None:
-        from PIL import ImageDraw
-        used = ImageDraw.Draw(occupied)
-        used.line((ax, ay, lx, ly), fill=255, width=7)
-        used.rectangle(best, fill=255)
-    draw.line([(ax, ay), (lx, ly)], fill=rgb, width=3)
-    draw.line([(ax, ay), (lx, ly)], fill=(0, 0, 0), width=1)
-    draw.ellipse([ax - 3, ay - 3, ax + 3, ay + 3], fill=rgb, outline=(0, 0, 0))
-    draw.rectangle(best, fill=_CALLOUT_BG, outline=rgb)
-    draw.text((best[0] + pad - tb[0], best[1] + pad - tb[1]), text, font=font, fill=rgb)
-    taken.append(best)
-    return best
+    used = ImageDraw.Draw(occupied)
+    used.line([anchor, end], fill=255, width=9)
+    used.ellipse((ax-6, ay-6, ax+6, ay+6), fill=255)
+    draw.line([anchor, end], fill=rgb, width=3)
+    draw.line([anchor, end], fill=_CALLOUT_BG, width=1)
+    draw.ellipse((ax-3, ay-3, ax+3, ay+3), fill=rgb, outline=_CALLOUT_BG)
+    draw.rectangle(rect, fill=_CALLOUT_BG, outline=rgb)
+    draw.text((rect[0] + pad - tb[0], rect[1] + pad - tb[1]), text, font=font, fill=rgb)
+    taken.append(rect)
+    return rect
 
 
-def _largest_cluster_anchor(mask) -> Optional[tuple]:
-    """The most interior pixel of `mask`'s LARGEST 4-connected region (ties: nearest that
-    region's centroid).
+def _largest_cluster_anchor(mask, occupied, faces, taken) -> Optional[tuple]:
+    """An interior pixel of the largest unmarked region, favouring short exits.
 
     A face split by an occluder (a plate seen either side of a boss) has its whole-mask
     centroid in the occluder; a leader landing there points at the wrong surface. The same
@@ -7221,6 +7227,8 @@ def _largest_cluster_anchor(mask) -> Optional[tuple]:
     Interior = the largest distance to the region's edge along its row and column. Regions
     come from a run-length scan (row runs unioned with overlapping runs of the row above)."""
     import numpy as np  # noqa: PLC0415
+    blocked = _blocked_pixels(occupied, taken)
+    mask = mask & ~blocked
     runs: list = []
     parent: list = []
 
@@ -7270,9 +7278,18 @@ def _largest_cluster_anchor(mask) -> Optional[tuple]:
         reg[y - y0, x0 - xa:x1 - xa + 1] = True
     depth = np.minimum(np.minimum(_run_length(reg, 1, False), _run_length(reg, 1, True)),
                        np.minimum(_run_length(reg, 0, False), _run_length(reg, 0, True)))
-    ys, xs = np.nonzero(depth == depth.max())
-    k = int(np.argmin((xs + xa - cx) ** 2 + (ys + y0 - cy) ** 2))
-    return (int(xs[k] + xa), int(ys[k] + y0))
+    # Once the dot has ample room, prefer a short path out of the silhouette.
+    # Distance to the four outermost pixels ignores enclosed holes as exits.
+    ys, xs = np.nonzero(depth >= min(10, depth.max()))
+    xs, ys = xs + xa, ys + y0
+    model = (faces >= 0) | blocked
+    horizontal = np.minimum(xs - model.argmax(1)[ys],
+                            model.shape[1] - 1 - xs - model[:, ::-1].argmax(1)[ys])
+    vertical = np.minimum(ys - model.argmax(0)[xs],
+                          model.shape[0] - 1 - ys - model[::-1].argmax(0)[xs])
+    cost = np.minimum(horizontal, vertical) + 0.35 * np.hypot(xs - cx, ys - cy)
+    k = int(np.argmin(cost))
+    return int(xs[k]), int(ys[k])
 
 
 def _run_length(mask, axis: int, reverse: bool):
@@ -7290,7 +7307,7 @@ def _run_length(mask, axis: int, reverse: bool):
 
 
 def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
-                    spec: dict, W: int, H: int, taken: list, forbidden=None) -> list:
+                    spec: dict, W: int, H: int, taken: list, forbidden=None, occupied=None) -> list:
     """SID tags for up to spec["max"] faces: role order first (spec["priority"]: topo ->
     0 target, 1 fixture/load, 2 context ring), then visible pixels; faces under spec["min_px"]
     pixels get none. Each tag is a leader to the face's largest visible pixel cluster and a
@@ -7315,11 +7332,8 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
     cands.sort()
     out: list = []
     drawn_sids: set = set()
-    from PIL import Image, ImageDraw
-    occupied = Image.new("L", (W, H))
-    reserved = ImageDraw.Draw(occupied)
-    for rect in taken:
-        reserved.rectangle(rect, fill=255)
+    if occupied is None:
+        occupied = _occupied_pixels(W, H)
     roles = ("target", "bc", "context", "other")
     for rank, neg_px, t, fi in cands:
         if len(out) >= limit:
@@ -7328,7 +7342,7 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
         sid = m.get("sid")
         if not sid or str(sid) in drawn_sids:
             continue
-        anchor = _largest_cluster_anchor(FI == fi)
+        anchor = _largest_cluster_anchor(FI == fi, occupied, FI, taken)
         if anchor is None:
             continue
         ax, ay = anchor
@@ -7336,7 +7350,7 @@ def _draw_face_tags(draw, font, FI, mesh: dict, face_by_topo: dict, topo: dict,
         text = str(label.get("text") or sid)
         rgb = label.get("rgb") or (_EMPHASIS_GLOW if rank == 0 else _CALLOUT_RGB)
         if _place_label(draw, font, (ax, ay), text, rgb, W, H, taken,
-                        strict=True, forbidden=forbidden, faces=FI, occupied=occupied) is None:
+                        forbidden=forbidden, faces=FI, occupied=occupied) is None:
             continue
         drawn_sids.add(str(sid))
         out.append({"sid": str(sid), "text": text, "topo": int(t), "px": -neg_px,
@@ -7387,10 +7401,33 @@ def _scale_bar_layout(draw, font, frame: dict, size_mm: tuple, W: int, H: int) -
     x0 = x1 - px
     lx = x0 - 8 - (tl[2] - tl[0])
     dx = right - pad - (td[2] - td[0])
-    rect = (max(0, min(lx, dx) - pad), row1 - pad, right, bottom)
+    rect = (min(lx, dx) - pad, row1 - pad, right, bottom)
     return {"mm": mm, "rect": rect, "bar": (x0, x1, row2 + th // 2),
             "label": (lx - tl[0], row2 - tl[1], label),
             "dims": (dx - td[0], row1 - td[1], dims)}
+
+
+def _place_scale_bar(layout, keepout, occupied, taken):
+    """Keep the preferred corner if clear, otherwise move the entire plate
+    together to the nearest open space. A full crop keeps dimensions in the caption."""
+    import numpy as np  # noqa: PLC0415
+    x, y, right, bottom = layout["rect"]
+    blocked = _blocked_pixels(occupied, taken)
+    if x >= 0 and y >= 0 and not (blocked[y:bottom+1, x:right+1].any() or
+                                  keepout[y:bottom+1, x:right+1].any()):
+        return layout
+    xs, ys = _clear_positions(keepout, blocked, right - x, bottom - y)
+    if not xs.size:
+        return None
+    i = np.argmin((xs - x)**2 + (ys - y)**2)
+    dx, dy = int(xs[i]) - x, int(ys[i]) - y
+    layout["rect"] = (x + dx, y + dy, right + dx, bottom + dy)
+    for key in ("dims", "label"):
+        l, t, text = layout[key]
+        layout[key] = (l + dx, t + dy, text)
+    l, r, t = layout["bar"]
+    layout["bar"] = (l + dx, r + dx, t + dy)
+    return layout
 
 
 def _draw_scale_bar(draw, font, frame: dict, size_mm: tuple, W: int, H: int,
@@ -7421,7 +7458,7 @@ _ARROW_AXIAL_TOL = 0.12   # projected/world length below this = the vector point
 
 
 def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
-                      taken: list, keepout=None) -> list:
+                      taken: list, keepout, occupied, faces=None) -> list:
     """One arrow per load entry, reprojected through `frame` — the camera every other
     overlay uses — so the arrow lands on the face it loads. Arrow labels stay off `keepout`
     (the model, _label_keepout).
@@ -7435,6 +7472,11 @@ def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
     head-on glyph a drawing uses (ringed dot coming at the reader, ringed cross going away)
     instead of a one-pixel smudge. Returns a record per drawn entry for the caption."""
     out: list = []
+    if not arrows:
+        return out
+    from PIL import ImageDraw
+    used = ImageDraw.Draw(occupied)
+    labels = []
     span = float(min(W, H))
     lo, hi = _ARROW_MIN_FRAC * span, _ARROW_MAX_FRAC * span
     for a in arrows or []:
@@ -7463,7 +7505,8 @@ def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
                 draw.line([(tipx - k, tipy - k), (tipx + k, tipy + k)], fill=rgb, width=3)
                 draw.line([(tipx - k, tipy + k), (tipx + k, tipy - k)], fill=rgb, width=3)
             rec["head_on"] = True
-            tail = (tipx, tipy - r - 4.0)
+            used.ellipse((tipx - r - 2, tipy - r - 2, tipx + r + 2, tipy + r + 2), fill=255)
+            tail = (tipx, tipy - r - 6.0)
         else:
             ux, uy = dx / plen, dy / plen
             tail = (tipx - ux * L, tipy - uy * L)
@@ -7472,42 +7515,50 @@ def _draw_load_arrows(draw, font, arrows: list, frame: dict, W: int, H: int,
             bx, by = tipx - ux * hl, tipy - uy * hl
             draw.line([tail, (bx, by)], fill=rgb, width=4)
             draw.line([tail, (bx, by)], fill=(0, 0, 0), width=1)
-            draw.polygon([(tipx, tipy), (bx - uy * hw, by + ux * hw),
-                          (bx + uy * hw, by - ux * hw)], fill=rgb, outline=(0, 0, 0))
+            head = [(tipx, tipy), (bx - uy * hw, by + ux * hw), (bx + uy * hw, by - ux * hw)]
+            draw.polygon(head, fill=rgb, outline=(0, 0, 0))
+            used.polygon(head, fill=255)
+            used.line([head[1], head[0], head[2], head[1]], fill=255, width=5)
+            used.line([(tail[0] + 4 * ux, tail[1] + 4 * uy), (bx, by)], fill=255, width=9)
         rec["tail"] = (int(round(tail[0])), int(round(tail[1])))
         if a.get("label"):
-            _place_label(draw, font, (max(2, min(int(tail[0]), W - 3)),
-                                      max(2, min(int(tail[1]), H - 3))),
-                         str(a["label"]), rgb, W, H, taken, forbidden=keepout)
+            labels.append((rec["tail"], str(a["label"]), rgb))
         out.append(rec)
+    # All vectors precede their text, so a later arrow cannot overwrite a label.
+    for anchor, text, rgb in labels:
+        _place_label(draw, font, anchor, text, rgb, W, H, taken, forbidden=keepout,
+                     faces=faces, occupied=occupied)
     return out
 
 
-def _draw_bottom_banner(draw, font, lines: list, W: int, H: int, rgb: tuple,
-                        bottom: int) -> Optional[tuple]:
-    """Burn `lines` into a dark full-width band whose BOTTOM edge sits at y=`bottom`.
-
-    Numbers a figure states only in its caption are lost the moment the PNG is pasted into a
-    report, so the load resultant is drawn INTO the pixels. `bottom` is the caller's, because
-    the scale bar owns the last ~46 px of the frame. Returns the band rect (or None)."""
+def _caption_band(im, lines, left=8):
+    """Append measured caption rows outside the camera image. Projected
+    geometry, crosshairs and pointer anchors retain their original coordinates."""
+    from PIL import Image, ImageDraw
     if not lines:
-        return None
-    heights: list = []
-    for t in lines:
-        try:
-            b = draw.textbbox((0, 0), t, font=font)
-            heights.append(b[3] - b[1] + 5)
-        except Exception:  # noqa: BLE001
-            heights.append(17)
-    y0 = max(0, int(bottom) - (sum(heights) + 9))
-    rect = (0, y0, W, int(bottom))
-    draw.rectangle(list(rect), fill=(18, 20, 26))
-    draw.line([(0, y0), (W, y0)], fill=rgb, width=2)
-    y = y0 + 5
-    for t, h in zip(lines, heights):
-        draw.text((8, y), t, font=font, fill=rgb)
-        y += h
-    return rect
+        return im
+    font = _annot_font(12)
+    rows = []
+    for text, colour in lines:
+        line = ""
+        for word in text.split():
+            candidate = (line + " " + word).strip()
+            if line and font.getlength(candidate) > im.width - left - 6:
+                rows.append((line, colour))
+                line = word
+            else:
+                line = candidate
+        rows.append((line, colour))
+    height = len(rows) * 17 + 10
+    result = Image.new("RGB", (im.width, im.height + max(height, 58 if left > 8 else 0)),
+                       (24, 26, 32))
+    result.paste(im)
+    draw = ImageDraw.Draw(result)
+    y = im.height + (result.height - im.height - len(rows) * 17) // 2
+    for text, colour in rows:
+        draw.text((left, y), text, font=font, fill=colour)
+        y += 17
+    return result
 
 
 _TOPO_CACHE: dict = {}            # doc_id -> (aicm_handle, _doc_topo_maps result)
@@ -7601,6 +7652,55 @@ def _resolve_highlight_specs(doc_id: str, highlight) -> list:
     return out
 
 
+# A component keeps its hue across cameras, including when one of its bodies is hidden.
+_COMPONENT_PALETTE = (
+    ("slate", (147, 158, 177)), ("amber", (244, 160, 52)), ("teal", (58, 176, 164)),
+    ("purple", (186, 108, 198)), ("lime", (197, 204, 96)), ("coral", (238, 101, 89)),
+    ("sky", (85, 183, 238)), ("pink", (244, 133, 174)), ("violet", (149, 119, 230)),
+    ("green", (127, 200, 110)), ("tan", (213, 160, 123)), ("cyan", (122, 204, 220)),
+)
+
+
+def _color_components(arr, faces, mesh: dict) -> str:
+    """Shade visible fragments by instance or part body, preserving occlusion and lighting."""
+    import numpy as np
+
+    owners = mesh.get("body_components") or {}
+    if owners:
+        note = "Component colors identify instances, independent of height or material. "
+        item = "instances"
+        verify = "describe_assembly"
+    else:
+        ids = mesh.get("solid_body_ids") or []
+        if len(ids) < 2:
+            raise ValueError("component colors require an assembly or at least two separate "
+                             "solid bodies. A compound with one body ID cannot be split by color")
+        owners = {bid: f"body_id={bid}" for bid in sorted(ids)}
+        note = "Colors identify solid bodies in this part revision. "
+        item = "bodies"
+        verify = "query_geometry"
+    indices = {key: i for i, key in enumerate(dict.fromkeys(owners.values()))}
+    # Face IDs in the depth pass index the mesh, independent of repeated STEP SIDs.
+    face_owner = np.array([indices.get(owners.get(f["body"]), -1) for f in mesh["faces"]])
+    hit = faces >= 0
+    if not hit.any():
+        raise ValueError("no visible component faces")
+    visible = face_owner[faces[hit]]
+    if visible.min() < 0:
+        raise ValueError("missing component or body ownership")
+    colors = np.asarray([rgb for _, rgb in _COMPONENT_PALETTE])
+    light = np.clip(arr[hit].mean(axis=1, keepdims=True) / 152, 0.35, 1.1)
+    arr[hit] = colors[visible % len(colors)] * light
+    seen = set(np.unique(visible))
+    legend = [f"{_COMPONENT_PALETTE[i % len(colors)][0]} = {key}"
+              for key, i in indices.items() if i in seen]
+    if len(indices) > len(colors):
+        note += f"Colors repeat after {len(colors)} {item}. Confirm IDs with {verify}. "
+    if len(legend) > len(colors):
+        legend = legend[:len(colors)] + [f"{len(legend) - len(colors)} more visible {item}"]
+    return note + ", ".join(legend) + "."
+
+
 def _depth_palette(mode):
     """Near to far, with decreasing luminance and a nonblack far endpoint."""
     import numpy as np
@@ -7665,7 +7765,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                      banner: Optional[list] = None,
                      face_tags: Optional[dict] = None,
                      reserved: Optional[list] = None,
-                     tint: bool = False, depth: Optional[str] = None) -> tuple:
+                     tint: bool = False, depth: Optional[str] = None,
+                     component_colors: bool = False) -> tuple:
     """Overlay B-rep edges, highlights, feature callouts and a scale bar onto a render.
 
     src_png MUST be the engine render taken along `view_dir` (this reprojects the SAME
@@ -7680,7 +7781,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
 
     `arrows` draws world force/direction vectors through the SAME reprojection
     (_draw_load_arrows), and `banner` burns caption lines into a band at the bottom of the
-    frame (_draw_bottom_banner), so a figure carries its own numbers into a report.
+    frame (_caption_band), so a figure carries its own numbers into a report.
 
     `face_tags` ({"max", "priority": {topo: rank}, "min_px"}) draws SID tags on the most
     important visible faces (_draw_face_tags); info["tags"] lists only chips actually drawn.
@@ -7709,6 +7810,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         info["note"] = f"overlay unavailable ({e})"
         return src_png, info
 
+    banner_rgb = tuple((arrows or [{}])[0].get("rgb") or (240, 242, 248))
+    banner_lines = [(line, banner_rgb) for line in (banner or [])]
     hl_specs = _resolve_highlight_specs(doc_id, highlight)
     mesh = _doc_mesh(doc_id)
     if mesh is None:
@@ -7725,12 +7828,11 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                 draw = ImageDraw.Draw(im)
                 W, H = im.size
                 fnt = _annot_font(13)
-                band = _draw_bottom_banner(draw, fnt, banner, W, H,
-                                           tuple((arrows or [{}])[0].get("rgb")
-                                                 or (240, 242, 248)), H - 4)
-                info["arrows"] = _draw_load_arrows(draw, fnt, arrows, frame, W, H,
-                                                   [band] if band else [],
-                                                   _label_keepout(np.asarray(im)))
+                occupied = _occupied_pixels(W, H, frame.get("annotation_leaders", []))
+                info["arrows"] = _draw_load_arrows(
+                    draw, fnt, arrows, frame, W, H, list(frame.get("annotation_rects", [])),
+                    _label_keepout(im, background=frame.get("background")), occupied)
+                im = _caption_band(im, banner_lines)
                 out_png = out_png or _tmp(".png")
                 im.save(out_png, format="PNG")
                 return out_png, info
@@ -7742,7 +7844,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         with PILImage.open(src_png) as im0:
             im = im0.convert("RGB")
         W, H = im.size
-        if depth and (not frame or (frame["W"], frame["H"]) != (W, H)):
+        if (depth or component_colors) and (not frame or (frame["W"], frame["H"]) != (W, H)):
             info["note"] = "missing or mismatched camera frame"
             return src_png, info
         frame = frame or _mesh_render_frame(mesh, view_dir, W, H)
@@ -7759,10 +7861,12 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             info["hlr"] = True
         # Every chip below sits in open background, never on the part: its leader line is the
         # only thing that reaches the model. Taken from the engine render as it came in.
-        keepout = _label_keepout(np.asarray(im), FI)
+        keepout = _label_keepout(np.asarray(im), FI, background=frame.get("background"))
 
         arr = np.asarray(im, dtype=np.float64)
-        if tint and FI is not None:
+        if component_colors and FI is not None:
+            info["component_legend"] = _color_components(arr, FI, mesh)
+        elif tint and FI is not None:
             info["tinted_px"] = _apply_orientation_tint(arr, FI, mesh)
         topo = _doc_topo_maps(doc_id)
         face_by_topo, edge_by_topo = _mesh_topo_index(mesh)
@@ -7965,12 +8069,19 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
 
         # ---- emphasis outlines + leader labels ----------------------------------------
         # Drawn before the highlight chips so an explicit `highlight` still wins the top layer.
-        emp_taken: list = [tuple(r) for r in (reserved or [])]
-        # The scale plate is drawn last but laid out now, so every chip routes around it.
-        bar = (_scale_bar_layout(draw, _annot_font(12), frame, info["bbox_mm"], W, H)
-               if scale and info["bbox_mm"] else None)
-        if bar is not None:
-            emp_taken.append(bar["rect"])
+        if emphasis_mask is not None:
+            keepout |= emphasis_mask
+        taken = list(reserved or []) + list(frame.get("annotation_rects", []))
+        occupied = _occupied_pixels(W, H, frame.get("annotation_leaders", []))
+        info["arrows"] = _draw_load_arrows(draw, font, arrows, frame, W, H, taken,
+                                          keepout, occupied, tag_faces)
+        # Reserve scale after the fixed load vectors and before movable labels.
+        bar = None
+        if scale and info["bbox_mm"]:
+            layout = _scale_bar_layout(draw, _annot_font(12), frame, info["bbox_mm"], W, H)
+            bar = _place_scale_bar(layout, keepout, occupied, taken)
+            if bar is not None:
+                taken.append(bar["rect"])
         if emp_ghost is not None:
             _mask_outline(draw, emp_ghost, (140, 26, 36) if (emphasis and emphasis.get("xray"))
                           else (150, 150, 160), width=1)
@@ -7999,7 +8110,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                 continue  # SID chips are drawn once; highlighted form takes precedence.
             if one_label and t is not biggest and not (biggest is None and t is emp_draw[0]):
                 continue
-            anchor = _largest_cluster_anchor(t["mask"]) if t["mask"] is not None else None
+            anchor = (_largest_cluster_anchor(t["mask"], occupied, tag_faces, taken)
+                      if t["mask"] is not None else None)
             if anchor is None and t["edge_idx"]:
                 pts = mesh["edges"][t["edge_idx"][0]]["pts"]
                 S = _screen_xyz(pts, frame)
@@ -8012,23 +8124,12 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             text = str(one_label or t["label"])
             if text in drawn_sids:
                 continue
-            if _place_label(draw, font, (ax, ay), text, tuple(t["rgb"]),
-                            W, H, emp_taken, forbidden=keepout) is not None \
-                    and text in topo["face_sid"]:
+            rect = _place_label(draw, font, (ax, ay), text, tuple(t["rgb"]), W, H, taken,
+                                forbidden=keepout, faces=tag_faces, occupied=occupied)
+            if rect is not None and text in topo["face_sid"]:
                 drawn_sids.add(text)
 
-        # ---- load vectors + burned-in banner -------------------------------------------
-        # After the emphasis paint (an arrow the desaturation pass could grey out is no
-        # arrow) and before the highlight/callout chips, which then route around both.
-        band = _draw_bottom_banner(draw, _annot_font(12), banner, W, H,
-                                   tuple((arrows or [{}])[0].get("rgb") or (240, 242, 248)),
-                                   bar["rect"][1] - 2 if bar is not None else H - 4)
-        if band:
-            emp_taken.append(band)
-        info["arrows"] = _draw_load_arrows(draw, font, arrows, frame, W, H, emp_taken, keepout)
-
         # ---- highlight outlines + leader labels ---------------------------------------
-        taken: list = emp_taken   # one registry, so a chip never lands on an emphasis label
         for h in hl_draw:
             rec = h["rec"]
             sids = [str(m.get("sid")) for m in (rec["matches"] or []) if m.get("sid")]
@@ -8039,7 +8140,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             anchor = None
             if h["mask"] is not None:
                 _mask_outline(draw, h["mask"], rec["colour"], width=2)
-                anchor = _largest_cluster_anchor(h["mask"])
+                anchor = _largest_cluster_anchor(h["mask"], occupied, tag_faces, taken)
             if anchor is None and h["edge_idx"]:
                 pts = mesh["edges"][h["edge_idx"][0]]["pts"]
                 mid = _screen_xyz(pts, frame)[len(pts) // 2]
@@ -8048,16 +8149,16 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
             sid = str(rec["label"])
             defer_sid = bool(face_tags) and sid in topo["face_sid"]
             if anchor is not None and not defer_sid and sid not in drawn_sids:
-                if _place_label(draw, font, anchor, f"* {sid}", rec["colour"],
-                                W, H, taken, forbidden=keepout) is not None:
-                    if sid in topo["face_sid"]:
-                        drawn_sids.add(sid)
+                rect = _place_label(draw, font, anchor, f"* {sid}", rec["colour"], W, H, taken,
+                                    forbidden=keepout, faces=tag_faces, occupied=occupied)
+                if rect is not None and sid in topo["face_sid"]:
+                    drawn_sids.add(sid)
             entry["visible"] = h["mask"] is not None or bool(h["edge_idx"])
             info["highlights"].append(entry)
 
         # Keep SID chips off both emphasized surfaces and removed-half context ghosts.
         if face_tags and FI is not None:
-            forbidden = keepout if emphasis_mask is None else (keepout | emphasis_mask)
+            forbidden = keepout
             if frame.get("section"):
                 opposite = dict(frame)
                 plane = frame["section"]
@@ -8069,7 +8170,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                     forbidden = (ghost_mask if forbidden is None else forbidden | ghost_mask)
             tag_spec = dict(face_tags, labels=sid_labels)
             info["tags"] = _draw_face_tags(draw, _annot_font(13), tag_faces, mesh, face_by_topo,
-                                           topo, tag_spec, W, H, taken, forbidden)
+                                           topo, tag_spec, W, H, taken, forbidden, occupied)
 
         # ---- feature callouts (id + name on a leader, largest-first, capped) -----------
         # A feature that already carries a highlight chip — or IS the emphasis target — is
@@ -8108,14 +8209,10 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
                 # the "f3 Bore" label at the middle of the plate instead of at the hole.
                 keep = max(40.0, px * 0.005)
                 cand = [p for p in per_face if p[0] >= keep] or per_face
-                anchor = _mask_anchor(FI == min(cand)[1])
-                if anchor is None:
-                    info["hidden_features"].append(tag)
-                    continue
-                ax = max(2, min(int(anchor[0]), W - 3))
-                ay = max(2, min(int(anchor[1]), H - 3))
-                if _place_label(draw, font, (ax, ay), tag, _CALLOUT_RGB, W, H, taken,
-                                forbidden=keepout) is None:
+                anchor = _largest_cluster_anchor(FI == min(cand)[1], occupied, FI, taken)
+                if anchor is None or _place_label(
+                        draw, font, anchor, tag, _CALLOUT_RGB, W, H, taken,
+                        forbidden=keepout, faces=FI, occupied=occupied) is None:
                     info["callouts_omitted"].append(tag)   # no clear background left
                     continue
                 info["callouts"].append(tag)
@@ -8145,7 +8242,7 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         if depth and FI is not None:
             im, info["depth_caption"] = _depth_pair(im, Z, FI, frame, depth)
         out_png = out_png or _tmp(".png")
-        im.save(out_png, format="PNG")
+        _caption_band(im, banner_lines).save(out_png, format="PNG")
         info["available"] = True
         info["part_name"] = _handoff_doc_name(doc_id) or None
         return out_png, info
@@ -8195,7 +8292,9 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
         bits.append(f"{len(info['callouts_omitted'])} further visible feature(s) were NOT "
                     f"labelled to keep the image legible: "
                     + ", ".join(info["callouts_omitted"]) + ".")
-    if info.get("bbox_mm"):
+    if info.get("component_legend"):
+        bits.append(info["component_legend"])
+    elif info.get("bbox_mm"):
         bits.append("Colour key: " + _SIDE_PALETTE_LEGEND + ".")
     cannot = []
     if info.get("hidden_features"):

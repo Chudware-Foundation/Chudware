@@ -15,7 +15,7 @@ the complete application image through its own Fedora-based Dockerfile.
 |---|---|---|
 | `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux and Windows with the audit packages pinned in `requirements.txt`. |
 | `linux-gate.yml` | Manual, at a checkpoint | Runs the strict Linux gate in Fedora 44. It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
-| `windows-gate.yml` | Manual, at a checkpoint | Builds `windows-occt` without LTO and the host GUI with both CEF and WebView2. Runs the core and host CTest suites and the WebView2 browser test. The parallel `Windows suites (Python)` job runs `scripts/test_lite.py --suite` for `sim,platform,mesh_fea,geom` against `libchudware.dll` and `chudware-hostd.exe`. A separate job checks the installer scripts and Store packaging. All three jobs must pass. |
+| `windows-gate.yml` | Manual, at a checkpoint | Builds `windows-occt` without LTO and the host GUI with both CEF and WebView2. Runs the core and host CTest suites and the WebView2 browser test. The parallel `Windows suites (Python)` job runs `scripts/test_lite.py --python-only --suite` for `sim,platform,mesh_fea,geom` against `libchudware.dll` and `chudware-hostd.exe`. A separate job checks the installer scripts and Store packaging. All three jobs must pass. |
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release, with highlights from the PRs' release notes and the PR list and UI screenshots folded away ([Release notes](RELEASING.md#release-notes)). See [RELEASING.md](RELEASING.md). |
@@ -23,8 +23,10 @@ the complete application image through its own Fedora-based Dockerfile.
 | `installer-check.yml` | Manual, for a release run with a `release-windows` artifact | Clicks through `Setup.exe` (also as a standard user whose name has a space) and installs the MSI on clean `windows-2025` machines. Checks that the copilot runtime and every helper program are set up before the installer finishes, that the app and its engine start, that the installed programs build a part and run a solver, and that uninstalling removes the app. A silent `Setup.exe`, which the in-app updater uses, must leave the helper programs to the app, which must start on them. |
 | `self-host.yml` | Push to `master` that changes the deployment (`web/`), the daemon or worker the image starts, or what it installs; push of a `v*` tag excluding `v*-store.*`; manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
 
-The Windows native and Python jobs build the core independently. The native
-gates omit release packaging and signing. `release.yml` runs every
+The Windows jobs build the core independently. The Python job builds the runtime
+without the native test targets. The native job runs all CTests once. A local
+`--suite` run still covers both CTest and pytest by default.
+The native gates omit release packaging and signing. `release.yml` runs every
 core and host CTest on each platform before it packages, which is the same
 set of tests the platform's gate runs. Run a checkpoint (below) before a tag to see
 what will fail; on Windows a tag still packages with failing tests.

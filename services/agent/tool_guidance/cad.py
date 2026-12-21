@@ -398,7 +398,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "contact_sheet": {
         "prompt_note": (
-            "Same planner 2x2 grid as render_part without a view; pass views=[...] only "
+            "Same planner grid as render_part(view='grid'). Pass views=[...] only "
             "when you need specific named angles (a name that is not a view is an error "
             "listing the valid ones). section=\"top\"|{plane,offset}|{origin,normal} cuts "
             "every tile on that plane. Failed tiles are reported in the caption."
@@ -543,7 +543,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "inspect_feature": {
         "prompt_note": (
             "Planner close-ups (hero/alt/alt2, a section for internal features) + whole-part "
-            "context of one feature — only when render_part(target=...)'s grid is ambiguous. "
+            "context of one feature — only when a targeted close-up is ambiguous. "
             "A panel that fails to render is listed in the caption; section numbers in it "
             "are for the plane the panel shows."
         ),
@@ -651,7 +651,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "look_around": {
         "prompt_note": (
             "Tiled close-ups of ONE target (planner set, or ranked=False for an even orbit) — "
-            "only when render_part(target=...)'s grid leaves the shape ambiguous. "
+            "only when a targeted close-up leaves the shape ambiguous. "
             "n_views is 1-8; more is an error, not a clamp."
         ),
     },
@@ -828,8 +828,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "render_part": {
         "prompt_note": (
-            "Check numbers first. Reuse the grid until geometry changes. "
-            "If a feature is unclear, frame it with target= or cut through it with section=."
+            "Start with plain iso. Count with view='top', add depth='color' for steps. "
+            "Use render_part(component_colors=true) for assembly or solid body IDs, section= for interiors, "
+            "target= for a close-up or view='grid' for four angles. Verify dimensions."
         ),
     },
     "render_sketch": {
@@ -856,7 +857,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "render_views": {
         "prompt_note": (
             "Planner set of 7 complementary views (or views=[...] for a fixed drawing set) "
-            "— heavier than render_part's 4-tile grid; only when four views leave a face unseen."
+            "— heavier than render_part(view='grid'); only when four views leave a face unseen."
         ),
     },
     "req_create": {
