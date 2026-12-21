@@ -244,7 +244,9 @@ GitHub gives no idle runner priority over another, so the repository variable
 `WINDOWS_RUNNER_LABEL` can send the Windows jobs to one machine by its own label instead
 (`chudware-windows-t14` for `thinkpad-t14`); unset, either one takes them. The Windows service
 must not run as LocalSystem: its profile sits under `C:\Windows`, which the firmware
-private-storage check refuses, and the SCAD AppContainer sandbox fails under it. Every pull-request and gate job stays on GitHub-hosted runners.
+private-storage check refuses, and the SCAD AppContainer sandbox fails under it.
+`RELEASE_RUNNERS=windows` moves only the Windows jobs to the owner's machine and leaves Linux on
+`ubuntu-24.04`. Every pull-request and gate job stays on GitHub-hosted runners.
 The runner always mounts `/var/run/docker.sock` into job containers, so `hunter-pc`
 links `/run/docker.sock` to `chudci`'s podman socket
 (`/etc/tmpfiles.d/chudware-runner-docker-sock.conf`), and its `_work` directory carries
