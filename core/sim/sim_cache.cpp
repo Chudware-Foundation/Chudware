@@ -367,6 +367,9 @@ std::string hash_fea_study(Kind kind, const json& study) {
     // Cache-control / progress side-channels do not affect solver physics.
     s.erase("progress_path");
     s.erase("_cache");
+    // Old steady results can include unanchored components.
+    if (kind == Kind::FeaThermal && !s.contains("transient"))
+        s["_native_thermal_components"] = 1;
     return hash_inputs(kind, s);
 }
 
