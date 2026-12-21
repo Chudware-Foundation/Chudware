@@ -439,6 +439,51 @@ def test_detected_mirror_planes_reject_a_reflected_camera_when_other_detail_exis
     assert [p["index"] for p in picks] == [0, 2]
 
 
+def test_symmetry_search_only_runs_when_another_camera_needs_comparison(monkeypatch):
+    metrics = {"faces": faces_from_matches(_box()),
+               "views": [{"dir": _unit(d).tolist()} for d in
+                         [(1, 1, .4), (-1, 1, .4), (1, .3, 1), (1, .7, -.8)]]}
+    calls = []
+    symmetry = sp._symmetry
+
+    def record(metrics, target_faces=None, *, check_mirrors=True):
+        calls.append((target_faces, check_mirrors))
+        return symmetry(metrics, target_faces, check_mirrors=check_mirrors)
+
+    monkeypatch.setattr(sp, "_symmetry", record)
+    target = [5, 4]  # The two opposed X faces, in reverse document order.
+    single = sp.greedy_select(metrics, len, k=1, eligibility_tiers=[1, 0, 0, 0],
+                              target_faces=target)
+    assert [p["index"] for p in single] == [1]
+    pinned = sp.greedy_select(metrics, len, k=2, pinned=[2, 0, 2], target_faces=target)
+    assert [p["index"] for p in pinned] == [2, 0]
+    assert not calls
+    grid = sp.greedy_select(metrics, len, k=2, pinned=[0], target_faces=target)
+    assert [p["index"] for p in grid] == [0, 2]
+    assert calls == [(target, True), (None, False)]
+
+
+def test_mirror_area_tolerance_is_inclusive_and_relative_to_each_source_face():
+    faces = faces_from_matches(_box())
+    faces[4]["area_mm2"] = 100
+    for area, expected in ((102, True), (102.001, False), (98, False)):
+        # 98 falls within 2% of 100, but 100 is outside 2% of 98.
+        faces[5]["area_mm2"] = area
+        _, mirrors = sp._symmetry({"faces": faces}, [5, 4])
+        assert ((1, 0, 0) in mirrors) == expected
+
+
+def test_single_end_cap_still_gets_the_revolved_body_profile_candidate(monkeypatch):
+    faces = _box()[:2] + [_face("Fwall", "right", (0, 0, 0), (1, 0, 0), 2000,
+                              surf="cylinder", axis=[0, 0, 1])]
+    _install(monkeypatch, faces, _BOX_BB)
+    cap = {"kind": "face", "matches": faces[:1],
+           "bbox": {"min": [-15, -15, 10], "max": [15, 15, 10], "size": [30, 30, 0],
+                    "center": [0, 0, 10]}}
+    plan = sp.plan_shots("doc-endcap", target=cap, k=1, mode="hand")
+    assert any(v["label"].startswith("section cap profile") for v in plan["metrics"]["views"])
+
+
 def test_sections_and_xrays_must_show_screen_pixels_and_legible_true_target_area():
     direction = _unit((1, 1, 1)).tolist()
     subject = [(-20, -15, 0), (20, -15, 0), (20, 15, 0), (-20, 15, 0)]

@@ -840,7 +840,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "render_part": {
         "prompt_note": (
-            "Assembly overviews omit components saved as hidden. Use target='k2' for hidden geometry. "
+            "Assembly overviews omit components saved as hidden. Use target='k2' for hidden geometry "
+            "or to distinguish touching components that share a face ID. "
             "Use view='grid' for visible face IDs. Use annotate=false for a clean depth or color study. "
             "For visible ID tags and a color key set component_colors=true alone on one exterior "
             "view. Turn it off for sections, depth, target, highlight, grid or exploded views. "
