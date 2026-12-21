@@ -80,7 +80,7 @@ function main(argv) {
       };
     } catch (_) { /* provenance is informative only */ }
   } else if (ext === '.prt') {
-    return nxConvert(input, output).then(r => emit(r, 0), e => emit({ ok: false, error: String(e && e.message || e) }, 1));
+    return nxConvert(input, output, provOut).then(r => emit(r, 0), e => emit({ ok: false, error: String(e && e.message || e) }, 1));
   } else {
     return emit({ ok: false, error: 'unsupported extension ' + ext + ' (expected .sldprt, .prt, .x_t or .x_b)' }, 2);
   }
@@ -188,13 +188,13 @@ function withLimit(r, mm) { r.report = { ...r.report, fitLimitMM: mm }; return r
 // ("units_assumed"): the unit record of an NX part is not decoded. The assembly tree is read
 // first; then every distinct component part is converted in its own driver process, several at a
 // time (a fastener can take half a minute on its own).
-async function nxConvert(input, output) {
+async function nxConvert(input, output, provOut) {
   const nx = require('./chudware_nx');
   const xt = require('./src/parasolid/xt');
   const stepExport = require('./src/step/export');
   const files = nx.directory(fs.readFileSync(input));
   const asm = nx.assembly(files);
-  if (!asm) return Object.assign({ ok: true, step: output, format: 'nx_prt' }, nxPart(files, output, nx, xt, stepExport));
+  if (!asm) return Object.assign({ ok: true, step: output, format: 'nx_prt' }, nxPart(files, output, nx, xt, stepExport, provOut));
 
   const outDir = path.dirname(output), converted = new Map(), missing = new Set(), failed = [];
   const components = [];
@@ -289,14 +289,14 @@ function convertPart(input, output) {
 
 // One NX part's kept bodies as exact STEP at `output`. A fit the reader cannot hold to 0.001 mm
 // is retried at 0.01 mm, the order of NX's default distance tolerance, and reported as such.
-function nxPart(files, output, nx, xt, stepExport) {
+function nxPart(files, output, nx, xt, stepExport, provOut) {
   const ug = files[nx.UG_PART];
   if (!ug) throw Error('NX part file has no UG_PART model stream');
   const sel = nx.selectBodies(nx.transmits(ug), xt);
   const r = exactSTEP(o => stepExport.toSTEP(sel.parsed, o));
   fs.writeFileSync(output, r.text);
   const count = t => sel.census.filter(b => b.type === t && b.faces > 0).length;
-  return {
+  const res = {
     report: r.report,
     nx: {
       transmit: sel.transmit.kind,
@@ -308,6 +308,19 @@ function nxPart(files, output, nx, xt, stepExport) {
       display_areas_mm2: nx.displayAreas(files[nx.FASTLOAD_JT]),
     },
   };
+  // NX's own feature records and face provenance, for feature recognition. Informative: when
+  // they cannot be read the STEP is still written and provenance_error says why.
+  if (provOut) {
+    try {
+      const hints = { format: 'chudware.nx_hints/1', feature_types: nx.featureTypes(ug),
+        ...nx.faceHints(sel.parsed, sel.keep.map(b => b.index)) };
+      fs.writeFileSync(provOut, JSON.stringify(hints));
+      res.provenance = provOut;
+      res.nx.feature_types = {};  // type -> count, the full list stays in the hints file
+      for (const t of hints.feature_types) res.nx.feature_types[t] = (res.nx.feature_types[t] || 0) + 1;
+    } catch (e) { res.provenance_error = String(e && e.message || e); }
+  }
+  return res;
 }
 
 try {

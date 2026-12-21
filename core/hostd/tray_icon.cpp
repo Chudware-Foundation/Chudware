@@ -435,6 +435,12 @@ void trayThreadMain(std::string logoPath, std::string cacheDir) {
     // gtk_init wants argc/argv; pass empty.
     int argc = 0;
     char** argv = nullptr;
+    // gtk_init otherwise runs setlocale(LC_ALL, ""), which switches the whole hostd
+    // process, engine included, to the user's LC_NUMERIC: on a de_DE or fr_FR desktop
+    // every printf/strtod in the engine then writes and reads "7,85", so DXF, tool
+    // tables, material keys and parameter expressions stop matching a Windows or
+    // C-locale teammate's. It would also race engine threads already formatting.
+    gtk_disable_setlocale();
     if (!gtk_init_check(&argc, &argv)) {
         g.started.store(false);
         return;

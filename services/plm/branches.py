@@ -109,7 +109,7 @@ def _read_meta(vault: Vault) -> dict[str, Any]:
 def _write_meta(vault: Vault, meta: dict[str, Any]) -> None:
     p = _meta_path(vault)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", "utf-8")
+    p.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", "utf-8", newline="\n")
 
 
 # ---------------------------------------------------------------------------

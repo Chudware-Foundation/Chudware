@@ -150,8 +150,10 @@ struct BuildStateWriteback {
 // as its compressed stream, byte for byte, so the document and its metadata stay exactly
 // as authored. Refuses (written=false, reason) unless the file still carries `expected`
 // and its document.json hashes (stepplus_doc_hash) to `doc_hash`: `file_changed`,
-// `document_changed`, `not_a_container`, `io_error: ...`. Atomic (private temp + rename);
-// never throws.
+// `document_changed`, `not_a_container`, `io_error: ...`. A file whose current cache another
+// machine's key signed for this same document is not rewritten: the build is kept in this
+// machine's state directory and used by later reads of the file, `kept_locally` (§45).
+// Atomic (private temp + rename); never throws.
 BuildStateWriteback stepplus_write_build_state(const std::string& path,
                                                const NativeFileStamp& expected,
                                                const std::string& doc_hash,

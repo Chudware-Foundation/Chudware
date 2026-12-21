@@ -366,7 +366,7 @@ add_library(chudware_cam STATIC
   cam/cut/nest.cpp)                 # true-shape sheet nesting (Clipper2 no-fit polygons)
 target_include_directories(chudware_cam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_cam PUBLIC
-  chudware_clipper2 chudware_miniz nlohmann_json::nlohmann_json)
+  chudware_clipper2 chudware_miniz chudware_util nlohmann_json::nlohmann_json)
 # MSVC only defines M_PI et al. in <cmath> when _USE_MATH_DEFINES is set; the CAM math
 # (helix/adaptive/stock-sim) relies on them. GCC/Clang expose them by default, so this is
 # a no-op there. Target-scoped to avoid redefinition warnings in files that set it locally.

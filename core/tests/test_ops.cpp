@@ -1,3 +1,7 @@
+// OCC_CATCH_SIGNALS below must expand to OCCT's setjmp guard, as it does inside OCCT itself.
+#ifndef _WIN32
+#define OCC_CONVERT_SIGNALS
+#endif
 // Wave 2 milestone verification: the modeling OPERATIONS that turn single profiles
 // into real multi-feature parts — boolean fuse/cut/common (geom/booleans.h) and
 // dress-up fillet/chamfer (geom/dress.h) — composed and round-tripped through the
@@ -3399,3 +3403,34 @@ TEST_CASE("a fillet is validated on the faces it changes, not on an old fold els
     CHECK(result.probes == 1);
     CHECK(fillet_seconds < std::max(2.0, 4.0 * fuse_seconds));
 }
+
+#ifndef _WIN32
+#include <Standard_ErrorHandler.hxx>
+#include <Standard_Failure.hxx>
+#include <csignal>
+
+// A fault inside an OCCT algorithm (ProjLib_ComputeApprox reading a null approximation in a
+// boolean's face-face intersection) killed hostd on Linux. With OCCT's handler installed it
+// reaches the nearest OCC_CATCH_SIGNALS as a Standard_Failure, and SIGTERM stays ours.
+TEST_CASE("a SIGSEGV inside an OCCT guard becomes a Standard_Failure") {
+    struct sigaction before {}, doctest_segv {}, dfl {};
+    sigaction(SIGTERM, nullptr, &before);
+    // doctest has its own SIGSEGV handler, which install leaves in place; hostd has none.
+    dfl.sa_handler = SIG_DFL;
+    sigaction(SIGSEGV, &dfl, &doctest_segv);
+    geom::install_kernel_signal_handlers();
+    geom::install_kernel_signal_handlers();  // idempotent
+    bool caught = false;
+    try {
+        OCC_CATCH_SIGNALS
+        std::raise(SIGSEGV);
+    } catch (const Standard_Failure&) {
+        caught = true;
+    }
+    sigaction(SIGSEGV, &doctest_segv, nullptr);
+    CHECK(caught);
+    struct sigaction after {};
+    sigaction(SIGTERM, nullptr, &after);
+    CHECK(after.sa_handler == before.sa_handler);
+}
+#endif

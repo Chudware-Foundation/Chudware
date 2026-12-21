@@ -270,7 +270,9 @@ private:
     int guiExitGraceSecs_ = 10;
     // Monotonic ms of the last non-control RPC from an "mcp" or "agent" client; 0 = none.
     std::atomic<long long> lastAgentRpcMs_{0};
-    int agentPauseGraceSecs_ = 300;
+    // 30 min: an agent writing a 300-feature recipe between two calls paused for more than
+    // 5 min, and the old 300 s grace let the daemon exit and drop its open documents.
+    int agentPauseGraceSecs_ = 1800;
     // Monotonic ms after which a HARD drain stops waiting and drops whatever is still
     // connected. 0 = no deadline (soft drain, or not draining at all).
     std::atomic<long long> drainDeadlineMs_{0};

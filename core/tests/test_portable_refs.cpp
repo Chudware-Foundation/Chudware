@@ -10,10 +10,12 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <cwctype>
 
 #include "doc/drawing_session.h"
 #include "doc/session.h"
 #include "doc/stepplus.h"
+#include "util/platform_paths.h"
 #include "util/portable_ref.h"
 
 using nlohmann::json;
@@ -116,6 +118,13 @@ TEST_CASE("stored references parse the same whichever OS wrote them") {
     CHECK(r.parts == std::vector<std::string>{"proj", "a.step+"});
     r = chudware::util::parseStoredRef("/home/me/proj/a.step+");
     CHECK(r.kind == StoredRef::Kind::RootedNoDrive);
+    // A drive-relative path names no fixed folder on any OS.
+    r = chudware::util::parseStoredRef("c:parts\\a.step+");
+    CHECK(r.kind == StoredRef::Kind::DriveRelative);
+    CHECK(r.root == "C:");
+    CHECK(r.parts == std::vector<std::string>{"parts", "a.step+"});
+    CHECK(chudware::util::parseStoredRef("C:").kind == StoredRef::Kind::DriveRelative);
+    CHECK(chudware::util::resolveStoredRef("C:a.step+", fs::temp_directory_path()).path.empty());
     CHECK(chudware::util::parseStoredRef("").kind == StoredRef::Kind::Empty);
     CHECK(chudware::util::parseStoredRef("./").kind == StoredRef::Kind::Empty);
 }
@@ -127,6 +136,15 @@ TEST_CASE("references are written relative with forward slashes") {
     CHECK(chudware::util::portableRef("D:\\other\\a.step+", base) == "D:/other/a.step+");
     CHECK(chudware::util::projectRef("C:\\work\\proj\\parts\\a.step+", "C:\\work\\proj") ==
           "parts/a.step+");
+    // Windows folder names match whatever their letter case: a drive letter or folder typed
+    // in another case is still the same folder, so the reference stays relative.
+    CHECK(chudware::util::portableRef("c:\\work\\proj\\parts\\a.step+", base) == "../parts/a.step+");
+    CHECK(chudware::util::portableRef("C:\\Work\\PROJ\\asm\\sub\\a.step+", base) == "sub/a.step+");
+    CHECK(chudware::util::projectRef("c:\\work\\proj\\parts\\a.step+", "C:\\Work\\Proj") ==
+          "parts/a.step+");
+    CHECK(chudware::util::projectClimb("c:\\work\\proj\\asm\\sub", "C:\\WORK\\proj") == "../..");
+    CHECK(chudware::util::projectClimb("C:\\work\\proj", "c:\\work\\proj") == ".");
+    CHECK(chudware::util::projectClimb("D:\\work\\proj", "C:\\work\\proj").empty());
 #else
     const fs::path base = "/work/proj/asm";
     CHECK(chudware::util::portableRef("/work/proj/parts/a.step+", base) == "../parts/a.step+");
@@ -190,6 +208,25 @@ TEST_CASE("a letter-case match is taken only when it is the only one") {
     touch(t.dir / "parts" / "Bolt.STEP+");
     CHECK_FALSE(chudware::util::resolveStoredRef("parts/BOLT.step+", t.dir).found);
 }
+
+#if defined(_WIN32)
+TEST_CASE("a path is written in the disk's letter case on Windows") {
+    TempRoot t("spelling");
+    touch(t.dir / "Parts" / "Bolt.step+");
+    const auto typed = t.dir / "PARTS" / "bolt.STEP+";
+    const auto spelled = chudware::platform::onDiskSpelling(typed);
+    CHECK(spelled.filename() == fs::path("Bolt.step+"));
+    CHECK(spelled.parent_path().filename() == fs::path("Parts"));
+    // The first missing part and what follows keep the spelling they were given.
+    const auto missing = chudware::platform::onDiskSpelling(t.dir / "parts" / "New" / "Nut.step+");
+    CHECK(missing.parent_path().filename() == fs::path("New"));
+    CHECK(missing.parent_path().parent_path().filename() == fs::path("Parts"));
+    std::wstring lower = typed.native();
+    lower[0] = static_cast<wchar_t>(std::towlower(lower[0]));
+    CHECK(chudware::platform::onDiskSpelling(fs::path(lower)).native()[0] == spelled.native()[0]);
+    CHECK(std::iswupper(spelled.native()[0]));
+}
+#endif
 
 TEST_CASE("an assembly saved in a project stores folder- and project-relative paths") {
     TempRoot t("save");

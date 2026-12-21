@@ -14166,6 +14166,27 @@ TEST_CASE("a chain of cuts measures each body's exact volume once") {
     for (const auto& st : r.statuses) CHECK(st.warning.empty());
 }
 
+TEST_CASE("an appended cut reuses the previous compile's exact volume of its target") {
+    json features = json::array(
+        {herc_feat("f0", "box", {{"length", 100}, {"width", 20}, {"height", 10}}),
+         herc_feat("c0", "cylinder", {{"radius", 2}, {"height", 30}, {"at", {-30, 0, 0}},
+                                      {"mode", "cut"}})});
+    const auto integrals = [] {
+        return chudware::doc::compile_cache_stats()
+            .at("volume_integrals").get<long long>();
+    };
+    auto cache = chudware::doc::make_compile_cache();
+    REQUIRE(compile_document(herc_doc(features), json::object(), cache.get()).ok);
+    features.push_back(herc_feat("c1", "cylinder", {{"radius", 2}, {"height", 30},
+                                                    {"at", {30, 0, 0}}, {"mode", "cut"}}));
+    const long long before = integrals();
+    const CompileResult r = compile_document(herc_doc(features), json::object(), cache.get());
+    REQUIRE(r.ok);
+    // Only the new tool and the new result: the target is the last compile's result.
+    CHECK(integrals() - before == 2);
+    CHECK(r.volume == doctest::Approx(100.0 * 20.0 * 10.0 - 2 * M_PI * 4.0 * 10.0));
+}
+
 TEST_CASE("a rejected batch names the edited feature that broke a downstream one") {
     OpvPart p("RejectedCause");
     // A hole near the +X end of the 40 mm stock...

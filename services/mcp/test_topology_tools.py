@@ -439,6 +439,13 @@ def test_collect_runs_once_and_appends_one_compact_run(h):
     assert topo.sha256_file(arts["density"]["path"]) == arts["density"]["sha256"]
     assert json.loads(Path(arts["density"]["path"]).read_text())[:2] == [0.25, 0.25]
     assert arts["surface"]["sha256"] == topo.sha256_file(run_dir / "surface.stl")
+    # Each run file also records its path inside the project (contracts/doc_ops.md §45),
+    # which the GUI uses to find it after the project moves or opens on another OS.
+    root = Path(os.path.realpath(topo.project_jail()))
+    for key in ("density", "surface", "provenance"):
+        rel = arts[key]["project_path"]
+        assert "\\" not in rel and not os.path.isabs(rel), rel
+        assert (root / rel).resolve() == Path(arts[key]["path"]).resolve()
     assert (run_dir / "result.json").is_file() and (run_dir / "provenance.json").is_file()
     prov = json.loads((run_dir / "provenance.json").read_text())
     assert prov["source_step"]["sha256"] == topo.sha256_file(run_dir / "source.step")

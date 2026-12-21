@@ -164,9 +164,17 @@ def test_a_source_tree_is_checked_by_reading_it_and_goes_nowhere_on_path(world):
 def test_the_pinned_source_trees_name_a_file_to_check():
     tools = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
     trees = [tool for tool in tools if tool.get("data")]
-    assert {tool["name"] for tool in trees} == {"pico-sdk", "tinyusb"}
+    assert {tool["name"] for tool in trees} == {"pico-sdk", "tinyusb", "mesa"}
     for tool in trees:
         assert tool["bin"] == [] and tool["commands"] == [] and len(tool["check"]) == 1
+
+
+def test_a_run_for_some_tools_sets_up_only_those_and_leaves_the_state_to_the_full_run(world):
+    """The window's software-graphics fallback sets up Mesa alone (host/src/platform/software_gl.h)."""
+    alpha, beta = world.add("alpha"), world.add("beta")
+    assert tool_setup.run(only={"beta"}) == {"state": "ready", "installed": 1, "failed": {}}
+    assert not tool_setup.installed(alpha) and tool_setup.installed(beta)
+    assert tool_setup.status().get("state") != "ready"
 
 
 def test_the_release_gate_catches_a_program_nobody_installs():
@@ -329,10 +337,13 @@ def test_the_app_sets_everything_up_by_itself(world, prepared):
     assert tool_setup.status()["state"] == "ready"
 
 
-def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared, monkeypatch):
+@pytest.mark.parametrize("preload", [True, False], ids=["windows", "elsewhere"])
+def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared, monkeypatch, preload):
     """The Store version hung at its first start when the setup thread and the prompt warm-up
-    loaded the registry's DLLs at once. The caller loads them before the thread exists, and the
-    status file says setup started before anything else happens."""
+    loaded the registry's DLLs at once. On Windows the caller loads them before the thread
+    exists; elsewhere it leaves them to the warm-up, off the worker's first reply. Either way
+    the status file says setup started before anything else happens."""
+    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", preload)
     import importlib.abc
     import importlib.util
     import types
@@ -361,7 +372,7 @@ def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared,
     monkeypatch.setattr(omp_runtime, "prepare", lambda: seen.append(tool_setup.status()["state"]) or {"state": "ready"})
     world.add("alpha")
     _background()
-    assert loaded_on == [threading.current_thread()]
+    assert loaded_on == ([threading.current_thread()] if preload else [])
     assert seen == ["starting"] and tool_setup.status()["state"] == "ready"
 
 

@@ -7,7 +7,7 @@ public domain (<https://www.nist.gov/open/license>). Source:
 
 | File | Holds | Checks |
 |------|-------|--------|
-| `NIST mtc crada polycarb.prt` | the Parasolid text header and the partition transmit | a part whose solid lives in the partition |
+| `NIST mtc crada polycarb.prt` | the Parasolid text header, the partition transmit and NX's feature records (lead bytes and type name of each) | a part whose solid lives in the partition; NX's face records and feature types for recognition, which rebuilds it as Extrude 1, Simple Hole 1 and Chamfer 1 |
 | `90591A141 HEX NUT.prt` | the header and a part transmit | a part read from its own transmit |
 | `legacy two bodies.prt` | an OLE2 compound file with the text header and the hex nut's and the flat-head screw's part transmits, stored uncompressed | a Unigraphics / NX 1-7 part: OLE2 container, stored transmits, every body a part transmit of its own |
 | `NIST mtc crada assembly.prt` | the external-reference stream and the 36 placement frames | an assembly: the hex nut and polycarb are found beside it (11 bodies), the other 6 parts are reported missing |
@@ -21,6 +21,8 @@ download with:
 node corpora/nx_fixtures/build_fixtures.js "<NIST-MTC-Assembly>/NX"
 ```
 
-Consumer: core ctest `nx_import` (`core/tests/test_nx_import.cpp`), which reads them through
+Consumers: core ctest `nx_import` (`core/tests/test_nx_import.cpp`), which reads them through
 `extern/sldprt/chudware_driver.js` and skips the geometry cases when no JavaScript runtime
 (node, bun or omp) is found.
+`services/mcp/test_recon_nx.py` (suite `formats`) runs feature recognition on the polycarb part
+and checks the rebuilt tree against the imported solid.

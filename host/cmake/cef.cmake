@@ -102,7 +102,6 @@ target_link_libraries(Chudware PRIVATE libcef_lib libcef_dll_wrapper ${CEF_STAND
 # Load the STAGED libcef.so (next to the binary), not the SDK's build-time copy.
 # CEF's Chrome runtime resolves icudtl.dat / *.pak relative to libcef.so's dir,
 # and we stage those next to the binary — so libcef.so must load from $ORIGIN.
-# (The helper already gets this via set_executable_target_properties.)
 set_property(TARGET Chudware APPEND PROPERTY BUILD_RPATH "$ORIGIN")
 set_property(TARGET Chudware APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
 
@@ -141,6 +140,18 @@ else()
   target_sources(chudware_cef_helper PRIVATE src/ui/widgets/cef/cef_platform_linux.cpp)
 endif()
 set_executable_target_properties(chudware_cef_helper)
+if(UNIX AND NOT APPLE)
+  # CEF's linker flags give the helper an old-style DT_RPATH of "." (the CURRENT
+  # directory, searched before LD_LIBRARY_PATH), and CMake adds the build machine's SDK
+  # Release dir. So the helper loaded libcef.so from wherever it was started, and found
+  # the staged copy only by accident. Load it from the helper's own folder, as Chudware does.
+  get_target_property(_cef_helper_link_flags chudware_cef_helper LINK_FLAGS)
+  string(REPLACE "-Wl,-rpath,." "" _cef_helper_link_flags "${_cef_helper_link_flags}")
+  set_target_properties(chudware_cef_helper PROPERTIES
+    LINK_FLAGS "${_cef_helper_link_flags}"
+    BUILD_WITH_INSTALL_RPATH ON
+    INSTALL_RPATH "$ORIGIN")
+endif()
 chudware_version_resource(chudware_cef_helper chudware_cef_helper.exe "Chudware web view")
 target_compile_definitions(chudware_cef_helper PRIVATE CHUDWARE_ENABLE_CEF=1)
 target_include_directories(chudware_cef_helper PRIVATE

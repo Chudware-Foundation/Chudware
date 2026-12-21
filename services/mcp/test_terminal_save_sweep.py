@@ -241,8 +241,11 @@ def test_a_touched_doc_with_human_edits_is_left_for_the_human(sweep):
     assert "d1" not in C._TOUCHED_DOCS.get(C._touch_scope(), {})
 
 
-def test_an_empty_touched_doc_is_saved(sweep):
-    """A created document is authored work even before geometry is added."""
+def test_an_empty_touched_doc_gets_no_file(sweep):
+    """An EMPTY created document is not saved into the project folder: new_part(fresh=True)
+    followed by no ops left 0-feature r3_little_mc.step+ and r3_ring_mc.step+ in the
+    project root. Its first feature writes the file; a study-only document is still saved
+    (test_a_study_only_doc_is_saved)."""
     fake = sweep(
         [
             {
@@ -260,8 +263,10 @@ def test_an_empty_touched_doc_is_saved(sweep):
     )
     out = C.save_touched_docs()
 
-    assert [s[0] for s in fake.saves] == ["d1"]
-    assert out["saved"][0]["doc_id"] == "d1"
+    assert fake.saves == []
+    assert out["saved"] == [] and not out["errors"]
+    assert out["skipped"] == [{"doc_id": "d1", "name": "holster", "reason": "empty"}]
+    assert "d1" not in C._TOUCHED_DOCS.get(C._touch_scope(), {})
 
 
 def test_a_study_only_doc_is_saved(sweep, tmp_path):

@@ -130,6 +130,9 @@ inline void wasmBootReady() {
 #include "core/payload_gate.h"
 #include "engine_backend.h" // Phase 4: engine::daemonMode() (services/worker)
 #include "platform/kicad_launch.h"
+#ifdef _WIN32
+#include "platform/software_gl.h"
+#endif
 #include "ipc_client.h"     // services/ipc EngineClient (orphan recovery RPCs)
 #include "ipc_discovery.h" // H2 shot: spawnDetached/resolveHostdBin for hostd bounce
 
@@ -3608,6 +3611,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 #endif
   if (!win) {
 #ifdef _WIN32
+    if (!shot && chudware::platform::restartWithSoftwareGl()) {
+      glfwTerminate();
+      return 0;
+    }
     if (!shot)
       MessageBoxW(nullptr,
                   L"Chudware needs a graphics driver with OpenGL 3.3 or later.\n\n"
@@ -3625,8 +3632,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   glfwMakeContextCurrent(win);
   glfwSwapInterval(1);
 #ifndef __EMSCRIPTEN__
-  if (!gladLoadGL((GLADloadfunc)glfwGetProcAddress))
+  if (!gladLoadGL((GLADloadfunc)glfwGetProcAddress)) {
+#ifdef _WIN32
+    if (!shot && chudware::platform::restartWithSoftwareGl()) {
+      glfwTerminate();
+      return 0;
+    }
+#endif
     return 1;
+  }
 #endif
 #ifdef __EMSCRIPTEN__
   std::fprintf(stderr, "[wasm-boot] GL context current\n");

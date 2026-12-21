@@ -259,6 +259,12 @@ TEST_CASE("selected face finish: body defaults, physics, caches and native nesti
     };
     check_compiled(tree, true);
     check_compiled(tree, true); // whole-result hit
+    // The same finish saved by a build whose sid hash differs (older Windows builds used
+    // MSVC's std::hash): the rest of the selector still finds the face.
+    json foreign = tree;
+    for (auto& [body, records] : foreign.at("face_appearances").items())
+        for (auto& [name, record] : records.items()) record["selector"]["sid"] = "F0badid";
+    check_compiled(foreign, true);
     auto path = files.dir / "face_finish.step+";
     doc_save(id, path.string());
     const std::string reopened = doc_open(path.string()).at("doc_id");
@@ -914,6 +920,34 @@ TEST_CASE("repeat save uses only matching build members of the current part") {
     CHECK(resaved.at("cache").at("checkpoints").value("reused_from_open", false));
     CHECK(zip_members(path).at("cache.ckpt") == updated.at("cache.ckpt"));
     CHECK(doc_close(reopened_id));
+}
+
+// A 504-feature palm saved 105 MB of checkpoints into a 121 MB file, over GitHub's file limit.
+// doc_save(cache="result") leaves them out, and the choice holds for the next save.
+TEST_CASE("doc_save cache policy leaves the rebuild caches out and the part reopens") {
+    using namespace chudware::doc;
+    const std::string id = make_three_box_part();
+    AppearanceFiles files(id);
+    const auto path = files.dir / "lean.step+";
+    doc_save(id, path.string(), false, false, false, nullptr, {}, "result");
+    auto members = zip_members(path);
+    CHECK(members.count("cache.ckpt") == 0);
+    CHECK(members.count("geometry.step") == 1);
+    CHECK(members.count("cache.aicm") == 1);
+    doc_save(id, path.string());  // no cache given: the part keeps its choice
+    CHECK(zip_members(path).count("cache.ckpt") == 0);
+    doc_save(id, path.string(), false, false, false, nullptr, {}, "none");
+    members = zip_members(path);
+    CHECK(members.count("cache.ckpt") == 0);
+    CHECK(members.count("cache.aicm") == 0);
+    CHECK_THROWS(doc_save(id, path.string(), false, false, false, nullptr, {}, "some"));
+    doc_close(id);
+    const std::string reopened = doc_open(path.string()).at("doc_id");
+    CHECK(doc_tree(reopened).at("tree").at("features").size() == 3);
+    CHECK(doc_apply_ops(reopened, -1, json::array(), false).value("volume", 0.0) ==
+          Approx(kThreeBoxVolume));
+    doc_save(reopened, path.string(), false, false, false, nullptr, {}, "full");
+    CHECK(zip_members(path).count("cache.ckpt") == 1);
 }
 
 TEST_CASE("fillet correction is one undoable literal edit with matching saved geometry") {
@@ -3097,4 +3131,139 @@ TEST_CASE("assembly material: a component material weighs and paints a plain STE
                                            {"id", "k2"}}}), false);
     m = doc_eval_mass(asmid, 0, std::nullopt, false);
     CHECK(m.at("mass_complete") == false);
+}
+
+TEST_CASE("opening a teammate's file keeps this machine's build locally and leaves the file alone") {
+    // Two machines sign caches with different keys. Opening a file saved on the other one
+    // verifies it by a rebuild, which this machine keeps in its own state directory instead
+    // of re-signing the file: the file stays byte-identical in the shared repository, and
+    // the next open here is verified with nothing re-solved.
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    AppearanceFiles files("attest");
+    drain_background_tasks();
+    struct StateDirectory {
+        bool had_previous = false;
+        std::string previous;
+        StateDirectory() {
+            if (const char* value = std::getenv("CHUDWARE_CELL_STATE")) {
+                had_previous = true;
+                previous = value;
+            }
+        }
+        void use(const fs::path& path) {
+            if (chudware::test::setEnvironment("CHUDWARE_CELL_STATE", path.string().c_str()) != 0)
+                throw std::runtime_error("cannot isolate cache provenance");
+        }
+        ~StateDirectory() {
+            drain_background_tasks();
+            chudware::test::setOrUnsetEnvironment(
+                "CHUDWARE_CELL_STATE", had_previous ? previous.c_str() : nullptr);
+        }
+    } state;
+    const auto alice = files.dir / "alice", bob = files.dir / "bob";
+    const auto path = files.dir / "shared.step+";
+    auto bytes = [&path] {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+
+    state.use(alice);
+    const std::string authored = make_box_doc();
+    doc_save(authored, path.string());
+    REQUIRE(doc_close(authored));
+    drain_background_tasks();
+    const std::string shared = bytes();
+
+    state.use(bob);
+    const json first = doc_open(path.string());
+    CHECK(first.at("cache_hit") == true);
+    CHECK(first.at("cache_trust") == "unverified");
+    CHECK(first.at("cache_verification_pending") == true);
+    drain_background_tasks();
+    const std::string first_id = first.at("doc_id");
+    const json verified = doc_activate(first_id);
+    CHECK(verified.at("cache_trust") == "verified");
+    REQUIRE(verified.contains("cache_verification"));
+    CHECK(verified.at("cache_verification").at("mismatch") == false);
+    CHECK(verified.at("cache_verification").at("writeback").at("written") == false);
+    CHECK(verified.at("cache_verification").at("writeback").at("reason") == "kept_locally");
+    REQUIRE(doc_close(first_id));
+    CHECK(bytes() == shared);
+    CHECK(std::distance(fs::directory_iterator(bob / "cache-local"),
+                        fs::directory_iterator()) == 1);
+
+    const json again = doc_open(path.string());
+    CHECK(again.at("cache_hit") == true);
+    CHECK(again.at("cache_trust") == "verified");
+    CHECK(again.at("cache_verification_pending") == false);
+    REQUIRE(doc_close(again.at("doc_id").get<std::string>()));
+
+    state.use(alice);  // still Alice's own signature
+    const json home = doc_open(path.string());
+    CHECK(home.at("cache_trust") == "verified");
+    REQUIRE(doc_close(home.at("doc_id").get<std::string>()));
+    drain_background_tasks();
+    CHECK(bytes() == shared);
+}
+
+TEST_CASE("opening a teammate's assembly leaves the assembly and its part files alone") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    AppearanceFiles files("attest-asm");
+    drain_background_tasks();
+    struct StateDirectory {
+        bool had_previous = false;
+        std::string previous;
+        StateDirectory() {
+            if (const char* value = std::getenv("CHUDWARE_CELL_STATE")) {
+                had_previous = true;
+                previous = value;
+            }
+        }
+        void use(const fs::path& path) {
+            if (chudware::test::setEnvironment("CHUDWARE_CELL_STATE", path.string().c_str()) != 0)
+                throw std::runtime_error("cannot isolate cache provenance");
+        }
+        ~StateDirectory() {
+            drain_background_tasks();
+            chudware::test::setOrUnsetEnvironment(
+                "CHUDWARE_CELL_STATE", had_previous ? previous.c_str() : nullptr);
+        }
+    } state;
+    auto bytes = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto leaf = files.dir / "leaf.step+", top = files.dir / "top.step+";
+
+    state.use(files.dir / "alice");
+    const std::string part = make_box_doc();
+    doc_save(part, leaf.string());
+    REQUIRE(doc_close(part));
+    const std::string assembly = doc_new("assembly", "SharedAssembly").at("doc_id");
+    doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", leaf.string()}}}, {"fixed", true}},
+    }), false);
+    REQUIRE(doc_save(assembly, top.string()).at("cache").at("written") == true);
+    REQUIRE(doc_close(assembly));
+    drain_background_tasks();
+    const std::string leaf_bytes = bytes(leaf), top_bytes = bytes(top);
+
+    state.use(files.dir / "bob");
+    for (int open = 0; open < 2; ++open) {
+        const json opened = doc_open(top.string());
+        const std::string id = opened.at("doc_id");
+        CHECK(opened.at("cache_hit") == true);
+        CHECK(opened.at("cache_trust") == (open == 0 ? "unverified" : "verified"));
+        drain_background_tasks();
+        const json activated = doc_activate(id);
+        CHECK(activated.at("cache_trust") == "verified");
+        if (open == 0)
+            CHECK(activated.at("cache_verification").at("writeback").at("reason") == "kept_locally");
+        REQUIRE(doc_close(id));
+        drain_background_tasks();
+        CHECK(bytes(leaf) == leaf_bytes);
+        CHECK(bytes(top) == top_bytes);
+    }
 }

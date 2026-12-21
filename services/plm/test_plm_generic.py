@@ -473,3 +473,33 @@ def test_absolute_or_dotted_item_path_inside_project_is_tracked(tmp_path):
         assert v.add_item("./notes.md")["path"] == "notes.md"
     finally:
         v.close()
+
+
+def test_paths_differing_only_in_case_are_refused():
+    """Windows and macOS keep one file for `Docs/Spec.pdf` and `docs/spec.pdf`, so a
+    project tracking both could not be checked out there."""
+    m = manifest.new_manifest("p", "2026-01-01T00:00:00Z")
+    manifest.register_item(m, kind="part", path="docs/spec.pdf")
+    with pytest.raises(VaultError) as err:
+        manifest.register_item(m, kind="part", path="Docs/Spec.pdf")
+    assert err.value.reason == "case_collision"
+    assert manifest.case_collision(m, "docs/spec.pdf") is None
+    assert len(m["items"]) == 1
+
+
+def test_pull_into_a_case_folding_folder_refuses_case_only_twins(tmp_path, monkeypatch):
+    from services.plm import remote
+    monkeypatch.setattr(remote, "_case_insensitive", lambda folder: True)
+    m = manifest.new_manifest("p", "2026-01-01T00:00:00Z")
+    m["items"] += [{"item_id": "a", "path": "parts/Bracket.step+"},
+                   {"item_id": "b", "path": "parts/bracket.step+"}]
+
+    class _Commit:
+        tree = object()
+
+    monkeypatch.setattr(remote, "_flatten_tree",
+                        lambda repo, tree: {"manifest.json": manifest.dumps(m)})
+    with pytest.raises(VaultError) as err:
+        remote._materialize_working_tree(tmp_path, {b"c": _Commit()}, b"c")
+    assert err.value.reason == "case_collision"
+    assert not any(tmp_path.iterdir())

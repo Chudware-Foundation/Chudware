@@ -59,9 +59,12 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         # Named by hostd_unavailable / daemon_draining / overdue-edit guidance. An
         # in-app turn gets a refusal (hostd hosts it); external MCP sessions recover.
         "restart_engine",
+        # Named when workspace_status shows the wrong project folder; same split as above.
+        "set_project",
         "import_part",
         "export_part",
         "export_solidworks",
+        "export_nx",
         "inspect_native_files",
         "read_native_file",
         "scad_status",

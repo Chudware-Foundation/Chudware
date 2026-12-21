@@ -27,6 +27,7 @@
 #include "cam/cut/nest.h"
 #include "cam/heightfield.h"
 #include "doc/byte_budget.h"
+#include "util/platform_paths.h"
 #include "util/portable_ref.h"
 #include "miniz.h"
 
@@ -1193,7 +1194,7 @@ json cam_save(const std::string& doc_id, const std::string& path_in, const std::
         part = s.job.part["path"].get<std::string>();
     json job = s.job.to_json();
     if (!part.empty()) {
-        const auto file = fs::absolute(fs::u8path(part)).lexically_normal();
+        const auto file = chudware::platform::onDiskSpelling(fs::absolute(fs::u8path(part)).lexically_normal());
         const auto folder = fs::absolute(fs::u8path(path)).parent_path().lexically_normal();
         if (!job["part"].is_object()) job["part"] = json::object();
         job["part"]["path"] = chudware::util::portableRef(file, folder);
