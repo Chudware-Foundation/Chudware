@@ -282,6 +282,9 @@ def source_states(asm_doc: str, comps: list, status: Optional[dict] = None) -> l
         if row.get("changed") is True:
             out.append({**common, "state": "stale", "current": row.get("current"),
                         "cached": row.get("cached")})
+        if (row.get("cached") or {}).get("live_unsaved") and not row.get("dirty"):
+            out.append({**common, "state": "previously_unsaved",
+                        "note": "The cached solve used live edits. The current source is saved."})
         if row.get("open") and row.get("dirty"):
             out.append({**common, "state": "live_unsaved", "doc_id": row.get("doc_id")})
     base = None
@@ -2185,7 +2188,7 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         "placed by transform — derive at/rotate from measured references "
         "(fit_cylinder_axis / measure_between) or add an asm_mate, then verify "
         "with check_interference + measure_between before exporting")
-    _BATCH_KEYS = {"path", "name", "fixed", "at", "rotate", "angle"}
+    _BATCH_KEYS = {"path", "source_doc_id", "name", "fixed", "at", "rotate", "angle"}
 
     def _insert_op(path, name, fixed, at, rotate, angle, label: str):
         """(asm_insert_component op, has_transform) or a refusal dict for a missing file."""
@@ -2239,12 +2242,16 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                           fixed: Optional[bool] = None,
                           at: Optional[list] = None, rotate: Optional[list] = None,
                           angle: float = 0.0, doc_id: Optional[str] = None,
-                          components: Optional[list[dict]] = None) -> str:
+                          components: Optional[list[dict]] = None,
+                          source_doc_id: Optional[str] = None) -> str:
         """Insert a saved part file into the current assembly as a component.
 
+        doc_id: the target assembly. source_doc_id names an open, saved part instead
+                of path. Its file keeps the link valid after the session closes.
         path  : the part file to place (.step+ preferred — editable; plain STEP accepted).
                 A relative path is PROJECT-ROOT relative (like fs_*/save_part), e.g.
                 "parts/bracket.step+", wherever the assembly file itself lives.
+                With no project selected, use set_project or an absolute path.
         name  : component display name (default: the file stem).
         fixed : ground this component (default: the FIRST component is fixed, later ones free).
         at    : optional [x,y,z] translation in mm, in the ASSEMBLY (world) frame: where the
@@ -2283,7 +2290,7 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         that nothing has re-checked since the last mutation makes save_part/export_part
         report `placement_unverified`. Never position a part by editing STEP/JSONL text.
 
-        BATCH: components=[{path, name?, fixed?, at?, rotate?, angle?}, ...] inserts
+        BATCH: components=[{path OR source_doc_id, name?, fixed?, at?, rotate?, angle?}, ...] inserts
         several components in ONE atomic call (same keys and meaning as above; pass it
         INSTEAD of path/name/fixed/at/rotate/angle). Every path is checked before
         anything is inserted. Returns {ok, doc_id, component_count, components:
@@ -2292,7 +2299,27 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         """
         try:
             d = _doc(doc_id)
+            sources = None
+
+            def source_path(file, source, label):
+                nonlocal sources
+                if source is None:
+                    return file
+                if file is not None:
+                    raise ValueError(f"{label}: pass path or source_doc_id, not both.")
+                if sources is None:
+                    sources = {r["doc_id"]: r for r in cb.call("doc_list", {}).get("docs", [])
+                               if r.get("doc_id")}
+                row = sources.get(source) if isinstance(source, str) else None
+                if not row or row.get("kind") != "part":
+                    raise ValueError(f"{label}: source_doc_id must identify an open part.")
+                if not row.get("path"):
+                    raise ValueError(f"{label}: save_part(doc_id={source!r}, path=...) first. "
+                                     "A component needs a file to reopen its source.")
+                return row["path"]
+
             if components is None:
+                path = source_path(path, source_doc_id, "asm_add_component")
                 built = _insert_op(path, name, fixed, at, rotate, angle, "the call")
                 if isinstance(built, dict):
                     return _dumps(built)
@@ -2301,10 +2328,11 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                 if built[1]:
                     out["placement_note"] = _PLACEMENT_NOTE
                 return _dumps(out)
-            if (path is not None or name is not None or fixed is not None or at is not None
+            if (path is not None or source_doc_id is not None or name is not None
+                    or fixed is not None or at is not None
                     or rotate is not None or angle):
                 raise ValueError(
-                    "asm_add_component: pass EITHER components=[...] OR path/name/fixed/at/"
+                    "asm_add_component: pass EITHER components=[...] OR path/source_doc_id/name/fixed/at/"
                     "rotate/angle for one component — not both.")
             if not isinstance(components, list) or not components:
                 raise ValueError("asm_add_component: components must be a nonempty list.")
@@ -2317,7 +2345,8 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                 if unknown:
                     raise ValueError(f"asm_add_component: {label} has unknown key(s) {unknown}; "
                                      f"it takes {sorted(_BATCH_KEYS)}.")
-                built = _insert_op(row.get("path"), row.get("name"), row.get("fixed"),
+                file = source_path(row.get("path"), row.get("source_doc_id"), label)
+                built = _insert_op(file, row.get("name"), row.get("fixed"),
                                    row.get("at"), row.get("rotate"), row.get("angle", 0.0),
                                    label)
                 if isinstance(built, dict):
@@ -2665,7 +2694,9 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         sets `complete` false; ok=False then carries reason="component_rebuild_failed" and
         the failing components in `source_problems`. Fix or re-point those sources.
 
-        `source_status` captures the live source fingerprint match before the solve
+        Compare source_status.snapshot across solves to detect input changes even
+        after an automatic refresh. source_note flags changes since the last successful
+        solve_mates. `source_status` captures the live source fingerprint match before the solve
         refreshes it: current, stale, or not_built; its `sources` lists only changed or
         open-and-unsaved component sources (`sources_total` counts all). `source_states` identifies changed,
         missing, or independently live-unsaved sources; `source_problems` lists failures.
@@ -2701,9 +2732,28 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                        or (r.get("open") and r.get("dirty"))]
             out["source_status"] = {**source_status, "sources": flagged,
                                     "sources_total": len(rows)}
+            # A live refresh can precede the solve, leaving status "current" even
+            # when two consecutive solves used different source geometry.
+            identities = [(row.get("component"), row.get("path"),
+                           (row.get("current") or {}).get("doc_hash") or row.get("current"))
+                          for row in rows]
+            snapshot = hashlib.sha256(json.dumps(identities, sort_keys=True).encode()).hexdigest()[:16]
+            out["source_status"]["snapshot"] = snapshot
+            if rows and out["ok"]:
+                key = {"doc_id": d, "key": "last_solve_sources"}
+                previous = cb.call("doc_get_meta", key).get("value")
+                if previous != snapshot:
+                    cb.call("doc_set_meta", {**key, "value": snapshot})
+                    if previous:
+                        out["source_note"] = ("Source inputs differ from the previous solve_mates "
+                                              "result. Recheck earlier fit and motion results.")
             states = source_states(d, _asm_components(d), source_status)
             if states:
                 out["source_states"] = states
+                if "source_note" not in out and any(
+                        s["state"] in ("stale", "previously_unsaved") for s in states):
+                    out["source_note"] = ("Assembly sources changed or were saved since the "
+                                          "cached solve. Recheck earlier fit and motion results.")
             if not rep["converged"] or not rep["complete"]:
                 out["error"] = rep["message"]
                 out["worst_mate"] = rep["worst_mate"]
