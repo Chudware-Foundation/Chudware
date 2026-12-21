@@ -59,8 +59,9 @@ triggers:
   2. slice_part is the ONLY route to G-code: vendor presets for the user's
      printer, measured orientation, supports from the analysis, verify_gcode on
      the result. Never fetch a slicer, write slicer .ini keys, or reuse an
-     unmeasured build_dir. Several parts in one job: slice_part(parts=[...]);
-     add complete_individual_objects=True for PrusaSlicer's "Complete
+     unmeasured build_dir. For repeats use slice_part(copies=N), for mixed
+     plates use slice_part(parts=[...]). Check plate.objects and split jobs
+     that cannot fit. Add complete_individual_objects=True for PrusaSlicer's "Complete
      individual objects" (one object at a time, clearance-checked).
   3. Deliver only print_ready results, or say exactly which check failed and why.
      If the user wants a not-print_ready file on their media anyway, that is their

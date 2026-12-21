@@ -1376,7 +1376,8 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
      first. All of this persists in the .step+ (reopens in-app intact).
   Printed parts: while modelling, run wall_thickness() for the process-minimum RED heat map
   AND dfm_check(). Fix every red region at its named face/feature or explicitly justify it
-  before export/slicing; re-run after edits. See cad_guide('printing') and ('evaluate').
+  before export/slicing and re-run after edits. For repeated parts use slice_part(copies=N).
+  Check plate.objects and print_ready. See cad_guide('printing') and ('evaluate').
   dfm_check(verify_fixes=False) retains findings but skips detached-clone verification
   and omits proposed operations; the default True returns only verified operations.
   For FDM call dfm_reinforce(doc_id?, process?, target_wall_mm?, limit?, cursor?) to
