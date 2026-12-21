@@ -31,11 +31,11 @@ from .cad_common import (
     _HIGHLIGHT_PALETTE,
     _SID_RE,
     _as_face_query,
-    _annot_font,
     _annotate_render,
     _build_emphasis_palette,
     _camera_dir_for_target,
     _captioned_render,
+    _caption_band,
     _describe_part_excerpt,
     _doc,
     _doc_mesh,
@@ -529,7 +529,7 @@ _CLOSEUP_TOKEN_W, _CLOSEUP_TOKEN_H = 512, 384
 
 
 # Perspective close-ups fit the target's own surface points; 0.22 per side puts it at ~70 %
-# of the frame, leaving the top band for the chip and the bottom for triad + scale bar.
+# of the frame, leaving enough context to locate it on the part.
 _PERSP_MARGIN = 0.22
 
 
@@ -587,8 +587,8 @@ def _closeup(d: str, matches: list, target_bb: dict, view_dir, *, label: str,
                  "palette": palette, "draw_label": not persp}
                 if palette is not None else None)
     png, info = _annotate_render(png, d, view_dir, highlight=highlight,
-                                 edges=not section, callouts=False, scale=True,
-                                 frame=frame, emphasis=emphasis, depth=depth,
+                                 edges=bool(annotate) and not section, callouts=False,
+                                 scale=bool(annotate), frame=frame, emphasis=emphasis, depth=depth,
                                  out_png=render_output_path(stem, ".png"))
     if palette is not None and not (info.get("emphasis") or {}).get("palette"):
         info["emphasis"] = dict(info.get("emphasis") or {},
@@ -780,7 +780,7 @@ def _draw_defect(im, draw, frame: dict, defect: dict) -> None:
 def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: dict,
                        camera: Optional[dict], point: Optional[tuple], *,
                        show_text: bool = True, defect: Optional[dict] = None) -> None:
-    """Burn the key numbers into the close-up itself, in a top band clear of the target:
+    """Burn the key numbers into the close-up itself, in a band below the target:
     WHAT is framed, its world extents and Z range (the number that says "this rib starts
     4 mm above the plate"), the camera, and any attachment defect in words; the defect's
     evidence painted on the geometry; a world triad; a crosshair for a point target."""
@@ -806,21 +806,13 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
         except Exception:  # noqa: BLE001 — evidence paint must never cost the render
             pass
         draw = ImageDraw.Draw(im)
-    font = _annot_font(12)
-    y = 4
-    for line, rgb in (lines if show_text else ()):
-        try:
-            bb = draw.textbbox((0, 0), line, font=font)
-            tw, th = bb[2] - bb[0], bb[3] - bb[1]
-        except Exception:  # noqa: BLE001
-            tw, th = 7 * len(line), 12
-        draw.rectangle([4, y - 2, 10 + tw, y + th + 3], fill=(24, 26, 32))
-        draw.text((7, y), line, font=font, fill=rgb)
-        y += th + 6
-    if show_text and camera and frame is not None and frame.get("r"):
-        _sp.draw_triad(draw, frame, frame["H"])
     if point is not None and frame is not None:
         _draw_crosshair(draw, frame, point)
+    if show_text:
+        axes = camera and frame is not None and frame.get("r")
+        im = _caption_band(im, lines, left=66 if axes else 8)
+        if axes:
+            _sp.draw_triad(ImageDraw.Draw(im), frame, im.height)
     im.save(png, format="PNG")
 
 
