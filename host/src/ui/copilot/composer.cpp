@@ -2652,44 +2652,20 @@ static ImU32 gaugeTrackColor(const ui::AdaptiveSurface& surf) {
     return ImGui::ColorConvertFloat4ToU32(c);
 }
 
-// Window provenance travels with its conversation. An absent or heuristic
-// source must never outrank the model-specific catalog.
-static bool ctxWindowSourceTrusted(const AppState& st) {
-    return !st.lastContextWindowSource.empty() && st.lastContextWindowSource != "heuristic";
+// Use the same selection as the model chip. Auto has no fixed catalog identity.
+static ContextModel composerContextModel(const AppState& st) {
+    const Settings& s = st.settings;
+    const auto& a = s_composerAssignment;
+    return contextModelFor(s.ompProvider, s.model, s.composerFollowRoles && a.valid ? a.mode : "",
+                           a.provider, a.model);
 }
 
-// The window the context meter reports, in strict precedence:
-//   1. settings.contextWindow — the user typed a number into AI settings. An OVERRIDE means
-//      exactly that: it beats even the server, because the reason to set it is that the
-//      catalog/provider is reporting a window you do not believe (a local model behind an
-//      OpenAI-compatible shim habitually lies about its own capacity).
-//   2. st.lastContextWindow, but ONLY when agent.context said where it came from and that source
-//      is a real answer ("user"/"catalog"/"probe"). A sourced server value describes the model
-//      that ACTUALLY ran, which Settings cannot know: the picker may have been changed
-//      mid-session, and an auto-route may have run a different model entirely.
-//   3. The model catalog row for the selected model (the live fetch, or the copy persisted from
-//      the last session — see settings.cpp, so a restart knows the real window from frame one).
-//   4. effectiveContextWindow()'s id-pattern estimate, then st.lastContextWindow even when its
-//      source is heuristic/unstated. Both are GUESSES: `known` is false, and the meter then
-//      shows the token count alone — never a denominator, fraction ring or over-limit red built
-//      on a family default (that is what painted "145k/128k" red before the catalog landed).
-//
-// A heuristic provider default must lose to model-specific catalog metadata. Otherwise the
-// first provider call can downgrade a correct model window to a generic family estimate.
-// tokens 0 = genuinely unknown, never a real capacity.
-struct CtxWindow {
-    int  tokens = 0;
-    bool known  = false;   // false = a guess; the meter must not show a fraction of it
-};
-static CtxWindow contextMeterWindow(const AppState& st) {
-    if (st.settings.contextWindow > 0) return {st.settings.contextWindow, true};
-    if (st.lastContextWindow > 0 && ctxWindowSourceTrusted(st)) return {st.lastContextWindow, true};
-    if (const ui::BridgeModelMeta* bm = ui::bridgeModelMeta(
-            st.settings.ompProvider, st.settings.model);
-        !st.settings.ompProvider.empty() && bm && bm->contextWindow > 0)
-        return {bm->contextWindow, true};
-    if (const int eff = effectiveContextWindow(st.settings); eff > 0) return {eff, false};
-    return {st.lastContextWindow > 0 ? st.lastContextWindow : 0, false};
+static const BridgeModelMeta* contextMeta(const ContextModel& model) {
+    return model.provider.empty() ? nullptr : bridgeModelMeta(model.provider, model.id);
+}
+
+const BridgeModelMeta* composerModelMeta(const AppState& st) {
+    return contextMeta(composerContextModel(st));
 }
 
 // ---- precomposed system-prompt baseline ------------------------------------------------------
@@ -2853,41 +2829,38 @@ static CtxMeterUsage contextMeterUsage(const AppState& st) {
     // Nothing measured: the system prompt is still genuinely spent on the next call, so it is
     // added to the transcript estimate. This is what replaces the em dash on a fresh session.
     const ui::ContextEstimate& e = viewedTranscriptEstimate(st);
-    const int total = e.tokens + base;
+    const int total = std::min(e.tokens, INT_MAX - base) + base;
     return {total, total > 0, e.messages, e.truncated, base};
 }
 
-// The meter's readout string + whether a ring is meaningful, shared by drawContextMeter() and
-// measureContextMeter() so the reserved width can never disagree with the drawn one. Four honest
-// states, none of which ever prints a zero denominator or a fabricated figure:
-//   measured, win > 0  -> "ctx 12k/200k" with a filled fraction ring
-//   estimated, win > 0 -> "ctx ~8k/200k" — the tilde is the on-screen mark that this came from
-//                         counting the transcript, not from the provider. ASCII deliberately:
-//                         U+2248 is NOT in the UI font's glyph ranges and rendered as a literal
-//                         "?", which turned the estimate into a broken-looking "?978/262k".
-//   empty transcript   -> "ctx \xe2\x80\x94/200k": nothing measured AND nothing to count, so the
-//                         numerator is an em dash and the ring sits empty — a pure capacity hint
-//   win == 0           -> "ctx N" with no ring when usage is known, otherwise "ctx \xe2\x80\x94":
-//                         an unknown capacity cannot produce a fraction
-//   win is a guess     -> "ctx 145k" with NO ring and no denominator: an id-pattern estimate
-//                         is not a capacity, so the meter stays neutral (never over-limit red)
-//                         until the catalog or the provider reports the real window
-struct CtxMeterText {
-    std::string full;      // ring-adjacent readout (or the bare unknown mark)
-    bool        ringOk;    // false = window unknown; draw the compact tag only, never a ring
+// One snapshot for layout, ring and tooltip. A missing post-compaction reading is
+// different from a measured zero or an estimate of an empty conversation.
+struct ContextMeter {
+    ContextModel model;
+    int maxOutput;
+    ContextWindow window;
+    CtxMeterUsage usage;
+    std::string text;
 };
-static CtxMeterText contextMeterText(const AppState& st) {
-    const CtxWindow win = contextMeterWindow(st);
-    const CtxMeterUsage u = contextMeterUsage(st);
-    std::string num = st.lastContextTokens == INT_MIN ? "0"
-                      : st.lastContextTokens == -2 ? "~0"
-                      : u.tokens <= 0 ? std::string("\xe2\x80\x94")
-                      : u.estimate ? "~" + fmtTokens(u.tokens)
-                                   : fmtTokens(u.tokens);
-    // One wording in every state: the "ctx" tag always leads, so the readout never flips between
-    // "ctx ~26k" and a bare "~26k/200k" as the window becomes known or the ring finds room.
-    if (win.tokens <= 0 || !win.known) return {"ctx " + num, false};
-    return {"ctx " + num + "/" + fmtTokens(win.tokens), true};
+
+static ContextMeter contextMeter(AppState& st) {
+    refreshPromptBaseline(st);
+    ContextModel model = composerContextModel(st);
+    const auto* meta = contextMeta(model);
+    const auto win = contextWindowFor(model.provider, model.id, meta ? meta->contextWindow : 0,
+                                      st.lastContextWindow, st.lastContextWindowSource,
+                                      st.settings.contextWindow);
+    const CtxMeterUsage usage = contextMeterUsage(st);
+    std::string text = "ctx ";
+    if (st.lastContextTokens == -1 ||
+        (st.lastContextTokens == 0 && usage.tokens == 0)) {
+        text += "\xe2\x80\x94";
+    } else {
+        if (usage.estimate) text += "~";
+        text += fmtTokens(usage.tokens);
+    }
+    if (win.meter > 0) text += "/" + fmtTokens(win.meter);
+    return {std::move(model), meta ? meta->maxTokens : 0, win, usage, std::move(text)};
 }
 
 // What the settings file says about automatic compaction. Another process may rewrite the file,
@@ -2917,7 +2890,7 @@ static CompactionSetting readCompactionSetting() {
 
 // Where automatic compaction starts for the meter's model, in tokens (0 = not drawable): the
 // Settings -> AI -> Compaction threshold resolved as the worker resolves it for OMP.
-static int64_t contextMeterCompactionPoint(const AppState& st, int window) {
+static int64_t contextMeterCompactionPoint(const AppState& st, const ContextMeter& meter) {
     static core::BackgroundRead<CompactionSetting> saved(readCompactionSetting,
                                                          std::chrono::seconds(1),
                                                          ui::anim::wakeLoop);
@@ -2931,23 +2904,13 @@ static int64_t contextMeterCompactionPoint(const AppState& st, int window) {
     static const ui::compaction::Config defaults;
     const ui::compaction::Config& cfg = setting ? setting->cfg : defaults;
     const bool off = setting && setting->off;
+    const int window = meter.window.runtime;
     if (off || window <= 0) return 0;
-    // The meter's model: an explicit pick, else the fixed chat assignment the chip shows, else
-    // the model the last run reported (its id alone; the Anthropic default keys on "claude").
-    const Settings& s = st.settings;
-    const auto& assigned = s_composerAssignment;
-    std::string provider, model;
-    if (!s.composerFollowRoles && !s.ompProvider.empty() && s.model[0]) {
-        provider = s.ompProvider; model = s.model;
-    } else if (s.composerFollowRoles && assigned.valid && assigned.mode == "fixed" &&
-               !assigned.model.empty()) {
-        provider = assigned.provider; model = assigned.model;
-    } else {
-        for (auto it = st.chat.rbegin(); it != st.chat.rend() && model.empty(); ++it)
-            model = it->model;
-    }
+    std::string model = meter.model.id;
+    for (auto it = st.chat.rbegin(); it != st.chat.rend() && model.empty(); ++it)
+        model = it->model;
     if (model.empty()) return 0;
-    const auto t = ui::compaction::resolve(provider, model, window, cfg);
+    const auto t = ui::compaction::resolve(meter.model.provider, model, window, cfg);
     return ui::compaction::effectiveTrigger(t.tokens, window);
 }
 
@@ -2955,16 +2918,12 @@ static int64_t contextMeterCompactionPoint(const AppState& st, int window) {
 // readout alone when the pane is too narrow, or when the window itself is unknown).
 // Drawn at the current cursor; advances it.
 // Moved here from the footer chips, where it was pinned to the pane bottom against the status bar.
-static void drawContextMeter(AppState& st, float roomForMeter) {
-    refreshPromptBaseline(st);   // async, guarded; never a synchronous call on a draw path
+static void drawContextMeter(const AppState& st, const ContextMeter& meter, float roomForMeter) {
     const auto& pal = ui::palette;
     const ui::AdaptiveSurface& surf = chatSurf();
-    const CtxWindow winInfo = contextMeterWindow(st);
-    // A guessed window never drives a fraction (ring, tooltip bar or percentage): only a real
-    // capacity may tell the user they are near or over the limit.
-    const int   win  = winInfo.known ? winInfo.tokens : 0;
-    const int64_t compactAt = contextMeterCompactionPoint(st, win);
-    const CtxMeterUsage usage = contextMeterUsage(st);
+    const int win = meter.window.meter;
+    const int64_t compactAt = contextMeterCompactionPoint(st, meter);
+    const CtxMeterUsage& usage = meter.usage;
     const int   used = usage.tokens;   // measured OR estimated; the ring follows what is SHOWN
     const float frac = (win > 0 && used > 0) ? std::min(1.0f, (float)used / (float)win) : 0.0f;
     // The system-prompt baseline is a DIFFERENT kind of number from the conversation on top of it:
@@ -2975,8 +2934,7 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
                                ? std::min(frac, (float)usage.baseline / (float)win)
                                : 0.0f;
     const float gap = ui::metrics::px(5), ringAdv = gaugeRingAdvance();
-    const CtxMeterText txt = contextMeterText(st);
-    const std::string& full = txt.full;
+    const std::string& full = meter.text;
     // Dropping the ring for lack of ROOM never swaps in a different (wider) string than the one
     // that did not fit — that is what once pushed the readout past the column's right edge.
     const float fh = ImGui::GetFrameHeight();
@@ -2984,7 +2942,7 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
     // roomForMeter the caller passed to measureContextMeter() so the width it reserved and the
     // layout drawn here agree exactly.
     const float fullTw = ImGui::CalcTextSize(full.c_str()).x;
-    const bool  showRing = txt.ringOk && roomForMeter >= ringAdv + gap + fullTw;
+    const bool  showRing = win > 0 && roomForMeter >= ringAdv + gap + fullTw;
     ImGui::BeginGroup();   // group so hovering the RING (not just the digits) raises the tooltip
     ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
     if (showRing) {
@@ -3026,10 +2984,25 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
         // question "what is filling my context?" is answered by SHAPE, not by reading a
         // paragraph. Drawn with an explicit Begin/EndTooltip because SetTooltip is text-only.
         ImGui::BeginTooltip();
-        if (used <= 0)
+        if (st.lastContextTokens == -1)
+            ImGui::TextUnformatted("Context usage unavailable after compaction");
+        else if (used == 0 && st.lastContextTokens == 0)
             ImGui::TextUnformatted("No context used yet");
-        else if (win <= 0)
+        else
             ImGui::Text("%s%s tokens used", usage.estimate ? "~" : "", fmtTokens(used).c_str());
+        if (meter.window.model > 0)
+            ImGui::Text("Model context  %s", fmtTokens(meter.window.model).c_str());
+        if (meter.window.runtime < meter.window.model) {
+            ImGui::Text("Max input  %s", fmtTokens(meter.window.runtime).c_str());
+            if (meter.maxOutput > 0) {
+                ImGui::SameLine();
+                ImGui::Text("Max output  %s", fmtTokens(meter.maxOutput).c_str());
+            }
+        }
+        if (win > meter.window.model)
+            ImGui::Text("Configured window  %s", fmtTokens(win).c_str());
+        if (compactAt > 0)
+            ImGui::Text("Auto-compaction at %s", fmtTokens(compactAt).c_str());
         if (win > 0 && used > 0) {
             const float barW = ui::metrics::px(400), barH = ui::metrics::px(9);
             const float* role = frac < ui::kUsageWarnFrac ? pal.statusOk
@@ -3059,15 +3032,6 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
             }
             ImGui::Dummy(ImVec2(barW, barH));
             ImGui::Spacing();
-            if (compactAt > 0) {
-                ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
-                ImGui::Text("Compacts at %s of %s (Settings > AI > Compaction)",
-                            fmtTokens((int)std::min<int64_t>(compactAt, INT_MAX)).c_str(),
-                            fmtTokens(win).c_str());
-                ImGui::PopStyleColor();
-                ImGui::Spacing();
-            }
-
             // Legend: the two layers the ring shows, named and quantified.
             auto swatch = [&](ImU32 col) {
                 const ImVec2 s = ImGui::GetCursorScreenPos();
@@ -3128,15 +3092,12 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
     }
 }
 
-// Width drawContextMeter() will occupy, so the caller can right-align it on its line above the
-// composer. Shares contextMeterText() with drawContextMeter() and mirrors its showRing decision,
-// so reserved width == drawn width in EVERY state (measured fraction, the wider
-// "~"-prefixed estimate, em-dash numerator, and the ringless unknown-window tag).
-static float measureContextMeter(AppState& st, float roomForMeter) {
+// Drop the ring first in narrow panes. Use the same snapshot for measurement and drawing.
+static float measureContextMeter(const ContextMeter& meter, float roomForMeter) {
     const float gap = ui::metrics::px(5), ringAdv = gaugeRingAdvance();
-    const CtxMeterText txt = contextMeterText(st);
-    const float fullTw = ImGui::CalcTextSize(txt.full.c_str()).x;
-    if (txt.ringOk && roomForMeter >= ringAdv + gap + fullTw) return ringAdv + gap + fullTw;
+    const float fullTw = ImGui::CalcTextSize(meter.text.c_str()).x;
+    if (meter.window.meter > 0 && roomForMeter >= ringAdv + gap + fullTw)
+        return ringAdv + gap + fullTw;
     return fullTw;
 }
 
@@ -3413,7 +3374,8 @@ static void drawComposerPrelude(AppState& st, bool busy) {
         const float meterRoomFull = std::max(0.0f,
             std::min(ImGui::GetContentRegionAvail().x - edgeInset,
                      rowRightScreen - (tmx.x + ui::metrics::px(6))));
-        const float meterW = measureContextMeter(st, meterRoomFull);
+        const ContextMeter meter = contextMeter(st);
+        const float meterW = measureContextMeter(meter, meterRoomFull);
         // Provider-limit rings ride LEFT of the context gauge as one right-aligned cluster, and
         // give way first when the column narrows: the context gauge always wins, and the cluster
         // may never reach back over the mode chip (px(6) keeps a visible break between them).
@@ -3458,7 +3420,7 @@ static void drawComposerPrelude(AppState& st, bool busy) {
                 ImGui::ColorConvertFloat4ToU32(ink), std::max(1.0f, ui::uiScale));
             ImGui::SameLine(0, clusterGap);
         }
-        drawContextMeter(st, meterRoomFull);
+        drawContextMeter(st, meter, meterRoomFull);
     }
 
 

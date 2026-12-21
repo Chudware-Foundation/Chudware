@@ -20,6 +20,7 @@
 //   ✓ `messages` is the entry count, independent of any clamping
 
 #include "ui/copilot/context_estimate.h"
+#include "ui/copilot/context_window.h"
 
 #include <climits>
 #include <cstdio>
@@ -255,7 +256,38 @@ static void test_background_context_and_window_stay_with_their_conversation() {
     CHECK_EQ_INT(conversations[1].lastContextWindow, 1000000);
 }
 
+static void test_context_window() {
+    const auto fixed = ui::contextModelFor("other", "small", "fixed", "openai-codex", "gpt-6.3-astra");
+    CHECK(fixed.provider == "openai-codex" && fixed.id == "gpt-6.3-astra");
+    CHECK(ui::contextModelFor("p", "m", "default", "q", "n").id == "m");
+    CHECK(ui::contextModelFor("p", "m", "auto", "q", "n").id.empty());
+
+    // A smaller runtime tier and a smaller setting cannot shrink the model's total.
+    const auto astra = ui::contextWindowFor(fixed.provider, fixed.id, 922000, 272000, "catalog", 64000);
+    CHECK_EQ_INT(astra.runtime, 922000);
+    CHECK_EQ_INT(astra.model, 1050000);
+    CHECK(ui::fmtTokens(astra.meter) == "1.05M");
+    const auto larger = ui::contextWindowFor(fixed.provider, fixed.id, 922000, 0, "", 1200000);
+    CHECK_EQ_INT(larger.runtime, 922000);
+    CHECK_EQ_INT(larger.model, 1050000);
+    CHECK(ui::fmtTokens(larger.meter) == "1.2M");
+
+    // Do not add output to a total, an unrelated provider, or a different model.
+    CHECK_EQ_INT(ui::modelContextWindow(fixed.provider, fixed.id, 1050000), 1050000);
+    CHECK_EQ_INT(ui::modelContextWindow("other", fixed.id, 922000), 922000);
+    CHECK_EQ_INT(ui::modelContextWindow(fixed.provider, "custom", 922000), 922000);
+    CHECK_EQ_INT(ui::contextWindowFor("p", "new", 64000, 1000000, "probe", 0).meter, 64000);
+    CHECK_EQ_INT(ui::contextWindowFor("p", "m", 0, 128000, "probe", 0).meter, 128000);
+    CHECK_EQ_INT(ui::contextWindowFor("p", "m", 0, 128000, "heuristic", 0).meter, 0);
+    CHECK_EQ_INT(ui::contextWindowFor("p", "m", 0, 128000, "", 0).meter, 0);
+    CHECK_EQ_INT(ui::contextWindowFor("p", "m", 0, 0, "", 256000).meter, 256000);
+    CHECK(ui::fmtTokens(1000000) == "1M");
+    CHECK(ui::fmtTokens(922000) == "922k");
+    CHECK(ui::fmtTokens(512) == "512");
+}
+
 int main() {
+    test_context_window();
     test_empty_text_is_zero();
     test_ascii_scaling();
     test_cjk_counts_per_codepoint_not_per_byte();
