@@ -123,6 +123,35 @@ def test_describe_part_placement_narrative():
         assert fg["placement"].get("offsets"), fg
 
 
+def test_describe_part_keeps_bolt_pattern_local_to_its_faces():
+    """A bolt circle on a rectangular plate with a locating hole says nothing about the plate's symmetry."""
+    doc = cb.call("doc_new", {"name": "gsl_pattern_plate"})["doc_id"]
+    top = {"face": {"of": "face", "side": "top"}}
+    try:
+        built, _ = _call("add_features", {"doc_id": doc, "ops": [
+            cb.feat("box", "Plate", {"length": 80, "width": 50, "height": 8}),
+            cb.feat("bolt_circle", "Bolts", {"diameter": 6, "count": 4, "pcd": 30}, top),
+            cb.feat("hole", "Locator", {"style": "simple", "end": "through_all",
+                                        "diameter": 4, "positions": [[30, 10]]}, top),
+        ]})
+        assert built["ok"], built
+        for detail in (False, True):
+            result, _ = _call("describe_part", {"doc_id": doc, "detail": detail})
+            assert result["ok"], result
+            digest = result["digest"]
+            assert digest["symmetry"] is None
+            assert "Symmetry:" not in result["outline"]
+            assert "4x rotational about +Z" in result["outline"]
+            if detail:
+                ring = next(g for g in digest["instances"] if g["concavity"] == "bore")
+                assert ring["pattern"] == {"order": 4, "type": "rotational", "axis": "z"}
+                assert len(ring["sids"]) == 4 and len(digest["bores"]) == 5
+            else:
+                assert "instances" in digest["detail_omitted"]
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
+
+
 def test_describe_part_lists_bores_and_caps():
     """The outline names the bore (with radius) and the flat faces by side, each with a
     stable sid handle."""
