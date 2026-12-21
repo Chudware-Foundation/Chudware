@@ -2467,11 +2467,11 @@ void drawSubRunCard(const ActivityItem& a, const ui::Fonts& fonts, bool live,
         if (ImGui::IsItemHovered()) {
             std::string tip = usageLine;
             if (use.tokens > 0)
-                tip += "\nBilled volume: " + ui::copilot::subRunCount(use.tokens) +
+                tip += "\nBilled volume: " + ui::fmtTokens(use.tokens) +
                        " tokens (input + output + cache writes)";
             if (use.contextTokens > 0 && use.contextWindow > 0)
                 tip += "\nContext: " + std::to_string(use.contextTokens) + " of " +
-                       std::to_string(use.contextWindow) + " tokens";
+                       std::to_string(ui::copilot::subRunWindow(use)) + " tokens";
             if (use.durationMs > 0) tip += "\nRun time: " + ui::kit::fmtDuration(use.durationMs / 1000.0);
             if (!use.model.empty()) tip += "\nModel: " + use.model;
             ImGui::SetTooltip("%s", tip.c_str());

@@ -6,6 +6,8 @@
 // private detail trailer, the channel ERR/ART/META/OUT already use, so a restored session keeps
 // them without a new persisted field. GL-free and header-only.
 
+#include "context_window.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -137,18 +139,11 @@ inline SubRunUsage subRunUsageFromDetail(const std::string& detail) {
     return usage;
 }
 
-// "346k" / "1M" / "1.2M" / "482".
-inline std::string subRunCount(long long n) {
-    char text[32];
-    if (n >= 999500) {
-        std::snprintf(text, sizeof(text), "%.1f", static_cast<double>(n) / 1e6);
-        std::string out = text;
-        if (out.size() > 2 && out.compare(out.size() - 2, 2, ".0") == 0) out.erase(out.size() - 2);
-        return out + "M";
-    }
-    if (n >= 1000) std::snprintf(text, sizeof(text), "%lldk", (n + 500) / 1000);
-    else std::snprintf(text, sizeof(text), "%lld", n);
-    return text;
+inline int subRunWindow(const SubRunUsage& usage) {
+    const std::string_view key = usage.model;
+    const auto slash = key.find('/');
+    if (slash == key.npos) return usage.contextWindow;
+    return modelContextWindow(key.substr(0, slash), key.substr(slash + 1), usage.contextWindow);
 }
 
 // "160 requests · ctx 346k / 1M · $6.58 · sonnet-5-5". `model` is the caller's short label for
@@ -162,8 +157,8 @@ inline std::string subRunUsageLine(const SubRunUsage& usage, const std::string& 
     if (usage.requests > 0)
         add(std::to_string(usage.requests) + (usage.requests == 1 ? " request" : " requests"));
     if (usage.contextTokens > 0)
-        add("ctx " + subRunCount(usage.contextTokens) +
-            (usage.contextWindow > 0 ? " / " + subRunCount(usage.contextWindow) : std::string()));
+        add("ctx " + fmtTokens(usage.contextTokens) +
+            (usage.contextWindow > 0 ? " / " + fmtTokens(subRunWindow(usage)) : std::string()));
     if (usage.costUsd > 0.0) {
         char text[32];
         if (usage.costUsd >= 0.01) std::snprintf(text, sizeof(text), "$%.2f", usage.costUsd);
