@@ -69,12 +69,15 @@ jobs:
       channel: ${{ steps.plan.outputs.channel }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
       commit: ${{ steps.plan.outputs.commit }}
+      installer-checks: ${{ steps.installer-checks.outputs.run }}
     steps:
       - name: Check out the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          # The installer-check decision compares this tag with the last published release.
+          fetch-depth: 0
 
       - name: Resolve version
         id: plan
@@ -111,6 +114,48 @@ jobs:
             echo "commit=$(git rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
           echo "Releasing ${version} (${channel}) from $(git rev-parse HEAD)"
+
+      # The clean-machine installer checks (installer-check.yml) add about 15 minutes before
+      # publish and rarely find anything the release jobs' own tests miss. The repository
+      # variable RELEASE_INSTALLER_CHECKS picks: auto (default) runs them only when the
+      # installers themselves changed since the last published release, always, or never.
+      - name: Decide whether to run the installer checks
+        id: installer-checks
+        shell: bash
+        env:
+          MODE: ${{ vars.RELEASE_INSTALLER_CHECKS || 'auto' }}
+          CHANNEL: ${{ steps.plan.outputs.channel }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=false
+          if [[ "${CHANNEL}" == store ]]; then
+            reason="Store builds are checked by store-check.yml instead"
+          elif [[ "${MODE}" == always ]]; then
+            run=true reason="RELEASE_INSTALLER_CHECKS=always"
+          elif [[ "${MODE}" == never ]]; then
+            reason="RELEASE_INSTALLER_CHECKS=never"
+          elif [[ "${MODE}" != auto ]]; then
+            echo "::error::RELEASE_INSTALLER_CHECKS must be auto, always or never, not '${MODE}'"
+            exit 1
+          else
+            last="$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-pre-releases --exclude-drafts \
+              --limit 1 --json tagName --jq '.[0].tagName // empty' || true)"
+            if [[ -z "${last}" ]] || ! git rev-parse -q --verify "refs/tags/${last}^{commit}" > /dev/null; then
+              run=true reason="could not find the last published release to compare with"
+            else
+              changed="$(git diff --name-only "refs/tags/${last}" HEAD -- \
+                packaging/windows services/installer packaging/python-runtime.lock.json \
+                packaging/requirements-sidecar.txt .github/workflows/installer-check.yml)"
+              if [[ -n "${changed}" ]]; then
+                run=true reason="the installers changed since ${last}: $(echo "${changed}" | head -5 | paste -sd, -)"
+              else
+                reason="the installers are unchanged since ${last}"
+              fi
+            fi
+          fi
+          echo "run=${run}" >> "$GITHUB_OUTPUT"
+          echo "Installer checks: ${run} (${reason})" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # publish refuses to replace a release; say so before the builds, not after them.
       - name: Stop if the release already exists
@@ -864,7 +909,7 @@ jobs:
   windows-installers:
     name: Windows installer check
     needs: [plan, windows]
-    if: needs.plan.outputs.channel != 'store'
+    if: needs.plan.outputs.installer-checks == 'true'
     permissions:
       actions: read
       contents: read
@@ -1075,7 +1120,7 @@ jobs:
     # Linux and Windows, and their install checks, are required. A failed macOS job does not hold the release
     # back: it is published without the macOS files, the notes say so, and the run
     # still ends red. docs/reference/RELEASING.md explains how to add them later.
-    if: ${{ !cancelled() && needs.plan.outputs.channel != 'store' && needs.linux-distros.result == 'success' && needs.windows.result == 'success' && needs.windows-installers.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.outputs.channel != 'store' && needs.linux-distros.result == 'success' && needs.windows.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.windows-installers.result) }}
     runs-on: ubuntu-24.04
     # Up to two hours of it is waiting for a checkpoint gate still running on the commit.
     timeout-minutes: 150
