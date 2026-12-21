@@ -256,14 +256,14 @@ def _feature_group_line(fg: dict) -> str:
     elif side:
         where = f'on the {side} side of the part'
     elif host:
-        where = f'centered in {host}'
+        where = f'adjacent to {host}'
     else:
-        where = 'spans the part (no host feature)'
+        where = 'no reference face identified'
     off = pl.get("offsets")
     if off:
         off_txt = " / ".join(
-            f'{off[a]["from_min_mm"]:.0f} mm from -{a.upper()} edge' for a in sorted(off))
-        return f'{label} ({fg["faces"]} face(s)): {where}, centered {off_txt}'
+            f'{off[a]["from_min_mm"]:.6g} mm from -{a.upper()} edge' for a in sorted(off))
+        return f'{label} ({fg["faces"]} face(s)): {where}, mean face centroid {off_txt}'
     return f'{label} ({fg["faces"]} face(s)): {where}'
 
 
@@ -415,9 +415,7 @@ def _digest(doc_id: str) -> dict:
             continue
         owned = faces_by_owner.get(fid, [])
         entry = {"id": fid, "name": ft.get("name"), "type": ft.get("type"), "faces": len(owned)}
-        # Honest bookkeeping: the raw owner_map count stays visible whenever we changed it.
-        if attributed.get(fid, 0) != len(owned):
-            entry["attributed_faces"] = attributed.get(fid, 0)
+        claimed = attributed.get(fid, 0)
         # A multi-body import is a ROSTER, not one opaque blob: the failed merge session
         # could not tell which of a 760-body frame import was legacy geometry, so name every
         # body with its 1-based ordinal. The roster is the POST-FILTER set — keep_bodies /
@@ -441,10 +439,25 @@ def _digest(doc_id: str) -> dict:
                      "ref": fid if j == 0 else f"{fid}#{j}",
                      **({"source_ordinal": src} if src != j + 1 else {})}
                     for j, (src, nm) in enumerate(kept)]
-        if owned and over():
+        # The first solid owns fid, while the others own fid#1, fid#2, etc.
+        # Count only the kept refs. No single face or offset locates the group.
+        multi = entry.get("body_count", 0) > 1
+        if multi:
+            refs = [b["ref"] for b in entry["bodies"]]
+            entry["faces"] = sum(len(faces_by_owner.get(ref, ())) for ref in refs)
+            claimed = sum(attributed.get(ref, 0) for ref in refs)
+        if claimed != entry["faces"]:
+            entry["attributed_faces"] = claimed
+        if not entry["faces"]:
+            # A face re-credited to an earlier feature still survives.
+            if claimed:
+                entry["unattributed"] = True
+            else:
+                entry["consumed"] = True
+        elif not multi and over():
             if "placement" not in truncated:
                 truncated.append("placement")
-        elif owned:
+        elif not multi:
             anchor = _pick_anchor(fid, touches.get(fid, ()), rank, area_by_owner)
             placement = _feature_placement(owned, bbox, ft, anchor)
             if placement is not None:
@@ -452,12 +465,6 @@ def _digest(doc_id: str) -> dict:
                 if anchor:
                     placement["anchor_label"] = f'{anchor} {names.get(anchor) or ""}'.strip()
                 entry["placement"] = placement
-        elif attributed.get(fid, 0):
-            # Every face the kernel gave it belongs to an earlier feature — say so, rather
-            # than keep a face it demonstrably did not create.
-            entry["unattributed"] = True
-        else:
-            entry["consumed"] = True
         feat_summary.append(entry)
 
     extra: dict = {}
@@ -499,10 +506,9 @@ def _digest_summary(d: dict) -> dict:
 
 def _outline_text(d: dict) -> str:
     lines = []
-    bb = d.get("bbox_mm")
-    bbs = (f"{bb[0]:.0f}x{bb[1]:.0f}x{bb[2]:.0f} mm" if isinstance(bb, list) and len(bb) == 3
-           else "?")
-    lines.append(f'Part "{d.get("part") or "part"}"  bbox {bbs}  | {d["bodies"]} bodies, {d["faces"]} faces, '
+    bbs = _bbox_str(d.get("bbox_mm"))
+    body = "body" if d["bodies"] == 1 else "bodies"
+    lines.append(f'Part "{d.get("part") or "part"}"  bbox {bbs}  | {d["bodies"]} {body}, {d["faces"]} faces, '
                  f'{d["edges"]} edges')
     if d.get("feature_groups"):
         lines.append("Features (placement narrative, one line each):")
@@ -2442,8 +2448,10 @@ def register_gsl_tools(mcp: FastMCP) -> None:
                       **kwargs: Annotated[Any, Field(default=None)]) -> str:
         """Describe a part's bounding box, feature placement, patterns and topology.
 
-        The outline text gives one placement line per feature, instanced groups,
-        bores and flat faces by side with stable face sids. Patterns apply only
+        Feature offsets locate the mean of the face centroids. Measure mating datums directly.
+        The outline gives feature placement, instanced groups, bores and flat faces
+        by side with stable face sids. Multibody imports list kept refs and a combined
+        face count. Use list_world_bodies for their positions. Patterns apply only
         to their face groups. The digest gives counts and bbox. Its symmetry field
         stays null because whole-part symmetry is untested.
         detail=True adds the structured lists (feature_groups,
