@@ -1682,6 +1682,9 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         {"face":{"of":"face","side":"top"}}), not free-text descriptions. Ops in one
         call may reference an earlier op in the SAME array as "$<index>" (0-based);
         existing tree features by id ("f1").
+        {"op":"set_material","key":"alu_6061"} takes a registry key string or null to clear.
+        For custom materials (including mass_g), build the solid first, then call standalone
+        set_material(material={...}, doc_id=...) separately. See cad_guide('material').
         Face/edge SIDs name the PRE-BATCH current topology, not permanent feature handles.
         After a completed geometry edit, refresh query_geometry/describe_part before the
         next SID-dependent call. "$N" names an operation/feature, not a newly built edge.
@@ -2092,6 +2095,9 @@ PITFALLS (details in the topics above):
   - Region centroid picks choose one closed-loop region, voids included: omit centroid for
     tubes/washers (cad_guide('regions')).
   - transform targets body:"fN" (or "$N" in the same call), never b1..bN ids or refs.body.
+  - {"op":"set_material","key":"alu_6061"} takes a registry key string or null to clear.
+    For mass_g or other custom materials, build the solid first, then call standalone
+    set_material(material={...}, doc_id=...) as shown in cad_guide('material').
   - Mesh exports report validation_stages; a non-manifold edge is refused by every mesh
     format, naming the features that meet there; fix the model there
     (cad_guide('ops_workflow')).
@@ -2102,6 +2108,11 @@ _OPS_SKETCH_DIVIDER = "---------------------------------------------------------
 _MATERIAL_GUIDE = """\
 MATERIAL — engineering identity + appearance for a part or one body.
 For directional plies and layup analysis see cad_guide('composites').
+
+Inside add_features, {"op":"set_material","key":"alu_6061"} takes a registry key string
+or null to clear. Add "id":"b2" for one body. Never put a material object in key.
+For custom materials (including mass_g), build the solid first, then call standalone
+set_material(material={"name":"motor","mass_g":10,"color":[0.15,0.15,0.17]}, doc_id=...).
 
 set_material(material, body=None, doc_id=None, faces=None, component=None)
   material  a registry name/designation ("6061-T6", "A36", "PETG", ...) or an explicit
@@ -2123,8 +2134,6 @@ it is genuinely that grade, else pass its datasheet as a custom material (below)
 words (black, wood, plastic, ...) change appearance without a document material. Tell the
 user before substituting another grade. Sheet-metal rows: 5052-H32, 5083-H111, 3003-H14,
 6061-T6, 304 and 316 stainless sheet, CRS (A1008/1008), galvanized (A653 SS33), C110, C260.
-Inside add_features the op reads `key`, not `material`:
-  {"op":"set_material","key":"<material_key>"} or with "id":"b2" for one body.
 Give every part you build a material for its function as soon as it has a solid: a new
 part only carries a placeholder 6061, reported as material_unset by add_features, save_part
 and measure_part (on an assembly: components_without_material). The material also sets the
@@ -2134,11 +2143,9 @@ wood tan, glass pale glossy), so parts and assemblies render true colours in the
 and render_part with no colour call. An explicit colour on a body wins and is kept when its
 material changes; set_material({"color": None}, body=...) returns it to the material look. Common hobby/engineering rows include PETG-CF, PAHT-CF (CF nylon),
 FR-4 (PCB), carbon fiber plate (quasi-isotropic sheet), TPU and LiPo (effective pack density).
-A bought-part stand-in (motor, battery, board) takes a CUSTOM material with its catalog mass:
-  set_material({"name":"LiPo 4S 850mAh", "mass_g":107, "color":[0.1,0.1,0.11]})
-The density is derived from the modelled volume, the key is self-describing (it survives
-save, reopen and assemblies), and measure_part warns if the geometry later stops weighing
-that mass. Add "E_mpa","nu","yield_mpa" (all three) for a custom material FEA may solve; a
+For a purchased part with mass_g, density is derived from the modelled volume.
+The key survives save, reopen and assemblies. measure_part warns if the geometry later
+stops weighing that mass. Add "E_mpa","nu","yield_mpa" (all three) for a custom material FEA may solve; a
 density-only material is refused by FEA. measure_part's mass.mass_known is false whenever a
 density is a fallback (no material, placeholder, or a key with no density): do not report
 that mass as the part's. A body or component with no material density is NOT weighed (no

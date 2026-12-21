@@ -946,10 +946,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "doc_id=...) stores the registry material key; its look follows unless the "
             "body has an explicit colour. On an assembly pass component='k3' (a plain STEP "
             "stand-in carries no material until given one). "
-            "An explicit {'color':[r,g,b],...} is appearance-only; a designation the "
-            "registry lacks is refused with the nearest names (or pass a custom "
-            "{'name','density_g_cm3'|'mass_g','E_mpa','nu','yield_mpa'}). There is no "
-            "ops=[...] form. measure_part and run_fea_* without material= use the applied "
+            "Color alone changes appearance. Unknown designations return nearest names. "
+            "For custom materials build the solid first, then call set_material separately "
+            "with name and mass_g or density_g_cm3. Include E_mpa, nu and yield_mpa for FEA. "
+            "measure_part and run_fea_* without material= use the applied "
             "material; run_cfd_flow takes fluid= and has no material argument."
         ),
     },

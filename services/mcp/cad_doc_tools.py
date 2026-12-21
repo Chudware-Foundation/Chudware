@@ -3890,6 +3890,27 @@ def _normalize_op_elements(ops: list, notes: list, index_map: Optional[dict] = N
             if any(old != new for old, new in shifts.items()) else out)
 
 
+def _batch_material_refusal(ops: list) -> Optional[dict]:
+    """Check the authored indices before new_part can create a doc or shorthand expands."""
+    rows = ops[0] if len(ops) == 1 and isinstance(ops[0], list) else ops
+    for i, op in enumerate(rows):
+        if not isinstance(op, dict) or op.get("op") != "set_material":
+            continue
+        # Check the tool spelling too, before it is normalized to key.
+        if all(isinstance(op.get(k), (str, type(None))) for k in ("key", "material")):
+            continue
+        return {
+            "ok": False, "code": "invalid_op", "applied": False, "detail": {"op_index": i},
+            "error": (f'ops[{i}] set_material needs a registry key string (e.g. "alu_6061") '
+                      'or null to clear. Custom materials require standalone set_material.'),
+            "hint": ("Retry add_features without the material op, adjusting any later $N indices. "
+                     "Once the solid exists, pass the original object including mass_g and color "
+                     "to set_material(material=..., doc_id=...). Use body= or component= "
+                     "for a single target."),
+        }
+    return None
+
+
 def _normalize_set_material_op(op: dict, index: int, notes: list) -> dict:
     """The set_material OP reads `key` (and `id` for one body); the top-level set_material
     TOOL takes `material` (and `body`). HERC audit: agents wrote the tool's spelling inside
@@ -9098,6 +9119,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         Use ops=[{"op":"add_feature","feature":{"type":"box","name":"Block",
         "params":{"length":40,"width":30,"height":20}}}] or edit_feature with an id
         and changed params/refs. Selectors belong in feature.refs, beside params.
+        {"op":"set_material","key":"alu_6061"} takes a registry key string or null
+        to clear. For custom materials (including mass_g), build the solid first,
+        then call standalone set_material(material={...}, doc_id=...).
         Reference earlier operations in this batch as "$<index>" (zero-based), or
         existing features by ID. Dimensions accept numbers, unit strings and expressions.
         Normalizations are reported in interpreted; validation failures reject the
@@ -9219,6 +9243,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # message that taught the model nothing. Decode once, here, before any pass
             # touches the batch; anything that does not parse is left exactly as it came.
             ops = _decode_embedded_structures(ops, interpreted)
+            refusal = _batch_material_refusal(ops)
+            if refusal is not None:
+                _attach_notes(refusal, *_split_notes(interpreted))
+                return _dumps(refusal)
             if redundant is not None:
                 ops = _apply_redundant(ops, redundant, interpreted)
             # Model-robustness: `new_part` is a top-level TOOL, not a batch op — but models
@@ -10049,7 +10077,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                      faces: Optional[list[Union[str, dict]]] = None,
                      component: Optional[str] = None) -> str:
         """Set physical material identity (and with it the default look) for a part, body or
-        assembly component.
+        assembly component. For a catalog mass, build the solid first, then call
+        set_material(material={"name":"motor","mass_g":10}, doc_id=...) separately.
+        Inside add_features, set_material takes a registry key string or null to clear.
 
         A material NAME resolves through the engineering material registry. With body=,
         its key is saved in body_materials for only that body; the document material

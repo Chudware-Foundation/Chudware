@@ -17,8 +17,7 @@ GEOMETRY_PITFALLS = (
     "params.body = the owning feature id (f3) or '$N', never b<N>. asm_add_component "
     'at/rotate is a pose (world = R*part + at, degrees), not a fit: '
     'check_interference(members=[...]) the parts you placed; touching pairs are listed '
-    'as contacts. Inside add_features the set_material op takes key; check '
-    "set_material's density_known before trusting mass. "
+    "as contacts. Check set_material's density_known before trusting mass. "
 )
 
 # Shared by CONVENTIONS (lite MCP instructions, in-app main chat) and the full MCP
@@ -29,9 +28,10 @@ MATERIALS = (
     'stores the engineering identity and its matching look, so assemblies render true '
     'colours and measure_part/FEA use real properties. A new part only carries a '
     'placeholder 6061 (add_features/save_part/measure_part report material_unset until you '
-    'choose). A bought-part stand-in (motor, battery, board) gets set_material({"name":..., '
-    '"mass_g":<catalog g>, "color":[r,g,b]}) so its real mass rides into assembly roll-ups; '
-    'trust measure_part mass only when mass.mass_known is true. Run FEA without material= '
+    'choose). Inside add_features, {"op":"set_material","key":"alu_6061"} takes a registry '
+    'key string or null to clear. For custom materials, build the solid first, then call '
+    'standalone set_material(material={"name":..., "mass_g":<catalog g>, "color":[r,g,b]}, '
+    'doc_id=...). Trust measure_part mass only when mass.mass_known is true. Run FEA without material= '
     "so the solve uses the part's own material; pass one only to compare an alternative.\n"
 )
 

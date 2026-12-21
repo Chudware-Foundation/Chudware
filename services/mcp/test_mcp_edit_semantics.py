@@ -261,6 +261,33 @@ def test_set_material_op_inside_add_features_reads_material():
 
 
 @live
+def test_custom_material_batch_is_atomic_and_recovers_with_catalog_mass():
+    part = _call("new_part", {"name": "catalog_material", "fresh": True})
+    doc = part["doc_id"]
+    material = {"name": "motor", "mass_g": 10, "color": [0.15, 0.15, 0.17]}
+    try:
+        for tool, field in (("preflight_ops", "key"), ("add_features", "key"),
+                            ("add_features", "material")):
+            ops = [_BOX, {"op": "set_material", field: material}]
+            result = _call(tool, {"doc_id": doc, "ops": ops})
+            assert result["code"] == "invalid_op" and result["applied"] is False, result
+            assert result["detail"]["op_index"] == 1 and "ops[1]" in result["error"]
+            assert "registry key string" in result["error"]
+            assert "mass_g" in result["hint"] and "set_material(material=" in result["hint"]
+        tree = _call("get_part", {"doc_id": doc, "summary": True})
+        assert tree["feature_count"] == 0 and tree["revision"] == part["revision"], tree
+        assert _call("add_features", {"doc_id": doc, "ops": [_BOX]})["ok"]
+        applied = _call("set_material", {"doc_id": doc, "material": material})
+        assert applied["appearance"]["color"] == material["color"]
+        mass = _call("measure_part", {"doc_id": doc})["mass"]
+        assert mass["mass_known"] and mass["mass_g"] == pytest.approx(10, rel=1e-4)
+        assert _call("add_features", {"doc_id": doc, "ops": [
+            {"op": "set_material", "key": None}]})["ok"]
+    finally:
+        _call("close_part", {"doc_id": doc, "discard": True})
+
+
+@live
 def test_cut_that_splits_the_body_warns():
     part = _call("new_part", {"name": "herc_cut_split", "fresh": True})
     doc = part["doc_id"]

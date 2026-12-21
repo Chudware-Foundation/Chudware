@@ -3001,6 +3001,10 @@ def test_online_catalog_only_advertises_callable_tools_and_current_parameters():
     assert "clearance_mode='threshold'" in bindings["check_interference"].description
     assert "copy=True" in bindings["import_part"].description
     assert "auto_rollback" in bindings["add_features"].description
+    for name in ("add_features", "set_material"):
+        description = bindings[name].description
+        assert "registry key string or null" in description
+        assert "mass_g" in description and "set_material(material={" in description
     assert len(bindings["add_features"].description) < len(entries["add_features"].description)
     assert "resume=" not in bindings["import_part"].description
 
