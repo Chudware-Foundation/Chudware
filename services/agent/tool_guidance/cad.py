@@ -829,7 +829,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "render_part": {
         "prompt_note": (
             "Start with plain iso. Count with view='top', add depth='color' for steps. "
-            "Use render_part(component_colors=true) for assembly IDs, section= for interiors, "
+            "Use render_part(component_colors=true) for assembly or solid body IDs, section= for interiors, "
             "target= for a close-up or view='grid' for four angles. Verify dimensions."
         ),
     },

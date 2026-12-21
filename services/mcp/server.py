@@ -232,7 +232,7 @@ _TOOL_CALL_GUIDANCE = (
     "render_part targets may be assembly component IDs (a suppressed or unknown ID is "
     "refused by name); view.distance 0 or null auto-fits. "
     "render_part() starts with one plain isometric view. Use view='top' to count features, "
-    "component_colors=True for assembly instance IDs, target= for a close-up, "
+    "component_colors=True for assembly instances or separate solid bodies, target= for a close-up, "
     "or view='grid' for four complementary views. "
     "For visible steps and recesses use render_part(view='top', depth='color') for "
     "shading beside sampled depth in mm. Use depth='gray' for grayscale or section for interiors. "

@@ -116,3 +116,17 @@ def test_component_palette_preserves_body_ownership_occlusion_and_light():
     np.testing.assert_array_equal(img[0, 1], 2 * img[0, 3])
     assert np.all(img[0, 2] != img[0, 1])
     assert np.all(img[0, 4] == 152)
+
+
+def test_solid_palette_keeps_hidden_ids_in_order_and_rejects_partial_assembly():
+    import pytest
+
+    mesh = {"solid_body_ids": {3, 1, 2}, "faces": [{"body": b} for b in (3, 2, 1)]}
+    img = np.full((1, 2, 3), 152.0)
+    hits = np.array([[1, 0]])
+    legend = cc._color_components(img, hits, mesh)
+    assert "body_id=1" not in legend and "amber = body_id=2" in legend
+    np.testing.assert_array_equal(img[0, 0], cc._COMPONENT_PALETTE[1][1])
+    mesh["body_components"] = {3: "k1"}
+    with pytest.raises(ValueError, match="ownership"):
+        cc._color_components(img, hits, mesh)

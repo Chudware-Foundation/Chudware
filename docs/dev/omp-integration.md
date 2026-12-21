@@ -239,8 +239,11 @@ for visual review. Check critical distances with `measure_between` first,
 then inspect one plain isometric image. Use `target` for one feature close-up,
 `section` for a cut, or `view="grid"` for the four planned views. Named orthographic
 views default to annotations for checking patterns. Plain iso skips the overlay
-unless requested. `component_colors=True` shades visible assembly instances from
-mesh ownership and includes a component ID legend. It never edits appearance. The sketch tools include
+unless requested. `component_colors=True` shades visible assembly instances by
+component ID. On multibody parts, including STEP imports, it uses the current
+solid body IDs shared by the mesh and display metadata. A single compound body
+keeps one ID even when it contains disconnected geometry. The overlay leaves
+saved appearances intact. The sketch tools include
 `render_sketch(sketch)` for the local profile and `sketch_health` for solver
 diagnostics. Explicit solid views such as `views=["top", "iso"]` show the part
 around a sketch. A rejected solve shows the authored seed and says so.
