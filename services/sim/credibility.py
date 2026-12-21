@@ -176,6 +176,8 @@ class EvidenceRecord:
             raise CredibilityError("invalidation_reason requires invalidated_at")
 
         if kind is EvidenceKind.BENCHMARK:
+            if self.depends_on:
+                raise CredibilityError("benchmark evidence cannot depend on other evidence")
             if self.reference_source or self.reference_revision_hash or self.dataset_id or self.dataset_revision_hash:
                 raise CredibilityError("benchmark evidence cannot carry cross-solver or field fields")
         elif kind is EvidenceKind.CROSS_SOLVER:
@@ -184,8 +186,8 @@ class EvidenceRecord:
             if not isinstance(self.reference_source, str) or not self.reference_source.strip():
                 raise CredibilityError("cross_solver evidence requires reference_source")
             _validate_hash(self.reference_revision_hash, "reference_revision_hash", required=True)
-            if (self.reference_source.strip() == self.solver_source.strip()
-                    and self.reference_revision_hash == self.solver_revision_hash):
+            if (self.reference_source.strip().casefold() == self.solver_source.strip().casefold()
+                    or self.reference_revision_hash == self.solver_revision_hash):
                 raise CredibilityError("cross_solver reference must be independent of the target solver")
             if self.dataset_id or self.dataset_revision_hash:
                 raise CredibilityError("cross_solver evidence cannot carry field dataset fields")
@@ -259,7 +261,7 @@ class CredibilityRegistry:
                     raise CredibilityError(f"duplicate evidence id: {record.evidence_id}")
                 records[record.evidence_id] = record
             self._records = records
-        except (OSError, json.JSONDecodeError, CredibilityError) as exc:
+        except (OSError, UnicodeError, json.JSONDecodeError, CredibilityError) as exc:
             self._records = {}
             self._load_error = str(exc)
 
@@ -287,7 +289,8 @@ class CredibilityRegistry:
         missing = set(record.depends_on) - set(self._records)
         if missing:
             raise CredibilityError(f"unregistered dependency evidence ids: {sorted(missing)}")
-        self._records[record.evidence_id] = record
+        # A frozen dataclass can still contain a caller-owned mutable list.
+        self._records[record.evidence_id] = replace(record, depends_on=tuple(record.depends_on))
         try:
             self._write()
         except Exception:
@@ -354,23 +357,23 @@ class CredibilityRegistry:
                 family, CredibilityTier.S0_UNVALIDATED, (), solver_revision_hash,
                 model_revision_hash, "no current passing benchmark evidence for this exact revision")
 
-        benchmark_ids = set(benchmarks)
-        cross_solver = sorted(
-            evidence_id for evidence_id, record in matching.items()
-            if (record.kind == EvidenceKind.CROSS_SOLVER.value
-                and bool(benchmark_ids.intersection(record.depends_on)))
-        )
+        def linked(kind: EvidenceKind, parents: list[str]) -> list[str]:
+            # All declared inputs must still qualify at the preceding tier. One
+            # surviving comparison cannot cover another that was invalidated.
+            eligible = set(parents)
+            return sorted(
+                evidence_id for evidence_id, record in matching.items()
+                if record.kind == kind.value and all(
+                    parent in eligible and matching[parent].solver_source == record.solver_source
+                    for parent in record.depends_on))
+
+        cross_solver = linked(EvidenceKind.CROSS_SOLVER, benchmarks)
         if not cross_solver:
             return CredibilityAssessment(
                 family, CredibilityTier.S1_BENCHMARKED, tuple(benchmarks), solver_revision_hash,
                 model_revision_hash, "current registered benchmark evidence")
 
-        cross_ids = set(cross_solver)
-        field = sorted(
-            evidence_id for evidence_id, record in matching.items()
-            if (record.kind == EvidenceKind.FIELD_CORRELATION.value
-                and bool(cross_ids.intersection(record.depends_on)))
-        )
+        field = linked(EvidenceKind.FIELD_CORRELATION, cross_solver)
         if not field:
             return CredibilityAssessment(
                 family, CredibilityTier.S2_CROSS_SOLVER,
