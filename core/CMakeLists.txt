@@ -2294,6 +2294,9 @@ if(CHUDWARE_WITH_OCCT)
   # Ship a usable PDB next to libchudware.dll WITHOUT dropping optimization, so the sampling
   # profiler resolves OUR frames to real names (OCCT stays module-level — no OCCT PDBs).
   # /Z7, not /Zi: the linker's /DEBUG still writes the PDB, and ccache can cache the objects.
+  if(COMMAND chudware_msvc_lto_large_link)
+    chudware_msvc_lto_large_link(chudware)
+  endif()
   if(MSVC)
     target_compile_options(chudware PRIVATE /Z7)
     target_link_options(chudware PRIVATE /DEBUG /OPT:REF /OPT:ICF)

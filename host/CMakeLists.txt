@@ -498,6 +498,9 @@ endif()
 
 if(CHUDWARE_LTO AND _chudware_ipo_ok)
   set_property(TARGET Chudware PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
+  if(COMMAND chudware_msvc_lto_large_link)
+    chudware_msvc_lto_large_link(Chudware)
+  endif()
 endif()
 
 
