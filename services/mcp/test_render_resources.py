@@ -103,3 +103,16 @@ def test_depth_pair_uses_linear_camera_depth_excluding_background():
             assert "span 4 mm" in caption
             np.testing.assert_array_equal(np.asarray(pair)[0, 512:515], palette[[0, 128, 255]])
             assert pair.getpixel((515, 0)) == (0, 0, 0)
+
+
+def test_component_palette_preserves_body_ownership_occlusion_and_light():
+    mesh = {"body_components": {4: "k7", 3: "k7", 9: "k8", 10: "k12"},
+            "faces": [{"body": b} for b in (4, 3, 9, 10)]}
+    img = np.full((1, 5, 3), 152.0)
+    img[0, 3] /= 2
+    legend = cc._color_components(img, np.array([[0, 1, 2, 1, -1]]), mesh)
+    assert "k7" in legend and "k8" in legend and "k12" not in legend
+    np.testing.assert_array_equal(img[0, 0], img[0, 1])
+    np.testing.assert_array_equal(img[0, 1], 2 * img[0, 3])
+    assert np.all(img[0, 2] != img[0, 1])
+    assert np.all(img[0, 4] == 152)

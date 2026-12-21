@@ -3651,7 +3651,7 @@ def test_render_part_caption_pairs_image_with_text():
 
     # call_tool returns the bare flattened content list for image tools (no structured
     # result) — same shape test_render_part_returns_image hunts through.
-    result = asyncio.run(server.mcp.call_tool("render_part", {"doc_id": doc}))
+    result = asyncio.run(server.mcp.call_tool("render_part", {"doc_id": doc, "view": "grid"}))
     content = result[0] if isinstance(result, tuple) else result
     image = _find_image(content)
     assert image is not None, f"no ImageContent in {content!r}"

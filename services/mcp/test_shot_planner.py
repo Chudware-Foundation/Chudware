@@ -497,7 +497,7 @@ def test_annotate_false_grid_has_no_letters_triads_or_planner_sections(monkeypat
     real_plan = sp.plan_shots
     monkeypatch.setattr(sp, "plan_shots",
                         lambda *a, **k: planned.append(k.get("sections")) or real_plan(*a, **k))
-    img, caption = _tool("render_part")(doc_id="doc-box", annotate=False)
+    img, caption = _tool("render_part")(doc_id="doc-box", view="grid", annotate=False)
     assert planned == [False]
     assert not any(p.get("section") for m, p in calls if m == "doc_render_view")
     from PIL import Image as PILImage
@@ -507,10 +507,20 @@ def test_annotate_false_grid_has_no_letters_triads_or_planner_sections(monkeypat
     assert "unlabelled (annotate=False)" in caption and "triad" not in caption
 
 
-def test_the_default_render_is_one_lettered_grid_listing_the_faces_no_tile_sees(monkeypatch):
+def test_default_is_one_plain_iso_without_planner_or_overlays(monkeypatch):
+    calls = _install(monkeypatch, _box(), _BOX_BB)
+    monkeypatch.setattr(ct_render, "_annotate_render", lambda *a, **k: pytest.fail("overlay"))
+    _tool("render_part")(doc_id="doc-box")
+    renders = [p for m, p in calls if m == "doc_render_view"]
+    assert len(renders) == 1
+    assert renders[0]["view"]["name"] == "ISO" and renders[0]["annotate"] is False
+    assert not any(m == "doc_view_metrics" for m, _ in calls)
+
+
+def test_explicit_grid_lists_the_faces_no_tile_sees(monkeypatch):
     hidden = _face("Fhidden", "top", (0, 0, 5), (0, 0, 1), 50, _hidden=True)
     calls = _install(monkeypatch, _box(hidden), _BOX_BB)
-    img, caption = _tool("render_part")(doc_id="doc-box")
+    img, caption = _tool("render_part")(doc_id="doc-box", view="grid")
     renders = [p for m, p in calls if m == "doc_render_view"]
     assert len(renders) == 4
     # Every tile is an exact planner camera at the tile size.
