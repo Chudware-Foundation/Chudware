@@ -2536,6 +2536,37 @@ def test_runtime_oauth_model_id_survives_role_settings_and_turn(mode, monkeypatc
     host.shutdown()
 
 
+def test_new_effort_metadata_survives_model_selection_and_settlement(monkeypatch):
+    rpc = pytest.importorskip("omp_rpc")
+    client = OmpSessionHost()._rpc_factory()()
+    model = {
+        "provider": "example", "id": "new", "name": "New", "api": "example",
+        "baseUrl": "", "reasoning": True, "input": ["text"],
+        "cost": dict(input=0, output=0, cacheRead=0, cacheWrite=0),
+        "contextWindow": 10000, "maxTokens": 1000,
+        "thinking": {"mode": "effort", "efforts": ["high", "future"]},
+    }
+    calls = []
+
+    def reply(self, command, params, **kwargs):
+        calls.append((command, params))
+        if command == "set_model":
+            return json.loads(json.dumps(model))
+        assert command == "get_state"
+        return {"sessionId": "s", "model": json.loads(json.dumps(model)), "isSettled": True,
+                "thinkingLevel": "high", "thinkingLevels": ["auto", "high", "future"]}
+
+    monkeypatch.setattr(rpc.RpcClient, "_command", reply)
+    assert client.set_model("example", "new").id == "new"
+    state = client.get_state()
+    assert state.model.thinking.efforts == ("high",)
+    assert state.thinking_levels == ("auto", "high")
+    assert state.thinking_level == "high"
+    client.wait_for_settled(timeout=1)
+    assert calls == [("set_model", {"provider": "example", "modelId": "new"}),
+                     ("get_state", {}), ("get_state", {})]
+
+
 def test_set_model_refusal_names_the_signed_out_provider_or_the_catalog():
     class RejectingClient(FakeClient):
         def set_model(self, provider, model_id):
@@ -2563,6 +2594,11 @@ def test_set_model_refusal_names_the_signed_out_provider_or_the_catalog():
     assert stale["ok"] is False
     assert "claude-sonnet-5 is not in the agent service's anthropic catalog" in stale["reason"]
     assert "claude" in stale["reason"]
+
+    listed, _ = run(host, "listed", provider="anthropic", model="claude")
+    assert not listed["ok"]
+    assert "lists anthropic/claude" in listed["reason"]
+    assert "Pick a listed" not in listed["reason"]
 
 
 

@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable, Mapping, Reversible, Sequence
 from dataclasses import dataclass, field
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from services import file_lock
 from services.reentry import install_dir
@@ -473,6 +473,9 @@ def _describe_model_rejection(client: Any, provider: str, model: str, exc: Excep
             f"Sign in under Settings -> AI -> Providers, or pick a model from a signed-in "
             f"provider in the composer's model chip.{others}"
         )
+    if model in same_provider:
+        return (f"The agent service lists {provider}/{model} but could not confirm selection "
+                f"({type(exc).__name__}).")
     hints = ", ".join(sorted(m for m in same_provider if m)[:_MAX_MODEL_HINTS])
     return (
         f"{model} is not in the agent service's {provider} catalog. Pick a listed {provider} model "
@@ -3402,13 +3405,32 @@ class OmpSessionHost:
         if self._client_factory is not None:
             return self._client_factory
         try:
-            from omp_rpc import RpcClient  # type: ignore
+            from omp_rpc import ConfiguredThinkingLevel, Effort, RpcClient  # type: ignore
         except ImportError as exc:
             raise RuntimeError(
                 "Agent service RPC support is unavailable; install the managed "
                 "omp-rpc runtime dependency"
             ) from exc
-        return RpcClient
+
+        class SessionClient(RpcClient):
+            # OMP can advertise new efforts before the pinned SDK supports them.
+            # Adapt only typed capability lists, including wait_for_settled's
+            # internal get_state. Keep raw discovery and actual selections exact.
+            def _command(self, command, params, *, timeout=None):
+                data = super()._command(command, params, timeout=timeout)
+                if command not in {"set_model", "get_state"} or not isinstance(data, dict):
+                    return data
+                model = data if command == "set_model" else data.get("model")
+                thinking = model.get("thinking") if isinstance(model, dict) else None
+                for obj, key, choices in (
+                    (thinking, "efforts", get_args(Effort)),
+                    (data, "thinkingLevels", get_args(ConfiguredThinkingLevel)),
+                ):
+                    if isinstance(obj, dict) and isinstance(obj.get(key), list):
+                        obj[key] = [v for v in obj[key] if not isinstance(v, str) or v in choices]
+                return data
+
+        return SessionClient
 
     def _make_client(
         self,
