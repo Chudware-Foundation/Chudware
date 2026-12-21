@@ -33,6 +33,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -186,6 +187,11 @@ from services.mcp import core_bridge as cb
 from services.mcp.core_bridge import CoreError
 study = json.loads(sys.argv[1])
 try:
+    cb._resolve_lib()
+except CoreError as e:
+    print(json.dumps({{"missing_library": True, "error": str(e)}}))
+    sys.exit(0)
+try:
     res = cb.call("sim_run_fatigue", {{"study": study}})
 except CoreError as e:
     res = {{"ok": False, "unknown_method": "unknown method" in str(e),
@@ -197,17 +203,40 @@ print(json.dumps(res))
 def _run_engine_fatigue(study: dict) -> dict:
     repo = str(Path(__file__).resolve().parents[2])
     env = dict(os.environ, CHUDWARE_ENGINE_DAEMON="0")
+    requested = env.get("CHUDWARE_LIBCHUDWARE")
+    if requested:
+        if not Path(requested).is_file():
+            pytest.fail("configured CHUDWARE_LIBCHUDWARE does not exist")
+        env["CHUDWARE_LIBCHUDWARE"] = str(Path(requested).resolve())
     proc = subprocess.run(
         [sys.executable, "-X", "utf8", "-c", _DRIVER.format(repo=repo),
          json.dumps(study)],
-        capture_output=True, text=True, timeout=300, cwd=repo, env=env)
+        capture_output=True, encoding="utf-8", errors="replace", timeout=300, cwd=repo, env=env)
     if proc.returncode != 0:
-        pytest.skip(f"engine driver failed rc={proc.returncode}: "
+        pytest.fail(f"engine driver failed rc={proc.returncode}: "
                     f"{(proc.stderr or '')[-300:]}")
     res = json.loads(proc.stdout.strip().splitlines()[-1])
+    if res.get("missing_library"):
+        if requested:
+            pytest.fail(res["error"])
+        pytest.skip(res["error"])
     if res.get("unknown_method"):
-        pytest.skip("this libchudware.so lacks sim_run_fatigue (no FEA plugin)")
+        pytest.skip("this libchudware lacks sim_run_fatigue (no FEA plugin)")
     return res
+
+
+def test_fatigue_driver_crash_is_a_failure(monkeypatch):
+    monkeypatch.delenv("CHUDWARE_LIBCHUDWARE", raising=False)
+    crashed = subprocess.CompletedProcess([], 11, stdout="", stderr="native crash")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: crashed)
+    with pytest.raises(pytest.fail.Exception, match="failed rc=11: native crash"):
+        _run_engine_fatigue({})
+
+
+def test_fatigue_driver_does_not_fall_back_from_a_missing_explicit_build(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHUDWARE_LIBCHUDWARE", str(tmp_path / "missing"))
+    with pytest.raises(pytest.fail.Exception, match="CHUDWARE_LIBCHUDWARE"):
+        _run_engine_fatigue({})
 
 
 def test_engine_fatigue_fully_reversed_parity_cube():
@@ -341,10 +370,9 @@ def test_every_run_fea_tool_outer_ceiling_exceeds_the_inner_ccx_clock():
             f"outer {outer}s — CalculiX's own timeout diagnostic is unreachable")
 
 
-@needs_ccx
-def test_slow_solve_surfaces_ccx_timeout_not_harness_abandonment(monkeypatch, tmp_path):
+def test_slow_solve_surfaces_ccx_timeout_not_harness_abandonment(monkeypatch):
     """END TO END through the REAL harness dispatcher, with both clocks scaled by
-    the same factor so the test costs ~2 s instead of 7 minutes.
+    the same factor so the test costs seconds instead of 7 minutes.
 
     A solve that outruns its budget must come back as CalculiX's own
     ``{ok: false, error: "ccx timed out after Ns"}`` — the payload that tells the
@@ -356,18 +384,23 @@ def test_slow_solve_surfaces_ccx_timeout_not_harness_abandonment(monkeypatch, tm
     from services.agent import agent_turn as at
     from services.agent import config as agent_config
 
-    outer = 2.0                                     # scaled HARNESS_FEA_TIMEOUT_S
+    # Leave a full second of slack on Windows for CreateProcess and cleanup.
+    # The ratios between the setup, inner and outer budgets stay unchanged.
+    outer = 7.0 if sys.platform == "win32" else 2.0
     scale = outer / fa.HARNESS_FEA_TIMEOUT_S
-    inner = fa.HARNESS_CCX_TIMEOUT_S * scale        # 1.43 s at scale 2/420
-    setup = fa.CCX_SETUP_MARGIN_S * scale * 0.5     # 0.29 s of pre-solve work
+    inner = fa.HARNESS_CCX_TIMEOUT_S * scale
+    setup = fa.CCX_SETUP_MARGIN_S * scale * 0.5
 
-    # A ccx that never converges: the inner subprocess timeout is the only thing
-    # that can end it. `exec` matters — subprocess.run kills the pid it spawned,
-    # and a non-exec /bin/sh would fork `sleep` and leak it past the test.
-    fake_ccx = tmp_path / "ccx_slow"
-    fake_ccx.write_text("#!/bin/sh\nexec sleep 60\n", encoding="utf-8")
-    fake_ccx.chmod(0o755)
-    monkeypatch.setattr(fa, "ccx_path", lambda: str(fake_ccx))
+    # Launch one real, sleeping child on either platform. A POSIX executable
+    # script causes WinError 193 before the timeout can even start on Windows.
+    # Replace only the command and retain the runner's real timeout and cleanup.
+    def run_slow_solver(argv, **kwargs):
+        assert argv == ["ccx_slow", "-i", "thermal"]
+        return subprocess.run([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+
+    monkeypatch.setattr(fa, "ccx_path", lambda: "ccx_slow")
+    monkeypatch.setattr(fa, "subprocess", SimpleNamespace(
+        run=run_slow_solver, TimeoutExpired=subprocess.TimeoutExpired))
 
     # The outer clock comes from the real per-tool option resolver, so this
     # exercises the same layering the live harness uses.
@@ -379,9 +412,9 @@ def test_slow_solve_surfaces_ccx_timeout_not_harness_abandonment(monkeypatch, tm
         gen = fa.build_contact_block_inp(20.0, 20.0, 10.0, 200000.0, 0.29, 5.0)
         return fa.run_ccx(gen["inp"], job="thermal", timeout=inner)
 
-    t0 = time.time()
+    t0 = time.monotonic()
     result = at._dispatch_tool("run_fea_thermal", {}, _inner=_tool_body)
-    spent = time.time() - t0
+    spent = time.monotonic() - t0
 
     assert result.get("ok") is False, result
     assert "timed out" in str(result.get("error", "")), result
