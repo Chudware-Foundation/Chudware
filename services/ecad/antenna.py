@@ -313,6 +313,8 @@ def _geometry_patch(dims: dict, origin: Sequence[float], *, layer: str,
     if inset > 0.05:
         # Notched patch: U-shape around the inset feed.
         notch_half = fw / 2.0 + slot
+        if notch_half >= w / 2 or inset >= l:
+            raise ValueError("inset feed does not fit the patch; reduce feed width or inset")
         poly = [
             [x0, y0],
             [ox - notch_half, y0],
@@ -508,18 +510,18 @@ def design_ifa(
     h_ifa = min(max(h_mm * 2.5, 3.0), l_total * 0.25)
     arm = max(l_total - h_ifa, l_total * 0.6)
     turns = max(0, int(meander_turns))
-    # Meander pitch chosen so the unfolded length ≈ arm.
-    if turns > 0:
-        pitch = arm / (2.0 * turns + 1.0)
-        meander_depth = min(arm * 0.22, 4.0)
-        span = pitch * (2 * turns + 1)
-    else:
-        pitch = arm
-        meander_depth = 0.0
-        span = arm
+    # Put the feed on a straight section before the folds. Every down/up
+    # excursion uses two depths of the available guided quarter-wave path.
     short_s = float(short_spacing_mm) if short_spacing_mm is not None else max(
-        float(feed["width_mm"]) * 2.5, 1.5)
-    w_trace = float(feed["width_mm"])
+        float(feed["width_mm"]) * 0.9, 1.5)
+    if not 0 < short_s < arm:
+        raise ValueError("feed tap must be inside the IFA arm; reduce substrate height or frequency")
+    meander_depth = min((arm - short_s) / (4 * turns), h_ifa / 2) if turns else 0.0
+    span = arm - 2 * turns * meander_depth
+    pitch = (span - short_s) / (2 * turns + 1)
+    w_trace = min(float(feed["width_mm"]), pitch * 0.5, short_s * 0.5)
+    if w_trace < 0.1 or short_s <= (float(feed["width_mm"]) + 0.6) / 2:
+        raise ValueError("IFA cannot clear the short or folds; reduce turns or feed width")
     # IFA bandwidth is moderate on FR-4 (~4–8%).
     bw_frac = 0.06
     dims = {
@@ -619,17 +621,16 @@ def _geometry_ifa(dims: dict, origin: Sequence[float], *, layer: str,
     if turns <= 0:
         pts.append([ox + span, y])
     else:
-        direction = 1.0
-        for i in range(turns):
+        x += short_s
+        for _ in range(turns):
             x += pitch
             pts.append([x, y])
-            y = oy + h - direction * depth
+            y = oy + h - depth
             pts.append([x, y])
             x += pitch
             pts.append([x, y])
             y = oy + h
             pts.append([x, y])
-            direction *= 1.0  # keep meander downward then back up already done
         # final stub to reach span
         if x < ox + span:
             pts.append([ox + span, oy + h])
@@ -639,7 +640,8 @@ def _geometry_ifa(dims: dict, origin: Sequence[float], *, layer: str,
     # Feed tap between short and open end (short_spacing from short).
     feed_x = ox + short_s
     tracks.append(_seg(next_t(), net, layer, fw,
-                       [feed_x, oy - feed_len], [feed_x, oy + h]))
+                       [feed_x, oy - feed_len], [feed_x, oy]))
+    tracks.append(_seg(next_t(), net, layer, w, [feed_x, oy], [feed_x, oy + h]))
     # Connect feed vertical to the arm at y=oy+h (already crosses).
     feed_pad = _pad(next_p(), net, [feed_x, oy - feed_len], [fw, fw], layer=layer)
 
@@ -752,6 +754,97 @@ def design_antenna(
     raise ValueError(f"unknown antenna kind {kind!r}; expected one of {SUPPORTED_KINDS}")
 
 
+def linear_array(design: dict, array_count: int = 1, spacing_mm: float = 0.0,
+                 steer_deg: float = 0.0) -> dict | None:
+    """Equal-amplitude transmit weights along +X, e^(jωt) convention.
+
+    Off-broadside angles use the principal plane containing the array axis.
+    See Analog Dialogue, Phased Array Antenna Patterns parts 1 and 2.
+    """
+    if type(array_count) is not int or not 1 <= array_count <= 64:
+        raise ValueError("array_count must be an integer from 1 to 64")
+    if not math.isfinite(spacing_mm) or spacing_mm < 0 or not -90 <= steer_deg <= 90:
+        raise ValueError("spacing_mm must be nonnegative and steer_deg in [-90,90]")
+    if array_count == 1:
+        if steer_deg or spacing_mm:
+            raise ValueError("steering and spacing require array_count >= 2")
+        return None
+
+    wavelength = C0_MM_S / design["dimensions"]["freq_hz"]
+    spacing = spacing_mm or wavelength / 2
+    ratio = spacing / wavelength
+    if ratio > 16:
+        raise ValueError("spacing_mm exceeds 16 wavelengths")
+    envelope = design_geometry(design, None, (0.0, 0.0))["bbox_mm"]
+    if spacing <= envelope[2] - envelope[0]:
+        raise ValueError(f"elements overlap; use spacing_mm > {envelope[2] - envelope[0]:.4f}")
+
+    sine = math.sin(math.radians(steer_deg))
+    step = -360 * ratio * sine
+    aliases = []
+    # Other fully coherent directions satisfy d/λ (sin θ - sin θ0) = m.
+    bound = math.ceil(2 * ratio)
+    for m in range(-bound, bound + 1):
+        u = sine + m / ratio
+        if m and abs(u) <= 1 + 1e-12:
+            aliases.append(_round(math.degrees(math.asin(max(-1.0, min(1.0, u))))))
+    pattern = []
+    for theta in range(-90, 91):
+        delta = 2 * math.pi * ratio * (math.sin(math.radians(theta)) - sine)
+        field = sum(complex(math.cos(i * delta), math.sin(i * delta)) for i in range(array_count))
+        pattern.append(_round(20 * math.log10(max(abs(field) / array_count, 1e-4)), 3))
+    return {
+        "count": array_count, "spacing_mm": spacing, "wavelength_mm": wavelength,
+        "span_mm": spacing * (array_count - 1), "steer_deg": steer_deg,
+        "phase_step_deg": _round(step), "phases_deg": [_round(step * i) % 360 for i in range(array_count)],
+        "grating_lobes_deg": aliases, "pattern_db": pattern,
+        "note": ("Ideal uniform linear array along +X. Transmit phases use exp(+jωt). "
+                 "Normalized array factor from -90 to +90 degrees off broadside in 1 degree steps, "
+                 "floor -80 dB. Excludes element pattern, mutual coupling and feed losses."),
+    }
+
+
+def design_geometry(design: dict, array: dict | None, origin: Sequence[float],
+                    net: str = "ANT", gnd_net: str = "GND") -> dict:
+    """Emit the same copper for preview and board placement, one pad per RF feed."""
+    if not all(math.isfinite(v) for v in origin):
+        raise ValueError("origin must be finite")
+    if not net.strip() or not gnd_net.strip() or net == gnd_net:
+        raise ValueError("provide distinct, nonempty feed and ground nets")
+    count = array["count"] if array else 1
+    pitch = array["spacing_mm"] if array else 0.0
+    feeds = [f"{net}{i+1}" for i in range(count)] if array else [net]
+    if gnd_net in feeds:
+        raise ValueError("array feed name collides with ground net")
+    elements = [design["geometry"]((origin[0] + i * pitch, origin[1]),
+                                   net=feed, gnd_net=gnd_net, id_prefix=f"a{i+1}_" if array else "")
+                for i, feed in enumerate(feeds)]
+    geom = dict(elements[0])
+    if array:
+        geom["net"] = None
+    geom["feed_nets"] = feeds
+    for key in ("tracks", "pads", "vias", "zones"):
+        geom[key] = [obj for element in elements for obj in element[key]]
+    # Include copper widths and ground extents in the placement envelope.
+    xs, ys = [], []
+    for zone in geom["zones"]:
+        for x, y in zone["polygon"]:
+            xs.append(x)
+            ys.append(y)
+    for track in geom["tracks"]:
+        r = track["width"] / 2
+        for x, y in (track["p1"], track["p2"]):
+            xs.extend((x - r, x + r))
+            ys.extend((y - r, y + r))
+    for via in geom["vias"]:
+        x, y = via["at"]
+        r = via["diameter"] / 2
+        xs.extend((x - r, x + r))
+        ys.extend((y - r, y + r))
+    geom["bbox_mm"] = [min(xs), min(ys), max(xs), max(ys)]
+    return geom
+
+
 def place_antenna_on_board(
     board: dict,
     design: dict,
@@ -774,93 +867,56 @@ def place_antenna_on_board(
     if not callable(geom_fn):
         raise ValueError("design must expose a geometry() callable")
 
-    nets = board.setdefault("nets", [])
-    names = {n.get("name") for n in nets if isinstance(n, dict)}
-    for n in (net, gnd_net):
-        if n not in names:
-            nets.append({"name": n, "class": "default"})
-            names.add(n)
-
-    # Prefer board-local id allocation when schema is available.
-    try:
-        from services.ecad import schema as _schema
-
-        def _pref(prefix: str) -> str:
-            # next_id returns e.g. 't12'; strip the numeric so geometry ids stay unique
-            return ""
-
-        # Use schema.next_id by rewriting after emit if no prefix given.
-        use_schema_ids = not id_prefix
-    except Exception:  # noqa: BLE001
-        use_schema_ids = False
-
     geom = geom_fn(origin, layer=layer, ground_layer=ground_layer,
                    net=net, gnd_net=gnd_net, id_prefix=id_prefix or "ant")
+    return place_geometry(board, geom, id_prefix=id_prefix)
 
-    if use_schema_ids:
-        from services.ecad import schema as _schema
 
-        # next_id only sees ids already on the board; stage each object onto the
-        # board as we allocate so subsequent next_id calls stay unique.
-        for t in geom.get("tracks", []):
-            t["id"] = _schema.next_id(board, "t")
-            board.setdefault("tracks", []).append(t)
-        for z in geom.get("zones", []):
-            z["id"] = _schema.next_id(board, "z")
-            board.setdefault("zones", []).append(z)
-        for v in geom.get("vias", []):
-            v["id"] = _schema.next_id(board, "v")
-            board.setdefault("vias", []).append(v)
-        pads = geom.get("pads") or []
-        if pads:
-            fid = _schema.next_id(board, "fp")
-            ox, oy = float(origin[0]), float(origin[1])
-            local_pads = []
-            for i, p in enumerate(pads):
-                lp = dict(p)
-                lp["id"] = str(i + 1)
-                lp["pos"] = [_round(p["pos"][0] - ox), _round(p["pos"][1] - oy)]
-                local_pads.append(lp)
-            board.setdefault("footprints", []).append({
-                "id": fid,
-                "ref": f"ANT_{design.get('kind', 'X').upper()}",
-                "fpid": f"Antenna:{design.get('kind', 'custom')}",
-                "pos": [_round(ox), _round(oy)],
-                "side": "top",
-                "angle": 0.0,
-                "pads": local_pads,
-            })
-            geom["footprints"] = [board["footprints"][-1]]
-        return geom
-    else:
-        for p in geom.get("pads") or []:
-            # Standalone pad list (not in a footprint) — attach via a footprint.
-            pass
-        pads = geom.get("pads") or []
-        if pads:
-            ox, oy = float(origin[0]), float(origin[1])
-            board.setdefault("footprints", []).append({
-                "id": f"{id_prefix or 'ant'}fp1",
-                "ref": f"ANT_{design.get('kind', 'X').upper()}",
-                "fpid": f"Antenna:{design.get('kind', 'custom')}",
-                "pos": [_round(ox), _round(oy)],
-                "side": "top",
-                "angle": 0.0,
-                "pads": [
-                    {**p, "id": str(i + 1),
-                     "pos": [_round(p["pos"][0] - ox), _round(p["pos"][1] - oy)]}
-                    for i, p in enumerate(pads)
-                ],
-            })
+def place_geometry(board: dict, geom: dict, *, id_prefix: str = "") -> dict:
+    """Attach one antenna or a strip of independent feeds to a staged board."""
+    from services.ecad import schema
 
-    board.setdefault("tracks", []).extend(geom.get("tracks") or [])
-    board.setdefault("zones", []).extend(geom.get("zones") or [])
-    board.setdefault("vias", []).extend(geom.get("vias") or [])
+    nets = board.setdefault("nets", [])
+    names = {n["name"] for n in nets}
+    for name in [*(geom.get("feed_nets") or [geom["net"]]), geom["gnd_net"]]:
+        if name not in names:
+            nets.append({"name": name, "class": "default"})
+            names.add(name)
+
+    for key, prefix in (("tracks", "t"), ("zones", "z"), ("vias", "v")):
+        start = int(schema.next_id(board, prefix)[len(prefix):])
+        for i, item in enumerate(geom[key]):
+            if not id_prefix:
+                item["id"] = f"{prefix}{start + i}"
+            board.setdefault(key, []).append(item)
+
+    footprints = board.setdefault("footprints", [])
+    refs = {fp.get("ref") for fp in footprints}
+    start = int(schema.next_id(board, "fp")[2:])
+    geom["footprints"] = []
+    ref_number = 1
+    for i, pad in enumerate(geom["pads"]):
+        while f"ANT{ref_number}" in refs:
+            ref_number += 1
+        fp = {
+            "id": f"{id_prefix}fp{i+1}" if id_prefix else f"fp{start+i}",
+            "ref": f"ANT{ref_number}",
+            "value": geom["kind"],
+            "fpid": f"Antenna:{geom['kind']}_feed",
+            "pos": pad["pos"], "side": "top", "angle": 0.0,
+            "pads": [{**pad, "id": "1", "number": "1", "pos": [0.0, 0.0]}],
+        }
+        ref_number += 1
+        footprints.append(fp)
+        geom["footprints"].append(fp)
     return geom
 
 
 __all__ = [
     "SUPPORTED_KINDS",
+    "linear_array",
+    "design_geometry",
+    "place_geometry",
     "FEED_KINDS",
     "C0",
     "C0_MM_S",
