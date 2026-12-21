@@ -89,3 +89,67 @@ def test_report_lists_passes_and_categories(tmp_path, capsys):
 def test_image_tokens_fit_the_long_side():
     assert audit.image_tokens((750, 400)) == 400
     assert audit.image_tokens((3136, 1568)) == audit.image_tokens((1568, 784))
+
+
+def _sizes(refs, data, notes=()):
+    entry = _result("render_part", "iso")
+    message = entry["message"]
+    message["details"] = {"images": refs, "image_notes": list(notes)}
+    message["content"].extend({"type": "image", "mimeType": "image/png", "data": value}
+                              for value in data)
+    return [part.images[0] for part in audit._message_parts(entry, None) if part.images]
+
+
+def test_dimensions_fall_back_to_unambiguous_delivered_metadata():
+    missing = audit.BLOB_PREFIX + "0" * 64
+    good = {"kind": "image", "path": "/source.png", "mime": "image/png", "width": 1024, "height": 436}
+    dropped = dict(good, path="/gone.png", width=200, delivered=False)
+    assert _sizes([good], [missing]) == [(1024, 436)]
+    assert _sizes([good], [_png(500, 400)]) == [(500, 400)]
+    assert _sizes([dropped, good], [missing], ["[image not attached: /gone.png is unreadable]"]) == [(1024, 436)]
+    assert _sizes([dropped], []) == []
+    assert _sizes([good], [""]) == []
+    # Without an explicit failure marker a count mismatch is ambiguous.
+    assert _sizes([dict(dropped, delivered=True), good], [missing]) == [None]
+    for bad in (dict(good, height=0), dict(good, width=True), dict(good, mime="image/jpeg")):
+        assert _sizes([bad], [missing]) == [None]
+
+
+def test_dimensions_use_sent_size_for_reencoded_render():
+    missing = audit.BLOB_PREFIX + "0" * 64
+    ref = {"kind": "image", "path": "/large sheet.png", "mime": "image/png", "width": 4000, "height": 3000}
+    note = "[image /large sheet.png sent as 1568x1176 image/png (original 4000x3000) to fit model image limits]"
+    assert _sizes([ref], [missing], [note]) == [(1568, 1176)]
+    assert _sizes([ref], [missing]) == [None]
+    assert _sizes([ref], [missing], [note[:45]]) == [None]
+    assert _sizes([ref], [missing], [note.replace("large", "other")]) == [None]
+
+
+def test_blob_read_is_bounded_and_confined(tmp_path, monkeypatch):
+    import io
+
+    name = "a" * 64
+    (tmp_path / name).touch()
+    reads = []
+
+    class Header(io.BytesIO):
+        def read(self, n=-1):
+            reads.append(n)
+            return super().read(n)
+
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: Header(base64.b64decode(_png(300, 200))))
+    assert audit._image_size(audit.BLOB_PREFIX + name, tmp_path) == (300, 200)
+    assert audit._image_size(audit.BLOB_PREFIX + str(tmp_path / name), tmp_path) is None
+    assert reads == [65536]
+
+
+def test_truncated_header_and_unfinished_journal_line(tmp_path, capsys):
+    for raw in (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff\xc0", b"RIFF....WEBPVP8X",
+                b"RIFF....WEBPVP8 ", b"RIFF....WEBPVP8L"):
+        assert audit._image_size(base64.b64encode(raw).decode(), None) is None
+    assert audit._image_size(_png(0, 0), None) is None
+    journal = _write(tmp_path / "s.jsonl", [_assistant(1100, 10, 0, [])])
+    with journal.open("ab") as f:
+        f.write(b'{"id": "partial \xe2')
+    assert audit.audit(journal)["steps"][0]["prompt"] == 1100
+    assert "incomplete" in capsys.readouterr().err
