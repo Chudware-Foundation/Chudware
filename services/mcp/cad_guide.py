@@ -1839,9 +1839,10 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
             The type cannot change. An unknown id, an empty patch or a wrong field is refused.
           A leading {"op":"new_part","name":…} (or bare {"type":"new_part",…}) is also
             accepted as a convenience: it mints the document and the rest of the batch
-            builds into it, so you can create-and-build in one call. Like the tool, it
-            RESUMES an open part of that name (the reply says resumed_doc; created_doc
-            only when it minted one); "fresh":true forces a new document as
+            builds into it. If the name is open, a batch with edits stops before applying
+            them (part_name_taken). Inspect the returned doc_id and pass it explicitly
+            without new_part to continue that part. A lone new_part can resume it
+            (resumed_doc). Only a new document gets created_doc. "fresh":true works as
             new_part(fresh=True) does. Any other key is refused. Everywhere else
             new_part is the standalone tool, not an op.
           Live list: engine doc_list_ops (sourced from core/doc/op_registry — single source).
