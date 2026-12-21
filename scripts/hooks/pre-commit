@@ -4,11 +4,16 @@
 # About a second; does NOT run the pytest suites.
 #
 # Install:  python scripts/git_identity.py setup   (sets core.hooksPath to scripts/hooks)
-. scripts/hooks/find-python.sh
+# A branch without the source tree (the orphan pr-media branch of review screenshots) has no
+# scripts/: use the ones beside this hook, so its commits are still identity-checked.
+if [ -f scripts/git_identity.py ]; then SCRIPTS=scripts; else SCRIPTS=$(dirname "$(dirname "$0")"); fi
+. "$SCRIPTS/hooks/find-python.sh"
 
 # Commit as the gh-signed-in GitHub account, signed (scripts/git_identity.py). Not skippable
 # in practice: GitHub refuses unsigned pushes and CI rejects mismatched authors.
-"$PY" scripts/git_identity.py check || exit 1
+"$PY" "$SCRIPTS/git_identity.py" check || exit 1
+
+[ -f scripts/check.py ] || exit 0  # nothing to gate on a branch without the source tree
 
 "$PY" scripts/check.py || {
     echo ""
