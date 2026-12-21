@@ -68,6 +68,37 @@ target_include_directories(probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     assert subprocess.run([root / 'build/probe']).returncode == 21
 
 
+@pytest.mark.skipif(not all(shutil.which(x) for x in ('ccache', 'ninja', 'c++')),
+                    reason='needs C++, Ninja and ccache')
+def test_msvc_cache_launcher_always_has_a_compiler(tmp_path):
+    # Inspect generated commands without invoking clang/gcc with MSVC options.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('CCACHE_', 'CMAKE_'))}
+    (tmp_path / 'probe.cpp').touch()
+    (tmp_path / 'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.20)
+project(probe LANGUAGES CXX)
+set(CMAKE_CXX_COMPILER cl.exe)
+set(CMAKE_CXX_COMPILER_ID MSVC)
+set(CMAKE_BUILD_TYPE Release)
+include("{MODULE.as_posix()}")
+foreach(name plain embedded symbols)
+  add_library(${{name}} OBJECT probe.cpp)
+endforeach()
+target_compile_options(embedded PRIVATE /Z7)
+set_property(TARGET symbols PROPERTY MSVC_DEBUG_INFORMATION_FORMAT ProgramDatabase)
+''')
+    subprocess.run(['cmake', '-S', '.', '-B', 'build', '-G', 'Ninja'], cwd=tmp_path, env=env, check=True)
+    commands = subprocess.check_output(['ninja', '-C', 'build', '-t', 'commands'], cwd=tmp_path, text=True)
+    if 'base_dir=' not in commands:
+        pytest.skip('ccache before 4.8')
+    version = subprocess.check_output(['cmake', '--version'], text=True).split()[2]
+    if tuple(map(int, version.split('.')[:2])) < (3, 25):
+        pytest.skip('generator expressions need CMake 3.25')
+    for name, value in [('plain', 'false'), ('embedded', 'true'), ('symbols', 'true')]:
+        line = next(line for line in commands.splitlines() if f'{name}.dir' in line)
+        assert '""' not in line
+        assert f'hash_dir={value}' in line
+
+
 @pytest.mark.skipif(not shutil.which('ninja'), reason='Ninja unavailable')
 def test_heavy_pool_preserves_ordinary_jobs_and_lto_pool(tmp_path):
     (tmp_path / 'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.20)

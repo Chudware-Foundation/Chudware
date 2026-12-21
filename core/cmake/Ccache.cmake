@@ -45,8 +45,10 @@ function(_chudware_configure_ccache)
          AND NOT "${CMAKE_${_lang}_FLAGS} ${CMAKE_${_lang}_FLAGS_RELEASE}" MATCHES "[-/]Z[7iI]"
          AND NOT DEFINED ENV{CCACHE_HASHDIR} AND NOT DEFINED ENV{CCACHE_NOHASHDIR})
         set(_debug "$<FILTER:$<TARGET_PROPERTY:COMPILE_OPTIONS>,INCLUDE,^[-/]Z[7iI]>")
+        # A false conditional launcher argument becomes "" before cl.exe in
+        # Ninja. Give ccache an explicit value for both kinds of target.
         list(APPEND _launcher
-          "$<$<NOT:$<OR:$<BOOL:${_debug}>,$<BOOL:$<TARGET_PROPERTY:MSVC_DEBUG_INFORMATION_FORMAT>>>>:hash_dir=false>")
+          "hash_dir=$<IF:$<OR:$<BOOL:${_debug}>,$<BOOL:$<TARGET_PROPERTY:MSVC_DEBUG_INFORMATION_FORMAT>>>,true,false>")
       endif()
       # Ninja already requests /showIncludes. Use it to avoid a second
       # preprocessing pass on misses.
