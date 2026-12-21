@@ -768,6 +768,9 @@ TRUE-ASSEMBLY WORKFLOW
      check_interference members= (also components=) accepts component IDs or member names;
      a suppressed or unknown component ID is refused by name, never narrowed away.
      describe_assembly ok reports narration success; inspect fit and warnings for completeness.
+     Automatic hole/shaft matches need about half a cylinder and axes within 5 degrees.
+     Check smaller arcs or larger tilts with measure_between. Unmatched hole lists include
+     features outside the other component, but only nearby ones raise warnings.
      interface_check separates differing hole diameters from positional error; pass fastener
      for nominal clearance (not grommet/head fit). Contact is unverified without a planar
      mate or explicit contact_faces=[{"component":"k1","sid":"F..."}, ...] (world face SIDs).
@@ -3754,6 +3757,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  pass the stack. Run it while laying out a multi-component assembly so the fit is\n"
             "  right the first time; pass fastener='M6' to check nominal pass-through. Differing\n"
             "  bore diameters are not misalignment; clearance does not prove grommet/head fit.\n"
+            "  Automatic matches need about half a cylinder and axes within 5 degrees.\n"
+            "  Check smaller arcs and larger tilts separately with measure_between.\n"
             "  Contact is unverified unless planar mate references resolve or contact_faces gives\n"
             "  two {component, sid} world face references. Findings give errors and fixes.\n\n"
             "RELATIONSHIP TO verify_battery: design_review is geometry-focused (what's wrong\n"
