@@ -409,8 +409,9 @@ bool doc_close(const std::string& doc_id, long expected_revision, long expected_
 // assembled configuration, not the exploded view. Parts fall through to compile_document.
 // Mirror of tessellate_session_bodies' assembly branch, but yielding exact B-rep shapes.
 std::vector<TopoDS_Shape> session_detail::gather_export_shapes(Session& s, json* components,
-                                                bool refresh) {
+                                                bool refresh, std::vector<std::string>* body_names) {
     if (components) *components = json::array();
+    if (body_names) body_names->clear();
     if (s.is_assembly()) {
         // Recovery snapshots use the captured result and must never initiate a rebuild.
         if (refresh) ensure_assembly_current(s);
@@ -427,6 +428,8 @@ std::vector<TopoDS_Shape> session_detail::gather_export_shapes(Session& s, json*
                               {{"component", body.component_id}});
             solids_by_component[body.component_id] += solids;
             shapes.push_back(std::move(world));
+            // Use the actual placed instances, including pattern copies, in export order.
+            if (body_names) body_names->push_back(body.name);
         }
         for (const json& component : s.doc.value("components", json::array())) {
             if (component.value("suppressed", false)) continue;
@@ -453,7 +456,8 @@ std::vector<TopoDS_Shape> session_detail::gather_export_shapes(Session& s, json*
 json doc_export_step(const std::string& doc_id, const std::string& path) {
     DocLock lk;
     Session& s = require_session(doc_id);
-    std::vector<TopoDS_Shape> shapes = gather_export_shapes(s);  // assembly-aware (world-placed)
+    std::vector<std::string> names;
+    std::vector<TopoDS_Shape> shapes = gather_export_shapes(s, nullptr, true, &names);
     if (shapes.empty())
         throw OpError("export_failed", "document has no solid bodies to export",
                       {{"doc_id", doc_id}});
@@ -495,7 +499,7 @@ json doc_export_step(const std::string& doc_id, const std::string& path) {
     std::transform(suffix.begin(), suffix.end(), suffix.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const std::string fmt = (suffix == ".stl") ? "stl" : "step";
-    std::string out = export_bodies(shapes, use_path, fmt);
+    std::string out = export_bodies(shapes, use_path, fmt, {}, {}, names);
     return json{{"path", out}};
 }
 
@@ -696,7 +700,9 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
         return result;
     }
     json components;
-    std::vector<TopoDS_Shape> shapes = gather_export_shapes(s, &components);
+    std::vector<std::string> step_names;
+    std::vector<TopoDS_Shape> shapes = gather_export_shapes(
+        s, &components, true, fmt == "step" ? &step_names : nullptr);
     if (shapes.empty())
         throw OpError("export_failed", "export_file: document has no bodies to export",
                       {{"doc_id", doc_id}});
@@ -764,7 +770,7 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                            {"features", json(std::vector<std::string>(ids.begin(), ids.end()))}});
         }
     }
-    std::string out = export_bodies(shapes, path, fmt, tess, provenance);  // throws on a writer error
+    std::string out = export_bodies(shapes, path, fmt, tess, provenance, step_names);
 
     // Real metadata + a flush check: never report success on a missing/empty (truncated) file.
     std::error_code fec;

@@ -216,6 +216,53 @@ TEST_CASE("assembly exports via doc_export_step (was: no bodies to export)") {
     fs::remove(a); fs::remove(b); fs::remove(out);
 }
 
+TEST_CASE("STEP export preserves assembly names on their own placed solids") {
+    using namespace chudware::doc;
+    const fs::path plate = tmp("plate.step"), pin = tmp("pin.step");
+    export_bodies({BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 4, 5, 6).Shape(),
+                   BRepPrimAPI_MakeBox(gp_Pnt(10, 0, 0), 2, 3, 4).Shape()}, plate.string(), "step");
+    export_bodies({BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 3, 4, 5).Shape()}, pin.string(), "step");
+    const std::string did = doc_new("assembly", "sensor_fixture").at("doc_id");
+    auto add = [](const fs::path& path, const std::string& name, int x) {
+        return json{{"op", "asm_insert_component"}, {"source", {{"path", path.string()}}},
+                    {"name", name}, {"fixed", true},
+                    {"transform", {1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}};
+    };
+    doc_apply_ops(did, -1, json::array({
+        add(plate, "Carrier", 0), add(pin, "Left pin", 30), add(pin, "Muted", 35),
+        add(pin, "<invalid>", 40), add(pin, "Sensor's pin", 60), add(pin, "Équerre", 80),
+    }), false);
+    const json tree = doc_tree(did);
+    const auto& comps = (tree.contains("tree") ? tree.at("tree") : tree).at("components");
+    doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_edit_component"}, {"id", comps.at(2).at("id")}, {"suppressed", true}},
+        {{"op", "add_feature"},
+         {"feature", {{"type", "asm_linear_pattern"}, {"name", "Pattern"},
+                      {"refs", {{"components", json::array({comps.at(1).at("id")})}, {"dir1", "axis.x"}}},
+                      {"params", {{"count1", 2}, {"spacing1", 70.0}}}}}},
+    }), false);
+
+    for (bool file : {true, false}) {
+        const auto out = tmp(file ? "products_file.step" : "products_direct.step");
+        if (file) doc_export_file(did, out.string(), "step");
+        else doc_export_step(did, out.string());
+        const auto bodies = import_bodies(out.string(), "step");
+        REQUIRE(bodies.size() == 7);
+        const std::vector<std::string> expected = {
+            "Carrier", "Carrier", "Left pin", "Body4", "Sensor's pin", "Équerre", "Left pin#1"};
+        const std::vector<double> centres = {2, 11, 31.5, 41.5, 61.5, 81.5, 101.5};
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            GProp_GProps props;
+            BRepGProp::VolumeProperties(bodies[i].second, props);
+            CHECK(props.CentreOfMass().X() == doctest::Approx(centres[i]));
+            CHECK(bodies[i].first == expected[i]);
+        }
+        const auto selected = doc_import_file(out.string(), "", false, "step",
+            {{"keep_bodies", json::array({"Carrier"})}});
+        CHECK(selected.at("volume").get<double>() == doctest::Approx(144.0));
+    }
+}
+
 // --- Mesh-lane (STL) export + the dialog tessellation estimate are assembly-aware too. --
 TEST_CASE("assembly exports to STL and estimates a non-empty mesh") {
     fs::path a = tmp("e.step"), b = tmp("f.step"), out = tmp("asm_out.stl");
