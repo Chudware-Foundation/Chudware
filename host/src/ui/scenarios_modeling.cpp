@@ -893,6 +893,149 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
     return true;
 }
 
+// ---------- saved-document capture (CHUDWARE_SHOT=docshot) ----------
+// Reproducible README/PR captures of a saved document: $CHUDWARE_SHOT_DOC opens in place through
+// the File > Open pump (nothing is saved). Once its tab is active and meshed and the async lane
+// is idle, the optional CHUDWARE_SHOT_HIDE (comma-separated assembly component names or ids) are
+// hidden as the FeatureManager eye would, the camera takes CHUDWARE_SHOT_VIEW (iso [default],
+// front, back, left, right, top, bottom, or "yaw,pitch[,zoom]" in degrees, zoom 1 = fit), and the
+// window (FeatureManager + viewport, toasts suppressed) is written to --ui-screenshot. Fails by name,
+// exiting non-zero, when the document never loads or a hidden component does not exist.
+struct DocShot {
+    bool init = false, want = false, done = false, failed = false;
+    int step = 0, settle = 0, viewTries = 0;
+    float yaw = 35, pitch = 30, zoom = 1;  // CHUDWARE_SHOT_VIEW target
+    double started = 0.0;
+    std::string doc;
+};
+static DocShot g_docshot;
+
+static void docShotFail(const std::string& code, const std::string& detail) {
+    std::printf("docshot: FAILED [%s] %s\n", code.c_str(), detail.c_str());
+    std::fflush(stdout);
+    g_docshot.failed = g_docshot.done = true;
+}
+
+static std::vector<std::string> docShotList(const char* env) {
+    std::vector<std::string> out;
+    const char* v = std::getenv(env);
+    std::string s = v ? v : "";
+    size_t at = 0;
+    while (at < s.size()) {
+        size_t end = s.find(',', at);
+        if (end == std::string::npos) end = s.size();
+        if (end > at) out.push_back(s.substr(at, end - at));
+        at = end + 1;
+    }
+    return out;
+}
+
+void docShotTick(AppState& st) {
+    auto& D = g_docshot;
+    if (!D.init) {
+        D.init = true;
+        const char* mode = std::getenv("CHUDWARE_SHOT");
+        D.want = st.shot && mode && std::strcmp(mode, "docshot") == 0;
+        if (!D.want) return;
+        D.started = pipingNow();
+        const char* doc = std::getenv("CHUDWARE_SHOT_DOC");
+        std::error_code ec;
+        if (!doc || !*doc) { docShotFail("no_doc", "CHUDWARE_SHOT_DOC is not set"); return; }
+        if (!std::filesystem::is_regular_file(doc, ec)) { docShotFail("doc_missing", doc); return; }
+        D.doc = std::filesystem::absolute(doc, ec).string();
+    }
+    if (!D.want || D.done) return;
+    if (pipingNow() - D.started > 900) { docShotFail("timeout", D.doc); return; }
+    if (!st.workerStarted || st.frame < 5) return;
+    if (D.settle > 0) { --D.settle; return; }
+    auto idle = [&] { return !st.rpc.busy() && st.rebuildsInFlight == 0 && !ui::cameraAnimating(); };
+    switch (D.step) {
+    case 0:
+        st.requestOpenPath = D.doc;
+        std::printf("docshot: opening %s\n", D.doc.c_str());
+        std::fflush(stdout);
+        D.step = 1;
+        return;
+    case 1: {  // the document is the active, meshed tab and the async lane is idle
+        const std::string want = std::filesystem::path(D.doc).filename().string();
+        const bool tabOk = st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size() &&
+            std::filesystem::path(st.docTabs[st.activeTab].path).filename() == want;
+        if (!tabOk || !st.docMirror.hasDoc() || !st.hasDocMesh || !idle()) return;
+        const nlohmann::json& tree = st.docMirror.tree();
+        for (const auto& name : docShotList("CHUDWARE_SHOT_HIDE")) {
+            std::string id;
+            for (const auto& c : tree.value("components", nlohmann::json::array()))
+                if (c.is_object() && (c.value("id", std::string()) == name || c.value("name", std::string()) == name))
+                    id = c.value("id", std::string());
+            if (id.empty()) { docShotFail("unknown_component", name); return; }
+            st.setComponentHidden(id, true);
+            std::printf("docshot: hid %s (%s)\n", name.c_str(), id.c_str());
+        }
+        const char* view = std::getenv("CHUDWARE_SHOT_VIEW");
+        const std::string v = view && *view ? view : "iso";
+        static const struct { const char* name; float yaw, pitch; } kPresets[] = {
+            {"iso", 35, 30}, {"front", 0, 0}, {"back", 180, 0}, {"left", -90, 0},
+            {"right", 90, 0}, {"top", 0, 89.5f}, {"bottom", 0, -89.5f}};
+        bool preset = false;
+        for (const auto& p : kPresets)
+            if (v == p.name) { D.yaw = p.yaw; D.pitch = p.pitch; D.zoom = 1; preset = true; }
+        if (!preset && std::sscanf(v.c_str(), "%f,%f,%f", &D.yaw, &D.pitch, &D.zoom) < 2) {
+            docShotFail("bad_view", v); return;
+        }
+        std::printf("docshot: view %s (yaw %.1f pitch %.1f zoom %.2f)\n", v.c_str(), D.yaw, D.pitch, D.zoom);
+        std::fflush(stdout);
+        D.step = 2;
+        return;
+    }
+    case 2: {  // request the view until the camera holds it (opening a tab can restore its own camera)
+        if (!idle()) return;
+        const float dyaw = std::fabs(std::remainder(st.yaw - D.yaw, 360.0f));
+        if (dyaw < 0.1f && std::fabs(st.pitch - D.pitch) < 0.1f && std::fabs(st.zoom - D.zoom) < 1e-3f) {
+            D.step = 3;
+            D.settle = 30;
+            return;
+        }
+        if (++D.viewTries > 20) {
+            docShotFail("view_not_applied", "camera yaw " + std::to_string(st.yaw) + " pitch " +
+                                                std::to_string(st.pitch) + " zoom " + std::to_string(st.zoom));
+            return;
+        }
+        static const float kZeroPan[3] = {0, 0, 0};
+        ui::requestCameraAnimation(st, D.yaw, D.pitch, D.zoom, kZeroPan);
+        D.settle = 10;
+        return;
+    }
+    case 3:
+        if (!idle()) return;
+        ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);  // no hover highlight in the capture
+        D.done = true;
+        return;
+    default:
+        return;
+    }
+}
+
+bool docShotEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop) {
+    auto& D = g_docshot;
+    if (!D.want) return false;
+    ++st.frame;
+    breakLoop = false;
+    if (D.done) {
+        if (D.failed) {
+            std::fflush(nullptr);
+            core::framestats::flushReport();
+            std::_Exit(EXIT_FAILURE);
+        }
+        const std::string out = screenshotPath && *screenshotPath ? screenshotPath : "docshot.png";
+        writeBackbufferPng(out.c_str(), dw, dh, nullptr);
+        std::printf("docshot: screenshot -> %s (%dx%d) in %.1f s\n", out.c_str(), dw, dh, pipingNow() - D.started);
+        std::fflush(stdout);
+        breakLoop = true;
+    }
+    swapScenarioFrame(st.win);
+    return true;
+}
+
 // ---------- exploded-view scenario (CHUDWARE_SHOT=explode) ----------
 // Opens $CHUDWARE_SHOT_DOC (an assembly, opened in place: point it at a scratch copy) and the
 // Exploded View form, drags the factor slider to 0.6 and releases, then eases to exploded and back

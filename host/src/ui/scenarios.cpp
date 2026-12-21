@@ -1853,6 +1853,9 @@ void ScenarioRunner::tick(AppState& st) {
     // ---------- CAD-file open smoke (CHUDWARE_SHOT=dwgopen) ----------
     dwgOpenTick(st);
 
+    // ---------- saved-document capture (CHUDWARE_SHOT=docshot) ----------
+    docShotTick(st);
+
     // ---------- root-scoped chat sessions (CHUDWARE_SHOT=projectchat) ----------
     projectChatTick(st);
 
@@ -2206,6 +2209,11 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool dwgBreak = false;
     if (dwgOpenEndFrame(st, dw, dh, screenshotPath, dwgBreak))
         return dwgBreak ? FrameAction::Break : FrameAction::Continue;
+
+    // docshot: one capture of a saved document in a chosen view.
+    bool docShotBreak = false;
+    if (docShotEndFrame(st, dw, dh, screenshotPath, docShotBreak))
+        return docShotBreak ? FrameAction::Break : FrameAction::Continue;
 
     // projectchat: root/session reconciliation checks + report; exits non-zero on failure.
     bool projectChatBreak = false;

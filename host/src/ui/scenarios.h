@@ -57,6 +57,10 @@
 // captures the fitted iso viewport + FeatureManager and the tree with every collapsed row expanded;
 // fails by name with no bodies or fewer than two solid bodies. Captures + dwgopen_report.json land
 // beside the --ui-screenshot path.
+// CHUDWARE_SHOT=docshot opens $CHUDWARE_SHOT_DOC in place (nothing is saved), waits for its mesh,
+// hides the assembly components named in CHUDWARE_SHOT_HIDE (comma-separated names or ids), sets
+// CHUDWARE_SHOT_VIEW (iso | front | back | left | right | top | bottom | "yaw,pitch[,zoom]") and
+// writes the FeatureManager + viewport window to --ui-screenshot: reproducible README/PR captures.
 // CHUDWARE_SHOT=projectchat reloads a seeded PRIVATE session store under a different root and checks
 // that the active chat and Sessions follow the selected root (startup, A/B/empty-root switches with a
 // parked run, outside-root document open/tab selection, explicit other-project pick) with no
