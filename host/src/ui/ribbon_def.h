@@ -46,6 +46,8 @@ struct CommandContext {
     bool sheetMetalHasBase = false;
     bool sheetMetalHasBends = false;
     bool sheetMetalHasValidFlat = false;
+    bool modelRebuilding = false;
+    unsigned appearanceBodyId = 0;  // one unambiguous part body, otherwise no target
     // If an older or partially hydrated mirror lacks a status, absence of evidence is not
     // treated as a failed feature. Known-invalid and rolled-back features never set these.
     bool sheetMetalBaseStatusUnknown = false;

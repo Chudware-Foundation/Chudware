@@ -448,8 +448,7 @@ void drawConfigurationsBody(AppState& st) {
     ImGui::Spacing();
     ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
     ImGui::TextColored(dimCol,
-        "Use Design Table for editable configuration values. The active configuration is "
-        "mirrored here so the left manager stays the single place to inspect model state.");
+        "Configurations are saved in this document. Edit values in Design Table.");
     ImGui::PopTextWrapPos();
 }
 

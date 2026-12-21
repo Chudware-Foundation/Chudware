@@ -63,7 +63,8 @@ static std::string evalQty(bool ips, EvalQty q, double canonical, double ref = 0
     };
     const Sys& s = (ips ? kIps : kMetric)[(int)q];
     const double noise = std::max(1e-9, std::fabs(ref) * 1e-9);
-    if (std::isfinite(canonical) && std::fabs(canonical) <= noise) canonical = 0.0;
+    if (q != EvalQty::Mass && q != EvalQty::Volume &&
+        std::isfinite(canonical) && std::fabs(canonical) <= noise) canonical = 0.0;
     return kit::fmtQuantity(canonical / s.perUnit, s.unit);
 }
 
@@ -262,7 +263,8 @@ static std::unordered_map<std::string, int> buildNameToBodyId(AppState& st) {
                 ++ordinal;
                 std::string name = c.value("name", std::string());
                 if (name.empty()) name = c.value("id", std::string());
-                if (!name.empty()) map[name] = (int)ordinal;
+                // Repeated component names are ambiguous. Never highlight an arbitrary copy.
+                if (!name.empty() && !map.emplace(name, (int)ordinal).second) map[name] = 0;
             }
         }
     } else {
@@ -362,7 +364,14 @@ static std::string measureReadingText(AppState& st, const nlohmann::json& result
     return text;
 }
 
-static const char* kPlaneNames[] = {"plane.top", "plane.front", "plane.right"};
+// Match eval_resolve_plane and the sketch datum convention. Offsets are measured
+// along the datum normal, including negative Y for Front.
+static constexpr float kMirrorNormals[][3] = {{0, -1, 0}, {0, 0, 1}, {1, 0, 0}};
+static const char* const kPullLabels[] = {"+X", "+Y", "+Z", "-Z", "-X", "-Y"};
+static constexpr int kPullVectors[][3] = {
+    {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, -1}, {-1, 0, 0}, {0, -1, 0}
+};
+static_assert(IM_ARRAYSIZE(kPullLabels) == IM_ARRAYSIZE(kPullVectors));
 
 // Field options for canonical-mm values shown in the document's unit system.
 static constexpr double kMmPerIn = 25.4;
@@ -935,6 +944,21 @@ void EvaluateDialogs::runMassEval(AppState& st, const nlohmann::json& extra) {
     }, 60000);
 }
 
+// OCCT evaluates curvature in model millimeters. Gaussian curvature is the
+// product of the two principal curvatures, so its conversion factor is squared.
+static void setCurvatureLegend(AppState& st, bool gaussian) {
+    const bool inches = st.ips();
+    const float scale = inches ? (gaussian ? 25.4f * 25.4f : 25.4f) : 1.0f;
+    st.legendUnits = gaussian ? (inches ? "1/in\xc2\xb2" : "1/mm\xc2\xb2")
+                              : (inches ? "1/in" : "1/mm");
+    st.legendValueScale = scale;
+    float low = 0, high = 0;
+    if (st.renderer && st.renderer->scalarRange(low, high)) {
+        st.legendMin = low * scale;
+        st.legendMax = high * scale;
+    }
+}
+
 void EvaluateDialogs::runFieldEval(AppState& st, const std::string& method,
                                    const nlohmann::json& extra,
                                    const std::string& legendTitle, const std::string& units) {
@@ -1024,7 +1048,9 @@ void EvaluateDialogs::runFieldEval(AppState& st, const std::string& method,
             st.legendTitle = legendTitle;
             st.legendUnits = units;
             float vmin = 0, vmax = 1;
-            if (st.renderer && st.renderer->scalarRange(vmin, vmax)) {
+            if (method == "eval_curvature") {
+                setCurvatureLegend(st, result_.value("kind", std::string()) == "gaussian");
+            } else if (st.renderer && st.renderer->scalarRange(vmin, vmax)) {
                 const float toDisplay = method == "eval_thickness" && units == "in"
                     ? 1.0f / 25.4f : 1.0f;
                 st.legendValueScale = toDisplay;
@@ -1211,7 +1237,8 @@ void EvaluateDialogs::rebuildMassOverlays(AppState& st) {
     // Mass geometry lives in massSegs_ (never thrash measure's overlaySegs_).
     massSegs_.clear();
     massMarkers_.clear();
-    if (!massOpen_ || !st.docMirror.hasDoc()) {
+    if (!massOpen_ || !st.docMirror.hasDoc() || !massResult_.is_object() ||
+        !(massResult_.value("mass_g", 0.0) > 0.0)) {
         if (!sectionOpen_ && openWindow_ != "interference") massBodyAlpha_ = 1.0f;
         return;
     }
@@ -1497,7 +1524,7 @@ void EvaluateDialogs::tickLiveMeasure(AppState& st) {
 void EvaluateDialogs::tickMassDesignSections(AppState& st) {
     if (!massOpen_) return;
     if (!designSectionsDirty_) return;
-    if (massPending_ || designSectionsPending_ > 0) return;
+    if (massPending_ || designSectionsPending_ > 0 || !(massResult_.value("mass_g", 0.0) > 0.0)) return;
     if (!massResult_.contains("com") || !massResult_["com"].is_array() ||
         massResult_["com"].size() != 3)
         return;
@@ -1543,9 +1570,7 @@ void EvaluateDialogs::tickMassDesignSections(AppState& st) {
                     double Ixx = sec.value("Ixx", 0.0);
                     double Iyy = sec.value("Iyy", 0.0);
                     sec["J"] = Ixx + Iyy;
-                    // Axial stiffness k = E*A/L when E known. L estimated from principal extent
-                    // is not available here cheaply — leave k null unless we have E and area only
-                    // as a note. Parent can still show EA without L.
+                    // EA is axial rigidity. A length would also be needed for spring stiffness.
                     std::string key = massDocKey_;
                     float E = materialYoungsEMpa(key);
                     double A = sec.value("area_mm2", 0.0);
@@ -1889,7 +1914,9 @@ bool EvaluateDialogs::handleCommand(AppState& st, const std::string& cmdId) {
     }
     if (cmdId == "eval_symmetry") {
         symmetryPlane_ = 0;
-        runEval(st, "eval_symmetry", {{"plane", kPlaneNames[1]}});  // front default
+        symmetryOffset_ = 0.0f;
+        showSymmetryPlane_ = true;
+        runSymmetry(st);
         openWindow_ = "symmetry";
         title_ = "Symmetry Check";
         return true;
@@ -1900,8 +1927,7 @@ bool EvaluateDialogs::handleCommand(AppState& st, const std::string& cmdId) {
         openWindow_ = "draft";
         title_ = "Draft Analysis";
         // Initial field eval — runFieldEval temporarily sets field_wait; restore dock id after.
-        runFieldEval(st, "eval_draft", {{"pull", {0, 0, 1}}, {"angle_deg", (double)draftAngleDeg_}},
-                     "Draft angle", "deg");
+        runFieldTool(st, "draft");
         if (openWindow_ == "field_wait" || openWindow_.empty()) openWindow_ = "draft";
         return true;
     }
@@ -1919,7 +1945,7 @@ bool EvaluateDialogs::handleCommand(AppState& st, const std::string& cmdId) {
         curvatureKind_ = 0;
         openWindow_ = "curvature";
         title_ = "Curvature";
-        runFieldEval(st, "eval_curvature", {{"kind", "mean"}}, "Mean curvature", "1/mm");
+        runFieldTool(st, "curvature");
         if (openWindow_ == "field_wait" || openWindow_.empty()) openWindow_ = "curvature";
         return true;
     }
@@ -1991,8 +2017,8 @@ void EvaluateDialogs::syncDocument(AppState& st) {
         interferencePartChecked_.clear();
         runEval(st, "eval_interference", nlohmann::json::object());
     } else if (openWindow_ == "symmetry") {
-        static const int map[] = {1, 0, 2};
-        runEval(st, "eval_symmetry", {{"plane", kPlaneNames[map[symmetryPlane_]]}});
+        if (switched) symmetryOffset_ = 0.0f;
+        runSymmetry(st);
     } else if (openWindow_ == "draft" || openWindow_ == "thickness" || openWindow_ == "curvature") {
         errorText_ = "Document changed. Update the analysis for the current geometry.";
     }
@@ -2301,7 +2327,11 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
                 {"Mass", evalQty(ips, EvalQty::Mass, massResult_.value("mass_g", 0.0)),
                  kit::Tone::Neutral, true},
             });
-            if (massResult_.contains("com") && massResult_["com"].is_array() &&
+            const bool hasMass = massResult_.value("mass_g", 0.0) > 0.0;
+            if (!hasMass)
+                kit::blockedState("Center of gravity unavailable",
+                    "This geometry has no mass. Give the profile thickness and a material to calculate its center of gravity and inertia.");
+            if (hasMass && massResult_.contains("com") && massResult_["com"].is_array() &&
                 massResult_["com"].size() == 3) {
                 if (kit::cardBegin("mass_com", "Center of gravity", "origin")) {
                     // A CG on a symmetry plane comes back as floating-point residue; read it
@@ -2337,7 +2367,7 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
             // MatrixOfInertia is taken at the center of mass, model-axis aligned) and its
             // eigenvalues are the principal moments about the CG — the number an engineer reads
             // for rotational dynamics. Mass units follow the document (lb·in² / g·mm²).
-            if (massResult_.contains("principal_moments") &&
+            if (hasMass && massResult_.contains("principal_moments") &&
                 massResult_["principal_moments"].is_array() &&
                 massResult_["principal_moments"].size() == 3) {
                 if (kit::cardBegin("mass_moi", "Moment of inertia", "mass_props")) {
@@ -2367,7 +2397,7 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
             // Section properties: AREA moments (bending I + polar J) of the cut through the CG
             // normal to each principal axis — geometry stiffness, not mass inertia. Numbers
             // first, then what to show.
-            if (kit::cardBegin("mass_section", "Section properties", "section_props")) {
+            if (hasMass && kit::cardBegin("mass_section", "Section properties", "section_props")) {
                 if (designSectionsPending_ > 0) kit::spinner("Computing section I and J…");
                 bool firstAxis = true;
                 for (int i = 0; designSections_.is_array() && i < 3; ++i) {
@@ -2398,8 +2428,8 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
                     if (showJ_)
                         kit::keyValueRowId("j", "Polar moment J",
                                            evalQty(ips, EvalQty::AreaMoment, J).c_str());
-                    if (showK_ && sec.contains("EA") && sec["EA"].is_number())
-                        kit::keyValueRowId("ea", "EA (k = EA / L)",
+                    if (showEA_ && sec.contains("EA") && sec["EA"].is_number())
+                        kit::keyValueRowId("ea", "Axial rigidity EA",
                             evalQty(ips, EvalQty::Force, sec["EA"].get<double>()).c_str());
                     if (sec.contains("area_mm2"))
                         kit::keyValueRowId("area", "Section area",
@@ -2414,14 +2444,17 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
                                                 "Show Imax / Imin here and as viewport chips.");
                 overlays |= kit::flowToggleChip("Polar J", &showJ_, kit::Tone::Accent,
                                                 "Show polar J here and as viewport chips.");
-                overlays |= kit::flowToggleChip("Axial stiffness EA", &showK_, kit::Tone::Accent,
-                                                "Show EA (k = EA / L for a member of length L).");
+                kit::flowToggleChip("Axial rigidity EA", &showEA_, kit::Tone::Accent,
+                                    "Show Young's modulus times section area, in units of force.");
                 kit::chipFlowEnd();
+                if (showEA_)
+                    kit::dimText("Axial rigidity EA is a force. For a uniform member of length L, "
+                                 "axial stiffness k = EA / L is force per length.");
                 if (overlays) rebuildMassOverlays(st);
             }
-            kit::cardEnd();
+            if (hasMass) kit::cardEnd();
 
-            if (kit::cardBegin("mass_tensor", "Mass inertia tensor", "csys", &massTensorOpen_)) {
+            if (hasMass && kit::cardBegin("mass_tensor", "Mass inertia tensor", "csys", &massTensorOpen_)) {
                 // Rows first, so the header's one copy action carries the whole tensor. The
                 // principal moments live in the "Moment of inertia" card above.
                 std::vector<std::pair<std::string, std::string>> tensor;
@@ -2460,7 +2493,7 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
                     kit::dimText("No inertia tensor was reported for this part.");
                 }
             }
-            kit::cardEnd();
+            if (hasMass) kit::cardEnd();
         }
         kit::panelEnd();
     }
@@ -2508,8 +2541,12 @@ void EvaluateDialogs::drawSectionWindow(AppState& st) {
         kit::panelBodyBegin();
         const bool ips = st.ips();
         kit::inlineStatus(sectionErrorText_.c_str(), kit::Tone::Err);
-        kit::dimText("Drag a plane in the viewport or type an offset from the centroid. Each "
-                     "card's dot is its plane's colour in the viewport.");
+        kit::dimText("These X, Y and Z cuts include all exported bodies in this document. "
+                     "Face selections do not affect them. Drag a plane or enter an offset "
+                     "from the model center along the indicated axis.");
+        const std::string center = "Model center (X, Y, Z)  " + evalLen(st, sectionCentroid_[0]) +
+                                   ", " + evalLen(st, sectionCentroid_[1]) + ", " + evalLen(st, sectionCentroid_[2]);
+        ImGui::TextWrapped("%s", center.c_str());
 
         // One neutral card per orthogonal section; the header dot matches the viewport plane tint
         // and the header's one copy action carries every row of the section.
@@ -2571,14 +2608,14 @@ void EvaluateDialogs::drawSectionWindow(AppState& st) {
                     if (kit::fieldNumber("offset", "Offset", &off,
                             lengthOpts(ips)
                                 .withRange(-sectionHalfSize_, sectionHalfSize_)
-                                .withTip("Distance of the cutting plane from the part centroid "
+                                .withTip("Distance of the cutting plane from the model center "
                                          "along its normal."))) {
                         applySectionOffset(st, i, off, true);
                         sectionDragLastT_ = ImGui::GetTime() - 1.0;   // typed: evaluate now
                     }
                 }
                 if (sectionOffset_[i] != 0.0f &&
-                    kit::secondaryButton("Reset to centroid###reset")) {
+                    kit::secondaryButton("Reset to model center###reset")) {
                     applySectionOffset(st, i, 0.0f, true);
                     sectionDragLastT_ = ImGui::GetTime() - 1.0;
                 }
@@ -2723,6 +2760,63 @@ static void drawHistoryFeatureRefs(AppState& st, const nlohmann::json& ids) {
     }
 }
 
+static const char* historyTitle(const std::string& code) {
+    if (code == "unused_datum") return "Datum may be unused";
+    if (code == "identity_transform") return "Transform leaves the body in place";
+    if (code == "sketch_intent_missing") return "Sketch may lack design intent";
+    if (code == "transformed_cut_tool") return "Cut uses a repositioned tool body";
+    if (code == "dressup_before_structural") return "Fillets or chamfers precede structural features";
+    if (code == "repeated_transform") return "Several features share a placement";
+    if (code == "repeated_dimension") return "Several features share a dimension";
+    if (code == "repeated_countersink") return "Cuts resemble repeated countersinks";
+    return "Review this feature";
+}
+
+static void drawHistoryEvidence(AppState& st, const nlohmann::json& ev) {
+    if (!ev.is_object() || ev.empty()) return;
+    if (ev.value("basis", std::string()) == "static_relations_not_solver_dof")
+        kit::dimText("This check counts the relations in the sketch. It does not solve the sketch "
+                     "or measure remaining degrees of freedom.");
+    auto value = [](const char* label, const std::string& text) {
+        if (!text.empty()) ImGui::TextWrapped("%s: %s", label, text.c_str());
+    };
+    auto number = [&](const char* key, const char* label, bool length = true) {
+        auto it = ev.find(key);
+        if (it != ev.end() && it->is_number())
+            value(label, length ? evalLen(st, it->get<double>()) : kit::fmtPlain(it->get<double>()));
+    };
+    auto vector = [&](const char* key, const char* label, bool length) {
+        auto it = ev.find(key);
+        if (it == ev.end() || !it->is_array() || it->size() != 3) return;
+        std::string xyz;
+        for (const auto& component : *it) {
+            if (!component.is_number()) return;
+            if (!xyz.empty()) xyz += ", ";
+            xyz += length ? evalLen(st, component.get<double>()) : kit::fmtPlain(component.get<double>());
+        }
+        value(label, xyz);
+    };
+    number("constraint_count", "Recorded relations", false);
+    if (auto it = ev.find("blocker"); it != ev.end() && it->is_string())
+        value("Reason automatic cleanup is unavailable", it->get<std::string>());
+    if (ev.contains("parameter") && ev.contains("value") && ev["value"].is_number()) {
+        const auto param = ev.value("parameter", std::string());
+        const char* name = param == "csink_d" ? "countersink diameter" : param == "csink_angle"
+            ? "countersink angle" : param == "r1" ? "first radius" : param == "r2" ? "second radius" : param.c_str();
+        const std::string dimension = ev.value("feature_type", std::string()) + " " + name;
+        const double n = ev["value"].get<double>();
+        value(("Shared " + dimension).c_str(), param == "csink_angle" ? kit::fmtQuantity(n, "deg") : evalLen(st, n));
+    }
+    vector("translation", "Translation (X, Y, Z)", true);
+    vector("pivot", "Pivot (X, Y, Z)", true);
+    vector("axis", "Axis (X, Y, Z)", false);
+    number("angle", "Rotation angle (degrees)", false);
+    number("bore_radius", "Bore radius");
+    number("bore_height", "Bore height");
+    number("outer_radius", "Outer radius");
+    number("cone_height", "Cone height");
+}
+
 void EvaluateDialogs::drawModelHistory(AppState& st) {
     if (kit::secondaryButton("Refresh report###history_refresh",
                              !pending_ && !historyMutationPending_ && !historyRefreshPending_ &&
@@ -2813,9 +2907,10 @@ void EvaluateDialogs::drawModelHistory(AppState& st) {
                                severity == "warning" || severity == "warn" ? kit::Tone::Warn :
                                                                             kit::Tone::Info;
         if (kit::cardBegin("history_finding", "Finding")) {
-            std::string label = severity;
+            std::string label = tone == kit::Tone::Warn ? "Warning" :
+                                tone == kit::Tone::Err ? "Error" : "Information";
             label += " - ";
-            label += code;
+            label += historyTitle(code);
             kit::inlineStatus(label.c_str(), tone);
             ImGui::TextWrapped("%s", finding.value("message", std::string()).c_str());
             if (finding.contains("feature_ids")) drawHistoryFeatureRefs(st, finding["feature_ids"]);
@@ -2824,10 +2919,12 @@ void EvaluateDialogs::drawModelHistory(AppState& st) {
                 kit::dimText("Suggested action");
                 ImGui::TextWrapped("%s", suggestion.c_str());
             }
-            if (finding.contains("evidence") && !finding["evidence"].is_null()) {
-                kit::dimText("Evidence");
-                const std::string evidence = finding["evidence"].dump(2);
-                ImGui::TextWrapped("%s", evidence.c_str());
+            if (finding.contains("evidence")) drawHistoryEvidence(st, finding["evidence"]);
+            if (ImGui::TreeNode("Diagnostic details")) {
+                const std::string details = finding.dump(2);
+                if (kit::secondaryButton("Copy details")) ImGui::SetClipboardText(details.c_str());
+                ImGui::TextWrapped("%s", details.c_str());
+                ImGui::TreePop();
             }
         }
         kit::cardEnd();
@@ -2974,6 +3071,36 @@ void EvaluateDialogs::drawModelHistoryFooter(AppState& st) {
 void EvaluateDialogs::drawInterference(AppState& st) {
     const bool ips = st.ips();
     if (!errorText_.empty()) kit::blockedState("Interference unavailable", errorText_.c_str());
+    const auto ids = buildNameToBodyId(st);
+    auto memberLabel = [&](const std::string& name) {
+        const auto pos = ids.find(name);
+        if (pos != ids.end() && pos->second > 0 && name == "b" + std::to_string(pos->second))
+            return std::string("Body ") + std::to_string(pos->second) + " (" + name + ")";
+        return name;
+    };
+    auto visibleId = [&](const std::string& name) {
+        const auto pos = ids.find(name);
+        if (pos == ids.end() || pos->second <= 0) return 0;
+        for (size_t i = 0; i < st.docBodyIds.size(); ++i)
+            if ((int)st.docBodyIds[i] == pos->second)
+                return (i < st.bodyVisible.size() && !st.bodyVisible[i]) ? 0 : pos->second;
+        return 0;
+    };
+    auto& view = interferenceView_;
+    int hoverA = 0, hoverB = 0;
+    auto locateButton = [&](int a, int b, bool pair) {
+        const bool pinned = a && view.pinnedA == a && view.pinnedB == b;
+        const bool available = a && (!pair || b);
+        if (kit::secondaryButton(pinned ? "Clear" : pair ? "Locate pair" : "Locate", available,
+                                 "Show the bodies first. Each must have a unique match.")) {
+            view.pinnedA = pinned ? 0 : a;
+            view.pinnedB = pinned ? 0 : b;
+        }
+        if (available && (ImGui::IsItemHovered() || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused()))) {
+            hoverA = a;
+            hoverB = b;
+        }
+    };
     if (!interferencePartNames_.empty()) {
         const size_t n = std::min(interferencePartNames_.size(), interferencePartChecked_.size());
         size_t included = 0;
@@ -2985,10 +3112,17 @@ void EvaluateDialogs::drawInterference(AppState& st) {
             for (size_t i = 0; i < n; ++i) {
                 bool checked = interferencePartChecked_[i] != 0;
                 ImGui::PushID((int)i);
-                if (kit::checkbox("member", interferencePartNames_[i].c_str(), &checked)) {
+                const auto& name = interferencePartNames_[i];
+                const int id = visibleId(name);
+                locateButton(id, 0, false);
+                ImGui::SameLine();
+                if (kit::checkbox("member", memberLabel(name).c_str(), &checked, nullptr,
+                                  true, nullptr, ImGui::GetContentRegionAvail().x)) {
                     interferencePartChecked_[i] = checked ? 1 : 0;
                     anyChange = true;
                 }
+                if (id && (ImGui::IsItemHovered() || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused())))
+                    hoverA = id;
                 ImGui::PopID();
             }
         }
@@ -3082,7 +3216,7 @@ void EvaluateDialogs::drawInterference(AppState& st) {
                           evalLen(st, hi[1].get<double>() - lo[1].get<double>()) + " × " +
                           evalLen(st, hi[2].get<double>() - lo[2].get<double>());
             }
-            const std::string title = a + " × " + b;
+            const std::string title = memberLabel(a) + " × " + memberLabel(b);
             // Index-scoped: patterned parts produce pairs with identical names and volumes.
             ImGui::PushID(pi);
             if (kit::cardBegin("pair", title.c_str())) {
@@ -3091,6 +3225,7 @@ void EvaluateDialogs::drawInterference(AppState& st) {
                 evalSwatch(kEvalPalette[(pi * 2) % 10], "First body's colour in the viewport.");
                 ImGui::SameLine(0.0f, 0.0f);
                 evalSwatch(kEvalPalette[(pi * 2 + 1) % 10], "Second body's colour in the viewport.");
+                locateButton(visibleId(a), visibleId(b), true);
                 kit::keyValueRowId("vol", "Overlap volume",
                                    evalQty(ips, EvalQty::Volume, vol).c_str(),
                                    kit::Tone::Err, true);
@@ -3103,37 +3238,78 @@ void EvaluateDialogs::drawInterference(AppState& st) {
         }
     }
     if (hasClear) {
-        std::vector<kit::KeyValueItem> rows;
-        for (const auto& p : result_["clearances"]) {
-            std::string reading = "Exact gap not measured";
-            if (p.contains("distance_lower_bound_mm") && p["distance_lower_bound_mm"].is_number()) {
-                reading = ">= " + evalLen(st, p["distance_lower_bound_mm"].get<double>()) +
-                          " (lower bound)";
-            } else if (p.contains("distance") && p["distance"].is_number()) {
-                reading = evalLen(st, p["distance"].get<double>());
-                if (p.value("approx", false)) reading = ">= " + reading + " (lower bound)";
+        if (kit::cardBegin("clearances", "Clearances")) {
+            kit::dimText("Locate highlights both bodies. The report does not give unique gap endpoints.");
+            int row = 0;
+            for (const auto& p : result_["clearances"]) {
+                std::string reading = "Exact gap not measured";
+                if (p.contains("distance_lower_bound_mm") && p["distance_lower_bound_mm"].is_number()) {
+                    reading = ">= " + evalLen(st, p["distance_lower_bound_mm"].get<double>()) +
+                              " (lower bound)";
+                } else if (p.contains("distance") && p["distance"].is_number()) {
+                    reading = evalLen(st, p["distance"].get<double>());
+                    if (p.value("approx", false)) reading = ">= " + reading + " (lower bound)";
+                }
+                const std::string a = p.value("a", std::string("?"));
+                const std::string b = p.value("b", std::string("?"));
+                const auto label = memberLabel(a) + " / " + memberLabel(b);
+                ImGui::PushID(row++);
+                kit::keyValueRowId("gap", label.c_str(), reading.c_str(), kit::Tone::Neutral, true);
+                locateButton(visibleId(a), visibleId(b), true);
+                ImGui::PopID();
             }
-            rows.push_back({p.value("a", std::string("?")) + " / " + p.value("b", std::string("?")),
-                            reading, kit::Tone::Neutral, true});
         }
-        kit::keyValueCard("clearances", "Clearances", nullptr, rows);
+        kit::cardEnd();
     }
+    view.located.bodyA = hoverA ? hoverA : view.pinnedA;
+    view.located.bodyB = hoverA ? hoverB : view.pinnedB;
+    copyRgba(view.located.rgbaA, kEvalPalette[1], 0.65f);
+    copyRgba(view.located.rgbaB, kEvalPalette[2], 0.65f);
+    view.active = !view.pairs.empty() || view.located.bodyA != 0;
     if (!hasPairs && !hasClear && !result_.contains("summary") && pairsChecked == 0)
         kit::emptyState("interference_eval", "Nothing to check",
                         "Interference detection runs across assembly components or multi-body "
                         "parts. Open an assembly or a multi-body part to check clashes.");
 }
 
+void EvaluateDialogs::runSymmetry(AppState& st) {
+    const auto& n = kMirrorNormals[symmetryPlane_];
+    runEval(st, "eval_symmetry", {{"plane", {
+        {"origin", {n[0] * symmetryOffset_, n[1] * symmetryOffset_, n[2] * symmetryOffset_}},
+        {"normal", {n[0], n[1], n[2]}}
+    }}});
+}
+
+bool EvaluateDialogs::symmetryPlaneView(const AppState& st, SectionPlaneView& out) const {
+    if (openWindow_ != "symmetry" || !showSymmetryPlane_ || !st.renderer || !st.docMirror.hasDoc())
+        return false;
+    const auto& n = kMirrorNormals[symmetryPlane_];
+    const Vec3 c = st.renderer->modelCenter();
+    const float shift = symmetryOffset_ - n[0] * c.x - n[1] * c.y - n[2] * c.z;
+    out.origin = {c.x + n[0] * shift, c.y + n[1] * shift, c.z + n[2] * shift};
+    out.normal = {n[0], n[1], n[2]};
+    sectionBasis(n, out.uAxis.data(), out.vAxis.data());
+    out.halfSize = std::max(1.0f, st.renderer->modelRadius());
+    copyRgba(out.rgba, kEvalPalette[symmetryPlane_], 0.45f);
+    out.active = true;
+    return true;
+}
+
 void EvaluateDialogs::drawSymmetry(AppState& st) {
     {
         kit::FieldGroup g("symmetry", "Mirror plane");
-        static const char* const kPlanes[] = {"Front", "Top", "Right"};
-        if (kit::fieldEnum("plane", "Mirror plane", &symmetryPlane_, kPlanes, 3,
-                           kit::FieldOpts().withTip("The datum plane the part is mirrored across."))) {
-            static const int map[] = {1, 0, 2};
-            const int pi = (symmetryPlane_ >= 0 && symmetryPlane_ < 3) ? map[symmetryPlane_] : 1;
-            runEval(st, "eval_symmetry", {{"plane", kPlaneNames[pi]}});
+        static const char* const kPlanes[] = {"Front (XZ)", "Top (XY)", "Right (YZ)"};
+        static const char* const kOffsets[] = {"Offset along -Y", "Offset along +Z", "Offset along +X"};
+        bool changed = kit::fieldEnum("plane", "Datum", &symmetryPlane_, kPlanes, 3);
+        if (changed) symmetryOffset_ = 0.0f;
+        changed |= kit::fieldNumber("offset", kOffsets[symmetryPlane_], &symmetryOffset_,
+                                    lengthOpts(st.ips()).withTip("Signed distance from the selected datum."));
+        if (symmetryOffset_ != 0.0f && kit::secondaryButton("Reset to datum")) {
+            symmetryOffset_ = 0.0f;
+            changed = true;
         }
+        kit::checkbox("mirror_preview", "Show mirror plane", &showSymmetryPlane_);
+        if (changed) runSymmetry(st);
     }
     if (pending_) {
         kit::spinner("Checking symmetry…");
@@ -3144,9 +3320,16 @@ void EvaluateDialogs::drawSymmetry(AppState& st) {
         kit::chipFlowBegin("sym_outcome");
         kit::flowChip(sym ? "Symmetric" : "Not symmetric", sym ? kit::Tone::Ok : kit::Tone::Warn, true);
         kit::chipFlowEnd();
+        const std::string body = "Body " + std::to_string(result_.value("body_id", 0));
+        kit::dimText(body.c_str());
         kit::keyValueRowId("deviation", "Deviation volume",
                            evalQty(st.ips(), EvalQty::Volume, result_.value("deviation_mm3", 0.0)).c_str(),
                            kit::Tone::Neutral, true);
+        if (result_.contains("tolerance_mm3"))
+            kit::keyValueRowId("tolerance", "Tolerance",
+                               evalQty(st.ips(), EvalQty::Volume, result_.at("tolerance_mm3").get<double>()).c_str());
+        kit::dimText("Deviation adds the material unique to the body and the material unique to "
+                     "its mirror. The check passes at or below 0.1% of the body volume.");
     } else {
         kit::emptyState("symmetry_check", "No result yet", "Choose a mirror plane to check the part.");
     }
@@ -3232,10 +3415,10 @@ void EvaluateDialogs::loadThicknessProfile(AppState& st, bool runWhenReady) {
 void EvaluateDialogs::drawFieldTool(AppState& st, const std::string& kind) {
     kit::inlineStatus(errorText_.c_str(), kit::Tone::Err);
     {
-        kit::FieldGroup g("field_params", kind == "thickness" ? "Minimum wall" : "Pull direction");
+        kit::FieldGroup g("field_params", kind == "thickness" ? "Minimum wall" :
+                                             kind == "draft" ? "Pull direction" : "Curvature type");
         if (kind == "draft") {
-            static const char* const kPulls[] = {"+X", "+Y", "+Z", "-Z"};
-            kit::fieldEnum("pull", "Pull direction", &draftPull_, kPulls, 4,
+            kit::fieldEnum("pull", "Pull direction", &draftPull_, kPullLabels, IM_ARRAYSIZE(kPullLabels),
                            kit::FieldOpts().withTip("Direction the part is pulled from the mold."));
             kit::fieldNumber("angle", "Draft angle", &draftAngleDeg_,
                              kit::FieldOpts()
@@ -3330,12 +3513,11 @@ void EvaluateDialogs::drawFieldTool(AppState& st, const std::string& kind) {
 
 void EvaluateDialogs::runFieldTool(AppState& st, const std::string& kind) {
     if (kind == "draft") {
-        static const double kPull[4][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, -1}};
-        const int pi = (draftPull_ >= 0 && draftPull_ < 4) ? draftPull_ : 2;
+        const int pi = draftPull_ >= 0 && draftPull_ < IM_ARRAYSIZE(kPullVectors) ? draftPull_ : 2;
+        const auto& pull = kPullVectors[pi];
         runFieldEval(st, "eval_draft",
-                     {{"pull", {kPull[pi][0], kPull[pi][1], kPull[pi][2]}},
-                      {"angle_deg", (double)draftAngleDeg_}},
-                     "Draft angle", "deg");
+                     {{"pull", {pull[0], pull[1], pull[2]}}, {"angle_deg", (double)draftAngleDeg_}},
+                     std::string("Draft angle (") + kPullLabels[pi] + ")", "deg");
     } else if (kind == "thickness") {
         if (!(thicknessMinWall_ > 0.0f) || !(thicknessRes_ > 0.0f)) {
             errorText_ = "Minimum wall and resolution must be positive.";
@@ -3352,7 +3534,7 @@ void EvaluateDialogs::runFieldTool(AppState& st, const std::string& kind) {
         static const char* const kTitles[] = {"Mean curvature", "Gaussian curvature",
                                               "Max curvature", "Min curvature"};
         const int ki = (curvatureKind_ >= 0 && curvatureKind_ < 4) ? curvatureKind_ : 0;
-        runFieldEval(st, "eval_curvature", {{"kind", kKinds[ki]}}, kTitles[ki], "1/mm");
+        runFieldEval(st, "eval_curvature", {{"kind", kKinds[ki]}}, kTitles[ki], "");
     }
 }
 
@@ -3479,6 +3661,10 @@ void EvaluateDialogs::drawExclusiveWindow(AppState& st) {
 void EvaluateDialogs::prepareFrame(AppState& st) {
     syncDocument(st);
     tickLiveMeasure(st);
+    // Use the computed field, even if the user is still choosing the next one.
+    if (openWindow_ == "curvature" && st.legendOn && st.colormapOn &&
+        st.ips() != (st.legendValueScale > 1.0f))
+        setCurvatureLegend(st, result_.value("kind", std::string()) == "gaussian");
 }
 
 void EvaluateDialogs::draw(AppState& st) {

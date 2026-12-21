@@ -102,6 +102,21 @@ struct OmpToolRow {
 };
 bool parseOmpToolState(const nlohmann::json& result, std::vector<OmpToolRow>& out);
 
+// The runtime snapshot belongs to one live chat. Never merge it into saved tool preferences.
+// Requests can complete after switching chats, including switching away and back.
+struct OmpToolSnapshot {
+    std::string conversation, runtime;
+    std::vector<OmpToolRow> rows;
+    std::string problem;
+    unsigned generation = 0;
+    bool pending = false, loaded = false;
+    double lastPoll = -1e9;
+
+    void select(const std::string& chat, const std::string& session);
+    unsigned begin(double now);
+    void finish(unsigned request, bool transportOk, const nlohmann::json& result);
+};
+
 
 // Which array, if any, of a session_compact / session_shake result should REPLACE the
 // visible chat transcript. Returns a pointer into `result` ("messages" first, then the

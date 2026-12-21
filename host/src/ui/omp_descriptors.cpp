@@ -214,6 +214,45 @@ bool parseOmpToolState(const nlohmann::json& result, std::vector<OmpToolRow>& ou
     return true;
 }
 
+void OmpToolSnapshot::select(const std::string& chat, const std::string& session) {
+    if (conversation == chat && runtime == session) return;
+    ++generation;
+    conversation = chat;
+    runtime = session;
+    rows.clear();
+    problem.clear();
+    loaded = pending = false;
+    lastPoll = -1e9;
+}
+
+unsigned OmpToolSnapshot::begin(double now) {
+    pending = true;
+    lastPoll = now;
+    return ++generation;
+}
+
+void OmpToolSnapshot::finish(unsigned request, bool transportOk, const nlohmann::json& result) {
+    if (request != generation || !pending) return;
+    pending = false;
+    if (transportOk && parseOmpToolState(result, rows)) {
+        loaded = true;
+        problem.clear();
+        return;
+    }
+    // Surface actionable categories only. Worker exceptions can include private paths.
+    const std::string reason = result.is_object() ? jstr(result, "reason") : std::string();
+    if (!transportOk)
+        problem = "The agent service did not respond. Check Diagnostics and retry.";
+    else if (reason.find("session_not_live") != std::string::npos || reason == "not_found")
+        problem = "This chat is no longer connected. Resume the chat, then retry.";
+    else if (reason.find("session_busy") != std::string::npos)
+        problem = "This chat is busy. Retry when the current turn finishes.";
+    else if (jbool(result, "ok", false) || reason.find("invalid tool list") != std::string::npos)
+        problem = "The agent service returned an invalid tool list. Retry or reopen the chat.";
+    else
+        problem = "The agent service could not read this chat's tools. Retry or reopen the chat.";
+}
+
 const nlohmann::json* ompCompactReplacement(const nlohmann::json& result) {
     if (!result.is_object()) return nullptr;
     for (const char* key : {"messages", "kept_messages"}) {

@@ -837,7 +837,7 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"sk_conic",            "Draw a conic curve defined by rho value."},
         {"eval_measure",      "Measure distance, angle, radius between entities."},
         {"eval_mass_props",   "Compute mass, volume, center of mass."},
-        {"eval_section_props","Compute area and section properties of a face."},
+        {"eval_section_props","Measure three orthogonal slices through the model center. Adjust offsets for each plane."},
         {"eval_draft",        "Analyze draft angles relative to a pull direction."},
         {"eval_thickness",    "Wall-thickness study: choose a process minimum, show thin walls in red "
                               "and frame the thin regions. Also available from Evaluate."},
@@ -1146,6 +1146,9 @@ static void ribbon_tooltip(const char* title, const char* cmd_id, const char* ic
             ImGui::TextUnformatted(d);
             ImGui::PopStyleColor();
         }
+        if (enabled && cmd_id && std::strncmp(cmd_id, "appr_", 5) == 0 &&
+            s_commandContext.appearanceBodyId)
+            ImGui::Text("Applies to Body %u", s_commandContext.appearanceBodyId);
         if (!enabled) {
             const auto state = ui::commandAvailability(cmd_id, s_commandContext);
             ImGui::PushStyleColor(ImGuiCol_Text, col(ui::palette.textDisabled));

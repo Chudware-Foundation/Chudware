@@ -283,12 +283,7 @@ std::string compactionNotice(const nlohmann::json& compaction) {
 }
 
 
-// Appearance ribbon: apply a set_appearance op to the whole model (body "b1")
-// and reload the mesh so the new color/material shows immediately.
-// color==nullptr clears back to the default grey. A direct apply is safe from
-// the ribbon dispatcher (it runs before the FeatureManager tree walk this
-// frame, like edit_delete / Flatten). "b1" matches the feature-tree root
-// convention; per-body edits stay on the tree / viewport context menu.
+// Resolve the same target shown by the ribbon at dispatch time. A null color clears it.
 void applyModelAppearance(AppState &st, const float *color, float metallic,
                           float roughness) {
   if (!st.docMirror.hasDoc() || !st.workerStarted) {
@@ -296,7 +291,12 @@ void applyModelAppearance(AppState &st, const float *color, float metallic,
              "Open a part first to change its appearance");
     return;
   }
-  nlohmann::json op = {{"op", "set_appearance"}, {"id", "b1"}};
+  const auto body = ui::appearanceBodyId(st);
+  if (!body) {
+    st.toast(ui::ToastLevel::Info, "Select a face or edge on a single body first.");
+    return;
+  }
+  nlohmann::json op = {{"op", "set_appearance"}, {"id", "b" + std::to_string(body)}};
   if (color) {
     op["color"] = {color[0], color[1], color[2]};
     op["metallic"] = metallic;
@@ -2026,13 +2026,21 @@ static void applyFlatPattern(AppState &st) {
         --st.rebuildsInFlight;
         if (!current || !st.isActiveMirrorDoc())
           return;
+        // A toast can outlive a tab switch, especially when a second part is open.
+        const auto name = st.docMirror.tree().value("name", std::string());
+        const std::string part = name.empty() ? "" : name + " — ";
         if (r.ok && !r.aicm_path.empty()) {
           st.loadDocMeshAsync(r.aicm_path);
-          st.toast(ui::ToastLevel::Info, "Flat pattern created");
+          st.toast(ui::ToastLevel::Info, part + "Flat pattern created");
         } else if (!r.ok) {
-          st.toast(ui::ToastLevel::Warn, r.error_message.empty()
-                                             ? std::string("Flatten failed")
-                                             : r.error_message);
+          st.addLog("[err] Flatten: " + r.error_message);
+          std::string reason = r.error_message;
+          const std::string prefix = "sm_flat_pattern: ";
+          const auto pos = reason.find(prefix);
+          if (pos != std::string::npos)
+            reason.erase(0, pos + prefix.size());
+          st.toast(ui::ToastLevel::Warn,
+                   part + (reason.empty() ? "Flatten failed" : "Cannot flatten: " + reason));
         }
       });
 }
@@ -2188,7 +2196,7 @@ static bool cmdDisplayStyle(AppState &st, const std::string &cmd) {
   return true;
 }
 
-// Appearance tab: Material group (set_appearance on body "b1").
+// Appearance tab: Material group.
 static bool cmdAppearance(AppState &st, const std::string &cmd) {
   if (cmd == "appr_color") {
     st.requestAppearanceEditor = true;
@@ -3831,6 +3839,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   st.mfgMirror = std::make_shared<ui::MfgMirror>();
   st.win = win;
   st.shot = shot;
+  if (shot && std::getenv("CHUDWARE_COPILOT_VIEW") &&
+      std::strcmp(std::getenv("CHUDWARE_COPILOT_VIEW"), "help") == 0)
+    st.focusHelpTab = true;
   st.scale = scale;
   // "Open with" / file association (task 05): a document handed in on the
   // command line is queued on the same deferred open pump the menu / OS
@@ -5846,6 +5857,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       } else if (postInputFrames > 0)
         --postInputFrames;
       ui::anim::beginFrame();
+      ui::anim::setBrandMotion(st.settings.brandMotion);
     }
 #ifndef __EMSCRIPTEN__
     // A second launch stood down and handed us its turn (single-instance guard, main.cpp). The
@@ -7792,6 +7804,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         st.shot && shotMode &&
         (std::strcmp(shotMode, "siminteractive") == 0 ||
          std::strcmp(shotMode, "uxquality") == 0 ||
+         (st.wantDrawing && std::getenv("CHUDWARE_SHOT_DRAWING_DIMENSION")) ||
          std::strcmp(shotMode, "agentlock") == 0 ||
          std::strcmp(shotMode, "scad_edit") == 0 ||
          std::strcmp(shotMode, "parts_catalog") == 0 ||
@@ -9545,6 +9558,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // ---------- modals ----------
     core::framestats::Scope modalsTiming("dialogs");
     ui::drawSettingsModal(st, busy);
+    ui::drawCopilotHelp(st);
 
     // Provider brand icons: drain the requests queued by every drawProviderLogo() call this
     // frame (composer model chip, Settings rows, …). This MUST live in the always-drawn frame

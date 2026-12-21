@@ -2732,7 +2732,7 @@ void modelHistoryTick(AppState& st) {
                                {{"selected", st.selectedFeatureId}, {"expected", s.datum}})) return;
         modelHistoryCapture(st, "00_preview_selection.png"); next(5); return;
     case 5: {
-        const char* label = "warning - unused_datum";
+        const char* label = "Warning - Datum may be unused";
         const auto* visible = shotItem(label, true, "###eval_model_history");
         if (!visible) { shotScrollTo(label, "###eval_model_history", true); return; }
         if (!modelHistoryCheck("warning_visibly_rendered", true, {{"item", *visible}})) return;

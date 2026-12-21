@@ -109,7 +109,7 @@
 // units_blur, cancel_atomic, inward_draft, legacy_variable, legacy_equal_expression,
 // fillet_reopen, thread_autosize, surface_through_all, presented_motion, sketch2d_cancel,
 // equation_rejection, study_identity, sketch3d_cancel, sketch3d_foreign, study_lifecycle,
-// feature_rejection, flatten_rejection, assembly_failed_component, copy_failed_history,
+// feature_rejection, flatten_rejection, appearance_body, assembly_failed_component, copy_failed_history,
 // copy_resync_race, obsolete_rejection, ecad_queued_origin, parked_mutation,
 // parked_mechanical, piping_footer, hole_thread, or commands. Without it, all cases run
 // through the full UX sequence.

@@ -24,6 +24,7 @@ namespace ui {
 // Part/assembly only when the active tab's nonempty ID matches the mirror. A known
 // mirror schema wins over a legacy tab kind; never consults a background mirror.
 CommandDocKind activeMechanicalDocumentKind(const AppState& st);
+unsigned appearanceBodyId(const AppState& st);
 CommandContext commandContext(const AppState& st);
 // True only for the same command already checked by the router on this activation. Direct family
 // entry points still obtain and check their own fresh context when this is false.

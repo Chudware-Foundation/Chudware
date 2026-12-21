@@ -333,6 +333,75 @@ void UxQualityFrame::sketchAndStudies() {
                      std::abs(st.pitch - 28) < 0.01f && std::abs(st.pan[0]) < 1e-5f && uxSolid(uxMass(st)),
                      {{"center", {center.x, center.y, center.z}},
                       {"yaw", st.yaw}, {"pitch", st.pitch}, {"pan", st.pan[0]}})) return;
+        st.pan[0] = 0.4f;
+        st.zoom = 2.0f;
+        uxNext(3958, 5); return;
+    }
+    case 3958: {
+        auto fit = [&]() -> const nlohmann::json* {
+            auto* window = ImGui::FindWindowByName("Viewport###Viewport");
+            if (!window) return nullptr;
+            const int index = 0;
+            ImGuiID id = ImHashStr("##headsup", 0, window->ID);
+            id = ImHashData(&index, sizeof(index), id);
+            id = ImHashStr("##hb", 0, id);
+            return ui::audit::observedItemById(id, window->Name, s.fieldObservation)
+                       ? &s.fieldObservation : nullptr;
+        };
+        if (uxClickOwned("viewport_fit_button_owns_click", "##hb", "Viewport", fit))
+            uxNext(3959, 4);
+        return;
+    }
+    case 3959: {
+        if (ui::cameraAnimating()) return;
+        if (!uxCheck("viewport_fit_reframes_zoomed_part",
+                     std::fabs(st.zoom - 1.0f) < 1e-5f && std::fabs(st.pan[0]) < 1e-5f,
+                     {{"zoom", st.zoom}, {"pan", st.pan[0]}})) return;
+        const nlohmann::json face = {{"kind", "face"}, {"surf", "plane"},
+            {"centroid", {80.0, 50.0, 10.0}}, {"axis", {0.0, 0.0, 1.0}}, {"owner_feature", nullptr}};
+        s.feature = st.sketchMode->createSketchOnPlane(st, face);
+        if (!uxCheck("sketch_framing_new_face", !s.feature.empty(), {})) return;
+        st.pan[0] = 0.75f;
+        st.zoom = 1.15f;
+        uxNext(3954, 6); return;
+    }
+    case 3954: {
+        if (st.rpc.documentLaneBusy() || st.rebuildsInFlight) return;
+        Vec3 pivot;
+        if (!uxCheck("sketch_framing_empty_face", st.sketchMode->sketchOrbitCenter(pivot) &&
+                     length(pivot - st.renderer->modelCenter()) < 0.05f, {})) return;
+        s.baseline = {{"pivot", {pivot.x, pivot.y, pivot.z}}, {"yaw", st.yaw}, {"pitch", st.pitch}};
+        shoot("sketch_framing_before_circle");
+        uxNext(3955); return;
+    }
+    case 3955: {
+        const auto added = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "sketch_add_entity"}, {"sketch", s.feature},
+             {"entity", {{"type", "circle"}, {"center", {-7.0, 0.0}}, {"radius", 2.0}}}}
+        }));
+        if (!uxCheck("sketch_framing_add_circle", added.ok && st.sketchMode->enterForFeature(st, s.feature),
+                     {{"error", added.error_message}})) return;
+        uxNext(3956, 6); return;
+    }
+    case 3956: {
+        Vec3 pivot;
+        const auto& p = s.baseline["pivot"];
+        if (!uxCheck("sketch_framing_camera_stable", st.sketchMode->sketchOrbitCenter(pivot) &&
+                     length(pivot - Vec3{p[0].get<float>(), p[1].get<float>(), p[2].get<float>()}) < 1e-5f &&
+                     st.pan[0] == 0.75f && st.zoom == 1.15f &&
+                     st.yaw == s.baseline["yaw"].get<float>() && st.pitch == s.baseline["pitch"].get<float>(),
+                     {{"pivot", {pivot.x, pivot.y, pivot.z}}, {"pan", st.pan[0]}, {"zoom", st.zoom}})) return;
+        shoot("sketch_framing_after_circle");
+        uxNext(3957); return;
+    }
+    case 3957: {
+        ui::applyViewPreset(st, ui::ViewPreset::ZoomFit);
+        Vec3 pivot;
+        if (!uxCheck("sketch_framing_fit_body", st.sketchMode->sketchOrbitCenter(pivot) &&
+                     st.pan[0] == 0 && st.zoom > 0 &&
+                     length(pivot - st.renderer->modelCenter()) + st.renderer->modelRadius()
+                         <= st.renderer->effectiveSceneRadius() / st.zoom + 1e-4f, {})) return;
+        st.sketchMode->exitSketch(st, true);
         uxRegressionDone("sketch_framing", 4000); return;
     }
     case 4000: {

@@ -47,6 +47,7 @@
 #include "sim/sim_interaction.h"
 #include "sim/sim_scene.h"
 #include "evaluate_dialogs.h"  // Measure/Mass viewport overlays + body alpha
+#include "../app_commands.h"
 #include "appearance_common.h"  // W1-B (item 9): shared MaterialPreset table + appearance picker
 #include "drawing_panel.h"  // DRAWINGS: 2D sheet renderer for a Drawing tab
 #include "doc_tabs.h"
@@ -2844,7 +2845,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             if (!curDocId.empty() && st.fitPendingDocIds.count(curDocId) &&
                 st.hasDocMesh && renderer.modelRadius() > 0.0f) {
                 st.fitPendingDocIds.erase(curDocId);
-                applyViewPreset(st, ViewPreset::ZoomFit);
+                if (!inSketch) applyViewPreset(st, ViewPreset::ZoomFit);
             }
         }
 
@@ -2930,7 +2931,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // Workspace home (workspace_home.h): the untouched starter's datums are not content —
         // the viewport stays an empty studio behind the home card.
         const bool homeScene = ui::workspaceHomeActive(st);
-        if (homeScene) effPlane[0] = effPlane[1] = effPlane[2] = false;
+        const bool pmFacesOnly = pmWantsPlane && st.propertyManager->pickingPlaneFaceOnly();
+        if (homeScene || pmFacesOnly) effPlane[0] = effPlane[1] = effPlane[2] = false;
         for (int pv = 0; pv < 3; ++pv) st.planeVisEff[pv] = effPlane[pv];
 
         // Origin gizmo + axis auto-hide/force-show: one effective hidden-datums set per frame.
@@ -2948,7 +2950,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         const bool sketchHideAxes = (inSketch || inSketch3d) && hasSolidContent;
         // Always need effDatums while auto axes may need per-id hide, or origin/PM/sketch paths.
         const bool needEffDatums =
-            !st.originUserToggled || !st.axesUserToggled || pmWantsAxis || sketchHideAxes ||
+            !st.originUserToggled || !st.axesUserToggled || pmWantsAxis || pmFacesOnly || sketchHideAxes ||
             !st.axisDatumIds.empty();
         auto datumPolicyKey = [&]() {
             ViewportHash key;
@@ -2956,10 +2958,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             key.add(viewportSetHash(st.hiddenFeatures));
             key.add(viewportSetHash(st.axesUserToggledIds));
             key.add(st.originUserToggled); key.add(st.axesUserToggled);
-            key.add(pmWantsAxis); key.add(sketchHideAxes); key.add(hasSolidContent);
+            key.add(pmWantsAxis); key.add(pmFacesOnly); key.add(sketchHideAxes); key.add(hasSolidContent);
             key.add(viewportSetHash(st.axisDatumIds));
             for (const auto& datum : renderer.refDatums()) {
-                if (datum.kind == Renderer::RefDatum::Kind::Axis) key.text(datum.id);
+                if (datum.kind == Renderer::RefDatum::Kind::Axis ||
+                    (pmFacesOnly && datum.kind == Renderer::RefDatum::Kind::Plane)) key.text(datum.id);
             }
             return key.value;
         };
@@ -3024,6 +3027,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 for (const auto& rd : renderer.refDatums())
                     if (rd.kind == Renderer::RefDatum::Kind::Axis) effAxis(rd.id);
             }
+            if (pmFacesOnly) {
+                for (const auto& rd : renderer.refDatums())
+                    if (rd.kind == Renderer::RefDatum::Kind::Plane) effDatums.insert(rd.id);
+            }
             s_effectiveDatums = std::move(effDatums);
         } else if (rebuildDatumPolicy) {
             // User took control of origin AND axes, no axis well, no datums: resync to
@@ -3067,34 +3074,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             renderer.setPlanes(effPlane, sketch->pmPlaneHover());
         else          renderer.setPlanes(effPlane, st.planeEmphasis);
 
-        // Orbit-centre override: while sketching, orbit/frame around the SKETCH geometry centre (the
-        // body bbox doesn't include sketch entities, so an offset sketch would otherwise spin about
-        // the origin). Off elsewhere — center_ (the model bbox centre) is already correct.
-        {
-            // Drag dead zone: the override tracks the sketch bbox centre, which MOVES
-            // while an entity is being dragged — an unfrozen pivot re-translates the camera target
-            // every frame, so the view "scrolls" under the drag. Freeze the pivot for the drag's
-            // whole duration; on release, fold the pivot delta into pan so the handover to the new
-            // bbox centre is seamless (no recenter jump on commit).
-            static bool s_skDragPivotLock = false;
-            static Vec3 s_skDragPivot{0, 0, 0};
-            Vec3 sc;
-            if (inSketch && sketch != nullptr && sketch->sketchOrbitCenter(sc)) {
-                if (sketch->entityDragActive()) {
-                    if (!s_skDragPivotLock) { s_skDragPivotLock = true; s_skDragPivot = sc; }
-                    sc = s_skDragPivot;
-                } else if (s_skDragPivotLock) {
-                    s_skDragPivotLock = false;
-                    st.pan[0] += s_skDragPivot.x - sc.x;   // target = pivot + pan stays constant
-                    st.pan[1] += s_skDragPivot.y - sc.y;
-                    st.pan[2] += s_skDragPivot.z - sc.z;
-                }
-                renderer.setOrbitCenterOverride(true, sc);
-            } else {
-                s_skDragPivotLock = false;
-                renderer.setOrbitCenterOverride(false, Vec3{0, 0, 0});
-            }
-        }
+        // Solver responses may move the geometry. The session keeps the entry or Fit
+        // pivot fixed, including when a drag ends or a previously empty sketch gains a circle.
+        Vec3 sketchPivot;
+        const bool useSketchPivot = inSketch && sketch && sketch->sketchOrbitCenter(sketchPivot);
+        renderer.setOrbitCenterOverride(useSketchPivot, sketchPivot);
         // Emphasize the currently-selected datum (reference axis/plane/point) in the viewport.
         renderer.setSelectedDatumId(st.selectedFeatureId);
         // The datum plane open in the PM draws its normal arrow; cleared once nothing is being edited
@@ -3230,11 +3214,14 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // A 2D sketch draws its own geometry on ImGui draw lists over the image; inside the 3D
         // frame it changes only renderer state (planes, orbit centre, framing), which bumps
         // contentEpoch, and the hover/selection overlays keyed below.
+        ui::SectionPlaneView mirrorPlane;
+        const bool showMirror = picking && st.evaluateDialogs &&
+                                st.evaluateDialogs->symmetryPlaneView(st, mirrorPlane);
         const bool evaluateInk = picking && st.evaluateDialogs &&
             (!st.evaluateDialogs->overlaySegments().empty() ||
              !st.evaluateDialogs->overlayHighlights().empty() ||
              st.evaluateDialogs->interferenceView().active ||
-             st.evaluateDialogs->sectionDragActive());
+             st.evaluateDialogs->sectionDragActive() || showMirror);
         const bool canReuseViewport = st.activeWorkspace == AppState::Workspace::Model &&
             !inSketch3d && !st.sketchPlanePickActive &&
             !(st.propertyManager && st.propertyManager->active()) &&
@@ -3597,6 +3584,12 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 // Interference view: body washes + overlap triangle meshes.
                 const auto& iv = st.evaluateDialogs->interferenceView();
                 if (iv.active) {
+                    if (iv.located.bodyA > 0)
+                        st.overlays->drawBodyWash(renderer.camera(), (uint32_t)iv.located.bodyA,
+                                                  iv.located.rgbaA);
+                    if (iv.located.bodyB > 0)
+                        st.overlays->drawBodyWash(renderer.camera(), (uint32_t)iv.located.bodyB,
+                                                  iv.located.rgbaB);
                     for (const auto& pr : iv.pairs) {
                         if (pr.bodyA > 0)
                             st.overlays->drawBodyWash(renderer.camera(), (uint32_t)pr.bodyA,
@@ -3611,49 +3604,50 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 }
                 // Section Props: translucent cutting quads + normal arrows (world-space).
                 // Handles / labels / drag live in the screen overlay pass below.
-                if (st.evaluateDialogs->sectionDragActive()) {
-                    for (const auto& pl : st.evaluateDialogs->sectionPlanes()) {
-                        if (!pl.active) continue;
-                        const float hs = pl.halfSize;
-                        const float ox = pl.origin[0], oy = pl.origin[1], oz = pl.origin[2];
-                        const float ux = pl.uAxis[0] * hs, uy = pl.uAxis[1] * hs,
-                                    uz = pl.uAxis[2] * hs;
-                        const float vx = pl.vAxis[0] * hs, vy = pl.vAxis[1] * hs,
-                                    vz = pl.vAxis[2] * hs;
-                        // Corners: origin ± u*hs ± v*hs (sign combos).
-                        const float c00[3] = {ox - ux - vx, oy - uy - vy, oz - uz - vz};
-                        const float c10[3] = {ox + ux - vx, oy + uy - vy, oz + uz - vz};
-                        const float c11[3] = {ox + ux + vx, oy + uy + vy, oz + uz + vz};
-                        const float c01[3] = {ox - ux + vx, oy - uy + vy, oz - uz + vz};
-                        std::vector<float> tris = {
-                            c00[0], c00[1], c00[2], c10[0], c10[1], c10[2], c11[0], c11[1], c11[2],
-                            c00[0], c00[1], c00[2], c11[0], c11[1], c11[2], c01[0], c01[1], c01[2],
-                        };
-                        float planeRgba[4] = {pl.rgba[0], pl.rgba[1], pl.rgba[2],
-                                             pl.rgba[3] > 0.01f ? pl.rgba[3] * 0.35f : 0.28f};
-                        st.overlays->drawTriangles(renderer.camera(), tris, planeRgba, true);
+                auto drawPlane = [&](const ui::SectionPlaneView& pl) {
+                    if (!pl.active) return;
+                    const float hs = pl.halfSize;
+                    const float ox = pl.origin[0], oy = pl.origin[1], oz = pl.origin[2];
+                    const float ux = pl.uAxis[0] * hs, uy = pl.uAxis[1] * hs,
+                                uz = pl.uAxis[2] * hs;
+                    const float vx = pl.vAxis[0] * hs, vy = pl.vAxis[1] * hs,
+                                vz = pl.vAxis[2] * hs;
+                    // Corners: origin ± u*hs ± v*hs (sign combos).
+                    const float c00[3] = {ox - ux - vx, oy - uy - vy, oz - uz - vz};
+                    const float c10[3] = {ox + ux - vx, oy + uy - vy, oz + uz - vz};
+                    const float c11[3] = {ox + ux + vx, oy + uy + vy, oz + uz + vz};
+                    const float c01[3] = {ox - ux + vx, oy - uy + vy, oz - uz + vz};
+                    std::vector<float> tris = {
+                        c00[0], c00[1], c00[2], c10[0], c10[1], c10[2], c11[0], c11[1], c11[2],
+                        c00[0], c00[1], c00[2], c11[0], c11[1], c11[2], c01[0], c01[1], c01[2],
+                    };
+                    float planeRgba[4] = {pl.rgba[0], pl.rgba[1], pl.rgba[2],
+                                         pl.rgba[3] > 0.01f ? pl.rgba[3] * 0.35f : 0.28f};
+                    st.overlays->drawTriangles(renderer.camera(), tris, planeRgba, true);
 
-                        // Normal arrow shaft + short 2-segment arrowhead.
-                        const float L = hs * 0.8f;
-                        const float tipX = ox + pl.normal[0] * L;
-                        const float tipY = oy + pl.normal[1] * L;
-                        const float tipZ = oz + pl.normal[2] * L;
-                        const float hLen = L * 0.18f;
-                        const float hW = hLen * 0.55f;
-                        // Head base sits back along -normal; barbs use ±uAxis for a simple V.
-                        const float bx = tipX - pl.normal[0] * hLen;
-                        const float by = tipY - pl.normal[1] * hLen;
-                        const float bz = tipZ - pl.normal[2] * hLen;
-                        std::vector<float> arrow = {
-                            ox, oy, oz, tipX, tipY, tipZ,
-                            tipX, tipY, tipZ,
-                            bx + pl.uAxis[0] * hW, by + pl.uAxis[1] * hW, bz + pl.uAxis[2] * hW,
-                            tipX, tipY, tipZ,
-                            bx - pl.uAxis[0] * hW, by - pl.uAxis[1] * hW, bz - pl.uAxis[2] * hW,
-                        };
-                        st.overlays->drawSegments(renderer.camera(), arrow, pl.rgba, 2.4f, true);
-                    }
-                }
+                    // Normal arrow shaft + short 2-segment arrowhead.
+                    const float L = hs * 0.8f;
+                    const float tipX = ox + pl.normal[0] * L;
+                    const float tipY = oy + pl.normal[1] * L;
+                    const float tipZ = oz + pl.normal[2] * L;
+                    const float hLen = L * 0.18f;
+                    const float hW = hLen * 0.55f;
+                    // Head base sits back along -normal; barbs use ±uAxis for a simple V.
+                    const float bx = tipX - pl.normal[0] * hLen;
+                    const float by = tipY - pl.normal[1] * hLen;
+                    const float bz = tipZ - pl.normal[2] * hLen;
+                    std::vector<float> arrow = {
+                        ox, oy, oz, tipX, tipY, tipZ,
+                        tipX, tipY, tipZ,
+                        bx + pl.uAxis[0] * hW, by + pl.uAxis[1] * hW, bz + pl.uAxis[2] * hW,
+                        tipX, tipY, tipZ,
+                        bx - pl.uAxis[0] * hW, by - pl.uAxis[1] * hW, bz - pl.uAxis[2] * hW,
+                    };
+                    st.overlays->drawSegments(renderer.camera(), arrow, pl.rgba, 2.4f, true);
+                };
+                if (st.evaluateDialogs->sectionDragActive())
+                    for (const auto& pl : st.evaluateDialogs->sectionPlanes()) drawPlane(pl);
+                if (showMirror) drawPlane(mirrorPlane);
             }
             if (picking) {
                 std::vector<render::PickHit> selHits;
@@ -3719,8 +3713,17 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // hover/active state the navigation, picking, and drag-drop target all read (imgHovered),
         // exactly as the old ImGui::Image item did — minus the opaque quad that would hide the 3D.
         ImGui::SetCursorScreenPos(cr0);
-        ImGui::InvisibleButton("##viewport3d",
-            ImVec2(avail.x > 1.0f ? avail.x : 1.0f, avail.y > 1.0f ? avail.y : 1.0f));
+        // The full-size canvas is submitted before its toolbar. Leave the strip to the
+        // buttons, or the canvas takes the press and the button sees only the release.
+        // A drag begun on the model keeps its owner as it crosses the strip.
+        const ImRect toolbar(ImVec2(huLeft, huTop), ImVec2(huLeft + huWidth, huTop + huHeight));
+        const bool overToolbar = !inSketch && hudStripUsable && toolbar.Contains(io.MousePos) &&
+            ImGui::GetActiveID() != ImGui::GetID("##viewport3d");
+        const ImVec2 surfaceSize(ImMax(1.0f, avail.x), ImMax(1.0f, avail.y));
+        if (overToolbar)
+            ImGui::Dummy(surfaceSize);
+        else
+            ImGui::InvisibleButton("##viewport3d", surfaceSize);
         // Hover MUST be sampled here, immediately after the input surface and BEFORE any
         // overlay below draws. Overlays that submit their own ImGui items (drawTabLoadingOverlay
         // ends in ui::busyLabel — a Dummy + TextUnformatted) would otherwise become "the last
@@ -3730,16 +3733,16 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // the user could watch the AI build the part but could not move the camera.
 #ifdef __EMSCRIPTEN__
         const bool touchOwnsNavigation = wasmViewportTouches(
-            st, renderer, cr0, cr1, vh, !inSketch && !inSketch3d);
-        const bool imgHovered = ImGui::IsItemHovered() && !touchOwnsNavigation;
+            st, renderer, cr0, cr1, vh, !inSketch && !inSketch3d && !overToolbar);
+        const bool imgHovered = !overToolbar && ImGui::IsItemHovered() && !touchOwnsNavigation;
         const bool imgMouseOver =
-            ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride) && !touchOwnsNavigation;
+            !overToolbar && ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride) && !touchOwnsNavigation;
 #else
-        const bool imgHovered = ImGui::IsItemHovered();
+        const bool imgHovered = !overToolbar && ImGui::IsItemHovered();
         // Enter/Backspace/Tab are ImGui nav keys: pressing one hides mouse hover until the mouse
         // moves, so a pipe tool finishing with Enter would see "not hovered". Scene tools read the
         // real pointer state instead.
-        const bool imgMouseOver = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
+        const bool imgMouseOver = !overToolbar && ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
 #endif
         static bool s_rightPressInViewport = false;
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
@@ -4534,8 +4537,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
 
         // C37-C: keyboard view shortcuts — globalized: fire when the viewport is VISIBLE and
         // !io.WantTextInput and no modal open, regardless of hover. Keep !inSketch for the preset
-        // rotations. Ctrl+8 (Normal To) is allowed while in sketch (item 1). F/Shift+F blocked in
-        // sketch (camera is locked; ZoomFit would fight the lock). Space opens ViewSelector.
+        // rotations. Normal To and Fit also work while editing a sketch.
         // Condition: viewport is showing (we are inside the Begin/End block), and no text input.
         if (st.showViewport && !io.WantTextInput) {
             bool noModal = !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
@@ -4553,10 +4555,9 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 // Ctrl+8 = Normal To — allowed in AND out of sketch (item 1).
                 if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_8))
                     normalToSelectionOrNearestAxis(st, inSketch);
+                if (ImGui::IsKeyChordPressed(ImGuiKey_F) && (!inSketch || !sketch->entityDragActive()))
+                    applyViewPreset(st, ViewPreset::ZoomFit);
                 if (!inSketch) {
-                    // F = Zoom to Fit (not in sketch).
-                    if (!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_F))
-                        applyViewPreset(st, ViewPreset::ZoomFit);
                     // C37-C item 2: Shift+F = Zoom to Selection (not in sketch).
                     if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_F))
                         zoomToSelection(st);
@@ -5023,6 +5024,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         static float s_vpMetallic = 0.0f, s_vpRoughness = 0.5f;  // C32-A material
         static std::string s_vpKey;          // "b<ordinal>" of the body to recolor
         static std::string s_vpDocId;        // appearance popup's source document
+        static int s_vpRevision = -1;        // body ordinals can change on rebuild
         static bool  s_openVpPicker = false;
         // The picked body's stable appearance key (part bodies: "b<ordinal>", matching the engine).
         // Appearance is offered for part docs only. Assembly component actions are handled below
@@ -5177,8 +5179,6 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     if (ImGui::MenuItem("Appearance...")) {
                         s_vpKey = vpBodyKey;
                         s_vpDocId = st.docMirror.docId();
-                        s_vpColor[0] = 0.71f; s_vpColor[1] = 0.76f; s_vpColor[2] = 0.82f;
-                        s_vpMetallic = 0.0f; s_vpRoughness = 0.5f;
                         s_openVpPicker = true;
                     }
                     if (ImGui::MenuItem("Clear Appearance"))
@@ -5273,23 +5273,44 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
 
         // C26: appearance picker — a SIBLING popup of vp_ctx (opened from its menu item) to avoid
         // nested-popup ordering issues. Direct-applies on commit (safe outside tree iteration).
-        // Appearance ribbon "Appearance..." -> arm this picker for the whole model (body "b1").
+        // Pin the selected target until the user accepts or cancels this edit.
         if (st.requestAppearanceEditor) {
             st.requestAppearanceEditor = false;
-            s_vpKey = "b1";
-            s_vpDocId = st.docMirror.docId();
+            if (const unsigned body = ui::appearanceBodyId(st)) {
+                s_vpKey = "b" + std::to_string(body);
+                s_vpDocId = st.docMirror.docId();
+                s_openVpPicker = true;
+            } else st.toast(ui::ToastLevel::Info, "Select a face or edge on a single body first.");
+        }
+        if (s_openVpPicker) {
+            s_vpRevision = st.docMirror.revision();
             s_vpColor[0] = 0.71f; s_vpColor[1] = 0.76f; s_vpColor[2] = 0.82f;
             s_vpMetallic = 0.0f; s_vpRoughness = 0.5f;
-            s_openVpPicker = true;
+            // Older documents store RGB directly. Newer finishes also carry PBR values.
+            const auto& tree = st.docMirror.tree();
+            if (tree.contains("appearances") && tree["appearances"].contains(s_vpKey)) {
+                const auto& finish = tree["appearances"][s_vpKey];
+                const auto& color = finish.contains("color") ? finish["color"] : finish;
+                if (color.is_array() && color.size() == 3)
+                    for (int i = 0; i < 3; ++i)
+                        if (color[i].is_number()) s_vpColor[i] = color[i].get<float>();
+                if (finish.contains("metallic") && finish["metallic"].is_number())
+                    s_vpMetallic = finish["metallic"].get<float>();
+                if (finish.contains("roughness") && finish["roughness"].is_number())
+                    s_vpRoughness = finish["roughness"].get<float>();
+            }
+            ImGui::OpenPopup("##appearance_vp");
+            s_openVpPicker = false;
         }
-        if (s_openVpPicker) { ImGui::OpenPopup("##appearance_vp"); s_openVpPicker = false; }
         const std::string appearanceDisabledReason = !ImGui::IsPopupOpen("##appearance_vp")
             ? std::string()
             : st.docMirror.docId() != s_vpDocId
                 ? "Switch back to the part that opened this appearance editor."
-                : std::string();
+                : st.docMirror.revision() != s_vpRevision
+                    ? "The part changed. Close the editor and select the body again." : std::string();
+        const std::string target = s_vpKey.empty() ? "" : "Body " + s_vpKey.substr(1);
         if (appearanceColorPicker("##appearance_vp", s_vpColor, &s_vpMetallic, &s_vpRoughness,
-                                  appearanceDisabledReason.c_str())
+                                  appearanceDisabledReason.c_str(), target.c_str())
             && !s_vpKey.empty())
             applyAppearanceFromViewport(st, s_vpDocId, s_vpKey, s_vpColor,
                                         s_vpMetallic, s_vpRoughness);
@@ -5403,7 +5424,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const ui::AdaptiveSurface& surf = huPill(bxi, byi, active, iconName);
                 ImGui::SetCursorScreenPos(ImVec2(bxi, byi));
                 ImGui::PushID(idx);
-                bool clicked = ImGui::InvisibleButton("##hb", ImVec2(btn, btn));
+                bool clicked = ImGui::InvisibleButton("##hb", ImVec2(btn, btn), ImGuiButtonFlags_EnableNav);
                 bool hov = ImGui::IsItemHovered();
                 if (hov && !active && pillA > 0.04f) {
                     float hovCol[4]; Palette::withAlpha(hpal.buttonHovered, hovCol, pillA * 0.65f);
@@ -5459,7 +5480,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const ui::AdaptiveSurface& surf = huPill(bxi, byi, false, "view_selector");
                 ImGui::SetCursorScreenPos(ImVec2(bxi, byi));
                 ImGui::PushID(4);
-                bool clicked = ImGui::InvisibleButton("##hb", ImVec2(btn, btn));
+                bool clicked = ImGui::InvisibleButton("##hb", ImVec2(btn, btn), ImGuiButtonFlags_EnableNav);
                 bool hov = ImGui::IsItemHovered();
                 if (hov && pillA > 0.04f) {
                     float hovCol[4]; Palette::withAlpha(hpal.buttonHovered, hovCol, pillA * 0.65f);
@@ -5528,7 +5549,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const ui::AdaptiveSurface& surf = huPill(bxi, byi, false, curIcon);
                 ImGui::SetCursorScreenPos(ImVec2(bxi, byi));
                 ImGui::PushID(5);
-                bool clicked = ImGui::InvisibleButton("##hb", ImVec2(btn, btn));
+                bool clicked = ImGui::InvisibleButton("##hb", ImVec2(btn, btn), ImGuiButtonFlags_EnableNav);
                 bool hov = ImGui::IsItemHovered();
                 if (hov && pillA > 0.04f) {
                     float hovCol[4]; Palette::withAlpha(hpal.buttonHovered, hovCol, pillA * 0.65f);
@@ -5579,7 +5600,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const ui::AdaptiveSurface& surf = huPill(bxi, byi, false, "hide_show_eye");
                 ImGui::SetCursorScreenPos(ImVec2(bxi, byi));
                 ImGui::PushID(6);
-                bool clicked = ImGui::InvisibleButton("##hb", ImVec2(btn, btn));
+                bool clicked = ImGui::InvisibleButton("##hb", ImVec2(btn, btn), ImGuiButtonFlags_EnableNav);
                 bool hov = ImGui::IsItemHovered();
                 if (hov && pillA > 0.04f) {
                     float hovCol[4]; Palette::withAlpha(hpal.buttonHovered, hovCol, pillA * 0.65f);
@@ -6437,7 +6458,20 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // per visible+enabled Dim field, tied by a leader line to the affected geometry.
         if (st.propertyManager && st.hasDocMesh) {
             auto* pm = st.propertyManager;
-            if (pm->active()) {
+            if (pm->active() && !pm->guestActive() && !pm->previewError().empty()) {
+                // A rejected operation keeps the last valid mesh. Keep the warning on the
+                // model even when the editor's error explanation has scrolled out of view.
+                const char* warning = "Preview out of date";
+                const ImVec2 pad(ui::metrics::U(3.0f), ui::metrics::U(1.5f));
+                const ImVec2 size = ImGui::CalcTextSize(warning);
+                const float x = (clr0.x + clr1.x - size.x) * 0.5f;
+                const float y = clr1.y - size.y - ui::metrics::U(10.0f);
+                const ImRect box(ImVec2(x - pad.x, y - pad.y), ImVec2(x + size.x + pad.x, y + size.y + pad.y));
+                const auto& surf = ui::adaptivePanel(ui::panelId("pm_preview_stale"), box, ui::GlassGroup::Hud);
+                ui::glassPanel(vdl, box, ui::GlassLevel::Regular, 4.0f, surf);
+                vdl->AddRect(box.Min, box.Max, ui::Palette::toU32(vpal.statusWarn), ui::metrics::rounding(4.0f));
+                ui::glassText(vdl, nullptr, ImGui::GetFontSize(), ImVec2(x, y), surf, warning);
+            } else if (pm->active()) {
                 std::vector<ui::PMCalloutItem> items = pm->calloutItems(st);
                 if (!items.empty()) {
                     const float* m = renderer.camera().mvp.m;  // column-major model->clip

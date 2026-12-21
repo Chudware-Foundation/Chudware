@@ -40,8 +40,9 @@ struct PropertyManagerTestAccess {
         assert(false && "field not found");
         std::abort();
     }
-    static bool ready(PropertyManager& pm, const char** hint = nullptr) {
-        return readyForPreview(pm.form_, pm.fields_, hint);
+    static bool ready(PropertyManager& pm, const char** hint = nullptr,
+                      const nlohmann::json* datums = nullptr) {
+        return readyForPreview(pm.form_, pm.fields_, hint, datums);
     }
     static bool flush(PropertyManager& pm) { return pm.flushDimText(); }
     static bool visible(PropertyManager& pm, PMField& field) {
@@ -239,13 +240,42 @@ void readiness_tracks_all_visible_fields_and_references() {
     pick(points); assert(Access::ready(plane));
     choose(Access::field(plane, "method", PMFieldKind::Combo), "midplane");
     assert(!Access::ready(plane));
-    pick(Access::field(plane, "second", PMFieldKind::SelectorWell, 1), "plane.front");
+    auto& secondPlane = Access::field(plane, "second", PMFieldKind::SelectorWell, 1);
+    pick(secondPlane, "plane.front");
+    const char* midHint = nullptr;
+    assert(!Access::ready(plane, &midHint) && midHint && std::strstr(midHint, "parallel"));
+    secondPlane.picks[0].selector = "plane.top";
+    assert(!Access::ready(plane, &midHint) && midHint && std::strstr(midHint, "coincide"));
+    secondPlane.picks[0].selector = "f17";
+    json datumList = json::array({{{"id","f17"}, {"normal",{0,0,-1}}, {"origin",{0,0,12}}}});
+    assert(Access::ready(plane, &midHint, &datumList) && !midHint);
+    secondPlane.picks[0].selector = {{"kind","face"}, {"surf","plane"}, {"axis",{0,0,1}},
+                                     {"centroid",{15,3,4}}};
     assert(Access::ready(plane));
+    secondPlane.picks[0].selector["axis"] = {0.02,0,1};
+    assert(!Access::ready(plane));
+
+    PropertyManager gusset; Access::open(gusset, "weld_gusset");
+    auto& supports = Access::field(gusset, "faces", PMFieldKind::SelectorWell);
+    assert(!Access::ready(gusset));
+    pick(supports); assert(!Access::ready(gusset, &midHint) && midHint && std::strstr(midHint, "second"));
+    pick(supports); assert(Access::ready(gusset));
+    pick(supports); assert(!Access::ready(gusset));
 
     PropertyManager csys; Access::open(csys, "csys"); assert(Access::ready(csys));
     PropertyManager thread; Access::open(thread, "thread"); assert(!Access::ready(thread));
     pick(Access::field(thread, "target_face", PMFieldKind::SelectorWell));
     assert(Access::ready(thread));
+    auto& style = Access::field(thread, "style", PMFieldKind::Combo);
+    assert(std::strcmp(pmThreadStyle({{"concavity", "bore"}}), "internal") == 0);
+    assert(std::strcmp(pmThreadStyle({{"concavity", "boss"}}), "external") == 0);
+    assert(!pmThreadStyle({{"concavity", nullptr}}));
+    assert(pmSelectorLabel({{"kind", "face"}, {"side", "top"}, {"hint_index", 2}}) == "Face (top) #3");
+    assert(pmSelectorLabel({{"kind", "face"}, {"side", nullptr}, {"hint_index", -1}}) == "Face");
+    assert(pmSelectorLabel("plane.right") == "plane.right");
+    style.comboIndex = -1;
+    assert(!Access::ready(thread));
+    choose(style, "internal"); assert(Access::ready(thread));
 }
 
 void surface_controls_round_trip_the_kernel_sides() {

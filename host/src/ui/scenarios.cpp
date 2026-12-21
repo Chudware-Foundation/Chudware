@@ -1693,7 +1693,13 @@ void ScenarioRunner::tick(AppState& st) {
         else switch (evalStep) {
             case 0: {
                 std::string err;
-                st.docMirror.newPart(st.worker, err);
+                if (!st.docMirror.newPart(st.worker, err)) {
+                    std::fprintf(stderr, "evalmass: new part failed: %s\n", err.c_str());
+                    st.evalMassShotDone = true;
+                    break;
+                }
+                st.clearViewportForNewDoc();
+                st.addDocTab(false);
                 nlohmann::json ops = nlohmann::json::array();
                 ops.push_back({{"op","add_feature"},{"feature",{
                     {"type","box"},{"name","Box1"},{"params",{
@@ -1708,8 +1714,10 @@ void ScenarioRunner::tick(AppState& st) {
                 evalSettle = 3; ++evalStep; break;
             }
             case 1: {
-                st.evaluateDialogs->handleCommand(st, "eval_mass_props");
-                std::printf("evalmass: mass properties window opened\n"); std::fflush(stdout);
+                const char* which = std::getenv("CHUDWARE_SHOT_EVALUATE");
+                const std::string command = which && *which ? which : "eval_mass_props";
+                const bool opened = st.evaluateDialogs->handleCommand(st, command);
+                std::printf("evalmass: %s opened=%d\n", command.c_str(), (int)opened); std::fflush(stdout);
                 // The eval runs async on the dispatch thread; give it frames to drain so the
                 // result (mass/volume/CoM/inertia rows) populates before capture. Without this the
                 // window is captured while still "Computing" (or 1 frame after), so it never shows

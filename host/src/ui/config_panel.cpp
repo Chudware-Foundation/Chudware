@@ -7,6 +7,7 @@
 // mirror's doc id or revision changes, or after any config op.
 #include "config_panel.h"
 
+#include <cfloat>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -135,7 +136,9 @@ void ConfigPanel::drawBody(AppState& st) {
 
     // Gate: only part/asm docs have configurations. Drawing tabs / no-doc show a hint.
     if (!configsApplicable(st)) {
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(dimCol, "Open a part or assembly to manage configurations.");
+        ImGui::PopTextWrapPos();
         cacheValid_ = false;
         addPromptOpen_ = false;
         return;
@@ -160,6 +163,11 @@ void ConfigPanel::drawBody(AppState& st) {
     ImGui::SameLine();
     ImGui::TextColored(dimCol, "(%d)", (int)names_.size());
 
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(dimCol, "Saved in this document. Select a row to inspect overrides. "
+                               "Edit values in Design Table.");
+    ImGui::PopTextWrapPos();
+
     // ---- toolbar: Add / Delete / Activate ----
     if (ImGui::Button("Add...")) {
         addPromptOpen_ = true;
@@ -180,7 +188,9 @@ void ConfigPanel::drawBody(AppState& st) {
         if (ImGui::IsItemHovered() && names_.size() <= 1)
             ImGui::SetTooltip("A document must keep at least one configuration.");
     }
-    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x > ImGui::CalcTextSize("Add...DeleteActivate").x +
+        6 * ImGui::GetStyle().FramePadding.x + 2 * ImGui::GetStyle().ItemSpacing.x)
+        ImGui::SameLine();
     {
         const bool canActivate = selected_ >= 0 && selected_ < (int)names_.size() &&
                                  names_[selected_] != active_;
@@ -237,15 +247,17 @@ void ConfigPanel::drawBody(AppState& st) {
         ImVec4(pal.glassBg[0], pal.glassBg[1], pal.glassBg[2], pal.glassBg[3]));
     ImGui::PushStyleColor(ImGuiCol_Border,
         ImVec4(pal.glassBorder[0], pal.glassBorder[1], pal.glassBorder[2], pal.glassBorder[3]));
-    ImGui::BeginChild("cfglist", ImVec2(0, 0), ImGuiChildFlags_Border);
+    // Grow with the list (including expanded overrides) until eight lines, then scroll.
+    const float cap = 8.0f * ImGui::GetTextLineHeightWithSpacing() + 2 * ImGui::GetStyle().WindowPadding.y;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, cap));
+    ImGui::BeginChild("cfglist", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
     for (int i = 0; i < (int)names_.size(); ++i) {
         const std::string& name = names_[i];
         const bool isActive = (name == active_);
         ImGui::PushID(i);
 
-        // Row: a selectable that also drives the override expansion below. The active config is
-        // marked with a leading accent dot and bold-ish accent text (SolidWorks bolds the active).
-        std::string label = (isActive ? std::string("*  ") : std::string("   ")) + name;
+        // Prefix the active row so its status survives clipping a long name.
+        const std::string label = isActive ? "Active  |  " + name : name;
         if (isActive) ImGui::PushStyleColor(ImGuiCol_Text, accentCol);
         const bool clicked = ImGui::Selectable(label.c_str(), selected_ == i,
                                                ImGuiSelectableFlags_AllowDoubleClick);
@@ -256,10 +268,8 @@ void ConfigPanel::drawBody(AppState& st) {
             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !isActive)
                 runConfigOp(st, "config_activate", {{"name", name}});
         }
-        if (isActive) {
-            ImGui::SameLine();
-            ImGui::TextColored(dimCol, "(active)");
-        }
+        if (ImGui::IsItemHovered() && ImGui::CalcTextSize(label.c_str()).x > ImGui::GetItemRectSize().x)
+            ImGui::SetTooltip("%s", label.c_str());
 
         // Per-config overrides + suppressions, READ-ONLY, shown under the SELECTED row only (keeps
         // the list compact; the active/selected config's deltas are what the user is reasoning about).
@@ -268,6 +278,8 @@ void ConfigPanel::drawBody(AppState& st) {
             for (const auto& e : detail_)
                 if (e.is_object() && cjstr(e, "name") == name) { d = &e; break; }
             ImGui::Indent(16.0f * ui::uiScale);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(dimCol, "Selected: %s", name.c_str());
             int shown = 0;
             if (d) {
                 auto ovIt = d->find("param_overrides");
@@ -290,7 +302,8 @@ void ConfigPanel::drawBody(AppState& st) {
                 }
             }
             if (shown == 0)
-                ImGui::TextColored(dimCol, "no overrides");
+                ImGui::TextColored(dimCol, "No overrides");
+            ImGui::PopTextWrapPos();
             ImGui::Unindent(16.0f * ui::uiScale);
         }
         ImGui::PopID();

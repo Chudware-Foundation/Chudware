@@ -8,6 +8,7 @@
 #include "camera_anim.h"
 #include "anim.h"
 #include "evaluate_dialogs.h"
+#include "drawing_panel.h"
 #include "property_manager.h"
 #include "onboarding.h"
 #include "sim_manager.h"
@@ -1190,6 +1191,67 @@ void ScenarioRunner::runDrawing(AppState& st) {
     if (dwgSettle > 0) { --dwgSettle; return; }
     if (!dwgCapture.empty()) return;
     std::string err;
+    // Exercise the actual three-click drawing tool in inches. The new drawing
+    // must survive placement and render again with exactly one more annotation.
+    if (dwgStep >= 2 && std::getenv("CHUDWARE_SHOT_DRAWING_DIMENSION")) {
+        static size_t before = 0;
+        auto fail = [&](const char* reason) {
+            std::fprintf(stderr, "drawing dimension FAILED: %s %s\n", reason, err.c_str());
+            std::fflush(stderr);
+            dwgCapture = dwgSavePath + "/failed.png";
+            st.drawingShotDone = true;
+        };
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        if (!st.activeTabIsDrawing()) { fail("missing drawing"); return; }
+        auto& tab = st.docTabs[st.activeTab];
+        if (tab.drawFetching) return;
+        if (dwgStep == 2) {
+            nlohmann::json r;
+            if (!st.worker.call("drawing_set_units", {{"doc_id", tab.drawingDocId}, {"system", "IPS"}}, r, err) ||
+                !st.worker.call("drawing_arrange", {{"doc_id", tab.drawingDocId}, {"sheet_id", "s1"},
+                                {"projection", "third"}, {"scale", 2.0}}, r, err) ||
+                !r.contains("drawing")) {
+                fail("cannot set up sheet"); return;
+            }
+            tab.drawingDoc = r["drawing"];
+            tab.drawNeedFit = true;
+            drawingHandleCommand(st, "dwg_smart_dim");
+            dwgStep = 3; dwgSettle = kSettle;
+            return;
+        }
+        const auto& sheet = tab.drawingDoc.at("sheets").at(0);
+        const nlohmann::json* front = nullptr;
+        for (const auto& v : sheet.at("views"))
+            if (v.value("orientation", "") == "front") { front = &v; break; }
+        if (!front || !front->contains("bbox")) { fail("missing front view"); return; }
+        const size_t annotations = front->value("annotations", nlohmann::json::array()).size();
+        if (dwgStep == 3) before = annotations;
+        const int click = (dwgStep - 3) / 3;
+        auto& io = ImGui::GetIO();
+        if (click < 3) {
+            auto* win = ImGui::FindWindowByName("Viewport###Viewport");
+            if (!win) { fail("missing viewport"); return; }
+            const auto& bb = front->at("bbox");
+            const float left = bb.at(0).get<float>(), right = bb.at(2).get<float>();
+            const float x = click == 0 ? left : click == 1 ? right : (left + right) / 2;
+            const float y = bb.at(3).get<float>() + (click == 2 ? 10.0f : 0.0f);
+            const ImVec2 origin = win->DC.CursorStartPos;
+            io.AddMousePosEvent(origin.x + tab.drawPanX + x * tab.drawZoom,
+                                origin.y + tab.drawPanY - y * tab.drawZoom);
+            const int phase = (dwgStep - 3) % 3;
+            if (phase == 1) io.AddMouseButtonEvent(0, true);
+            if (phase == 2) io.AddMouseButtonEvent(0, false);
+            if (phase == 0 && tab.dimStage != click) { fail("unexpected placement stage"); return; }
+            ++dwgStep;
+            return;
+        }
+        if (dwgStep++ == 12) { dwgSettle = kSettle; return; }
+        if (tab.dimStage != 0 || annotations != before + 1) { fail("dimension count or stage"); return; }
+        std::printf("drawing dimension PASS: %zu -> %zu annotations\n", before, annotations);
+        dwgCapture = dwgSavePath + "/dimension.png";
+        st.drawingShotDone = true;
+        return;
+    }
     switch (dwgStep) {
         case 0: {  // new part + plate (80x50x12) with a central through hole (-> a circle in top view)
             if (!st.docMirror.newPart(st.worker, err)) {

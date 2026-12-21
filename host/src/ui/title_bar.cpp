@@ -38,7 +38,7 @@
 #include "tesseract.h"         // ui::drawTesseract (vector brand mark in the title bar)
 #include "anim.h"
 #include "widgets/kit.h"       // ui::kit::elide (active-project label capping)
-#include "settings_modal.h"    // SettingsRoute deep links (ConfigurationManager -> Settings General)
+#include "settings_modal.h"    // SettingsRoute deep links (ConfigurationManager -> Settings Document)
 
 #include <algorithm>
 #include <filesystem>      // Recent-files menu labels
@@ -644,7 +644,7 @@ struct FilMenuDrawer {
             if (ImGui::MenuItem("ConfigurationManager", nullptr,
                                 st.openSettings && st.openSettingsTab == SettingsGeneral)) {
                 st.openSettings = true;
-                st.openSettingsTab = SettingsGeneral;  // Settings → General → Configurations
+                st.openSettingsTab = SettingsGeneral;  // Settings → Document → Configurations
             }
             leftPaneEntry("Explorer",           AppState::LP_Explorer);
             ImGui::MenuItem("Design Table",     nullptr, &st.showDesignTablePanel);
@@ -677,22 +677,17 @@ struct FilMenuDrawer {
         }
         ImGui::Separator();
         // ---- Formerly Help menu essentials ----
-        if (ImGui::MenuItem("AI Help")) {
-            st.showAIPanel = true;
-            st.settings.panelAI = true;
-            st.aiInteraction = (int)CopilotMode::Ask;
-            st.settings.copilotMode = (int)CopilotMode::Ask;
-            saveSettings(st.settings);
-        }
+        if (ImGui::MenuItem("AI Help")) st.focusHelpTab = true;
         if (ImGui::MenuItem("Report a problem or AI content..."))
             ui::openExternalHttpUrl("https://chudware.com/contact/#ai-content");
         if (ImGui::MenuItem("About Chudware")) st.showAbout = true;
         ImGui::Separator();
         // Repair/install runtime. A Store package is read-only and Windows repairs it.
         if (!chudware::platform::packagedApp()) {
-            if (ImGui::MenuItem("Repair / install runtime", nullptr, false,
-                                !st.workerBootPending && !st.setupRunning.load() && !st.anyRunActive()))
-                st.startSetup(true);
+            if (ImGui::MenuItem("Repair runtime...")) {
+                st.openSettings = true;
+                st.openSettingsTab = SettingsDiagnostics;
+            }
             ImGui::Separator();
         }
         if (ImGui::MenuItem("Quit", "Alt+F4")) glfwSetWindowShouldClose(win, 1);
@@ -764,7 +759,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
 #ifdef __EMSCRIPTEN__
                 // The browser build renders on demand: a mark that turns forever keeps the
                 // page's main thread rendering. It turns while work runs, at rest otherwise.
-                const bool turning = st.anyRunActive();
+                const bool turning = st.anyRunActive() && !ui::anim::brandStill();
                 if (turning) ui::anim::requestFramesAt(30.0f);
                 const double markTime = turning ? ImGui::GetTime() : 0.0;
 #else

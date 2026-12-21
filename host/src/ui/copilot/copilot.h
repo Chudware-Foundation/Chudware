@@ -35,6 +35,7 @@ namespace ui {
 // Draw the AI Copilot pane (header + conversation + bottom composer). `busy` whether a job is
 // running, `canRun` whether new jobs can be launched.
 void drawAIPanel(AppState& state, bool busy, bool canRun);
+void drawCopilotHelp(AppState& state);
 
 // Stop a named conversation without selecting it. Dispatches on the non-blocking control lane;
 // the run remains live until the worker unwinds. Used by document-lock takeover chrome.

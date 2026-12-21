@@ -1,4 +1,4 @@
-// Chudware Settings modal (Appearance / General / AI) and the About modal. The window is a table
+// Chudware Settings modal and the About modal. The window is a table
 // of categories, so a new one is a row plus its draw function. AI is a strip of tabs (Models,
 // Behavior, Context, Memory, Tools, Coding, Agents, Providers, Developer) holding Chudware's own
 // sections and OMP's settings, read and written through omp_config_get / omp_config_set.
@@ -10,7 +10,7 @@ struct AppState;
 
 // Search-table entry for the unified command search (command_search.cpp).
 // One entry per notable settings field / section across the Settings pages.
-// A route opens a page (0..2), an AI tab, or a section inside an AI tab (scrolled into view).
+// A route opens a page, an AI tab, or a section inside an AI tab (scrolled into view).
 // Opening a section that exists only in Advanced mode turns Advanced on.
 enum SettingsRoute {
     SettingsAppearance = 0, SettingsGeneral = 1, SettingsAI = 2,
@@ -25,8 +25,9 @@ enum SettingsRoute {
     SettingsAiRolePrompts, SettingsAiVisionRouting, SettingsAiRunPreferences,
     SettingsAiHarnessOrg, SettingsAiRules, SettingsAiAutoLearn, SettingsAiSkills,
     SettingsAiBenchmarks, SettingsAiDevPreview,
-    SettingsAiMaintenance,  // Developer tab; Behavior tab in Basic mode
-    SettingsAiConnect       // Connect tab: MCP registration with external AI apps
+    SettingsAiMaintenance,  // Legacy link to Diagnostics
+    SettingsAiConnect,      // Connect tab: MCP registration with external AI apps
+    SettingsWorkspace, SettingsIntegrations, SettingsDiagnostics
 };
 struct SettingsEntry {
     const char* label;     // search-visible text (what the user types to find this)

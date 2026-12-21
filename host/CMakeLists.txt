@@ -428,6 +428,7 @@ set_property(SOURCE
   src/ui/copilot/chat_log.cpp
   src/ui/copilot/settings.cpp
   src/ui/settings_modal.cpp
+  src/ui/appearance_common.cpp
   src/ui/property_manager.cpp
   src/ui/command_search.cpp
   src/ui/sim/sim_manager_forms.cpp

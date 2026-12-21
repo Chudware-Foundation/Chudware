@@ -355,6 +355,8 @@ static const std::vector<PMFormDef>& forms() {
         //   plus a non-fatal FeatureStatus.warning, which the PM surfaces amber automatically.
         { "thread", "Thread", "thread", {
             Well    ("target_face", "Cylindrical Face", "Thread", K_FACE, false),
+            ComboL  ("style", "Style", "Thread",
+                     "external|internal", "External (shaft)|Internal (bore)"),
             Check   ("custom_size", "Custom size",      "Thread", false),
             ComboLIf("size",  "Size",  "Thread",
                      "M3|M4|M5|M6|M8|M10|M12|M16|M20|M24|M8x1|M10x1.25|M12x1.5|"
@@ -377,8 +379,6 @@ static const std::vector<PMFormDef>& forms() {
                      "v|acme|trap|square", "V (60 deg)|ACME|Trapezoidal|Square"),
             ComboL  ("mode",  "Mode", "Thread",
                      "cut|raised|cosmetic", "Cut|Raised|Cosmetic"),
-            ComboL  ("style", "Style", "Advanced",
-                     "external|internal", "External (shaft)|Internal (bore)"),
             Int     ("starts",     "Starts",     "Advanced", 1),
             ComboL  ("handedness", "Handedness", "Advanced", "right|left", "Right|Left"),
             Text    ("turns",      "Turns cap",  "Advanced", "(auto)"),
@@ -617,7 +617,7 @@ static const std::vector<PMFormDef>& forms() {
         //   plate in the faces' shared plane. d1/d2 are the legs along each member; type picks the
         //   plate shape; location shifts the plate ±½·thickness off the shared plane.
         { "weld_gusset", "Gusset", "weld_gusset", {
-            Well   ("faces",     "Supporting Faces", "Selections", K_FACE, true),
+            Well   ("faces",     "Supporting Faces (2)", "Selections", K_FACE, true),
             Dim    ("thickness", "Thickness",        "Gusset",  5.0),
             Dim    ("d1",        "Leg 1 (d1)",       "Gusset",  30.0),
             Dim    ("d2",        "Leg 2 (d2)",       "Gusset",  30.0),

@@ -126,6 +126,7 @@ bool PropertyManager::openForCommand(AppState& st, const std::string& cmdId) {
     mode_ = mode;
     title_ = form->title;
     targetId_.clear();
+    facesOnly_ = threadStyleExplicit_ = false;
     legacyFillet_ = legacyFilletModeKnown_ = false;
     previewBatches_ = 0;
     previewUndoGroupStarted_ = false;
@@ -557,7 +558,9 @@ static bool anchorFromSel(AppState& st, const PMSelEntry& e, bool wantEdge, floa
 
 std::vector<PMCalloutItem> PropertyManager::calloutItems(AppState& st) const {
     std::vector<PMCalloutItem> out;
-    if (!active_ || !form_) return out;
+    // The model may still show the previous successful preview after a rejected edit.
+    // Never label that geometry with the rejected dimensions.
+    if (!active_ || !form_ || !previewError_.empty()) return out;
 
     // Resolve a single shared anchor for the feature: first edge ref's centroid, else first
     // face ref's centroid, else none. Edges win (dress-up features point at an edge).
@@ -576,12 +579,59 @@ std::vector<PMCalloutItem> PropertyManager::calloutItems(AppState& st) const {
         }
     }
 
+    const bool pattern = std::strcmp(form_->type, "linear_pattern") == 0;
+    if (pattern && !hasAnchor) {
+        // A seed feature may own just faces (a hole) or a complete body. A face
+        // centroid from the current display is a real anchor for its spacing.
+        for (const auto& field : fields_) {
+            if (field.def->kind != PMFieldKind::FeatureWell || field.picks.empty()) continue;
+            const auto& seed = field.picks.front().selector;
+            if (!seed.is_string()) continue;
+            const auto& owners = st.docMirror.ownerMap();
+            const auto owner = owners.find(seed.get<std::string>());
+            if (owner == owners.end()) continue;
+            for (const auto& face : owner->second.faces) {
+                const auto key = (uint64_t(face.first) << 32) | uint64_t(face.second);
+                const auto found = st.faceNormalCache.find(key);
+                if (found == st.faceNormalCache.end()) continue;
+                for (int i = 0; i < 3; ++i) anchor[i] = found->second[3 + i];
+                hasAnchor = true;
+                break;
+            }
+            if (!hasAnchor && owner->second.bodies.size() == 1) {
+                const auto found = st.bodyBBoxCache.find(*owner->second.bodies.begin());
+                if (found == st.bodyBBoxCache.end()) continue;
+                for (int i = 0; i < 3; ++i)
+                    anchor[i] = 0.5f * (found->second[i] + found->second[i + 3]);
+                hasAnchor = true;
+            }
+        }
+    }
     for (const auto& f : fields_) {
         if (f.def->kind != PMFieldKind::Dim) continue;
         if (!fieldVisible(*f.def, fields_)) continue;
         if (!fieldEnabled(*f.def, fields_)) continue;   // skip greyed / coming-soon dims
         PMCalloutItem it;
         it.label = f.def->label;
+        if (pattern) {
+            const bool first = std::strcmp(f.def->key, "spacing1") == 0;
+            const char* countKey = first ? "count1" : "count2";
+            const char* dirKey = first ? "dir1" : "dir2";
+            int count = 1;
+            std::string axis;
+            bool picked = false;
+            for (const auto& row : fields_) {
+                if (std::strcmp(row.def->key, countKey) == 0) count = row.intValue;
+                if (std::strcmp(row.def->key, dirKey) != 0) continue;
+                if (row.def->kind == PMFieldKind::SelectorWell && !row.picks.empty()) picked = true;
+                if (row.def->kind == PMFieldKind::DatumRef && row.comboIndex >= 0 &&
+                    row.comboIndex < (int)row.comboLabels.size()) axis = row.comboLabels[row.comboIndex];
+            }
+            if (count <= 1) continue;
+            it.label = first ? "D1 " : "D2 ";
+            it.label += picked ? "picked" : axis;
+            it.label += " spacing";
+        }
         it.value = f.dimExpr.empty()
             ? (pmFieldUnitless(f.def) ? ui::kit::fmtValue(f.dimValue)
                : pmFieldIsAngle(f.def) ? ui::kit::fmtQuantity(f.dimValue, "deg")
@@ -629,6 +679,7 @@ void PropertyManager::close() {
     aiMessage_.clear();
     aiHighlights_.clear();
     suppressWellAutoArm_ = false;   // a dismissed well belongs to the form that just closed
+    facesOnly_ = threadStyleExplicit_ = false;
     hoverPick_ = hoverShape_ = -1;
     ++aiRequestSeq_;
 }
@@ -712,9 +763,7 @@ bool PropertyManager::routePick(const nlohmann::json& selector, int pickKind,
     }
     if (!well->def->selMulti) well->picks.clear();   // single-ref wells hold one pick
     PMSelEntry e; e.selector = selector;
-    std::string kind = selector.value("kind", std::string("ref"));
-    if (!ak.body)
-        e.label = kind.empty() ? "Ref" : std::string(1, (char)std::toupper((unsigned char)kind[0])) + kind.substr(1);
+    if (!ak.body) e.label = pmSelectorLabel(selector);
     e.pickBody = pickBody; e.pickTopo = pickTopo; e.pickKind = pickKind;  // for viewport highlight
     well->picks.push_back(e);
     well->wellDangling = false;
@@ -729,14 +778,21 @@ bool PropertyManager::routePick(const nlohmann::json& selector, int pickKind,
     // (SAE in IPS, metric in MMGS), falling back to the other family on a clear miss.
     if (form_ && form_->type && std::string(form_->type) == "thread" &&
         std::strcmp(well->def->key, "target_face") == 0 &&
-        selector.value("surf", std::string()) == "cylinder" &&
-        selector.contains("radius") && selector["radius"].is_number()) {
+        selector.contains("surf") && selector["surf"] == "cylinder") {
+        const char* suggested = pmThreadStyle(selector);
+        if (!editMode_ && !threadStyleExplicit_) {
+            for (auto& f : fields_) {
+                if (f.def->kind != PMFieldKind::Combo || std::strcmp(f.def->key, "style")) continue;
+                f.comboIndex = suggested ? pmComboIndexOf(*f.def, suggested) : -1;
+                f.comboUnsupported.clear();
+            }
+        }
         bool customSize = false;
         for (const auto& f : fields_)
             if (std::strcmp(f.def->key, "custom_size") == 0) customSize = f.checkValue;
-        if (!customSize) {
+        if (!customSize && suggested && selector.contains("radius") && selector["radius"].is_number()) {
             const double dia = 2.0 * selector["radius"].get<double>();
-            const bool bore = selector.value("concavity", std::string()) == "bore";
+            const bool bore = std::strcmp(suggested, "internal") == 0;
             auto bestIn = [&](bool metric, const PMThreadSize*& hit, double& err) {
                 for (const auto& t : kPmThreadSizes) {
                     if (t.metric != metric) continue;
@@ -1518,7 +1574,7 @@ bool PropertyManager::applyPreview(AppState& st) {
     if (previewInFlight_) return false;
     if (!formSourceCurrent(st)) return false;
     if (freshEditRequired_ && !dirty_) return false;
-    if (!readyForPreview(form_, fields_)) {
+    if (!readyForPreview(form_, fields_, nullptr, &st.docMirror.refDatums())) {
         previewError_ = "Select the required references and enter valid dimensions before accepting.";
         return false;
     }
@@ -1655,7 +1711,7 @@ bool PropertyManager::applyPreview(AppState& st) {
                 if (previewError_.empty())
                     previewError_ = "Preview was superseded or could not be applied.";
                 previewWarning_.clear();
-                if (!dirty_ && readyForPreview(form_, fields_)) acceptPending_ = false;
+                if (!dirty_ && readyForPreview(form_, fields_, nullptr, &st.docMirror.refDatums())) acceptPending_ = false;
                 st.addLog("[pm] preview failed: " + previewError_);
                 return;
             }
@@ -1688,7 +1744,7 @@ bool PropertyManager::applyPreview(AppState& st) {
             // holds newer edits: the next preview lands with picks that match what is stored.
             if (blendCap && !dirty_) requestEdgeRefGeometry(st);
 
-            const bool currentFields = !dirty_ && readyForPreview(form_, fields_);
+            const bool currentFields = !dirty_ && readyForPreview(form_, fields_, nullptr, &st.docMirror.refDatums());
             if (currentFields) previewWarning_.clear();
             if (resp.auto_rollback.is_object()) {
                 const std::string msg = resp.warning.empty()
@@ -1814,7 +1870,7 @@ void PropertyManager::tick(AppState& st) {
     }
     if (!active_ || previewInFlight_ || checkpointInFlight_) return;
     if (acceptPending_) {
-        if (!readyForPreview(form_, fields_)) return; // wait for any newer edit to be applied
+        if (!readyForPreview(form_, fields_, nullptr, &st.docMirror.refDatums())) return; // wait for any newer edit to be applied
         if (!dirty_ && firstPreviewDone_ && previewError_.empty() && !previewRolledBack_ &&
             std::string(form_->type) != "thread") {
             if (formSourceCurrent(st)) {
@@ -1828,7 +1884,7 @@ void PropertyManager::tick(AppState& st) {
         committing_ = false;
         return;
     }
-    if (!dirty_ || !readyForPreview(form_, fields_)) return;
+    if (!dirty_ || !readyForPreview(form_, fields_, nullptr, &st.docMirror.refDatums())) return;
     // The idle loop sleeps up to 50 ms between frames; keep drawing until the pending preview
     // fires so it leaves on its deadline rather than on the next incidental wake.
     ui::anim::requestFrames();
@@ -1837,9 +1893,17 @@ void PropertyManager::tick(AppState& st) {
     applyPreview(st);
 }
 
+bool PropertyManager::failedPreviewUnchanged() const {
+    if (!active_ || guestActive_ || previewError_.empty() || dirty_ || previewInFlight_) return false;
+    // The header draws before the form. A corrected field may still be awaiting blur.
+    return std::none_of(fields_.begin(), fields_.end(), [](const PMField& f) {
+        return f.dimTextDirty;
+    });
+}
+
 void PropertyManager::commit(AppState& st) {
     if (cancelPending_ || !active_) return;
-    if (!flushDimText() || !readyForPreview(form_, fields_)) {
+    if (!flushDimText() || !readyForPreview(form_, fields_, nullptr, &st.docMirror.refDatums())) {
         previewError_ = "Select the required references and enter valid dimensions before accepting.";
         st.addLog("[pm] OK blocked: form is not ready");
         return;
@@ -2252,9 +2316,10 @@ static void pmCompactLabel(const char* label, const char* suffix, bool enabled,
                            float controlWidth = 0.0f) {
     const std::string full = std::string(label) + suffix;
     const float textWidth = ImGui::CalcTextSize(full.c_str()).x;
-    const float offset = pmValueOffset(ImGui::GetContentRegionAvail().x,
-        ui::metrics::pmLabelCol(), textWidth, ImGui::GetStyle().ItemSpacing.x,
-        std::max(controlWidth, 4.0f * ImGui::GetFrameHeight()));
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float width = std::max(controlWidth, 4.0f * ImGui::GetFrameHeight());
+    const float offset = pmValueOffset(available, std::min(ui::metrics::pmLabelCol(), available - width),
+                                       textWidth, ImGui::GetStyle().ItemSpacing.x, width);
 
     const ui::AdaptiveSurface& surf = pmSurf();
     pushTextColorV(enabled ? surf.textPrimary : surf.textSecondary);
@@ -2433,15 +2498,22 @@ float PropertyManager::drawChromeButtons(AppState& st, float rightX, float cente
     ImGui::PushStyleColor(ImGuiCol_Button,        faceRest);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, faceHover);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive,  faceActive);
+    const char* selectionHint = nullptr;
+    readyForPreview(form_, fields_, &selectionHint, &st.docMirror.refDatums());
+    const bool failed = failedPreviewUnchanged() || selectionHint;
+    ImGui::BeginDisabled(failed);
     ok = ImGui::Button("##pm_ok", ImVec2(btn, btn));
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("OK (Enter)");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", selectionHint ? selectionHint :
+                          failed ? "Correct the failed preview before accepting." : "OK (Enter)");
     {
         ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
         ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
         drawChromeHoverGlow(mn, mx, pal.statusOk,
                             ImGui::IsItemHovered(), ImGui::IsItemActive());
-        drawCheck(dl, c, btn * 0.5f, glyphCol, 3.0f * S);
+        drawCheck(dl, c, btn * 0.5f, failed ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : glyphCol, 3.0f * S);
     }
+    ImGui::EndDisabled();
     ImGui::PopStyleColor(3);
 
     // Cancel — statusErr glow on hover/active (no solid red face).
@@ -2799,7 +2871,7 @@ void PropertyManager::drawBody(AppState& st) {
 
         // Wave 1D: drawBody() does NOT own the window — early-out is a plain return; the caller
         // (draw() or the LeftPane container) closes its own Begin/child.
-        if (ok) acceptRequested_ = true;
+        if (ok && !failedPreviewUnchanged()) acceptRequested_ = true;
         if (cancel) { ImGui::PopStyleColor(4); cancelEditsAsync(st); return; }
     }
 
@@ -2913,28 +2985,22 @@ void PropertyManager::drawBody(AppState& st) {
                 // "[deg]"; an empty override = no suffix).
                 const char* unitSuffix = f.def->unitLabel ? f.def->unitLabel
                                                           : (useIps ? " [in]" : " [mm]");
-                pmCompactLabel(f.def->label, unitSuffix, enabled);
+                const float gap = ui::metrics::px(4.0f);
+                const float button = ImGui::GetFrameHeight();
+                const float controls = 5 * button + 2 * gap;
+                pmCompactLabel(f.def->label, unitSuffix, enabled, controls);
                 if (f.def->comingSoon && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     pmTooltip("Not yet supported by engine");
 
-                // Widgets audit: bounded dims (angles, draft, k-factor) are sliders; open-ended
-                // ones (depth, radii, spacing) are drags — both show the unit in the value text and
-                // CTRL+click types an exact number. Unit-math / "=expr" entry lives behind the "="
-                // toggle so the SolidWorks expression path is never lost. All conversion happens at
-                // the widget edge: dimValue stays canonical mm/deg.
-                const bool widgetIps = f.dimNumericEditing ? f.dimInputIps : useIps;
-                const double toDisp = (!isAngle && !unitless && widgetIps) ? (1.0 / 25.4) : 1.0;
-                const bool   bounded = f.def->dimMax > f.def->dimMin;
+                // A click on a value always edits it. Only the separate grip can scrub it.
+                const bool bounded = f.def->dimMax > f.def->dimMin;
                 // Per-kind step (canonical units): metadata, else 1 mm lengths (1/16 in in IPS),
                 // 1 deg angles, 0.05 unit-less ratios. Drives the CTRL+wheel step + drag speed.
                 double step = f.def->dimStep;
                 if (step <= 0.0)
                     step = isAngle ? 1.0 : (unitless ? 0.05 : (useIps ? 25.4 / 16.0 : 1.0));
-                const char* valFmt = isAngle ? "%.4g deg"
-                                             : (unitless ? "%.4g" : (widgetIps ? "%.4g in" : "%.4g mm"));
 
-                // Commit a canonical value coming from the slider/drag/wheel: clamp to the field
-                // range, clear any expr/error, and resync the text buffer (the "=" path reads it).
+                // The grip, wheel and explicit unbind use the same canonical range and text.
                 auto commitDim = [&](double v, bool immediate) {
                     v = std::max(v, f.def->dimMin);
                     if (bounded) v = std::min(v, f.def->dimMax);
@@ -2950,201 +3016,41 @@ void PropertyManager::drawBody(AppState& st) {
                                               : ImGui::GetTime();               // debounced
                 };
 
-                // Reserve room for the "=" toggle so the widget never shoves it past the pane edge.
-                const float eqBtnW = ImGui::GetFrameHeight();
-                ImGui::SetNextItemWidth(-(eqBtnW + 4.0f * ui::uiScale));
-
-                // C37-F: SetKeyboardFocusHere on the very first editable Dim field when opening
-                // (on a drag/slider this opens ImGui's CTRL+click text input, so typing works
-                // immediately, same as the old InputText).
-                if (wantFocusFirstField_ && enabled && !f.def->comingSoon && !firstEditableDimSeen) {
-                    ImGui::SetKeyboardFocusHere(0);
+                const float width = ImGui::GetContentRegionAvail().x;
+                const bool wide = width + 1.0f >= controls;
+                const float editWidth = wide ? width - 2 * (button + gap) : width;
+                ImGui::SetNextItemWidth(ImMax(1.0f, editWidth));
+                if (enabled && !f.def->comingSoon &&
+                    (f.dimFocusRequested || (wantFocusFirstField_ && !firstEditableDimSeen))) {
+                    ImGui::SetKeyboardFocusHere();
                     firstEditableDimSeen = true;
-                    // Don't clear wantFocusFirstField_ yet — clear it after this frame so the
-                    // focus request is processed.
+                    f.dimFocusRequested = false;
                 }
-
-                const bool textMode = !f.dimExpr.empty() || f.dimTextEntry;
-                if (!textMode) {
-                    float v = (float)(f.dimValue * toDisp);
-                    // Value-fraction fill bar / drag track inside the numeric field.
-                    // 0d717a1a ("PM UX + slider fix") fixed Signed() so open-ended dims correctly
-                    // use DragFloat instead of a broken SliderFloat(-1e9..0). That also removed the
-                    // native slider grab/track affordance on fields like plane Offset Distance.
-                    // Restore a theme-colored fill that tracks the value for BOTH bounded sliders
-                    // and open-ended drags, painted under the widget (transparent FrameBg) so
-                    // typing (CTRL+click) + drag still work and the "=" equation button stays.
-                    {
-                        const float Sloc = ui::uiScale;
-                        const ImGuiStyle& stl = ImGui::GetStyle();
-                        const ImVec2 frameMin = ImGui::GetCursorScreenPos();
-                        const float  frameW  = ImGui::CalcItemWidth();
-                        const float  frameH  = ImGui::GetFrameHeight();
-                        const ImVec2 frameMax(frameMin.x + frameW, frameMin.y + frameH);
-                        const float  rnd     = stl.FrameRounding;
-                        ImDrawList*  dl      = ImGui::GetWindowDrawList();
-
-                        // Soft fraction in display units. Bounded = true range; positive open-ended
-                        // grows a soft max with |value|/default/step; Signed (dimMin << 0) is
-                        // zero-centered so negative offsets fill left of mid.
-                        const bool signedOpen = !bounded && f.def->dimMin < -1.0e6;
-                        float t = 0.0f;          // 0..1 (or -1..1 when signedOpen)
-                        float midX = 0.0f, halfW = 0.0f;
-                        if (bounded) {
-                            const float mn = (float)(f.def->dimMin * toDisp);
-                            const float mx = (float)(f.def->dimMax * toDisp);
-                            t = (mx > mn) ? (v - mn) / (mx - mn) : 0.0f;
-                            t = std::max(0.0f, std::min(1.0f, t));
-                        } else if (signedOpen) {
-                            const float defAbs = (float)std::fabs(f.def->dimDefault * toDisp);
-                            const float soft = std::max(std::max(std::fabs(v), defAbs),
-                                                        (float)(step * toDisp) * 16.0f) * 1.5f;
-                            t = (soft > 1e-12f) ? (v / soft) : 0.0f;
-                            t = std::max(-1.0f, std::min(1.0f, t));
-                            midX  = (frameMin.x + frameMax.x) * 0.5f;
-                            halfW = (frameMax.x - frameMin.x) * 0.5f;
-                        } else {
-                            const float mn = (float)(f.def->dimMin * toDisp);
-                            const float defAbs = (float)std::fabs(f.def->dimDefault * toDisp);
-                            const float softMax = std::max(std::max(std::max(v, mn), defAbs),
-                                                           (float)(step * toDisp) * 16.0f) * 1.5f;
-                            t = (softMax > mn) ? (v - mn) / (softMax - mn) : 0.0f;
-                            t = std::max(0.0f, std::min(1.0f, t));
-                        }
-
-                        // Track base (glass tint) — replaces the opaque FrameBg we push transparent.
-                        dl->AddRectFilled(frameMin, frameMax,
-                            ImGui::ColorConvertFloat4ToU32(
-                                ImVec4(surf.tint.x, surf.tint.y, surf.tint.z, 0.18f)), rnd);
-                        // Value fill (accentSoft via palette — theme lint ok).
-                        if (signedOpen) {
-                            const float x0 = (t >= 0.0f) ? midX : (midX + t * halfW);
-                            const float x1 = (t >= 0.0f) ? (midX + t * halfW) : midX;
-                            if (x1 > x0 + 0.5f) {
-                                const ImDrawFlags corners = (t >= 0.0f)
-                                    ? ImDrawFlags_RoundCornersRight
-                                    : ImDrawFlags_RoundCornersLeft;
-                                // Near full-range either side: round both ends of that half.
-                                const ImDrawFlags fl = (std::fabs(t) >= 0.999f)
-                                    ? ImDrawFlags_RoundCornersAll : corners;
-                                dl->AddRectFilled(ImVec2(x0, frameMin.y), ImVec2(x1, frameMax.y),
-                                                  Palette::toU32(pal.accentSoft), rnd, fl);
-                            }
-                            // Zero tick (hairline) so signed direction is readable.
-                            dl->AddLine(ImVec2(midX, frameMin.y + 2.0f * Sloc),
-                                        ImVec2(midX, frameMax.y - 2.0f * Sloc),
-                                        ImGui::ColorConvertFloat4ToU32(
-                                            ImVec4(pal.border[0], pal.border[1], pal.border[2],
-                                                   0.55f)), 1.0f);
-                        } else if (t > 0.001f) {
-                            const float x1 = frameMin.x + (frameMax.x - frameMin.x) * t;
-                            const ImDrawFlags fl = (t >= 0.999f)
-                                ? ImDrawFlags_RoundCornersAll
-                                : ImDrawFlags_RoundCornersLeft;
-                            dl->AddRectFilled(frameMin, ImVec2(x1, frameMax.y),
-                                              Palette::toU32(pal.accentSoft), rnd, fl);
-                        }
-                        // Value-edge tick (draggable-position cue).
-                        {
-                            float tickX;
-                            if (signedOpen) tickX = midX + t * halfW;
-                            else            tickX = frameMin.x + (frameMax.x - frameMin.x) * t;
-                            const float tw = 1.5f * Sloc;
-                            dl->AddRectFilled(ImVec2(tickX - tw, frameMin.y + 2.0f * Sloc),
-                                              ImVec2(tickX + tw, frameMax.y - 2.0f * Sloc),
-                                              Palette::toU32(pal.accent), 1.0f * Sloc);
-                        }
-                        // Subtle track border.
-                        dl->AddRect(frameMin, frameMax,
-                            ImGui::ColorConvertFloat4ToU32(
-                                ImVec4(pal.border[0], pal.border[1], pal.border[2],
-                                       pal.border[3] * 0.65f)),
-                            rnd, 0, 1.0f);
-                    }
-
-                    // Transparent FrameBg so our pre-drawn track/fill is not covered; keep a light
-                    // hover/active wash. Push SliderGrab so bounded sliders still show a knob.
-                    ImGui::PushStyleColor(ImGuiCol_FrameBg,
-                        ImVec4(0, 0, 0, 0));
-                    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,
-                        ImVec4(surf.tint.x, surf.tint.y, surf.tint.z, 0.10f));
-                    ImGui::PushStyleColor(ImGuiCol_FrameBgActive,
-                        ImVec4(surf.tint.x, surf.tint.y, surf.tint.z, 0.14f));
-                    ImGui::PushStyleColor(ImGuiCol_SliderGrab,
-                        ImVec4(pal.accent[0], pal.accent[1], pal.accent[2], 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_SliderGrabActive,
-                        ImVec4(pal.accentDim[0], pal.accentDim[1], pal.accentDim[2], 1.0f));
-
-                    bool widgetEdited;
-                    if (bounded) {
-                        widgetEdited = ImGui::SliderFloat("##dim", &v,
-                                           (float)(f.def->dimMin * toDisp),
-                                           (float)(f.def->dimMax * toDisp),
-                                           valFmt, ImGuiSliderFlags_AlwaysClamp);
-                    } else {
-                        widgetEdited = ImGui::DragFloat("##dim", &v,
-                                           (float)(step * toDisp) * 0.25f,
-                                           (float)(f.def->dimMin * toDisp), FLT_MAX,
-                                           valFmt, ImGuiSliderFlags_AlwaysClamp);
-                    }
-                    ImGui::PopStyleColor(5);
-                    const bool wasNumericText = f.dimNumericEditing;
-                    const ImGuiID itemId = ImGui::GetItemID();
-                    const bool numericText = ImGui::TempInputIsActive(itemId);
-                    const bool canceledScalar = wasNumericText && !numericText && escPressed;
-                    if (numericText && !wasNumericText && !f.dimTextDirty)
-                        f.dimInputIps = useIps;
-                    if (numericText || wasNumericText) {
-                        if (ImGuiInputTextState* state = ImGui::GetInputTextState(itemId)) {
-                            if (state->Edited && state->TextA.Data) {
-                                std::snprintf(f.dimBuf.data(), f.dimBuf.size(), "%s", state->TextA.Data);
-                                f.dimTextDirty = true;
-                            }
-                        }
-                        f.dimNumericEditing = numericText;
-                        f.dimTextEditing = numericText;
-                        if (canceledScalar) {
-                            f.dimTextDirty = f.dimSyncPending = false;
-                            f.dimError.clear();
-                            f.dimInputIps = useIps;
-                            const std::string display = pmFieldValueText(f.def, f.dimValue, useIps);
-                            std::snprintf(f.dimBuf.data(), f.dimBuf.size(), "%s", display.c_str());
-                        } else if (!numericText && f.dimTextDirty) {
-                            if (parseFieldText(f, f.dimInputIps)) {
-                                dirty_ = true;
-                                lastEditTime_ = ImGui::GetTime() - kDebounceSec;
-                                syncAcceptedDimText(f, useIps);
-                            } else {
-                                f.dimTextEntry = true; // expose invalid text for correction
-                            }
-                        }
-                    } else if (widgetEdited && enabled && !f.def->comingSoon) {
-                        commitDim((double)v / toDisp, /*immediate=*/false);
-                    }
-                    if (!canceledScalar && !numericText && ImGui::IsItemDeactivatedAfterEdit() && dirty_)
-                        lastEditTime_ = ImGui::GetTime() - kDebounceSec;
-                    // CTRL+wheel (or wheel mid-drag) steps by the field step. A bare hover-wheel
-                    // scrolls the pane instead of silently mutating the value (widgets audit).
-                    if (enabled && !f.def->comingSoon && io.MouseWheel != 0.0f &&
-                        (ImGui::IsItemActive() || (ImGui::IsItemHovered() && io.KeyCtrl)))
-                        commitDim(f.dimValue + step * (double)io.MouseWheel, /*immediate=*/true);
-                } else {
-                    const bool changed = ImGui::InputText("##dim", f.dimBuf.data(), f.dimBuf.size(),
-                                                         ImGuiInputTextFlags_AutoSelectAll);
-                    const bool activeText = ImGui::IsItemActive();
-                    const bool deact = ImGui::IsItemDeactivatedAfterEdit();
-                    if (ImGui::IsItemActivated() && !f.dimTextDirty && f.dimError.empty())
-                        f.dimInputIps = useIps;
-                    f.dimTextEditing = activeText;
-                    if (enabled && changed) f.dimTextDirty = true;
-                    const bool enter = activeText && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
-                    if (enabled && (enter || deact) && (f.dimTextDirty || !f.dimError.empty())) {
-                        if (parseFieldText(f, f.dimInputIps)) {
+                const bool wasEditing = f.dimTextEditing;
+                const bool changed = ImGui::InputText("##dim", f.dimBuf.data(), f.dimBuf.size(),
+                                                      ImGuiInputTextFlags_AutoSelectAll);
+                const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
+                f.dimTextEditing = ImGui::IsItemActive();
+                if (ImGui::IsItemActivated() && !f.dimTextDirty && f.dimError.empty())
+                    f.dimInputIps = useIps;
+                if (enabled && changed) f.dimTextDirty = true;
+                if (wasEditing && escPressed && !popupOwnsEscape) {
+                    const std::string restored = f.dimExpr.empty()
+                        ? pmFieldValueText(f.def, f.dimValue, useIps) : "=" + f.dimExpr;
+                    std::snprintf(f.dimBuf.data(), f.dimBuf.size(), "%s", restored.c_str());
+                    f.dimInputIps = useIps;
+                    f.dimTextDirty = f.dimSyncPending = false;
+                    f.dimError.clear();
+                } else if (enabled && (deactivated || (wasEditing && ImGui::IsKeyPressed(ImGuiKey_Enter, false))) &&
+                           (f.dimTextDirty || !f.dimError.empty())) {
+                    const double oldValue = f.dimValue;
+                    const std::string oldExpr = f.dimExpr;
+                    if (parseFieldText(f, f.dimInputIps)) {
+                        if (oldValue != f.dimValue || oldExpr != f.dimExpr) {
                             dirty_ = true;
-                            lastEditTime_ = enter ? ImGui::GetTime() - kDebounceSec : ImGui::GetTime();
-                            syncAcceptedDimText(f, useIps);
-                            if (deact && f.dimExpr.empty()) f.dimTextEntry = false;
+                            lastEditTime_ = ImGui::GetTime() - kDebounceSec;
                         }
+                        syncAcceptedDimText(f, useIps);
                     }
                 }
                 if (f.dimSyncPending && !f.dimTextEditing && !f.dimTextDirty &&
@@ -3155,47 +3061,61 @@ void PropertyManager::drawBody(AppState& st) {
                     f.dimSyncPending = false;
                 }
 
-                // "=" toggle: switch the row to free text entry (unit math / equations). While an
-                // expr is bound the row stays in text mode; the toggle then UNBINDS it (keeping
-                // the last resolved value) and returns to the widget.
-                ImGui::SameLine(0, 4.0f * ui::uiScale);
+                const char* examples = isAngle ? "30 deg, 0.5 rad, =angle/2" :
+                                      unitless ? "0.5, 1/3, =ratio" : "25 mm, 3/8 in, =width/2";
+                if (ImGui::IsItemHovered() || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible))
+                    pmTooltip("Type a value or equation (%s). Enter applies. Esc restores the value.", examples);
+                const bool exprBound = !f.dimExpr.empty();
+                const bool canDrag = enabled && !f.def->comingSoon && !exprBound &&
+                                     !f.dimTextDirty && f.dimError.empty();
+                if (wide) ImGui::SameLine(0, gap);
+                ImGui::BeginDisabled(!canDrag);
+                ImGui::Button("##dim_scrub", ImVec2(button, 0));
                 {
-                    const bool exprBound = !f.dimExpr.empty();
-                    // Liquid glass v2: active "=" (text/expr mode) keeps the semantic accent wash;
-                    // idle uses a translucent button fill so the column glass bleeds through (not the
-                    // opaque theme button), and its glyph reads via adaptive secondary text.
-                    ImGui::PushStyleColor(ImGuiCol_Button, textMode
-                        ? ImVec4(pal.accentSoft[0], pal.accentSoft[1], pal.accentSoft[2],
-                                 pal.accentSoft[3])
-                        : ImVec4(pal.button[0], pal.button[1], pal.button[2], 0.40f));
-                    ImGui::PushStyleColor(ImGuiCol_Text, textMode
-                        ? ImVec4(pal.accent[0], pal.accent[1], pal.accent[2], 1)
-                        : surf.textSecondary);
-                    const bool unresolved = exprBound && !f.dimValueKnown;
-                    if (unresolved) ImGui::BeginDisabled();
-                    if (ImGui::Button("=##dim_txt", ImVec2(eqBtnW, 0)) &&
-                        enabled && !f.def->comingSoon) {
-                        if ((f.dimTextDirty || !f.dimError.empty()) &&
-                            !parseFieldText(f, f.dimInputIps)) {
-                            // Do not discard invalid text when leaving the text editor.
-                        } else if (exprBound) {
-                            f.dimExpr.clear(); f.dimTextEntry = false;
-                            commitDim(f.dimValue, /*immediate=*/true);
-                        } else if (textMode) {
-                            f.dimTextEntry = false;
-                        } else {
-                            f.dimTextEntry = true;
-                            f.dimInputIps = useIps;
-                        }
+                    const ImVec2 center = ImGui::GetItemRectMin();
+                    const float mid = center.y + button * 0.5f;
+                    const float left = center.x + button * 0.24f;
+                    const float right = center.x + button * 0.76f;
+                    const float tip = button * 0.13f;
+                    auto* draw = ImGui::GetWindowDrawList();
+                    const auto ink = ImGui::GetColorU32(ImGuiCol_Text);
+                    draw->AddLine({left, mid}, {right, mid}, ink, ui::uiScale);
+                    for (float dy : {-tip, tip}) {
+                        draw->AddLine({left, mid}, {left + tip, mid + dy}, ink, ui::uiScale);
+                        draw->AddLine({right, mid}, {right - tip, mid + dy}, ink, ui::uiScale);
                     }
-                    if (unresolved) ImGui::EndDisabled();
-                    ImGui::PopStyleColor(2);
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        pmTooltip(unresolved
-                            ? "Preview the equation before unbinding its resolved value"
-                            : exprBound ? "Unbind the equation (keep the current value)"
-                            : textMode ? "Back to slider entry"
-                            : "Type units or an equation (25mm, 3/8in, =width/2)");
+                }
+                if (ImGui::IsItemActivated()) f.dimDragStart = f.dimValue;
+                if (canDrag && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                    const double pixels = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).x;
+                    const double v = f.dimDragStart + step * pixels / ui::metrics::px(4.0f);
+                    if (v != f.dimValue) commitDim(v, false);
+                }
+                if (ImGui::IsItemDeactivated() && dirty_) lastEditTime_ = ImGui::GetTime() - kDebounceSec;
+                if (canDrag && (ImGui::IsItemHovered() || ImGui::IsItemActive())) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    if (io.KeyCtrl && io.MouseWheel != 0.0f)
+                        commitDim(f.dimValue + step * (double)io.MouseWheel, true);
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    pmTooltip(exprBound ? "Unbind the equation to drag this value." :
+                                          "Drag left or right to adjust. Ctrl + wheel steps the value.");
+                ImGui::EndDisabled();
+
+                ImGui::SameLine(0, gap);
+                const bool unresolved = exprBound && !f.dimValueKnown;
+                ImGui::BeginDisabled(unresolved);
+                if (ImGui::Button("=##dim_txt", ImVec2(button, 0)) && enabled && !f.def->comingSoon) {
+                    if (exprBound && f.dimError.empty() && !f.dimTextDirty)
+                        commitDim(f.dimValue, true);
+                    else
+                        f.dimFocusRequested = true;
+                }
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    if (unresolved) pmTooltip("Preview the equation before unbinding its resolved value.");
+                    else if (exprBound) pmTooltip("Unbind the equation and keep the current value.");
+                    else pmTooltip("Enter a value or equation (%s).", examples);
                 }
                 // expr resolved-value + tooltip
                 if (enabled && !f.dimExpr.empty()) {
@@ -3260,6 +3180,11 @@ void PropertyManager::drawBody(AppState& st) {
                     f.picks.clear(); f.wellDangling = false;
                     dirty_ = true; lastEditTime_ = ImGui::GetTime();
                 }
+                if (f.wellActive && f.def->selKinds.plane && f.def->selKinds.face) {
+                    ui::kit::checkbox("##faces_only", "Pick model faces only", &facesOnly_,
+                        "Hide reference planes while picking. Your visibility settings are kept.",
+                        true, nullptr, ImGui::GetContentRegionAvail().x);
+                }
                 if (blendEdges) drawEdgeList(f);
                 break;
             }
@@ -3286,6 +3211,8 @@ void PropertyManager::drawBody(AppState& st) {
                     if (!enabled) return;
                     f.comboIndex = n; dirty_ = true; lastEditTime_ = ImGui::GetTime();
                     f.comboUnsupported.clear();
+                    if (std::strcmp(form_->type, "thread") == 0 && std::strcmp(f.def->key, "style") == 0)
+                        threadStyleExplicit_ = true;
                     if (legacyFillet_ && std::strcmp(f.def->key, "type") == 0)
                         legacyFillet_ = legacyFilletModeKnown_ = false;
                     // SolidWorks: choosing an end/start condition that reveals a
@@ -3363,8 +3290,31 @@ void PropertyManager::drawBody(AppState& st) {
                 }
                 if (!f.comboUnsupported.empty()) {
                     pushTextColor(pal.statusErr);
-                    ImGui::TextUnformatted("Choose a supported option before applying.");
+                    ImGui::TextWrapped("Choose a supported option before applying.");
                     ImGui::PopStyleColor();
+                }
+                const auto type = std::string_view(form_->type);
+                if (type == "thread" && std::strcmp(f.def->key, "style") == 0) {
+                    for (const auto& face : fields_) {
+                        if (face.def->kind != PMFieldKind::SelectorWell || face.picks.empty() ||
+                            std::strcmp(face.def->key, "target_face")) continue;
+                        const char* suggested = pmThreadStyle(face.picks.front().selector);
+                        if (!suggested)
+                            ImGui::TextWrapped("Check the thread type. The face could not be classified.");
+                        else if (comboValueView(fields_, "style") != suggested) {
+                            pushTextColor(pal.statusWarn);
+                            ImGui::TextWrapped("The selected face suggests an %s thread. Check the style.", suggested);
+                            ImGui::PopStyleColor();
+                        }
+                    }
+                } else if (type == "sm_hem" && std::strcmp(f.def->key, "type") == 0 &&
+                           comboValueView(fields_, "type") != "teardrop") {
+                    ImGui::TextWrapped("Open and Closed both use a 180-degree bend. At the same radius "
+                                       "they leave the same gap. A fully pressed hem is not modeled.");
+                } else if (type == "surf_thicken" && std::strcmp(f.def->key, "side") == 0 &&
+                           comboValueView(fields_, "side") == "both") {
+                    ImGui::TextWrapped("Half the thickness goes on each side. A side wall can have "
+                                       "two selectable faces where the halves meet.");
                 }
                 break;
             }
@@ -3478,13 +3428,33 @@ void PropertyManager::drawBody(AppState& st) {
                 const bool single = !f.def->selMulti;   // FeatWell1: holds exactly one feature id
                 std::string chip;
                 if (f.picks.empty()) chip = "(select a feature in the tree, then Add)";
-                else for (size_t k = 0; k < f.picks.size(); ++k) {
-                    if (k) chip += ", ";
-                    chip += f.picks[k].label;
+                // Mirror and pattern store stable IDs. Resolve the current name for every
+                // draw so an edit, rename or reopened document never displays a stale label.
+                bool missing = false;
+                for (const auto& pick : f.picks) {
+                    if (!chip.empty()) chip += ", ";
+                    const auto& tree = st.docMirror.tree();
+                    const auto features = tree.find("features");
+                    const nlohmann::json* found = nullptr;
+                    if (features != tree.end() && features->is_array() && pick.selector.is_string())
+                        for (const auto& feature : *features) {
+                            const auto id = feature.find("id");
+                            if (id != feature.end() && *id == pick.selector) { found = &feature; break; }
+                        }
+                    if (found) {
+                        auto name = found->value("name", std::string());
+                        if (name.empty()) name = found->value("type", std::string("Unnamed feature"));
+                        chip += name;
+                    } else {
+                        chip += "Missing feature";
+                        missing = true;
+                    }
                 }
                 ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextUnformatted(chip.c_str());
                 ImGui::PopTextWrapPos();
+                if (missing)
+                    ui::kit::inlineStatus("Clear the list and add the intended features from the tree.", ui::kit::Tone::Warn);
                 // Add the currently tree-selected feature to the list. A single-emit well
                 // (selMulti=false) replaces its one pick instead of appending.
                 if (ImGui::SmallButton("Add selected")) {
@@ -3494,16 +3464,8 @@ void PropertyManager::drawBody(AppState& st) {
                         for (const auto& p : f.picks)
                             if (p.selector.is_string() && p.selector.get<std::string>() == fid) dup = true;
                         if (!dup) {
-                            // Look up the feature's display name from the mirror tree.
-                            std::string nm = fid;
-                            const nlohmann::json& tree = st.docMirror.tree();
-                            if (tree.is_object() && tree.contains("features") && tree["features"].is_array())
-                                for (const auto& tf : tree["features"])
-                                    if (tf.is_object() && tf.value("id", std::string()) == fid) {
-                                        nm = tf.value("name", fid); break;
-                                    }
                             if (single) f.picks.clear();   // single well holds one id only
-                            PMSelEntry e; e.selector = fid; e.label = nm;
+                            PMSelEntry e; e.selector = fid; e.label = fid;
                             f.picks.push_back(std::move(e));
                             dirty_ = true; lastEditTime_ = ImGui::GetTime();
                         }
@@ -3558,6 +3520,11 @@ void PropertyManager::drawBody(AppState& st) {
         ImGui::Text(u8"! Preview error: %s", previewError_.c_str());
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
+        if (failedPreviewUnchanged() && !freshEditRequired_ && readyForPreview(form_, fields_, nullptr, &st.docMirror.refDatums()) &&
+            ui::kit::secondaryButton("Retry preview")) {
+            dirty_ = true;
+            lastEditTime_ = ImGui::GetTime() - kDebounceSec;
+        }
     } else if (!previewWarning_.empty()) {
         // A successful preview may have an authoritative adjustment or other warning.
         ImGui::Separator();
@@ -3574,7 +3541,7 @@ void PropertyManager::drawBody(AppState& st) {
     pushTextColorV(surf.textSecondary);
     const char* status;
     const char* selectionHint = nullptr;
-    const bool ready = readyForPreview(form_, fields_, &selectionHint);
+    const bool ready = readyForPreview(form_, fields_, &selectionHint, &st.docMirror.refDatums());
     if (selectionHint) status = selectionHint;
     else if (acceptPending_ && !previewInFlight_ && !ready)
         status = "Editing\xe2\x80\xa6 (live preview)";
@@ -3584,6 +3551,7 @@ void PropertyManager::drawBody(AppState& st) {
     else if (freshEditRequired_) status = "Make a fresh edit to update the preview";
     else if (dirty_ || !ready)
         status = "Editing\xe2\x80\xa6 (live preview)";
+    else if (!previewWarning_.empty()) status = "Preview has a warning. Review before accepting.";
     else if (firstPreviewDone_ && !targetId_.empty()) status = "Preview up to date";
     else status = "Set parameters to preview";
     ImGui::PushTextWrapPos(0.0f);
