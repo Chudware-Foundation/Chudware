@@ -272,6 +272,7 @@ struct Settings {
     // int, not ui::TesseractAnim, so core/ stays free of the UI header; the UI clamps it on
     // read via ui::tesseractAnimFromInt. Serialized "appearance.brand_anim" (omitted when 0).
     int brandAnim = 0;
+    int brandMotion = 0;  // appearance.brand_motion: follow system (0), still (1), animate (2)
 
     // User accent pair (Settings → Appearance). PRIMARY is the color a modelling operation's
     // RESULT is drawn in — including the geometry baked into the 3D ribbon icon tiles; SECONDARY
@@ -1609,12 +1610,6 @@ struct AppState {
                                                // prompt drafts bind to it (refreshed each frame
                                                // from convDocKey; NOT a session ownership key)
     int convCounter = 0;                       // monotonic id source (no Date/random needed)
-    std::vector<char> helpQuestion{std::vector<char>(2048, 0)};
-    std::string helpLastQuestion;
-    std::string helpAnswer;
-    std::string helpError;
-    std::string helpStatus;
-    bool helpBusy = false;
 
     // ---- current assembly (populated when a build/design returns multiple parts) ----
     std::vector<PartInfo> asmParts;
@@ -1741,7 +1736,7 @@ struct AppState {
     int  displayStyle  = 1;          // mirrors DisplayStyle enum; 0=Shaded 1=ShadedEdges(default) 2=HLR 3=HLV 4=Wire
     bool orthographic = true;        // live projection mode; mirrors Settings::orthographic (viewport/renderer apply each frame)
     // Appearance ribbon "Appearance..." button -> one-shot request the viewport's color/material
-    // picker for the whole model (body "b1"). Consumed (and cleared) by viewport_panel each frame.
+    // picker for the current body. Consumed by viewport_panel each frame.
     bool requestAppearanceEditor = false;
     bool showTriad        = true;    // orientation triad, bottom-left of viewport
     bool showGroundShadow = true;    // soft contact-shadow blob
@@ -1754,7 +1749,7 @@ struct AppState {
     bool showViewport = true;
     // C24: the right task pane (Design + Agent Activity tabs, SolidWorks-style). View > Task Pane.
     bool showTaskPane = true;
-    bool focusHelpTab = false;    // one-shot: focus the AI pane's Help tab
+    bool focusHelpTab = false;    // one-shot: open searchable local help
     bool focusSettingsTab = false; // one-shot: focus the AI pane's Settings tab
     // Consolidated AI panel (Design / Activity / Console as internal tabs). One dock window "AI".
     bool showAIPanel = true;

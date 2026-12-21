@@ -305,8 +305,9 @@ bool fieldPath(const char* id, const char* label, char* buf, std::size_t n, bool
 // Kit-styled checkbox (promoted InterwebzCheckbox): rounded box, eased accent fill, vector check;
 // the box AND the label are one hit target. Returns true when toggled. Inline use (DOF X/Y/Z):
 //   kit::checkbox("fx", "X", &fx); ImGui::SameLine(); kit::checkbox("fy", "Y", &fy);
+// A positive maxWidth wraps long captions within the row, leaving any trailing controls free.
 bool checkbox(const char* id, const char* label, bool* v, const char* tip = nullptr,
-              bool enabled = true, const char* disabledReason = nullptr);
+              bool enabled = true, const char* disabledReason = nullptr, float maxWidth = 0.0f);
 // Form row form: the checkbox spans the row from its left edge ([x] Label), issue line below.
 //   kit::fieldCheckbox("voids", "No enclosed voids", &noVoids, kit::FieldOpts().withTip("..."));
 bool fieldCheckbox(const char* id, const char* label, bool* v, const FieldOpts& o = FieldOpts());

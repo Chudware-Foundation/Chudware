@@ -928,7 +928,7 @@ void settingsRouteTick(AppState& st) {
         "##set_skill_list", "##set_trig_list", "##bench_artifact",
         "##ai_tools_global", "##ai_dev_preview",
         "##ai_harness_session", "##ai_harness_org", "##ai_vision_routing", "##ai_compaction",
-        "##ai_memory", "##ai_memory", "##tab_coding", "##ai_subagent_limits", "##ai_maintenance",
+        "##ai_memory", "##ai_memory", "##tab_coding", "##ai_subagent_limits", "##gen_system",
         "##tab_developer", "##tab_providers"};
     static_assert(sizeof(queries) == sizeof(windows), "one expected window per search query");
     switch (p.step) {

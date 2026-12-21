@@ -148,6 +148,9 @@ void UxQualityFrame::properties() {
                      st.docMirror.docId() == s.part,
                      {{"error", pm()->previewError()}, {"tree", st.docMirror.tree()},
                       {"status", st.docMirror.featureStatus()}})) return;
+        if (!uxCheck("failed_preview_cannot_label_or_commit",
+                     pm()->failedPreviewUnchanged() && pm()->calloutItems(st).empty(),
+                     {{"error", pm()->previewError()}})) return;
         shoot("atomic_cancel_rejected"); uxNext(3204); return;
     case 3204:
         if (uxTypeDim("box", "length", "12mm", false)) uxNext(3205, 0);

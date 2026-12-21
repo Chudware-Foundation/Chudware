@@ -24,12 +24,12 @@
 #include <nlohmann/json.hpp>
 
 #include "imgui.h"
+#include "../vec_math.h"
 #include "sketch_model_snap.h"
 #include "sketch_relations_panel.h"
 
 struct AppState;
 class Renderer;
-struct Vec3;   // ../math.h — only used by-reference in signatures here (full def in the .cpp)
 namespace core { struct OpsResponse; }
 
 namespace ui {
@@ -239,10 +239,9 @@ public:
     bool drawDatumSelect(AppState& st, ImGuiIO& io, const ImVec2& imgMin, const ImVec2& imgMax,
                          int vw, int vh, bool imgHovered);
 
-    // World-space centre of the active sketch's geometry (bbox centre of its entities, or the sketch
-    // plane origin when empty), for the orbit-centre override so the view orbits/frames around the
-    // sketch (not the body bbox / origin). Returns false when not editing a sketch.
+    // The pivot belongs to this edit session. Only entry and an explicit Fit may move it.
     bool sketchOrbitCenter(Vec3& world) const;
+    void fitView(AppState& st);
 
     // True while a sketch entity/handle/group/dimension LMB drag is armed or live. The viewport
     // uses this to (a) freeze the sketch-bbox orbit-centre override for the drag's duration (the
@@ -591,7 +590,7 @@ private:
     std::unordered_map<std::string, size_t> entIndex_;
     size_t entitiesRevision_ = 0;
     nlohmann::json entitiesSnapshot_;
-    ImVec2 orbitCenterUV_{0, 0};
+    Vec3 orbitCenter_;
     mutable std::vector<ImVec2> boundaryScratch_, projectedScratch_;
     bool regionsDirty_ = true;
     std::vector<SketchConstraint> cons_;   // C37-D: every constraint (drives dim annotations)

@@ -311,15 +311,26 @@ int main() {
     add("busy CAM refuses job replacement", "cam_new_job", cam, true, false);
     add("busy CAM refuses setup mutation", "cam_add_setup", cam, true, false);
 
+    CommandContext appearance = part;
+    add("ambiguous body cannot recolor", "appr_mat_brass", appearance, true, false);
+    add("ambiguous body cannot clear", "appr_clear", appearance, true, false);
+    appearance.appearanceBodyId = 5;
+    add("selected body takes brass", "appr_mat_brass", appearance, true, true);
+    add("selected body opens editor", "appr_color", appearance, true, true);
+
     CommandContext sheet = part;
     add("base flange still opens its picker", "sm_base_flange", sheet, true, true);
     add("flatten requires sheet metal", "sm_flat_pattern", sheet, true, false);
     sheet.sheetMetalHasBase = true;
     add("flatten requires a bend", "sm_flat_pattern", sheet, true, false);
     sheet.sheetMetalHasBends = true;
+    sheet.modelRebuilding = true;
+    add("flatten waits for a pending rebuild", "sm_flat_pattern", sheet, true, false);
+    sheet.modelRebuilding = false;
     add("bent sheet can flatten", "sm_flat_pattern", sheet, true, true);
     add("flat export needs a compiled flat", "sm_export_flat_dxf", sheet, true, false);
     sheet.sheetMetalHasValidFlat = true;
+    add("flatten does not stack flat patterns", "sm_flat_pattern", sheet, true, false);
     add("compiled flat can be exported", "sm_export_flat_dxf", sheet, true, true);
     drawing.sheetMetalHasBase = drawing.sheetMetalHasBends = drawing.sheetMetalHasValidFlat = true;
     add("background sheet metal cannot flatten", "sm_flat_pattern", drawing, true, false);

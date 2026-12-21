@@ -1,4 +1,5 @@
 #include "anim.h"
+#include "../platform/motion.h"
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -33,6 +34,7 @@ Clock::time_point g_lastInput = Clock::now();
 double g_brandTime = 0.0;
 int g_brandFrame = -1;
 bool g_brandTurned = false;
+bool g_brandStill = false;
 
 std::mutex g_wakeMutex;
 bool g_wakeEnabled = false;
@@ -114,7 +116,20 @@ void requestFramesAt(float hz) {
 
 void noteInput() { g_lastInput = Clock::now(); }
 
+void setBrandMotion(int preference) {
+    static Clock::time_point nextCheck{};
+    static bool systemStill = false;
+    if (preference == 0 && Clock::now() >= nextCheck) {
+        systemStill = platform::prefersReducedMotion();
+        nextCheck = Clock::now() + std::chrono::seconds(1);
+    }
+    g_brandStill = preference == 1 || (preference == 0 && systemStill);
+}
+
+bool brandStill() { return g_brandStill; }
+
 double brandTime(bool working) {
+    if (g_brandStill) return 0.0;
     // Marks are drawn in any order, so this frame advances by what the last one asked for.
     const int frame = ImGui::GetFrameCount();
     if (frame != g_brandFrame) {

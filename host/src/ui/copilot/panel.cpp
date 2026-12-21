@@ -28,6 +28,7 @@
 #include "ui/ai/agent_dag.h"      // one terminal-state source for every sub-agent surface
 #include "image_lightbox.h"
 #include "ui/omp_session_actions.h"  // OMP session recovery
+#include "ui/web_capabilities.h"
 #include "ui/settings_modal.h"      // SettingsRoute deep links (Settings window opens on AI)
 #include "ui/workspace_home.h"      // empty-workspace home: wider chat column
 #include "ui/copilot/inline_image_refs.h"  // stripInlineImageMarkers — Sessions titles
@@ -248,7 +249,7 @@ static void drawCopilotHeader(AppState& st, bool busy, bool drawer) {
     }
 #ifdef __EMSCRIPTEN__
     // The browser build renders on demand (see title_bar.cpp): turn only while running.
-    if (running) ui::anim::requestFramesAt(30);
+    if (running && !ui::anim::brandStill()) ui::anim::requestFramesAt(30);
     const double markTime = running ? ImGui::GetTime() : 0.0;
 #else
     const double markTime = ui::anim::brandTime(running || st.anyRunActive());
@@ -2714,6 +2715,102 @@ static void drawArtifactsPanel(AppState& st, bool busy) {
 }
 
 
+
+// File > AI Help always opens the same local reference. Chat is an explicit
+// action so opening Help never changes a conversation, draft or provider.
+void drawCopilotHelp(AppState& st) {
+    constexpr const char* title = "Chudware help##quick_reference";
+    static char query[128] = {};
+    if (st.focusHelpTab) {
+        query[0] = '\0';
+        st.focusHelpTab = false;
+        ImGui::OpenPopup(title);
+    }
+    if (!ImGui::IsPopupOpen(title)) return;
+    const auto* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(ui::metrics::px(600.0f), vp->WorkSize.x * 0.94f),
+                                    std::min(ui::metrics::px(540.0f), vp->WorkSize.y * 0.90f)));
+    bool open = true;
+    if (!ImGui::BeginPopupModal(title, &open, ImGuiWindowFlags_NoResize)) return;
+
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(-1.0f);
+    const bool edited = ImGui::InputTextWithHint("##help_search", "Search help for sketches, dimensions, drawings...",
+                             query, sizeof(query));
+    const auto key = artiLower(query);
+    const bool drawing = st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size() &&
+        st.docTabs[st.activeTab].kind == AppState::DocTab::TabKind::Drawing;
+    struct Topic { const char* title; const char* text; };
+    static constexpr Topic topics[] = {
+        {"Make your first part",
+         "Choose New Sketch and select the Top plane. Draw a closed rectangle, then choose Finish Sketch. "
+         "Select the sketch, choose Extrude, enter a depth and accept the preview. "
+         "The online tutorial walks through each step."},
+        {"Place a drawing dimension",
+         "Choose Annotation > Smart Dimension. Pick two different vertices in the same view. "
+         "Move the pointer to clear space on the sheet and click once to place the text. Esc ends the tool."},
+        {"Set an exact size",
+         "Click a number to type a value such as 25 mm or 1 in. Press Enter to apply the value. "
+         "Drag the handle beside the number for a quick adjustment."},
+        {"Find a sketch or a body",
+         "Use Fit in the viewport toolbar to bring the model back into view. While editing a sketch, "
+         "Fit includes the supporting body. Use the feature tree to show a hidden feature."},
+        {"Fix a failed preview",
+         "Check the highlighted fields and selections. The model may show the last valid result. "
+         "Correct the input, then check the updated preview before accepting."},
+        {"Change a body color",
+         "Pick a face on the body, then choose Appearance. A ribbon material applies immediately. "
+         "In the editor, select a swatch or finish and use Apply to save it or Cancel to discard it."},
+        {"Connect a chat provider",
+         "Open Provider settings to connect an account, then choose a model in Chat. "
+         "Offline mode limits chat to local providers. These help topics work without a connection."}
+    };
+    const float footer = ImGui::GetFrameHeightWithSpacing() * 3.0f;
+    ImGui::BeginChild("##help_topics", ImVec2(0, -footer));
+    if (ImGui::IsWindowAppearing() || edited) ImGui::SetScrollY(0.0f);
+    bool found = false;
+    for (int i = 0; i < IM_ARRAYSIZE(topics); ++i) {
+        const auto& t = topics[drawing && i < 2 ? 1 - i : i];
+        if (!key.empty() && artiLower(std::string(t.title) + " " + t.text).find(key) == std::string::npos)
+            continue;
+        if (found) ui::kit::rule();
+        ImGui::TextUnformatted(t.title);
+        ui::kit::dimText(t.text);
+        if (&t == &topics[0] && ui::kit::secondaryButton("Open first part tutorial") &&
+            !ui::openExternalHttpUrl("https://chudware.com/docs/first-part/"))
+            st.toast(ui::ToastLevel::Warn, "Open chudware.com/docs/first-part/ in a browser.");
+        found = true;
+    }
+    if (!found) ImGui::TextWrapped("No matches. Try a shorter phrase or clear the search.");
+    ImGui::EndChild();
+
+    if (st.settings.offlineMode) ui::kit::dimText("Offline mode is on. Chat requires a local model.");
+    else if (!st.workerStarted) ui::kit::dimText("Chat is waiting for the local runtime. You can still search help.");
+    else if (st.settings.ompProvider.empty())
+        ui::kit::dimText("No chat provider selected. Choose one in Provider settings.");
+    else ui::kit::dimText("Ask AI opens a new chat. Your current conversation stays in Sessions.");
+    if (ui::kit::primaryButton("Ask AI", st.workerStarted, "Wait for the runtime to start.")) {
+        syncChatToDoc(st);
+        cpStartNewChat(st);
+        cpSetTab(st, CpTab::Chat);
+        st.showAIPanel = st.settings.panelAI = true;
+        s_cpCollapsed = st.settings.copilotCollapsed = false;
+        s_drawerOpen = true;
+        st.aiInteraction = (int)CopilotMode::Ask;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ui::kit::secondaryButton("Provider settings")) {
+        st.openSettings = true;
+        st.openSettingsTab = SettingsProviders;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ui::kit::secondaryButton("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
 
 void drawAIPanel(AppState& st, bool busy, bool canRun) {
     if (!st.showAIPanel) { s_drawerOpen = false; return; }

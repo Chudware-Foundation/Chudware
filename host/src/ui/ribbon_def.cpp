@@ -441,7 +441,7 @@ static const RibbonCmd kCmds[] = {
 
     // =========================================================================
     // Tab: Appearance — per-body color, RealView material + display style.
-    // Material presets apply a set_appearance op to the model (body "b1"); "Appearance"
+    // Material presets apply to the selected body. "Appearance"
     // opens the full color/material picker; Display sets st.displayStyle. All handled in
     // app.cpp's dispatcher. Material buttons use dedicated color_picker / appr_* icons; the
     // ribbon.cpp swatch overlay draws each preset's actual RGB. Display reuses the display_* glyphs.
@@ -1159,6 +1159,10 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
                       !c.activeDocId.empty();
     const bool assembly = c.activeDocKind == CommandDocKind::Assembly && c.activeMechanicalReady &&
                           !c.activeDocId.empty();
+    if (id.substr(0, 5) == "appr_") {
+        if (!part) return disabled("Open a part to change a body appearance.");
+        if (!c.appearanceBodyId) return disabled("Select a face or edge on a single body first.");
+    }
     if (id == "eval_model_history" && !part)
         return disabled("Open a part to inspect its model history.");
     if (id == "sketch_new" || id == "sketch3d_new") {
@@ -1311,6 +1315,10 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
         !(id == "cam_op_face" && c.camHasCachedExtract))
         return disabled("Open the CAM source part first.");
 
+    if (id == "sm_flat_pattern" && part && c.modelRebuilding)
+        return disabled("Wait for the current rebuild to finish.");
+    if (id == "sm_flat_pattern" && part && c.sheetMetalHasValidFlat)
+        return disabled("Sheet is already flat. Suppress the flat pattern to fold it again.");
     if (id == "sm_flat_pattern" &&
         (!part || (!c.sheetMetalHasBase && !c.sheetMetalBaseStatusUnknown) ||
          (!c.sheetMetalHasBends && !c.sheetMetalBendStatusUnknown)))

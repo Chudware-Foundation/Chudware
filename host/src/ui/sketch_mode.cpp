@@ -830,9 +830,8 @@ static void parseEntities(const nlohmann::json& res, std::vector<SketchEntity>& 
     }
 }
 
-// A sketch is redrawn far more often than it changes. Keep the bounds in
-// sketch coordinates and apply the current plane frame when the view asks.
-static ImVec2 sketchCenterUV(const std::vector<SketchEntity>& entities) {
+// Measure the sketch only on entry and explicit Fit, never on a solve or a drag.
+static ImVec2 sketchCenterUV(const std::vector<SketchEntity>& entities, float& radius) {
     constexpr float D2R = 3.14159265f / 180.0f;
     float u0 = 1e30f, v0 = 1e30f, u1 = -1e30f, v1 = -1e30f;
     auto include = [&](float u, float v, float margin = 0.0f) {
@@ -868,6 +867,7 @@ static ImVec2 sketchCenterUV(const std::vector<SketchEntity>& entities) {
             for (const auto& p : e.pts) include(p.x, p.y);
         }
     }
+    radius = u0 <= u1 ? 0.5f * std::hypot(u1 - u0, v1 - v0) : 0.0f;
     return u0 <= u1 ? ImVec2((u0 + u1) * 0.5f, (v0 + v1) * 0.5f) : ImVec2(0, 0);
 }
 
@@ -900,7 +900,6 @@ void SketchMode::applyEnterResult(const nlohmann::json& res) {
     const auto& geometry = res.contains("entities") ? res["entities"] : nlohmann::json();
     if (geometry != entitiesSnapshot_) {
         entitiesSnapshot_ = geometry;
-        orbitCenterUV_ = sketchCenterUV(ents_);
         ++entitiesRevision_;
         regionsDirty_ = true;
     }
@@ -2298,10 +2297,7 @@ bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
         prevPan_[0] = st.pan[0]; prevPan_[1] = st.pan[1]; prevPan_[2] = st.pan[2];
         havePrevCam_ = true;
     }
-    // Recentre on the sketch: zero the pan so the orbit-centre override (the sketch geometry centre,
-    // set each frame by the viewport) sits at screen centre — the sketch, not the origin, is framed.
-    // prevPan_ is restored on exit, so the 3D view returns to where it was.
-    if (!refresh) st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
+    if (!refresh) fitView(st);
     // Lock the camera looking down the plane normal (frame_ column 2 = z_dir in world).
     float nz0 = frame_[2], nz1 = frame_[6], nz2 = frame_[10];
     // The renderer's orbit convention (viewport_panel/renderer drawCurrent) is
@@ -2315,7 +2311,7 @@ bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     // relative to the Top view. Use the same yaw as the Top/Bottom presets.
     camYaw_ = std::hypot(nz0, nz1) < 1e-7f ? 0.0f : std::atan2(nz0, -nz1) * 57.2957795f;
     if (std::fabs(camPitch_) > 88.9f) camPitch_ = camPitch_ > 0 ? 89.0f : -89.0f;
-    st.yaw = camYaw_; st.pitch = camPitch_;
+    if (!refresh) { st.yaw = camYaw_; st.pitch = camPitch_; }
     if (refresh) {
         // Refresh the solver and overlay without moving the session's Cancel
         // or Esc baseline. A revision we did not author still blocks a revert.
@@ -6832,6 +6828,7 @@ bool SketchMode::drawPlanePicker(AppState& st, ImGuiIO& io, const ImVec2& imgMin
     // FeatureManager selection (mirrors the plane chip), so it highlights and a later New Sketch
     // starts on it. Select mode only runs when at least one origin plane is actually visible.
     const bool wellMode = pm && pm->active() && pm->activeWellWantsPlane();
+    if (wellMode && pm->pickingPlaneFaceOnly()) return false;
     if (!wellMode && !(st.planeVisEff[0] || st.planeVisEff[1] || st.planeVisEff[2]))
         return false;
 
@@ -7421,13 +7418,35 @@ bool SketchMode::entityDragActive() const {
 
 bool SketchMode::sketchOrbitCenter(Vec3& world) const {
     if (!active_) return false;
-    const float cu = orbitCenterUV_.x, cv = orbitCenterUV_.y;
-    // Lift (cu,cv,0) to world via frame_ (row-major, sketch(u,v,0)->world) — same pattern as buildBasis.
-    const float* fr = frame_;
-    world.x = fr[0] * cu + fr[1] * cv + fr[3];
-    world.y = fr[4] * cu + fr[5] * cv + fr[7];
-    world.z = fr[8] * cu + fr[9] * cv + fr[11];
+    world = orbitCenter_;
     return true;
+}
+
+void SketchMode::fitView(AppState& st) {
+    float radius = 0.0f;
+    const ImVec2 uv = sketchCenterUV(ents_, radius);
+    orbitCenter_ = {frame_[0] * uv.x + frame_[1] * uv.y + frame_[3],
+                    frame_[4] * uv.x + frame_[5] * uv.y + frame_[7],
+                    frame_[8] * uv.x + frame_[9] * uv.y + frame_[11]};
+    if (st.renderer && st.hasDocMesh && st.renderer->bodyCount() > 0) {
+        // Enclose both the support body and any sketch geometry extending past it.
+        // An empty face sketch has no bounds of its own, even on an offset plane.
+        const Vec3 body = st.renderer->modelCenter();
+        const float bodyRadius = st.renderer->modelRadius();
+        const Vec3 delta = orbitCenter_ - body;
+        const float d = length(delta);
+        if (ents_.empty() || d + radius <= bodyRadius) {
+            orbitCenter_ = body;
+            radius = bodyRadius;
+        } else if (d + bodyRadius > radius && d > 1e-6f) {
+            radius = (d + bodyRadius + radius) * 0.5f;
+            orbitCenter_ = body + delta * ((radius - bodyRadius) / d);
+        }
+    }
+    st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
+    st.zoom = st.renderer && radius > 1e-6f
+        ? std::clamp(st.renderer->effectiveSceneRadius() / radius, 0.1f, st.renderer->maxSceneZoom())
+        : 1.0f;
 }
 
 // ---------------------------------------------------------------------------

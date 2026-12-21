@@ -26,6 +26,7 @@
 #include "ui/sketch3d_mode.h"            // 3D free-space sketcher
 #include "ui/sketch_mode.h"              // C18 sketch mode
 
+#include <algorithm>
 #include <cstdint>
 #include <unordered_map>
 
@@ -163,6 +164,32 @@ ui::CommandDocKind ui::activeMechanicalDocumentKind(const AppState& st) {
     return tab.kind == TabKind::Assembly ? CommandDocKind::Assembly : CommandDocKind::Part;
 }
 
+// Match the body keys used by viewport picks and set_appearance. An explicit
+// face/edge selection is more specific than the highlighted feature in the tree.
+unsigned ui::appearanceBodyId(const AppState& st) {
+    if (st.docBodyIds.empty() || activeMechanicalDocumentKind(st) != CommandDocKind::Part) return 0;
+    unsigned target = 0;
+    auto collect = [&](unsigned id) {
+        if (!id || (target && target != id)) return false;
+        target = id;
+        return true;
+    };
+    if (!st.selection.empty()) {
+        for (const auto& selected : st.selection.items())
+            if (!selected.hit.valid() || !collect(selected.hit.body_id)) return 0;
+    } else if (!st.selectedFeatureId.empty()) {
+        const auto& owners = st.docMirror.ownerMap();
+        const auto found = owners.find(st.selectedFeatureId);
+        if (found != owners.end()) {
+            for (auto id : found->second.bodies) if (!collect(id)) return 0;
+            for (const auto& face : found->second.faces) if (!collect(face.first)) return 0;
+        }
+    }
+    if (!target && st.docBodyIds.size() == 1) target = st.docBodyIds.front();
+    return std::find(st.docBodyIds.begin(), st.docBodyIds.end(), target) != st.docBodyIds.end()
+               ? target : 0;
+}
+
 ui::CommandContext ui::commandContext(const AppState& st) {
     CommandContext c;
     c.workspace = static_cast<int>(st.activeWorkspace);
@@ -227,9 +254,11 @@ ui::CommandContext ui::commandContext(const AppState& st) {
             // partially hydrated mirror has not established whether its content is solid.
             c.modelSolidKnown = facts.treeKnown && !facts.solidContent && st.docBodyIds.empty();
         }
+        c.appearanceBodyId = appearanceBodyId(st);
         c.sheetMetalHasBase = facts.base;
         c.sheetMetalHasBends = facts.bend;
         c.sheetMetalHasValidFlat = facts.flat;
+        c.modelRebuilding = st.rebuildsInFlight > 0;
         c.sheetMetalBaseStatusUnknown = facts.baseUnknown;
         c.sheetMetalBendStatusUnknown = facts.bendUnknown;
         c.sheetMetalFlatStatusUnknown = facts.flatUnknown;

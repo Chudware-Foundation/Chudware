@@ -13,6 +13,9 @@
 #include <nlohmann/json.hpp>
 
 #include "imgui.h"
+#ifdef IMGUI_ENABLE_TEST_ENGINE
+#include "imgui_internal.h"
+#endif
 #include "widgets/kit.h"
 
 #include "../bootstrap.h"
@@ -211,7 +214,7 @@ std::string materialDisplayName(const std::string &key) {
 
 bool appearanceColorPicker(const char *popupId, float outColor[3],
                            float *outMetallic, float *outRoughness,
-                           const char *disabledReason) {
+                           const char *disabledReason, const char *targetLabel) {
   // C38 (A1): per-popup-id seed state. Three callers share this function with
   // distinct popup ids; a single shared s_pick/s_seeded corrupted the seed when
   // two pickers were armed the same frame (the second BeginPopup would reuse
@@ -240,13 +243,15 @@ bool appearanceColorPicker(const char *popupId, float outColor[3],
       ps.seeded = true;
     }
     ImGui::TextUnformatted("Appearance");
+    if (targetLabel && *targetLabel) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", targetLabel);
+    }
     ImGui::Separator();
-    // C32-A: RealView material presets (above the color swatches). Click =
-    // apply color+material.
+    // Presets and custom colors edit the same working copy until Apply.
     ImGui::TextUnformatted("Material");
     // C32-A: each material preset shows its characteristic color as a swatch;
-    // clicking it applies that color plus the preset's metalness/roughness
-    // finish.
+    // choosing one seeds its color, metalness and roughness.
     const float sw = 22.0f * ui::uiScale;
     ImGui::BeginDisabled(!enabled);
     for (int i = 0; i < kMaterialsCount; ++i) {
@@ -258,15 +263,9 @@ bool appearanceColorPicker(const char *popupId, float outColor[3],
                              ImGuiColorEditFlags_NoTooltip |
                                  ImGuiColorEditFlags_NoDragDrop,
                              ImVec2(sw, sw))) {
-        outColor[0] = kMaterials[i].rgb[0];
-        outColor[1] = kMaterials[i].rgb[1];
-        outColor[2] = kMaterials[i].rgb[2];
-        if (outMetallic)
-          *outMetallic = kMaterials[i].metallic;
-        if (outRoughness)
-          *outRoughness = kMaterials[i].roughness;
-        committed = true;
-        ImGui::CloseCurrentPopup();
+        for (int c = 0; c < 3; ++c) s_pick[c] = kMaterials[i].rgb[c];
+        ps.metal = kMaterials[i].metallic;
+        ps.rough = kMaterials[i].roughness;
       }
       if (!enabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", disabledReason);
@@ -275,8 +274,7 @@ bool appearanceColorPicker(const char *popupId, float outColor[3],
     }
     ImGui::EndDisabled();
     ImGui::Separator();
-    // Preset swatches (greys, primaries, plus common engineering colors). Click
-    // = apply immediately. Sixteen entries rendered in two rows of eight.
+    // These swatches change the working color until Apply.
     static const float kPresets[16][3] = {
         {0.71f, 0.76f, 0.82f}, // default grey-blue
         {0.50f, 0.50f, 0.52f}, // mid grey
@@ -300,16 +298,18 @@ bool appearanceColorPicker(const char *popupId, float outColor[3],
       if (i && i != 8)
         ImGui::SameLine(0, 4.0f * ui::uiScale);
       ImVec4 c(kPresets[i][0], kPresets[i][1], kPresets[i][2], 1.0f);
-      if (ImGui::ColorButton(("##aprs" + std::to_string(i)).c_str(), c,
+      const std::string id = "##aprs" + std::to_string(i);
+      if (ImGui::ColorButton(id.c_str(), c,
                              ImGuiColorEditFlags_NoTooltip |
                                  ImGuiColorEditFlags_NoDragDrop,
                              ImVec2(sw, sw))) {
-        outColor[0] = kPresets[i][0];
-        outColor[1] = kPresets[i][1];
-        outColor[2] = kPresets[i][2];
-        committed = true;
-        ImGui::CloseCurrentPopup();
+        for (int c = 0; c < 3; ++c) s_pick[c] = kPresets[i][c];
       }
+#ifdef IMGUI_ENABLE_TEST_ENGINE
+      // ColorButton registers a hit rectangle without a label in Dear ImGui.
+      ImGuiContext &g = *ImGui::GetCurrentContext();
+      IMGUI_TEST_ENGINE_ITEM_INFO(ImGui::GetItemID(), id.c_str(), g.LastItemData.StatusFlags);
+#endif
       if (!enabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", disabledReason);
     }

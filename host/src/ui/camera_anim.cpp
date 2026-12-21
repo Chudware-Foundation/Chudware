@@ -1,5 +1,6 @@
 // Chudware camera animation (W2-D). See camera_anim.h.
 #include "camera_anim.h"
+#include "sketch_mode.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,12 @@ namespace ui {
 
 // ZoomFit keeps orientation; other presets keep zoom. All recenter the view.
 void applyViewPreset(AppState& st, ViewPreset preset) {
+    if (preset == ViewPreset::ZoomFit && st.sketchMode && st.sketchMode->active()) {
+        // The sketch plane lock cancels camera tweens. Apply Fit directly.
+        cancelCameraAnimation();
+        st.sketchMode->fitView(st);
+        return;
+    }
     static const float kZeroPan[3] = {0, 0, 0};
     switch (preset) {
         case ViewPreset::Front:     requestCameraAnimation(st,   0.0f,   0.0f, -1.0f, kZeroPan); break;

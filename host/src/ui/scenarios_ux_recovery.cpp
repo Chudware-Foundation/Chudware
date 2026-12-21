@@ -230,13 +230,16 @@ void UxQualityFrame::featureRecovery() {
         if (st.rpc.busy() || st.rebuildsInFlight) return;
         nlohmann::json feedback = nlohmann::json::array();
         const std::string reason = s.baseline.value("rejection", std::string());
+        const auto expected = st.docMirror.tree().value("name", "") +
+                              " — Cannot flatten: the active body is not sheet metal";
         bool found = false;
         {
             std::lock_guard<std::mutex> lock(st.toastsMtx);
-            for (const auto& toast : st.toasts)
-                if (!reason.empty() && toast.msg.find(reason) != std::string::npos) {
-                    feedback.push_back(toast.msg); found = true;
-                }
+            for (const auto& toast : st.toasts) {
+                feedback.push_back(toast.msg);
+                if (toast.level == ui::ToastLevel::Warn && toast.msg == expected)
+                    found = true;
+            }
         }
         const auto mass = uxMass(st);
         if (!uxCheck("flatten_rejection_visible_without_mutation",
@@ -250,7 +253,137 @@ void UxQualityFrame::featureRecovery() {
         shoot("flatten_rejection_feedback"); uxNext(4504); return;
     }
     case 4504:
-        uxRegressionDone("flatten_rejection", 4600); return;
+        if (!uxSheetFixture(st, SheetFixture::LinkedBend)) return;
+        st.ribbonTab = AppState::RT_SheetMetal;
+        uxNext(4505, 8); return;
+    case 4505:
+        if (uxClickItem("sm_flat_pattern", "##RibbonBar",
+                        [&]() { return uxRibbonItem("sm_flat_pattern"); }))
+            uxNext(4506, 4);
+        return;
+    case 4506: {
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        const auto& tree = st.docMirror.tree();
+        if (!uxCheck("flatten_creates_one_pattern",
+                     st.docMirror.revision() == s.baseline["revision"].get<int>() + 1 &&
+                     tree.at("features").size() == s.baseline["tree"]["features"].size() + 1 &&
+                     tree.at("features").back().value("type", "") == "sm_flat_pattern",
+                     {{"tree", tree}})) return;
+        if (!uxContext(st, "flat_sheet", {{"sm_flat_pattern", false}, {"sm_export_flat_dxf", true}}))
+            return;
+        s.baseline["flat"] = tree;
+        s.baseline["flat_revision"] = st.docMirror.revision();
+        uxNext(4507, 0); return;
+    }
+    case 4507:
+        if (uxClickItem("sm_flat_pattern", "##RibbonBar",
+                        [&]() { return uxRibbonItem("sm_flat_pattern"); }))
+            uxNext(4508, 4);
+        return;
+    case 4508:
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        if (!uxCheck("flatten_second_click_unchanged",
+                     st.docMirror.revision() == s.baseline["flat_revision"] &&
+                     st.docMirror.tree() == s.baseline["flat"], {{"tree", st.docMirror.tree()}})) return;
+        shoot("flatten_already_flat");
+        uxNext(4509, 1); return;
+    case 4509:
+        if (uxRightClickFeatureRow("Flat-Pattern")) uxNext(4510, 0);
+        return;
+    case 4510:
+        if (uxClick("Suppress")) uxNext(4511, 5);
+        return;
+    case 4511:
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        if (!uxContext(st, "folded_sheet", {{"sm_flat_pattern", true}, {"sm_export_flat_dxf", false}}))
+            return;
+        uxNext(4512, 0); return;
+    case 4512:
+        if (uxRightClickFeatureRow("Flat-Pattern [S]")) uxNext(4513, 0);
+        return;
+    case 4513:
+        if (uxClick("Unsuppress")) uxNext(4514, 5);
+        return;
+    case 4514:
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        if (!uxContext(st, "unfolded_sheet", {{"sm_flat_pattern", false}, {"sm_export_flat_dxf", true}}))
+            return;
+        if (!uxCheck("flatten_restored_one_pattern", st.docMirror.tree() == s.baseline["flat"],
+                     {{"tree", st.docMirror.tree()}})) return;
+        uxRegressionDone("flatten_rejection", 4550); return;
+    case 4550:
+        if (!uxSheetFixture(st, SheetFixture::SeparateSphere)) return;
+        st.ribbonTab = AppState::RT_Appearance;
+        st.leftPaneTab = AppState::LP_FeatureManager;
+        st.selectedFeatureId.clear();
+        uxNext(4551, 8); return;
+    case 4551:
+        if (!uxContext(st, "ambiguous_appearance", {{"appr_color", false}, {"appr_mat_brass", false}}))
+            return;
+        uxNext(4552, 0); return;
+    case 4552:
+        if (uxClickFeatureRow("Separate sphere")) uxNext(4553, 3);
+        return;
+    case 4553:
+        if (!uxCheck("appearance_selected_second_body", st.docBodyIds.size() == 2 &&
+                     ui::appearanceBodyId(st) == 2,
+                     {{"bodies", st.docBodyIds}, {"selected", st.selectedFeatureId},
+                      {"target", ui::appearanceBodyId(st)}})) return;
+        if (!uxContext(st, "single_appearance", {{"appr_color", true}, {"appr_mat_brass", true}}))
+            return;
+        uxNext(4554, 0); return;
+    case 4554:
+        if (uxClickItem("appr_mat_brass", "##RibbonBar",
+                        [&]() { return uxRibbonItem("appr_mat_brass"); })) uxNext(4555, 5);
+        return;
+    case 4555: {
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        const auto& tree = st.docMirror.tree();
+        if (!uxCheck("appearance_preset_only_on_sphere",
+                     tree.contains("appearances") && tree["appearances"].size() == 1 &&
+                     tree["appearances"].contains("b2") &&
+                     st.docMirror.revision() == s.baseline["revision"].get<int>() + 1,
+                     {{"tree", tree}})) return;
+        s.baseline["brass"] = tree;
+        shoot("appearance_brass_sphere");
+        uxNext(4556, 2); return;
+    }
+    case 4556:
+    case 4560:
+        if (uxClickItem("appr_color", "##RibbonBar",
+                        [&]() { return uxRibbonItem("appr_color"); })) uxNext(s.step + 1, 4);
+        return;
+    case 4557:
+    case 4561:
+        if (uxClick("##aprs4")) uxNext(s.step + 1, 4);
+        return;
+    case 4558:
+        if (!uxCheck("swatch_pending", st.docMirror.tree() == s.baseline["brass"] &&
+                     st.docMirror.revision() == s.baseline["revision"].get<int>() + 1,
+                     {{"tree", st.docMirror.tree()}})) return;
+        if (uxClick("Cancel")) uxNext(4559, 4);
+        return;
+    case 4559:
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        if (!uxCheck("appearance_cancel_unchanged", st.docMirror.tree() == s.baseline["brass"] &&
+                     st.docMirror.revision() == s.baseline["revision"].get<int>() + 1,
+                     {{"tree", st.docMirror.tree()}})) return;
+        uxNext(4560, 1); return;
+    case 4562:
+        if (uxClick("Apply")) uxNext(4563, 6);
+        return;
+    case 4563: {
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        const auto& tree = st.docMirror.tree();
+        const auto a = tree.value("appearances", nlohmann::json::object());
+        if (!uxCheck("swatch_applied_only_on_sphere", a.size() == 1 && a.contains("b2") &&
+                     a["b2"].contains("color") && a["b2"]["color"].size() == 3 &&
+                     std::abs(a["b2"]["color"][0].get<double>() - 0.80) < 1e-5 &&
+                     std::abs(a["b2"]["color"][1].get<double>() - 0.15) < 1e-5 &&
+                     st.docMirror.revision() == s.baseline["revision"].get<int>() + 2,
+                     {{"tree", tree}})) return;
+        uxRegressionDone("appearance_body", 4600); return;
+    }
     case 4600: {
         st.shotWorkspacePin = -1;
         st.activeWorkspace = AppState::Workspace::Model;
