@@ -1456,8 +1456,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         {"dir":[x,y,z]} (scene to camera). Optional camera keys are distance in mm
         (0/null auto-fits), fov in degrees (default 30) and projection ("ortho" or "perspective").
 
-        component_colors=True distinguishes assembly instances in one exterior view.
-        Use the caption for component IDs. For counts use an annotated face-on view.
+        component_colors=True distinguishes assembly instances or separate solid bodies in
+        a multibody part (including STEP). The caption gives instance IDs for assemblies
+        and current body_id values for parts. For counts use an annotated face-on view.
         target or section alone chooses a single camera automatically.
         depth="color" or "gray" pairs one shaded view (default iso) with a
         visible-surface depth map in mm. Use a face-on view for steps and recesses.
@@ -1484,7 +1485,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         grid = isinstance(view, str) and view.strip().lower() == "grid"
         if component_colors and (grid or exploded or any(x is not None for x in
                 (target, emphasize, highlight, section, depth))):
-            raise ValueError("render_part: component_colors requires one assembled exterior "
+            raise ValueError("render_part: component_colors requires one exterior "
                              "view without target, highlight, section or depth.")
         if depth is not None:
             if grid:
@@ -1539,7 +1540,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             part_bb = cb.call("doc_bbox", {"doc_id": d}) or {}
             if not part_bb.get("size"):
                 if component_colors:
-                    raise ValueError("render_part: component colors require a 3D assembly.")
+                    raise ValueError("render_part: component colors require an assembly or multibody part.")
                 if sec is not None:
                     raise ValueError("render_part: section= cuts a 3D part, and this document "
                                      "has no solid to cut (it is a drawing or empty).")

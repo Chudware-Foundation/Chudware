@@ -880,7 +880,8 @@ WORKFLOW
   3. render_part()                          Start with a plain isometric view. For counting
                                             use view="top" or another face-on view. Add
                                             depth="color" for recesses. component_colors=True
-                                            maps assembly colors to component IDs. Use
+                                            shows instance IDs in assemblies and body IDs
+                                            in multibody parts such as STEP imports. Use
                                             section= for hidden geometry. target="f2" frames
                                             one close-up. view="grid" requests four planned
                                             views with face IDs and a coverage caption.
@@ -2532,9 +2533,12 @@ def cad_guide_text(topic: str = "") -> str:
             Choose one follow-up for the specific uncertainty.
             * render_part(view="top") adds visible edges for counting holes or checking a
               pattern. Choose front or right if it faces the feature more directly.
-            * render_part(component_colors=True) shades assembly instances and reports
-              visible IDs. Colors can repeat on large assemblies. Confirm identity with
-              describe_assembly. Use exploded=True separately to see the parts apart.
+            * render_part(component_colors=True) shades visible assembly instances or
+              separate solid bodies in a part. Colors repeat after 12. For assemblies
+              confirm IDs with describe_assembly. Use exploded=True separately.
+              For multibody STEP parts check the current body ID with
+              query_geometry(query={"of":"face","body_id":2}). Body IDs can change after
+              edits. A compound with only one body ID gets no invented subdivisions.
             * render_part(view="grid") plans four complementary angles with face IDs.
               Read the coverage caption for unseen faces. Combine with target or section
               for four views of that feature or cut.

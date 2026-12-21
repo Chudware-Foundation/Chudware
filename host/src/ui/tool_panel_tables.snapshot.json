@@ -2820,7 +2820,7 @@
    "timeout_s": 180
   },
   "render_part": {
-   "prompt_note": "Start with plain iso. Count with view='top', add depth='color' for steps. Use render_part(component_colors=true) for assembly IDs, section= for interiors, target= for a close-up or view='grid' for four angles. Verify dimensions."
+   "prompt_note": "Start with plain iso. Count with view='top', add depth='color' for steps. Use render_part(component_colors=true) for assembly or solid body IDs, section= for interiors, target= for a close-up or view='grid' for four angles. Verify dimensions."
   },
   "render_schematic_ascii": {
    "prompt_note": "Keep its grid+index output — that is the cell contract apply_ascii_edits(kind='schematic') resolves edits against."

@@ -56,7 +56,7 @@ CONVENTIONS = (
     'on every edit, so profiles close on their own. Use measure_between for dimensions '
     'and measure_part for mass and volume. Call render_part() for plain iso. '
     'Use view="grid" for four angles, view="top" with depth="color" for steps, '
-    'component_colors=True for assembly IDs, target= for details or section= for interiors. Use '
+    'component_colors=True for assembly or solid body IDs, target= for details or section= for interiors. Use '
     'render_sketch(sketch) for the profile and sketch_health for constraints. If images '
     'are unavailable use describe_part(), describe_sketch() or describe_scene().\n'
     'MODEL INTENT: edit original features, define critical dimensions and relations, and '

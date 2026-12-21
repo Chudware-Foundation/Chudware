@@ -373,10 +373,39 @@ def test_component_view_identifies_visible_instances_without_recoloring_source(b
         assert "flat faces are tinted" not in text
         assert before != Path(image.path).read_bytes() == (tmp_path / "components.png").read_bytes()
         assert Path(run(doc_id=doc)[0].path).read_bytes() == before
-        with pytest.raises(ValueError, match="one assembled exterior"):
+        with pytest.raises(ValueError, match="one exterior"):
             run(doc_id=doc, view="grid", component_colors=True)
         monkeypatch.setattr(cc, "_HLR_TRI_BUDGET", 0)
         with pytest.raises(ValueError, match="component colors unavailable.*budget"):
             run(doc_id=doc, component_colors=True)
     finally:
         cc.cb.call("doc_close", {"doc_id": doc})
+
+
+def test_component_colors_on_multibody_step_use_current_query_ids(block, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from services.mcp.server import mcp
+
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    cb = cc.cb
+    cb.call("doc_apply_ops", {"doc_id": block[0], "ops": [
+        cb.feat("transform", "Copy", {"translate": [100, 0, 0], "copy": True})]})
+    path = str(tmp_path / "pair.step")
+    cb.call("doc_export_step", {"doc_id": block[0], "path": path})
+    tools = mcp._tool_manager._tools
+    part = json.loads(tools["import_part"].fn(path=path, resolve_features=False))["doc_id"]
+    try:
+        run = tools["render_part"].fn
+        before = Path(run(doc_id=part)[0].path).read_bytes()
+        image, text = run(doc_id=part, component_colors=True, annotate=False)
+        assert "slate = body_id=1" in text and "amber = body_id=2" in text
+        assert "instances" not in text and "describe_assembly" not in text
+        assert Path(image.path).read_bytes() != before
+        assert Path(run(doc_id=part)[0].path).read_bytes() == before
+        second = json.loads(tools["query_geometry"].fn(
+            doc_id=part, query={"of": "face", "body_id": 2}))
+        assert len(second["matches"]) == 6
+        assert min(m["centroid"][0] for m in second["matches"]) > 0
+    finally:
+        cb.call("doc_close", {"doc_id": part})

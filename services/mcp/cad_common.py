@@ -6308,7 +6308,8 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
     Returns {"pos": (N,3) float64, "idx": (M,3) int32, "tri_face": (M,) int32 (index into
     "faces", -1 for raw-mesh triangles), "faces": [{body, face_id, first_tri, tri_count,
     surf_type}] with GLOBAL triangle indices, "edges": [{body, edge_id, pts (K,3)}],
-    "last_body": int, "body_components": {body_id: assembly_component}}.
+    "last_body": int, "body_components": {body_id: assembly_component},
+    "solid_body_ids": IDs for an all-solid multibody part, otherwise empty}.
     `face_id`/`edge_id` are the OCCT topo ids, which are exactly the
     1-based doc_query enumeration index on that body (the same join doc_tree.owner_map and
     _feature_owned_matches use), so a sid or a feature id maps straight onto mesh geometry.
@@ -6377,11 +6378,20 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
     tri_face = np.full(idx.shape[0], -1, dtype=np.int32)
     for fi, fr in enumerate(faces):
         tri_face[fr["first_tri"]:fr["first_tri"] + fr["tri_count"]] = fi
+    metadata = (rb.get("tess") or {}).get("bodies") or []
+    # A STEP import can be a single feature with several separately addressable
+    # bodies. Only trust IDs shared by the display metadata and this tessellation.
+    components = {int(b["body_id"]): b["component"] for b in metadata if b.get("component")}
+    solid_ids = set()
+    if not components and len(metadata) == len(bodies) > 1:
+        solid_ids = {b.get("body_id") for b in metadata if b.get("kind") == "solid"}
+        if (len(solid_ids) != len(bodies) or None in solid_ids or 0 in solid_ids
+                or solid_ids != {b.get("body_id") for b in bodies}):
+            solid_ids.clear()
     mesh = {"pos": pos, "idx": idx, "tri_face": tri_face, "faces": faces,
             "edges": edges, "last_body": last_body,
-            "body_components": {int(b["body_id"]): b["component"]
-                                for b in (rb.get("tess") or {}).get("bodies") or []
-                                if b.get("component")}}
+            "solid_body_ids": solid_ids,
+            "body_components": components}
     _MESH_CACHE.clear()  # one doc's mesh at a time — these arrays are the big allocation
     _MESH_CACHE[doc_id] = (handle, mesh)
     return mesh
@@ -7652,12 +7662,23 @@ _COMPONENT_PALETTE = (
 
 
 def _color_components(arr, faces, mesh: dict) -> str:
-    """Shade visible fragments by instance, preserving occlusion and surface lighting."""
+    """Shade visible fragments by instance or part body, preserving occlusion and lighting."""
     import numpy as np
 
     owners = mesh.get("body_components") or {}
-    if not owners:
-        raise ValueError("component colors require an assembly with placed components")
+    if owners:
+        note = "Component colors identify instances, independent of height or material. "
+        item = "instances"
+        verify = "describe_assembly"
+    else:
+        ids = mesh.get("solid_body_ids") or []
+        if len(ids) < 2:
+            raise ValueError("component colors require an assembly or at least two separate "
+                             "solid bodies. A compound with one body ID cannot be split by color")
+        owners = {bid: f"body_id={bid}" for bid in sorted(ids)}
+        note = "Colors identify solid bodies in this part revision. "
+        item = "bodies"
+        verify = "query_geometry"
     indices = {key: i for i, key in enumerate(dict.fromkeys(owners.values()))}
     # Face IDs in the depth pass index the mesh, independent of repeated STEP SIDs.
     face_owner = np.array([indices.get(owners.get(f["body"]), -1) for f in mesh["faces"]])
@@ -7666,18 +7687,17 @@ def _color_components(arr, faces, mesh: dict) -> str:
         raise ValueError("no visible component faces")
     visible = face_owner[faces[hit]]
     if visible.min() < 0:
-        raise ValueError("missing assembly component ownership")
+        raise ValueError("missing component or body ownership")
     colors = np.asarray([rgb for _, rgb in _COMPONENT_PALETTE])
     light = np.clip(arr[hit].mean(axis=1, keepdims=True) / 152, 0.35, 1.1)
     arr[hit] = colors[visible % len(colors)] * light
     seen = set(np.unique(visible))
     legend = [f"{_COMPONENT_PALETTE[i % len(colors)][0]} = {key}"
               for key, i in indices.items() if i in seen]
-    note = "Component colors identify instances, independent of height or material. "
     if len(indices) > len(colors):
-        note += "Colors repeat after 12 instances. Confirm IDs with describe_assembly. "
-    if len(legend) > 12:
-        legend = legend[:12] + [f"{len(legend) - 12} more visible components"]
+        note += f"Colors repeat after {len(colors)} {item}. Confirm IDs with {verify}. "
+    if len(legend) > len(colors):
+        legend = legend[:len(colors)] + [f"{len(legend) - len(colors)} more visible {item}"]
     return note + ", ".join(legend) + "."
 
 
