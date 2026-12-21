@@ -1949,6 +1949,32 @@ TEST_CASE("eval_feature_attachment: features fused through a plate's thickness a
     chudware::doc::doc_close(b.id);
 }
 
+// The 8x8 grid on a 40 mm face starts 2.5 mm from each edge. A later
+// pocket leaves only a 2 mm rim, so all coarse samples miss its foot.
+TEST_CASE("eval_feature_attachment: a pocketed rim still needs support") {
+    for (double width : {40., 30.}) {
+        const Built b = build("attach_rim", json::array({
+            box("Plate", width, 40, 3, {0, 0, 0}),
+            box("Blank", 40, 40, 5, {0, 0, 3}),
+            box("Pocket", 36, 36, 6, {2, 2, 3}, json{{"mode", "cut"}}),
+        }));
+        const json res = chudware::doc::doc_eval_feature_attachment(b.id);
+        INFO(res.at("summary").dump());
+        CHECK(res.at("complete") == true);
+        CHECK(res.at("ok") == (width == 40.));
+        if (width == 40.) {
+            CHECK(res.at("attached") == json::array({fid(b, 1)}));
+        } else {
+            REQUIRE(res.at("features").size() == 1);
+            const auto& f = res.at("features").at(0);
+            CHECK(f.at("feature_id") == fid(b, 1));
+            CHECK(f.at("verdict") == "overhang");
+            CHECK(f.at("contact_area_mm2").get<double>() == doctest::Approx(192.));
+        }
+        chudware::doc::doc_close(b.id);
+    }
+}
+
 TEST_CASE("eval_feature_attachment: a part whose ribs all sit on the plate passes") {
     const Built b = build("attach_ok", json::array({
         box("Plate", 40, 40, 4, {0, 0, 0}),
