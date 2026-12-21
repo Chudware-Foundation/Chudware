@@ -185,7 +185,7 @@ def build_msi(
         signature_path=payload / SIGNATURE_NAME,
         public_key=release_public_key,
     )
-    verify_manifest_payload(payload, canonical)
+    _, owned_snapshot = verify_manifest_payload(payload, canonical)
 
     expected = {str(row["path"]) for row in manifest["files"]}
     expected.update((MANIFEST_NAME, SIGNATURE_NAME))
@@ -196,7 +196,10 @@ def build_msi(
             f"missing={sorted(expected - actual)}, added={sorted(actual - expected)}"
         )
     relative_files = sorted(actual)
-    complete_snapshot = snapshot_payload(payload, relative_files)
+    # The owned files were just hashed against the manifest; only its two sidecars are new.
+    complete_snapshot = owned_snapshot + snapshot_payload(
+        payload, [MANIFEST_NAME, SIGNATURE_NAME]
+    )
 
     out.mkdir(parents=True, exist_ok=True)
     artifact = out / f"Chudware-{version}-x86_64.msi"

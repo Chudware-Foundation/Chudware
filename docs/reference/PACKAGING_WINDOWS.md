@@ -33,9 +33,12 @@ from the same generated version header.
   `<out>\Chudware\`, then writes and verifies the payload manifest.
   `--prepare-signing --payload-only` emits the signing preimage; `--finalize-signing <sig>`
   (or `--payload-signature`) verifies the signature and, unless `--payload-only`, compiles
-  `dist\Chudware-Setup-<version>-x86_64.exe`. `--zip` additionally keeps
-  `Chudware-release.zip`.
-- **`packaging/windows/chudware.iss`** — presents the MIT `LICENSE`, installs per-user under
+  `dist\Chudware-Setup-<version>-x86_64.exe`. `--msi-out <dir>` also builds the MSI there
+  (`build_msi.py`, below) while Inno Setup compiles, which is how the release job runs both.
+  `--zip` additionally keeps `Chudware-release.zip`. Staging copies and payload hashing run
+  on several threads; every file is still hashed and re-checked after each compile.
+- **`packaging/windows/chudware.iss`** — compresses with LZMA2 in independent blocks on
+  several threads (`LZMANumBlockThreads`) in a separate process, presents the MIT `LICENSE`, installs per-user under
   `%LOCALAPPDATA%\Programs\Chudware` as a byte-for-byte copy of the verified payload, and on
   uninstall runs the hash-checked native `chudware-uninstall-helper.exe`. It does **not** run
   `install.ps1` or any Python provisioning. After copying it runs
