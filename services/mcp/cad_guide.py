@@ -779,6 +779,9 @@ TRUE-ASSEMBLY WORKFLOW
      clearance_mode="threshold" gives distance_lower_bound_mm (from bounding boxes) only
      where it is positive; a pair whose boxes overlap but whose solids do not has
      distance_status="not_measured" and no bound. Violations are in clearance_violations.
+     In direct in-app threshold checks, a paged overview may omit unmeasured rows and
+     repeated part bounds. Set clearance_limit to see a full page or include_parts=true
+     for bounds. Use include_coincident=true for contact. A summary then gives contacts_total.
      query_geometry on an assembly gives each match's component (+ component_name, body,
      topo, and owner_feature in that component's own part when it is a native part), so
      coaxial faces of different components are told apart by id, not coordinates.

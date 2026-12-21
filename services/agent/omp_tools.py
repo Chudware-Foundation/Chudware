@@ -169,14 +169,13 @@ class HostToolBinding:
                     prefix_bytes = len((prefix + header).encode("utf-8"))
                 else:
                     prefix_bytes = 0
+                direct = not (_eval_bridged(tool_call_id) or _command_bridged(tool_call_id))
                 result = host_tool_result(
                     raw,
                     # Command tools also display this result. Eval consumes its raw fields.
                     compact_interface=self.name == "interface_check" and not _eval_bridged(tool_call_id),
-                    compact_measurement=(
-                        self.name == "measure_between"
-                        and not (_eval_bridged(tool_call_id) or _command_bridged(tool_call_id))
-                    ),
+                    compact_measurement=self.name == "measure_between" and direct,
+                    overlap_args=params if self.name == "check_interference" and direct else None,
                     max_bytes=max(_RESULT_MIN_BYTES, _RESULT_TEXT_BYTES - prefix_bytes),
                     spill=lambda value: _spill_full_result(self, value),
                 )
@@ -257,11 +256,43 @@ def _measurement_for_model(value: Any) -> Any:
     return reduced
 
 
+def _overlap_for_model(value: Any, args: Mapping[str, Any] | None) -> Any:
+    """A default threshold sweep answers overlap, not every pair's exact distance."""
+    if (not args or args.get("clearance_mode") != "threshold"
+            or set(args) - {"doc_id", "clearance_mode", "include_coincident"}
+            or not isinstance(value, dict) or value.get("ok") is not True
+            or value.get("complete") is not True or value.get("clearance_mode") != "threshold"
+            or not isinstance(value.get("clearances_page"), dict)
+            or not isinstance(value.get("clearances"), list)
+            or not isinstance(value.get("contacts"), list)
+            or "parts_total" not in value or "clearances_total" not in value):
+        return value
+    # Keep every measured gap, clash, contact and tolerance finding. Only the
+    # unmeasured rows of this page and the repeated body inventory cost context.
+    rows = value["clearances"]
+    kept = [r for r in rows if not (
+        isinstance(r, dict) and r.get("distance_status") in ("lower_bound", "not_measured")
+        and "distance" not in r and "clearance_status" not in r)]
+    out = value.copy()
+    out.pop("parts", None)
+    out["clearances"] = kept
+    out["clearances_page"] = dict(value["clearances_page"], unmeasured_omitted=len(rows) - len(kept))
+    out["display_note"] = ("Set clearance_limit for the full page and include_parts=true "
+                           "for body bounds. Use exact mode for measured gaps.")
+    if args.get("include_coincident") or value["contacts"]:
+        out["contacts_total"] = len(value["contacts"])
+    else:
+        out.pop("contacts")
+        out["display_note"] += " Contact was not requested. Use include_coincident=true to check."
+    return out
+
+
 def host_tool_result(
     result: Any,
     *,
     compact_measurement: bool = False,
     compact_interface: bool = False,
+    overlap_args: Mapping[str, Any] | None = None,
     max_bytes: int = _RESULT_TEXT_BYTES,
     spill: Callable[[Any], str | None] | None = None,
 ) -> dict[str, Any]:
@@ -294,6 +325,11 @@ def host_tool_result(
     ``render_part``'s list failed). Image notes go in its ``image_notes`` list, so
     the text stays one JSON value for ``json.loads``.
     """
+    def for_model(value: Any) -> Any:
+        if compact_measurement:
+            return _measurement_for_model(value)
+        return _overlap_for_model(value, overlap_args) if overlap_args else value
+
     if isinstance(result, str):
         parsed = _json_text_value(result)
         if parsed is None:
@@ -306,7 +342,7 @@ def host_tool_result(
             # Try compact JSON before a spill, without pretty-printing every nested hole.
             text = json.dumps(safe, ensure_ascii=False, separators=(",", ":")) + trailing
         else:
-            visible = _measurement_for_model(safe) if compact_measurement else safe
+            visible = for_model(safe)
             text = model_json(visible) + trailing
             if visible is safe and len(text) >= len(result):
                 text = result
@@ -328,7 +364,7 @@ def host_tool_result(
     if shaped is not None and notes:
         shaped["image_notes"] = notes
         notes = []
-    visible = _measurement_for_model(safe) if compact_measurement else safe
+    visible = for_model(safe)
     text = "\n".join((model_json(visible), *notes))
     if _fits(text, max_bytes):
         return {"content": [{"type": "text", "text": text}, *images], "details": safe}
