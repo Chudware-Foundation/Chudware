@@ -36,6 +36,8 @@ struct Shape {
     // the safe side; the arc it stands for lets a check measure it more finely.
     std::pair<double, double> arc_center{0, 0};
     double arc_radius = 0.0, arc_from = 0.0, arc_to = 0.0, arc_half_width = 0.0;  // radians
+    std::string pad_label;  // REF.PAD for diagnostics, leaving item_id available for selection
+    const std::string& label() const { return pad_label.empty() ? item_id : pad_label; }
     bool copper = true;  // false for an unplated hole without a ring: an obstacle, not copper
 };
 
