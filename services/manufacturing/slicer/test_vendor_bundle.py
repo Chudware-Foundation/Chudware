@@ -127,3 +127,66 @@ def test_cycles_refuse_and_unknown_conditions_report(tmp_path):
     catalog = ProfileCatalog(tmp_path)
     assert catalog.compatible_prints('A') == ['normal']
     assert 'unknown compatible_printers_condition' in catalog.warnings[0]
+
+
+def test_print_and_filament_names_are_local_to_the_printer_vendor(tmp_path):
+    vendors = [('North', '0.2', '215'), ('South', '0.3', '205')]
+    for vendor, height, temp in vendors:
+        (tmp_path / f'{vendor}.ini').write_text(f'''[vendor]
+name = {vendor}
+[printer:{vendor} printer]
+default_filament_profile = "Generic PLA"
+[print:Quality]
+layer_height = {height}
+[filament:Generic PLA]
+filament_type = PLA
+temperature = {temp}
+compatible_prints_condition = layer_height == {height}
+[filament:Other PLA]
+filament_type = PLA
+temperature = 210
+''')
+    catalog = ProfileCatalog(tmp_path)
+    for vendor, height, temp in vendors:
+        printer = f'{vendor} printer'
+        assert catalog.default_print(printer, .2) == 'Quality'
+        assert catalog.default_filament(printer) == 'Generic PLA'
+        selected = catalog.resolve(printer)
+        assert selected.config['layer_height'] == height
+        assert selected.config['temperature'] == temp
+        explicit = catalog.resolve(printer, 'Quality', 'Other PLA')
+        assert explicit.config['temperature'] == '210'
+
+
+def test_single_nozzle_excludes_multi_material_presets_at_requested_height(tmp_path):
+    (tmp_path / 'profiles.ini').write_text('''[vendor]
+name = Example
+[printer:Mini]
+nozzle_diameter = 0.4
+single_extruder_multi_material = 0
+default_print_profile = 0.15mm QUALITY
+[printer:Multi]
+nozzle_diameter = 0.4,0.4
+single_extruder_multi_material = 1
+[print:0.15mm QUALITY]
+layer_height = 0.15
+[print:0.20mm QUALITY]
+layer_height = 0.2
+[print:0.20mm NORMAL SOLUBLE FULL]
+layer_height = 0.2
+compatible_printers_condition = nozzle_diameter[0]==0.4 and num_extruders>1
+[print:0.20mm SOLUBLE INTERFACE]
+layer_height = 0.2
+compatible_printers_condition = nozzle_diameter[0]==0.4 and single_extruder_multi_material
+[filament:PLA]
+filament_type = PLA
+''')
+    catalog = ProfileCatalog(tmp_path)
+    assert catalog.default_print('Mini') == '0.15mm QUALITY'
+    assert catalog.default_print('Mini', .2) == '0.20mm QUALITY'
+    assert catalog.compatible_prints('Mini') == ['0.15mm QUALITY', '0.20mm QUALITY']
+    with pytest.raises(ValueError, match='not compatible'):
+        catalog.resolve('Mini', '0.20mm NORMAL SOLUBLE FULL')
+    assert catalog.default_print('Multi', .2) == '0.20mm QUALITY'
+    for name in ('0.20mm NORMAL SOLUBLE FULL', '0.20mm SOLUBLE INTERFACE'):
+        assert catalog.resolve('Multi', name).print_ == name
