@@ -73,10 +73,14 @@ part to read its reference, value, side and package. Hover a pad for its number
 and net. Double-click to magnify that area three times, scroll for finer zoom,
 and use Zoom to Fit to return to the whole board.
 
-In a sketch, automatic dimension labels can move a short distance with a leader.
-Drag or double-click the displayed value as usual. Labels you placed stay put.
-In a drawing, hover small text to read it at UI size. These are display aids.
-They leave the sketch constraints, sheet layout and exported geometry unchanged.
+Sketches place overall dimensions outside the profile when there is room.
+Values can shift clear of geometry with a short leader, including on dimensions
+you have positioned. Drag or double-click the value as usual. The display offset
+does not change the saved placement or the constraint.
+
+Drawings group new diameter callouts beside the view and keep the same placement
+in exports. Double-click inside a view to inspect it, use Fit for the full sheet,
+or hover small text to read it at UI size. Double-click a dimension to edit it.
 
 For a board preview, ask the copilot for a top or bottom view. Where there is
 room, colored outlines link example parts to enlarged views of nearby passives

@@ -414,6 +414,8 @@ private:
     // leader straddles the circle as two collinear pieces; radius/distance use one).
     struct DimHit {
         ImVec2 textShift{0, 0};
+        std::string text;
+        ImU32 textColor = 0;
         std::string cid;
         ImVec2 textMin{0, 0}, textMax{0, 0};   // rendered label bounding rect (already padded)
         ImVec2 seg[2][2];                       // up to nSeg dimension-line segments (endpoints)

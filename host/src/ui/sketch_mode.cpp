@@ -6,6 +6,7 @@
 #include "camera_anim.h"   // C34: restore the pre-sketch camera on exit
 
 #include <algorithm>
+#include <cfloat>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -297,7 +298,7 @@ void labelChip(ImDrawList* dl, ImVec2 mn, ImVec2 mx) {
     const float s = ui::uiScale;
     dl->AddRectFilled(ImVec2(mn.x - 3.0f * s, mn.y - 1.5f * s),
                       ImVec2(mx.x + 3.0f * s, mx.y + 1.5f * s),
-                      col(ui::palette.viewportTop, 0.78f), 3.0f * s);
+                      col(ui::palette.viewportTop), 3.0f * s);
 }
 
 // Adaptive tessellation for (u,v)-sampled circles/arcs: segment count from the projected
@@ -5377,13 +5378,11 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
         const float pad = ui::metrics::px(4.0f);
         const LabelBox natural = LabelBox{pos, {pos.x + size.x, pos.y + size.y}}.outset(pad);
         if (layout && natural.intersects(layout->clip)) {
-            LabelBox box = natural;
-            // Only automatic labels may move. Keep every value even if all four slots fill.
-            if (!c.hasPlacement && !(dimDragging_ && dimDragCid_ == c.id) &&
-                !layout->fits(natural) &&
-                layout->adjacent(natural, {size.x + 2*pad, size.y + 2*pad}, pad, box)) {
-                shift = {box.min.x - natural.min.x, box.min.y - natural.min.y};
-            }
+            // Manual placements have priority. Only offset the displayed value,
+            // keeping the dimension line and stored placement exactly as drawn.
+            const LabelBox box = dimDragging_ && dimDragCid_ == c.id
+                ? natural : layout->dimension(natural, pad);
+            shift = {box.min.x - natural.min.x, box.min.y - natural.min.y};
             layout->occupied.push_back(box);
         }
         if (shift.x || shift.y) {
@@ -5392,9 +5391,13 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
             pos.x += shift.x;
             pos.y += shift.y;
         }
-        labelChip(dl, pos, {pos.x + size.x, pos.y + size.y});
-        dl->AddText(pos, textCol, text.c_str());
-        if (!hitOut) return;
+        if (!hitOut) {
+            labelChip(dl, pos, {pos.x + size.x, pos.y + size.y});
+            dl->AddText(pos, textCol, text.c_str());
+            return;
+        }
+        hitOut->text = text;
+        hitOut->textColor = textCol;
         hitOut->textShift = shift;
         hitOut->textMin = ImVec2(pos.x - pad, pos.y - pad);
         hitOut->textMax = ImVec2(pos.x + size.x + pad, pos.y + size.y + pad);
@@ -5614,10 +5617,13 @@ void SketchMode::drawDimension(ImDrawList* dl, const SketchConstraint& c, ImU32 
     arrowHead(dl, dA, -ux, -uy, asz, lineCol);
     arrowHead(dl, dB, ux, uy, asz, lineCol);
     recSeg(dA, dB);
-    // text centered on the dim line, nudged to the placement side
+    // Offset the entire measured rectangle onto the outside of the dimension
+    // line, including long values beside vertical and oblique dimensions.
     ImVec2 mid((dA.x + dB.x) * 0.5f, (dA.y + dB.y) * 0.5f);
-    ImVec2 tp(mid.x - ts.x * 0.5f + nx * 8.0f * ui::uiScale,
-              mid.y - ts.y * 0.5f + ny * 8.0f * ui::uiScale);
+    const float extent = (std::abs(nx) * ts.x + std::abs(ny) * ts.y) * 0.5f;
+    const float distance = std::copysign(extent + ui::metrics::px(5), off);
+    ImVec2 tp(mid.x - ts.x * 0.5f + nx * distance,
+              mid.y - ts.y * 0.5f + ny * distance);
     paintText(tp, ts, lbl);
 }
 
@@ -8343,6 +8349,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     }
 
     // ---- C37-D: dimension annotations (always rendered, ON TOP of entity lines) ----
+    std::vector<DimHit> dimLabels;
     {
         const ImU32 dimLineCol = col(pal.sketchDimLine, 0.85f);
         const ImU32 dimTextCol = col(pal.sketchInk);
@@ -8372,6 +8379,35 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         std::vector<DimDrawn> drawn;
         drawn.reserve(cons_.size());
         LabelLayout labels{{skClipMin, skClipMax}, {}};
+        LabelBox outline{{FLT_MAX, FLT_MAX}, {-FLT_MAX, -FLT_MAX}};
+        if (std::any_of(cons_.begin(), cons_.end(), [](const auto& c) { return c.isDimensional(); })) {
+            labels.beginStrokes(ui::metrics::px(4));
+            for (const auto& rel : relHits_) labels.occupied.push_back({rel.lo, rel.hi});
+            for (const auto& e : ents_) {
+                bool closed = false;
+                entityBoundaryUV(e, boundaryScratch_, closed);
+                if (boundaryScratch_.empty()) continue;
+                auto screen = [&](ImVec2 p) {
+                    const auto q = uvToScreen(p.x, p.y);
+                    if (!e.construction) {
+                        outline.min.x = std::min(outline.min.x, q.x);
+                        outline.min.y = std::min(outline.min.y, q.y);
+                        outline.max.x = std::max(outline.max.x, q.x);
+                        outline.max.y = std::max(outline.max.y, q.y);
+                    }
+                    return q;
+                };
+                const ImVec2 first = screen(boundaryScratch_.front());
+                if (boundaryScratch_.size() == 1) labels.reserveStroke(first, first, ui::metrics::px(5));
+                ImVec2 prev = first;
+                for (size_t i = 1; i < boundaryScratch_.size(); ++i) {
+                    const ImVec2 next = screen(boundaryScratch_[i]);
+                    labels.reserveStroke(prev, next, ui::metrics::px(2));
+                    prev = next;
+                }
+                if (closed) labels.reserveStroke(prev, first, ui::metrics::px(2));
+            }
+        }
         // Reserve edited dimensions first, regardless of constraint creation order.
         for (bool fixed : {true, false}) for (const auto& c : cons_) {
             if ((c.hasPlacement || (dimDragging_ && dimDragCid_ == c.id)) != fixed) continue;
@@ -8386,6 +8422,34 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                 if (it != autoPlace_.end()) { pu = it->second.x; pv = it->second.y; }
                 else if (defaultPlacement(c, pu, pv)) autoPlace_[c.id] = ImVec2(pu, pv);
                 else continue;
+                // Keep overall dimensions outside the profile as it is edited.
+                // Leave interior measurements and intentionally dragged lines alone.
+                if ((c.type == "distance" || c.type == "length") && !c.refs.empty()) {
+                    ImVec2 a, b;
+                    const bool endpoints = c.refs.size() == 1 ? relationLineUV(c.refs[0], a, b) :
+                        relationPointUV(c.refs[0], a.x, a.y) && relationPointUV(c.refs[1], b.x, b.y);
+                    if (endpoints) {
+                        a = uvToScreen(a.x, a.y);
+                        b = uvToScreen(b.x, b.y);
+                        ImVec2 mid{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f};
+                        const ImVec2 size = ImGui::CalcTextSize(dimLabel(c).c_str());
+                        auto outside = [&](float& p, float lo, float hi, float left, float right, float extent) {
+                            const float margin = extent + ui::metrics::px(12);
+                            const float space = std::abs(p - lo) < 1 ? lo - left : right - hi;
+                            const float gap = std::min(ui::metrics::px(46), space - margin);
+                            if (gap < ui::metrics::px(32)) return false;
+                            if (std::abs(p - lo) < 1) p = lo - gap;
+                            else if (std::abs(p - hi) < 1) p = hi + gap;
+                            else return false;
+                            return true;
+                        };
+                        if ((std::abs(a.y-b.y) < 1 && outside(mid.y, outline.min.y, outline.max.y,
+                                                             skClipMin.y, skClipMax.y, size.y)) ||
+                            (std::abs(a.x-b.x) < 1 && outside(mid.x, outline.min.x, outline.max.x,
+                                                             skClipMin.x, skClipMax.x, size.x)))
+                            screenToUV(mid, pu, pv);
+                    }
+                }
             }
             bool conflict = isConflict(c.id);
             const bool skipped = skipped_.find(c.id) != skipped_.end();
@@ -8395,7 +8459,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                        (c.driven || c.automatic ? dimDrivenCol : dimTextCol);
             DimHit hit; hit.cid = c.id;
             drawDimension(dl, c, lc, tc, false, pu, pv, &hit, &labels);
-            drawn.push_back({&c, pu, pv, conflict, hit});
+            drawn.push_back({&c, pu, pv, conflict, std::move(hit)});
         }
         // Resolve hover from the collected geometry. Prefer a TEXT-box hit over a line hit; among
         // equals, nearest wins (text: distance to box center; line: perpendicular distance).
@@ -8435,12 +8499,18 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         if (!newHover.empty()) {
             for (const auto& d : drawn) {
                 if (d.c->id != newHover) continue;
+                DimHit hovered;
                 drawDimension(dl, *d.c, dimHoverCol, dimHoverCol, true, d.pu, d.pv,
-                              nullptr, nullptr, d.hit.textShift);
+                              &hovered, nullptr, d.hit.textShift);
                 break;
             }
         }
         dimHoverCid_ = newHover;
+        for (auto& d : drawn) {
+            if (d.hit.text.empty()) continue;
+            if (d.hit.cid == newHover) d.hit.textColor = dimHoverCol;
+            dimLabels.push_back(std::move(d.hit));
+        }
     }
 
     if (!panelHoverRel_.empty()) {
@@ -11169,6 +11239,15 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             float cu = 0, cv = 0; screenToUV(io.MousePos, cu, cv);
             commitPasteEntities(st, cu - pasteAnchorUV_.x, cv - pasteAnchorUV_.y);
         }
+    }
+
+    // Paint after every extension line, leader and entity highlight. Even in a
+    // fully occupied neighborhood no stroke can run through a dimension value.
+    for (const DimHit& h : dimLabels) {
+        const float pad = ui::metrics::px(4);
+        const ImVec2 pos{h.textMin.x + pad, h.textMin.y + pad};
+        labelChip(dl, pos, {h.textMax.x - pad, h.textMax.y - pad});
+        dl->AddText(pos, h.textColor, h.text.c_str());
     }
 
     // ---- per-tool cursor badge ----

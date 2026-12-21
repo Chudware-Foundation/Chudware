@@ -38,4 +38,16 @@ int main() {
     CHECK(!layout.fits({{267, 40}, {300, 60}}));
     layout.beginStrokes(4);
     CHECK(layout.fits({{109, 117}, {120, 128}}));
+    const ui::LabelBox manual{{100, 105}, {152, 125}};
+    CHECK(layout.dimension(manual, 4).min.x == manual.min.x);
+    layout.reserveStroke({120, 20}, {120, 220}, 2);
+    layout.occupied.push_back({{154, 100}, {214, 130}});
+    const auto moved = layout.dimension(manual, 4);
+    CHECK(moved.max.x < 118);
+    CHECK(layout.fits(moved));
+    // Mandatory labels still avoid each other when all geometry slots fill.
+    layout.reserveStroke({0, 120}, {320, 120}, 110);
+    CHECK(layout.dimension(manual, 4).min.x == manual.min.x);
+    layout.occupied.push_back(manual);
+    CHECK(!layout.dimension(manual, 4).intersects(manual));
 }

@@ -1417,6 +1417,26 @@ void ScenarioRunner::runDrawing(AppState& st) {
             dwgCapture = dwgSavePath + "/drawing_02_first_angle.png"; dwgSettle = kSettle; ++dwgStep;
             break;
         }
+        case 4: {  // Also inspect the actual lettering at drafting scale.
+            if (!st.activeTabIsDrawing()) { st.drawingShotDone = true; break; }
+            auto& tab = st.docTabs[st.activeTab];
+            if (tab.drawFetching || tab.drawNeedFit) return;
+            const auto& sheet = tab.drawingDoc.at("sheets").at(0);
+            for (const auto& v : sheet.at("views")) {
+                if (v.value("orientation", "") != "top") continue;
+                const auto& bb = v.at("bbox");
+                const float cx = tab.drawPanX + sheet.at("size_mm")[0].get<float>() * tab.drawZoom / 2;
+                const float cy = tab.drawPanY - sheet.at("size_mm")[1].get<float>() * tab.drawZoom / 2;
+                tab.drawZoom *= 3.2f;
+                tab.drawPanX = cx - ((bb[0].get<float>() + bb[2].get<float>()) / 2 + 6) * tab.drawZoom;
+                tab.drawPanY = cy + (bb[1].get<float>() + bb[3].get<float>()) / 2 * tab.drawZoom;
+                dwgCapture = dwgSavePath + "/drawing_03_callouts.png";
+                dwgSettle = kSettle;
+                break;
+            }
+            ++dwgStep;
+            break;
+        }
         default:
             st.drawingShotDone = true;
             std::printf("drawing: scenario complete\n"); std::fflush(stdout);

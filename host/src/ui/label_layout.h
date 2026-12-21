@@ -59,15 +59,20 @@ struct LabelLayout {
         }
     }
 
-    bool fits(const LabelBox& b) const {
+    bool freeOfText(const LabelBox& b) const {
         if (b.min.x < clip.min.x || b.min.y < clip.min.y ||
             b.max.x > clip.max.x || b.max.y > clip.max.y) return false;
+        return std::none_of(occupied.begin(), occupied.end(),
+                            [&](const LabelBox& other) { return b.intersects(other); });
+    }
+
+    bool fits(const LabelBox& b) const {
+        if (!freeOfText(b)) return false;
         const int last = std::min(band(b.max.y), int(rows.size()) - 1);
         for (int i = band(b.min.y); i <= last; ++i)
             for (const Span& span : rows[i])
                 if (b.min.x < span.right && b.max.x > span.left) return false;
-        return std::none_of(occupied.begin(), occupied.end(),
-                            [&](const LabelBox& other) { return b.intersects(other); });
+        return true;
     }
 
     bool adjacent(const LabelBox& owner, ImVec2 size, float gap, LabelBox& out) const {
@@ -80,6 +85,30 @@ struct LabelLayout {
             if (fits(b)) { out = b; return true; }
         }
         return false;
+    }
+
+    // Dimension values must remain visible. Search near the authored point first,
+    // then favor a free text slot even when a backing is needed over geometry.
+    LabelBox dimension(const LabelBox& natural, float gap) const {
+        if (fits(natural)) return natural;
+        LabelBox fallback = natural;
+        bool found = freeOfText(natural);
+        const float dx = natural.max.x - natural.min.x + gap;
+        const float dy = natural.max.y - natural.min.y + gap;
+        for (int ring : {1, 2}) {
+            const float x = dx * ring, y = dy * ring;
+            for (ImVec2 delta : {ImVec2{0,-y}, {0,y}, {x,0}, {-x,0},
+                                 {x,-y}, {-x,-y}, {x,y}, {-x,y}}) {
+                const LabelBox b{{natural.min.x + delta.x, natural.min.y + delta.y},
+                                 {natural.max.x + delta.x, natural.max.y + delta.y}};
+                if (fits(b)) return b;
+                if (!found && freeOfText(b)) {
+                    fallback = b;
+                    found = true;
+                }
+            }
+        }
+        return fallback;
     }
 };
 
