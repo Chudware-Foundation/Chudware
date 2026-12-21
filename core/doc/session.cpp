@@ -5059,13 +5059,50 @@ void resolve_edited_mate_refs(json& mate, const json& doc, std::size_t idx) {
                   {{"index", idx}, {"mate", mid}, {"reason", "unresolved_refs"}});
 }
 
+// The file and native edit op store a pin in A's local frame. Resolve a world
+// edit here so earlier component moves and replacement refs in this batch count.
+json local_mate_patch(const json& doc, const json& mate, const json& op, std::size_t idx) {
+    json patch = op.at("value");
+    const auto frame = op.value("axis_frame", std::string("local"));
+    if (frame == "local") return patch;
+    if (frame != "world" || !patch.is_object())
+        throw OpError("invalid_op", "asm_edit_mate: expected axis_frame world or local and a value object",
+                      {{"index", idx}});
+    const auto& refs = op.contains("refs") ? op.at("refs") : mate.at("refs");
+    if (!refs.is_array() || refs.empty() || !refs.front().is_object())
+        throw OpError("invalid_op", "asm_edit_mate: missing first reference", {{"index", idx}});
+    const auto cid = refs.front().value("component", std::string());
+    for (const auto& c : doc.at("components")) {
+        if (c.value("id", std::string()) != cid) continue;
+        const auto t = c.value("transform", std::vector<double>(kIdent16.begin(), kIdent16.end()));
+        if (t.size() != 16) break;
+        const Eigen::Map<const Eigen::Matrix<double, 4, 4, Eigen::RowMajor>> pose(t.data());
+        for (const char* key : {"axis", "reference_axis", "axis_point"}) {
+            if (!patch.contains(key) || patch[key].is_null()) continue;
+            const auto& v = patch.at(key);
+            if (!v.is_array() || v.size() != 3 ||
+                !std::all_of(v.begin(), v.end(), [](const json& n) { return n.is_number(); }))
+                throw OpError("invalid_op", "asm_edit_mate: expected a 3-vector for " + std::string(key),
+                              {{"index", idx}});
+            Eigen::Vector3d world(v[0].get<double>(), v[1].get<double>(), v[2].get<double>());
+            if (std::string(key) == "axis_point") world -= pose.topRightCorner<3, 1>();
+            const Eigen::Vector3d local = pose.topLeftCorner<3, 3>().transpose() * world;
+            patch[key] = {local.x(), local.y(), local.z()};
+        }
+        return patch;
+    }
+    throw OpError("invalid_op", "asm_edit_mate: cannot resolve the first component's frame",
+                  {{"index", idx}});
+}
+
 void op_asm_edit_mate(json& doc, const json& op, std::size_t idx) {
     const std::string mid = assembly_op_id(op, idx, "mate");
     for (auto it = op.begin(); it != op.end(); ++it)
         if (it.key() != "op" && it.key() != "id" && it.key() != "value" &&
-            it.key() != "align" && it.key() != "suppressed" && it.key() != "refs")
+            it.key() != "align" && it.key() != "suppressed" && it.key() != "refs" &&
+            it.key() != "axis_frame")
             throw OpError("invalid_op", "asm_edit_mate: unsupported key '" + it.key() +
-                              "'; allowed keys are op, id, value, align, suppressed, refs",
+                              "'; allowed keys are op, id, value, align, suppressed, refs, axis_frame",
                           {{"index", idx}, {"reason", "unsupported_key"}, {"key", it.key()}});
     if (doc.contains("mates") && doc["mates"].is_array())
         for (json& m : doc["mates"])
@@ -5074,11 +5111,15 @@ void op_asm_edit_mate(json& doc, const json& op, std::size_t idx) {
                     if (!op.contains(k) || op[k].is_null()) continue;
                     // A partial value edit ({"value":{"value":60}}) must preserve
                     // an angle mate's axis and axis_point.
-                    if (std::string(k) == "value" && m.contains(k) &&
-                        m[k].is_object() && op[k].is_object())
-                        m[k].merge_patch(op[k]);
-                    else
+                    if (std::string(k) == "value") {
+                        const json patch = local_mate_patch(doc, m, op, idx);
+                        if (m.contains(k) && m[k].is_object() && patch.is_object())
+                            m[k].merge_patch(patch);
+                        else
+                            m[k] = patch;
+                    } else {
                         m[k] = op[k];
+                    }
                 }
                 if (op.contains("refs")) {
                     m["refs"] = op["refs"];
@@ -31268,7 +31309,19 @@ json doc_simulate_motion(const std::string& doc_id,
         drivers.push_back(std::move(driver));
     }
     const std::string mate_id = drivers.front().id;
-    const AssemblyResult initial = compile_assembly(sweep_doc, base_dir, warm);
+    // A measured pin rounded to six decimals can leave ~1e-7 mm between
+    // redundant hinge constraints. Keep the usual solver for distance sweeps
+    // and the independent pose check for every driver.
+    const bool drives_angle = std::any_of(drivers.begin(), drivers.end(),
+        [](const MotionDriver& d) { return d.type == "angle"; });
+    const auto solve_frame = [&] {
+        auto solved = compile_assembly(sweep_doc, base_dir, warm);
+        if (drives_angle && !solved.converged && solved.max_residual > solved.tolerance &&
+            solved.max_residual <= 1e-7)
+            return compile_assembly(sweep_doc, base_dir, warm, std::nullopt, 1e-7);
+        return solved;
+    };
+    const AssemblyResult initial = solve_frame();
     auto unresolved = [&](const std::string& reason, const std::string& error) -> json {
         json failures = json::array();
         for (const auto& status : initial.component_status)
@@ -31346,6 +31399,8 @@ json doc_simulate_motion(const std::string& doc_id,
     json trajectory = json::array();
     json reference_bodies = json::array();
     json reference_transforms = json::object();
+    json first_overlap_step = nullptr;
+    json first_clearance_step = nullptr;
     json first_collision_step = nullptr;
     json first_collision_value = nullptr;
     json first_collision_detail = json::array();
@@ -31386,7 +31441,7 @@ json doc_simulate_motion(const std::string& doc_id,
                 motion_seed_driver(drivers[k], driver_values.at(drivers[k].id).get<double>(),
                                    seed_poses, *warm);
         }
-        AssemblyResult solved = compile_assembly(sweep_doc, base_dir, warm);
+        AssemblyResult solved = solve_frame();
         // Never replace the warm state with a failed solver result.
         if (solved.converged) warm = solved.warm;
         if (i == 0 && solved.converged) {
@@ -31512,6 +31567,8 @@ json doc_simulate_motion(const std::string& doc_id,
                       {"bodies", bodies_j}, {"pose_check", pose_check}};
         if (!issues.empty()) frame["issues"] = issues;
         frame["interference"] = nullptr;
+        frame["overlap"] = nullptr;
+        frame["below_min_clearance"] = nullptr;
         frame["interference_complete"] = false;
         frame["collisions"] = json::array();
         frame["collision_detail"] = json::array();
@@ -31566,6 +31623,12 @@ json doc_simulate_motion(const std::string& doc_id,
             for (const json& pair : report.value("clearances", json::array()))
                 if (pair.value("warning", std::string()) == "below min clearance")
                     detail.push_back(pair);
+            const bool overlap = !report["interferences"].empty();
+            const bool below = detail.size() > report["interferences"].size();
+            if (overlap && first_overlap_step.is_null()) first_overlap_step = i;
+            if (below && first_clearance_step.is_null()) first_clearance_step = i;
+            if (overlap || complete) frame["overlap"] = overlap;
+            if (below || complete) frame["below_min_clearance"] = below;
             const bool collision = !detail.empty();
             frame["interference"] = collision ? json(true) : complete ? json(false) : json(nullptr);
             frame["collision_detail"] = detail;
@@ -31595,6 +31658,8 @@ json doc_simulate_motion(const std::string& doc_id,
         {"frames_checked", frames_checked},
         {"pair_failures", std::move(pair_failures)},
         {"geometry_failures", std::move(geometry_failures)},
+        {"first_overlap_step", first_overlap_step},
+        {"first_clearance_violation_step", first_clearance_step},
         {"first_collision_step", first_collision_step},
         {"first_collision_value", first_collision_value},
         {"detail", had_collision ? first_collision_detail : json::array()}};
@@ -31606,9 +31671,12 @@ json doc_simulate_motion(const std::string& doc_id,
     else if (!check_interference) summary += "interference not checked";
     else if (!interference_complete) summary += "interference check incomplete";
     else if (!had_collision) summary += "no interference detected";
-    if (had_collision)
+    if (!first_overlap_step.is_null())
         summary += (summary.back() == ' ' ? "" : " | ") +
-            std::string("interference/clearance violation at step ") + first_collision_step.dump();
+            std::string("solid overlap at step ") + first_overlap_step.dump();
+    if (!first_clearance_step.is_null())
+        summary += (summary.back() == ' ' ? "" : " | ") +
+            std::string("below minimum clearance at step ") + first_clearance_step.dump();
 
     json result = {
         {"ok", all_converged && (!check_interference || interference_complete)},

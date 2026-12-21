@@ -630,13 +630,19 @@ HOW TO USE
      (reused=true) at unchanged relative poses count toward pairs_checked, not missing work.
      Known hits survive incomplete checks. The loop playback copy is not another check.
      interference.first_collision_step / first_collision_values ({mate_id: value}) and
-     detail describe ONLY the first colliding sample. With several drivers read
+     detail describe the first hit of either kind. For each kind read frame.overlap
+     and below_min_clearance, and interference.first_overlap_step and
+     first_clearance_violation_step. With several drivers read
      driver_values and first_collision_values: frame.value, mate_id and
      first_collision_value name only a single driver and are omitted then. The top-level
      pose_check is {ok, failed_frames}; each frame keeps its own pose_check. tolerance is per frame, 1e-9 x max(1, L/100 mm)
      (capped at 1e-6) for the largest coordinate L the solve touches, so it moves as parts
-     move; converged means every mate residual <= that frame's tolerance.
+     move. Angle sweeps retry a failed residual <= 1e-7 with base 1e-7 (cap 1e-6).
+     Converged means every mate residual <= that frame's tolerance.
      Live poses/mates/history never change: it solves a snapshot.
+     For a virtual hinge, zero preserves the authored relative orientation, including
+     any initial yaw. asm_edit_mate takes a WORLD pin like asm_mate. To reuse the
+     stored pin, set axis_frame:"local" on the edit. Scalar edits preserve the pin.
      ANGLE SIGN: an angle mate's value is b's rotation relative to a about the hinge axis,
      right-hand rule (thumb along the axis, b turns the way the fingers curl). The axis is
      value.axis as authored; a derived pin axis points along a's +X/+Y/+Z for a pin on that

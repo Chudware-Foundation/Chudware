@@ -599,6 +599,18 @@ TEST_CASE("doc_simulate_motion: saved oblique joint remains compatible with its 
     doc::doc_save(did, saved_path.string());
     const auto reopened = doc::doc_open(saved_path.string());
     sweep(reopened.at("doc_id").get<std::string>());
+    // A rounded point on the pin must still sweep. A genuinely misplaced pin
+    // conflicts with the two physical pivots and must fail.
+    for (double offset : {1e-7, 0.01}) {
+        doc::doc_apply_ops(did, -1, json::array({
+            {{"op", "asm_edit_mate"}, {"id", mid}, {"value", {{"axis_point", {offset, 0, 0}}}}}
+        }), false);
+        const auto motion = doc::doc_simulate_motion(did, mid, 0, 20, 3, false, 0);
+        INFO(motion.dump());
+        CHECK(motion.at("ok").get<bool>() == (offset < 1e-6));
+        if (offset < 1e-6)
+            CHECK(motion.at("trajectory").back().at("tolerance").get<double>() >= 1e-7);
+    }
     fs::remove(saved_path);
     fs::remove(path);
 }
@@ -845,6 +857,13 @@ TEST_CASE("doc_simulate_motion: invariant relative placements retain exact pair 
             CHECK(frame.at("interference").get<bool>() == violation);
         }
         if (violation) {
+            CHECK(frame.at("overlap") == (gap < 0));
+            CHECK(frame.at("below_min_clearance") == (gap >= 0));
+            if (gap >= 0) {
+                CHECK(result.at("interference").at("first_overlap_step").is_null());
+                CHECK(result.at("interference").at("first_clearance_violation_step") == 0);
+                CHECK(result.at("summary").get<std::string>().find("below minimum clearance") != std::string::npos);
+            }
             REQUIRE(frame.at("collision_detail").size() == 1);
             const auto& detail = frame.at("collision_detail").front();
             CHECK(detail.at("component_a") == "k2");

@@ -4161,3 +4161,17 @@ each further failed start without starting it again; `omp_login`, `omp_logout`,
 composition stored for the same prompt inputs and worker build, returned because this worker
 has not finished composing yet (it does so in the background). The field is absent once the
 worker answers from its own composition. All other fields are unchanged.
+
+## Motion sweep and hinge edit coordinates (append-only)
+
+For native `asm_edit_mate`, optional `axis_frame: "world"` converts the supplied
+`value.axis`, `reference_axis` and `axis_point` into the first referenced component's
+local frame at that operation. The native default remains `"local"`. MCP supplies
+`"world"` by default for pin edits, matching `asm_mate`. Scalar edits preserve the line.
+
+A motion frame adds `overlap` and `below_min_clearance`. Each is true for a known
+hit of that kind, false for a complete check with no such hit, and null otherwise.
+The interference report adds `first_overlap_step` and `first_clearance_violation_step`
+(null without a known hit). Legacy `first_collision_step` covers either kind.
+An angle sweep may retry a failed solve with residual at most 1e-7 at a base
+tolerance of 1e-7, subject to the existing 1e-6 cap and the independent pose check.
