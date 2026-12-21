@@ -2569,7 +2569,9 @@ def cad_guide_text(topic: str = "") -> str:
             * render_sketch shows the profile. check_sketch checks constraints.
 
             Confirm critical dimensions with measure_between and volume or mass
-            with measure_part. Check assemblies with check_interference and
+            with measure_part. For measured distances use distance and points.
+            Sampled display polylines may be omitted from copilot text.
+            Check assemblies with check_interference and
             interface_check. Read verify_battery scores, skipped checks and limits.
             Report remaining uncertainties. Recheck affected geometry after repairs.
             """)

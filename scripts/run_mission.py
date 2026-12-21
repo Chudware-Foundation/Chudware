@@ -265,6 +265,12 @@ class Progress:
             self._emit(
                 f"tool {ok} {data.get('tool_name') or '?'}{suffix}", _short(detail)
             )
+        elif kind == "agent.usage":
+            self._emit(
+                "usage",
+                f"in={data.get('input')} out={data.get('output')} "
+                f"cache_read={data.get('cache_read', 0)} cache_write={data.get('cache_write', 0)}",
+            )
         elif kind == "agent.provider_usage":
             self._emit(
                 "usage",
@@ -273,7 +279,7 @@ class Progress:
                 f"ctx={data.get('context_tokens')}",
             )
         elif kind == "agent.context":
-            self._emit("context", _short(data.get("context_tokens")))
+            self._emit("context", _short(data.get("used", data.get("context_tokens"))))
         elif kind == "status":
             if data.get("phase") == "error":
                 self.failed = _short(
