@@ -397,6 +397,29 @@ class OmpEventMapperTests(unittest.TestCase):
         self.assertEqual((kind, fallback["status"]), ("sub_run", "done"))
         self.assertIn("m2", fallback["purpose"])
 
+    def test_retry_and_failed_prompt_show_provider_detail_without_request_path(self):
+        body = '400 {"error":{"message":"Usage limit reached. Resets at 00:00 UTC."}}'
+        expected = "400 Usage limit reached. Resets at 00:00 UTC."
+        wrapped = (
+            "Retry requires 1800000ms wait, exceeds retry.maxDelayMs (300000ms). "
+            "Original error: " + body + "\nraw-http-request=/tmp/request.json"
+        )
+        _, start = one({"type": "auto_retry_start", "errorMessage": wrapped})
+        _, end = one({"type": "auto_retry_end", "success": False, "finalError": wrapped})
+        [(kind, finished)] = map_rpc_frame({
+            "type": "prompt_result", "status": "error", "sessionSettled": True,
+            "error": {"message": body},
+        }, CTX, RpcFrameState())
+        self.assertEqual(start["error_excerpt"], expected)
+        self.assertEqual((end["status"], end["detail"]), ("fail", expected))
+        self.assertEqual((kind, finished["status"], finished["error_detail"]),
+                         ("run_finished", "failed", expected))
+
+    def test_non_json_retry_preserves_the_reason_without_diagnostic_lines(self):
+        _, end = one({"type": "auto_retry_end", "success": False,
+                      "final_error": "502 {incomplete\nraw-http-request=/tmp/request.json"})
+        self.assertEqual(end["detail"], "502 {incomplete")
+
     def test_unkeyed_compaction_frames_pair_into_one_row_per_compaction(self):
         """Chudcode's real frames carry no id; the end must close its start row."""
         state = RpcFrameState()

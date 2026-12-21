@@ -5470,11 +5470,15 @@ def test_demo_quota_refusal_as_a_plain_assistant_error_reads_as_the_lanes_messag
         host.shutdown()
 
 
-@pytest.mark.parametrize("message", [
-    "429 rate limit exceeded", "503 upstream busy",
-    '429 {"error":{"code":"upstream_rate_limited","message":"slow down"}}',
+@pytest.mark.parametrize(("message", "detail"), [
+    ("429 rate limit exceeded", "429 rate limit exceeded"),
+    ("503 upstream busy", "503 upstream busy"),
+    ('429 {"error":{"code":"upstream_rate_limited","message":"slow down"}}', "429 slow down"),
+    ('Retry requires 1800000ms wait, exceeds retry.maxDelayMs (300000ms). Original error: '
+     '400 {"error":{"message":"Limit reached. Resets at 00:00 UTC."}}\nraw-http-request=/tmp/req.json',
+     "400 Limit reached. Resets at 00:00 UTC."),
 ])
-def test_other_provider_failures_keep_omp_retry_and_their_own_error(message):
+def test_other_provider_failures_keep_omp_retry_and_their_own_error(message, detail):
     host, factory = _quota_host([
         {"type": "auto_retry_start", "attempt": 1, "maxAttempts": 10, "delayMs": 500,
          "errorMessage": message},
@@ -5485,7 +5489,7 @@ def test_other_provider_failures_keep_omp_retry_and_their_own_error(message):
         result = _turn(host, "transient")
         assert not factory.aborted.wait(0.3)
         assert result["stop_reason"] == "provider_error"
-        assert result["reason"] == f"provider retry exhausted: {message}"
+        assert result["reason"] == f"provider retry exhausted: {detail}"
         assert "error_type" not in result
     finally:
         host.shutdown()

@@ -34,6 +34,7 @@ from services import file_lock
 from services.reentry import install_dir
 from services.agent import demo_lane, omp_settings
 from services.agent.omp_bridge import BridgeError
+from services.agent.omp_events import provider_error_detail
 from services.agent.omp_questions import TurnQuestions
 from services.agent.online_turn import format_duration
 from services.agent.progress_watchdog import ProgressWatchdog, TurnBudgetReminder
@@ -5353,7 +5354,7 @@ def _unrecovered_provider_failure(frames: Reversible[dict[str, Any]]) -> str | N
             quota = demo_lane.quota_message(message.get("errorMessage"))
             if quota is not None:
                 return quota
-            detail = _provider_error_detail(message.get("errorMessage"))
+            detail = provider_error_detail(message.get("errorMessage"))
             return f"provider error: {detail or 'no error detail'}"[:1200]
         if kind in _ASSISTANT_OUTPUT_FRAMES:
             return None
@@ -5372,25 +5373,9 @@ def _unrecovered_provider_failure(frames: Reversible[dict[str, Any]]) -> str | N
         quota = demo_lane.quota_message(message)
         if quota is not None:
             return quota
-        return f"provider retry exhausted: {message or 'no error detail'}"[:1200]
+        detail = provider_error_detail(message)
+        return f"provider retry exhausted: {detail or 'no error detail'}"[:1200]
     return None
-
-
-def _provider_error_detail(raw: Any) -> str:
-    """Reduce OMP's ``"<status> <json body>\\n<diagnostic lines>"`` to one sentence."""
-    if not isinstance(raw, str):
-        return ""
-    head = raw.strip().split("\n", 1)[0]
-    status, _, body = head.partition(" ")
-    try:
-        parsed = json.loads(body)
-    except ValueError:
-        return head
-    error = parsed.get("error") if isinstance(parsed, Mapping) else None
-    text = error.get("message") if isinstance(error, Mapping) else None
-    if isinstance(text, str) and text.strip():
-        return f"{status} {text.strip()}" if status.isdigit() else text.strip()
-    return head
 
 
 def _turn_budget_seconds(timeout: Any) -> float | None:
