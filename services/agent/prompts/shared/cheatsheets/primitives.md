@@ -27,8 +27,10 @@ BODY RULES (mode / merge):
           still live. It never reaches other bodies. A cut that removes no volume is
           refused and the error prints both bounding boxes.
   mode "new" or merge:false always starts a separate body (merge:false overrides mode).
-  A later explicit `boolean` needs two separate bodies; build its operands with merge:false
-  (a boss already fused them, so the boolean has nothing left to combine).
+  Build separate bodies for a later `boolean`. A transform with `copy:true` already creates one.
+  Fuse several tools in one feature with `{"type":"boolean","params":{"op":"fuse","a":"$0","b":["$1","$2"]}}`.
+  Use `cut` for subtraction or `common` for intersection. Omit `merge` on transforms.
+  Reference a move or union by its resulting `$N` in later operations. Check `assumptions` for substitutions.
   After a cut or boss, check body_count and volume_mm3 in the add_features reply.
 
 A primitive, boss or cut, can be patterned or mirrored like any other solid feature
