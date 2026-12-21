@@ -782,8 +782,12 @@ TRUE-ASSEMBLY WORKFLOW
      Check smaller arcs or larger tilts with measure_between. Unmatched hole lists include
      features outside the other component, but only nearby ones raise warnings.
      interface_check separates differing hole diameters from positional error; pass fastener
-     for nominal clearance (not grommet/head fit). Contact is unverified without a planar
-     mate or explicit contact_faces=[{"component":"k1","sid":"F..."}, ...] (world face SIDs).
+     for nominal clearance (not grommet/head fit). Require a seat with two world face SIDs
+     in contact_faces=[{"component":"k1","sid":"F..."}, ...]. Disjoint coplanar faces fail
+     an explicit seat check. A mate alone can align datums, so separated coplanar faces
+     skip with a warning. Nonzero distance mates do not request contact. Read each pair's
+     contact_plane.status even on overall pass. Skip is unverified. Pass needs aligned
+     planes and face_distance_mm <= 1e-6 mm. Edge or point contact cannot prove bearing area.
      Read clearance_status and clearance_tolerance_mm: within_tolerance is uncertain, not a
      definite pass or violation (the current uncertainty band is ±0.000001 mm).
      clearance_mode="threshold" gives distance_lower_bound_mm (from bounding boxes) only
@@ -3792,8 +3796,9 @@ def cad_guide_text(topic: str = "") -> str:
             "  bore diameters are not misalignment; clearance does not prove grommet/head fit.\n"
             "  Automatic matches need about half a cylinder and axes within 5 degrees.\n"
             "  Check smaller arcs and larger tilts separately with measure_between.\n"
-            "  Contact is unverified unless planar mate references resolve or contact_faces gives\n"
-            "  two {component, sid} world face references. Findings give errors and fixes.\n\n"
+            "  Use contact_faces with two {component, sid} world face references for a seat.\n"
+            "  Nonzero distance mates do not request contact. Inspect contact_plane.status.\n"
+            "  Skip is unverified and a finite-face pass does not prove bearing area.\n\n"
             "RELATIONSHIP TO verify_battery: design_review is geometry-focused (what's wrong\n"
             "  with the shape); verify_battery is requirement-focused (does it meet the spec).\n"
             "  Run both before declaring done."
