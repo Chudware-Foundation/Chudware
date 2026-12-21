@@ -102,9 +102,23 @@ struct FirmwareRootGuard {
     FirmwareRootGuard() {
         // Resolve the OS-selected temp base before enforcing the no-symlink policy;
         // on Darwin, TMPDIR commonly starts with the /var -> /private/var alias.
-        dir = fs::canonical(fs::temp_directory_path()) /
-              ("chudware-fwtest-" + std::to_string(static_cast<long long>(
-                   std::chrono::system_clock::now().time_since_epoch().count())));
+        const auto temp = fs::canonical(fs::temp_directory_path());
+#ifdef _WIN32
+        // The Windows runner service owns neither the shared runner tree nor
+        // Windows itself. Create a fresh, user-only directory on the temp
+        // volume so the regular firmware ancestor checks can stay enabled.
+        const char* runner = std::getenv("RUNNER_ENVIRONMENT");
+        if (runner && std::string(runner) == "self-hosted") {
+            namespace storage = chudware::firmware::private_storage_detail;
+            dir = temp.root_path() / ("chudware-fwtest-" + storage::random_token());
+            storage::PrivateSecurity security;
+            if (!CreateDirectoryW(dir.c_str(), &security.attributes)) storage::refuse(dir);
+        } else
+#endif
+        {
+            dir = temp / ("chudware-fwtest-" + std::to_string(static_cast<long long>(
+                std::chrono::system_clock::now().time_since_epoch().count())));
+        }
         chudware::firmware::private_directory(dir);
         chudware::test::setEnvironment("CHUDWARE_FIRMWARE_DIR", dir.string().c_str());
     }
@@ -987,6 +1001,7 @@ TEST_CASE("evaluate_assertions: full grammar (pure)") {
 }
 
 TEST_CASE("scenario: validation + fixtures + plan (pure)") {
+    FirmwareRootGuard guard;
     using namespace chudware::firmware;
 
     // Fixture library
@@ -1043,6 +1058,7 @@ TEST_CASE("scenario: validation + fixtures + plan (pure)") {
 }
 
 TEST_CASE("bus links: selected track propagation excludes branched same-net copper") {
+    FirmwareRootGuard guard;
     using namespace chudware::firmware;
     json track={{"id","route"},{"net","SERIAL"},{"layer","F.Cu"},{"width",0.2},
                 {"p1",{0.0,0.0}},{"p2",{10.0,0.0}}};
