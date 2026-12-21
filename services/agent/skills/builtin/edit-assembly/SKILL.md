@@ -25,7 +25,7 @@ If not already available, call `enable_tools(tools=["fit_calc", "part_search", "
 2. Place components: `asm_add_component(path)` (or place from open parts). Prefer `part_search` + `part_place` for catalog hardware.
 3. Constrain with plain-word queries: `asm_mate(mate_type=..., a=..., b=..., doc_id=...)` — concentric + coincident is the classic bolt-in-hole seat. Face language: "the top face of bracket", "the shaft outer face".
 4. Check the solve report. `asm_mate` solves by default. After deferred mates (`solve=False`), call `solve_mates(doc_id=...)`.
-5. Inspect placement with `render_part(doc_id=doc_id)`. Use `component_colors=True` to distinguish instances and read the ID legend. Use `section=` through an obscured interface or `view="grid"` for multiple angles. Validate fit numerically:
+5. Inspect placement with `render_part(doc_id=doc_id)`. Use `component_colors=True` to distinguish instances and read the ID legend. Turn off component colors before cutting. Use `section=` through an obscured interface or `view="grid"` for multiple angles. Validate fit numerically:
    - `describe_assembly(doc_id)`
    - `check_interference(doc_id)` — hard clash
    - `interface_check(doc_id)` — hole patterns, coaxiality, flush contact, fastener pass-through (catches errors interference misses)

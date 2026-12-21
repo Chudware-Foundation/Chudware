@@ -6,7 +6,8 @@ from typing import Any
 ENTRIES: dict[str, dict[str, Any]] = {
     "describe_part": {
         "prompt_note": (
-            "Make this the first read on any part. Face and edge sids are revision-scoped "
+            "Start with detail=false for an outline. Request detail=true only for structured "
+            "topology. For body placement use list_world_bodies. Face and edge sids are revision-scoped "
             "fingerprints, not permanent unique identities; refresh after edits and resolve "
             "ambiguity before using one."
         ),

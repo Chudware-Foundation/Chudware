@@ -2992,6 +2992,11 @@ def test_online_catalog_only_advertises_callable_tools_and_current_parameters():
         assert not hidden.intersection(bindings[name].input_schema["properties"])
         assert hidden.issubset(entries[name].parameters["properties"])
     assert "depth" in bindings["render_part"].input_schema["properties"]
+    assert bindings["check_interference"].active and bindings["list_world_bodies"].active
+    for name in ("render_part", "measure_part", "check_interference", "list_world_bodies"):
+        assert len(bindings[name].description) < len(entries[name].description)
+    assert "component_colors=true alone" in bindings["render_part"].description
+    assert "clearance_mode='threshold'" in bindings["check_interference"].description
     assert "copy=True" in bindings["import_part"].description
     assert "auto_rollback" in bindings["add_features"].description
     assert len(bindings["add_features"].description) < len(entries["add_features"].description)
