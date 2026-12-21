@@ -10616,7 +10616,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def save_part(path: Optional[str] = None, doc_id: Optional[str] = None,
-                  allow_empty: bool = False) -> str:
+                  allow_empty: bool = False, cache: Optional[str] = None) -> str:
         """Save the part as Chudware's NATIVE .step+ — the editable, reopenable format. PREFER THIS.
 
         .step+ is the only format that round-trips the full PARAMETRIC feature tree (so the user
@@ -10663,6 +10663,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
         Agent edits are automatically persisted to their native file or project destination.
         The system reports persistence errors and does not silently save unsaved human edits.
+        cache= picks the rebuild caches a part's file carries: "full" (default: build
+        checkpoints and display mesh), "result" (no build checkpoints: the first edit after
+        reopen rebuilds the tree) or "none" (no checkpoints and no display mesh). Use "result"
+        for a part kept in version control: a long tree's checkpoints can exceed 100 MB. The
+        choice holds for that document's later saves until another is given.
         Empty documents (no bodies, studies or mesh references) are refused without
         writing; allow_empty=True explicitly saves one. A document containing only
         studies, mesh references, or an unbuilt rollback suffix is not empty.
@@ -10742,8 +10747,13 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         "the user sees them live, then save_part(doc_id="
                         f"{holder.get('doc_id')}); or save this document under a new name.")})
             try:
-                r = cb.call("doc_save", {"doc_id": d, "path": out,
-                                          "if_no_human_dirty": True})
+                save_params = {"doc_id": d, "path": out, "if_no_human_dirty": True}
+                if cache is not None:
+                    if cache not in ("full", "result", "none"):
+                        return _dumps({"ok": False, "code": "invalid_cache",
+                                       "error": 'cache must be "full", "result" or "none"'})
+                    save_params["cache"] = cache
+                r = cb.call("doc_save", save_params)
             except cb.CoreError as exc:
                 if exc.code != "path_bound_to_other_doc":
                     raise

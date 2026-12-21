@@ -983,6 +983,8 @@ PRESENTATION & SAVE DISCIPLINE
   a file that later edits are saved to. AI recovery is automatic when the backing file
   is unchanged; conflicts are retained for agent recovery. External file rewrites refresh open documents unless
   human edits require conflict resolution. Use save_part for an explicit destination;
+  save_part(cache="result") leaves out the build checkpoints (cache.ckpt), which on a long
+  tree can pass 100 MB, for a part kept in git; "none" also leaves out the display mesh.
   close_part(discard=True), also close_part(save=False), discards scratch docs.
   A part new_part made gets no file while it is empty (persisted:false with a
   persistence_note); its first feature writes it into the project folder. When a discard

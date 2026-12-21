@@ -564,6 +564,9 @@ struct Session {
     json ckpt_memo_report;
     uint64_t ckpt_memo_stamp = 0;
     std::string ckpt_memo_doc_hash;
+    // doc_save(cache=...): which rebuild caches this part's file carries ("full", "result",
+    // "none"). Kept so a later save or build-state write-back does not add them back.
+    std::string save_cache_policy = "full";
     // Only the exact live part solve that wrote the file can reuse its two
     // geometry exports. The fingerprints do not pin geometry or exported text.
     std::weak_ptr<const CompileResult> saved_shapes_source;
@@ -11129,6 +11132,7 @@ static void seed_cached_scratch(Session& scratch, const Session& live) {
     scratch.ckpt_memo_report = live.ckpt_memo_report;
     scratch.ckpt_memo_stamp = live.ckpt_memo_stamp;
     scratch.ckpt_memo_doc_hash = live.ckpt_memo_doc_hash;
+    scratch.save_cache_policy = live.save_cache_policy;
 }
 
 // The project folder a saved assembly's `project_path` references are relative to.
@@ -25528,7 +25532,9 @@ static int bake_import_features(json& doc) {
 // the tree it actually writes.
 static json persist_build_state(Session& s, const std::string& target, const json& saved_doc,
                                 const std::string* persisted_doc_hash,
-                                bool refresh_assembly = true, bool recovery_sources = false) {
+                                bool refresh_assembly = true, bool recovery_sources = false,
+                                const std::string& requested_cache = {}) {
+    const std::string cache_policy = requested_cache.empty() ? s.save_cache_policy : requested_cache;
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     const bool is_part =
         s.doc.is_object() && s.doc.value("schema", std::string()) == "aicad.part/1";
@@ -25625,7 +25631,10 @@ static json persist_build_state(Session& s, const std::string& target, const jso
             // Build checkpoints (cache.ckpt): the incremental-rebuild state that makes the
             // first edit after reopen execute only the affected tail.
             json ckpt_report;
-            if (!inc_rebuild_enabled()) {
+            if (cache_policy != "full") {
+                ckpt_report = {{"written", false}, {"reason", "cache_policy"},
+                               {"cache", cache_policy}};
+            } else if (!inc_rebuild_enabled()) {
                 ckpt_report = {{"written", false}, {"reason", "inc_rebuild_disabled"}};
             } else {
                 const uint64_t stamp = compile_cache_stamp(*s.compile_cache);
@@ -25651,7 +25660,9 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 if (!blob.empty()) s.extra_entries["cache.ckpt"] = std::move(blob);
             }
             cache_diag["checkpoints"] = std::move(ckpt_report);
-            if (cr.ok && failed.empty() && !cr.aicm.empty()) {
+            if (cache_policy == "none") {
+                cache_diag["skipped_reason"] = "cache_policy";
+            } else if (cr.ok && failed.empty() && !cr.aicm.empty()) {
                 // Allocate the remaining budget to display only after checkpoint
                 // encoding has reserved the solved incremental state.
                 budget = stepplus_optional_cache_budget(s.doc, s.extra_entries);
@@ -26094,7 +26105,12 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
 
 json doc_save(const std::string& doc_id, const std::string& path, bool preserve_path, bool force,
               bool overwrite_changed, const json& expected_disk_stamp,
-              const std::string& project_dir) {
+              const std::string& project_dir, const std::string& cache) {
+    if (!cache.empty() && cache != "full" && cache != "result" && cache != "none")
+        throw OpError("invalid_op",
+                      "doc_save: cache must be \"full\", \"result\" or \"none\" (got \"" +
+                          cache + "\")",
+                      {{"cache", cache}});
     if (!project_dir.empty() && !std::filesystem::u8path(project_dir).is_absolute())
         throw OpError("invalid_op",
                       "doc_save: project_dir '" + project_dir + "' is not an absolute path.",
@@ -26228,7 +26244,8 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         ~ReleaseBuildEntries() { drop_build_entries(session); }
     } release_entries{s};
     json cache_diag = persist_build_state(s, target, saved_doc, nullptr, true,
-                                          s.is_assembly() && bool(s.recovery_sources));
+                                          s.is_assembly() && bool(s.recovery_sources), cache);
+    if (!cache.empty()) s.save_cache_policy = cache;
     if (!s.is_assembly() &&
         (cache_diag.value("skipped_reason", std::string()) == "feature_failed" ||
          cache_diag.value("skipped_reason", std::string()) == "unverified" ||

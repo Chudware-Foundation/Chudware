@@ -121,6 +121,10 @@ Writing (`doc_save`, parts only):
   checkpoints repeatedly (the deepest serve the tail edit), then `full`, until it fits; an
   over-budget `cache.aicm` is omitted and `cache.json` records `"aicm": "budget"`.
 - A geometry cache above the 64 MiB compressed per-entry cap is written STORED.
+- `doc_save(..., cache)` (additive, 2026-12-19): `"full"` (default) as above; `"result"`
+  writes no `cache.ckpt` (`checkpoints.reason: "cache_policy"`); `"none"` also writes no
+  `cache.aicm` (`skipped_reason: "cache_policy"`). The choice stays with the session for its
+  later saves and build-state write-backs until another is given. `geometry.step` is unchanged.
 
 Reading (`doc_open`, parts):
 
