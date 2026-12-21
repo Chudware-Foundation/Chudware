@@ -104,6 +104,7 @@ extern char** environ;
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Shell.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Ax3.hxx>
@@ -279,6 +280,26 @@ TEST_CASE("unify_same_domain survives a fillet corner patch beside same-domain f
     for (TopExp_Explorer fx(unified, TopAbs_FACE); fx.More() && !patch_kept; fx.Next())
         patch_kept = geom::is_degenerate_patch(TopoDS::Face(fx.Current()));
     CHECK(patch_kept);
+}
+
+// A boolean that went wrong upstream leaves a BRepCheck-invalid solid. On such a finger
+// part, the next cut's UnifySameDomain merged faces without bound until the kernel killed
+// hostd at its 20 GB limit. An invalid shape is handed back untouched.
+TEST_CASE("unify_same_domain leaves an invalid solid alone") {
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    BRep_Builder builder;
+    TopoDS_Shell open_shell;
+    builder.MakeShell(open_shell);
+    int kept = 0;
+    for (TopExp_Explorer fx(box, TopAbs_FACE); fx.More(); fx.Next())
+        if (kept++ < 5) builder.Add(open_shell, fx.Current());  // drop one face
+    TopoDS_Solid broken;
+    builder.MakeSolid(broken);
+    builder.Add(broken, open_shell);
+    REQUIRE_FALSE(BRepCheck_Analyzer(broken).IsValid());
+    CHECK(geom::unify_same_domain(broken).IsSame(broken));
+    // a valid shape is still unified (a copy comes back)
+    CHECK_FALSE(geom::unify_same_domain(box).IsNull());
 }
 
 // The servo_lever screw-hole cut: the cut result has a planar face carrying a degenerated

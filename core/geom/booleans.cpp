@@ -366,6 +366,11 @@ bool has_unsafe_merge(const TopoDS_Shape& input) {
 
 TopoDS_Shape unify_same_domain(const TopoDS_Shape& s) {
     if (s.IsNull()) return s;
+    // On an invalid solid (a boolean that went wrong upstream) UnifySameDomain can loop
+    // merging faces without bound: a cut on a BRepCheck-invalid finger part grew hostd to
+    // the 20 GB scope limit and the kernel killed it, taking every open document with it.
+    // An invalid shape is returned as it is; callers that care report it as invalid.
+    if (!BRepCheck_Analyzer(s).IsValid()) return s;
     try {
         // UnifySameDomain edits sub-shapes of its INPUT in place even in its default "safe
         // input" mode: it hangs temporary pcurves on the existing edges of the faces it

@@ -62,7 +62,8 @@
 #include <BRepTools_WireExplorer.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBndLib.hxx>
-#include <BRepCheck_Analyzer.hxx>  // sweep self-intersection validity check (Bug B3)
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepAlgoAPI_Common.hxx>  // sweep self-intersection validity check (Bug B3)
 #include <BRepCheck_ListOfStatus.hxx>  // heal: name the statuses ShapeFix cleared
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
@@ -5623,6 +5624,65 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (out.IsNull())
                         throw std::runtime_error("primitive boolean " + pmode +
                                                  " produced an empty shape");
+                    // OCCT can return an INVALID solid from a boolean of two valid ones (a
+                    // tunnel boss on a finger part lost 140 mm^3 and left the body broken;
+                    // a later cut on it then ran UnifySameDomain out of memory). Retry with
+                    // a small fuzzy value or, for a round tool, a turned seam, and keep a
+                    // retry only if it is valid AND its volume is the exact one the
+                    // operands imply; otherwise refuse the feature instead of carrying a
+                    // broken body forward.
+                    if (!BRepCheck_Analyzer(out).IsValid() && BRepCheck_Analyzer(target).IsValid()) {
+                        auto vol_of = [](const TopoDS_Shape& s) {
+                            GProp_GProps g;
+                            BRepGProp::VolumeProperties(s, g);
+                            return g.Mass();
+                        };
+                        const double vt = vol_of(target), vs = vol_of(solid);
+                        const TopoDS_Shape common = BRepAlgoAPI_Common(target, solid).Shape();
+                        const bool common_ok =
+                            !common.IsNull() && BRepCheck_Analyzer(common).IsValid();
+                        const double vc = common_ok ? vol_of(common) : 0.0;
+                        const double want = pmode == "cut" ? vt - vc : vt + vs - vc;
+                        auto run = [&](const TopoDS_Shape& tool, double fuzzy) {
+                            TopTools_ListOfShape a, b;
+                            a.Append(target);
+                            b.Append(tool);
+                            std::unique_ptr<BRepAlgoAPI_BooleanOperation> op;
+                            if (pmode == "cut") op = std::make_unique<BRepAlgoAPI_Cut>();
+                            else op = std::make_unique<BRepAlgoAPI_Fuse>();
+                            op->SetArguments(a);
+                            op->SetTools(b);
+                            op->SetNonDestructive(Standard_True);
+                            if (fuzzy > 0.0) op->SetFuzzyValue(fuzzy);
+                            op->Build();
+                            return op->IsDone() ? op->Shape() : TopoDS_Shape();
+                        };
+                        std::vector<std::pair<TopoDS_Shape, double>> tries = {
+                            {solid, 1e-5}, {solid, 1e-4}};
+                        if (type == "cylinder" || type == "cone" || type == "torus")
+                            for (double turn : {1.0, 2.5})
+                                tries.push_back(
+                                    {::geom::rotate_copy(solid, tool_at, tool_axis, turn), 0.0});
+                        TopoDS_Shape fixed;
+                        for (const auto& [tool, fuzzy] : tries) {
+                            if (!common_ok || tool.IsNull()) break;
+                            const TopoDS_Shape r = run(tool, fuzzy);
+                            if (r.IsNull() || !BRepCheck_Analyzer(r).IsValid()) continue;
+                            if (std::abs(vol_of(r) - want) > 1e-4 * std::max(1.0, want)) continue;
+                            fixed = ::geom::unify_same_domain(r);
+                            solid = tool;
+                            break;
+                        }
+                        if (fixed.IsNull())
+                            throw std::runtime_error(
+                                type + " " + pmode + ": the geometry kernel produced an invalid "
+                                "solid for this " + type + " against the body (the tool's surface "
+                                "probably touches or runs tangent to an existing face, edge or "
+                                "seam). The body before it is valid; nudge the tool (e.g. its "
+                                "radius by 0.01 mm, or its end off the neighbouring face) and "
+                                "apply it again.");
+                        out = fixed;
+                    }
                     if (pmode == "cut") {
                         const double gb = volumes.mass(target);
                         double ga = volumes.mass(out);
