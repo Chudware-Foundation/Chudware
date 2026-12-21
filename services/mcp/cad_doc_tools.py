@@ -9139,6 +9139,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         not a completed result. Use get_job or wait_job and inspect its nested result.
         background=True requests immediate handoff; open docs are autosaved beforehand.
 
+        A leading new_part followed by edits refuses an open name (part_name_taken).
+        Use fresh:true on that op for a separate part, or pass doc_id to edit an open part.
+
         ops_file: read the ops list from a JSON file instead of passing ops inline: either
         the list itself or {"ops": [...]}, at most 2 MB. The path goes through the same
         project-root jail as fs_read (CHUDWARE_FS_ROOT; relative paths are root-relative), so
@@ -9236,15 +9239,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         f"{doc_id or created}, the document it already names. Leave out doc_id "
                         "to build in a new part")
                     continue
-                # Same resume-or-mint contract as the `new_part` TOOL (see its docstring
-                # and core/doc/session.cpp doc_new): a batch head naming a part that is
-                # ALREADY OPEN must resume it, not breed a numbered twin. This path used
-                # to call doc_new with no `resume_if_open`, so it always uniquified —
-                # measured live 2026-07-30: an agent created "fkey_live" with the tool,
-                # then opened a later batch with {"op":"new_part","name":"fkey_live"} and
-                # got a SECOND document, "fkey_live2", carrying 2 of the part's features
-                # while the other 7 stayed behind. One requested part, two tabs. The
-                # atomic-mint fix landed on the tool; this is its batch-op twin.
+                # Let doc_new decide atomically. A name lookup before the call would
+                # race another client creating the same part.
                 head_name = head.get("name") or head.get("part") or "part"
                 fresh = head.get("fresh", False)
                 # A different name is a new document, as for the tool; point out an
@@ -9255,6 +9251,15 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                         "name": head_name, **_doc_new_scope()})
                 created = r.get("doc_id")
                 minted = not r.get("reused")
+                if not minted and ops:
+                    return _dumps({
+                        "ok": False, "code": "part_name_taken", "applied": False,
+                        "doc_id": created, "revision": r.get("revision"),
+                        "feature_count": r.get("feature_count"),
+                        "error": (f'Part "{head_name}" is already open. No edits applied. '
+                                  f'To edit it, inspect it and pass doc_id="{created}" without '
+                                  'the leading new_part. To build a separate part, set '
+                                  '"fresh":true on new_part.')})
                 if minted:
                     note_new_part_doc(created)
                 _CUR["doc_id"] = created
