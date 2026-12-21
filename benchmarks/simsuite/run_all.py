@@ -6,9 +6,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import importlib.util
 import json
+import math
 import os
+import platform
+import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -17,13 +21,18 @@ SUITE_DIR = Path(__file__).resolve().parent
 REPO = SUITE_DIR.parent.parent
 
 REQUIRED_KEYS = {"domain", "case", "total_s", "status"}
-NUMERIC_KEYS = ("setup_s", "mesh_s", "solve_s", "total_s", "metric", "ref", "rel_err")
+NUMERIC_KEYS = ("setup_s", "mesh_s", "solve_s", "total_s", "metric", "ref", "abs_err", "rel_err")
 
 
 def _discover(only: set[str] | None) -> list[Path]:
     mods = sorted(SUITE_DIR.glob("*_bench.py"))
-    if only:
+    if only is not None:
+        missing = only - {m.stem.removesuffix("_bench") for m in mods}
+        if missing:
+            raise ValueError(f"unknown benchmark modules: {', '.join(sorted(missing))}")
         mods = [m for m in mods if m.stem.removesuffix("_bench") in only]
+    if not mods:
+        raise ValueError("no benchmark modules selected")
     return mods
 
 
@@ -38,26 +47,80 @@ def _validate(case: dict, src: str) -> dict:
     missing = REQUIRED_KEYS - case.keys()
     if missing:
         raise ValueError(f"{src}: case missing keys {sorted(missing)}: {case}")
+    for k in ("domain", "case"):
+        if not isinstance(case[k], str) or not case[k].strip():
+            raise ValueError(f"{src}: {k} must be a non-empty string")
+    label = f"{src}: {case['case']}"
+    if case["status"] not in ("ok", "fail", "skip"):
+        raise ValueError(f"{label}: unknown status {case['status']!r}")
     for k in NUMERIC_KEYS:
         v = case.get(k)
-        if v is not None and not isinstance(v, (int, float)):
-            raise ValueError(f"{src}: {case.get('case')}: {k} must be numeric or None")
+        if v is None and k != "total_s":
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError(f"{label}: {k} must be a finite number")
+        if (k.endswith("_s") or k.endswith("_err")) and v < 0:
+            raise ValueError(f"{label}: {k} must be non-negative")
+    metric, ref = case.get("metric"), case.get("ref")
+    if ref is not None and metric is None and case["status"] == "ok":
+        raise ValueError(f"{label}: missing measurement for reference")
+    if metric is not None and ref is not None:
+        absolute = abs(metric - ref)
+        # Relative error has no meaning at zero, e.g. lossless transmission in dB.
+        relative = absolute / abs(ref) if ref else None
+        for k, value in (("abs_err", absolute), ("rel_err", relative)):
+            if case.get(k) is not None and (value is None or not math.isclose(case[k], value)):
+                raise ValueError(f"{label}: inconsistent {k}")
+            case[k] = value
+    elif case.get("rel_err") is not None or case.get("abs_err") is not None:
+        raise ValueError(f"{label}: error requires a measurement and reference")
     case.setdefault("detail", "")
+    if not isinstance(case["detail"], str):
+        raise ValueError(f"{label}: detail must be a string")
+    # Catch invalid values in nested diagnostics before writing the combined report.
+    json.dumps(case, allow_nan=False)
     return case
+
+
+def _provenance() -> dict:
+    # The bridge can fall back to another build if the requested file is absent.
+    # Record the library it actually opened, without forcing a load in Python-only runs.
+    dll = getattr(sys.modules.get("services.mcp.core_bridge"), "_dll", None)
+    engine_hash = None
+    if dll is not None:
+        with open(dll._name, "rb") as stream:
+            engine_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+    try:
+        def git(*args):
+            return subprocess.check_output(
+                ["git", *args], cwd=REPO, text=True, stderr=subprocess.DEVNULL).strip()
+
+        revision = git("rev-parse", "HEAD")
+        dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    except (OSError, subprocess.CalledProcessError):
+        revision = dirty = None
+    return {"source_commit": revision, "tracked_changes": dirty,
+            "core_bridge_sha256": engine_hash, "python": platform.python_version(),
+            "platform": platform.platform()}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="coarse/fast smoke mode")
-    ap.add_argument("--only", default="", help="comma-separated domain list")
+    ap.add_argument("--only", help="comma-separated module names without _bench.py")
     ap.add_argument("--out", default="", help="results dir override")
+    ap.add_argument("--require-all", action="store_true", help="fail if any selected case skips")
     args = ap.parse_args()
 
-    os.environ.setdefault("CHUDWARE_ENGINE_DAEMON", "0")
+    only = None if args.only is None else {s.strip() for s in args.only.split(",") if s.strip()}
+    try:
+        modules = _discover(only)
+    except ValueError as exc:
+        ap.error(str(exc))
+    os.environ["CHUDWARE_ENGINE_DAEMON"] = "0"
     sys.path.insert(0, str(SUITE_DIR))
     import resguard
     budget = resguard.install()  # before any engine/solver library loads
-    only = {s.strip() for s in args.only.split(",") if s.strip()} or None
 
     stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
     out_dir = Path(args.out) if args.out else SUITE_DIR / "results" / stamp
@@ -65,7 +128,8 @@ def main() -> int:
 
     all_cases: list[dict] = []
     module_errors: dict[str, str] = {}
-    for mod_path in _discover(only):
+    seen = set()
+    for mod_path in modules:
         name = mod_path.stem.removesuffix("_bench")
         if resguard.should_abort():
             module_errors[name] = "skipped: resource budget exhausted by an earlier module"
@@ -75,7 +139,19 @@ def main() -> int:
         try:
             mod = _load(mod_path)
             cases = mod.run(quick=args.quick)
-            all_cases += [_validate(dict(c), name) for c in cases]
+            if not isinstance(cases, list) or not cases:
+                raise ValueError(f"{name}: expected a non-empty list of cases")
+            for index, case in enumerate(cases):
+                try:
+                    row = _validate(dict(case), name)
+                    key = (row["domain"], row["case"])
+                    if key in seen:
+                        raise ValueError(f"duplicate case {key}")
+                    seen.add(key)
+                    all_cases.append(row)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    # A malformed row must fail the run without erasing its peers.
+                    module_errors[f"{name}[{index}]"] = str(exc)
         except (KeyboardInterrupt, MemoryError):
             # resguard watchdog hard-stop or RLIMIT backstop: record and move on;
             # should_abort() gates the remaining modules
@@ -85,9 +161,24 @@ def main() -> int:
             module_errors[name] = traceback.format_exc()
             print(f"[simsuite] {name} FAILED to run:\n{module_errors[name]}", file=sys.stderr)
 
+    failed = [c for c in all_cases if c["status"] == "fail"]
+    skipped = [c for c in all_cases if c["status"] == "skip"]
+    executed = len(all_cases) - len(skipped)
+    if not executed:
+        module_errors["runner"] = "no benchmark cases executed"
+    try:
+        provenance = _provenance()
+    except OSError as exc:
+        provenance = {}
+        module_errors["provenance"] = str(exc)
+    success = not (failed or module_errors or (args.require_all and skipped))
     payload = {
         "timestamp": stamp,
         "quick": args.quick,
+        "modules": [p.stem.removesuffix("_bench") for p in modules],
+        "require_all": args.require_all,
+        "success": success,
+        "provenance": provenance,
         "host": os.uname().nodename if hasattr(os, "uname") else os.environ.get("COMPUTERNAME", "?"),
         "budget": {"mem_gb": round(budget.mem_bytes / 2**30, 2),
                    "total_gb": round(budget.total_bytes / 2**30, 2),
@@ -95,18 +186,19 @@ def main() -> int:
         "cases": all_cases,
         "module_errors": module_errors,
     }
-    (out_dir / "results.json").write_text(json.dumps(payload, indent=2))
+    (out_dir / "results.json").write_text(json.dumps(payload, indent=2, allow_nan=False),
+                                          encoding="utf-8")
 
     # REPORT.md — accuracy table + slowest-first timing table
     lines = [f"# simsuite baseline — {stamp}{' (quick)' if args.quick else ''}", ""]
-    # A case-level `skip` (optional dep absent — OpenFOAM/ngspice/openEMS, or a case
-    # too big for the host per resguard.fits) is expected and does NOT fail the gate;
-    # only true `fail`s and module_errors do. A resguard budget ABORT is recorded as a
-    # module_error (not a case skip), so it still fails the gate as it should.
-    failed = [c for c in all_cases if c["status"] == "fail"]
-    skipped = [c for c in all_cases if c["status"] == "skip"]
-    lines += [f"{len(all_cases)} cases, {len(failed)} failed, {len(skipped)} skipped, "
+    lines += [f"**Run {'passed' if success else 'failed'}** ({executed} executed, "
+              f"require all = {args.require_all})", "",
+              f"{len(all_cases)} cases, {len(failed)} failed, {len(skipped)} skipped, "
               f"{len(module_errors)} module errors", ""]
+    lines += [f"- {k}: `{v if v is not None else 'unavailable'}`"
+              for k, v in provenance.items()]
+    lines += ["", "An ok status means the case's own checks passed. Some cases only "
+              "measure timing or a trend. Relative error is undefined for a zero reference.", ""]
     lines += ["## Timing (slowest first)", "",
               "| domain | case | setup_s | mesh_s | solve_s | total_s | status |",
               "|---|---|---|---|---|---|---|"]
@@ -115,22 +207,29 @@ def main() -> int:
             domain=c["domain"], case=c["case"],
             setup=_fmt(c.get("setup_s")), mesh=_fmt(c.get("mesh_s")),
             solve=_fmt(c.get("solve_s")), total=c.get("total_s") or 0.0, status=c["status"]))
-    lines += ["", "## Accuracy", "",
-              "| domain | case | metric | ref | rel_err | status |", "|---|---|---|---|---|---|"]
+    lines += ["", "## Reference comparisons", "",
+              "| domain | case | metric | ref | abs_err | rel_err | status |",
+              "|---|---|---|---|---|---|---|"]
     for c in all_cases:
         if c.get("ref") is None:
             continue
-        lines.append("| {domain} | {case} | {m:.6g} | {r:.6g} | {e} | {status} |".format(
-            domain=c["domain"], case=c["case"], m=c.get("metric") or float("nan"),
-            r=c["ref"], e=_fmt(c.get("rel_err"), "{:.3%}"), status=c["status"]))
+        lines.append("| {domain} | {case} | {m} | {r:.6g} | {a} | {e} | {status} |".format(
+            domain=c["domain"], case=c["case"], m=_fmt(c.get("metric"), "{:.6g}"),
+            r=c["ref"], a=_fmt(c.get("abs_err"), "{:.6g}"),
+            e=_fmt(c.get("rel_err"), "{:.3%}"), status=c["status"]))
+    lines += ["", "## Case details", ""]
+    for c in all_cases:
+        if c["detail"] or c["status"] != "ok":
+            lines.append(f"- **{c['status']}** `{c['domain']}/{c['case']}` "
+                         + " ".join(c["detail"].splitlines()))
     if module_errors:
         lines += ["", "## Module errors", ""]
         for k, v in module_errors.items():
             lines += [f"### {k}", "```", v.strip()[-2000:], "```", ""]
-    (out_dir / "REPORT.md").write_text("\n".join(lines) + "\n")
-    print(f"[simsuite] wrote {out_dir}/results.json and REPORT.md "
+    (out_dir / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"[simsuite] {'passed' if success else 'failed'}, wrote {out_dir}/results.json and REPORT.md "
           f"({len(failed)} failed, {len(skipped)} skipped, {len(module_errors)} module errors)")
-    return 1 if (failed or module_errors) else 0
+    return 0 if success else 1
 
 
 def _fmt(v, spec="{:.2f}"):

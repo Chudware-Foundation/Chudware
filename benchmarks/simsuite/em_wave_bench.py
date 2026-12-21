@@ -71,17 +71,17 @@ def _analytic_driven_case() -> dict:
         s21_db = np.asarray(res["s21_db"])
         metric = float(np.interp(10.0, f, s21_db))     # dB at 10 GHz
         ref = 0.0                                      # lossless propagating mode
-        rel_err = abs(metric - ref)                    # dB error (ref is 0)
-        status = "ok" if rel_err < 1e-3 else "fail"
-        detail = "S21(10 GHz) dB vs 0 dB lossless; rel_err is |dB| here"
+        abs_err = abs(metric - ref)
+        status = "ok" if abs_err < 1e-3 else "fail"
+        detail = "S21(10 GHz) vs 0 dB lossless, absolute error < 0.001 dB"
     except Exception as exc:  # noqa: BLE001
         total = time.perf_counter() - t0
-        metric, ref, rel_err = None, 0.0, None
+        metric, ref, abs_err = None, 0.0, None
         status, detail = "fail", f"{type(exc).__name__}: {exc}"
     return {"domain": DOMAIN, "case": "analytic_wr90_driven_s21",
             "setup_s": 0.0, "mesh_s": 0.0, "solve_s": round(total, 6),
             "total_s": round(total, 6), "metric": metric, "ref": ref,
-            "rel_err": rel_err, "status": status, "detail": detail}
+            "rel_err": None, "abs_err": abs_err, "status": status, "detail": detail}
 
 
 def run(quick: bool = False) -> list:

@@ -260,6 +260,7 @@ std::string sanitize_label(const std::string& in) {
 // A face callout the renderer overlays: a world anchor (face centroid) + outward normal (for
 // back-face culling) + the label text + its colour.
 struct RenderLabel {
+    int face_id = 0;
     RV3 anchor;
     RV3 normal;
     std::string text;
@@ -479,6 +480,8 @@ struct RenderFrame {
     // it was cut to reveal comes back "occluded" and paints nothing.
     double clip_depth = 0;
     bool clipped = false;
+    // Inclusive pixel bounds and leader endpoints for subsequent image overlays.
+    std::vector<std::array<int, 4>> annotation_rects, annotation_leaders;
 };
 
 // Half-space section: keeps dot(p - point, normal) <= 0 (normal is unit). `ghost` draws the
@@ -1001,7 +1004,7 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
     }
     if (out_frame)
         *out_frame = RenderFrame{c, r, u, d, scale, cu, cv, W, H, clip_depth,
-                                 clip_depth < 1e29};
+                                 clip_depth < 1e29, {}, {}};
     auto toScreen = [&](double pu, double pv, double pd, double& sx, double& sy) {
         vp.to_screen(pu, pv, pd, sx, sy);
     };
@@ -1022,6 +1025,10 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
         }
     }
     std::vector<double> zbuf((size_t)W * H, -1e30);
+    // The principal-face query is on the last shape. Keep its winning face IDs
+    // so a centroid in a bore or behind a boss never labels the wrong surface.
+    std::vector<int> winner(labels.empty() ? 0 : zbuf.size());
+    int face = 0;
     long painted = 0;
     // Section cap and the nearest removed-half depth (for solid/dashed ghost edges).
     CameraSection cut;
@@ -1045,6 +1052,7 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
             [&](size_t pi, double depth, double a0, double a1, double a2) {
                 if (depth > zbuf[pi]) {
                     zbuf[pi] = depth;
+                    if (!winner.empty()) winner[pi] = face;
                     // Gouraud: the diffuse term is interpolated, the base colour is flat
                     // unless the body carries per-vertex colours.
                     const double lam = a0 * p0.lam + a1 * p1.lam + a2 * p2.lam;
@@ -1150,6 +1158,7 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
             unsigned char tint[3];
             bool use_tint = false;
             const int fidx = (t / 3 < face_of_tri.size()) ? face_of_tri[t / 3] : -1;
+            face = (bi + 1 == bodies.size() && fidx >= 0) ? (int)b.faces[fidx].face_id : 0;
             if (fidx >= 0) {
                 const uint32_t face_id = b.faces[static_cast<size_t>(fidx)].face_id;
                 while (appearance_index < b.appearance_regions.size() &&
@@ -1303,42 +1312,48 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                 }
     }
 
-    // ---- annotation overlay (drawn ON TOP of the shaded mesh) ----------------------------
-    // (a) named-face CALLOUTS: a coloured dot on each visible principal face, a leader line out
-    //     to its word (TOP/FRONT/RIGHT/..., the SAME words the model addresses geometry with)
-    //     set in clear background. Text never covers the model: the word takes the free spot
-    //     nearest its dot that keeps kLabelClear px off every model pixel (depth, section cap,
-    //     ghost), the header, the triad and the words already placed; with no such spot the
-    //     callout is left out. Back-facing labels (normal pointing away from the camera) are culled.
-    constexpr int kLabelClear = 3;
-    std::vector<int> busy_sat;   // summed-area table of model pixels, built on first use
-    std::vector<std::array<int, 4>> label_taken;   // [x0, y0, x1, y1) of placed text / fixtures
+    // Native and downstream overlays share the same occupied pixels. Keep a
+    // gutter around each word and its leader, including the header and axes.
     auto model_px = [&](size_t pi) {
         return zbuf[pi] > -1e29 || (!cap_mask.empty() && cap_mask[pi]) ||
                (!ghost_depth.empty() && ghost_depth[pi] > -1e29);
     };
+    auto reserve = [&](int x0, int y0, int x1, int y1) {
+        if (out_frame) out_frame->annotation_rects.push_back({x0, y0, x1, y1});
+        if (winner.empty()) return;
+        for (int y = std::max(0, y0 - 3); y <= std::min(H - 1, y1 + 3); ++y)
+            for (int x = std::max(0, x0 - 3); x <= std::min(W - 1, x1 + 3); ++x)
+                winner[(size_t)y * W + x] = -1;
+    };
+    auto free_corner = [&](int x0, int y0, int x1, int y1) {
+        if (x0 < 0 || y0 < 0 || x1 >= W || y1 >= H) return false;
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+                if (model_px((size_t)y * W + x)) return false;
+        reserve(x0, y0, x1, y1);
+        return true;
+    };
+    // Keep the native bitmap lettering on a consistent dark ground.
+    auto plate = [&](int x, int y, int w, int h) {
+        for (int j = y; j < y + h; ++j)
+            for (int i = x; i < x + w; ++i)
+                put_px(img, W, H, i, j, 24, 26, 32);
+    };
+    const auto title = sanitize_label(header);
+    const bool show_title = !title.empty() && free_corner(0, 0, 10 + 12 * (int)title.size(), 23);
+    const bool show_axes = annotate && (!show_title || H >= 102) && free_corner(0, H - 74, 83, H - 1);
+    std::vector<int> busy_sat;
+    auto S = [&](int x, int y) { return busy_sat[(size_t)y * (W + 1) + x]; };
     auto build_busy = [&]() {
         busy_sat.assign((size_t)(W + 1) * (H + 1), 0);
         for (int y = 0; y < H; ++y) {
             int row = 0;
             for (int x = 0; x < W; ++x) {
-                row += model_px((size_t)y * W + x) ? 1 : 0;
-                busy_sat[(size_t)(y + 1) * (W + 1) + x + 1] =
-                    busy_sat[(size_t)y * (W + 1) + x + 1] + row;
+                size_t pi = (size_t)y * W + x;
+                row += model_px(pi) || winner[pi] < 0;
+                busy_sat[(size_t)(y + 1) * (W + 1) + x + 1] = S(x + 1, y) + row;
             }
         }
-        if (!header.empty())
-            label_taken.push_back({0, 0, 10 + 12 * (int)sanitize_label(header).size(), 24});
-        if (annotate) label_taken.push_back({0, H - 74, 84, H});
-    };
-    auto rect_clear = [&](int x0, int y0, int x1, int y1) {   // [x0,x1) x [y0,y1), in frame
-        const int a0 = std::max(0, x0 - kLabelClear), b0 = std::max(0, y0 - kLabelClear);
-        const int a1 = std::min(W, x1 + kLabelClear), b1 = std::min(H, y1 + kLabelClear);
-        auto S = [&](int x, int y) { return busy_sat[(size_t)y * (W + 1) + x]; };
-        if (S(a1, b1) - S(a0, b1) - S(a1, b0) + S(a0, b0) != 0) return false;
-        for (const auto& t : label_taken)
-            if (x0 < t[2] + 3 && t[0] < x1 + 3 && y0 < t[3] + 3 && t[1] < y1 + 3) return false;
-        return true;
     };
     for (const RenderLabel& lb : labels) {
         if (rdot(lb.normal, d) < 0.15) continue;  // face points away from camera -> skip
@@ -1355,58 +1370,106 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
         }
         toScreen(pu, pv, pd, sx, sy);
         int ix = (int)std::lround(sx), iy = (int)std::lround(sy);
-        // A label whose anchor projects OUTSIDE the frame is a lie: the text below is clamped
-        // back inside, so a close-up used to sprout a giant "R" belonging to a face metres away.
+        // A close-up must not acquire labels for faces outside the crop.
         if (ix < 0 || ix >= W || iy < 0 || iy >= H) continue;
-        if (busy_sat.empty()) build_busy();
-        // Text box incl. the 1 px halo blit_text paints around each glyph.
-        const int tw = 12 * (int)lb.text.size(), th = 16;
+        if (lb.face_id <= 0) continue;
+        // Pick the nearest visible patch large enough for the dot. A thin
+        // projection can still take a smaller dot, but never one on another face.
+        // Bias the search toward the outward side, away from a central bore.
+        ix += (int)std::lround(12 * rdot(lb.normal, r));
+        iy -= (int)std::lround(12 * rdot(lb.normal, u));
+        int radius = 0, ax = 0, ay = 0;
+        for (int rad : {4, 2}) {
+            int nearest = std::numeric_limits<int>::max();
+            for (int y = rad; y < H - rad; ++y)
+                for (int x = rad; x < W - rad; ++x) {
+                    const int dist = (x - ix) * (x - ix) + (y - iy) * (y - iy);
+                    if (dist >= nearest || winner[y * W + x] != lb.face_id) continue;
+                    bool clear = true;
+                    for (int j = y - rad; clear && j <= y + rad; ++j)
+                        for (int i = x - rad; i <= x + rad; ++i)
+                            if (winner[j * W + i] != lb.face_id) { clear = false; break; }
+                    if (clear) { nearest = dist; ax = x; ay = y; radius = rad; }
+                }
+            if (radius) break;
+        }
+        if (!radius) continue;
+        ix = ax;
+        iy = ay;
+        build_busy();
+        const int tw = 12 * (int)lb.text.size() + 6, th = 20;
         const int step = std::max(2, std::min(W, H) / 120);
-        long best = -1;
-        int bx = 0, by = 0;
-        for (int y = 2; y + th + 2 <= H; y += step)
-            for (int x = 2; x + tw + 2 <= W; x += step) {
-                const long dx = std::max({0, x - ix, ix - (x + tw)});
-                const long dy = std::max({0, y - iy, iy - (y + th)});
-                const long cost = dx * dx + dy * dy;
-                if ((best >= 0 && cost >= best) || !rect_clear(x, y, x + tw, y + th)) continue;
+        double best = std::numeric_limits<double>::infinity();
+        int bx = 0, by = 0, lx = 0, ly = 0;
+        // As well as length, charge for crossing unrelated faces. Reject a
+        // leader outright if it touches any earlier annotation.
+        for (int y = 3; y + th + 3 <= H; y += step)
+            for (int x = 3; x + tw + 3 <= W; x += step) {
+                const int x1 = x + tw + 3, y1 = y + th + 3;
+                if (S(x1, y1) - S(x - 3, y1) - S(x1, y - 3) + S(x - 3, y - 3)) continue;
+                const int dx = std::clamp(ix, x - 4, x + tw + 3) - ix;
+                const int dy = std::clamp(iy, y - 4, y + th + 3) - iy;
+                const int n = std::max(std::abs(dx), std::abs(dy));
+                double cost = std::hypot(dx, dy) + 0.05 * std::hypot(x + tw/2 - ix, y + th/2 - iy);
+                if (n < 9 || cost >= best) continue;
+                for (int i = 0; i <= n && cost < best; ++i) {
+                    const int pi = (iy + dy * i / n) * W + ix + dx * i / n;
+                    if (winner[pi] < 0) { cost = best; break; }
+                    if (model_px(pi) && winner[pi] != lb.face_id) cost += 2;
+                }
+                if (cost >= best) continue;
                 best = cost;
-                bx = x;
-                by = y;
+                bx = x; by = y; lx = ix + dx; ly = iy + dy;
             }
-        if (best < 0) continue;   // no clear background left: omit rather than cover the part
-        label_taken.push_back({bx, by, bx + tw, by + th});
-        const int lx = std::clamp(ix, bx, bx + tw - 1), ly = std::clamp(iy, by, by + th - 1);
+        if (!std::isfinite(best)) continue;
+        reserve(bx, by, bx + tw - 1, by + th - 1);
+        if (out_frame) out_frame->annotation_leaders.push_back({ix, iy, lx, ly});
+        const int n = std::max(std::abs(lx - ix), std::abs(ly - iy));
+        for (int i = 0; i <= n; ++i) {
+            const int x = ix + (lx - ix) * i / n, y = iy + (ly - iy) * i / n;
+            for (int j = std::max(0, y - 4); j <= std::min(H - 1, y + 4); ++j)
+                for (int k = std::max(0, x - 4); k <= std::min(W - 1, x + 4); ++k)
+                    winner[j * W + k] = -1;
+        }
         draw_line(img, W, H, ix - 1, iy - 1, lx - 1, ly - 1, 20, 20, 20, 3);
         draw_line(img, W, H, ix, iy, lx, ly, lb.col[0], lb.col[1], lb.col[2], 1);
-        fill_disc(img, W, H, ix, iy, 4, 20, 20, 20);
-        fill_disc(img, W, H, ix, iy, 3, lb.col[0], lb.col[1], lb.col[2]);
-        blit_text(img, W, H, bx + 1, by + 1, lb.text, 2, lb.col[0], lb.col[1], lb.col[2]);
+        fill_disc(img, W, H, ix, iy, radius, 20, 20, 20);
+        fill_disc(img, W, H, ix, iy, radius - 1, lb.col[0], lb.col[1], lb.col[2]);
+        plate(bx, by, tw, th);
+        blit_text(img, W, H, bx + 4, by + 3, lb.text, 2, lb.col[0], lb.col[1], lb.col[2]);
     }
     // (b) ORIENTATION GIZMO bottom-left: the three world axes drawn through the SAME camera so
     //     the model can read which way is +X/+Y/+Z (and thus right/back/top). Fixed screen
     //     anchor; only the projected screen direction of each axis is used. Annotation only —
     //     suppressed for clean product shots.
-    if (annotate) {
+    if (show_axes) {
         int ox = 40, oy = H - 36;
-        const int axlen = 26;
+        const int axlen = 15;
+        std::vector<std::pair<int, int>> letters;
         struct Ax { RV3 v; unsigned char c[3]; const char* n; };
         Ax axes[3] = {{{1,0,0},{220,80,80},"X"}, {{0,1,0},{95,185,95},"Y"}, {{0,0,1},{90,140,225},"Z"}};
         for (const Ax& a : axes) {
             double su = rdot(a.v, r), sv = rdot(a.v, u);   // axis dir in screen space
+            const double len = std::hypot(su, sv);
+            if (len < 0.15) continue;
             int ex = ox + (int)std::lround(su * axlen);
             int ey = oy - (int)std::lround(sv * axlen);
             draw_line(img, W, H, ox, oy, ex, ey, a.c[0], a.c[1], a.c[2], 2);
-            blit_text(img, W, H, ex - 3, ey - 6, a.n, 2, a.c[0], a.c[1], a.c[2]);
+            const int x = ox + (int)std::lround(27 * su / len);
+            const int y = oy - (int)std::lround(27 * sv / len);
+            if (std::any_of(letters.begin(), letters.end(), [&](const auto& p) {
+                    return std::abs(x - p.first) < 14 && std::abs(y - p.second) < 18;
+                })) continue;
+            letters.emplace_back(x, y);
+            blit_text(img, W, H, x - 5, y - 7, a.n, 2, a.c[0], a.c[1], a.c[2]);
         }
         fill_disc(img, W, H, ox, oy, 3, 30, 30, 30);
     }
 
-    // (c) HEADER top-left (task 03): view name + units + bbox dims, so each preview — especially a
-    //     tile in a multi-view contact sheet — says what it is and at what scale. Drawn last so it
-    //     sits over everything; blit_text carries its own dark halo, readable over geometry or bg.
-    if (!header.empty())
-        blit_text(img, W, H, 6, 5, sanitize_label(header), 2, 235, 240, 248);
+    if (show_title) {
+        plate(2, 2, 12 * (int)title.size() + 6, 20);
+        blit_text(img, W, H, 6, 5, title, 2, 235, 240, 248);
+    }
 
     outImg.swap(img);
     return true;
@@ -1884,6 +1947,7 @@ static std::vector<RenderLabel> principal_face_labels(Session& s) {
             const json& ct = sel.at("centroid");
             RenderLabel L;
             L.anchor = {ct[0].get<double>(), ct[1].get<double>(), ct[2].get<double>()};
+            L.face_id = sel.value("hint_index", -1) + 1;
             L.normal = dd.nrm;
             L.text = dd.label;
             L.col[0] = dd.c[0]; L.col[1] = dd.c[1]; L.col[2] = dd.c[2];
@@ -2134,6 +2198,10 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
                 {"width", frame.W}, {"height", frame.H},
                 {"clip_depth", frame.clipped ? frame.clip_depth : 0.0},
                 {"focused", has_focus}, {"clip_near", frame.clipped}};
+        }
+        if (ok && !frame.annotation_rects.empty()) {
+            out["frame"]["annotation_rects"] = frame.annotation_rects;
+            out["frame"]["annotation_leaders"] = frame.annotation_leaders;
         }
         if (ok && camera) {
             out["capability"] = "doc_render_view.camera_pose.v1";

@@ -882,6 +882,9 @@ WORKFLOW
                                             section= for hidden geometry. target="f2" frames
                                             one close-up. view="grid" requests four planned
                                             views with face IDs and a coverage caption.
+                                            Follow each pointer to its dot. A visible face
+                                            can lack a tag when there is no clear path
+                                            to a label off the part.
                                             render_part(view="right" |
                                             {"azimuth":30,"elevation":20} | "auto") = one
                                             single shot ("auto" = the planner's best

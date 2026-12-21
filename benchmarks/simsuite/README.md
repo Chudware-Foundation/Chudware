@@ -22,13 +22,19 @@ returning one dict per benchmark case:
   "total_s": 5.42,               # wall clock for the whole case
   "metric": 1.02e-3,             # the measured quantity (deflection, freq, Sxx, ...)
   "ref": 1.00e-3,                # analytic / reference value (None if regression-only)
-  "rel_err": 0.02,               # abs(metric-ref)/abs(ref) (None if no ref)
+  "abs_err": 2.00e-5,            # abs(metric-ref), in the measured units
+  "rel_err": 0.02,               # abs_err/abs(ref) (None at zero or without a comparison)
   "status": "ok",                # ok | fail | skip
   "detail": "",                  # free text (skip reason, failure message, units)
 }
 ```
 
 Rules:
+- The runner derives both errors from the measurement and reference and checks
+  any supplied error against them. A successful comparison needs a finite
+  measurement. A zero reference uses absolute error in the original units.
+- Use one row per unique (domain, case). Include units, the acceptance rule
+  and any limitations in `detail`. Explain every skip and failure.
 - `quick=True` must finish the whole module in under ~60 s (coarse meshes) —
   used for smoke runs. Full mode is the timing baseline.
 - **Resource guard**: `run_all.py` installs `resguard` (this dir) before any
@@ -55,8 +61,23 @@ Rules:
 ```bash
 .venv-mcp/bin/python benchmarks/simsuite/run_all.py            # full baseline
 .venv-mcp/bin/python benchmarks/simsuite/run_all.py --quick    # smoke
-.venv-mcp/bin/python benchmarks/simsuite/run_all.py --only fea_static,em
+.venv-mcp/bin/python benchmarks/simsuite/run_all.py --only fea_static,em_wave --require-all --out /tmp/verification
 ```
 
 Results land in `benchmarks/simsuite/results/<UTC-timestamp>/results.json` plus
-`REPORT.md` (accuracy + timing tables, slowest cases first).
+`REPORT.md` unless `--out` redirects them. The report includes timing,
+reference comparisons, case details and module errors. Unknown module names,
+empty modules, malformed results, failures and runs with no executed cases
+return nonzero. Optional skips are allowed by default when other cases run.
+Use `--require-all` to treat every reported skip as a failure.
+
+An `ok` row only meets that case's own criteria. Some rows measure performance,
+compare trends or use the same solver on a finer mesh. Read the case definition
+before treating a reference as independent. A successful run grants no
+[credibility tier](../../docs/simulation/ACCREDITATION_PROGRAM.md).
+
+Provenance identifies the checkout commit and tracked changes, Python version,
+platform and SHA-256 of the library opened through the in-process core bridge.
+Unavailable fields are null. A checkout can use a separately built engine.
+Record external solver binaries, model revisions and run configuration
+separately for review. Reports can contain local host names and paths.
