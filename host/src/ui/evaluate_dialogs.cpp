@@ -39,10 +39,9 @@ static const auto& kEvalPalette = ui::evalEmphasisPalette;
 // Display-only readouts. The property-manager formatters ("%.4g" glued to the unit) double as
 // edit-buffer text, so the dialogs format through kit::fmtQuantity instead: significant digits,
 // thousands separators, a space before the unit, no e-notation noise. Values arrive canonical
-// (mm, mm², mm³, mm⁴, g, g·mm², N) and read in the document's unit system. Anything below 1e-9 of
-// `ref` (the magnitude the value is read against: part size, the larger moment), and anything
-// below 1e-9 canonical units, is floating-point residue from a symmetric part ("-1.049e-17in")
-// and reads as 0.
+// (mm, mm², mm³, mm⁴, g, g·mm², N) and read in the document's unit system. For products of
+// inertia, filter symmetry noise relative to the diagonal. The moments themselves scale with
+// the fourth or fifth power of length and can be very small even for ordinary dimensions.
 enum class EvalQty { Length, Area, Volume, Mass, AreaMoment, MassMoment, Force };
 static std::string evalQty(bool ips, EvalQty q, double canonical, double ref = 0.0) {
     struct Sys {
@@ -62,10 +61,18 @@ static std::string evalQty(bool ips, EvalQty q, double canonical, double ref = 0
         {4.4482216152605, kit::unitText(kit::Unit::lbf)},
     };
     const Sys& s = (ips ? kIps : kMetric)[(int)q];
-    const double noise = std::max(1e-9, std::fabs(ref) * 1e-9);
+    const bool moment = q == EvalQty::MassMoment || q == EvalQty::AreaMoment;
+    const double noise = std::max(moment ? 0.0 : 1e-9, std::fabs(ref) * 1e-9);
     if (q != EvalQty::Mass && q != EvalQty::Volume &&
         std::isfinite(canonical) && std::fabs(canonical) <= noise) canonical = 0.0;
-    return kit::fmtQuantity(canonical / s.perUnit, s.unit);
+    const double value = canonical / s.perUnit;
+    // The general formatter uses ~0 below this threshold, often reached in lb·in².
+    if (moment && value != 0.0 && std::fabs(value) < 1e-15) {
+        char text[64];
+        std::snprintf(text, sizeof(text), "%.4g %s", value, s.unit);
+        return text;
+    }
+    return kit::fmtQuantity(value, s.unit);
 }
 
 // A linear value (canonical mm) in the active document units.
@@ -1254,20 +1261,12 @@ void EvaluateDialogs::rebuildMassOverlays(AppState& st) {
     const double cy = massResult_["com"][1].get<double>();
     const double cz = massResult_["com"][2].get<double>();
 
-    // Cross size ~ 5% of a typical part; fall back to 5 mm.
-    float arm = 5.0f;
-    if (st.renderer) {
-        double r = std::sqrt(cx * cx + cy * cy + cz * cz);
-        if (r > 1.0) arm = (float)(r * 0.08);
-        if (arm < 2.0f) arm = 2.0f;
-        if (arm > 50.0f) arm = 50.0f;
-        float mr = st.renderer->modelRadius();
-        if (mr > 1.0f) {
-            arm = mr * 0.08f;
-            if (arm < 2.0f) arm = 2.0f;
-            if (arm > 80.0f) arm = 80.0f;
-        }
-    }
+    // Each axis extends 2.5 arms from the center. Keep the 2 mm minimum only where
+    // it fits on the part, so inspecting a tiny solid does not cover the whole window.
+    const float radius = st.renderer ? st.renderer->modelRadius() : 0.0f;
+    const float arm = radius > 0.0f
+        ? std::min(radius * 0.20f, std::clamp(radius * 0.08f, 2.0f, 80.0f))
+        : 5.0f;
 
     auto pushSeg = [&](float ax, float ay, float az, float bx, float by, float bz) {
         massSegs_.push_back(ax);
@@ -2469,7 +2468,7 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
                     static const int kIdx[] = {0, 4, 8, 1, 2, 5};
                     for (int r = 0; r < 6; ++r)
                         tensor.emplace_back(kKeys[r], evalQty(ips, EvalQty::MassMoment,
-                                                              I[kIdx[r]].get<double>(), ref));
+                                                              I[kIdx[r]].get<double>(), r >= 3 ? ref : 0.0));
                 }
                 if (!tensor.empty()) {
                     kit::cardHeaderRight(ImGui::GetFrameHeight());
