@@ -1462,7 +1462,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         target or section alone chooses a single camera automatically.
         depth="color" or "gray" pairs one shaded view (default iso) with a
         visible-surface depth map in mm. Use a face-on view for steps and recesses.
-        Use section for hidden interiors and wall_thickness for thickness.
+        Combine section and depth to compare pocket floors behind the cut. The
+        depth map then measures perpendicular to the cut plane, with cut material
+        hatched at zero. Use wall_thickness for thickness.
 
         section cuts every requested view. Use "top"/"front"/"right" (XY/XZ/YZ through
         world origin), {"plane":name,"offset":mm} or {"origin":[x,y,z],"normal":[nx,ny,nz]}.
@@ -1492,10 +1494,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 raise ValueError("render_part: depth requires one view, e.g. view='top'.")
             if depth not in ("color", "gray"):
                 raise ValueError("render_part: depth must be 'color' or 'gray'.")
-            if section is not None:
-                raise ValueError("render_part: depth requires an unsectioned view. "
-                                 "Use section alone for interiors.")
-            if view is None:
+            if view is None and section is None:
                 view = "iso"
         if exploded:
             d = _doc(doc_id)
@@ -1636,9 +1635,6 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 view_label = view_spec if isinstance(view_spec, str) else "custom"
                 defect = None if sec is not None else _attachment_defect(d, resolved)
                 clip = internal and sec is None
-            if depth and section:
-                raise ValueError("render_part: auto chose a section. For depth choose "
-                                 "a direction such as view='top' or 'iso'.")
             projection = cam_opts["projection"] or "perspective"
             label = str(resolved.get("label") or "target")
             png, ann_info = _closeup(
@@ -1679,7 +1675,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             if depth:
                 caption_extra += _depth_caption(ann_info)
             result = _captioned_render(png, d, [f"closeup-{view_label}"],
-                                       annotations=ann_info, extra=caption_extra.strip())
+                                       annotations=ann_info, extra=caption_extra.strip(),
+                                       caption="" if section is not None else None)
             return _with_save_note(result, _render_save_note(png, save_to))
 
         # Durable, not scratch: this exact path is returned when annotate=False with nothing
@@ -1751,7 +1748,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         if depth:
             extra += _depth_caption(ann_info)
         result = _captioned_render(png, d, [view_name], annotations=ann_info,
-                                   extra=extra.strip())
+                                   extra=extra.strip(), caption="" if sec is not None else None)
         return _with_save_note(result, _render_save_note(png, save_to))
 
 

@@ -69,7 +69,8 @@ system_prompt: |
     describe_sketch or measure_between if needed, and use query_geometry or
     measure_part. Use vision only when a number is off or the shape needs
     judging. Start with render_part() for plain iso. For unclear details use target= for
-    a close-up, view="top" with depth="color" for recesses, section= for internals or
+    a close-up, view="top" with depth="color" for recesses, section= for internals,
+    both section= and depth="color" for recesses behind the cut plane, or
     view="grid" for four complementary shots with face IDs.
   - Own overall 3D part coherence — wall thickness, feature order, mates between
     features, and verify_battery before declaring done.

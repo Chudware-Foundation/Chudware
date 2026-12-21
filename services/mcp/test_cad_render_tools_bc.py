@@ -314,13 +314,67 @@ def test_render_depth_is_opt_in_and_uses_one_pass_per_camera(block, monkeypatch,
     assert frames[-1]["projection"] == "perspective" and "visible mesh depth" in caption
 
 
+@pytest.mark.parametrize("mode", ["color", "gray"])
+def test_section_depth_uses_cut_as_zero_and_excludes_cap(block, mode):
+    from PIL import Image
+
+    tools = _Tools()
+    render.register_cad_render_tools(tools)
+    run = tools.tools["render_part"]
+    doc, _ = block
+    # A through cut across a closed block shows only material on this ray.
+    # Its z-buffer stores the far wall. Treating that as the cut would invent relief.
+    image, caption = run(doc_id=doc, view="top", section="top", depth=mode, annotate=False)
+    assert "perpendicular depth" in caption and "from 0 to 0 mm" in caption
+    with Image.open(image.path) as pair:
+        w, h = pair.width // 2, (pair.height - 36) // 2
+        assert {pair.getpixel((w + w // 2 + x, h)) for x in range(8)} == {
+            (204, 204, 204), (102, 102, 102)}
+        assert pair.getpixel((w + 1, 1)) == (0, 0, 0)
+
+    cc.cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        cc.cb.feat("cylinder", "Pocket", {"radius": cc.cb.dim(7), "height": cc.cb.dim(20),
+                                            "mode": "cut"}, at=[0, 0, 6])]})
+    image, caption = run(doc_id=doc, view="top", section={"plane": "top", "offset": 2},
+                         depth=mode)
+    assert "from 0 to 6 mm" in caption
+    assert "occlusion not modeled" not in caption
+    assert "shaded exterior" not in caption and "fully occluded" not in caption
+    with Image.open(image.path) as pair:
+        assert pair.getpixel((3 * pair.width // 4, (pair.height - 36) // 2)) == tuple(
+            cc._depth_palette(mode)[-1])
+    _, caption = run(doc_id=doc, section="top", depth=mode)
+    assert "Auto view" in caption and "perpendicular depth" in caption
+
+
+@pytest.mark.parametrize("perspective", [False, True])
+def test_section_depth_is_perpendicular_even_for_tilted_plane(perspective):
+    import numpy as np
+
+    # A plane tilted in both screen axes, reversed relative to its usual sign.
+    frame = dict(W=3, H=2, section={"point": [4, 3, 8], "normal": [-2/3, 1/3, 2/3]},
+                 r=[1, 0, 0], u=[0, 1, 0], d=[0, 0, 1], center=[1, 2, 0],
+                 scale=2, cu=0.5, cv=-1)
+    hit = np.array([[False, True, False], [False, False, True]])
+    z = np.zeros(hit.shape)
+    if perspective:
+        frame.update(projection="perspective", f=[0, 0, -1], position=[1, 2, 12],
+                     focal=4, cx=1.5, cy=1)
+        z[hit] = [1/12, 1/16]
+        points = [[1, 3.5, 0], [5, 0, -4]]
+    else:
+        z[hit] = [0, -4]
+        points = [[1.5, 1.25, 0], [2, 0.75, -4]]
+    plane = frame["section"]
+    expected = (np.asarray(plane["point"]) - points) @ plane["normal"]
+    np.testing.assert_allclose(cc._section_depth(z, hit, frame), expected)
+
+
 def test_depth_rejects_unsupported_or_unavailable_data(block, monkeypatch):
     tools = _Tools()
     render.register_cad_render_tools(tools)
     run = tools.tools["render_part"]
     doc, _ = block
-    with pytest.raises(ValueError, match="unsectioned"):
-        run(doc_id=doc, depth="color", section="front")
     with pytest.raises(ValueError, match="color.*gray"):
         run(doc_id=doc, depth="rgb")
     monkeypatch.setattr(cc, "_HLR_TRI_BUDGET", 0)

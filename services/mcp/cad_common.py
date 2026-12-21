@@ -7718,47 +7718,90 @@ def _depth_palette(mode):
     return np.rint(np.stack([np.interp(ramp, x, ch) for ch in zip(*stops)], axis=1)).astype(np.uint8)
 
 
+def _section_depth(z, hit, frame):
+    """Perpendicular distance into the kept half-space, independent of camera tilt.
+
+    Project only the pixel rays onto the unit plane normal. FI=-2 marks a cap,
+    whose stored Z belongs to the far wall and must never enter the depth range.
+    """
+    import numpy as np
+
+    plane = frame["section"]
+    n = np.asarray(plane["normal"])
+    y, x = np.nonzero(hit)
+    samples = z[hit]
+    right, up = n @ frame["r"], n @ frame["u"]
+    if frame.get("projection") == "perspective":
+        origin = frame["position"]
+        u = (x + 0.5 - frame["cx"]) / frame["focal"]
+        v = (frame["cy"] - y - 0.5) / frame["focal"]
+        delta = (u * right + v * up + n @ frame["f"]) / samples
+    else:
+        origin = frame["center"]
+        u = (x + 0.5 - frame["W"] / 2) / frame["scale"] + frame["cu"]
+        v = (frame["H"] / 2 - y - 0.5) / frame["scale"] + frame["cv"]
+        delta = u * right + v * up + samples * (n @ frame["d"])
+    return np.maximum(0.0, (np.asarray(plane["point"]) - origin) @ n - delta)
+
+
 def _depth_pair(shaded, z, faces, frame, mode):
     """Pair a single render with axial relief from the same visible fragments."""
     import numpy as np
     from PIL import Image as PILImage, ImageDraw
 
     hit = faces >= 0
-    if not hit.any():
+    section = frame.get("section")
+    if not hit.any() and not (section and (faces == -2).any()):
         raise ValueError("no visible surface samples")
-    samples = z[hit]
-    if frame.get("projection") == "perspective":
+    if section:
+        relief = _section_depth(z, hit, frame)
+    elif frame.get("projection") == "perspective":
         # The pinhole rasterizer interpolates reciprocal eye-space Z.
-        samples = 1.0 / samples
+        samples = 1.0 / z[hit]
         relief = samples - samples.min()
     else:
+        samples = z[hit]
         relief = samples.max() - samples
-    span = float(relief.max())
+    span = float(relief.max(initial=0))
     # Suppress floating point noise on a face-on plane. Reserve black for misses.
     if span < 1e-8:
         span = 0.0
     palette = _depth_palette(mode)
     pixels = np.zeros((*faces.shape, 3), dtype=np.uint8)
     pixels[hit] = palette[np.rint(255 * relief / span).astype(np.uint8)] if span else palette[0]
+    if section:
+        y, x = np.nonzero(faces == -2)
+        pixels[y, x] = (204, 204, 204)
+        hatch = (x + y) % 8 < 2
+        pixels[y[hatch], x[hatch]] = (102, 102, 102)
     w, h = shaded.size
     pair = PILImage.new("RGB", (2 * w, h + 36), (24, 29, 38))
     pair.paste(shaded, (0, 0))
     pair.paste(PILImage.fromarray(pixels), (w, 0))
     draw = ImageDraw.Draw(pair)
     font = _annot_font(14)
-    draw.text((14, h + 9), "Shaded view", font=font, fill="white")
-    draw.text((w + 14, h + 9), "Visible depth", font=font, fill="white")
+    draw.text((14, h + 9), "Section   /   hatching = cut material" if section else "Shaded view",
+              font=font, fill="white")
+    draw.text((w + 14, h + 9), "From cut plane" if section else "Visible depth",
+              font=font, fill="white")
     if span:
         draw.text((w + 142, h + 9), "0 mm", font=font, fill="white")
         bar = PILImage.fromarray(palette[None, :, :]).resize((128, 13))
         pair.paste(bar, (w + 196, h + 12))
         draw.text((w + 336, h + 9), f"{span:.5g} mm", font=font, fill="white")
     else:
-        draw.text((w + 142, h + 9), "Single plane (0 mm relief)", font=font, fill="white")
+        draw.text((w + 142, h + 9), "At cut plane (0 mm)" if section else "Single plane (0 mm relief)",
+                  font=font, fill="white")
     colors = "white to dark gray" if mode == "gray" else "yellow through teal to violet"
-    caption = (f"Left shows the shaded view. Right shows visible mesh depth along the camera "
-               f"axis, {colors} from near to far (span {span:.5g} mm). Black is background. "
-               "Zero is the nearest visible surface. Verify dimensions with measure_between.")
+    if not section:
+        caption = (f"Left shows the shaded view. Right shows visible mesh depth along the camera "
+                   f"axis, {colors} from near to far (span {span:.5g} mm). Black is background. "
+                   "Zero is the nearest visible surface. Verify dimensions with measure_between.")
+    else:
+        caption = (f"Left shows the section. Right shows perpendicular depth behind the "
+                   f"cut plane, {colors} from 0 to {span:.5g} mm. Gray hatching marks "
+                   "cut material at zero. Black means no retained surface on that ray. "
+                   "The removed half is omitted. Verify dimensions with measure_between.")
     return pair, caption
 
 
@@ -7857,6 +7900,8 @@ def _annotate_render(src_png: str, doc_id: str, view_dir: tuple,
         lo = mesh["pos"].min(axis=0); hi = mesh["pos"].max(axis=0)
         info["bbox_mm"] = tuple(float(x) for x in (hi - lo))
 
+        if frame.get("section"):
+            info["section"] = True
         buf = _mesh_depth_buffer(mesh, frame)
         if buf is None:
             info["note"] = (f"edge outline skipped — mesh over the depth budget "
@@ -8306,6 +8351,12 @@ def _render_annotation_caption(view_name: str, info: dict) -> str:
     if info.get("hidden_features"):
         cannot.append("features with nothing visible here: "
                       + ", ".join(info["hidden_features"]))
+    if info.get("section"):
+        # A cut can remove a face entirely. Normals on the original body do not
+        # establish what survived, and invisible faces need not be occluded.
+        if info.get("hidden_faces"):
+            bits.append(f"{info['hidden_faces']} faces are outside the retained view or hidden.")
+        return " ".join(bits)
     if info.get("hidden_faces"):
         lst = ", ".join(info.get("hidden_face_list") or [])
         cannot.append(f"{info['hidden_faces']} B-rep face(s) are fully occluded or "
