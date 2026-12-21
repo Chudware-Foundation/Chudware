@@ -163,6 +163,15 @@
 #include <RWStl.hxx>
 #include <APIHeaderSection_MakeHeader.hxx>
 #include <Interface_HArray1OfHAsciiString.hxx>
+#include <NCollection_UtfIterator.hxx>
+#include <StepBasic_Product.hxx>
+#include <StepBasic_ProductDefinition.hxx>
+#include <StepBasic_ProductDefinitionFormation.hxx>
+#include <StepRepr_NextAssemblyUsageOccurrence.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TransferBRep.hxx>
+#include <Transfer_TransientProcess.hxx>
+#include <XSControl_TransferReader.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <Message_Messenger.hxx>
@@ -4541,6 +4550,71 @@ std::vector<std::pair<std::string, TopoDS_Shape>> name_bodies(
     return out;
 }
 
+// STEP product text is untrusted metadata. Drop unsafe labels rather than truncating
+// them into a different name that keep_bodies could inadvertently select.
+std::string step_product_name(const Handle(StepBasic_ProductDefinition)& definition) {
+    if (definition.IsNull() || definition->Formation().IsNull()) return {};
+    const auto product = definition->Formation()->OfProduct();
+    if (product.IsNull() || product->Name().IsNull()) return {};
+    const auto& raw = product->Name();
+    if (raw->Length() > 120) return {};
+    std::string name(raw->ToCString(), raw->Length());
+    const auto start = name.find_first_not_of(' ');
+    if (start == std::string::npos) return {};
+    name = name.substr(start, name.find_last_not_of(' ') - start + 1);
+    // Validate UTF-8 and reject control characters before walking code points.
+    if (name.find_first_of("<>`\\\"") != std::string::npos ||
+        !nlohmann::json::accept("\"" + name + "\"")) return {};
+    for (NCollection_Utf8Iter it(name.c_str()); *it; ++it) {
+        const auto c = *it;
+        if ((c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) ||
+            c == 0xfeff) return {};
+    }
+    const std::string key = lower(name);
+    if (key.rfind("open cascade step translator", 0) == 0) return {};
+    for (const std::string prefix : {"body", "solid", "compound", "shape", "assembly", "part"}) {
+        if (key.rfind(prefix, 0) == 0 &&
+            key.find_first_not_of(" 0123456789_-", prefix.size()) == std::string::npos)
+            return {};
+    }
+    return name;
+}
+
+// Reuse the transfer bindings. An assembly occurrence is already located, whereas
+// its product definition can be local to the part. Match only exact solid identity
+// AND location. Never assign a compound's product name to its children by position.
+void apply_step_product_names(STEPControl_Reader& reader,
+                              std::vector<std::pair<std::string, TopoDS_Shape>>& bodies) {
+    try {
+        const auto process = reader.WS()->TransferReader()->TransientProcess();
+        if (process.IsNull()) return;
+        std::unordered_map<TopoDS_Shape, std::string, TopTools_ShapeMapHasher,
+                           TopTools_ShapeMapHasher> names;
+        for (int i = 1; i <= process->NbMapped(); ++i) {
+            const auto& entity = process->Mapped(i);
+            auto product = Handle(StepBasic_ProductDefinition)::DownCast(entity);
+            if (product.IsNull()) {
+                const auto usage = Handle(StepRepr_NextAssemblyUsageOccurrence)::DownCast(entity);
+                if (usage.IsNull()) continue;
+                product = usage->RelatedProductDefinition();
+            }
+            const TopoDS_Shape shape = TransferBRep::ShapeResult(process, entity);
+            if (shape.IsNull() || shape.ShapeType() != TopAbs_SOLID) continue;
+            const auto name = step_product_name(product);
+            if (name.empty()) continue;
+            const auto [it, inserted] = names.emplace(shape, name);
+            if (!inserted && it->second != name) it->second.clear();
+        }
+        for (auto& [name, shape] : bodies) {
+            const auto it = names.find(shape);
+            if (it != names.end() && !it->second.empty()) name = it->second;
+        }
+    } catch (const Standard_Failure&) {
+        // A malformed product relationship must not invalidate transferred geometry.
+    }
+}
+
 TopoDS_Shape place_solidworks_body(const TopoDS_Shape& shape,
                                    const std::array<double, 16>& m) {
     static const std::array<double, 16> identity = {
@@ -4646,7 +4720,9 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
             TopoDS_Shape shape = r.OneShape();
             if (shape.IsNull())
                 throw OpError("import_failed", "STEP reader: no shape transferred", {{"path", path}});
-            return name_bodies(split_import_bodies(shape));
+            auto bodies = name_bodies(split_import_bodies(shape));
+            apply_step_product_names(r, bodies);
+            return bodies;
         }
         if (fmt == "iges") {
             chudware::init_exchange_translators();
