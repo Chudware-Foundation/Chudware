@@ -1189,7 +1189,10 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
   describe_part()        a compact NAMED outline: bbox, the feature groups WITH a placement
                          narrative (which face each feature sits on / touches), repeated
                          face groups, bores/holes and flat faces by side, and revision-scoped
-                         face/edge handles. A pattern such as "6x rotational about +Z" describes
+                         face/edge handles. Feature offsets locate the mean face centroid.
+                         Use measure_between for a fit. A multibody import lists kept refs and
+                         their combined face count. Match refs to list_world_bodies for the
+                         individual placements. A pattern such as "6x rotational about +Z" describes
                          the angular spacing of one group's face centroids. The digest gives
                          counts and bbox. Its symmetry field stays null because whole-part
                          symmetry is untested. detail=True adds the
