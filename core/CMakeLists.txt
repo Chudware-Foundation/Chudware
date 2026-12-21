@@ -2018,6 +2018,13 @@ if(CHUDWARE_WITH_OCCT)
     add_test(NAME ${_scad_test} COMMAND test_${_scad_test})
     set_tests_properties(${_scad_test} PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
   endforeach()
+  # test_scad_process runs its own binary as the renderer inside the bubblewrap
+  # sandbox, which sees system libraries but not the build tree. Linkers that keep
+  # every listed library (Fedora's) would record the build tree's libocl.so, which
+  # the test never calls, and the sandboxed copy would fail to load (exit 127).
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(test_scad_process PRIVATE "LINKER:--as-needed")
+  endif()
   if(WIN32)
     target_compile_definitions(test_scad_process_windows PRIVATE _WIN32_WINNT=0x0A00)
     target_link_libraries(test_scad_process_windows PRIVATE ws2_32 shell32)
