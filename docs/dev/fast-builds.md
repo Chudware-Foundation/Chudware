@@ -62,6 +62,16 @@ first two. Its message says what to change.
   job-started hook only accepts the repository it names, and refuses everything else
   within seconds.
 
+## What the Windows release builds
+
+The Windows release builds only `chudware_release_programs`: the engine and the DLLs
+beside it, the daemon and the geometry worker, then the host app. With LTO every test
+program is a link-time code generation link of its own; building the roughly 200 of
+them took about 45 minutes on the T14, for tests that could not block the release.
+The Windows gate runs the same suites on the tagged commit, and publish waits for it.
+A new program or DLL the release ships from core goes into that target's list at the
+end of `core/CMakeLists.txt`.
+
 ## Checking that it works
 
 Every release build prints `ccache --show-stats`. On a warm machine almost every

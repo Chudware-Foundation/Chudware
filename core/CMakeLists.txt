@@ -3071,3 +3071,14 @@ chudware_add_utf8_manifest_test(utf8_manifest chudware-hostd chudware-shape-buil
 # Label registered tests and expose suite-specific build targets.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)
 chudware_apply_test_suites(core)
+
+# Everything a Windows release takes from core: the engine and the DLLs beside it,
+# the daemon and the geometry worker. release.yml builds only this target, because in
+# an LTO build every test program is a link-time code generation link of its own
+# (about 45 minutes on the release runner) and the Windows gate runs those tests.
+add_custom_target(chudware_release_programs)
+foreach(_chudware_shipped chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl)
+  if(TARGET ${_chudware_shipped})
+    add_dependencies(chudware_release_programs ${_chudware_shipped})
+  endif()
+endforeach()
