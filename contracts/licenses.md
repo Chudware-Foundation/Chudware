@@ -276,3 +276,10 @@ process.
 | BOLTS (boltsparts) data and code | GPL-3.0 | GPL; Chudware reads the documented `.blt` format, and a user may point the loader at their own BOLTS checkout |
 | python-solvespace | GPL-3.0 | GPL in-process; the first-party sketch solver is used |
 | Qwen2.5-VL-3B, Qwen2.5-3B, Moondream 3 | non-commercial or BUSL-1.1 model licenses | non-commercial or source-available terms |
+
+## sldprt local changes (addendum)
+
+The sldprt 0.5.0 entry above now also covers a marked change to
+`extern/sldprt/src/geom/eval.js` for B-spline evaluation. The upstream pin,
+Apache-2.0 license and separate-process execution are unchanged. The vendor
+[lock](../extern/sldprt/SLDPRT_ARTIFACT.lock) lists both modified files.
