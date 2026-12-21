@@ -1891,7 +1891,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             } else if (type == "boolean") {
                 build_boolean(feat, id, st);
             } else if (type == "fillet" || type == "chamfer") {
-                build_fillet_or_chamfer(feat, id, type, st);
+                build_fillet_or_chamfer(feat, id, type, st, op_histories);
             } else if (type == "linear_pattern") {
                 build_linear_pattern(feat, id, st);
             } else if (type == "circular_pattern") {

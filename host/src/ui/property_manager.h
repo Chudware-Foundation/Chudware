@@ -331,9 +331,10 @@ public:
     // Feed a resolved viewport pick into the active selector well (called from the selection
     // observer). Returns true if the pick was consumed (an active well accepted it). pickBody/
     // pickTopo are the id-pass identity of the clicked element (0/0 if unknown), stored so the
-    // viewport can highlight every well pick — see collectActiveWellHighlights().
+    // viewport can highlight every well pick — see collectActiveWellHighlights(). A live
+    // viewport pick also supplies the current document for chamfer input-face lookup.
     bool routePick(const nlohmann::json& selector, int pickKind /*render::PickKind*/,
-                   uint32_t pickBody = 0, uint32_t pickTopo = 0);
+                   uint32_t pickBody = 0, uint32_t pickTopo = 0, const AppState* st = nullptr);
 
     // Append (body_id, topo_id, render::PickKind) for every pick in the ACTIVE edge-accepting well
     // that carries a viewport identity. The viewport feeds these into the overlay highlight set so

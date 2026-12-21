@@ -693,6 +693,31 @@ static std::string pmBodyLabel(const nlohmann::json& selector, const nlohmann::j
     return "Body " + std::string(id);
 }
 
+// A live chamfer trims its supporting faces. Use the input selector only on
+// that preview's own body, before any later feature can renumber the faces.
+// The live id still drives highlighting. Saved references are never rewritten.
+static nlohmann::json pmChamferInputFace(const nlohmann::json& statuses,
+                                         const std::vector<std::string>& owners,
+                                         const std::string& feature, uint32_t face,
+                                         const nlohmann::json& displayed) {
+    if (feature.empty() || !face || !statuses.is_array() || statuses.empty() ||
+        std::find(owners.begin(), owners.end(), feature) == owners.end()) return {};
+    const auto& last = statuses.back();
+    if (!last.is_object() || last.value("id", std::string()) != feature ||
+        !last.value("ok", false) || !last.contains("data")) return {};
+    const auto& data = last["data"];
+    if (!data.contains("chamfer_reference_faces")) return {};
+    for (const auto& row : data["chamfer_reference_faces"]) {
+        if (!row.is_object() || row.value("face_id", 0u) != face ||
+            !row.contains("selector") || !row["selector"].is_object()) continue;
+        auto source = row["selector"];
+        if (displayed.contains("owner_feature"))
+            source["owner_feature"] = displayed["owner_feature"];
+        return source;
+    }
+    return {};
+}
+
 // A displayed ordinal describes the pick, never the identity of a rebound candidate.
 static std::string pmSelectorLabel(const nlohmann::json& sel) {
     if (sel.is_string()) return sel.get<std::string>();

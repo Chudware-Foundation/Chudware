@@ -4256,7 +4256,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                   : item.hit.kind == render::PickKind::Vertex ? "vertex"
                                                               : "?";
               bool routed = pm->routePick(selObj, (int)item.hit.kind,
-                                          item.hit.body_id, item.hit.topo_id);
+                                          item.hit.body_id, item.hit.topo_id, &st);
               st.addLog(std::string("[pm] click kind=") + kn +
                         " body=" + std::to_string(item.hit.body_id) +
                         " topo=" + std::to_string(item.hit.topo_id) +

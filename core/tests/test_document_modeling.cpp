@@ -1072,6 +1072,31 @@ TEST_CASE("distance-angle chamfer measures its leg on the selected face") {
     CHECK(total_shape_volume(default_face) ==
           doctest::Approx(total_shape_volume(forty_five)).epsilon(1e-5));
     CHECK(std::abs(total_shape_volume(thirty) - total_shape_volume(forty_five)) > 1.0);
+
+    // Both supporting faces have been trimmed. Their live ids must yield the
+    // original input selectors, including when editing a non-45 degree bevel.
+    CHECK_FALSE(status_of(symmetric, "ch")->data.contains("chamfer_reference_faces"));
+    for (const auto* result : {&default_face, &forty_five, &thirty}) {
+        const auto& data = status_of(*result, "ch")->data;
+        REQUIRE(data.contains("chamfer_reference_faces"));
+        const auto& refs = data.at("chamfer_reference_faces");
+        REQUIRE(refs.size() == 2);
+        CHECK(refs[0].at("face_id") != refs[1].at("face_id"));
+        bool found = false;
+        for (const auto& ref : refs) {
+            const auto& input = ref.at("selector");
+            const int face_id = ref.at("face_id").get<int>();
+            const auto live = chudware::doc::make_pick_selector(
+                result->shapes.front(), "face", face_id, std::nullopt);
+            REQUIRE(live.is_object());
+            CHECK(live.at("normal") == input.at("normal"));
+            CHECK(live.at("area_or_len").get<double>() < input.at("area_or_len").get<double>());
+            CHECK(input.at("area_or_len").get<double>() == doctest::Approx(400.0));
+            found |= input == face_sel;
+        }
+        CHECK(found);
+        CHECK_FALSE(data.contains("reference_rebinds"));
+    }
 }
 
 TEST_CASE("unsupported dress variants and missing sizes refuse by name") {
