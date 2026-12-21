@@ -2,6 +2,7 @@
 import { getCollection } from 'astro:content';
 import BaseLayout from './BaseLayout.astro';
 import Icon from '../components/Icon.astro';
+import searchScript from '../scripts/docs-search.js?url';
 
 interface Props {
   title: string;
@@ -41,5 +42,5 @@ const path = Astro.url.pathname;
       </article>
     </div>
   </div>
-  <script is:inline src="/assets/docs-search.js" defer></script>
+  <script is:inline src={searchScript} defer></script>
 </BaseLayout>
