@@ -50,7 +50,9 @@ A slow settlement probe is not a dead runtime. `wait_for_settled` opens with a `
 
 Turn failures reported by the host, worker, OMP process or control protocol use
 `runtime_error`; reported provider/API failures use `provider_error`. Explicit
-turn-budget and cancellation outcomes retain their own reasons.
+turn-budget and cancellation outcomes retain their own reasons. Retry and failure
+rows surface the provider's HTTP status and message, including any reset time.
+Keep local HTTP request dump paths out of the conversation and its feed.
 
 Source updates do not hot-reload existing Python workers or trusted extensions.
 After affected runs settle, fully quit the app and allow the daemon's idle exit

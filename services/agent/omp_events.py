@@ -296,6 +296,27 @@ def _str(data: Mapping[str, Any], *keys: str, limit: int = _MAX_DETAIL) -> str:
     return ""
 
 
+def provider_error_detail(raw: Any) -> str:
+    """Keep the HTTP status and provider message, without OMP's retry or request diagnostics."""
+    if not isinstance(raw, str):
+        return ""
+    text = raw.partition("\nraw-http-request=")[0].strip()
+    if text.startswith("Retry requires ") and "Original error: " in text:
+        text = text.partition("Original error: ")[2].strip() or text
+    status, _, body = text.partition(" ")
+    if not (status.isdigit() and body.startswith("{")):
+        return text
+    try:
+        parsed, _ = json.JSONDecoder().raw_decode(body)
+    except (ValueError, RecursionError):
+        return text
+    error = parsed.get("error") if isinstance(parsed, Mapping) else None
+    message = error.get("message") if isinstance(error, Mapping) else None
+    if isinstance(message, str) and message.strip():
+        return f"{status} {message.strip()}"
+    return text
+
+
 def _int(data: Mapping[str, Any], *keys: str, default: int = 0) -> int:
     for key in keys:
         value = data.get(key)
@@ -1356,7 +1377,7 @@ def _finished(
         if stop == "manager_stop" and isinstance(delegate, Mapping):
             payload["control_delegate"] = dict(delegate)
     if error:
-        payload["error_detail"] = error
+        payload["error_detail"] = provider_error_detail(error)
     if human:
         payload["error_human"] = human
     if model:
@@ -1617,7 +1638,7 @@ def _subagent_usage(body: Mapping[str, Any]) -> dict[str, Any]:
                 state[key] = value
         error = retry.get("errorMessage")
         if isinstance(error, str) and error.strip():
-            state["error"] = _cap(error.strip(), 160)
+            state["error"] = _cap(provider_error_detail(error), 160)
         usage["retry_state"] = state
     return usage
 
@@ -2291,8 +2312,8 @@ def map_rpc_frame(
             "ok": False,
             "http_status": _int(data, "httpStatus", "http_status"),
             "latency_ms": _int(data, "latencyMs", "latency_ms"),
-            "error_excerpt": _str(
-                data, "errorMessage", "reason", "error", "message", limit=_MAX_PREVIEW
+            "error_excerpt": provider_error_detail(
+                _str(data, "errorMessage", "reason", "error", "message", limit=_MAX_PREVIEW)
             )
             or "retry scheduled",
             "request_id": _str(data, "requestId", "request_id", limit=160),
@@ -2303,7 +2324,10 @@ def map_rpc_frame(
         success = _bool(data, "success") is True
         # A retry the harness cancelled on purpose (a spent allowance will not come back by
         # waiting) is not a second failure next to the turn's own error.
-        cancelled = not success and "cancel" in (_str(data, "finalError", "final_error") or "").lower()
+        error = _str(data, "finalError", "final_error", "errorMessage", "error")
+        if error:
+            work["detail"] = provider_error_detail(error)
+        cancelled = not success and "cancel" in error.lower()
         work.setdefault("purpose", "Retry " + (
             "succeeded" if success else "stopped" if cancelled else "failed"))
         return [_subrun(work, ctx, event, "done" if success or cancelled else "fail", "Retry")]
@@ -2493,6 +2517,8 @@ def map_rpc_frame(
                 )
                 or "Agent error"
             )
+            if event == "provider_error":
+                error = provider_error_detail(error)
             status = _status(
                 link,
                 "error",
