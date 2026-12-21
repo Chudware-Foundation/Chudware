@@ -460,6 +460,7 @@
       "services/ecad",
       "services/harness/test_defaults.py",
       "services/harness/test_formboard.py",
+      "services/harness/test_geometry3d.py",
       "services/mcp/test_antenna_tools.py",
       "services/mcp/test_ascii2d.py",
       "services/mcp/test_board_flow.py",
