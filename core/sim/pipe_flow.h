@@ -11,7 +11,7 @@
 //     read between the given end planes.
 // Every result carries `accuracy`: what the solver was measured to do on that kind of flow. It is
 // right for laminar flow and turbulent straight ducts. Turbulent bends and area changes read
-// 5-45 % low and are rated "fitting_loss_unreliable"; services/sim/foam_pipe.py solves those with
+// 10-50 % low, so it refuses them (openfoam_required); services/sim/foam_pipe.py solves those with
 // OpenFOAM. Evidence: benchmarks/pipe_flow/.
 // darcy_estimate_pa is the 1-D straight friction over the same path (64/Re, a round-pipe value,
 // when laminar); with piping + run_id one_d_estimate_pa adds that run's fitting K-factors
@@ -52,14 +52,15 @@ struct PipeFlowShell {
 //   default 0 = smooth), piping? + run_id? (the aicad.piping/1 document and run this bore was
 //   extracted from: enables the fittings-aware 1-D comparison; needs one_d_fn), probe_points?
 //   ([[x,y,z], ...] world mm -> probes), shells_stl_path? (writes the fluid volume as binary STL),
+//   survey? (measure the bore and evaluate the 1-D estimates only; its dp is meaningless),
 //   job_id? (sim_cancel registry key),
 //   progress_path? ({pct,step,n_steps,stage} file). sim.progress events (phase
 //   "pipe_flow_solve", iteration.metrics {dp_pa, mass_imbalance, max_density_deviation}) go to
 //   the armed progress sink at every check and at least every 5 s.
 // Success: {ok:true, dp_pa (static), total_loss_pa (total pressure), accuracy {rating:
-//   "verified" | "approximate" | "transitional" | "fitting_loss_unreliable" | "not_converged",
+//   "verified" | "approximate" | "transitional" | "not_converged",
 //   dp_error_pct, basis}, mean_velocity_ms, flow_m3s, reynolds, model, regime,
-//   hydraulic_diameter_mm, inlet_area_mm2, outlet_area_mm2, path_length_mm (extensions
+//   hydraulic_diameter_mm, inlet_area_mm2, outlet_area_mm2, section_area_mm2 {min, max}, path_length_mm (extensions
 //   excluded), mass_imbalance, converged, steps, voxels, pressure_profile:[{s_mm,p_pa}] (gauge
 //   to the outlet plane; lengthened legs show as s < 0 and s > path_length_mm),
 //   darcy_estimate_pa, darcy_friction_factor, bends_detected (anything but one straight constant
@@ -74,7 +75,7 @@ struct PipeFlowShell {
 // Refusal: {ok:false, reason, hint} (never throws). Reasons: invalid_params, invalid_geometry,
 //   no_geometry, mesh_not_watertight, grid_too_large, grid_too_coarse, insufficient_memory,
 //   no_fluid_cells, no_inlet_cells, no_outlet_cells, inlet_outlet_overlap,
-//   inlet_outlet_disconnected, pipe_too_short, solver_diverged, cancelled, invalid_stl,
+//   inlet_outlet_disconnected, pipe_too_short, openfoam_required, solver_diverged, cancelled, invalid_stl,
 //   one_d_unavailable, and the 1-D model's unknown_run / invalid_piping / degenerate_run.
 nlohmann::json run_pipe_flow(const std::vector<PipeFlowShell>& shells,
                              const nlohmann::json& params, PipeRunLossFn one_d_fn = nullptr);

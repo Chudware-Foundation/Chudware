@@ -534,13 +534,23 @@ below its material's Table A-1 minimum temperature. `not_checked` lists what the
 ## 10. Amendment 2026-12-22: `sim_run_pipe_flow` results
 
 Added: `total_loss_pa` (total-pressure loss between the end planes; `dp_pa` is the static drop
-and differs from it where the area changes), `outlet_area_mm2`, and `accuracy {rating,
-dp_error_pct, basis}`. Ratings: `verified`, `approximate`, `transitional`,
-`fitting_loss_unreliable`, `not_converged`. `cfd_over_one_d` uses `total_loss_pa`. Optional
-params: `probe_points` -> `probes`, and `shells_stl_path` (writes the solved fluid volume).
+and differs from it where the area changes), `outlet_area_mm2`, `section_area_mm2 {min, max}` along
+the path, and `accuracy {rating, dp_error_pct, basis}`. Ratings: `verified`, `approximate`,
+`transitional`, `not_converged`. `cfd_over_one_d` uses `total_loss_pa`. Optional params:
+`probe_points` -> `probes`; `shells_stl_path` (writes the solved fluid volume); `survey` (measures
+the bore and the 1-D estimates only; rated `not_converged`, no loss).
 `roughness_mm` now acts on the 3-D wall.
 
 Removed: `bend_loss_band`, `simulated_reynolds`, and `provenance.{collision,tau}`; they described
 the lattice solver this method no longer uses. `provenance.engine` is `cpp-fv-internal`, or
 `openfoam-internal` for turbulent bends and area changes solved by OpenFOAM (those results carry
 no `pressure_profile`).
+
+Turbulent flow through anything but a straight constant duct is refused by the built-in solver with
+`openfoam_required` (plus `reynolds`, and `one_d_estimate_pa` when a run was given).
+
+`verified` is given only to a case with a reference check, and `dp_error_pct` covers the worst
+result found in its range. OpenFOAM results add `accuracy.fitting_loss_error_pct [low, high]`, the
+error found for the fitting's own loss. `piping_fitting_k_cfd` accepts `verified` and `approximate`
+solves; each point carries `rating` and `K_range [low, high]`, and the result and
+`k_model.provenance` carry `accuracy {rating, K_range [{re, low, high}]}`.

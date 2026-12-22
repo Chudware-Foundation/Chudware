@@ -1,7 +1,6 @@
 // core/sim/pipe_fv.cpp — see pipe_fv.h.
 #include "sim/pipe_fv.h"
 
-#include "sim/flow_run.h"
 #include "util/resource_governor.h"
 #include "util/thread_pool.h"
 
@@ -253,6 +252,48 @@ struct Corners {
     }
 };
 
+// Set the grid corners inside one closed shell, by counting crossings along x.  Whether a line
+// passes through a facet is decided edge by edge, and an edge gives the same answer for both of
+// its facets, so a line through an edge or along a long thin facet is still counted right.
+void mark_inside(const Grid& g, const Shell& s, std::vector<uint8_t>& inside) {
+    const int nx = g.nx + 1, ny = g.ny + 1, nz = g.nz + 1;
+    std::vector<std::vector<double>> hits((size_t)ny * nz);
+    for (size_t t = 0; t + 2 < s.idx->size(); t += 3) {
+        V3 P[3];
+        for (int k = 0; k < 3; ++k) {
+            const float* q = &(*s.pos)[(size_t)(*s.idx)[t + k] * 3];
+            P[k] = (V3{q[0], q[1], q[2]} - g.o) * (1.0 / g.v);
+        }
+        const auto [y0, y1] = std::minmax({P[0].y, P[1].y, P[2].y});
+        const auto [z0, z1] = std::minmax({P[0].z, P[1].z, P[2].z});
+        const auto [x0, x1] = std::minmax({P[0].x, P[1].x, P[2].x});
+        const V3 nrm = cross(P[1] - P[0], P[2] - P[0]);
+        for (int z = std::max(0, (int)std::floor(z0)); z <= std::min(nz - 1, (int)std::ceil(z1)); ++z)
+            for (int y = std::max(0, (int)std::floor(y0)); y <= std::min(ny - 1, (int)std::ceil(y1));
+                 ++y) {
+                bool in = false;
+                for (int k = 0; k < 3; ++k) {
+                    V3 a = P[k], b = P[(k + 1) % 3];
+                    if ((a.z > z) == (b.z > z)) continue;
+                    if (a.z > b.z) std::swap(a, b);
+                    in ^= y < a.y + (b.y - a.y) * ((z - a.z) / (b.z - a.z));
+                }
+                if (!in) continue;
+                // A facet along the line is crossed somewhere on its length.
+                const double x = P[0].x - ((y - P[0].y) * nrm.y + (z - P[0].z) * nrm.z) / nrm.x;
+                hits[(size_t)y * nz + z].push_back(std::isfinite(x) ? std::clamp(x, x0, x1) : x0);
+            }
+    }
+    for (int y = 0; y < ny; ++y)
+        for (int z = 0; z < nz; ++z) {
+            auto& xs = hits[(size_t)y * nz + z];
+            std::sort(xs.begin(), xs.end());
+            for (size_t k = 0; k + 1 < xs.size(); k += 2)
+                for (int x = std::max(0, (int)std::ceil(xs[k])); x <= std::min(nx - 1, (int)std::floor(xs[k + 1])); ++x)
+                    inside[((size_t)x * ny + y) * nz + z] = 1;
+        }
+}
+
 }  // namespace
 
 CutGrid cut_grid(const Grid& g, const std::vector<Shell>& shells) {
@@ -260,16 +301,7 @@ CutGrid cut_grid(const Grid& g, const std::vector<Shell>& shells) {
     const int nx = g.nx + 1, ny = g.ny + 1, nz = g.nz + 1;
     const size_t n = (size_t)nx * ny * nz;
     std::vector<uint8_t> inside(n, 0);
-    for (const Shell& s : shells) {
-        // Corner (i, j, k) sits where voxelize_body samples the centre of voxel (i, j, k).
-        std::vector<float> pos = *s.pos;
-        for (size_t i = 0; i + 2 < pos.size(); i += 3) {
-            pos[i] = (float)(pos[i] - g.o.x + 0.5 * g.v);
-            pos[i + 1] = (float)(pos[i + 1] - g.o.y + 0.5 * g.v);
-            pos[i + 2] = (float)(pos[i + 2] - g.o.z + 0.5 * g.v);
-        }
-        voxelize_body(pos, *s.idx, inside, nx, ny, nz, g.v, /*center_sample=*/true);
-    }
+    for (const Shell& s : shells) mark_inside(g, s, inside);
     out.phi.assign(n, (float)kFar);
     each_piece(g, shells, 6.0, [&](const std::array<V3, 3>& T, const V3& nrm) {
         const Box b = box_of(T, kFar, 0.0, nx, ny, nz);
@@ -492,6 +524,14 @@ Mesh build_mesh(const Grid& g, const std::vector<Shell>& shells, const CutGrid& 
             m.wall_n[(size_t)j] = (m.x[(size_t)j] - foot[i]) * (1.0 / nd);
             pq.push({nd, j});
         }
+    }
+    // Around a re-entrant edge the wall can pass almost through the centroid. Its distance is then
+    // not the volume's own scale, and the gradients built on it make the iteration blow up.
+    for (size_t i = 0; i < n; ++i) {
+        const double least = m.wall_area[i] > 0.0 ? 0.5 * m.vol[i] / m.wall_area[i] : 0.0;
+        if (!std::isfinite(m.y[i]) || m.y[i] >= least) continue;
+        m.y[i] = least;
+        foot[i] = m.x[i] - m.wall_n[i] * least;
     }
     for (double& y : m.y)
         if (!std::isfinite(y)) y = 1.0;

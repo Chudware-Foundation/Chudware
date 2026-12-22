@@ -590,6 +590,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         const double max_fluid = params.value("max_fluid_cells", kDefaultMaxFluidCells);
         if (!(max_fluid >= 1000.0)) return refuse("invalid_params", "max_fluid_cells must be >= 1000");
         const int max_steps_req = params.value("max_steps", 0);
+        const bool survey = params.value("survey", false);
         if (max_steps_req < 0) return refuse("invalid_params", "max_steps must be positive");
         const double roughness_mm = params.value("roughness_mm", 0.0);
         if (!std::isfinite(roughness_mm) || roughness_mm < 0.0)
@@ -1124,6 +1125,23 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         const double re_phys = u_phys * (dh_mm * 1e-3) / nu_phys;
         const std::string regime =
             re_phys < 2300.0 ? "laminar" : (re_phys <= 4000.0 ? "transitional" : "turbulent");
+        if (re_phys >= 2300.0 && bent && !survey) {
+            // Measured: 10 to 50 % low on bends and area changes, and never checked on orifices,
+            // valves, tees or chambers. No number is better than one that undersizes a pump.
+            json out = refuse(
+                "openfoam_required",
+                std::string(re_phys < 4000.0
+                                ? "Use a handbook loss: Re 2300 to 4000 is transitional and no "
+                                  "steady model predicts it"
+                                : "Use OpenFOAM or a handbook loss for turbulent bends, area "
+                                  "changes and fittings") +
+                    " (Re " + fmt("%.0f", re_phys) +
+                    "). The built-in solver reads such losses 10 to 50% low, so it gives none. The "
+                    "run_pipe_flow tool solves turbulent bends and area changes with OpenFOAM; "
+                    "piping_solve and piping_fitting_k give the handbook loss.");
+            out["reynolds"] = re_phys;
+            return out;
+        }
         const double d_lat = dh_mm / v;
         const double l_lat = path_mm / v;
         const bool turbulent = re_phys >= 2300.0;
@@ -1219,7 +1237,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         if (cancel_tok) should_cancel = [cancel_tok] { return cancel_tok->load(); };
 
         cfg.threads = threads;
-        cfg.max_iterations = max_steps_req > 0 ? max_steps_req : 3000;
+        cfg.max_iterations = survey ? 1 : max_steps_req > 0 ? max_steps_req : 3000;
         const double p_scale = rho_phys * u_phys * u_phys;
         auto last_beat = std::chrono::steady_clock::now();
         const auto on_iteration = [&](int it, double dp, double residual) {
@@ -1381,34 +1399,61 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                            fmt("%.3g", v) + " mm cells: " + fmt("%.1f", d_lat) +
                            " across the inlet's hydraulic diameter.");
         // Errors measured against exact solutions and published measurements at 10 to 16 cells
-        // across (benchmarks/pipe_flow); `basis` names them.
+        // across (benchmarks/pipe_flow); `basis` names them.  Only a case with such a check is
+        // "verified", and dp_error_pct covers the worst result found in its range.
+        const double a_out = area_out_mm2 / (v * v);
+        double least = std::min(a_in, a_out), most = std::max(a_in, a_out);  // sections, cells
+        for (size_t k = 1; k + 1 < slice_s.size(); ++k) {
+            least = std::min(least, slice_area(k));
+            most = std::max(most, slice_area(k));
+        }
+        const bool area_change = bent && (least < 0.85 * a_in || most > 1.15 * a_in);
+        const bool round = area_mm2 / (std::acos(-1.0) / 4.0 * dh_mm * dh_mm) < 1.05;
+        const double rel_rough = roughness_mm / dh_mm;
         json accuracy;
-        if (!turbulent) {
-            accuracy = {{"rating", "verified"}, {"dp_error_pct", bent ? 10.0 : 3.0},
-                        {"basis", bent ? "laminar curved-pipe friction against White's correlation"
-                                       : "exact laminar friction of round, square and annular ducts"}};
+        const auto rate = [&](bool checked, double error_pct, const char* basis) {
+            accuracy = {{"rating", checked ? "verified" : "approximate"},
+                        {"dp_error_pct", error_pct}, {"basis", basis}};
+        };
+        if (!turbulent && !bent && profile_used == "uniform") {
+            rate(false, 10.0, "developing laminar flow against Shah's correlation; reads high");
+        } else if (!turbulent && !bent) {
+            rate(true, 3.0, "exact laminar friction of round, square and annular ducts");
+        } else if (!turbulent && !area_change) {
+            rate(false, 10.0,
+                 "developed laminar flow in a curved pipe, bend radius 5 diameters, against Ito");
+        } else if (!turbulent) {
+            rate(false, 15.0,
+                 "laminar 1:2.6 sudden expansion at Re 4 and 60 against Miranda, Pinho & Oliveira "
+                 "2003; reads low");
+            caveats.push_back("Of the laminar area changes only a sudden expansion was checked, 3 "
+                              "to 9% low; for another shape the error figure is an estimate.");
         } else if (straight) {
-            accuracy = {{"rating", re_phys >= 5.0e4 ? "verified" : "approximate"},
-                        {"dp_error_pct", re_phys >= 5.0e4 ? 5.0 : 16.0},
-                        {"basis", "straight-pipe friction against Colebrook; reads high"}};
+            // Measured: smooth +1 to +4 % from Re 5e4, +11 % below; ks/D 0.001 -3 %, 0.01 -14 %.
+            const bool smooth_enough = rel_rough <= 0.0011;
+            const bool checked = round && re_phys >= 4.9e4 && re_phys <= 1.1e6 &&
+                                 smooth_enough && profile_used != "uniform";
+            rate(checked, re_phys < 4.9e4 || !smooth_enough ? 16.0 : 5.0,
+                 roughness_mm > 0.0 ? "rough-pipe friction against Colebrook; reads low"
+                                    : "smooth-pipe friction against Colebrook; reads high");
+            if (!smooth_enough)
+                caveats.push_back("Friction of very rough walls reads low: by 12 to 14% at a "
+                                  "roughness of 0.01 of the diameter.");
+            if (!round || re_phys > 1.1e6 || rel_rough > 0.0105 || profile_used == "uniform")
+                caveats.push_back("Turbulent friction was checked for developed flow in round "
+                                  "pipes, Re up to 1e6 and roughness up to 0.01 of the diameter; "
+                                  "this case is outside that, so its error figure is an estimate.");
         } else {
-            accuracy = {{"rating", "fitting_loss_unreliable"}, {"dp_error_pct", nullptr},
-                        {"fitting_loss_error_pct", {-45.0, 0.0}},
-                        {"basis", "bends against Ito, sudden expansions against Borda-Carnot; "
-                                  "the fitting's share of the loss reads low"}};
-            warnings.push_back("turbulent_fitting_loss_unreliable");
-            caveats.push_back(
-                "Do not size from this result: turbulent losses of bends and area changes read low "
-                "here, by 5 to 45% of the fitting's own loss in the cases measured. Use the "
-                "OpenFOAM solution of the same bore (solver=openfoam) or a published loss "
-                "coefficient.");
+            // Reached by a survey only: the loss is not solved, and not reported as one.
+            accuracy = {{"rating", "not_converged"}, {"dp_error_pct", nullptr},
+                        {"basis", "geometry survey; no loss was solved"}};
         }
         if (turbulent) {
             caveats.push_back(
                 "Steady RANS: Spalart-Allmaras with a wall function, inflow " + inflow +
                 ", wall roughness " + fmt("%.3g", roughness_mm) + " mm" +
                 (roughness_mm > 0.0 ? "." : " (hydraulically smooth)."));
-            if (straight && re_phys < 5.0e4)
+            if (straight && re_phys < 4.9e4)
                 caveats.push_back("Straight-pipe friction reads 4 to 16% high between Re 4000 and "
                                   "50000.");
         }
@@ -1428,19 +1473,18 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             caveats.push_back("Only " + fmt("%.1f", d_lat) +
                               " cells span the hydraulic diameter, fewer than the 10 the accuracy "
                               "was measured at; lower voxel_mm or raise cells_across.");
+            if (accuracy["rating"] == "verified") accuracy["rating"] = "approximate";
         }
         {
             // The tightest section on the path.
-            double least = 1e300;
-            for (size_t k = 1; k + 1 < slice_s.size(); ++k) least = std::min(least, slice_area(k));
             const double throat = std::sqrt(least / a_in);  // relative size
-            if (least < 1e300 && !turbulent && re_phys / throat > 2300.0) {
+            if (!turbulent && re_phys / throat > 2300.0) {
                 warnings.push_back("throat_may_be_turbulent");
                 caveats.push_back("The narrowest section runs at about Re " +
                                   fmt("%.0f", re_phys / throat) +
                                   ", where the flow may turn turbulent; this solve is laminar.");
             }
-            if (least < 1e300 && throat * d_lat < 8.0 && throat < 0.9) {
+            if (throat * d_lat < 8.0 && throat < 0.9) {
                 warnings.push_back("coarse_throat");
                 caveats.push_back("The narrowest section is only about " +
                                   fmt("%.1f", throat * d_lat) +
@@ -1527,6 +1571,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             {"model", model},
             {"regime", regime},
             {"hydraulic_diameter_mm", dh_mm},
+            {"section_area_mm2", {{"min", least * v * v}, {"max", most * v * v}}},
             {"inlet_area_mm2", area_mm2},
             {"path_length_mm", run_path_mm},
             {"mass_imbalance", mass_imbalance},
