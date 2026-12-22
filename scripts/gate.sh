@@ -29,6 +29,9 @@
 #   perf               — opt-in (CHUDWARE_RUN_PERF).
 # Then a PASS/SKIP/FAIL summary; exit 1 on any fatal stage failure.
 #
+# CHUDWARE_GATE_PART=core|python|app runs one third of the stages, so linux-gate.yml can run
+# the three at once on separate machines. Unset (or `all`) runs everything.
+#
 # SKIP semantics: OCCT-absent, emsdk-absent and venv-absent are environment SKIPs, not
 # failures — the gate stays green on a box that simply hasn't provisioned those optional
 # runtimes, while still running the source/audit checks and available builds.
@@ -55,6 +58,12 @@ cd "$REPO"
 GATE_TMP="${GATE_TMPDIR:-/tmp/chudware-gate-${CHUDWARE_INSTANCE_KEY:-$$}}"
 mkdir -p "$GATE_TMP"
 echo "gate temp dir: $GATE_TMP"
+
+GATE_PART="${CHUDWARE_GATE_PART:-all}"
+case "$GATE_PART" in
+    all|core|python|app) ;;
+    *) echo "gate.sh: unknown CHUDWARE_GATE_PART '$GATE_PART' (all, core, python or app)" >&2; exit 2 ;;
+esac
 
 declare -a SUMMARY
 fail_fatal=0
@@ -1136,28 +1145,38 @@ stage_bench_battery_charger() {
 # ---- main -------------------------------------------------------------------
 CORE_BUILD_OK=0
 HOST_BUILD_OK=0
-stage_check
-stage_core_build
-stage_manual_gen
-stage_host_build
-stage_wasm_smoke
-stage_ctest
-stage_hostd_smoke
-stage_web_parity
-stage_appimage_smoke
-stage_linux_packages
-stage_pytest
-stage_vv
-stage_modeling
-stage_sensor_node_demo
-stage_bench_flight_computer
-stage_bench_battery_charger
-stage_host_shot
-stage_perf
+
+# run_stage <part> <stage function>: every stage belongs to one part, or to `every` part when
+# the others need what it builds.
+run_stage() {
+    case "$1" in
+        every|core|python|app) ;;
+        *) echo "gate.sh: $2 names no gate part ('$1')" >&2; exit 2 ;;
+    esac
+    if [ "$GATE_PART" = all ] || [ "$1" = every ] || [ "$1" = "$GATE_PART" ]; then "$2"; fi
+}
+run_stage core   stage_check
+run_stage every  stage_core_build
+run_stage core   stage_manual_gen
+run_stage app    stage_host_build
+run_stage app    stage_wasm_smoke
+run_stage core   stage_ctest
+run_stage app    stage_hostd_smoke
+run_stage app    stage_web_parity
+run_stage app    stage_appimage_smoke
+run_stage python stage_linux_packages
+run_stage python stage_pytest
+run_stage app    stage_vv
+run_stage app    stage_modeling
+run_stage app    stage_sensor_node_demo
+run_stage app    stage_bench_flight_computer
+run_stage app    stage_bench_battery_charger
+run_stage app    stage_host_shot
+run_stage app    stage_perf
 
 echo
 echo "============================================================"
-echo "Chudware Linux gate — summary"
+echo "Chudware Linux gate — summary (part: $GATE_PART)"
 echo "============================================================"
 printf '  %s\n' "${SUMMARY[@]}"
 echo "------------------------------------------------------------"
