@@ -560,7 +560,7 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
     samples into one envelope. One authored force stays one force over the union.
   Setup remains editable when an optional backend is unavailable; Run reports
     that capability limit rather than changing physics. Thermal CFD needs
-    OpenFOAM; full-wave openEMS modes need openEMS. Contact/proxy, qualitative
+    OpenFOAM; antennas and metal inside waveguides need openEMS. Contact/proxy, qualitative
     flow and firmware electrical-model limitations remain explicit in results.
   Multiphysics handoffs use aicad.simhandoff/1. Worker seam:
     services/sim/multiphysics_rpc.py (sim_caps / sim_run_contact /

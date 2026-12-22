@@ -612,7 +612,7 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
     samples into one envelope. One authored force stays one force over the union.
   Setup remains editable when an optional backend is unavailable; Run reports
     that capability limit rather than changing physics. Thermal CFD needs
-    OpenFOAM; full-wave openEMS modes need openEMS. Contact/proxy, qualitative
+    OpenFOAM; antennas and metal inside waveguides need openEMS. Contact/proxy, qualitative
     flow and firmware electrical-model limitations remain explicit in results.
   Multiphysics handoffs use aicad.simhandoff/1. Worker seam:
     services/sim/multiphysics_rpc.py (sim_caps / sim_run_contact /
@@ -2851,11 +2851,16 @@ def cad_guide_text(topic: str = "") -> str:
             "doc_id and base_revision to add copper. No feed network is synthesized. "
             "Fill zones, run ecad_run_drc and ecad_run_sicheck, check each feed using "
             "ecad_check_impedance at freq_ghz. Review intentional IFA shorts. "
-            "ecad_antenna_analyze takes the same design parameters without placement fields. "
-            "Its resonance repeats the design equations, so it agrees by construction and checks "
-            "nothing; analytic.tolerance_pct is the design rule's measured error. "
-            "Arrays show an ideal normalized pattern and isolated resonance. Only simplified "
-            "single elements can run openEMS here, with an unverified model. Null S11 means no simulated match result."
+            "SIMULATE BEFORE BUILDING: ecad_antenna_analyze takes the same design parameters, or set "
+            "verify=True on the design. openEMS then simulates the copper on its laminate and fullwave "
+            "gives match, band, impedance, gain and efficiency. Give ground_w_mm and ground_l_mm, the "
+            "board's real ground, and the laminate's loss_tangent. If the match misses the target, design "
+            "again with the argument in fullwave.retune and simulate again; repeat with refine=1.5 and trust "
+            "the figures that stay put. A run over the call's budget goes on as a job: wait_job(fullwave.job_id). "
+            "Arrays are driven with all feeds at their phases, so active_s11_at_target_db and the beam "
+            "include coupling; array.pattern_db is the ideal array factor and does not. Enclosure, parts, "
+            "solder mask and batteries are not in the model. analytic repeats the design equations, so it agrees "
+            "by construction and checks nothing. Null S11 means nothing was simulated."
         )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",

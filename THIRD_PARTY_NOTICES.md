@@ -160,10 +160,8 @@ programs, separately installed models or browser-incompatible features are provi
 | Werkzeug | 3.1.9 | BSD-3-Clause | PyPI | |
 
 Optional packages (pdfminer.six, cairosvg, CoolProp, open3d, docling, torch, transformers,
-huggingface_hub, pytorch3d, the vggt and mapanything packages, and the openEMS/CSXCAD
-modules) are listed with their postures in `contracts/licenses.md`. They are not bundled
-or installed by default. An explicit `python -m tools.provision_em --install` can build
-and install openEMS/CSXCAD into the user's environment.
+huggingface_hub, pytorch3d, and the vggt and mapanything packages) are listed with their
+postures in `contracts/licenses.md`. They are not bundled or installed by default.
 
 ## 4. Build, packaging and deployment tooling
 
@@ -233,6 +231,7 @@ below are as published upstream.
 | PrusaSlicer 2.9.6 | AGPL-3.0-only | setup on Windows, else user install (Flathub per-user install on Linux); vendor profiles are read from the installed copy |
 | OpenMVS v2.4.0 | AGPL-3.0 | setup on Windows, else downloaded at runtime by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned), run as a subprocess; `OPENMVS_BIN` overrides |
 | CalculiX (`ccx`) | GPL-2.0-or-later | setup on Windows, else user install, `PATH` or `CHUDWARE_CCX` |
+| openEMS 0.37.0 (with CSXCAD, fparser) | GPL-3.0-or-later AND LGPL-3.0-or-later | setup on Windows; else `PATH` or `CHUDWARE_OPENEMS`, or `tools/provision_em.py --install` builds the pinned source on the user's machine |
 | OpenFOAM | GPL-3.0-or-later | setup on Windows, else user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user |
 | Microsoft MPI redistributable | proprietary freeware (Microsoft MPI Redistributable EULA) | setup on Windows, unpacked from the official OpenFOAM installer together with its EULA and notices |
 | LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.14 release on the user's machine |
@@ -265,10 +264,6 @@ below are as published upstream.
 | TinyUSB 0.18.0 | MIT | setup on Windows and Linux, else `PICO_TINYUSB_PATH`; source compiled only into the user's firmware |
 | picotool 2.3.1 | BSD-3-Clause (Windows build: libusb statically linked, LGPL-2.1-or-later) | setup on Windows and Linux, else user install |
 | Gmsh + GetDP, Elmer, Meep | GPL-2.0-or-later | detected only; no execution path exists yet |
-
-The openEMS and CSXCAD Python modules (GPL-3.0-or-later) are the one optional GPL component that
-Chudware imports in-process when the user has installed it; that exception is tracked as
-`license_debt.md` item 9.
 
 ## 8. Model weights downloaded on demand
 

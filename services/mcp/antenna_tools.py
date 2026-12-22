@@ -5,8 +5,8 @@ Thin FastMCP wrappers over :mod:`services.ecad.antenna` and
 :func:`register_antenna_tools` so ``server.py`` wires us in with a one-line call.
 
 Tools return compact JSON envelopes ``{ok, warnings, hint, next_actions, ...}``
-matching :mod:`services.mcp.em_tools`. openEMS-absent full-wave analysis is an
-honest skip (never a traceback / never fabricated S11).
+matching :mod:`services.mcp.em_tools`. Without openEMS the full-wave block says so
+and holds no figures.
 """
 from __future__ import annotations
 
@@ -49,17 +49,20 @@ def _compact_geometry(geom: dict) -> dict:
 
 
 def _design(kind, freq_hz, substrate_er, substrate_h_mm, copper_t_mm, feed_kind, feed_z0,
-            meander_turns, inset_frac, velocity_factor, array_count, spacing_mm, steer_deg):
+            meander_turns, inset_frac, velocity_factor, array_count, spacing_mm, steer_deg,
+            loss_tangent=0.02):
     if not 0 <= meander_turns <= 64 or not 0 <= (inset_frac or 0) < 0.5:
         raise ValueError("meander_turns must be 0..64 and inset_frac in [0,0.5)")
     if not all(math.isfinite(v) and v > 0 for v in (
             freq_hz, substrate_er, substrate_h_mm, copper_t_mm, feed_z0)) or substrate_er < 1:
         raise ValueError("frequency, substrate, copper and impedance must be positive and finite, er >= 1")
+    if not 0 <= loss_tangent <= 1:
+        raise ValueError("loss_tangent must be in [0, 1]")
     design = antenna_mod.design_antenna(
         kind, freq_hz, substrate_er=substrate_er, substrate_h_mm=substrate_h_mm,
         copper_t_mm=copper_t_mm, feed_kind=feed_kind, feed_z0=feed_z0,
         meander_turns=meander_turns, inset_frac=inset_frac,
-        velocity_factor=velocity_factor or None,
+        velocity_factor=velocity_factor or None, loss_tangent=loss_tangent,
     )
     return design, antenna_mod.linear_array(design, array_count, spacing_mm, steer_deg)
 
@@ -86,6 +89,49 @@ def _warnings(design, array):
         if array["grating_lobes_deg"]:
             warnings.append(f"Visible grating lobes at {array['grating_lobes_deg']} degrees.")
     return warnings
+
+
+def _fullwave(design, array, ground_w_mm, ground_l_mm, refine, detail, report) -> dict:
+    """Simulate the design. A run that outlasts the call's budget goes on as a job."""
+    from services.mcp.cad_common import _solve_sync_or_handoff
+
+    ground = (ground_w_mm, ground_l_mm) if ground_w_mm or ground_l_mm else None
+    if ground and not all(math.isfinite(v) and v > 0 for v in ground):
+        raise ValueError("give both ground_w_mm and ground_l_mm, or neither")
+    if not 0.5 <= refine <= 3:
+        raise ValueError("refine must be in [0.5, 3]")
+
+    def solve() -> dict:
+        out = bridge.fullwave(design, array, ground_mm=ground, refine=refine)
+        return out if detail else {k: v for k, v in out.items() if k not in ("freq_ghz", "s11_db")}
+
+    out = _solve_sync_or_handoff("antenna_fullwave", solve)
+    if out.get("job_id"):
+        return {"ok": False, "skipped": False, "solver": "openems", "status": "running", "job_id": out["job_id"],
+                "reason": f"still simulating: wait_job('{out['job_id']}') returns this block"}
+    if out.get("ok"):
+        report += _verdict(design, array, out)
+    elif out.get("reason"):
+        report.append(str(out["reason"]))
+    return out
+
+
+def _verdict(design, array, out) -> list[str]:
+    """What the simulation says about the design, in words."""
+    said = [out["warning"]] if out.get("warning") else []
+    if array:
+        worst = max(out["active_s11_at_target_db"])
+        if worst > -10:
+            said.append(f"With all feeds driven, one of them reflects at {worst} dB: coupling detunes the array.")
+        return said
+    if out["s11_at_target_db"] > -10:
+        key, value = next(iter(out["retune"].items()))
+        said.append(f"The match at the target is {out['s11_at_target_db']} dB; the best is {out['off_target_pct']:+} % away. "
+                    f"Design again with {key}={value} and simulate again, or add a matching network.")
+    if out["radiation_efficiency"] < 0.5:
+        said.append(f"Only {out['radiation_efficiency']:.0%} of the accepted power is radiated; the rest heats the "
+                    "laminate and copper. A thicker or lower-loss laminate helps.")
+    return said
 
 
 def _place(doc_id, base_revision, geometry):
@@ -145,6 +191,10 @@ def register_antenna_tools(mcp) -> None:
         place: bool = False,
         doc_id: str = "",
         base_revision: int | None = None,
+        loss_tangent: float = 0.02,
+        verify: bool = False,
+        ground_w_mm: float = 0.0,
+        ground_l_mm: float = 0.0,
     ) -> str:
         """Parametric PCB antenna design (patch / monopole / ifa / pifa).
 
@@ -163,11 +213,17 @@ def register_antenna_tools(mcp) -> None:
         After measuring, retune by multiplying it by measured / wanted frequency; for an ifa or
         pifa by the square root of that, because they shift about twice as fast as they lengthen.
         ``inset_frac``: patch feed depth over its length (omit to match ``feed_z0``).
+        ``verify=True``: simulate the copper with openEMS and return match, band, gain and efficiency as
+        ``fullwave``, like ecad_antenna_analyze. Give the board's real ground as ``ground_w_mm`` across
+        the antenna and ``ground_l_mm``; monopoles and inverted Fs depend on it.
         """
         try:
             design, array = _design(kind, freq_hz, substrate_er, substrate_h_mm, copper_t_mm,
                                     feed_kind, feed_z0, meander_turns, inset_frac, velocity_factor,
-                                    array_count, spacing_mm, steer_deg)
+                                    array_count, spacing_mm, steer_deg, loss_tangent)
+            simulated: list[str] = []
+            fullwave = (_fullwave(design, array, ground_w_mm, ground_l_mm, 1.0, detail, simulated)
+                        if verify else None)
             geom = antenna_mod.design_geometry(design, array, (origin_x, origin_y), net, gnd_net)
             placement = _place(doc_id, base_revision, geom) if place else None
         except Exception as exc:  # noqa: BLE001
@@ -188,7 +244,9 @@ def register_antenna_tools(mcp) -> None:
             "kind": design["kind"],
             "dimensions": dims,
         }
-        warnings = _warnings(design, array)
+        warnings = _warnings(design, array) + simulated
+        if fullwave:
+            payload["fullwave"] = fullwave
         if array:
             payload["array"] = array
         if placement:
@@ -226,99 +284,80 @@ def register_antenna_tools(mcp) -> None:
         meander_turns: int = 3,
         velocity_factor: float = 0.0,
         want_fullwave: bool = True,
-        n_freq: int = 41,
-        max_timesteps: int = 40_000,
         detail: bool = False,
         array_count: int = 1,
         spacing_mm: float = 0.0,
         steer_deg: float = 0.0,
         inset_frac: float | None = None,
+        loss_tangent: float = 0.02,
+        ground_w_mm: float = 0.0,
+        ground_l_mm: float = 0.0,
+        refine: float = 1.0,
     ) -> str:
-        """Antenna resonance / return-loss analysis.
+        """Antenna match, band, gain and efficiency by full-wave simulation.
 
-        Always returns the resonance the design equations give for the design's own sizes. That is
-        close to the target by construction, not an independent check; analytic.tolerance_pct is
-        its error in independent wave simulations. When
-        ``want_fullwave`` is True and openEMS is installed, also runs a real
-        FDTD S11 sweep on a simplified single element (that model is unverified). For array_count=2..64
-        use spacing_mm (0 = half free-space wavelength) and steer_deg off broadside.
-        Arrays return the ideal normalized array factor and isolated element resonance.
-        Coupled array S11 and installed board radiation are outside this model.
-        When openEMS is absent the full-wave block is an honest
-        ``{skipped:true, reason}`` (never fabricated).
+        ``fullwave`` simulates the design's own copper on its laminate with openEMS: best match and band,
+        S11 and impedance at the target, directivity, gain and radiation efficiency, and ``retune``, the
+        argument that moves the match onto the target. Arrays are driven with all feeds at their listed
+        phases, so ``active_s11_at_target_db`` and the beam include coupling. A run takes from half a minute
+        to several; one that outlasts the call goes on as a job: wait_job(fullwave.job_id).
+        ``ground_w_mm`` (across the antenna) and ``ground_l_mm`` are the board's ground, which sets where a
+        monopole or inverted F resonates; 0 assumes a third of a wavelength square. ``refine=1.5`` repeats
+        the run on a finer mesh: trust the figures that stay put. The model is the bare board, without
+        enclosure, parts, solder mask or copper roughness. ``detail=True`` adds the S11 curve.
+
+        ``analytic`` is the resonance the design equations give for the design's own sizes. That is close to
+        the target by construction, not a check. Without openEMS ``fullwave`` is ``{skipped: true, reason}``.
         """
         try:
             design, array = _design(kind, freq_hz, substrate_er, substrate_h_mm, copper_t_mm,
                                     feed_kind, feed_z0, meander_turns, inset_frac, velocity_factor,
-                                    array_count, spacing_mm, steer_deg)
-            result = bridge.analyze_antenna(
-                design,
-                want_fullwave=bool(want_fullwave and not array),
-                n_freq=int(n_freq),
-                max_timesteps=int(max_timesteps),
-            )
+                                    array_count, spacing_mm, steer_deg, loss_tangent)
+            result = bridge.analytic_resonance(design)
+            simulated: list[str] = []
+            fw = (_fullwave(design, array, ground_w_mm, ground_l_mm, refine, detail, simulated)
+                  if want_fullwave else None)
         except Exception as exc:  # noqa: BLE001
             return _err(
                 f"{type(exc).__name__}: {exc}",
-                hint="Check kind/freq/substrate; try want_fullwave=False for analytic only.",
+                hint="Check kind/freq/substrate; try want_fullwave=False for the design equations only.",
                 next_actions=[
                     "ecad_antenna_design(kind='patch', freq_hz=2.4e9)",
                     "ecad_antenna_analyze(kind='patch', freq_hz=2.4e9, want_fullwave=False)",
                 ],
             )
 
-        warnings = _warnings(design, array)
-        fw = result.get("fullwave") or {}
-        if array and want_fullwave:
-            fw = {"ok": False, "skipped": True,
-                  "reason": "Coupled array S11 is unavailable. Resonance refers to one isolated element."}
-            result["fullwave_skipped"] = True
-        if want_fullwave and (fw.get("skipped") or not fw.get("ok")):
-            warnings.append(str(fw.get("reason") or "full-wave skipped"))
-
-        # Compact: drop full S11 arrays unless detail.
+        done = bool(fw and fw.get("ok"))
+        single = fw if done and not array else {}
         compact = {
             "tool": "ecad_antenna_analyze",
-            "kind": result.get("kind"),
-            "source": result.get("source"),
-            "f_res_hz": result.get("f_res_hz"),
-            "f_res_ghz": result.get("f_res_ghz"),
-            "s11_min_db": result.get("s11_min_db"),
-            "analytic": result.get("analytic"),
+            "kind": design["kind"],
+            "source": "fullwave-openems" if done else "analytic",
+            "f_res_hz": single.get("f_res_hz", result["f_res_hz"]),
+            "f_res_ghz": single.get("f_res_ghz", result["f_res_ghz"]),
+            "s11_min_db": single.get("s11_min_db"),
+            "analytic": result,
         }
         if array:
             compact["array"] = array
-        compact["scope"] = "Simplified isolated element. No installed-board or coupled array S11."
-        if want_fullwave:
-            if detail:
-                compact["fullwave"] = fw
-            else:
-                compact["fullwave"] = {
-                    "ok": fw.get("ok"),
-                    "skipped": fw.get("skipped"),
-                    "reason": fw.get("reason"),
-                    "solver": fw.get("solver"),
-                    "f_res_ghz": fw.get("f_res_ghz"),
-                    "s11_min_db": fw.get("s11_min_db"),
-                    "bandwidth_mhz_s11_m10db": fw.get("bandwidth_mhz_s11_m10db"),
-                    "n_freq": fw.get("n_freq"),
-                }
-                if result.get("fullwave_skipped"):
-                    compact["fullwave_skipped"] = True
-
-        hint = (f"analytic f_res={result.get('f_res_ghz')} GHz "
-                f"(source={result.get('source')})")
-        if fw.get("ok") and not fw.get("skipped"):
-            hint = (f"full-wave S11 min {fw.get('s11_min_db')} dB @ "
-                    f"{fw.get('f_res_ghz')} GHz; analytic "
-                    f"{result['analytic'].get('f_res_ghz')} GHz")
+        hint = f"The design equations give {result['f_res_ghz']} GHz; nothing was simulated."
+        if fw:
+            compact["fullwave"] = fw
+            if single:
+                hint = (f"Best match {fw['s11_min_db']} dB at {fw['f_res_ghz']} GHz, {fw['s11_at_target_db']} dB at the target; "
+                        f"gain {fw['gain_dbi']} dBi, efficiency {fw['radiation_efficiency']:.0%}.")
+            elif done:
+                hint = (f"Beam at theta {fw['beam_theta_deg']} deg, phi {fw['beam_phi_deg']} deg, gain {fw['gain_dbi']} dBi; "
+                        f"active S11 {fw['active_s11_at_target_db']} dB.")
+            elif fw.get("job_id"):
+                hint = fw["reason"]
         return _ok(
             compact,
             hint=hint,
-            warnings=warnings,
+            warnings=_warnings(design, array) + simulated,
             next_actions=[
                 "ecad_antenna_design(kind=..., freq_hz=...)",
                 "Inspect grating_lobes_deg and apply phases_deg at the feed pads." if array else
-                "ecad_antenna_analyze(..., detail=True)  # S11 samples if simulated",
+                "ecad_antenna_analyze(..., refine=1.5)  # does the result hold on a finer mesh?",
             ],
         )

@@ -847,7 +847,7 @@
   "ecad_add_zone": "Add a copper pour (zone) bound to ``net`` on ``layer`` — usually a ground/power plane.",
   "ecad_airflow_handoff": "Hand the active board's thermal problem to OpenFOAM conjugate heat transfer (CHT) — the check for when convection PRESETS aren't enough …",
   "ecad_annotate": "Assign reference designators with ``sch_annotate``.",
-  "ecad_antenna_analyze": "Antenna resonance / return-loss analysis.",
+  "ecad_antenna_analyze": "Antenna match, band, gain and efficiency by full-wave simulation.",
   "ecad_antenna_design": "Parametric PCB antenna design (patch / monopole / ifa / pifa).",
   "ecad_autoplace": "Connectivity-aware placement on the active board (E1 placer).",
   "ecad_autoroute": "Auto-route the active board's ratsnest with a grid (Lee/A*) router on every signal copper layer of the board (2, 4 or 6).",
@@ -906,7 +906,7 @@
   "ecad_wire": "Auto-route an orthogonal wire from one pin to another (emits sch_connect) and return the RESULTING net plus the updated list of what is …",
   "edit_drawing_annotation": "Edit or delete one existing drawing annotation without rebuilding the sheet.",
   "edit_drawing_table": "Edit or delete an on-sheet table made by add_drawing_table (or make_drawing).",
-  "em_driven": "Driven S-parameter sweep of a uniform guide section (analytic-uniform default).",
+  "em_driven": "S-parameters of a waveguide section between two planes ``length_mm`` apart.",
   "em_eigenmode": "Waveguide eigenmode cutoffs (builtin-fdfd by default).",
   "em_status": "EM solver matrix — which backends are installed and the default per analysis.",
   "em_timedomain": "Time-domain pulse through a uniform guide (analytic dispersive IFFT default).",
@@ -1807,11 +1807,11 @@
    "prompt_note": "Use after placement or before BOM/export. Exact dialect: ecad_annotate(scope='all'|'sheet', mode='keep'|'reset', sheet='<sheet-id>'|None, doc_id=''). 'keep' fills unresolved refs; 'reset' renumbers the selected scope. Next: ecad_status to read the assigned refs."
   },
   "ecad_antenna_analyze": {
-   "prompt_note": "Use the design inputs in Hz and mm. Arrays return an ideal array factor and isolated resonance. Only simplified single elements can use openEMS here. A null S11 means no simulated match result.",
+   "prompt_note": "Use the design inputs in Hz and mm, with the board's real ground size and loss tangent. Judge a design by fullwave, never by analytic, which repeats the design equations. Arrays are simulated with all feeds driven. A null S11 means nothing was simulated.",
    "timeout_s": 600
   },
   "ecad_antenna_design": {
-   "prompt_note": "Preview the copper and check board fit first. For a linear array set the count, spacing in mm and steering angle in degrees. To place, supply the board ID, current revision and place=True. Fill zones and run DRC afterward."
+   "prompt_note": "Preview the copper and check board fit first. For a linear array set the count, spacing in mm and steering angle in degrees. To place, supply the board ID, current revision and place=True. Fill zones and run DRC afterward. verify=True simulates the copper; give the board's real ground size."
   },
   "ecad_autoplace": {
    "prompt_note": "Run after ecad_update_from_sch and before routing; deterministic at seed 0. board_from_schematic already includes this step."
@@ -1995,7 +1995,7 @@
    "prompt_note": "Fix a placed table by table_id: set_rows/delete_rows/append_rows by row number from 1, or rows=[...] for all; delete=true removes the table."
   },
   "em_driven": {
-   "prompt_note": "Uniform-guide default is analytic-uniform: ideal matched S21 propagation, not evidence for a discontinuity or antenna. Frequencies are GHz, length is mm. Call em_status before solver='openems'; absent openEMS returns ok:false/skipped. detail=True returns full S-parameter arrays.",
+   "prompt_note": "A straight guide gets its exact lossless answer; metal inside it (geometry=STL) is simulated by openEMS. Frequencies are GHz, length is mm. Repeat an openEMS run with more cells_per_wavelength before quoting it. Absent openEMS returns ok:false/skipped. detail=True returns full S-parameter arrays.",
    "timeout_s": 600
   },
   "em_eigenmode": {

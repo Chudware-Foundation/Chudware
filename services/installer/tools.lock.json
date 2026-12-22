@@ -743,6 +743,33 @@
       "feature": "Turns RP2040 and RP2350 firmware into the UF2 image that is copied onto the board."
     },
     {
+      "name": "openems",
+      "title": "openEMS",
+      "platform": "windows-x86_64",
+      "version": "0.37.0",
+      "license": "GPL-3.0-or-later AND LGPL-3.0-or-later",
+      "homepage": "https://www.openems.de/",
+      "source": "https://github.com/thliebig/openEMS-Project/tree/v0.37.0",
+      "url": "https://github.com/thliebig/openEMS-Project/releases/download/v0.37.0/openEMS_x64_v0.37.0_msvc.zip",
+      "sha256": "e4f14fd6e9be7d0c1fd9c244768c21c1c2b62b8aa81f08253ebf6e06040cda5a",
+      "size": 65207912,
+      "unpacked": 155838142,
+      "archive": "zip",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "openEMS.exe",
+        "--help"
+      ],
+      "check_ok": "openEMS 64bit",
+      "commands": [
+        "openEMS"
+      ],
+      "feature": "Simulates antennas and waveguides in three dimensions: match, bandwidth, gain and efficiency."
+    },
+    {
       "name": "openfoam",
       "title": "OpenFOAM",
       "platform": "windows-x86_64",

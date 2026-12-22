@@ -197,6 +197,20 @@ def _patch_edge(f: float, w: float, l: float, h: float, eeff: float,
     return 1.0 / total, susceptance / total
 
 
+def patch_fringe(w_mm: float, h_mm: float, er: float) -> Tuple[float, float]:
+    """(effective permittivity, length added by the fringing field at each edge in mm) of a patch
+    ``w_mm`` wide: Hammerstad, in Balanis 14-1 and 14-2."""
+    u = w_mm / h_mm
+    eeff = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * (1.0 + 12.0 / u) ** -0.5
+    return eeff, 0.412 * h_mm * (eeff + 0.3) * (u + 0.264) / ((eeff - 0.258) * (u + 0.8))
+
+
+def patch_resonance_hz(w_mm: float, l_mm: float, h_mm: float, er: float) -> float:
+    """Resonance the design equations give a rectangular patch of any size (Balanis 14-7)."""
+    eeff, extra = patch_fringe(w_mm, h_mm, er)
+    return C0_MM_S / (2.0 * (l_mm + 2.0 * extra) * math.sqrt(eeff))
+
+
 def design_patch(
     freq_hz: float,
     *,
@@ -232,13 +246,8 @@ def design_patch(
 
     # Width for efficient radiation (Balanis 14-6 / Pozar 14.2).
     w_m = C0 / (2.0 * f * math.sqrt((er + 1.0) / 2.0))
-    # Effective permittivity (Hammerstad / Balanis 14-1).
-    u = w_m / h_m
-    eeff = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * (1.0 + 12.0 / u) ** -0.5
-    # Length extension (Hammerstad, Balanis 14-2).
-    dl_m = (0.412 * h_m
-            * (eeff + 0.3) * (u + 0.264)
-            / ((eeff - 0.258) * (u + 0.8)))
+    eeff, dl_mm = patch_fringe(w_m * 1e3, float(substrate_h_mm), er)
+    dl_m = dl_mm * 1e-3
     # Resonant length (Balanis 14-7).
     l_m = C0 / (2.0 * f * math.sqrt(eeff)) - 2.0 * dl_m
     if l_m <= 0:
@@ -247,7 +256,6 @@ def design_patch(
     w_mm = w_m * 1e3
     l_mm = l_m * 1e3
     h_mm = float(substrate_h_mm)
-    dl_mm = dl_m * 1e3
     feed = synthesize_feed_width(
         feed_z0, substrate_er=er, substrate_h_mm=h_mm,
         copper_t_mm=copper_t_mm, kind=feed_kind,
@@ -749,6 +757,7 @@ def design_antenna(
       * ``geometry(origin=(0,0), **kw)`` — callable emitting board copper dicts
     """
     k = (kind or "").strip().lower()
+    loss_tangent = float(opts.get("loss_tangent", 0.02))
     common = dict(
         substrate_er=substrate_er,
         substrate_h_mm=substrate_h_mm,
@@ -758,16 +767,16 @@ def design_antenna(
     )
     if k == "patch":
         return design_patch(freq_hz, inset_frac=opts.get("inset_frac"),
-                            loss_tangent=opts.get("loss_tangent", 0.02), **common)
+                            loss_tangent=loss_tangent, **common)
     if k == "monopole":
-        return design_monopole(
+        design = design_monopole(
             freq_hz,
             velocity_factor=opts.get("velocity_factor"),
             trace_width_mm=opts.get("trace_width_mm"),
             **common,
         )
-    if k == "ifa":
-        return design_ifa(
+    elif k == "ifa":
+        design = design_ifa(
             freq_hz,
             meander_turns=int(opts.get("meander_turns", 3)),
             short_spacing_mm=opts.get("short_spacing_mm"),
@@ -775,14 +784,17 @@ def design_antenna(
             velocity_factor=opts.get("velocity_factor"),
             **common,
         )
-    if k == "pifa":
-        return design_pifa(
+    elif k == "pifa":
+        design = design_pifa(
             freq_hz,
             meander_turns=int(opts.get("meander_turns", 2)),
             velocity_factor=opts.get("velocity_factor"),
             **common,
         )
-    raise ValueError(f"unknown antenna kind {kind!r}; expected one of {SUPPORTED_KINDS}")
+    else:
+        raise ValueError(f"unknown antenna kind {kind!r}; expected one of {SUPPORTED_KINDS}")
+    design["dimensions"]["loss_tangent"] = loss_tangent  # their size rule ignores it; a simulation does not
+    return design
 
 
 def linear_array(design: dict, array_count: int = 1, spacing_mm: float = 0.0,
