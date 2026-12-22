@@ -441,10 +441,8 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             if ((i & 1023U) == 0U && post_job.cancelled())
                 return json{{"ok", false}, {"error", "fatigue: cancelled"}};
             const double seq = goodman_eq[i];
-            double fos = Se / std::max(seq, 1e-9);
-            if (fos < 0.0) fos = 0.0;
-            if (fos > 15.0) fos = 15.0;
-            fatigue_fos[i] = fos;
+            const double fos = Se / std::max(seq, 1e-9);
+            fatigue_fos[i] = std::max(fos, 0.0);
 
             if (seq <= Se) {
                 life_log10[i] = 6.0;  // run-out / (effectively) infinite life

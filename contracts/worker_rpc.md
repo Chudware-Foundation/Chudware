@@ -4419,3 +4419,16 @@ the origin.
 Touching bodies can have faces with the same centroid and area (stacked plates, a pin in its
 bore). The recorded `normal` and `concavity` then pick the body, and after them the nearest
 `hint_index`.
+
+## Result plots for every structural and thermal study (2026-12-22, additive)
+
+- `sim_run_static` adds `material_yield_mpa`: the yield strength used for each value of
+  `material_id`. The `fos` plot takes the weakest material around each node.
+- `sim_run_thermal` and `sim_run_buckling` on a STEP-backed study may return `overlay_aicm`, like
+  the static, modal and fatigue solves; without one `solver_notes` says why.
+- Modal and buckling plots hold every returned mode, each with its own shape
+  ([mesh_format.md](mesh_format.md) §7): fields `mode_amplitude`, `mode_amplitude_2`, … and
+  `buckling_mode`, `buckling_mode_2`, … in the order of `freqs_hz` and `load_factors`. When the
+  size limit leaves out the last modes, `solver_notes` says how many are held.
+- Thermal plots hold `temperature` (steady, or the last time step) and, for a transient run,
+  `temperature_peak`, the highest temperature each point reached. Both are in °C.

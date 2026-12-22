@@ -227,8 +227,9 @@ json fea_run_adaptive(const json& study) {
                     result.value("principal1", std::vector<double>()),
                     result.value("principal3", std::vector<double>()),
                     result.value("max_shear", std::vector<double>()),
-                    study.value("material", json::object()).value("yield_mpa", 250.0), summary,
-                    why);
+                    node_yield_mpa(result, mesh.tets, mesh.nodes_per_elem, mesh.points.size() / 3,
+                                   study.value("material", json::object()).value("yield_mpa", 250.0)),
+                    summary, why);
                 if (!overlay.empty()) result["overlay_aicm"] = overlay;
                 else notes.push_back(overlay_note(why));
             }

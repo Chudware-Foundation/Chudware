@@ -727,17 +727,25 @@ TEST_CASE("STL, AICM and VTU read back with physical counts and millimetres") {
   REQUIRE(render::loadAicmFile(aicm, doc, err));
   REQUIRE(doc.bodies.size() == 1);
   CHECK(static_cast<int>(doc.bodies[0].n_tris) == r.mesh.triangle_count());
-  CHECK(static_cast<int>(doc.bodies[0].n_verts) == r.mesh.vertex_count());
+  // Shared vertices are split along the box's edges, and every normal is a face normal.
+  CHECK(static_cast<int>(doc.bodies[0].n_verts) > r.mesh.vertex_count());
+  for (std::size_t i = 0; i < doc.bodies[0].nrm.size(); i += 3) {
+    const float *n = &doc.bodies[0].nrm[i];
+    CHECK(std::max({std::abs(n[0]), std::abs(n[1]), std::abs(n[2])}) ==
+          doctest::Approx(1.0f).epsilon(1e-5));
+  }
   float aicm_max_x = -1;
   for (std::size_t i = 0; i < doc.bodies[0].pos.size(); i += 3)
     aicm_max_x = std::max(aicm_max_x, doc.bodies[0].pos[i]);
   CHECK(aicm_max_x == doctest::Approx(10.0f).epsilon(1e-6));
   REQUIRE(doc.scalars.size() == 1);
   CHECK(doc.scalars[0].name == "density");
-  CHECK(static_cast<int>(doc.scalars[0].values.size()) ==
-        r.mesh.vertex_count());
-  for (float v : doc.scalars[0].values)
-    CHECK(v >= 0.37f - 1e-6f);
+  REQUIRE(doc.scalars[0].values.size() == doc.bodies[0].n_verts);
+  for (std::size_t v = 0; v < doc.scalars[0].values.size(); ++v) {
+    CHECK(doc.scalars[0].values[v] >= 0.37f - 1e-6f);
+    CHECK(doc.scalars[0].values[v] ==
+          doctest::Approx(doc.bodies[0].pos[3 * v] / 10.0f).epsilon(1e-5));
+  }
   CHECK(error_code([&] { write_surface_aicm(aicm, r.mesh, {density}, "x"); }) ==
         "artifact_exists");
 
@@ -948,9 +956,15 @@ TEST_CASE("surface overhang is area weighted and excludes the build plate") {
   REQUIRE(render::loadAicmFile(path, doc, error));
   REQUIRE(doc.scalars.size() == 1);
   CHECK(doc.scalars[0].name == "overhang");
-  for (std::size_t v = 0; v < doc.scalars[0].values.size(); ++v)
+  for (std::size_t v = 0; v < doc.scalars[0].values.size(); ++v) {
+    // The surface vertex this drawn vertex is a copy of.
+    const float *p = &doc.bodies[0].pos[3 * v];
+    Eigen::Index source = 0;
+    (s.points_m.colwise() - Eigen::Vector3d(p[0], p[1], p[2]) * 1e-3)
+        .colwise().squaredNorm().minCoeff(&source);
     CHECK(doc.scalars[0].values[v] ==
-          doctest::Approx(elevated.vertex_fraction[v]).epsilon(1e-6));
+          doctest::Approx(elevated.vertex_fraction[source]).epsilon(1e-6));
+  }
 }
 
 TEST_CASE("print intersection keeps exact shared-plane incidence") {

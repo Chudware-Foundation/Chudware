@@ -264,6 +264,47 @@ void test_instance_budget() {
     CHECK(!render::parseAicm(many.data(), many.size(), mesh, error));
     CHECK(error == "instances exceed the mesh size limit");
 }
+Bytes scalar(const char* name) {
+    Bytes b; u32(b, 1); str(b, name); f32(b, 0); f32(b, 1); u32(b, 3);
+    for (int i = 0; i < 3; ++i) f32(b, 0.5f);
+    return b;
+}
+Bytes shape(float value) {
+    Bytes b; u32(b, 1); f32(b, value); u32(b, 3);
+    for (int i = 0; i < 9; ++i) f32(b, value);
+    return b;
+}
+Bytes segments(uint32_t body_id, uint32_t last) {
+    Bytes b; u32(b, body_id); str(b, "outline"); u32(b, 2);
+    for (uint32_t v : {0u, 1u, 1u, last}) u32(b, v);
+    return b;
+}
+// contracts/mesh_format.md section 7: result lines, and one shape per field.
+void test_result_chunks() {
+    render::DocMesh mesh; std::string error;
+    auto parse = [&](const std::vector<Chunk>& chunks) {
+        const Bytes b = file(chunks);
+        return render::parseAicm(b.data(), b.size(), mesh, error);
+    };
+    CHECK(parse({{"BODY", body()}, {"SEGS", segments(1, 2)}, {"SCLR", scalar("mode_amplitude")},
+                 {"DISP", shape(1)}, {"SCLR", scalar("mode_amplitude_2")}, {"DISP", shape(2)}}));
+    CHECK(mesh.segments.size() == 1 && mesh.segments[0].name == "outline" &&
+          mesh.segments[0].pairs == std::vector<uint32_t>({0, 1, 1, 2}));
+    CHECK(mesh.scalars.size() == 2 && mesh.displacements.size() == 2);
+    CHECK(render::displacementFor(mesh, 1, &mesh.scalars[0]) == 0);
+    CHECK(render::displacementFor(mesh, 1, &mesh.scalars[1]) == 1);
+    CHECK(render::displacementFor(mesh, 2, nullptr) == -1);
+    // A static result: several fields, one shape for all of them.
+    CHECK(parse({{"BODY", body()}, {"SCLR", scalar("von_mises")}, {"SCLR", scalar("fos")}, {"DISP", shape(3)}}));
+    CHECK(render::displacementFor(mesh, 1, &mesh.scalars[1]) == 0);
+
+    CHECK(!parse({{"BODY", body()}, {"SEGS", segments(1, 3)}}));   // vertex outside the body
+    CHECK(!parse({{"BODY", body()}, {"SEGS", segments(9, 2)}}));   // no such body
+    Bytes cut = segments(1, 2); cut.pop_back();
+    CHECK(!parse({{"BODY", body()}, {"SEGS", cut}}));
+    Bytes wide = segments(1, 2); set32(wide, 13, 0x80000001u);
+    CHECK(!parse({{"BODY", body()}, {"SEGS", wide}}));
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -274,6 +315,7 @@ int main(int argc, char** argv) {
     test_header_and_section_bounds();
     test_wide_counts_and_ranges();
     test_instance_budget();
+    test_result_chunks();
     if (argc == 2) test_file_consumer(argv[1]);
     else { std::fprintf(stderr, "expected golden box.aicm fixture path\n"); ++failures; }
     if (failures) { std::fprintf(stderr, "test_aicm_bounds: %d failure(s)\n", failures); return 1; }

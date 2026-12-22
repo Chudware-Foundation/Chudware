@@ -2274,12 +2274,15 @@ static std::vector<Renderer::PartMesh> rendererPartsFromDoc(
             pm.scalarMin = chosen->vmin;
             pm.scalarMax = chosen->vmax;
         }
-        for (auto& df : doc.displacements) {
-            if (df.body_id == b.body_id && df.vectorSize == (size_t)b.n_verts * 3) {
-                pm.disp = std::move(df.vec);
-                pm.dispScaleHint = df.scale_hint;
-                break;
-            }
+        const int shape = render::displacementFor(doc, b.body_id, chosen);
+        if (shape >= 0 && doc.displacements[shape].vectorSize == (size_t)b.n_verts * 3) {
+            pm.disp = std::move(doc.displacements[shape].vec);
+            pm.dispScaleHint = doc.displacements[shape].scale_hint;
+        }
+        for (auto& set : doc.segments) {
+            if (set.body_id != b.body_id) continue;
+            if (set.name == "outline") pm.outline = std::move(set.pairs);
+            else if (set.name == "elements") pm.elements = std::move(set.pairs);
         }
         parts.push_back(std::move(pm));
     }
@@ -2316,6 +2319,7 @@ void cacheParsedMesh(DocSession& session, render::DocMesh&& mesh) {
     }
     for (const auto& f : mesh.scalars) size += bytes(f.values);
     for (const auto& d : mesh.displacements) size += bytes(d.vec);
+    for (const auto& l : mesh.segments) size += bytes(l.pairs);
     for (const auto& l : mesh.lines) size += bytes(l.pts_per_line) + bytes(l.pts) + bytes(l.scalar);
     session.cachedDocMesh = std::make_shared<render::DocMesh>(std::move(mesh));
     session.cachedMeshBytes = size;
@@ -2863,6 +2867,8 @@ static bool commitDocMeshFromParsed(AppState& st, render::DocMesh& doc, std::str
     std::vector<uint32_t> newBodyIds;  // AICM body id per st.renderer slot (parallels pms)
     st.docMeshHasScalar = false;
     st.docMeshHasDisp = false;
+    st.docMeshFields.clear();
+    for (const auto& sc : doc.scalars) st.docMeshFields.push_back(sc.name);
     for (const auto& b : doc.bodies) {
         if (b.pos.empty()) continue;
         newBodyIds.push_back(b.body_id);
@@ -2876,15 +2882,11 @@ static bool commitDocMeshFromParsed(AppState& st, render::DocMesh& doc, std::str
         if (chosen) {
             st.docMeshHasScalar |= chosen->valueCount != 0;
         }
-        // First displacement field for this body (FEA deformed shape).
-        for (const auto& df : doc.displacements) {
-            if (df.body_id == b.body_id && df.vectorSize == (size_t)b.n_verts * 3) {
-                if (df.vectorSize != 0) {
-                    st.docMeshHasDisp = true;
-                    st.dispScaleHint = df.scale_hint;
-                }
-                break;
-            }
+        // The shape drawn with that field (FEA deformation, or one mode shape).
+        const int shape = render::displacementFor(doc, b.body_id, chosen);
+        if (shape >= 0 && doc.displacements[shape].vectorSize == (size_t)b.n_verts * 3) {
+            st.docMeshHasDisp = true;
+            st.dispScaleHint = doc.displacements[shape].scale_hint;
         }
     }
     // C48: unconditional — pms can be empty when every body has no triangles; keeping the

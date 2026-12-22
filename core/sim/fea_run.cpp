@@ -4086,6 +4086,20 @@ static nlohmann::json fea_run_static_impl(
                     {"error", "fea_static: study.contact needs finite max_gap_mm > 0 "
                               "(mm), penalty_scale > 0, and max_iterations in 1..500"}};
             contact_solver_opts.max_iterations = static_cast<int>(iters);
+            // Contact here has no friction. A setting this solve does not read is named in the
+            // result, so nobody takes the answer for one that used it.
+            for (const auto& item : c.items()) {
+                static const std::set<std::string> kRead = {
+                    "enabled", "max_gap_mm", "penalty_scale", "max_iterations", "closed_fit",
+                    "closed_fit_gap_mm", "interface_size_mm"};
+                if (kRead.count(item.key()) || item.value().is_null()) continue;
+                const bool friction = item.key().find("friction") != std::string::npos ||
+                                      item.key() == "mu";
+                notes.push_back("study.contact." + item.key() + " was NOT used" +
+                                (friction ? ": contact is solved without friction, so touching "
+                                            "faces slide freely"
+                                          : ": this solve has no such setting"));
+            }
             if (c.contains("closed_fit") && !c["closed_fit"].is_boolean())
                 return json{{"ok", false}, {"error", "fea_static: contact.closed_fit must be boolean"}};
             contact_opts.closed_fit = c.value("closed_fit", true);
@@ -5720,9 +5734,14 @@ static nlohmann::json fea_run_static_impl(
         out["provenance"]["material_mode"] = per_body_material ? "per_body" : "single";
         out["material"] = material_packet;
         out["material"]["interface_stiffness_rule"] = "softer_body_E";
-        out["material_id"] = per_body_material
+        out["material_id"] = !element_materials.materials.empty()
             ? json(element_materials.elem_material)
             : json(std::vector<uint16_t>(static_cast<size_t>(r.n_elems), 0));
+        // The yield strength the solve used for each material_id.
+        json yields = json::array();
+        for (const auto& m : element_materials.materials) yields.push_back(m.yield_mpa);
+        if (yields.empty()) yields.push_back(yield_mpa);
+        out["material_yield_mpa"] = std::move(yields);
         out["element_von_mises"] = r.element_von_mises;
         out["factor_of_safety"] = r.factor_of_safety;
         out["element_factor_of_safety"] = r.element_factor_of_safety;
@@ -6025,6 +6044,8 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
     notes.push_back(nodes_per_elem == 10 ? "modal uses 2nd-order (tet10) elements"
                                          : "modal uses 1st-order (tet4) elements");
+    if (study.contains("loads") && study["loads"].is_array() && !study["loads"].empty())
+        notes.push_back("study.loads were NOT used: preload does not change the frequencies here");
     if (!mesh_note.empty()) notes.push_back("mesh: " + mesh_note);
 
     // Governor admission: 2x the calibrated static peak (K + M plus eigensolver

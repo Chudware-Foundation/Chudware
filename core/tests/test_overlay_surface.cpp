@@ -212,7 +212,234 @@ bool read_scalar_wire(const std::string& uri, const std::string& wanted,
     return found;
 }
 
+// The k-th DISP chunk of an overlay.
+std::vector<float> read_shape_wire(const std::string& uri, int k) {
+    chudware::aicm_handoff::Mapping mapping;
+    std::string err;
+    std::vector<float> out;
+    if (!chudware::aicm_handoff::map(uri, mapping, err)) return out;
+    for (size_t off = 12; off + 12 <= mapping.size;) {
+        const uint8_t* p = mapping.data + off + 12;
+        const uint64_t size = u64le(mapping.data + off + 4);
+        if (std::memcmp(mapping.data + off, "DISP", 4) == 0 && k-- == 0) {
+            out.resize(static_cast<size_t>(u32le(p + 8)) * 3);
+            for (size_t i = 0; i < out.size(); ++i) out[i] = f32le(p + 12 + i * 4);
+            break;
+        }
+        off += 12 + static_cast<size_t>(size);
+    }
+    chudware::aicm_handoff::unmap(mapping);
+    return out;
+}
+
+double length_of(const FeaSurface& fs, const std::vector<uint32_t>& pairs) {
+    double sum = 0.0;
+    for (size_t i = 0; i + 1 < pairs.size(); i += 2) {
+        const float *a = &fs.body.pos[pairs[i] * 3], *b = &fs.body.pos[pairs[i + 1] * 3];
+        sum += std::hypot(double(a[0]) - b[0], std::hypot(double(a[1]) - b[1], double(a[2]) - b[2]));
+    }
+    return sum;
+}
+
 }  // namespace
+
+TEST_CASE("result surface: a box is shaded flat to its edges and outlined by its 12 edges") {
+    const BoxMesh m4 = make_box_tet4(4, 3, 2, 4.0, 3.0, 2.0);
+    for (const BoxMesh& m : {m4, promote_to_tet10(m4)}) {
+        const FeaSurface fs = fea_surface_body(m.points, m.tets, m.nodes_per_elem);
+        // Every triangle corner has the normal of its own box side, also at the edges.
+        for (size_t t = 0; t < fs.body.idx.size(); t += 3) {
+            const float *a = &fs.body.pos[fs.body.idx[t] * 3], *b = &fs.body.pos[fs.body.idx[t + 1] * 3],
+                        *c = &fs.body.pos[fs.body.idx[t + 2] * 3];
+            const double lim[3] = {4, 3, 2};
+            double side[3] = {0, 0, 0};
+            for (int k = 0; k < 3; ++k)
+                if (a[k] == b[k] && b[k] == c[k]) side[k] = a[k] == 0 ? -1 : (a[k] == lim[k] ? 1 : 0);
+            for (int v = 0; v < 3; ++v)
+                for (int k = 0; k < 3; ++k)
+                    CHECK(fs.body.nrm[fs.body.idx[t + v] * 3 + k] == doctest::Approx(side[k]));
+        }
+        CHECK(length_of(fs, fs.outline) == doctest::Approx(4 * (4 + 3 + 2)));
+        // Element edges: each unit square of the surface has 4 shared sides and one diagonal.
+        const double squares = 2 * (4 * 3 + 4 * 2 + 3 * 2);
+        CHECK(length_of(fs, fs.elements) == doctest::Approx(squares * (2 + std::sqrt(2.0))));
+    }
+}
+
+TEST_CASE("result surface: a curved face stays smooth and its rims stay sharp") {
+    // A quarter ring: radius 10..12, 24 elements around (3.75 degrees each), height 2.
+    BoxMesh m = make_box_tet4(24, 2, 2, 1.0, 2.0, 2.0);
+    const double quarter = std::acos(0.0);
+    for (size_t i = 0; i < m.points.size(); i += 3) {
+        const double r = 10 + m.points[i + 1], a = m.points[i] * quarter;
+        m.points[i] = r * std::sin(a);
+        m.points[i + 1] = r * std::cos(a);
+    }
+    const FeaSurface fs = fea_surface_body(m.points, m.tets, 4);
+    int curved = 0;
+    for (size_t v = 0; v < fs.surf_to_vol.size(); ++v) {
+        const float *p = &fs.body.pos[v * 3], *n = &fs.body.nrm[v * 3];
+        const double r = std::hypot(p[0], p[1]);
+        if (std::fabs(n[2]) > 0.5) { CHECK(std::fabs(n[2]) == doctest::Approx(1)); continue; }
+        const double radial = (n[0] * p[0] + n[1] * p[1]) / r;
+        if (std::fabs(radial) < 0.5) continue;  // the two flat ends
+        ++curved;
+        CHECK(std::fabs(radial) > std::cos(2.0 * quarter / 90));  // within 2 degrees of the true normal
+    }
+    CHECK(curved == 2 * 25 * 3);
+    const double chord = 48 * std::sin(quarter / 48);
+    CHECK(length_of(fs, fs.outline) == doctest::Approx(2 * chord * (10 + 12) + 4 * 2 + 4 * 2));
+}
+
+TEST_CASE("thermal overlay: a linear temperature is exact at every drawn vertex") {
+    const BoxMesh m = promote_to_tet10(make_box_tet4(3, 2, 2, 3.0, 2.0, 2.0));
+    const auto at = [](const float* p) { return 20.0 + 3.0 * p[0] - 2.0 * p[1] + p[2]; };
+    std::vector<double> temperature, peak;
+    for (size_t i = 0; i < m.points.size(); i += 3) {
+        const float p[3] = {float(m.points[i]), float(m.points[i + 1]), float(m.points[i + 2])};
+        temperature.push_back(at(p));
+        peak.push_back(at(p) + 5.0);
+    }
+    HandoffCleanup cleanup;
+    std::string why;
+    const std::string uri = chudware::sim::thermal_overlay(m.points, m.tets, 10, temperature, peak, why);
+    REQUIRE_FALSE(uri.empty());
+    CHECK(why == "");
+    const FeaSurface fs = fea_surface_body(m.points, m.tets, 10);
+    ScalarWire now, high;
+    REQUIRE(read_scalar_wire(uri, "temperature", now));
+    REQUIRE(read_scalar_wire(uri, "temperature_peak", high));
+    REQUIRE(now.values.size() == fs.surf_to_vol.size());
+    for (size_t v = 0; v < now.values.size(); ++v) {
+        CHECK(now.values[v] == doctest::Approx(at(&fs.body.pos[v * 3])));
+        CHECK(high.values[v] == doctest::Approx(at(&fs.body.pos[v * 3]) + 5.0));
+    }
+    CHECK(now.min == doctest::Approx(20 - 4));
+    CHECK(now.max == doctest::Approx(20 + 9 + 2));
+    CHECK(chudware::sim::thermal_overlay(m.points, m.tets, 10, {1.0}, {}, why).empty());
+}
+
+TEST_CASE("result plots keep a peak in the middle of a flat face and the true safety factor") {
+    // Stress peaks at the centre of the top face; the box's own corners all read 2 MPa.
+    const BoxMesh m = promote_to_tet10(make_box_tet4(4, 4, 1, 4.0, 4.0, 1.0));
+    const size_t n = m.points.size() / 3;
+    std::vector<double> peak(n);
+    for (size_t i = 0; i < n; ++i) {
+        const double dx = m.points[3*i] - 2.0, dy = m.points[3*i+1] - 2.0;
+        peak[i] = 2.0 + 98.0 * std::max(0.0, 1.0 - dx*dx/4.0) * std::max(0.0, 1.0 - dy*dy/4.0) *
+                            m.points[3*i+2];
+    }
+    HandoffCleanup cleanup;
+    std::string why;
+    auto drawnMax = [&](const std::string& uri, const char* field) {
+        ScalarWire wire;
+        REQUIRE(read_scalar_wire(uri, field, wire));
+        return *std::max_element(wire.values.begin(), wire.values.end());
+    };
+    const std::string fea = chudware::sim::static_overlay(
+        "", m.points, m.tets, 10, peak, std::vector<double>(n, 0.0), std::vector<double>(3 * n, 0.0),
+        {}, {}, {}, {200.0}, nlohmann::json::object(), why);
+    CHECK(drawnMax(fea, "von_mises") == 100.0f);
+    CHECK(drawnMax(fea, "fos") == 100.0f);  // 200 / 2, not a cap
+    CHECK(drawnMax(chudware::sim::thermal_overlay(m.points, m.tets, 10, peak, {}, why),
+                   "temperature") == 100.0f);
+    CHECK(drawnMax(chudware::sim::fatigue_overlay("", m.points, m.tets, 10, peak, peak, peak, why),
+                   "fatigue_fos") == 100.0f);
+}
+
+TEST_CASE("safety factor plot uses the yield strength of each body") {
+    // Two separate tets at 100 MPa: body 0 yields at 400, body 1 at 200.
+    std::vector<double> points = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (int i = 0; i < 12; ++i) points.push_back(points[static_cast<size_t>(i)] + (i % 3 == 0 ? 5.0 : 0.0));
+    const std::vector<int> tets = {0, 1, 2, 3, 4, 5, 6, 7};
+    const nlohmann::json result = {{"material_id", {0, 1}}, {"material_yield_mpa", {400.0, 200.0}}};
+    const auto yield = chudware::sim::node_yield_mpa(result, tets, 4, 8, 250.0);
+    CHECK(yield == std::vector<double>{400, 400, 400, 400, 200, 200, 200, 200});
+    // A node shared by two materials (metal softened beside a weld) takes the weaker one.
+    CHECK(chudware::sim::node_yield_mpa(result, {0, 1, 2, 3, 3, 1, 2, 4}, 4, 5, 250.0) ==
+          std::vector<double>{400, 200, 200, 200, 200});
+    CHECK(chudware::sim::node_yield_mpa(nlohmann::json::object(), tets, 4, 8, 250.0) ==
+          std::vector<double>{250});
+    HandoffCleanup cleanup;
+    std::string why;
+    const std::string uri = chudware::sim::static_overlay(
+        "", points, tets, 4, std::vector<double>(8, 100.0), std::vector<double>(8, 0.0),
+        std::vector<double>(24, 0.0), {}, {}, {}, yield, nlohmann::json::object(), why);
+    ScalarWire fos;
+    REQUIRE(read_scalar_wire(uri, "fos", fos));
+    const FeaSurface fs = fea_surface_body(points, tets, 4);
+    for (size_t v = 0; v < fos.values.size(); ++v)
+        CHECK(fos.values[v] == doctest::Approx(fs.surf_to_vol[v] < 4 ? 4.0 : 2.0));
+}
+
+TEST_CASE("a weak body bonded to a strong one does not lower its safety factor") {
+    // Bonded bodies keep their own nodes at the joint, so the seam holds both answers.
+    const BoxMesh box = promote_to_tet10(make_box_tet4(2, 2, 1, 2.0, 2.0, 1.0));
+    const int n = static_cast<int>(box.points.size() / 3), elems = static_cast<int>(box.tets.size() / 10);
+    std::vector<double> points = box.points;
+    std::vector<int> tets = box.tets, ids(elems, 0);
+    for (int i = 0; i < n; ++i)
+        points.insert(points.end(), {box.points[3*i], box.points[3*i+1], box.points[3*i+2] + 1.0});
+    for (int node : box.tets) tets.push_back(node + n);
+    ids.insert(ids.end(), elems, 1);
+    const nlohmann::json result = {{"material_id", ids}, {"material_yield_mpa", {100.0, 500.0}}};
+    HandoffCleanup cleanup;
+    std::string why;
+    const std::string uri = chudware::sim::static_overlay("", points, tets, 10,
+        std::vector<double>(2 * n, 50.0), std::vector<double>(2 * n, 0.0),
+        std::vector<double>(6 * n, 0.0), {}, {}, {},
+        chudware::sim::node_yield_mpa(result, tets, 10, 2 * n, 250.0), nlohmann::json::object(), why);
+    ScalarWire fos;
+    REQUIRE(read_scalar_wire(uri, "fos", fos));
+    const auto fs = chudware::sim::fea_surface_body(points, tets, 10);
+    REQUIRE(fos.values.size() == fs.surf_to_vol.size());
+    int weak_seam = 0, strong_seam = 0;
+    for (size_t v = 0; v < fos.values.size(); ++v) {
+        const int node = fs.surf_to_vol[v];
+        CHECK(fos.values[v] == (node < n ? 2.0f : 10.0f));
+        if (std::abs(points[3*node+2] - 1.0) < 1e-12) ++(node < n ? weak_seam : strong_seam);
+    }
+    CHECK(weak_seam > 0);
+    CHECK(strong_seam > 0);
+}
+
+TEST_CASE("modal overlay: every mode keeps its own shape and amplitude") {
+    const BoxMesh m = promote_to_tet10(make_box_tet4(6, 2, 2, 12.0, 1.0, 1.0));
+    const size_t nodes = m.points.size() / 3;
+    // Mode 1 is rigid (a step along y), mode 2 pure bending: w = x^2/L^2, u = -2 x z / L^2.
+    std::vector<double> shapes;
+    for (size_t i = 0; i < nodes; ++i) shapes.insert(shapes.end(), {0.0, 1.0, 0.0});
+    const auto bend = [](double x, double z, int k) {
+        return k == 0 ? -2 * x * z / 144 : k == 2 ? x * x / 144 : 0.0;
+    };
+    for (size_t i = 0; i < nodes; ++i)
+        for (int k = 0; k < 3; ++k) shapes.push_back(bend(m.points[i * 3], m.points[i * 3 + 2], k));
+    HandoffCleanup cleanup;
+    std::string why;
+    const std::string uri = chudware::sim::modal_overlay("", m.points, m.tets, 10, shapes, 0.0, why);
+    REQUIRE_FALSE(uri.empty());
+    CHECK(why == "");
+    const FeaSurface fs = fea_surface_body(m.points, m.tets, 10);
+    ScalarWire rigid, bent;
+    REQUIRE(read_scalar_wire(uri, "mode_amplitude", rigid));
+    REQUIRE(read_scalar_wire(uri, "mode_amplitude_2", bent));
+    const auto first = read_shape_wire(uri, 0), second = read_shape_wire(uri, 1);
+    REQUIRE(first.size() == fs.body.pos.size());
+    REQUIRE(second.size() == fs.body.pos.size());
+    CHECK(read_shape_wire(uri, 2).empty());
+    for (size_t v = 0; v < fs.surf_to_vol.size(); ++v) {
+        const float* p = &fs.body.pos[v * 3];
+        CHECK(rigid.values[v] == 1.0f);
+        CHECK(first[v * 3 + 1] == 1.0f);
+        const double u = bend(p[0], p[2], 0), w = bend(p[0], p[2], 2);
+        CHECK(second[v * 3] == doctest::Approx(u));
+        CHECK(second[v * 3 + 2] == doctest::Approx(w));
+        CHECK(bent.values[v] == doctest::Approx(std::hypot(u, w) / std::hypot(1.0, 2.0 / 12.0)));
+    }
+    CHECK(*std::max_element(bent.values.begin(), bent.values.end()) == 1.0f);
+    shapes.pop_back();
+    CHECK(chudware::sim::modal_overlay("", m.points, m.tets, 10, shapes, 0.0, why).empty());
+}
 
 // ── tet4: vertices = unique boundary nodes; no interior node leaks ─────────────
 TEST_CASE("fea_surface_body tet4: boundary nodes only, valid indices") {
@@ -225,12 +452,12 @@ TEST_CASE("fea_surface_body tet4: boundary nodes only, valid indices") {
 
     // For a solid box beam EVERY corner node is on the surface (no interior corner).
     std::set<int> ref = boundary_corner_nodes(m);
-    CHECK(nv == ref.size());
 
     // surf_to_vol carries exactly the boundary-node set (no interior node leaked in).
     std::set<int> got(fs.surf_to_vol.begin(), fs.surf_to_vol.end());
     CHECK(got == ref);
-    CHECK(got.size() == fs.surf_to_vol.size());  // no duplicate compaction
+    // One vertex per side of the box: 2 (5*3 + 5*3 + 3*3).
+    CHECK(nv == 78);
 
     // Every idx entry is a valid vertex.
     REQUIRE(fs.body.idx.size() % 3 == 0);
@@ -278,10 +505,9 @@ TEST_CASE("fea_surface_body tet10: mid-edge nodes + 4 sub-tris per face") {
     const size_t nbf = boundary_face_keys(m4).size();
     CHECK(fs10.body.idx.size() / 3 == 4 * nbf);
 
-    // Indices valid; surf_to_vol deduped.
+    // Indices valid; one vertex per node and side of the box: 2 (7*5 + 7*5 + 5*5).
     for (uint32_t i : fs10.body.idx) CHECK(static_cast<size_t>(i) < nv10);
-    std::set<int> got(fs10.surf_to_vol.begin(), fs10.surf_to_vol.end());
-    CHECK(got.size() == fs10.surf_to_vol.size());
+    CHECK(fs10.surf_to_vol.size() == 190);
 
     MESSAGE("tet10 boundary verts = ", nv10, " (tet4 = ", nv4,
             ")  tris = ", fs10.body.idx.size() / 3);
@@ -395,7 +621,7 @@ TEST_CASE("a node where two facing sheets touch keeps the result plot") {
         std::string why;
         const std::string uri = chudware::sim::static_overlay(
             "", mesh.points, mesh.tets, mesh.nodes_per_elem, stress, zero, still,
-            {}, {}, {}, 200.0, nlohmann::json::object(), why);
+            {}, {}, {}, {200.0}, nlohmann::json::object(), why);
         CHECK(why == "");
         ScalarWire wire;
         REQUIRE(read_scalar_wire(uri, "von_mises", wire));
@@ -415,7 +641,7 @@ TEST_CASE("a triangle with no area in float keeps the result plot") {
     const std::vector<int> tets = {0, 1, 2, 3, 1, 4, 2, 3};
     const FeaSurface fs = fea_surface_body(points, tets, 4);
     REQUIRE(fs.body.idx.size() == 6 * 3);
-    CHECK(fs.surf_to_vol.size() == 5);
+    CHECK(std::set<int>(fs.surf_to_vol.begin(), fs.surf_to_vol.end()).size() == 5);
     for (float n : fs.body.nrm) CHECK(std::isfinite(n));
 }
 
@@ -460,7 +686,7 @@ TEST_CASE("overlay writers reject mismatched nodal fields") {
     std::string why;
     CHECK(chudware::sim::static_overlay(
               "", points, tet, 4, {1.0, 2.0}, scalar, displacement,
-              {}, {}, {}, 200.0, nlohmann::json::object(), why)
+              {}, {}, {}, {200.0}, nlohmann::json::object(), why)
               .empty());
     CHECK(why == "a result field is incomplete or holds invalid values");
     why.clear();
@@ -487,13 +713,13 @@ TEST_CASE("static_overlay maps exact nodal stress and emits a finite honest rang
     const std::vector<double> displacement(12, 0.0);
     const std::vector<double> disp_mag(4, 0.0);
     const FeaSurface fs = fea_surface_body(points, tet, 4);
-    REQUIRE(fs.surf_to_vol.size() == 4);
+    REQUIRE(fs.surf_to_vol.size() == 12);  // four sharp corners, three faces at each
 
     HandoffCleanup cleanup;
     std::string why;
     const std::string uri = chudware::sim::static_overlay(
         "", points, tet, 4, stress, disp_mag, displacement,
-        {}, {}, {}, 200.0, nlohmann::json::object(), why);
+        {}, {}, {}, {200.0}, nlohmann::json::object(), why);
     REQUIRE_FALSE(uri.empty());
     CHECK(why.empty());
     ScalarWire wire;
