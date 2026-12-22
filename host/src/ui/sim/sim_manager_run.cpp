@@ -305,13 +305,17 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
 #endif
   if (s.type != StudyType::Motion && s.type != StudyType::Contact && !st.simClient)
     return "Start the simulation backend.";
-  if ((isFlowFamily(s.type) && s.flowSolver == 1) || s.type == StudyType::Thermal) {
+  if (s.type == StudyType::Thermal) {
     if (!thermalCfdCapabilityKnown_)
       return "Checking flow solver availability\xe2\x80\xa6";
     if (!thermalCfdCapabilityAvailable_)
-      return s.type == StudyType::Thermal
-                 ? "Use Thermal FEA: Thermal CFD is unavailable with this backend."
-                 : "Choose Fast (LBM): OpenFOAM is unavailable with this backend.";
+      return "Use Thermal FEA: Thermal CFD is unavailable with this backend.";
+  } else if (isFlowFamily(s.type) && s.flowSolver == 1) {
+    if (s.flowThermal)
+      return "Turn heat transfer off: this panel runs OpenFOAM for airflow only.";
+    const std::string missing = openfoamBlocker();
+    if (!missing.empty())
+      return missing;
   }
   if (s.type == StudyType::Contact || s.type == StudyType::FreqResponse) {
     if (capsStatus_ == 0)
@@ -460,8 +464,29 @@ void SimManager::syncStudies(AppState &st) {
   // Modal solves ignore loads, but opening/running one must not erase authored setup.
 }
 
+std::string SimManager::openfoamBlocker() const {
+  if (capsStatus_ == 0)
+    return "Checking flow solver availability\xe2\x80\xa6";
+  const auto it = caps_.find("openfoam");
+  if (capsStatus_ < 0 || it == caps_.end() || !it->is_object())
+    return "Solver check failed; restart the worker.";
+  return it->value("available", false) ? std::string()
+                                       : it->value("hint", std::string("OpenFOAM is unavailable."));
+}
+
+bool SimManager::takeOpenfoamOffer(AppState &st) {
+  if (!openfoamOffered() || !openfoamBlocker().empty())
+    return false;
+  Study &s = studies_[sel_];
+  s.flowSolver = 1;
+  persist(st, s);
+  run(st, s);
+  return true;
+}
+
 void SimManager::run(AppState &st, Study &s) {
   appSt_ = &st;
+  openfoamOfferFor_.clear();
   // Always re-seed material from the part so a FeatureManager / Mass Props
   // change is honored.
   resolveStudyMaterialFromDoc(st, s);
@@ -1266,7 +1291,8 @@ void SimManager::tick(AppState &st) {
   if (toolSetupSteps_ != st.toolSetupSteps && !capsInflight_ && !fwProbeInflight_) {
     toolSetupSteps_ = st.toolSetupSteps;
     const auto ccx = caps_.find("ccx");
-    if (capsStatus_ == 1 && (ccx == caps_.end() || !ccx->is_object() || !ccx->value("found", false)))
+    if (capsStatus_ == 1 && (ccx == caps_.end() || !ccx->is_object() || !ccx->value("found", false) ||
+                             !openfoamBlocker().empty()))
       capsStatus_ = 0;
     if (fwStatus_ == 1 && !fwCanEmulate_)
       fwStatus_ = 0;
@@ -1495,6 +1521,11 @@ void SimManager::drainSimClientJob(AppState &st) {
         }
       } else {
         s.summary = "Run failed: " + job.error;
+        if (job.errorCode == "outside_proven_range") {
+          openfoamOfferFor_ = s.id;
+          if (openfoamOffered()) // the offer is on the Run page
+            runPage_ = RunPageView{s.id, node_, false};
+        }
         if (uiActive) {
           st.status = s.summary;
           st.statusKind = 2;

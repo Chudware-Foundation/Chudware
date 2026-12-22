@@ -51,7 +51,7 @@ FlowResolution flowResolution(const Study &s) {
 } // namespace
 
 void SimManager::configureActiveFlow(AppState &st, int fluid, float aoaDeg,
-                                     float sideslipDeg, int preset) {
+                                     float sideslipDeg, int preset, float refAreaMm2) {
   if (sel_ < 0 || sel_ >= (int)studies_.size())
     return;
   Study &s = studies_[sel_];
@@ -63,6 +63,7 @@ void SimManager::configureActiveFlow(AppState &st, int fluid, float aoaDeg,
   s.flowAoA = aoaDeg;
   s.flowSideslip = sideslipDeg;
   s.flowPreset = preset;
+  s.flowRefAreaMm2 = refAreaMm2;
   persist(st, s);
 }
 
@@ -423,9 +424,13 @@ void SimManager::runFlow(AppState &st, Study &s) {
   prep->sourceMutationGen = st.docMirror.mutationGen();
   static const int dirs[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                  {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
+  // Fidelity picks the OpenFOAM mesh: Quick preview coarse, Standard medium, Accurate fine.
   static const char *presets[4] = {"coarse", "medium", "fine", "xfine"};
   int di = (s.flowDir < 0 || s.flowDir > 5) ? 0 : s.flowDir;
   int pi = (s.flowPreset < 0 || s.flowPreset > 3) ? 0 : s.flowPreset;
+  for (int i = 0; i < 3; ++i)
+    if (s.flowSolver == 1 && flowResolution(s).cells == kFlowFidelity[i].cells)
+      pi = i;
   float density, visc;
   flowFluidProps(s, density, visc);
   const char *fluidName = (s.flowFluid == 1)   ? "water"
@@ -677,7 +682,12 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
   using kit::Unit;
 
   const bool thermalStudy = (s.type == StudyType::Thermal);
-  const FlowCaps fc = flowCaps(st);
+  FlowCaps fc = flowCaps(st);
+  if (!thermalStudy) {  // airflow runs OpenFOAM through the services worker
+    fc = {capsStatus_ != 0, openfoamBlocker().empty(), ""};
+    if (fc.openfoam)
+      fc.version = caps_["openfoam"].value("version", std::string());
+  }
   const bool ofAvail = fc.known && fc.openfoam;
 
   bool changed = false;
@@ -687,10 +697,10 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
   ImGui::PushID(s.id.c_str());
   if (thermalStudy && fc.known && !fc.openfoam) {
     // One calm explanation (not an error): nothing in the setup is wrong. SimClient does not
-    // route OpenFOAM, installed or not, so installing it would not help. The stepper and footer
-    // agree (forms: thermalCfdUnavailable).
+    // route its heat transfer, installed or not, so installing it would not help. The stepper and
+    // footer agree (forms: thermalCfdUnavailable).
     if (kit::cardBegin("cfd_unavailable", "Thermal CFD is not available here", "study_thermal")) {
-      kit::dimText("This panel cannot run OpenFOAM, the solver that Thermal CFD uses. "
+      kit::dimText("This panel cannot run heat transfer on OpenFOAM, which Thermal CFD uses. "
                    "You can still edit and save this setup.");
       kit::inlineStatus("For heat conduction in the part alone, use Switch to Thermal FEA "
                         "below.",
@@ -698,9 +708,7 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
     }
     kit::cardEnd();
   } else if (s.flowSolver == 1 && fc.known && !fc.openfoam) {
-    kit::inlineStatus("This panel cannot run the Detailed (OpenFOAM RANS) engine. "
-                      "Choose Fast (LBM) under Resolution.",
-                      kit::Tone::Info);
+    kit::inlineStatus(openfoamBlocker().c_str(), kit::Tone::Info);
   }
 
   // ======================================================== Fluid page
@@ -847,9 +855,8 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
       if (kit::fieldEnum("roughness", "Roughness", &ri, roughLabels, kNRoughness,
                          FieldOpts().withItemTips(roughTips).withTip(
                              "Equivalent sand-grain roughness of the wetted "
-                             "surface. A rougher surface raises friction drag, "
-                             "which matters most for long, smooth bodies with "
-                             "large wetted areas (qualitative correction).")) || applyPreset) {
+                             "surface, kept with the study. Neither solver "
+                             "models it: every run treats the surface as smooth.")) || applyPreset) {
         s.flowRoughness = ri;
         changed = true;
       }
@@ -1219,8 +1226,8 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
           "Quick preview", "Standard", "Accurate"};
       static const char *const tips[] = {
           "Coarse preview for live design comparisons. Small details may be unresolved.",
-          "Engine defaults: 96 cells along the longest domain axis, 2000 iterations.",
-          "Finer grid and more iterations. Uses more time and memory; check convergence."};
+          "Engine default: about 19 cells across the part's width.",
+          "Finer grid. Uses more time and memory."};
       FlowResolution r = flowResolution(s);
       int fidelity = -1;
       for (int i = 0; i < 3; ++i)
@@ -1236,14 +1243,20 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
         r = kFlowFidelity[fidelity];
         changed = true;
       }
-      kit::fieldReadout("cells", "Grid resolution",
-                        (std::to_string(r.cells) + " cells").c_str(),
-                        FieldOpts().withTip("Cells along the longest wind-tunnel axis."));
-      kit::fieldReadout("steps", "Iteration budget",
-                        (std::to_string(r.steps) + " iterations").c_str(),
-                        FieldOpts().withTip("Maximum solver iterations for this run."));
-      kit::dimText("Run shows live progress and an estimated remaining time. "
-                   "Refine the grid for thin walls or small details.");
+      if (s.flowSolver == 1 && !thermalStudy) {
+        kit::dimText("Quick preview, Standard and Accurate pick OpenFOAM's coarse, medium and fine "
+                     "mesh. A run takes minutes.");
+      } else {
+        kit::fieldReadout("cells", "Grid resolution", (std::to_string(r.cells) + " cells").c_str(),
+                          FieldOpts().withTip("Five times the cells across the part's width. Raised "
+                                              "by itself when the flow needs more."));
+        kit::fieldReadout("steps", "Iteration budget",
+                          (std::to_string(r.steps) + " iterations").c_str(),
+                          FieldOpts().withTip("The Fast solver stops by itself when the mean "
+                                              "forces have settled."));
+        kit::dimText("Run shows live progress and an estimated remaining time. "
+                     "Refine the grid for thin walls or small details.");
+      }
     }
     kit::cardEnd();
 
@@ -1263,8 +1276,9 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
         static const char *const kSolverLabels[2] = {"Fast (LBM)",
                                                      "Detailed (OpenFOAM RANS)"};
         static const char *const kSolverTips[2] = {
-            "Lattice-Boltzmann method: a fast grid solve, for quick design "
-            "comparisons and trends.",
+            "Lattice-Boltzmann method, for slow or small-scale flow. Refuses "
+            "Reynolds numbers above 1000 on the part's width, where it is not "
+            "accurate.",
             "Steady RANS (k-omega SST) with boundary-layer meshing: slower and "
             "closer. Drag of blunt shapes can still be tens of percent off; "
             "confirm decisions with test data."};
@@ -1273,9 +1287,8 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
                            FieldOpts()
                                .withItemTips(kSolverTips)
                                .withTip("How the flow is solved: Fast (LBM) for "
-                                        "quick comparisons, Detailed (OpenFOAM "
-                                        "RANS) for engineering-grade "
-                                        "coefficients."))) {
+                                        "slow or small-scale flow, Detailed "
+                                        "(OpenFOAM RANS) for ordinary speeds."))) {
           s.flowSolver = svi;
           changed = true;
         }
@@ -1287,7 +1300,7 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
       else if (!ofAvail)
         kit::inlineStatus(thermalStudy
                               ? "Thermal CFD is not available in this panel."
-                              : "OpenFOAM is not available in this panel; choose Fast (LBM).",
+                              : openfoamBlocker().c_str(),
                           kit::Tone::Info);
     }
     kit::cardEnd();

@@ -4401,3 +4401,18 @@ returns `{ok:false, code:"outside_proven_range", error}` and no force.
   `n_steps` is checked and ignored. `grid` is the finest of several nested boxes.
 - `roughness_um` no longer scales the drag; `solver_notes` says that it is not modelled.
 - A positive `aoa` in the document form pitches the nose up (it used to pitch it down).
+
+## Airflow on OpenFOAM from the Simulate panel (append-only, 2026-12-22)
+
+Three services-worker methods run the panel's airflow study on OpenFOAM as a background job. Tenant
+cells refuse them.
+
+- `sim_openfoam_start`: the STL form of `sim_run_flow` (`stl_path`, `direction`, `speed_mps`, `preset`,
+  `aoa_deg?`, `sideslip_deg?`, `ref_area_mm2?`, `fluid:{density_kgm3, kinematic_visc_m2s}`) ->
+  `{ok, job_id}`, or `{ok:false, code:"openfoam_not_installed"|"unsupported", error}`. A `thermal`
+  setup is refused.
+- `sim_openfoam_status` `{job_id}` -> `{ok, job_id, state, stage, pct, text}` with `state` one of
+  `queued`, `running`, `done`, `failed`, `cancelled`; `result` when done (the force, coefficient and
+  overlay fields of `sim_run_flow`), `error` when failed.
+- `sim_openfoam_cancel` `{job_id}` ends the solver processes.
+- `sim_caps` adds `openfoam:{available, version, hint}`.

@@ -1695,7 +1695,8 @@ void ScenarioRunner::tick(AppState& st) {
     // "flow: FAILED [code] ..." and exits non-zero on failure.
     if (st.wantFlow && st.workerStarted && !st.flowShotDone && st.frame >= 5) {
         StudyShot& F = g_flowShot;
-        constexpr double kReadyTimeoutS = 30.0, kRunTimeoutS = 30.0, kResultTimeoutS = 120.0;
+        constexpr double kReadyTimeoutS = 30.0, kRunTimeoutS = 30.0;
+        static double resultTimeout = 120.0;
         if (st.simManager) st.simManager->tick(st);  // pump so completion lands while we wait
         if (flowSettle > 0) { --flowSettle; }
         else switch (flowStep) {
@@ -1739,8 +1740,8 @@ void ScenarioRunner::tick(AppState& st) {
                     flowStep = 99; break;
                 }
                 sm.configureActiveFlow(st, /*fluid=water*/1, /*aoa*/10.0f, /*sideslip*/0.0f,
-                                       /*preset=coarse*/0);
-                std::printf("flow: study configured (water, AoA 10, coarse)\n");
+                                       /*preset=coarse*/0, /*refAreaMm2*/500.0f);
+                std::printf("flow: study configured (water, AoA 10, coarse, reference area 500 mm2)\n");
                 std::fflush(stdout);
                 F.stepStart = pipingNow();
                 F.lastTry = 0.0;
@@ -1773,6 +1774,27 @@ void ScenarioRunner::tick(AppState& st) {
                     flowSettle = 8;  // let the Results pane settle before the capture
                     flowStep = 99; break;
                 }
+                // 10 m/s water is too fast for the built-in solver: it offers OpenFOAM instead.
+                // CHUDWARE_SHOT_FLOW=openfoam takes the offer, otherwise the offer is the picture.
+                if (sm && !sm->runUi().running && sm->openfoamOffered()) {
+                    const char* route = std::getenv("CHUDWARE_SHOT_FLOW");
+                    if (!route || std::string(route) != "openfoam") {
+                        std::printf("flow: PASS offered=1 (%s)\n", st.status.c_str());
+                        std::fflush(stdout);
+                        flowSettle = 8;
+                        flowStep = 99;
+                    } else if (sm->takeOpenfoamOffer(st)) {
+                        std::printf("flow: running on OpenFOAM\n");
+                        std::fflush(stdout);
+                        F.stepStart = now;
+                        F.idleSince = 0.0;
+                        resultTimeout = 3600.0;
+                    } else if (now - F.stepStart > 60.0) {
+                        studyShotFail(F, "flow", "openfoam", "the OpenFOAM offer could not be taken");
+                        flowStep = 99;
+                    }
+                    break;
+                }
                 if (sm && sm->runUi().running) {
                     F.idleSince = 0.0;
                 } else if (F.idleSince == 0.0) {
@@ -1782,10 +1804,10 @@ void ScenarioRunner::tick(AppState& st) {
                                   "the run ended without a result (status: " + st.status + ")");
                     flowStep = 99; break;
                 }
-                if (now - F.stepStart > kResultTimeoutS) {
+                if (now - F.stepStart > resultTimeout) {
                     studyShotFail(F, "flow", "timeout",
                                   "numeric result did not arrive within " +
-                                      std::to_string((int)kResultTimeoutS) + " s (status: " + st.status + ")");
+                                      std::to_string((int)resultTimeout) + " s (status: " + st.status + ")");
                     flowStep = 99;
                 }
                 break;

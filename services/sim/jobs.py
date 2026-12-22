@@ -528,7 +528,8 @@ def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
     emit({"stage": "mesh", "pct": 0, "text": "queued"})
     r = run_openfoam_tunnel(
         stl,
-        direction=(1.0, 0.0, 0.0),
+        direction=tuple(_vec3(payload.get("direction") or [1.0, 0.0, 0.0], "direction")),
+        sideslip_deg=_finite(payload.get("sideslip_deg", 0.0), "sideslip_deg"),
         speed_mps=_finite(payload.get("speed_mps"), "speed_mps"),
         preset=str(payload.get("preset") or "coarse"),
         aoa_deg=_finite(payload.get("aoa_deg", 0.0), "aoa_deg"),
@@ -536,8 +537,8 @@ def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
         on_progress=lambda ev: emit({"stage": ev.get("stage", ""),
                                      "pct": ev.get("pct", 0),
                                      "text": ev.get("text", "")}))
-    # The job result carries no overlay, so the one the run wrote to temp is ours to drop.
-    if r.overlay_path:
+    # Only the app's panel shows the overlay; for every other caller it is ours to drop.
+    if r.overlay_path and not payload.get("overlay"):
         try:
             Path(r.overlay_path).unlink(missing_ok=True)
         except OSError:
@@ -547,6 +548,11 @@ def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
                  "solver_notes": list(r.solver_notes or [])}
     for key in _FOAM_SCALARS:
         out[key] = _finite(getattr(r, key), f"OpenFOAM {key}")
+    if payload.get("overlay"):
+        out.update({key: _finite(getattr(r, key), f"OpenFOAM {key}")
+                    for key in ("frontal_area_mm2", "cp_min", "cp_max")},
+                   converged=bool(r.converged), reynolds_note=str(r.reynolds_note),
+                   overlay_aicm=r.overlay_path or "", scalar_fields=list(r.scalar_fields))
     return out
 
 

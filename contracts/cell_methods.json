@@ -3049,6 +3049,21 @@
     "right": "read",
     "scope": "workspace"
   },
+  "sim_openfoam_cancel": {
+    "cell": "refuse",
+    "right": "run",
+    "scope": "actor"
+  },
+  "sim_openfoam_start": {
+    "cell": "refuse",
+    "right": "run",
+    "scope": "actor"
+  },
+  "sim_openfoam_status": {
+    "cell": "refuse",
+    "right": "read",
+    "scope": "actor"
+  },
   "sim_run_adaptive": {
     "cell": "allow",
     "right": "run",
