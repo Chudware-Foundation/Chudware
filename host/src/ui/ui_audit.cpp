@@ -5,6 +5,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -36,6 +37,7 @@ struct Rec {
     ImGuiItemStatusFlags status = 0;
     ImRect overflowClip{};  // content or chrome bounds captured at submission, before clips change
     int nativeLabelOff = -1;  // first primitive label retains stable IDs behind semantic captions
+    std::array<ImGuiID, 4> scope{};  // innermost ID-stack levels at submission, outermost first
 };
 
 struct KeyInfo {
@@ -161,7 +163,7 @@ json observedRecord(const Rec& r) {
             {"native_label", r.nativeLabelOff < 0 ? recLabel(r) :
                              F.labels.c_str() + r.nativeLabelOff},
             {"window", r.win->Name}, {"visible", shown}, {"enabled", r.enabled},
-            {"text_only", r.id == 0}, {"rect", rectJson(shown ? visible : r.rect)},
+            {"text_only", r.id == 0}, {"scope", r.scope}, {"rect", rectJson(shown ? visible : r.rect)},
             {"full_rect", rectJson(r.rect)}, {"clip", rectJson(r.clip)},
             {"openable", (r.status & ImGuiItemStatusFlags_Openable) != 0},
             {"opened", (r.status & ImGuiItemStatusFlags_Opened) != 0},
@@ -269,6 +271,11 @@ void onItemAdd(ImGuiContext* ctx, ImGuiID id, const ImRect& bb, const ImGuiLastI
     const int idx = (int)F.recs.size();
     F.recs.push_back({w, id, alt ? bb : item->Rect, alt, allowDup, -1,
                       w->ClipRect, (flags & ImGuiItemFlags_Disabled) == 0});
+    if (gObserve) {
+        auto& scope = F.recs.back().scope;
+        const int n = ImMin(w->IDStack.Size, (int)scope.size());
+        for (int i = 0; i < n; ++i) scope[scope.size() - n + i] = w->IDStack[w->IDStack.Size - n + i];
+    }
     const std::uint64_t k = itemKey(w->ID, id);
     KeyInfo& ki = F.keys.try_emplace(k, KeyInfo{idx, idx, 0, 0}).first->second;
     ki.last = idx;
@@ -581,8 +588,10 @@ void recordText(const ImGuiContext& g) {
             // Fully scrolled out above or below its clip: not part of what is on screen.
             if (l.rect.Max.y <= l.clip.Min.y || l.rect.Min.y >= l.clip.Max.y) continue;
             // A line whose next glyph fell wholly past the edge was dropped by ImGui before it
-            // reached the draw list; the window's own content extent still tells.
-            const bool dropped = w->DC.CursorMaxPos.x > l.clip.Max.x + 2.0f && l.penX < l.clip.Max.x + l.space &&
+            // reached the draw list; the window's own content extent still tells. Text inside a
+            // clip of its own (number cells, ribbon captions) was fitted there by its widget.
+            const bool ownClip = l.clip.Max.x < w->InnerClipRect.Max.x - 1.5f;
+            const bool dropped = !ownClip && w->DC.CursorMaxPos.x > l.clip.Max.x + 2.0f && l.penX < l.clip.Max.x + l.space &&
                                  l.penX + l.space * 1.5f > l.clip.Max.x;
             const bool cut = l.cutX > kCutPx || dropped;
             if (cut && !scrollsHorizontally(w) && !inActiveField(g, w, l.rect))

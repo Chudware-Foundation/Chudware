@@ -32,6 +32,7 @@ namespace ui {
 namespace kit {
 namespace detail {   // kit.cpp
 float placeOnLine(float width);
+std::string wrapWords(const char* text, float maxW);
 }
 
 namespace {
@@ -1040,17 +1041,17 @@ float fieldValueColumnX() {
 // ==================================================================================================
 namespace {
 
-// The disabled reason as one dim caption line starting at `x` (elided; full text on hover).
+// The disabled reason as a dim caption starting at `x`, wrapped before `right`.
 void disabledCaption(const char* reason, float x, float right) {
     if (!reason || !reason[0]) return;
     ImGui::SetCursorScreenPos(ImVec2(x, ImGui::GetCursorScreenPos().y));
-    const std::string shown = elide(reason, ImMax(right - x, ui::metrics::stroke(1.0f)));
     ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
     ink.w *= kUnitInkA;
     ImGui::PushStyleColor(ImGuiCol_Text, ink);
-    ImGui::TextUnformatted(shown.c_str());
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImMax(right - x, ui::metrics::stroke(1.0f)));
+    ImGui::TextUnformatted(reason);
+    ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
-    if (shown != reason && ImGui::IsItemHovered()) tooltip(reason);
 }
 
 float beginField(const char* id, const char* label, const FieldOpts& o, const FieldKind& k) {
@@ -1205,14 +1206,15 @@ void fieldReadout(const char* id, const char* label, const char* value, const Fi
                   Tone valueTone) {
     const float       w = fieldBegin(id, label, o);
     const char*       v = value ? value : "";
-    const std::string shown = elide(v, w);
+    const std::string shown = detail::wrapWords(v, w);
     ImGui::AlignTextToFramePadding();
     ImGui::PushStyleColor(ImGuiCol_Text, valueTone == Tone::Neutral
                                              ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
                                              : toneVec(valueTone));
     ImGui::TextUnformatted(shown.c_str());
     ImGui::PopStyleColor();
-    if (!o.disabled && ImGui::IsItemHovered()) tooltip(shown != v ? v : o.tip);
+    const bool cut = shown.find("...") != std::string::npos && shown != v;
+    if (!o.disabled && ImGui::IsItemHovered()) tooltip(cut ? v : o.tip);
     fieldEnd();
 }
 
@@ -1527,8 +1529,11 @@ bool fieldSlider(const char* id, const char* label, double* v, double lo, double
     char loTxt[64], hiTxt[64];
     std::snprintf(loTxt, sizeof(loTxt), "%.*f", dec, dlo);
     std::snprintf(hiTxt, sizeof(hiTxt), "%.*f", dec, dhi);
-    const float cellW = ImMax(ImMax(ImGui::CalcTextSize(loTxt).x, ImGui::CalcTextSize(hiTxt).x) +
-                                  st.FramePadding.x * 2.0f,
+    // The value itself can carry more digits than either end of the range.
+    const std::string now = groupedNumber(toDisp(*v, o), false, o.sigFigs);
+    const float cellW = ImMax(ImMax(ImMax(ImGui::CalcTextSize(loTxt).x, ImGui::CalcTextSize(hiTxt).x),
+                                    ImGui::CalcTextSize(now.c_str()).x) +
+                                  st.FramePadding.x * 2.0f + ui::metrics::stroke(1.0f),
                               h * kSliderCellMinFr);
 
     const float w = beginField(id, label, o, FieldKind{true, cellW + gap + h * kSliderTrackMinFr});
@@ -1663,7 +1668,7 @@ bool fieldSlider(const char* id, const char* label, float* v, float lo, float hi
 // ==================================================================================================
 bool fieldText(const char* id, const char* label, char* buf, std::size_t n, const FieldOpts& o) {
     if (!buf || n == 0) return false;
-    const float        w   = beginField(id, label, o, FieldKind{true, textNeed(buf, o)});
+    const float        w   = beginField(id, label, o, FieldKind{true, ImMax(textNeed(buf, o), textNeed(o.hint, o))});
     const std::string* txt = nullptr;
     const bool         r   = textCell("##t", buf, w, o, &txt);
     if (r) copyToBuf(*txt, buf, n);
@@ -1673,7 +1678,7 @@ bool fieldText(const char* id, const char* label, char* buf, std::size_t n, cons
 
 bool fieldText(const char* id, const char* label, std::string* v, const FieldOpts& o) {
     if (!v) return false;
-    const float        w   = beginField(id, label, o, FieldKind{true, textNeed(v->c_str(), o)});
+    const float        w   = beginField(id, label, o, FieldKind{true, ImMax(textNeed(v->c_str(), o), textNeed(o.hint, o))});
     const std::string* txt = nullptr;
     const bool         r   = textCell("##t", v->c_str(), w, o, &txt);
     if (r) *v = *txt;

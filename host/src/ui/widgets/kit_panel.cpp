@@ -54,7 +54,7 @@ constexpr float kSettled      = 0.004f;
 constexpr float kPickerWDp    = 380.0f;  // default grouped-picker width (logical dp)
 constexpr float kPickerMaxHFrac = 0.70f; // grouped picker never exceeds this share of the viewport
 constexpr int   kPickerDescLines = 2;    // picker descriptions wrap to at most this many lines
-constexpr int   kStatusLines  = 2;       // footer status / blocker: at most this many lines
+constexpr int   kStatusLines  = 4;       // footer status / blocker: at most this many lines
 constexpr float kFadeBottomU  = 3.0f;    // scroll-body "more below" fade height above the cue band (metrics::U)
 constexpr float kFadeTopU     = 2.0f;    // scroll-body "more above" fade height (metrics::U)
 constexpr float kFadeChevronU = 1.0f;    // "more below" chevron half-width (metrics::U)
@@ -806,7 +806,7 @@ void panelBodyBegin(const char* page) {
     const float footH = f.store->GetFloat(f.footKey, 0.0f);
     const float sp    = ImGui::GetStyle().ItemSpacing.y;
     const float bodyH = ImMax(ImGui::GetContentRegionAvail().y - (footH > 0.0f ? footH + sp : 0.0f),
-                              ImGui::GetFrameHeight() * 2.0f);
+                              ImGui::GetFrameHeight() * 4.0f);
     f.pagePushed = page && page[0];
     if (f.pagePushed) ImGui::PushID(page);
     // Scrollbar lane: the right kChatScrollbarLane is ALWAYS reserved for the pill, so it never

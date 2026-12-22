@@ -48,6 +48,7 @@
 namespace ui {
 namespace kit {
 namespace detail {   // fitting labels to their line; defined with elide() below
+std::string wrapWords(const char* text, float maxW);
 float lineRoom();
 float placeOnLine(float width);
 }
@@ -791,11 +792,15 @@ bool row(const char* id, const char* title, const RowStyle& style) {
     const float lineH     = ImGui::GetTextLineHeight();
     const bool  hasSecond = style.secondary && style.secondary[0];
     const float lineGap   = hasSecond ? ui::metrics::U(0.5f) : 0.0f;
-    const float contentH  = lineH + (hasSecond ? lineGap + lineH : 0.0f);
     const float pX        = padX();
     const float pY        = padY();
-    const float h         = contentH + pY * 2.0f;
     const float w         = ImMax(ImGui::GetContentRegionAvail().x, ui::metrics::stroke(1.0f));
+    const std::string second = hasSecond && style.wrapSecondary
+                                   ? detail::wrapWords(style.secondary, ImMax(w - pX * 2.0f, 1.0f))
+                                   : std::string();
+    const float secondH   = second.empty() ? lineH : ImGui::CalcTextSize(second.c_str()).y;
+    const float contentH  = lineH + (hasSecond ? lineGap + secondH : 0.0f);
+    const float h         = contentH + pY * 2.0f;
 
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 p1(p0.x + w, p0.y + h);
@@ -849,10 +854,10 @@ bool row(const char* id, const char* title, const RowStyle& style) {
     dl->AddText(ImVec2(x, p0.y + pY),
                 roleU32(style.disabled ? palette.textDisabled : palette.text), t1.c_str());
     if (hasSecond) {
-        const std::string t2 = elide(style.secondary, textW);
+        const std::string t2 = second.empty() ? elide(style.secondary, textW) : second;
         dl->AddText(ImVec2(x, p0.y + pY + lineH + lineGap), roleU32(palette.textDim, dimMul),
                     t2.c_str());
-        cut = cut || t2 != style.secondary;
+        cut = cut || (second.empty() && t2 != style.secondary);
     }
 
     if (hovered) {
@@ -1512,9 +1517,12 @@ namespace detail {
 // the window sizes itself to its content or scrolls sideways.
 float lineRoom() {
     const ImGuiWindow* w = ImGui::GetCurrentWindow();
-    if ((w->Flags & (ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar)) ||
-        (w->ChildFlags & ImGuiChildFlags_AutoResizeX) || w->AutoFitFramesX > 0)
-        return FLT_MAX;
+    // ImGui sets AlwaysAutoResize on a child that fits only its height (every card), so a child's
+    // width is judged by its own flag.
+    const bool fitsWidth = (w->Flags & ImGuiWindowFlags_ChildWindow)
+                               ? (w->ChildFlags & ImGuiChildFlags_AutoResizeX) != 0
+                               : (w->Flags & ImGuiWindowFlags_AlwaysAutoResize) != 0;
+    if (fitsWidth || (w->Flags & ImGuiWindowFlags_HorizontalScrollbar) || w->AutoFitFramesX > 0) return FLT_MAX;
     // One pixel of slack: widths measured by callers are rounded up.
     return ImMax(ImGui::GetContentRegionAvail().x + 1.0f, ImGui::GetFrameHeight());
 }
@@ -1566,6 +1574,20 @@ std::vector<std::string> wrapLines(const char* text, float maxW, int maxLines, b
     return out;
 }
 
+std::string wrapWords(const char* text, float maxW) {
+    float word = 0.0f;
+    for (const char* s = text; s && *s;) {
+        const char* e = s;
+        while (*e && *e != ' ') ++e;
+        word = ImMax(word, ImGui::CalcTextSize(s, e).x);
+        s    = *e ? e + 1 : e;
+    }
+    if (word > maxW) return elide(text, maxW);
+    std::string out;
+    for (const std::string& line : wrapLines(text, maxW, 64, nullptr)) out += (out.empty() ? "" : "\n") + line;
+    return out;
+}
+
 // keyValueRow with an explicit key column (kit_plot.cpp keyValueCard aligns all of a card's rows
 // on its widest key). labelW > 0: the value starts exactly labelW into the row. labelW <= 0: the
 // standard pmLabelCol, which a longer key may widen for its own row. Either way the column is
@@ -1612,16 +1634,16 @@ void keyValueRowCol(const char* key, const char* value, Tone valueTone, bool cop
     const float btnG = copyable ? ui::metrics::U(1.0f) : 0.0f;
     ImGui::SameLine(0.0f, 0.0f);
     ImGui::SetCursorScreenPos(ImVec2(rowPos.x + col, rowPos.y));
-    // The whole point of this row: an id or an absolute path has no whitespace, so TextWrapped
-    // breaks it mid-token inside a stretch column. Elide + tooltip instead, always.
-    const std::string shown = elide(v, ImMax(rowW - col - btnS - btnG, minW));
+    // Words wrap; an id or an absolute path is one word, which ends in "..." instead of breaking
+    // in the middle.
+    const std::string shown = wrapWords(v, ImMax(rowW - col - btnS - btnG, minW));
     // Neutral reads as PRIMARY text here: the key is already dim, so dimming the value too makes
     // a perfectly good readout look disabled.
     ImGui::PushStyleColor(ImGuiCol_Text,
                           valueTone == Tone::Neutral ? roleVec(palette.text) : toneVec(valueTone));
     ImGui::TextUnformatted(shown.c_str());
     ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered() && shown != v) kitTooltip(v);
+    if (ImGui::IsItemHovered() && shown.find("...") != std::string::npos) kitTooltip(v);
 
     if (copyable) {
         ImGui::SameLine(0.0f, 0.0f);

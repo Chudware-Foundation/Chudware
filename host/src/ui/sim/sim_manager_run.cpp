@@ -365,8 +365,8 @@ SimRunUi SimManager::runUi() const {
       r.stage = topoPrep ? "Preparing design domain" : kSimPreparingStage;
       r.cancellable = topoPrep;
       if (!topoPrep)
-        r.cancelBlocker = "Model export and face resolution cannot be interrupted; Cancel "
-                          "becomes available once the solver starts.";
+        r.cancelBlocker = "the model is still being prepared. Cancel works once the solver "
+                          "starts.";
       return r;
     }
     const bool jobRunning = sim && sim->job().running.load();

@@ -2261,8 +2261,7 @@ void SimManager::drawForm(AppState &st, Study &s) {
           const SetupStep &setupStep = steps[i];
           ImGui::PushID(i);
           kit::RowStyle row;
-          // The row's second column is narrow: optional steps say just "Optional" and every
-          // explanation is in full in the tooltip, so nothing is only readable truncated.
+          row.wrapSecondary = true;
           const bool optional = setupStep.status == kStepOptional;
           row.secondary = optional                   ? "Optional"
                           : !setupStep.issue.empty() ? setupStep.issue.c_str()

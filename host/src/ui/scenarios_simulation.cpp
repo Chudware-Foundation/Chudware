@@ -73,7 +73,7 @@ struct SimAuditShot {
     int setup = 0, stage = 0, settle = 0, sub = 0, captureWait = 0, idleFrames = 0, shotNo = 0;
     int lastRibbonTab = -1, auditFrames = 4, maxFrames = 240, totalConflicts = 0, totalOverflows = 0;
     int totalCut = 0, totalOverlaps = 0;
-    bool narrowPane = false;
+    bool narrowPane = false, missing = false;
     std::vector<std::string> only;
     int studyBefore = 0;
     double waitStart = 0.0, subStart = 0.0, t0 = 0.0;
@@ -96,6 +96,7 @@ static SimAuditShot g_sa;
 
 // Ribbon tab indices of the per-type simulation tabs (widgets/ribbon.cpp kRibbonTabs[] 13..19).
 constexpr double kSaIdleTimeoutS = 20.0;
+constexpr double kSaSearchTimeoutS = 40.0;  // scrolling a long form through a very low pane
 
 static void saWriteReport(SimAuditShot& A) {
     A.report["total_conflicts"] = A.totalConflicts;
@@ -118,6 +119,15 @@ static void saFail(const std::string& code, const std::string& detail) {
     A.done = true;
     A.queued.clear();
     A.capture = A.dir + "/simaudit_FAILED.png";
+}
+
+// A control the audit could not reach fails the run, but the later states still get audited.
+static void saMissing(SimAuditShot& A, const std::string& name, const std::string& control) {
+    A.report["missing_controls"].push_back({{"name", name}, {"control", control}});
+    A.report["navigation_at_missing"] = shotNavigationEvidence();
+    A.missing = true;
+    std::printf("simaudit: %s MISSING CONTROL (%s)\n", name.c_str(), control.c_str());
+    std::fflush(stdout);
 }
 
 static void saSkip(SimAuditShot& A, const std::string& name, const std::string& why) {
@@ -233,8 +243,8 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
             A.sub = 6;
             return SaEnter::Again;
         }
-        if (pipingNow() - A.subStart > kSaIdleTimeoutS) {
-            saFail("expanded_target_missing", std::string(name) + ": " + title);
+        if (pipingNow() - A.subStart > kSaSearchTimeoutS) {
+            saMissing(A, name, title);
             return SaEnter::Done;
         }
         auto annotatedOpen = [&]() {
@@ -317,8 +327,8 @@ static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimMan
             const auto* item = shotItem(control.c_str(), true, window);
             if (!item) item = shotItem(control.c_str());  // a popup opened by the press before
             if (!item) {
-                if (pipingNow() - A.subStart > kSaIdleTimeoutS) {
-                    saFail("control_missing", std::string(name) + ": " + control);
+                if (pipingNow() - A.subStart > kSaSearchTimeoutS) {
+                    saMissing(A, name, control);
                     return SaEnter::Done;
                 }
                 shotScrollTo(control.c_str(), shotItem(control.c_str(), false) ? nullptr : window);
@@ -1395,7 +1405,7 @@ bool simAuditEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, 
     swapScenarioFrame(st.win);
     breakLoop = false;
     if (A.done && A.capture.empty() && A.queued.empty()) {
-        if (A.failed) A.report["ok"] = false;
+        if (A.failed || A.missing) A.report["ok"] = false;
         saWriteReport(A);
         std::printf("simaudit: total_conflicts=%d total_overflows=%d total_cut_text=%d total_text_overlaps=%d "
                     "states=%zu skipped=%zu report=%s/report.json\n",
@@ -1403,7 +1413,7 @@ bool simAuditEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, 
                     A.dir.c_str());
         std::fflush(stdout);
         const int idConflicts = ui::audit::idAuditFinish();  // CHUDWARE_IDAUDIT summary (0 when off)
-        if (A.failed || A.totalConflicts > 0 || A.totalOverflows > 0 || A.totalCut > 0 || A.totalOverlaps > 0 ||
+        if (A.failed || A.missing || A.totalConflicts > 0 || A.totalOverflows > 0 || A.totalCut > 0 || A.totalOverlaps > 0 ||
             idConflicts > 0) {
             std::fflush(nullptr);
             core::framestats::flushReport();
@@ -1708,18 +1718,24 @@ static bool siSetting(const char* path, const char* value) {
     return siType(value, p, true, path);
 }
 
-// The n-th input with this label in the study pane (n < 0 counts from the last one).
-static bool siNth(const char* label, int n, ImVec2& p) {
-    std::vector<const nlohmann::json*> found;
-    for (const auto& item : ui::audit::observedItems())
-        if (item.value("enabled", true) && shotLabel(item, label) &&
-            item["window"].get_ref<const std::string&>().find("SimulationManager") != std::string::npos)
-            found.push_back(&item);
-    const int at = n < 0 ? static_cast<int>(found.size()) + n : n;
-    if (at < 0 || at >= static_cast<int>(found.size())) { shotScrollTo(label); return false; }
-    if (!found[at]->value("visible", false)) { shotScrollTo(label, nullptr, false, found[at]); return false; }
-    p = shotPoint(*found[at]);
-    return true;
+// Finds the input of one kit field in the study pane by the field's own ID, scrolling it into view.
+// A card outside the pane draws nothing, so counting inputs would reach another field.
+static bool siField(const char* field, ImVec2& p, const char* cell = "##v", int axis = -1) {
+    for (const auto& item : ui::audit::observedItems()) {
+        if (!item.value("enabled", true) || !shotLabel(item, cell) ||
+            item["window"].get_ref<const std::string&>().find("SimulationManager") == std::string::npos)
+            continue;
+        // PushID(field), then PushID(axis) for one cell of a vector.
+        const auto scope = item["scope"].get<std::array<ImGuiID, 4>>();
+        const size_t at = axis < 0 ? 3 : 2;
+        if (ImHashStr(field, 0, scope[at - 1]) != scope[at]) continue;
+        if (axis >= 0 && ImHashData(&axis, sizeof(axis), scope[2]) != scope[3]) continue;
+        if (item["rect"] != item["full_rect"]) { shotScrollTo(field, nullptr, true, &item); return false; }
+        p = shotPoint(item);
+        return true;
+    }
+    shotScrollTo(field);
+    return false;
 }
 
 // Read the live ImGui edit buffer only after a real focus gesture. This is observation, not
@@ -2193,7 +2209,7 @@ void simInteractiveTick(AppState& st) {
         st.simManager->handleCommand(st, "sim_fixture");
         siNext(); break;
     case 113:
-        if (I.textPhase == 0 && !siNth("##c", 2, p)) return;
+        if (I.textPhase == 0 && !siField("f", p, "##c", 2)) return;
         if (siType("-321", p, true, "Type the Z force on the load card")) siNext();
         break;
     case 114:
@@ -2540,7 +2556,7 @@ void simInteractiveTick(AppState& st) {
     case 141: {
         const bool modal = I.fidelityCase <= 2 || I.fidelityCase == 5;
         if (I.fidelityCase == 7) {
-            if (I.textPhase == 0 && !siNth("##v", -1, p)) return;
+            if (I.textPhase == 0 && !siField("tamb", p)) return;
             if (siType("75", p, true, "Type the ambient temperature on the load card")) siGo(143);
             break;
         }
@@ -3172,7 +3188,7 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 213:
-        if (I.textPhase == 0 && !siNth("##v", 0, p)) return;
+        if (I.textPhase == 0 && !siField("len", p)) return;
         if (siType("0", p, true, "Type a zero length for the gesture-created hose")) siNext();
         break;
     case 214: {
@@ -3216,7 +3232,7 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 218:
-        if (I.textPhase == 0 && !siNth("##v", 0, p)) return;
+        if (I.textPhase == 0 && !siField("len", p)) return;
         if (siType("1000", p, true, "Restore the hose length for the handoff")) siNext();
         break;
     case 219: {
@@ -3237,11 +3253,11 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 220:
-        if (I.textPhase == 0 && !siNth("##v", 2, p)) return;
+        if (I.textPhase == 0 && !siField("load", p)) return;
         if (siType("0", p, true, "Type an explicit zero load pressure")) siNext();
         break;
     case 221:
-        if (I.textPhase == 0 && !siNth("##v", 3, p)) return;
+        if (I.textPhase == 0 && !siField("tol", p)) return;
         if (siType("0", p, true, "Type a zero verification tolerance")) siNext();
         break;
     case 222:

@@ -1979,6 +1979,10 @@ std::string PipingPanel::withNames(const std::string& text) const {
         out += run != word ? run : fitting;
         i = end;
     }
+    // The route form has the grid pitch only; the other option is for scripts.
+    static const std::string kParams = "raise bend_penalty or grid_mm";
+    const std::size_t at = out.find(kParams);
+    if (at != std::string::npos) out.replace(at, kParams.size(), "try a larger grid pitch");
     return out;
 }
 

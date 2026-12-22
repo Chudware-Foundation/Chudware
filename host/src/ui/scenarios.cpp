@@ -226,7 +226,7 @@ void shotScrollTo(const char* label, const char* window, bool frameWholeItem,
     auto& N = g_simNavigation;
     const std::string key = std::string(label) + (exact ? std::to_string(exact->value("id", 0u)) : "");
     if (N.target != key) { N = ShotNavigation(); N.target = key; }
-    if (N.wheels >= 96) return;  // Existing step deadlines report the bounded search failure.
+    if (N.wheels >= 200) return;  // Existing step deadlines report the bounded search failure.
     const auto* target = exact ? exact : shotItem(label, false, window);
     const nlohmann::json* pane = nullptr;
     size_t depth = 0;
