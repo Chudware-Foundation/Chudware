@@ -30,8 +30,8 @@ Callbacks arrive through the message queue the GLFW loop already pumps. Nothing 
 WebView2 on the UI thread.
 
 While a page has the keyboard, Windows sends its keys to the browser process. WebView2 offers
-accelerators to the app first: Esc reaches both the page and the app, Ctrl+1 to 9 only the app,
-Alt+F4 closes the window, and everything else belongs to the page. A click beside the page
+accelerators to the app first: Esc reaches both the page and the app, Alt+1 to 9 and
+Ctrl+1 to 9 only the app, Alt+F4 closes the window, and everything else belongs to the page. A click beside the page
 takes the keyboard back.
 
 ## Sessions

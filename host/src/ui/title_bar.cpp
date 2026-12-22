@@ -38,7 +38,8 @@
 #include "tesseract.h"         // ui::drawTesseract (vector brand mark in the title bar)
 #include "anim.h"
 #include "widgets/kit.h"       // ui::kit::elide (active-project label capping)
-#include "settings_modal.h"    // SettingsRoute deep links (ConfigurationManager -> Settings Document)
+#include "settings_modal.h"    // SettingsRoute deep links
+#include "workspace_home.h"     // ui::workspaceHomeActive
 #include "tour.h"               // guided-tour anchors + File > Guided tour
 
 #include <algorithm>
@@ -520,6 +521,25 @@ static float chipMeasureW(const char* label, float padX, ImFont* boldFont,
     return iconSz + iconGap + textW + padX * 2.0f;
 }
 
+bool canExportModel(const AppState& st) {
+    return st.activeTab >= 0 && !st.activeTabIsDrawing() && !st.activeTabIsEcad();
+}
+
+void exportModel(AppState& st, const char* format) {
+    // Mesh and drawing-exchange formats ask for a tessellation first; the rest go to a file dialog.
+    static constexpr const char* kTessellated[] = {"stl", "obj", "ply", "3mf", "gltf", "glb",
+                                                   "dxf", "dwg"};
+    for (const char* mesh : kTessellated)
+        if (std::strcmp(format, mesh) == 0) {
+            st.exportTess.open = true;
+            st.exportTess.fmt = format;
+            st.exportTess.estimateDirty = true;
+            st.exportTess.estimateValid = false;
+            return;
+        }
+    st.requestExportFormat = format;
+}
+
 // ---- File menu contents (self-contained; called inside BeginPopup) ----------
 struct FilMenuDrawer {
     AppState& st;
@@ -552,33 +572,27 @@ struct FilMenuDrawer {
         if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, hasDoc)) st.requestSaveAs = true;
         if (ImGui::MenuItem("Save All", nullptr, false, hasDoc)) st.requestSaveAll = true;
         ImGui::Separator();
-        const bool canExport3d = hasDoc && !st.activeTabIsDrawing() && !st.activeTabIsEcad();
-        auto openMeshExport = [&](const char* fmt) {
-            st.exportTess.open = true;
-            st.exportTess.fmt = fmt;
-            st.exportTess.estimateDirty = true;
-            st.exportTess.estimateValid = false;
-        };
+        const bool canExport3d = canExportModel(st);
         if (ImGui::BeginMenu("Export", canExport3d)) {
-            if (ImGui::MenuItem("STEP (.step)...")) st.requestExportFormat = "step";
-            if (ImGui::MenuItem("IGES (.iges)...")) st.requestExportFormat = "iges";
-            if (ImGui::MenuItem("BREP (.brep)...")) st.requestExportFormat = "brep";
-            if (ImGui::MenuItem("ACIS SAT (.sat)...")) st.requestExportFormat = "sat";
-            if (ImGui::MenuItem("OpenSCAD source (.scad)...")) st.requestExportFormat = "scad";
+            if (ImGui::MenuItem("STEP (.step)...")) exportModel(st, "step");
+            if (ImGui::MenuItem("IGES (.iges)...")) exportModel(st, "iges");
+            if (ImGui::MenuItem("BREP (.brep)...")) exportModel(st, "brep");
+            if (ImGui::MenuItem("ACIS SAT (.sat)...")) exportModel(st, "sat");
+            if (ImGui::MenuItem("OpenSCAD source (.scad)...")) exportModel(st, "scad");
             // Written by an installed Siemens NX (core sldprt_native.h nx_save_part_from_step).
-            if (ImGui::MenuItem("Siemens NX part (.prt)...")) st.requestExportFormat = "nx";
+            if (ImGui::MenuItem("Siemens NX part (.prt)...")) exportModel(st, "nx");
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Needs Siemens NX on this computer; without it, export STEP");
             ImGui::Separator();
-            if (ImGui::MenuItem("STL (.stl)..."))   openMeshExport("stl");
-            if (ImGui::MenuItem("OBJ (.obj)..."))   openMeshExport("obj");
-            if (ImGui::MenuItem("PLY (.ply)..."))   openMeshExport("ply");
-            if (ImGui::MenuItem("3MF (.3mf)..."))   openMeshExport("3mf");
-            if (ImGui::MenuItem("glTF (.gltf)...")) openMeshExport("gltf");
-            if (ImGui::MenuItem("GLB (.glb)..."))   openMeshExport("glb");
+            if (ImGui::MenuItem("STL (.stl)..."))   exportModel(st, "stl");
+            if (ImGui::MenuItem("OBJ (.obj)..."))   exportModel(st, "obj");
+            if (ImGui::MenuItem("PLY (.ply)..."))   exportModel(st, "ply");
+            if (ImGui::MenuItem("3MF (.3mf)..."))   exportModel(st, "3mf");
+            if (ImGui::MenuItem("glTF (.gltf)...")) exportModel(st, "gltf");
+            if (ImGui::MenuItem("GLB (.glb)..."))   exportModel(st, "glb");
             ImGui::Separator();
-            if (ImGui::MenuItem("DXF (.dxf)..."))   openMeshExport("dxf");
-            if (ImGui::MenuItem("DWG (.dwg)..."))   openMeshExport("dwg");
+            if (ImGui::MenuItem("DXF (.dxf)..."))   exportModel(st, "dxf");
+            if (ImGui::MenuItem("DWG (.dwg)..."))   exportModel(st, "dwg");
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem("Convert native to OpenSCAD...", nullptr, false, canExport3d))
@@ -624,11 +638,8 @@ struct FilMenuDrawer {
             leftPaneEntry("FeatureManager",     AppState::LP_FeatureManager);
             leftPaneEntry("PropertyManager",    AppState::LP_PropertyManager,
                           st.propertyManager && st.propertyManager->active());
-            if (ImGui::MenuItem("ConfigurationManager", nullptr,
-                                st.openSettings && st.openSettingsTab == SettingsGeneral)) {
-                st.openSettings = true;
-                st.openSettingsTab = SettingsGeneral;  // Settings → Document → Configurations
-            }
+            leftPaneEntry("ConfigurationManager", AppState::LP_Configurations,
+                          !ui::workspaceHomeActive(st));
             leftPaneEntry("Explorer",           AppState::LP_Explorer);
             ImGui::MenuItem("Design Table",     nullptr, &st.showDesignTablePanel);
             ImGui::MenuItem("Cut List",         nullptr, &st.showCutListPanel);

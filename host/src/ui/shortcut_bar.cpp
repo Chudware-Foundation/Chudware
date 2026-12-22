@@ -24,6 +24,15 @@ static const SCmd kModelCmds[] = {
     { "revolve_boss", "revolve_boss", "Revolve"     },
     { "fillet",       "fillet",       "Fillet"      },
     { "chamfer",      "chamfer",      "Chamfer"     },
+    { "eval_measure", "measure",      "Measure"     },
+};
+
+static const SCmd kAssemblyCmds[] = {
+    { "asm_insert",       "insert_component", "Insert Component" },
+    { "asm_mate",         "mate",             "Mate"             },
+    { "asm_interference", "interference",     "Interference"     },
+    { "asm_explode",      "exploded_view",    "Exploded View"    },
+    { "eval_measure",     "measure",          "Measure"          },
 };
 
 // Sketch mode commands.
@@ -35,6 +44,8 @@ static const SCmd kSketchCmds[] = {
     { "smart_dim",      "smart_dim",   "Smart Dimension" },
     { "sk_trim",        "trim",        "Trim Entities" },
     { "sk_relations",   "relations",   "Add Relations" },
+    { "extrude_boss",   "extrude_boss", "Extrude"     },
+    { "extrude_cut",    "extrude_cut", "Extrude Cut"  },
     { "sketch_exit",    "ok_check",    "Exit Sketch"  },
 };
 
@@ -48,6 +59,7 @@ static const SCmd kSketch3dCmds[] = {
 };
 
 static constexpr int kModelCount  = (int)(sizeof(kModelCmds)  / sizeof(kModelCmds[0]));
+static constexpr int kAssemblyCount = (int)(sizeof(kAssemblyCmds) / sizeof(kAssemblyCmds[0]));
 static constexpr int kSketchCount = (int)(sizeof(kSketchCmds) / sizeof(kSketchCmds[0]));
 static constexpr int kSketch3dCount = (int)(sizeof(kSketch3dCmds) / sizeof(kSketch3dCmds[0]));
 
@@ -55,6 +67,7 @@ static const SCmd* shortcutCommands(ShortcutContext context, int& count) {
     switch (context) {
     case ShortcutContext::Sketch2d: count = kSketchCount; return kSketchCmds;
     case ShortcutContext::Sketch3d: count = kSketch3dCount; return kSketch3dCmds;
+    case ShortcutContext::Assembly: count = kAssemblyCount; return kAssemblyCmds;
     case ShortcutContext::Model:    count = kModelCount; return kModelCmds;
     }
     count = kModelCount;
@@ -208,10 +221,10 @@ void ShortcutBar::draw(AppState& st, ShortcutContext context) {
     ImGui::SetCursorScreenPos(savedCursor);
 
     // [workspace-tabs seam] Workspace-switch hint under the pill: the title-bar tabs are also
-    // reachable via Ctrl+1..Ctrl+8 (key routing in app.cpp); surface that here since the shortcut
+    // reachable via Alt+1..Alt+9 (key routing in app.cpp); surface that here since the shortcut
     // bar is exactly where a keyboard-first user looks. Small frosted chip, full mapping on hover.
     {
-        const char* hint = "Ctrl+1\xe2\x80\xa6" "8  workspaces";   // "Ctrl+1…8  workspaces"
+        const char* hint = "Alt+1\xe2\x80\xa6" "9  workspaces";   // "Alt+1…9  workspaces"
         ImVec2 hsz = ImGui::CalcTextSize(hint);
         const float hpx = 8.0f * s, hpy = 3.0f * s;
         float hx = p0.x + (barW - hsz.x) * 0.5f;
@@ -227,14 +240,15 @@ void ShortcutBar::draw(AppState& st, ShortcutContext context) {
         if (mp.x >= hintRect.Min.x && mp.x <= hintRect.Max.x &&
             mp.y >= hintRect.Min.y && mp.y <= hintRect.Max.y)
             ImGui::SetTooltip("Switch workspace:\n"
-                              "  Ctrl+1  Model\n"
-                              "  Ctrl+2  Drawing\n"
-                              "  Ctrl+3  Simulate\n"
-                              "  Ctrl+4  Electronics\n"
-                              "  Ctrl+5  Manufacture\n"
-                              "  Ctrl+6  PLM\n"
-                              "  Ctrl+7  Parts Library\n"
-                              "  Ctrl+8  AI");
+                              "  Alt+1  Model\n"
+                              "  Alt+2  Drawing\n"
+                              "  Alt+3  Simulate\n"
+                              "  Alt+4  Electronics\n"
+                              "  Alt+5  Manufacture\n"
+                              "  Alt+6  PLM\n"
+                              "  Alt+7  Parts Library\n"
+                              "  Alt+8  AI\n"
+                              "  Alt+9  Reverse Eng.");
     }
 
     // Click-outside detection: if the mouse button was clicked while not hovering the bar or its

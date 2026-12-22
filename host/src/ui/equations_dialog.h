@@ -17,4 +17,10 @@ namespace ui {
 // per frame from the main draw loop, alongside the other panels/dialogs (asmPanels.draw, etc.).
 void drawEquationsDialog(AppState& st);
 
+// Its content, in the current window (the left column hosts it, see LeftTool).
+struct AdaptiveSurface;
+void drawEquationsBody(AppState& st, const AdaptiveSurface& surf);
+// Move Equations out of the left column into its own window, or back. Remembered in Settings.
+void setEquationsFloat(AppState& st, bool floating);
+
 }  // namespace ui

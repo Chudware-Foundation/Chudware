@@ -2178,11 +2178,8 @@ static bool cmdMakeDrawing(AppState &st, const std::string &cmd) {
   return false;
 }
 
-// Appearance tab: Display group (cheap — the viewport applies st.displayStyle
-// each frame).
-static constexpr const char *kDisplayCommands[] = {
-    "display_shaded", "display_shaded_edges", "display_hlr", "display_hlv", "display_wireframe"};
-
+// Display styles, from command search (cheap — the viewport applies
+// st.displayStyle each frame).
 static bool cmdDisplayStyle(AppState &st, const std::string &cmd) {
   int ds = -1;
   if (cmd == "display_shaded")
@@ -3961,7 +3958,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // Multi-document: handlers resolve the PropertyManager / SketchMode /
     // EvaluateDialogs of the ACTIVE document through the AppState& they are
     // handed (st.* are re-seated on every tab switch), so no per-call shadowing
-    // locals are needed here anymore. Evaluate > Profiler is global and
+    // locals are needed here anymore. The profiler is global and
     // document-independent.
     if (std::strcmp(cmd_id, "prof_toggle") == 0) {
       st.showProfilerWindow = true;
@@ -3982,6 +3979,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     st.addLog(std::string("[ribbon] ") + cmd_id + " (no PM form yet)");
   };
   ui::setRibbonCallback(dispatchCmd);
+  ui::setRibbonPrefs({&st.settings.ribbonVariants, &st.settings.ribbonHiddenTabs,
+                      [&st] {
+                        // As with view preferences, captures never save.
+                        if (!st.shot) saveSettings(st.settings);
+                      }});
   // C25: expose the same dispatcher to UI widgets (shortcut bar, gesture
   // wheel).
   st.ribbonDispatch = dispatchCmd;
@@ -7837,6 +7839,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "copilot_ui") == 0 ||
          std::strcmp(shotMode, "copilot_showcase") == 0 ||
          std::strcmp(shotMode, "settings_routes") == 0 ||
+         std::strcmp(shotMode, "selection_actions") == 0 ||
+         std::strcmp(shotMode, "ribbon_choices") == 0 ||
+         std::strcmp(shotMode, "left_column") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
          std::strcmp(shotMode, "sketchstall") == 0 ||
@@ -8020,14 +8025,17 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           ImGui::IsKeyPressed(ImGuiKey_P, false))
         st.showCommandSearch = true;
 
-      // [workspace-tabs seam] Ctrl+1..Ctrl+8 switch the title-bar workspace
-      // (matches tab order). The shortcut bar advertises these. Guards: text
+      // [workspace-tabs seam] Alt+1..Alt+9 switch the title-bar workspace
+      // (matches tab order). Ctrl+digit does too where no 3D view is showing;
+      // over a 3D view it belongs to the standard views (viewport_panel.cpp).
+      // The shortcut bar advertises the Alt keys. Guards: text
       // input owns digits while typing. Deliberately NOT gated on ecadFocused:
       // the ECAD window is focused for the whole Electronics stay, and its
       // accelerator space has no Ctrl+digit bindings — gating here made the
       // workspace keys dead exactly where users need an exit.
-      if (!textFocus && (io.KeyCtrl || io.KeySuper) && !io.KeyShift &&
-          !io.KeyAlt) {
+      const bool ctrlOrCmd = io.KeyCtrl || io.KeySuper;
+      if (!textFocus && !io.KeyShift && io.KeyAlt != ctrlOrCmd &&
+          (io.KeyAlt || !ui::modelViewShown(st))) {
         using WS = AppState::Workspace;
         static constexpr struct {
           ImGuiKey key;
@@ -8039,7 +8047,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             {ImGuiKey_7, WS::PartsLibrary}, {ImGuiKey_8, WS::AI},
             {ImGuiKey_9, WS::ReverseEng},
         };
-        // Ctrl+digit stays live while the Web overlay is up so it doubles as an
+        // The keys stay live while the Web overlay is up so they double as an
         // exit (switch workspace AND drop the browser), mirroring a
         // workspace-tab click.
         for (const auto &k : kWsKeys)
@@ -8498,9 +8506,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       s_wasInSketch = nowInSketch;
       s_wasInSketch3d = nowInSketch3d;
     }
-    // C40: accent-highlight the armed sketch tool's ribbon button. When the
-    // profiler is running (and no sketch tool is armed) highlight the Profiler
-    // button instead, so its ON state is visible at a glance.
+    // C40: accent-highlight the armed sketch tool's ribbon button.
     const char *activeCmd = st.sketchMode->activeToolCmd();
     // Armed-but-awaiting-pick: "New Sketch" was clicked and we're waiting on a
     // plane/face pick (no sketch tool active yet, so activeToolCmd() above
@@ -8508,11 +8514,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // visible, matching every other armed-tool convention.
     if ((!activeCmd || !*activeCmd) && st.sketchPlanePickActive)
       activeCmd = "sketch_new";
-    if (st.profilerRunning && (!activeCmd || !*activeCmd))
-      activeCmd = "prof_toggle";
-    if (st.ribbonTab == AppState::RT_Appearance && st.displayStyle >= 0 &&
-        st.displayStyle < static_cast<int>(std::size(kDisplayCommands)))
-      activeCmd = kDisplayCommands[st.displayStyle];
     ui::setRibbonActiveCmd(activeCmd);
     // Sketch tab swaps Exit Sketch <-> New Sketch depending on whether a sketch
     // is being edited.

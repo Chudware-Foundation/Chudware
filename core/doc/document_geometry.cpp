@@ -9,6 +9,7 @@
 #include "doc/selectors.h"
 #include "geom/booleans.h"
 #include "geom/curves.h"
+#include "geom/face_normal.h"
 #include "geom/profile.h"
 #include "geom/profile3d.h"
 #include "geom/transform.h"
@@ -36,6 +37,7 @@
 #include <GeomLProp_SLProps.hxx>
 #include <Geom_Curve.hxx>
 #include <Geom_Surface.hxx>
+#include <Precision.hxx>
 #include <TopAbs.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -47,6 +49,7 @@
 #include <TopoDS_Vertex.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
@@ -356,6 +359,14 @@ std::string profile_sketch_id(const json& profile) {
         }
     }
     return std::string();
+}
+
+// True when a profile or section ref (or any entry of its list) names a face of the model,
+// as a {"kind":"face"} selector or a geometry query, instead of a sketch.
+bool picks_model_face(const json& ref) {
+    if (ref.is_array()) return std::any_of(ref.begin(), ref.end(), picks_model_face);
+    return ref.is_object() && (ref.value("kind", std::string()) == "face" ||
+                               chudware::doc::is_geom_query(ref));
 }
 
 // Face surface-area (mm^2) for stable region ordering (matches doc_sketch_regions'
@@ -915,6 +926,61 @@ TopoDS_Face DocumentCompiler::resolve_face_sel(const json& sel, const char* slot
         throw std::runtime_error(std::string(slot) + ": face selector dangling — " + reason);
     }
     return fp.faces.front();
+}
+
+// The live body a model-face selector picks from: its owner, the body that owner was merged
+// into, or the current body when the selector names no owner.
+std::string DocumentCompiler::face_body_id(const json& sel, const std::string& slot) {
+    std::string owner = selector_owner_id(sel);
+    if (consumed.count(owner)) {
+        owner = live_owner_of(owner).second;
+        if (owner.empty())
+            throw std::runtime_error(slot + ": face no longer has a live body");
+    }
+    if (owner.empty()) {
+        last_body_shape(slot.c_str());  // throws when there is no body yet
+        owner = current_solid_id();
+    }
+    return owner;
+}
+
+// An extrude `profile` that picks flat faces of the model instead of sketch regions.
+DocumentCompiler::PlanarProfile DocumentCompiler::resolve_planar_profile(const json& profile) {
+    PlanarProfile out;
+    std::optional<gp_Pln> plane;
+    for (const json& sel : profile.is_array() ? profile : json::array({profile})) {
+        if (!picks_model_face(sel))
+            throw std::runtime_error("profile: select sketch regions or flat faces, not both");
+        const std::string body = face_body_id(sel, "profile");
+        if (out.body.empty()) out.body = body;
+        if (body != out.body)
+            throw std::runtime_error("profile: the selected faces must belong to one body");
+        const auto picks = chudware::doc::resolve_face_picks(
+            require_solid(results, body, "profile"), sel, "profile");
+        if (!picks.dangling.empty()) throw std::runtime_error(picks.dangling.front());
+        for (const TopoDS_Face& face : picks.faces) {
+            const BRepAdaptor_Surface surface(face);
+            if (surface.GetType() != GeomAbs_Plane)
+                throw std::runtime_error(
+                    "profile: a curved face cannot be extruded; select a flat face or a sketch");
+            const gp_Dir normal = chudware::geom::plane_outward_normal(face, surface.Plane());
+            const Eigen::Vector3d n(normal.X(), normal.Y(), normal.Z());
+            if (!plane) {
+                plane = surface.Plane();
+                out.normal = n;
+            } else if (n.dot(out.normal) < 1.0 - 1e-9 ||
+                       plane->Distance(surface.Plane().Location()) > Precision::Confusion()) {
+                throw std::runtime_error(
+                    "profile: the selected faces must lie in the same plane and face the same way");
+            }
+            // A sketch face is always stored forward; extrude the picked one the same way.
+            const TopoDS_Face forward = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
+            if (std::none_of(out.faces.begin(), out.faces.end(),
+                             [&](const TopoDS_Face& f) { return f.IsSame(forward); }))
+                out.faces.push_back(forward);
+        }
+    }
+    return out;
 }
 
 TopoDS_Edge DocumentCompiler::resolve_edge_on(const TopoDS_Shape& body, const json& sel, const char* slot,

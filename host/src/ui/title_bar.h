@@ -12,4 +12,9 @@ namespace ui {
 // the app bar.
 void drawTitleBar(AppState& state, bool maximized, float& barH);
 
+// File > Export for the active part or assembly: whether it applies, and starting the export for one
+// of the menu's formats ("step", "stl", ...). Shared with command search.
+bool canExportModel(const AppState& state);
+void exportModel(AppState& state, const char* format);
+
 }  // namespace ui

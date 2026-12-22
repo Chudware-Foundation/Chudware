@@ -137,9 +137,10 @@ struct WebView2View::Impl {
                 return;
             }
             const auto number = static_cast<ImGuiKey>(ImGuiKey_0 + digit);
+            // Alt+digit switches the workspace whatever is showing.
             for (const bool down : {true, false}) {
-                io.AddKeyEvent(ImGuiMod_Ctrl, down);
-                io.AddKeyEvent(ImGuiKey_LeftCtrl, down);
+                io.AddKeyEvent(ImGuiMod_Alt, down);
+                io.AddKeyEvent(ImGuiKey_LeftAlt, down);
                 io.AddKeyEvent(number, down);
             }
         };

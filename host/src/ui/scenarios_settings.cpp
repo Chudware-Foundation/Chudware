@@ -8,6 +8,7 @@
 #include "ui_audit.h"
 #include "layout.h"
 #include "metrics.h"
+#include "doc_tabs.h"
 #include "settings_modal.h"
 #include "copilot/copilot_internal.h"
 #include "sim/sim_scene.h"
@@ -875,6 +876,7 @@ static struct SettingsRouteShot {
     bool init = false, want = false, done = false, failed = false;
     int step = 0, settle = 0, route = 0, scrollTicks = 0;
     double started = 0;
+    const char* capture = nullptr;  // file name of the next frame's screenshot
     SceneShotInput input;
     nlohmann::json checks = nlohmann::json::array();
 } g_settingsRoute;
@@ -958,7 +960,7 @@ void settingsRouteTick(AppState& st) {
         next(3);
         break;
     case 3:
-        if (p.route == static_cast<int>(sizeof(queries) / sizeof(queries[0]))) { p.done = true; break; }
+        if (p.route == static_cast<int>(sizeof(queries) / sizeof(queries[0]))) { next(7); break; }
         st.showCommandSearch = true;
         next(4);
         break;
@@ -984,6 +986,71 @@ void settingsRouteTick(AppState& st) {
         ++p.route;
         next(3);
         break;
+    // A command on many ribbon tabs is listed once, under its full name too.
+    case 7:
+        if (!st.docMirror.hasDoc()) { ui::createNewDoc(st, 0); next(7, 15); break; }
+        st.openSettings = false;
+        st.showCommandSearch = true;
+        next(8);
+        break;
+    case 8:
+        ImGui::GetIO().AddInputCharactersUTF8("reference plane");
+        next(9);
+        break;
+    case 9: {
+        int rows = 0;
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("label", std::string()) == "##row" &&
+                item.value("window", std::string()).find("CommandSearch") != std::string::npos)
+                ++rows;
+        if (rows != 1) { fail("search_lists_a_command_once"); return; }
+        p.checks.push_back({{"name", "search_lists_a_command_once"}, {"ok", true}});
+        p.capture = "search_command.png";
+        next(10);
+        break;
+    }
+    case 10:
+        if (p.input.key(ImGuiKey_Escape)) next(11);
+        break;
+    // Down then Enter runs the second result: Equations, then Design Table.
+    case 11:
+        st.showCommandSearch = true;
+        next(12);
+        break;
+    case 12:
+        ImGui::GetIO().AddInputCharactersUTF8("file view");
+        next(13);
+        break;
+    case 13:
+        if (p.input.key(ImGuiKey_DownArrow)) { p.capture = "search_actions.png"; next(14); }
+        break;
+    case 14:
+        if (p.input.key(ImGuiKey_Enter)) next(15);
+        break;
+    case 15:
+        if (st.showCommandSearch || st.showEquations || !st.showDesignTablePanel) {
+            fail("search_arrow_keys_choose_a_result"); return;
+        }
+        p.checks.push_back({{"name", "search_arrow_keys_choose_a_result"}, {"ok", true}});
+        st.showDesignTablePanel = false;
+        st.showCommandSearch = true;
+        next(16);
+        break;
+    // Outside a sketch, Exit Sketch is refused with the reason and the window stays open.
+    case 16:
+        ImGui::GetIO().AddInputCharactersUTF8("exit sketch");
+        next(17);
+        break;
+    case 17:
+        if (p.input.key(ImGuiKey_Enter)) next(18);
+        break;
+    case 18:
+        if (!st.showCommandSearch || !shotItem("Start a 2D sketch first.", true, "CommandSearch")) {
+            fail("search_explains_an_unavailable_command"); return;
+        }
+        p.checks.push_back({{"name", "search_explains_an_unavailable_command"}, {"ok", true}});
+        p.done = true;
+        break;
     }
 }
 
@@ -991,6 +1058,11 @@ bool settingsRouteEndFrame(AppState& st, int dw, int dh, const char* screenshotP
     auto& p = g_settingsRoute;
     if (!p.want) return false;
     ++st.frame;
+    if (p.capture) {
+        const std::string path = std::string("scratch/settings_routes_shots/") + p.capture;
+        writeBackbufferPng(path.c_str(), dw, dh, nullptr);
+        p.capture = nullptr;
+    }
     if (p.done)
         writeBackbufferPng("scratch/settings_routes_shots/final.png", dw, dh, screenshotPath);
     std::ofstream out("scratch/settings_routes_shots/report.json", std::ios::trunc);

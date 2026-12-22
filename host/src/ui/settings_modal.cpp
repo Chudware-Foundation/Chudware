@@ -22,9 +22,9 @@
 #include "imgui_internal.h"  // FindWindowByName: clamp the saved dialog position before Begin
 
 #include "settings_modal.h"
+#include "layout.h"  // overlayBand
 #include "tool_panel_catalog.h"
 #include "config_panel.h"
-#include "layout.h"  // drawConfigurationsBody fallback
 
 #include "../core/app_state.h"
 #include "../core/engine_events.h"
@@ -7066,7 +7066,6 @@ const SettingsEntry kSettingsEntries[] = {
     { "MMGS units",               "Document",     SettingsGeneral },
     { "IPS units",                "Document",     SettingsGeneral },
     { "Display quality",          "Document",     SettingsGeneral },
-    { "Configurations",           "Document",     SettingsGeneral },
     { "Workspace folder",         "Workspace",    SettingsWorkspace },
     { "Box.com mirror",           "Integrations", SettingsIntegrations },
     { "Mirror saved projects to Box", "Integrations", SettingsIntegrations },
@@ -7562,19 +7561,6 @@ static void drawDocumentPage(AppState& st) {
         st.addLog(std::string("[display] quality set to ") + settings.displayQuality);
     }
     settingsGlassSectionEnd();
-
-    // Configurations moved here from the left-pane strip (Graph took that slot).
-    // Both embedded bodies paint their own "Configurations (n)" heading, so the
-    // section gets only the section gap — a header here printed the title twice.
-    ui::kit::pushDensity(ui::kit::Density::Cozy);
-    ui::kit::gapSection();
-    ui::kit::popDensity();
-    if (st.configPanel) {
-        st.configPanel->drawEmbedded(st);
-    } else {
-        ui::drawConfigurationsBody(st);
-    }
-
     settingsTabBodyEnd();
 }
 

@@ -47,6 +47,7 @@
 #include "sim/sim_interaction.h"
 #include "sim/sim_scene.h"
 #include "evaluate_dialogs.h"  // Measure/Mass viewport overlays + body alpha
+#include "widgets/ribbon.h"    // command availability for the right-click menu
 #include "../app_commands.h"
 #include "appearance_common.h"  // W1-B (item 9): shared MaterialPreset table + appearance picker
 #include "drawing_panel.h"  // DRAWINGS: 2D sheet renderer for a Drawing tab
@@ -1042,6 +1043,37 @@ static bool extrudeSketchPlane(AppState& st, const std::string& fid, Vec3& origi
     return false;
 }
 
+// The handle of an extrude whose profile is a flat model face. The picked selector already holds
+// that face's centre and outward normal, and the walls it grows usually join the body's own, which
+// leaves no cap pair to measure. A cut goes into the body whichever way flip points.
+static bool extrudeFaceHandle(AppState& st, const std::string& fid, bool flip, double depth,
+                              Vec3& axisOut, float anchorOut[3]) {
+    const nlohmann::json* feat = findFeature(st.docMirror.tree(), fid);
+    if (!feat || !feat->contains("refs") || !(*feat)["refs"].is_object()) return false;
+    const nlohmann::json profile = (*feat)["refs"].value("profile", nlohmann::json());
+    const nlohmann::json face = profile.is_array() && !profile.empty() ? profile.front() : profile;
+    if (!face.is_object() || face.value("kind", std::string()) != "face") return false;
+    const auto vec = [&](const char* key, Vec3& out) {
+        const auto v = face.find(key);
+        if (v == face.end() || !v->is_array() || v->size() != 3) return false;
+        for (const auto& e : *v)
+            if (!e.is_number()) return false;
+        out = Vec3((*v)[0].get<float>(), (*v)[1].get<float>(), (*v)[2].get<float>());
+        return true;
+    };
+    Vec3 centre, normal;
+    if (!vec("centroid", centre) || !vec("axis", normal)) return false;
+    const nlohmann::json params = feat->value("params", nlohmann::json::object());
+    if (params.value("start", std::string("sketch_plane")) != "sketch_plane") return false;
+    if (params.value("end", std::string("blind")) == "mid_plane") depth *= 0.5;
+    const float side = flip || params.value("mode", std::string("boss")) == "cut" ? -1.0f : 1.0f;
+    axisOut = Vec3(normal.x * side, normal.y * side, normal.z * side);
+    anchorOut[0] = centre.x + axisOut.x * (float)depth;
+    anchorOut[1] = centre.y + axisOut.y * (float)depth;
+    anchorOut[2] = centre.z + axisOut.z * (float)depth;
+    return true;
+}
+
 static bool extrudeAxisHandle(AppState& st, const std::string& fid, bool flip, double depth,
                               Vec3& axisOut, float anchorOut[3]) {
     const auto& om = st.docMirror.ownerMap();
@@ -1221,7 +1253,8 @@ static std::vector<DimCandidate> dimCandidates(AppState& st, const std::string& 
                 if (st.propertyManager->dragGetCheck("flip", pmFlip)) flip = pmFlip;
             }
             Vec3 axis; float capAnchor[3];
-            if (extrudeAxisHandle(st, fid, flip, val, axis, capAnchor)) {
+            if (extrudeFaceHandle(st, fid, flip, val, axis, capAnchor) ||
+                extrudeAxisHandle(st, fid, flip, val, axis, capAnchor)) {
                 c.dirW = axis;
                 c.anchor[0] = capAnchor[0];
                 c.anchor[1] = capAnchor[1];
@@ -2153,6 +2186,12 @@ static const nlohmann::json* asmComponentByOrdinal(AppState& st, uint32_t bodyId
     return ui::featureTreeAssemblyComponent(st.docMirror.tree(), bodyId);
 }
 
+// Whether a resolved face selector (contracts/selectors.md) names a flat face.
+static bool selectorIsPlane(const std::string& selector) {
+    const auto j = nlohmann::json::parse(selector, nullptr, false);
+    return j.is_object() && j.value("surf", std::string()) == "plane";
+}
+
 // Component world origin (the translation of its row-major 16-float transform). Falls back to the
 // cached body bbox centre, then origin. transform[3],[7],[11] are tx,ty,tz (row-major).
 static Vec3 asmComponentOrigin(AppState& st, const nlohmann::json* comp, uint32_t bodyId) {
@@ -2452,6 +2491,21 @@ static bool dimHandleGeometry(AppState& st, const Renderer& renderer, const ImVe
 // independent edit_feature/checkpoint sample+cancel helpers were removed with that rework — the PM
 // owns the live preview and the single OK/Cancel commit, so there is no separate doc op to manage.)
 
+void toggleSectionView(AppState& st) { s_sectionTool.toggle(st); }
+
+bool modelViewShown(const AppState& st) {
+    using WS = AppState::Workspace;
+    return st.showViewport && !st.showWeb && st.activeTab >= 0 && !st.activeTabIsDrawing() &&
+           !st.activeTabIsEcad() &&
+           (st.activeWorkspace == WS::Model || st.activeWorkspace == WS::Manufacture ||
+            (st.activeWorkspace == WS::Simulate &&
+             !(st.simManager && st.simManager->centralViewActive())));
+}
+
+void normalToView(AppState& st) {
+    normalToSelectionOrNearestAxis(st, st.sketchMode && st.sketchMode->active());
+}
+
 void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
     // Check the session's document before any input, cancel, or outside-viewport commit path.
     if ((s_pp.active || !s_pp.checkpoint.empty()) &&
@@ -2718,7 +2772,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         if (chatEdge > cr0.x && chatEdge < hudRight) hudRight = chatEdge;
         const float hudLeft = std::max(cr0.x, ui::overlayColumnEdge(0)) + huMargin;
         const float huRoom = hudRight - huMargin - hudLeft - 2.0f * huPadX;
-        constexpr int huCount = 8;
+        constexpr int huCount = 9;
         const int huCols = std::clamp((int)((huRoom + huGap) / (huBtn + huGap)), 1, huCount);
         const int huRows = (huCount + huCols - 1) / huCols;
         const float huWidth = huCols * huBtn + (huCols - 1) * huGap + 2.0f * huPadX;
@@ -4544,7 +4598,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         if (st.showViewport && !io.WantTextInput) {
             bool noModal = !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
             if (noModal) {
-                if (io.KeyCtrl && !inSketch) {
+                if (io.KeyCtrl && !io.KeyAlt && !inSketch) {
                     // Ctrl+1..7 = view presets (not in sketch).
                     if      (ImGui::IsKeyPressed(ImGuiKey_1)) applyViewPreset(st, ViewPreset::Front);
                     else if (ImGui::IsKeyPressed(ImGuiKey_2)) applyViewPreset(st, ViewPreset::Back);
@@ -4555,7 +4609,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     else if (ImGui::IsKeyPressed(ImGuiKey_7)) applyViewPreset(st, ViewPreset::Isometric);
                 }
                 // Ctrl+8 = Normal To — allowed in AND out of sketch (item 1).
-                if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_8))
+                if (io.KeyCtrl && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_8))
                     normalToSelectionOrNearestAxis(st, inSketch);
                 if (ImGui::IsKeyChordPressed(ImGuiKey_F) && (!inSketch || !sketch->entityDragActive()))
                     applyViewPreset(st, ViewPreset::ZoomFit);
@@ -5000,7 +5054,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
 
         // ---- 'S' shortcut bar ----
         const auto shortcutContext = inSketch3d ? ShortcutContext::Sketch3d
-            : inSketch ? ShortcutContext::Sketch2d : ShortcutContext::Model;
+            : inSketch ? ShortcutContext::Sketch2d
+            : docIsAssembly(st) ? ShortcutContext::Assembly : ShortcutContext::Model;
         s_shortcutBar.update(st, imgHovered, shortcutContext, cr0, cr1);
         s_shortcutBar.draw(st, shortcutContext);
 
@@ -5091,6 +5146,14 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
 
         ui::pushContextMenuStyle();
         if (ImGui::BeginPopup("##vp_ctx")) {
+            // The commands that act on the picked topology come first. One that does not apply is
+            // left out. A command that reads the pick waits the moment it takes to resolve.
+            const auto pickCommand = [&](const char* cmd, const char* label, bool ready = true) {
+                const ui::CommandAvailability can = ui::ribbonCommandAvailability(cmd);
+                if (!can.visible || !can.enabled) return;
+                if (ImGui::MenuItem(label, nullptr, false, ready) && st.ribbonDispatch)
+                    st.ribbonDispatch(cmd);
+            };
             // ---- ITEM 8: selection-dependent entries ----
             if (vpHasComp) {
                 ImGui::PushStyleColor(ImGuiCol_Text,
@@ -5098,6 +5161,13 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                            ui::palette.textDim[2], 1.0f));
                 ImGui::TextUnformatted(vpCompName.c_str());
                 ImGui::PopStyleColor();
+                if (ribbonCommandAvailability("asm_mate").enabled && ImGui::MenuItem("Mate"))
+                    st.requestEditComponentMates = vpCompId;
+                if (ImGui::MenuItem(st.componentIsolated(vpCompId) ? "Exit Isolate" : "Isolate"))
+                    st.toggleComponentIsolated(vpCompId);
+                if (ImGui::MenuItem(vpCompHidden ? "Show Component" : "Hide Component"))
+                    st.setComponentHidden(vpCompId, !vpCompHidden);
+                ImGui::Separator();
                 const bool pathOk = !vpCompAbsPath.empty();
                 if (!pathOk) ImGui::BeginDisabled();
                 // ITEM 11: Open Part must open a focused tab. openComponentPart dedups by path
@@ -5111,15 +5181,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (ImGui::MenuItem("Edit Model"))
                     st.enterComponentEdit(vpCompId, vpCompAbsPath);
                 if (!pathOk) ImGui::EndDisabled();
-                if (ImGui::MenuItem("Edit Mates"))
-                    st.requestEditComponentMates = vpCompId;
                 if (ImGui::MenuItem("Add to AI context")) addComponentContextRef(st, vpCompId, vpCompName);
                 if (vpHasTopoSel && (vpHasFace || vpHasEdge) &&
                     ImGui::MenuItem(vpHasFace ? "Add Face to AI context" : "Add Edge to AI context"))
                     addPickContextRef(st, st.selection.items().back().hit);
-                if (ImGui::MenuItem(vpCompHidden ? "Show Component" : "Hide Component")) {
-                    st.setComponentHidden(vpCompId, !vpCompHidden);
-                }
                 ImGui::Separator();
             }
 
@@ -5133,6 +5198,23 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 else
                     ImGui::TextUnformatted(vpHasFace ? "Face" : (vpHasEdge ? "Edge" : "Body"));
                 ImGui::PopStyleColor();
+
+                const core::SelItem& picked = st.selection.items().back();
+                const bool resolved = !picked.pending_resolve;
+                if (vpHasFace) {
+                    // These need a flat face; the resolved selector names the surface.
+                    if (!resolved || selectorIsPlane(picked.selector)) {
+                        pickCommand("sketch_new", "Sketch", resolved);
+                        pickCommand("extrude_boss", "Extrude", resolved);
+                    }
+                    if (ImGui::MenuItem("Normal To", "Ctrl+8"))
+                        normalToSelectionOrNearestAxis(st, inSketch);
+                } else if (vpHasEdge) {
+                    pickCommand("fillet", "Fillet", resolved);
+                    pickCommand("chamfer", "Chamfer", resolved);
+                }
+                pickCommand("eval_measure", "Measure");
+                ImGui::Separator();
 
                 // Edit owning feature when we know it.
                 if (!st.selectedFeatureId.empty() && st.propertyManager) {
@@ -5199,23 +5281,6 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             }
 
             // Empty-space / always-available view commands.
-            if (ImGui::BeginMenu("View Orientation")) {
-                struct { const char* lbl; ViewPreset p; } prows[] = {
-                    {"Front",    ViewPreset::Front},
-                    {"Back",     ViewPreset::Back},
-                    {"Left",     ViewPreset::Left},
-                    {"Right",    ViewPreset::Right},
-                    {"Top",      ViewPreset::Top},
-                    {"Bottom",   ViewPreset::Bottom},
-                    {"Isometric",ViewPreset::Isometric},
-                };
-                for (const auto& r : prows)
-                    if (ImGui::MenuItem(r.lbl)) applyViewPreset(st, r.p);
-                ImGui::Separator();
-                if (ImGui::MenuItem("Normal To (Ctrl+8)"))
-                    normalToSelectionOrNearestAxis(st, inSketch);
-                ImGui::EndMenu();
-            }
             if (ImGui::MenuItem("Zoom to Fit (F)"))   applyViewPreset(st, ViewPreset::ZoomFit);
             {
                 bool hasSelection = !st.selection.empty();
@@ -5227,8 +5292,25 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 s_zoomAreaArmed    = true;
                 s_zoomAreaDragging = false;
             }
-            if (ImGui::BeginMenu("Display Style")) {
-                struct { const char* lbl; int val; } drows[] = {
+            if (ImGui::MenuItem("Section View", nullptr, s_sectionTool.active()))
+                s_sectionTool.toggle(st);
+            // The heads-up toolbar's three lists in one level: no submenu opens another.
+            if (ImGui::BeginMenu("View")) {
+                static constexpr struct { const char* lbl; const char* keys; ViewPreset p; } prows[] = {
+                    {"Front",     "Ctrl+1", ViewPreset::Front},
+                    {"Back",      "Ctrl+2", ViewPreset::Back},
+                    {"Left",      "Ctrl+3", ViewPreset::Left},
+                    {"Right",     "Ctrl+4", ViewPreset::Right},
+                    {"Top",       "Ctrl+5", ViewPreset::Top},
+                    {"Bottom",    "Ctrl+6", ViewPreset::Bottom},
+                    {"Isometric", "Ctrl+7", ViewPreset::Isometric},
+                };
+                for (const auto& r : prows)
+                    if (ImGui::MenuItem(r.lbl, r.keys)) applyViewPreset(st, r.p);
+                if (ImGui::MenuItem("Normal To", "Ctrl+8"))
+                    normalToSelectionOrNearestAxis(st, inSketch);
+                ImGui::SeparatorText("Display Style");
+                static constexpr struct { const char* lbl; int val; } drows[] = {
                     {"Shaded",                0},
                     {"Shaded with Edges",     1},
                     {"Hidden Lines Removed",  2},
@@ -5241,12 +5323,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                         renderer.setDisplayStyle(static_cast<DisplayStyle>(dr.val));
                     }
                 }
-                ImGui::EndMenu();
-            }
-            if (ImGui::MenuItem("Section View", nullptr, s_sectionTool.active()))
-                s_sectionTool.toggle(st);
-            // Hide/show references — empty-space menu and always available.
-            if (ImGui::BeginMenu("Hide / Show")) {
+                ImGui::SeparatorText("Hide / Show");
                 bool allPlanes = st.planeVisEff[0] && st.planeVisEff[1] && st.planeVisEff[2];
                 if (ImGui::MenuItem("Reference Planes", nullptr, allPlanes)) {
                     bool nv = !allPlanes;
@@ -5260,6 +5337,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 bool anyBodyHidden = false;
                 for (uint8_t v : st.bodyVisible) if (!v) { anyBodyHidden = true; break; }
                 if (anyBodyHidden && ImGui::MenuItem("Show All Bodies")) {
+                    for (auto& component : st.componentHiddenOverrides) component.second = false;
                     std::fill(st.bodyVisible.begin(), st.bodyVisible.end(), (uint8_t)1);
                     st.applyBodyVisibility();
                 }
@@ -5376,7 +5454,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // ---- C25 W3-J: heads-up view toolbar (SolidWorks-style, fully functional) ----
         // Top-right row-only glass pills; fades when idle so the central workspace stays clear.
         // Groups: [zoom-fit | zoom-area | pan | rotate] [view-orientation ▾] [display-style ▾]
-        //         [hide/show ▾] [section]
+        //         [hide/show ▾] [section | measure]
         if (!inSketch && hudStripUsable) {
             const auto& hpal = ui::palette;
             ImDrawList* hdl = ImGui::GetWindowDrawList();
@@ -5642,6 +5720,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             // [7] Section view toggle
             if (huBtn(7, "section_view", "Section View", s_sectionTool.active()))
                 s_sectionTool.toggle(st);
+            // [8] Measure the selection, or whatever is picked next
+            if (huBtn(8, "measure", "Measure",
+                      st.evaluateDialogs && st.evaluateDialogs->openWindowKind() == "measure") &&
+                st.ribbonDispatch)
+                st.ribbonDispatch("eval_measure");
 
             ImGui::PopID();
 
@@ -5764,10 +5847,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const float e = ui::overlayColumnEdge(1);
                 if (e > cr0.x + ts.x + 60.0f * s2 && e < cr1.x) pickRight = e;
             }
-            // Below the heads-up toolbar row (btn 22 + pad 2*2 + inset 6) when that row is drawn,
-            // else at the top inset — the two used to stack on the same corner and the readout
-            // ghosted the toolbar icons.
-            ImVec2 p1(pickRight - 8 * s2, cr0.y + (inSketch ? 8.0f : 40.0f) * s2);
+            // Below the heads-up toolbar when it is drawn, else at the top inset: the two share a
+            // corner, and the readout must not cover the toolbar's icons.
+            ImVec2 p1(pickRight - 8 * s2, !inSketch && hudStripUsable
+                                              ? huTop + huHeight + 6.0f * s2
+                                              : cr0.y + (inSketch ? 8.0f : 40.0f) * s2);
             ImVec2 p0(p1.x - ts.x - 14.0f * s2, p1.y);
             ImVec2 p1b(p1.x, p1.y + ts.y + 8.0f * s2);
             const ui::AdaptiveSurface& pickSurf =

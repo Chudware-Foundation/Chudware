@@ -294,6 +294,7 @@
       "test_background_read",
       "test_clipboard_image",
       "test_command_capability",
+      "test_command_match",
       "test_idle_wait",
       "test_latest_file_write",
       "test_model_probe_schedule",

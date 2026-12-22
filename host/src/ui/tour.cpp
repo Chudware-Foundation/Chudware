@@ -56,13 +56,14 @@ const Step kSteps[] = {
     {"Workspaces",
      "Each tab is a workspace for one kind of work on the same document. Switching never closes "
      "anything; the ribbon below changes to that workspace's tools. Let's visit each one.",
-     "title.workspaces", -1, -1, {}},
+     "title.workspaces", -1, -1,
+     {"Alt+1 to Alt+9 switch workspace, in the order of the tabs."}},
 
     {"Model: features",
      "Model is where parts and assemblies are built. The Features tab turns sketches into "
      "solids and refines them.",
      "title.workspaces+ribbon", ws(WS::Model), AppState::RT_Features,
-     {"3D Body: Extrude, Revolve, Sweep and Loft, as boss or cut.",
+     {"3D Body: Extrude, Revolve, Sweep and Loft, each with a cut.",
       "Dress-up: Fillet, Chamfer, Shell, Draft and Rib.",
       "Hole Wizard, Thread, Linear/Circular Pattern and Mirror.",
       "Reference planes, axes and points, and multi-body Combine and Split."}},
@@ -71,7 +72,8 @@ const Step kSteps[] = {
      "Every feature starts from a sketch. Pick New Sketch, then a plane or a flat face, and "
      "draw with these tools.",
      "ribbon", ws(WS::Model), AppState::RT_Sketch,
-     {"Draw: lines, rectangles, circles, arcs, polygons, slots and splines.",
+     {"Draw: lines, rectangles, circles, arcs, polygons, slots and splines. A button with an "
+      "arrow keeps your last choice.",
       "Dimension and Relations make the sketch exact and fully defined.",
       "Exit Sketch returns to the Features tab."}},
 
@@ -79,8 +81,9 @@ const Step kSteps[] = {
      "The other Model tabs cover the rest of part and assembly design.",
      "ribbon", ws(WS::Model), AppState::RT_Evaluate,
      {"Evaluate: measure, section, mass properties and geometry checks.",
-      "Sheet Metal, Weldments and Surfaces for specialised bodies.",
-      "Appearance: materials, colors and display styles.",
+      "Sheet Metal, Weldments and Surfaces for specialised bodies. Right-click the tab row to "
+      "hide any of them.",
+      "Appearance: materials and colors.",
       "Assembly appears when an assembly is open: components, mates and interference."}},
 
     {"Explorer and Feature Manager",
@@ -88,16 +91,20 @@ const Step kSteps[] = {
      "assembly open, the Feature Manager tab lists every sketch and feature in build order.",
      "leftpane", ws(WS::Model), AppState::RT_Features,
      {"In the Feature Manager, double-click a feature to edit it, or drag the rollback bar.",
+      "Configurations switches between the versions of a part or assembly.",
+      "Feature forms, Measure, Equations and sketch relations open here too.",
       "Changes lists files changed since your last checkpoint.",
       "Drag the column's right edge to resize it; the chevron collapses it."}},
 
     {"The 3D viewport",
-     "Your model is drawn here. Click a face, edge or vertex to select it; most commands use "
-     "the current selection.",
+     "Your model is drawn here. Click a face, edge or vertex to select it, or right-click it for "
+     "the commands that use it, such as Sketch, Fillet, Mate and Measure.",
      "viewport", ws(WS::Model), -1,
      {"Middle mouse drag: orbit. Right drag or Ctrl+middle drag: pan.",
       "Scroll wheel: zoom toward the cursor. Shift+middle drag also zooms.",
-      "Double-click the middle button to zoom to fit."}},
+      "Double-click the middle button to zoom to fit.",
+      "Ctrl+1 to Ctrl+7 turn to a standard view; Ctrl+8 faces the selection.",
+      "S opens a small toolbar of common commands at the pointer."}},
 
     {"Drawing",
      "Make 2D engineering drawings from your parts and assemblies.",
@@ -156,15 +163,15 @@ const Step kSteps[] = {
       "Show or hide it with File > View > AI Panel."}},
 
     {"Search",
-     "Find any command or setting by name and run it from the keyboard.",
+     "Find any command, view, file action or setting by name, including its SolidWorks name.",
      "title.search|title.more", -1, -1,
-     {"Shortcut: Ctrl+P."}},
+     {"Shortcut: Ctrl+P. Pick a result with the arrow keys and Enter."}},
 
     {"Settings",
      "Make Chudware yours.",
      "title.settings|title.more", -1, -1,
      {"Appearance: theme, UI scale, glass and motion.",
-      "Document: units, display quality and configurations.",
+      "Document: units and display quality.",
       "Workspace and Integrations: the project folder and cloud mirroring.",
       "AI: providers, models and Copilot behavior.",
       "Diagnostics: engine status, repair and the profiler."}},

@@ -753,8 +753,15 @@ void loadSettings(Settings& s) {
             flag("design_table", s.panelDesignTable);
             flag("cut_list", s.panelCutList);
             flag("equations", s.panelEquations);
+            flag("equations_float", s.equationsFloat);
             flag("sketch_grid", s.sketchShowGrid);
             flag("sketch_auto_relations", s.sketchAutoRelations);
+            if (const auto it = vp->find("ribbon_variants"); it != vp->end() && it->is_object())
+                for (const auto& [button, cmd] : it->items())
+                    if (cmd.is_string()) s.ribbonVariants[button] = cmd.get<std::string>();
+            if (const auto it = vp->find("ribbon_hidden_tabs"); it != vp->end() && it->is_array())
+                for (const auto& tab : *it)
+                    if (tab.is_string()) s.ribbonHiddenTabs.insert(tab.get<std::string>());
         });
         // Settings-modal progressive disclosure. Absent => false => the modal opens in its
         // readable basic form, which is the whole point of the default.
@@ -1471,8 +1478,11 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
         if (s.panelDesignTable) v["design_table"] = true;
         if (s.panelCutList) v["cut_list"] = true;
         if (s.panelEquations) v["equations"] = true;
+        if (s.equationsFloat) v["equations_float"] = true;
         if (s.sketchShowGrid) v["sketch_grid"] = true;
         if (!s.sketchAutoRelations) v["sketch_auto_relations"] = false;
+        if (!s.ribbonVariants.empty()) v["ribbon_variants"] = s.ribbonVariants;
+        if (!s.ribbonHiddenTabs.empty()) v["ribbon_hidden_tabs"] = s.ribbonHiddenTabs;
         if (v.empty()) j.erase("view_prefs");
         else j["view_prefs"] = std::move(v);
     }
@@ -1852,7 +1862,8 @@ void AppState::seedViewPrefsFromSettings() {
     showViewport = settings.panelViewport;
     showDesignTablePanel = settings.panelDesignTable;
     showCutListPanel = settings.panelCutList;
-    showEquations = settings.panelEquations;
+    // In the left column it covers the feature tree, so only its own window comes back.
+    showEquations = settings.panelEquations && settings.equationsFloat;
 }
 
 void AppState::persistViewPrefs() {
@@ -1871,7 +1882,7 @@ void AppState::persistViewPrefs() {
     sync(settings.viewDragMode, vpDragMode);
     sync(settings.panelDesignTable, showDesignTablePanel);
     sync(settings.panelCutList, showCutListPanel);
-    sync(settings.panelEquations, showEquations);
+    sync(settings.panelEquations, showEquations && settings.equationsFloat);
     if (dirty) saveSettings(settings);
 }
 
@@ -3237,6 +3248,30 @@ void AppState::setComponentHidden(const std::string& id, bool hidden) {
         selection.clear();
         hover = {};
     }
+}
+
+static std::vector<std::pair<std::string, bool>> assemblyComponents(const nlohmann::json& tree) {
+    std::vector<std::pair<std::string, bool>> out;  // id, hidden in the document
+    if (!tree.is_object() || !tree.contains("components") || !tree["components"].is_array()) return out;
+    for (const auto& c : tree["components"])
+        if (c.is_object() && !c.value("suppressed", false))
+            out.emplace_back(c.value("id", std::string()), c.value("hidden", false));
+    return out;
+}
+
+bool AppState::componentIsolated(const std::string& id) const {
+    const auto components = assemblyComponents(docMirror.tree());
+    return components.size() > 1 &&
+           std::all_of(components.begin(), components.end(), [&](const auto& c) {
+               return componentHidden(c.first, c.second) == (c.first != id);
+           });
+}
+
+void AppState::toggleComponentIsolated(const std::string& id) {
+    const bool showAll = componentIsolated(id);
+    for (const auto& c : assemblyComponents(docMirror.tree()))
+        componentHiddenOverrides[c.first] = !showAll && c.first != id;
+    applyDocDrivenVisibility(docMirror.tree());
 }
 
 // Solid Bodies hide/show: push the host-side visibility mask to the renderer (per-slot draw
