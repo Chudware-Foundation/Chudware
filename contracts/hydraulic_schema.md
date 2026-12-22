@@ -445,3 +445,54 @@ an explicit `hydraulic_simulate` setup. They are not nested under `params.simula
 Refusals retain the native `reason` and `hint`, leave the previous session circuit intact
 and do not create or change a study.
 
+
+## 10. Amendment 2026-12-22: solver accuracy, peaks, surge and sizing (append-only)
+
+Where this section differs from §8, this section holds.
+
+### 10.1 Integrator
+
+ESDIRK4(3)6L[2]SA (Kennedy & Carpenter 2003), 4th order, L-stable, relative tolerance 1e-5,
+steps ending on every schedule and valve-ramp breakpoint. The former backward Euler scheme
+damped real oscillations and lost or invented valve-closure spikes. A step across an opening or
+closing vapour cavity is also held to the node's volume balance. `max_step_s` stays optional
+and is no longer needed for accuracy. `energy_balance_error_pct` compares pump energy with work,
+heat and energy computed from the states, so it is an independent check; above 1 % it warns.
+
+### 10.2 Component laws
+
+- `valve_relief`: linear override from `set_pressure_bar` to `rated_flow_lpm`, then a fixed fully
+  open orifice. Optional `response_ms` (time to 95 % of a step; also `compensator_response_ms` on a
+  compensated pump): first-order opening lag. Default 0, instantaneous, which is warned about.
+- Motors and rotary actuators driven by their load: `Q = D n eta_v`, `T = D dp / eta_m`.
+- Oil below about 0.01 bar absolute forms a cavity; it never carries tension. At least 1e-6 of
+  entrained air is assumed.
+
+### 10.3 Added results
+
+- `nodes.<id>`: `peak_pressure_bar`, `peak_at_s`, `min_pressure_bar` (tracked at every internal
+  step, so independent of `output_dt_s`), `peak_with_surge_bar`.
+- `summary.peak_with_surge_bar`.
+- `lines.<hose id>`: `peak_flow_lpm`, `peak_velocity_m_s`, `friction_loss_bar`,
+  `surge_bound_bar`, `wave_round_trip_ms`, `flow_is_upper_bound`.
+- Cylinders: `end_impact_velocity_mms` (rotary `end_impact_speed_rpm`), `end_impact_energy_j`.
+
+`surge_bound_bar` is the Joukowsky pressure `rho a dV` of the fastest flow change within one wave
+round trip, for rigid pipe. Line friction and wave travel are not part of the pressures solved.
+
+### 10.4 Sizing
+
+- `hydraulic_size_pump`: optional `vol_efficiency` (default 0.95, or `efficiency` when that is
+  higher). `displacement_cc_rev = Q / (n vol_efficiency)`; formerly the leakage was ignored.
+- `hydraulic_size_accumulator`: `total_volume_l` is now the volume for a slow charge and a fast,
+  adiabatic discharge of real nitrogen. The former ideal isothermal value was less than half of
+  it at 100/150/250 bar. `isothermal_volume_l` is the slow-discharge volume. Optional `min_temp_c`,
+  `max_temp_c` (default 20), pre-charge set at 20 C.
+- `hydraulic_size_cylinder`: optional `buckling_length_mm` (default twice the stroke); adds
+  `cap_return_flow_lpm`, `buckling` and `warnings` (safety factor below 3.5).
+
+### 10.5 Limits
+
+Pump and motor efficiencies are constants; there is no leakage at standstill, so a hydraulically
+held motor does not creep. Pumps start at full speed. The bulk modulus rises with pressure only
+through entrained air. The simulated accumulator is a polytropic ideal gas.

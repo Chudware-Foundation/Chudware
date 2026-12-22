@@ -221,6 +221,21 @@ def test_rating_check_flags_components_and_hoses_over_their_rating():
     assert unrated["checked"] == [] and unrated["note"]
 
 
+def test_rating_check_uses_the_solver_peak_the_hose_rating_and_the_surge_bound():
+    # A spike between samples (series max 90), a hose rated by the templates' own key, and a
+    # part that holds only without water hammer.
+    circuit = {"components": [{"id": "c1", "type": "pump", "params": {"max_pressure_bar": 200}}],
+               "hoses": [{"id": "h1", "net_name": "P", "rating_bar": 160,
+                          "connections": [{"component_id": "c1", "port": "P"},
+                                          {"component_id": "c2", "port": "P"}]}]}
+    res = {"nodes": {"h1": {"members": ["c1.P", "c2.P"], "pressure_bar": [0.0, 90.0],
+                            "peak_pressure_bar": 180.0, "peak_with_surge_bar": 230.0}}}
+    out = ht.rating_check(circuit, res)
+    assert [(r["item"][:2], r["peak_bar"]) for r in out["exceeded"]] == [("h1", 180.0)]
+    assert [(r["item"][:2], r["peak_with_surge_bar"])
+            for r in out["exceeded_with_surge"]] == [("c1", 230.0)]
+
+
 def test_sizing_results_merge_per_kind_and_key():
     old = {"sizing": {"pumps": {"c1": {"a": 1}}, "motors": {"c6": {"b": 2}}}, "bom": {"x": 1}}
     new = {"sizing": {"pumps": {"c7": {"a": 3}}}}
@@ -723,6 +738,11 @@ def test_pump_drive_envelopes_iec_and_nema():
     # × 1.15 = 13.40 kW = 17.97 hp → NEMA MG-1 step 20 hp
     assert nema["motor_rating_hp"] == pytest.approx(20.0)
     assert nema["poles"] == 4
+
+    # a NEMA motor defaults to its own 60 Hz / 460 V supply, not the IEC one
+    us = _live(_j(tools["pump_drive_size"](kind="hydraulic", flow_lpm=40.0, pressure_bar=180.0,
+                                           standard="NEMA")))
+    assert us["frequency_hz"] == 60.0 and us["voltage_v"] == 460.0
 
     bad = _live(_j(tools["pump_drive_size"](kind="hydraulic", pressure_bar=200.0)))
     assert bad["ok"] is False and bad["reason"] and bad["hint"]

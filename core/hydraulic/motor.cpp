@@ -5,6 +5,7 @@
 #define _USE_MATH_DEFINES
 #include "hydraulic/motor.h"
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -204,14 +205,15 @@ const std::vector<FrameRow>& iec_frames(int poles) {
 }
 
 // NEMA MG 1 T-frame assignments, 4-pole (1800 rpm sync) TEFC; fractional-hp
-// ratings use the 56 frame. 250 hp and up are manufacturer-typical (447T/449T).
+// ratings use the 56 frame. 200 hp and up are manufacturer-typical (447T/449T). Open
+// drip-proof motors of 100 hp and up sit one or two frames smaller.
 const std::vector<FrameRow>& nema_frames_4pole() {
     static const std::vector<FrameRow> f = {
         {0.25, "56"},  {0.33, "56"},  {0.5, "56"},   {0.75, "56"},  {1, "143T"},
         {1.5, "145T"}, {2, "145T"},   {3, "182T"},   {5, "184T"},   {7.5, "213T"},
         {10, "215T"},  {15, "254T"},  {20, "256T"},  {25, "284T"},  {30, "286T"},
-        {40, "324T"},  {50, "326T"},  {60, "364T"},  {75, "365T"},  {100, "404T"},
-        {125, "405T"}, {150, "444T"}, {200, "445T"}, {250, "447T"}, {300, "447T"},
+        {40, "324T"},  {50, "326T"},  {60, "364T"},  {75, "365T"},  {100, "405T"},
+        {125, "444T"}, {150, "445T"}, {200, "447T"}, {250, "447T"}, {300, "447T"},
         {350, "449T"}, {400, "449T"}, {450, "449T"}, {500, "449T"}};
     return f;
 }
@@ -513,14 +515,20 @@ ojson pump_drive_size(const ojson& params) {
     if (std::fabs(freq - 50.0) > 1.0 && std::fabs(freq - 60.0) > 1.0)
         warnings.push_back("frequency_hz " + fmt_g(freq, 4) + " is not a mains "
                            "frequency; ratings/efficiency assume a VFD supply");
-    if (nema && std::fabs(freq - 60.0) > 1.0)
-        warnings.push_back("NEMA motors are rated at 60 Hz; on 50 Hz the output and "
-                           "speed fall to about 5/6 of nameplate");
+
+    // Below its rated frequency an induction motor keeps its torque, not its power.
+    const double rated_hz = nema ? 60.0 : 50.0;
+    const double derate = std::min(1.0, freq / rated_hz);
+    if (derate < 0.99)
+        warnings.push_back(standard + " motors are rated at " + fmt_g(rated_hz, 3) + " Hz; at " +
+                           fmt_g(freq, 4) + " Hz only " + fmt_g(derate * 100.0, 3) +
+                           " % of nameplate power is available, and motor_rating is chosen "
+                           "for that");
 
     // Rating: next standard size >= required (never undersized).
     double rating_kw = 0.0, rating_hp = 0.0;
     if (nema) {
-        const double required_hp = required_kw * 1000.0 / kWattsPerHp;
+        const double required_hp = required_kw / derate * 1000.0 / kWattsPerHp;
         rating_hp = next_step(nema_hp_ladder(), required_hp);
         if (rating_hp < 0)
             return refuse("drive_exceeds_ladder",
@@ -529,10 +537,10 @@ ojson pump_drive_size(const ojson& params) {
                           "or split the duty across parallel pumps");
         rating_kw = rating_hp * kWattsPerHp / 1000.0;
     } else {
-        rating_kw = next_step(iec_kw_ladder(), required_kw);
+        rating_kw = next_step(iec_kw_ladder(), required_kw / derate);
         if (rating_kw < 0)
             return refuse("drive_exceeds_ladder",
-                          "required " + fmt_g(required_kw, 5) + " kW exceeds the "
+                          "required " + fmt_g(required_kw / derate, 5) + " kW exceeds the "
                           "400 kW IEC 60072 low-voltage ladder; use a medium-voltage "
                           "motor or split the duty across parallel pumps");
     }
@@ -548,6 +556,15 @@ ojson pump_drive_size(const ojson& params) {
     const double input_kw = shaft_kw / eff;
     const double load_factor = shaft_kw / rating_kw;
     const double omega = 2.0 * M_PI * speed / 60.0;
+    // Rated torque belongs to the rated speed, not to a slower duty speed.
+    const double omega_rated = std::max(omega, 2.0 * M_PI * sync / 60.0);
+    const double rated_torque = rating_kw * derate * 1000.0 / omega_rated;
+    if (slip > 0.08 && rated_torque * omega < required_kw * 1000.0 * (1.0 - kLadderTol))
+        warnings.push_back("on a VFD at " + fmt_g(speed, 6) + " rpm this motor delivers only " +
+                           fmt_g(rated_torque * omega / 1000.0, 4) + " kW (constant torque) "
+                           "against the " + fmt_g(required_kw, 4) + " kW required; direct "
+                           "VFD drive needs a rating of at least " +
+                           fmt_g(required_kw / derate * omega_rated / omega, 4) + " kW");
 
     if (rating_kw > 1.5 * shaft_kw)
         warnings.push_back("motor rating " + fmt_g(rating_kw, 4) + " kW is " +
@@ -564,7 +581,7 @@ ojson pump_drive_size(const ojson& params) {
     if (nema) {
         if (poles == 4) {
             frame = lookup_frame(nema_frames_4pole(), rating_hp);
-            frame_basis = "NEMA MG 1 T-frame, 4-pole TEFC (250 hp and up manufacturer-typical)";
+            frame_basis = "NEMA MG 1 T-frame, 4-pole TEFC (200 hp and up manufacturer-typical)";
         }
     } else {
         frame = lookup_frame(iec_frames(poles), rating_kw);
@@ -624,7 +641,7 @@ ojson pump_drive_size(const ojson& params) {
         out["iec_frame"] = frame ? ojson(frame) : ojson(nullptr);
     out["frame_basis"] = frame ? ojson(frame_basis) : ojson(nullptr);
     out["shaft_torque_nm"] = pyround(shaft_kw * 1000.0 / omega, 4);
-    out["motor_rated_torque_nm"] = pyround(rating_kw * 1000.0 / omega, 4);
+    out["motor_rated_torque_nm"] = pyround(rated_torque, 4);
     out["warnings"] = warnings;
     out["hint"] = (nema ? fmt_g(rating_hp, 4) + " hp" : fmt_g(rating_kw, 4) + " kW") +
                   " " + std::to_string(poles) + "-pole " + standard + " motor" +

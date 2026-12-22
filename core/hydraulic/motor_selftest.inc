@@ -137,11 +137,28 @@ TEST_CASE("pump_drive_size: NEMA hp selection and T-frame") {
     CHECK(r["poles"] == 4);
     CHECK(r["sync_speed_rpm"].get<double>() == doctest::Approx(1800.0));
     CHECK(!r.contains("iec_frame"));
-    // 1500 rpm at 60 Hz is 16.7 % below 4-pole sync → slip warning
+    // On 50 Hz the motor has 5/6 of its nameplate: 26.1 hp → 30 hp, not 25
+    auto on50 = p;
+    on50["frequency_hz"] = 50;
+    const auto d = pump_drive_size(on50);
+    CHECK(d["motor_rating_hp"].get<double>() == doctest::Approx(30.0));
+    CHECK(d["warnings"][0].get<std::string>().find("60 Hz") != std::string::npos);
+    // TEFC 4-pole frames above 75 hp (NEMA frame charts of Baldor and of WorldWide Electric)
+    for (const auto& [lpm, hp, frame] :
+         std::initializer_list<std::tuple<double, double, const char*>>{
+             {170, 100, "405T"}, {225, 125, "444T"}, {270, 150, "445T"}}) {
+        auto q = p;
+        q["flow_lpm"] = lpm;
+        const auto big = pump_drive_size(q);
+        CHECK(big["motor_rating_hp"].get<double>() == doctest::Approx(hp));
+        CHECK(big["nema_frame"] == frame);
+    }
+    // 1500 rpm at 60 Hz is 16.7 % below 4-pole sync → slip warning, and 25 hp at
+    // constant torque gives 15.5 kW there against 16.2 kW needed
     p["speed_rpm"] = 1500;
     const auto s = pump_drive_size(p);
     REQUIRE(s["ok"] == true);
-    CHECK(s["warnings"].size() == 1);
+    CHECK(s["warnings"].size() == 2);
 }
 
 TEST_CASE("pump_drive_size: pole selection, oversizing warning, refusals") {

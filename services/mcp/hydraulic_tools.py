@@ -465,8 +465,8 @@ def resolve_series_path(stored: Any) -> Any:
 def write_series(res: dict, name: str) -> "tuple[Optional[str], Optional[str]]":
     """Write the full-resolution run to a JSON file; ``(path, None)`` or ``(None, reason)``."""
     stem = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name.strip()) or "circuit"
-    payload = {k: res.get(k) for k in ("time_s", "nodes", "components", "summary", "solver",
-                                       "warnings")}
+    payload = {k: res.get(k) for k in ("time_s", "nodes", "components", "lines", "summary",
+                                       "solver", "warnings")}
     try:
         fd, path = tempfile.mkstemp(prefix=f"{stem}-", suffix=".json", dir=_series_dir())
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -478,7 +478,7 @@ def write_series(res: dict, name: str) -> "tuple[Optional[str], Optional[str]]":
 
 #: Pressure-rating keys read from a component's params or a hose (object or its params).
 _RATING_KEYS = ("max_pressure_bar", "pressure_rating_bar", "working_pressure_bar",
-                "rated_pressure_bar")
+                "rated_pressure_bar", "rating_bar")
 
 
 def _rating(obj: Any) -> Optional[float]:
@@ -499,25 +499,33 @@ def _rating(obj: Any) -> Optional[float]:
 def rating_check(circuit: dict, res: dict) -> dict:
     """Peak simulated pressure at every rated component / hose vs its pressure rating.
 
-    A node's peak is the max of its full-resolution ``pressure_bar`` series; a component's
-    peak is the max over the nodes its ports sit on (node ``members`` are
-    ``"<component_id>.<port>"``), a hose's the node its connections join.
+    A node's peak is the solver's own ``peak_pressure_bar``, tracked at every internal step
+    (the sampled series can miss a spike between samples); a component's peak is the max over
+    the nodes its ports sit on (node ``members`` are ``"<component_id>.<port>"``), a hose's
+    the node its connections join. ``peak_with_surge_bar`` adds the water-hammer bound.
     """
     peak_by_member: dict = {}
+    surge_by_member: dict = {}
     for node in (res.get("nodes") or {}).values():
         if not isinstance(node, dict):
             continue
         series = [v for v in (node.get("pressure_bar") or []) if isinstance(v, (int, float))]
+        if isinstance(node.get("peak_pressure_bar"), (int, float)):
+            series.append(node["peak_pressure_bar"])
         if not series:
             continue
         peak = max(series)
+        surge = node.get("peak_with_surge_bar")
+        surge = max(peak, surge) if isinstance(surge, (int, float)) else peak
         for m in node.get("members") or []:
             key = str(m).lower()
             peak_by_member[key] = max(peak, peak_by_member.get(key, peak))
+            surge_by_member[key] = max(surge, surge_by_member.get(key, surge))
 
-    def _peak_of(cid: str, ports: Optional[list] = None) -> Optional[float]:
+    def _peak_of(cid: str, ports: Optional[list] = None,
+                 table: dict = peak_by_member) -> Optional[float]:
         cid = str(cid).lower()
-        vals = [v for k, v in peak_by_member.items()
+        vals = [v for k, v in table.items()
                 if k.split(".", 1)[0] == cid
                 and (ports is None or k.split(".", 1)[-1] in ports)]
         return max(vals) if vals else None
@@ -528,25 +536,32 @@ def rating_check(circuit: dict, res: dict) -> dict:
         peak = _peak_of(comp.get("id", "")) if rating else None
         if rating and peak is not None:
             checked.append({"item": f"{comp.get('id')} ({comp.get('type')})",
-                            "rating_bar": rating, "peak_bar": round(peak, 3)})
+                            "rating_bar": rating, "peak_bar": round(peak, 3),
+                            "peak_with_surge_bar": round(
+                                _peak_of(comp.get("id", ""), table=surge_by_member), 3)})
     for hose in circuit.get("hoses") or []:
         rating = _rating(hose)
         if not rating:
             continue
-        peaks = [p for p in (_peak_of(c.get("component_id", ""),
-                                      [str(c.get("port", "")).lower()])
-                             for c in hose.get("connections") or [] if isinstance(c, dict))
-                 if p is not None]
+        peaks, surges = ([p for p in (_peak_of(c.get("component_id", ""),
+                                               [str(c.get("port", "")).lower()], table)
+                                      for c in hose.get("connections") or []
+                                      if isinstance(c, dict))
+                          if p is not None]
+                         for table in (peak_by_member, surge_by_member))
         if peaks:
             checked.append({"item": f"{hose.get('id')} ({hose.get('net_name')})",
-                            "rating_bar": rating, "peak_bar": round(max(peaks), 3)})
+                            "rating_bar": rating, "peak_bar": round(max(peaks), 3),
+                            "peak_with_surge_bar": round(max(surges), 3)})
     for row in checked:
         row["utilization"] = round(row["peak_bar"] / row["rating_bar"], 4)
         row["pass"] = row["peak_bar"] <= row["rating_bar"]
-    out = {"checked": checked, "exceeded": [r for r in checked if not r["pass"]]}
+    out = {"checked": checked, "exceeded": [r for r in checked if not r["pass"]],
+           "exceeded_with_surge": [r for r in checked if r["pass"]
+                                   and r["peak_with_surge_bar"] > r["rating_bar"]]}
     if not checked:
         out["note"] = ("no component or hose carries a pressure rating (params "
-                       "max_pressure_bar / pressure_rating_bar) — nothing to check against")
+                       "max_pressure_bar / pressure_rating_bar, hose rating_bar) — nothing to check against")
     return out
 
 
@@ -1096,6 +1111,7 @@ def register_hydraulic_tools(mcp) -> None:
         rod_mm: float = 0.0,
         velocity_mm_s: float = 50.0,
         efficiency: float = 0.95,
+        buckling_length_mm: Optional[float] = None,
         component_id: Optional[str] = None,
         doc_id: Optional[str] = None,
     ) -> str:
@@ -1106,6 +1122,10 @@ def register_hydraulic_tools(mcp) -> None:
         - Retract force uses the annulus area (bore² − rod²)
         - Flow (L/min) = area (m²) × velocity (m/s) × 60 × 1000
         - Cycle time (s) = stroke_mm / velocity_mm_s
+        - ``cap_return_flow_lpm``: flow pushed out of the cap side when the same pump flow
+          retracts the rod; size the return line and filter for it
+        - ``buckling``: critical load and safety factor of the rod as a pin-ended strut of
+          ``buckling_length_mm`` (extended pin to pin; default 2 x stroke), warned below 3.5
 
         Hand-calc check: 50 mm bore, 200 bar, efficiency=1 → ≈ 39.27 kN extend force.
 
@@ -1115,10 +1135,10 @@ def register_hydraulic_tools(mcp) -> None:
         (a bore/pressure label when ``component_id`` is omitted).
         """
         try:
-            r = cb.call("hydraulic_size_cylinder", {
+            r = cb.call("hydraulic_size_cylinder", _drop_none({
                 "bore_mm": bore_mm, "rod_mm": rod_mm, "pressure_bar": pressure_bar,
                 "stroke_mm": stroke_mm, "velocity_mm_s": velocity_mm_s,
-                "efficiency": efficiency})
+                "efficiency": efficiency, "buckling_length_mm": buckling_length_mm}))
         except Exception as exc:  # noqa: BLE001
             return _dumps(_err(f"core engine unavailable: {exc}"))
         if r.get("ok"):
@@ -1132,15 +1152,17 @@ def register_hydraulic_tools(mcp) -> None:
         pressure_bar: float,
         efficiency: float = 0.85,
         speed_rpm: float = 1500.0,
+        vol_efficiency: Optional[float] = None,
         component_id: Optional[str] = None,
         doc_id: Optional[str] = None,
     ) -> str:
         """Size a hydraulic pump: displacement, hydraulic power, shaft power, torque.
 
         Physics:
-        - Displacement (cc/rev) = Q (L/min) × 1000 / speed (rpm)
+        - Displacement (cc/rev) = Q (L/min) × 1000 / (speed (rpm) × ``vol_efficiency``),
+          default 0.95: the pump leaks internally, so it must sweep more than it delivers
         - Hydraulic power (kW) = Q (m³/s) × ΔP (Pa) / 1000
-        - Shaft power (kW) = hydraulic power / efficiency
+        - Shaft power (kW) = hydraulic power / ``efficiency`` (overall, volumetric × mechanical)
         - Torque (N·m) = shaft power × 1000 / (2π × speed/60)
 
         Hand-calc check: 10 L/min, 200 bar, η=0.85 → shaft ≈ 3.92 kW.
@@ -1150,9 +1172,10 @@ def register_hydraulic_tools(mcp) -> None:
         ``doc_id`` the result is saved under ``results.sizing.pumps.<component_id>``.
         """
         try:
-            r = cb.call("hydraulic_size_pump", {
+            r = cb.call("hydraulic_size_pump", _drop_none({
                 "flow_lpm": flow_lpm, "pressure_bar": pressure_bar,
-                "efficiency": efficiency, "speed_rpm": speed_rpm})
+                "efficiency": efficiency, "speed_rpm": speed_rpm,
+                "vol_efficiency": vol_efficiency}))
         except Exception as exc:  # noqa: BLE001
             return _dumps(_err(f"core engine unavailable: {exc}"))
         if r.get("ok"):
@@ -1208,9 +1231,9 @@ def register_hydraulic_tools(mcp) -> None:
         speed_rpm: Optional[float] = None,
         standard: str = "IEC",
         service_factor: float = 1.15,
-        voltage_v: float = 400.0,
+        voltage_v: Optional[float] = None,
         phases: int = 3,
-        frequency_hz: float = 50.0,
+        frequency_hz: Optional[float] = None,
         efficiency_class: str = "IE3",
         component_id: Optional[str] = None,
         doc_id: Optional[str] = None,
@@ -1221,8 +1244,10 @@ def register_hydraulic_tools(mcp) -> None:
         or ``"centrifugal"`` (give ``flow_m3h`` + ``head_m``, or flow + pressure). Hydraulic
         power = Q·Δp (or ρ·g·Q·H); shaft power = hydraulic / ``pump_efficiency`` (default 0.88
         hydraulic overall, 0.7 centrifugal); required motor = shaft × ``service_factor``,
-        rounded UP the ``standard`` ladder (IEC 60072 kW or NEMA MG-1 hp). ``speed_rpm``
-        (default 1500) picks the pole count at ``frequency_hz``; ``efficiency_class`` (IE2 |
+        rounded UP the ``standard`` ladder (IEC 60072 kW or NEMA MG-1 hp). Supply defaults:
+        50 Hz / 400 V for IEC, 60 Hz / 460 V for NEMA; below its rated frequency a motor is
+        derated and a larger one chosen. ``speed_rpm`` (default: 4-pole synchronous) picks
+        the pole count at ``frequency_hz``; ``efficiency_class`` (IE2 |
         IE3 | IE4) gives the IEC 60034-30-1 motor efficiency, hence input power and
         full-load current at ``voltage_v`` / ``phases``. ``fluid_density_kgm3`` defaults to
         870 (oil) / 998 (water).
@@ -1274,10 +1299,13 @@ def register_hydraulic_tools(mcp) -> None:
         Lumped-parameter model of the active circuit (or inline ``doc``; with ``doc_id`` and
         no session circuit, the one saved in that document): every hose net is a node with
         hydraulic capacitance V/β; pumps are flow sources (displacement × speed × η_v),
-        relief valves crack at set_pressure_bar with linear override, directional valves
+        relief valves crack at set_pressure_bar with linear override to rated_flow_lpm and act
+        as a fixed orifice beyond it (``response_ms`` adds their opening time), directional valves
         meter Q = Cd·A·√(2Δp/ρ) per spool position, cylinders/motors integrate load, mass,
         inertia and friction with hard end stops, accumulators follow the polytropic gas law.
-        Stiff adaptive integrator with energy bookkeeping.
+        Error-controlled 4th-order stiff integrator; ``energy_balance_error_pct`` is a real
+        check of the run. Water hammer inside a line is outside the model: ``lines`` gives each
+        hose's peak velocity, friction loss and Joukowsky surge bound.
 
         ``valve_schedule`` = ``[{"t_s":0,"component_id":"c3","position":"a"|"b"|"center"|0..1}]``
         (0..1 = proportional spool). ``loads`` = ``{"c4":{"force_n":..,"mass_kg":..,
@@ -1289,7 +1317,8 @@ def register_hydraulic_tools(mcp) -> None:
         Returns ``summary`` (peak_pressure_bar, pump_energy_kj, useful_work_kj, heat_kj,
         efficiency, relief_open_time_s, per-cylinder stroke_time_s / max_velocity_mms /
         end_reached, per-motor steady speed/torque, per-pump mean pressure/power),
-        ``ratings`` (peak node pressure vs every component/hose max_pressure_bar),
+        ``ratings`` (peak node pressure, also with the surge bound, vs every component/hose
+        rating), ``nodes.<id>.peak_pressure_bar`` (true peak, not just the samples), ``lines``,
         ``time_s`` + ``nodes`` + ``components`` series cut to ≤ ``max_points`` (≤ 400)
         samples and ``series_path``, a JSON file with the full-resolution run. Unconnected
         ports, unknown schedule ids and missing params refuse by name. With ``doc_id`` the
@@ -1321,7 +1350,10 @@ def register_hydraulic_tools(mcp) -> None:
         out["ratings"] = ratings
         out["warnings"] = list(out.get("warnings") or []) + [
             f"{e['item']}: peak {e['peak_bar']} bar exceeds its {e['rating_bar']} bar rating"
-            for e in ratings["exceeded"]]
+            for e in ratings["exceeded"]] + [
+            f"{e['item']}: water hammer can take its {e['peak_bar']} bar peak to "
+            f"{e['peak_with_surge_bar']} bar, above its {e['rating_bar']} bar rating"
+            for e in ratings["exceeded_with_surge"]]
         if path:
             out["series_path"] = path
         else:

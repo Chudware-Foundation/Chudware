@@ -238,11 +238,9 @@ ojson m_size_cylinder(const ojson& params) {
                                  num(get(params, "rod_mm"), 0.0), pressure_bar,
                                  num(get(params, "stroke_mm"), 0.0),
                                  num(get(params, "velocity_mm_s"), 50.0),
-                                 num(get(params, "efficiency"), 0.95));
+                                 num(get(params, "efficiency"), 0.95),
+                                 num(get(params, "buckling_length_mm"), 0.0));
     if (!result.value("ok", false)) return result;
-    // The tool wrapper adds warnings + a pump-sizing hint (setdefault order:
-    // warnings then hint, appended after the solver's own keys).
-    result["warnings"] = ojson::array();
     result["hint"] = "Pump must supply >= " +
                      fmt_f(result["flow_extend_lpm"].get<double>(), 2) + " L/min at " +
                      py_float(pressure_bar) +
@@ -254,7 +252,8 @@ ojson m_size_pump(const ojson& params) {
     ojson result = size_pump(num(get(params, "flow_lpm"), 0.0),
                              num(get(params, "pressure_bar"), 0.0),
                              num(get(params, "efficiency"), 0.85),
-                             num(get(params, "speed_rpm"), 1500.0));
+                             num(get(params, "speed_rpm"), 1500.0),
+                             num(get(params, "vol_efficiency"), 0.0));
     if (!result.value("ok", false)) return result;
     result["warnings"] = ojson::array();
     result["hint"] = "Select a pump with >= " +
@@ -622,7 +621,9 @@ bool call(const std::string& method, const ojson& params, ojson& result) {
         result = size_accumulator(num(get(params, "pre_charge_bar"), 0.0),
                                   num(get(params, "max_pressure_bar"), 0.0),
                                   num(get(params, "min_pressure_bar"), 0.0),
-                                  num(get(params, "volume_stored_l"), 0.0));
+                                  num(get(params, "volume_stored_l"), 0.0),
+                                  num(get(params, "min_temp_c"), 20.0),
+                                  num(get(params, "max_temp_c"), 20.0));
         return true;
     }
     if (method == "hydraulic_valve_flow") {

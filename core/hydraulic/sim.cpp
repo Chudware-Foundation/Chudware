@@ -16,16 +16,27 @@
 //     Motor: Q = D·ω/ηv, T = D·Δp·ηm (efficiency losses switch sides with the
 //     sign of Δp/ω). Cylinders/rotary actuators: mass/inertia, constant load,
 //     Coulomb + viscous friction, penalty end stops.
-//   * Relief: linear override above cracking pressure. Check: spring cracking
-//     pressure + opening band. Accumulator: polytropic gas p·V^n = const.
+//   * Relief: linear override above cracking pressure up to its rated flow, a
+//     fixed (fully open) orifice beyond it, optional first-order opening lag.
+//     Check: spring cracking pressure + opening band. Accumulator: polytropic
+//     gas p·V^n = const.
 //
-// Integration: adaptive implicit (backward) Euler — L-stable for the stiff
-// oil-spring / end-stop / orifice dynamics — with Newton iterations on a
-// finite-difference Jacobian and a local-error estimate h/2·|f(n+1) − f(n)|.
-// Steps land on every valve-ramp breakpoint. Energy bookkeeping integrates the
-// element powers at the accepted (n+1) state, so the balance
-//   pump = useful + heat + stored + boundary
-// holds to Newton tolerance.
+// Integration: ESDIRK4(3)6L[2]SA of Kennedy & Carpenter (Appl. Numer. Math. 44
+// (2003) 139-181; implicit half of ARK4(3)6L[2]SA) — six stages, fourth order,
+// L-stable, stiffly accurate, with an embedded third-order error estimate. A
+// first-order L-stable scheme (backward Euler) damps the oil-spring resonance
+// away and under-reports pressure spikes; this one keeps it. Newton iterations
+// use a finite-difference Jacobian, and steps land on every valve-ramp
+// breakpoint. Samples and peaks come from a cubic Hermite interpolant inside
+// each step, so a peak between two output samples is still reported.
+//
+// Energy: pump, useful, heat and boundary work are integrated with the stage
+// weights. Stored energy is evaluated from the STATE (½mv², gas and oil
+// compression), so energy_balance_error_pct measures the integration error.
+//
+// Lines are lumped, so wave travel (water hammer) and friction along a hose are
+// outside the model. Both are bounded after the run from the flow history of
+// each hose (see LineTrack).
 #define _USE_MATH_DEFINES  // MSVC needs this before <cmath> for M_PI
 #include "hydraulic/sim.h"
 
@@ -43,6 +54,7 @@
 #include <utility>
 #include <vector>
 
+#include "hydraulic/handoff.h"
 #include "hydraulic/schema.h"
 
 namespace chudware::hydraulic {
@@ -55,13 +67,36 @@ constexpr double kBar = 1e5;
 constexpr double kPatm = 101325.0;
 constexpr double kLpm = 1.0 / 60000.0;  // 1 L/min in m³/s
 constexpr double kAirPoly = 1.4;        // entrained-air polytropic exponent
+// Oil cannot carry tension: even "air-free" oil keeps this much gas, so it cavitates.
+// It changes the bulk modulus by 1 % at 0 bar(g) and nothing measurable above 5 bar.
+constexpr double kMinAir = 1e-6;
+constexpr double kCavPa = 1000.0;       // Pa(abs) where a cavity starts to open
+constexpr double kCavWidth = 50.0;      // Pa per e-fold of cavity volume
+constexpr double kCav0 = 1e-5;          // 1/Pa, cavity compliance at kCavPa
 constexpr double kReCrit = 100.0;       // orifice laminar/turbulent transition
 constexpr double kCdDefault = 0.7;
-constexpr double kOmegaSmooth = 0.5;    // rad/s — Coulomb/efficiency switching
+constexpr double kOmegaSmooth = 0.05;   // rad/s — Coulomb/efficiency switching
 constexpr double kVelSmooth = 1e-4;     // m/s
 constexpr double kDpSmooth = 1.0 * kBar;
 constexpr double kRunawayPa = 5000.0 * kBar;
-constexpr double kRtol = 1e-3;
+constexpr double kRtol = 1e-5;
+
+// ESDIRK4(3)6L[2]SA tableau (lower triangle; diagonal = kGamma, first stage explicit).
+constexpr int kStages = 6;
+constexpr double kGamma = 0.25;
+constexpr double kC[kStages] = {0.0, 0.5, 83.0 / 250.0, 31.0 / 50.0, 17.0 / 20.0, 1.0};
+constexpr double kA[kStages][kStages] = {
+    {0, 0, 0, 0, 0, 0},
+    {0.25, 0.25, 0, 0, 0, 0},
+    {8611.0 / 62500.0, -1743.0 / 31250.0, 0.25, 0, 0, 0},
+    {5012029.0 / 34652500.0, -654441.0 / 2922500.0,
+     174375.0 / 388108.0, 0.25, 0, 0},
+    {15267082809.0 / 155376265600.0, -71443401.0 / 120774400.0, 730878875.0 / 902184768.0,
+     2285395.0 / 8070912.0, 0.25, 0},
+    {82889.0 / 524892.0, 0, 15625.0 / 83664.0, 69875.0 / 102672.0, -2260.0 / 8211.0, 0.25}};
+constexpr double kBhat[kStages] = {4586570599.0 / 29645900160.0, 0, 178811875.0 / 945068544.0,
+                                   814220225.0 / 1159782912.0, -3700637.0 / 11593932.0,
+                                   61727.0 / 225920.0};
 constexpr long kMaxSteps = 2000000;
 constexpr size_t kMaxSamples = 200001;
 constexpr int kAbsent = -2;  // unconnected port: reads as the implicit 0 bar(g) tank
@@ -251,7 +286,10 @@ struct Comp {
     // check
     double crack = 0.0, band = 0.0;
     // relief
-    double p_set = 0.0, gain = 0.0, smooth_w = 0.0, q_rated = 0.0;
+    double p_set = 0.0, gain = 0.0, smooth_w = 0.0, q_rated = 0.0, cda_full = 0.0;
+    // opening lag of a relief poppet / pump compensator (0 = follows pressure instantly)
+    double tau = 0.0;
+    int sx = -1;  // lag state: relief opening area (fraction of full) or pump stroke fraction
     // flow control
     bool fc_comp = false, reverse_free = false;
     double q_set = 0.0, dp_c = 0.0, cda_rev = 0.0;
@@ -262,7 +300,7 @@ struct Comp {
 };
 
 struct Rates {
-    double pump = 0.0, shaft = 0.0, heat = 0.0, useful = 0.0, store = 0.0, boundary = 0.0;
+    double pump = 0.0, shaft = 0.0, heat = 0.0, useful = 0.0, boundary = 0.0;
 };
 
 using Obs = std::vector<std::array<double, kMaxSeries>>;
@@ -271,9 +309,10 @@ struct Model {
     Fluid fl;
     std::vector<Node> nodes;
     std::vector<Comp> comps;
-    int n = 0;
-    std::vector<double> atol, typ;
+    int n = 0, n_press = 0;  // states; the first n_press are node pressures
+    std::vector<double> atol, rtol, typ;  // error weights: atol + rtol·|y|
     std::vector<double> p, qn, vn;  // scratch
+    std::vector<std::array<double, kRoles>> pq;  // flow leaving each component port into its node
 
     double spool(const Comp& c, double t) const {
         double s = c.s0;
@@ -288,22 +327,95 @@ struct Model {
         return s;
     }
 
-    double beta_inv_eff(double pg) const {
-        // Below 1000 Pa(abs) continue smoothly towards zero so compliance keeps
-        // growing: a vapour/air cavity never yields an absolute pressure < 0.
-        double pa = pg + kPatm;
-        if (pa < 1000.0) pa = std::max(1000.0 * std::exp(pa / 1000.0 - 1.0), 1e-3);
+    // Error weight of state j. Near vacuum the oil's volume follows 1/p_abs (and the cavity
+    // grows e-fold per kCavWidth), so pressure is held to a fraction of the ABSOLUTE
+    // pressure there: a fixed tolerance loses track of how large a cavity is and hence of
+    // the pressure spike when it closes.
+    double weight(int j, double y) const {
+        const double w = atol[j] + rtol[j] * std::abs(y);
+        if (j >= n_press) return w;
+        const double pa = y + kPatm;
+        return pa < kCavPa ? 4e-4 * kCavWidth : std::min(w, 2e-4 * pa);
+    }
+
+    // Vapour/air cavity: below kCavPa (absolute) the compliance grows exponentially, so a
+    // cavity of any size opens and closes at a small positive absolute pressure.
+    static double cavity_compliance(double pg) {
+        return kCav0 * std::exp(std::min((kCavPa - kPatm - pg) / kCavWidth, 60.0));
+    }
+
+    double oil_compliance(double pg) const {
+        const double pa = std::max(pg + kPatm, 100.0);
         const double r = std::pow(kPatm / pa, 1.0 / kAirPoly);
         const double num = (1.0 - fl.air) / fl.beta + fl.air * r / (kAirPoly * pa);
         const double den = (1.0 - fl.air) + fl.air * r;
         return num / den;
     }
 
+    // Volume taken up per unit volume between two pressures, ∫ dp/β(p) in closed form.
+    double volume_strain(double pa, double pb) const {
+        const auto den = [&](double pg) {
+            return (1.0 - fl.air) +
+                   fl.air * std::pow(kPatm / std::max(pg + kPatm, 100.0), 1.0 / kAirPoly);
+        };
+        const double da = den(pa), db = den(pb);
+        return std::log(da / db) + (1.0 - fl.air) / fl.beta * (pb - pa) * 0.5 * (1.0 / da + 1.0 / db) +
+               kCavWidth * (cavity_compliance(pa) - cavity_compliance(pb));
+    }
+
+    double beta_inv_eff(double pg) const { return oil_compliance(pg) + cavity_compliance(pg); }
+
     // Gas pressure (gauge) for oil volume vl; an empty accumulator sits at
     // its pre-charge with the anti-extrusion poppet closed.
     double acc_pressure(const Comp& c, double vl) const {
         const double vg = std::max(c.v_gas0 - std::max(vl, 0.0), 1e-3 * c.v_gas0);
         return c.p0_abs * std::pow(c.v_gas0 / vg, c.poly_n) - kPatm;
+    }
+
+    // Energy stored in the accumulator gas relative to the empty (pre-charged) state,
+    // ∫ p_gauge dV over the oil volume vl.
+    double acc_energy(const Comp& c, double vl) const {
+        const double v1 = std::max(vl, 0.0), vg = std::max(c.v_gas0 - v1, 1e-3 * c.v_gas0);
+        const double k = c.p0_abs * std::pow(c.v_gas0, c.poly_n);
+        const double w = std::abs(c.poly_n - 1.0) < 1e-9
+                             ? k * std::log(c.v_gas0 / vg)
+                             : k / (c.poly_n - 1.0) *
+                                   (std::pow(vg, 1.0 - c.poly_n) - std::pow(c.v_gas0, 1.0 - c.poly_n));
+        return w - kPatm * (c.v_gas0 - vg);
+    }
+
+    // Elastic energy per unit volume taken up between two pressures: ∫ p/β(p) dp, by
+    // Simpson for the oil and in closed form for the cavity.
+    double strain_energy(double pa, double pb) const {
+        const int n2 = 8;
+        const double h = (pb - pa) / n2;
+        double s = pa * oil_compliance(pa) + pb * oil_compliance(pb);
+        for (int i = 1; i < n2; ++i) {
+            const double q = pa + i * h;
+            s += (i % 2 ? 4.0 : 2.0) * q * oil_compliance(q);
+        }
+        const auto cav = [](double q) { return -kCavWidth * cavity_compliance(q) * (q + kCavWidth); };
+        return s * h / 3.0 + cav(pb) - cav(pa);
+    }
+
+    // Loss factor blended from its motoring value (s = +1) to its braking value (s = −1);
+    // a jump at standstill would stop Newton from converging.
+    static double quadrant(double motoring, double braking, double s) {
+        return 0.5 * (motoring + braking) + 0.5 * (motoring - braking) * s;
+    }
+
+    // Shaft torque of a motor or rotary actuator: D·Δp·ηm motoring, D·Δp/ηm when the load
+    // drives it (it then works as a pump and the losses add to the braking torque).
+    static double shaft_torque(const Comp& c, double dp, double w) {
+        const double sw = std::tanh(w / kOmegaSmooth), sp = std::tanh(dp / kDpSmooth);
+        const double loss = quadrant(1.0 - c.eta_m, 1.0 / c.eta_m - 1.0, sw * sp);
+        return c.d_rad * dp * (1.0 - loss * sp * sw);
+    }
+
+    double relief_opening(const Comp& c, double dp) const {  // fraction of full area, 0..1
+        if (dp <= 0.0) return 0.0;
+        const double q = c.gain * softplus(dp - c.p_set, c.smooth_w);
+        return std::min(q / (c.cda_full * std::sqrt(2.0 * dp / fl.rho)), 1.0);
     }
 
     void eval(double t, const double* y, double* dy, Rates* R, Obs* obs) {
@@ -315,25 +427,34 @@ struct Model {
             vn[i] = nd.v_static;
         }
         auto pr = [&](int idx) { return idx >= 0 ? p[idx] : 0.0; };
-        auto flow = [&](int from, int to, double q) {
-            if (from >= 0) qn[from] -= q;
-            if (to >= 0) qn[to] += q;
-        };
         Rates r;
         for (size_t ci = 0; ci < comps.size(); ++ci) {
             const Comp& c = comps[ci];
+            pq[ci].fill(0.0);
+            auto out = [&](int role, double q) {  // q leaves the component at this port
+                pq[ci][role] += q;
+                if (c.nd[role] >= 0) qn[c.nd[role]] += q;
+            };
+            auto flow = [&](int from, int to, double q) {
+                out(from, -q);
+                out(to, q);
+            };
             double* o = obs ? (*obs)[ci].data() : nullptr;
             switch (c.kind) {
                 case Kind::Pump: {
                     const double ps = pr(c.nd[RT]);
                     const double pp = pr(c.nd[RP]);
                     const double dp = pp - ps;
-                    const double disp =
+                    double disp =
                         c.comp_p >= 0.0 ? smoothstep((c.comp_p + c.comp_band - pp) / c.comp_band)
                                         : 1.0;
+                    if (c.sx >= 0) {
+                        if (dy) dy[c.sx] = (disp - y[c.sx]) / c.tau;
+                        disp = y[c.sx];
+                    }
                     const double leak = (1.0 - c.eta_v) * std::tanh(std::max(dp, 0.0) / kDpSmooth);
                     const double q = c.q_th * disp * (1.0 - leak);
-                    flow(c.nd[RT], c.nd[RP], q);
+                    flow(RT, RP, q);
                     const double hyd = dp * q;
                     const double shaft = dp >= 0.0 ? dp * c.q_th * disp / c.eta_m
                                                    : dp * c.q_th * disp * c.eta_m;
@@ -353,15 +474,13 @@ struct Model {
                     const double pa = pr(c.nd[RA]);
                     const double pb = pr(c.nd[RB]);
                     const double fhyd = pa * c.area_a - pb * c.area_b;
-                    if (c.nd[RA] >= 0) {
+                    if (c.nd[RA] >= 0)
                         vn[c.nd[RA]] += std::max(c.dead_a + c.area_a * x, 0.5 * c.dead_a);
-                        qn[c.nd[RA]] -= c.area_a * v;
-                    }
-                    if (c.nd[RB] >= 0) {
+                    if (c.nd[RB] >= 0)
                         vn[c.nd[RB]] +=
                             std::max(c.dead_b + c.area_b * (c.stroke - x), 0.5 * c.dead_b);
-                        qn[c.nd[RB]] += c.area_b * v;
-                    }
+                    out(RA, -c.area_a * v);
+                    out(RB, c.area_b * v);
                     double fstop = 0.0;
                     if (x < 0.0) fstop += std::max(c.k_stop * (-x) - c.c_stop * v, 0.0);
                     if (x > c.stroke)
@@ -372,7 +491,6 @@ struct Model {
                         dy[c.si] = v;
                         dy[c.si + 1] = acc;
                     }
-                    r.store += c.mass * v * acc;
                     r.useful += c.f_load * v;
                     r.heat += ffric * v - fstop * v;
                     if (o) {
@@ -392,12 +510,10 @@ struct Model {
                     const double pb = pr(c.nd[RB]);
                     const double dp = pa - pb;
                     vn[c.nd[RA]] += std::max(c.dead_a + c.d_rad * th, 0.5 * c.dead_a);
-                    qn[c.nd[RA]] -= c.d_rad * w;
+                    out(RA, -c.d_rad * w);
                     vn[c.nd[RB]] += std::max(c.dead_b + c.d_rad * (c.stroke - th), 0.5 * c.dead_b);
-                    qn[c.nd[RB]] += c.d_rad * w;
-                    const double tm = c.d_rad * dp -
-                                      (1.0 - c.eta_m) * c.d_rad * std::abs(dp) *
-                                          std::tanh(w / kOmegaSmooth);
+                    out(RB, c.d_rad * w);
+                    const double tm = shaft_torque(c, dp, w);
                     double tstop = 0.0;
                     if (th < 0.0) tstop += std::max(c.k_stop * (-th) - c.c_stop * w, 0.0);
                     if (th > c.stroke)
@@ -409,7 +525,6 @@ struct Model {
                         dy[c.si + 1] = acc;
                     }
                     r.heat += (c.d_rad * dp - tm) * w + tfric * w - tstop * w;
-                    r.store += c.mass * w * acc;
                     r.useful += c.f_load * w;
                     if (o) {
                         o[0] = th * 180.0 / M_PI;
@@ -424,17 +539,16 @@ struct Model {
                 case Kind::Motor: {
                     const double w = y[c.si];
                     const double dp = pr(c.nd[RA]) - pr(c.nd[RB]);
-                    const double q = c.d_rad * w + (1.0 / c.eta_v - 1.0) * c.d_rad * std::abs(w) *
-                                                       std::tanh(dp / kDpSmooth);
-                    flow(c.nd[RA], c.nd[RB], q);
-                    const double tm = c.d_rad * dp -
-                                      (1.0 - c.eta_m) * c.d_rad * std::abs(dp) *
-                                          std::tanh(w / kOmegaSmooth);
+                    // leakage follows Δp: Q = D·ω/ηv motoring, D·ω·ηv when the load drives it
+                    const double sw = std::tanh(w / kOmegaSmooth), sp = std::tanh(dp / kDpSmooth);
+                    const double leak = quadrant(1.0 / c.eta_v - 1.0, 1.0 - c.eta_v, sw * sp);
+                    const double q = c.d_rad * w * (1.0 + leak * sp * sw);
+                    flow(RA, RB, q);
+                    const double tm = shaft_torque(c, dp, w);
                     const double tfric = c.f_fric * std::tanh(w / kOmegaSmooth) + c.c_visc * w;
                     const double acc = (tm - c.f_load - tfric) / c.mass;
                     if (dy) dy[c.si] = acc;
                     r.heat += dp * q - tm * w + tfric * w;
-                    r.store += c.mass * w * acc;
                     r.useful += c.f_load * w;
                     if (o) {
                         o[0] = w * 60.0 / (2.0 * M_PI);
@@ -453,10 +567,9 @@ struct Model {
                     double q_p = 0.0, q_t = 0.0;
                     auto path = [&](int ra, int rb, double f) {
                         if (f <= 0.0) return;
-                        const int a = c.nd[ra], b = c.nd[rb];
-                        const double dp = pr(a) - pr(b);
+                        const double dp = pr(c.nd[ra]) - pr(c.nd[rb]);
                         const double q = orifice_q(dp, f * c.cda, fl);
-                        flow(a, b, q);
+                        flow(ra, rb, q);
                         r.heat += dp * q;
                         if (ra == RP) q_p += q;
                         if (rb == RT) q_t += q;
@@ -504,8 +617,13 @@ struct Model {
                 case Kind::Relief: {
                     const double pin = pr(c.nd[RP]);
                     const double dp = pin - pr(c.nd[RT]);
-                    const double q = c.gain * softplus(dp - c.p_set, c.smooth_w);
-                    flow(c.nd[RP], c.nd[RT], q);
+                    double open = relief_opening(c, dp);
+                    if (c.sx >= 0) {
+                        if (dy) dy[c.sx] = (open - y[c.sx]) / c.tau;
+                        open = std::clamp(y[c.sx], 0.0, 1.0);
+                    }
+                    const double q = dp > 0.0 ? open * c.cda_full * std::sqrt(2.0 * dp / fl.rho) : 0.0;
+                    flow(RP, RT, q);
                     r.heat += dp * q;
                     if (o) {
                         o[0] = q / kLpm;
@@ -522,12 +640,14 @@ struct Model {
                         const double f = smoothstep((dp - c.crack) / c.band);
                         q = orifice_q(dp, f * c.cda, fl);
                     } else if (c.kind == Kind::FlowCtl && c.fc_comp) {
-                        q = (dp < 0.0 && c.reverse_free) ? orifice_q(dp, c.cda_rev, fl)
-                                                         : c.q_set * std::tanh(dp / c.dp_c);
+                        q = c.q_set * std::tanh(dp / c.dp_c);
+                        // bypass check valve, opening over the first 0.2 bar of reverse Δp
+                        if (c.reverse_free)
+                            q += orifice_q(dp, smoothstep(-dp / (0.2 * kBar)) * c.cda_rev, fl);
                     } else {
                         q = orifice_q(dp, c.cda, fl);
                     }
-                    flow(c.nd[RP], c.nd[RT], q);
+                    flow(RP, RT, q);
                     r.heat += dp * q;
                     if (o) {
                         o[0] = q / kLpm;
@@ -542,10 +662,9 @@ struct Model {
                     // Outflow closes with the poppet over the last v_eps of oil.
                     const double qo = orifice_q(pn - pacc, c.cda, fl);
                     const double q = qo < 0.0 ? qo * smoothstep(vl / c.v_eps) : qo;
-                    qn[c.nd[RP]] -= q;
+                    out(RP, -q);
                     if (dy) dy[c.si] = q;
                     r.heat += (pn - pacc) * q;
-                    r.store += pacc * q;
                     if (o) {
                         o[0] = pacc / kBar;
                         o[1] = (c.v_gas0 - std::max(vl, 0.0)) * 1e3;
@@ -562,9 +681,7 @@ struct Model {
                 r.boundary += nd.p_fixed * qn[i];
                 continue;
             }
-            const double cap = vn[i] * beta_inv_eff(p[i]) + nd.c_wall;
-            if (dy) dy[nd.si] = qn[i] / cap;
-            r.store += p[i] * qn[i];
+            if (dy) dy[nd.si] = qn[i] / (vn[i] * beta_inv_eff(p[i]) + nd.c_wall);
         }
         if (obs) {
             for (size_t ci = 0; ci < comps.size(); ++ci) {
@@ -685,7 +802,19 @@ double setting(const ojson& params, const char* key, double def) {
     return v.get<double>();
 }
 
+// One hose as a line: which component ports sit on each side of it, so the flow
+// through every end follows from continuity.
+struct Line {
+    std::string id;
+    int node = -1;
+    double id_m = 0.0, len_m = 0.0, area = 0.0, wall_inv = 0.0;  // wall_inv = 1/β_wall
+    std::vector<std::vector<int>> side;  // per connection: endpoint indices beyond that end
+    std::vector<char> tank_side;         // the side holds a reservoir (flow = −Σ of the others)
+    bool parallel = false;               // another hose joins the same ports: split unknown
+};
+
 struct Built {
+    std::vector<Line> lines;
     Model m;
     std::vector<double> y0;
     std::vector<double> breakpoints;
@@ -712,6 +841,7 @@ Built build(const ojson& params, const Settings& st) {
         fp.positive(m.fl.nu, "fluid.viscosity_cst");
         if (!(m.fl.air >= 0.0 && m.fl.air < 0.2))
             fp.invalid.push_back("fluid.air_fraction must be in [0, 0.2)");
+        m.fl.air = std::max(m.fl.air, kMinAir);
         if (!fp.invalid.empty()) {
             refuse("invalid_settings", fp.invalid.front(),
                    ojson::object({{"errors", fp.invalid}}));
@@ -749,6 +879,8 @@ Built build(const ojson& params, const Settings& st) {
     std::vector<int> hose_first_ep;
     std::vector<std::string> hose_ids;
     std::vector<std::pair<double, double>> hose_vol;  // (V m³, C_wall)
+    std::vector<std::vector<int>> hose_eps;
+    std::string assumed_lines;
     std::vector<int> ep_order;
     for (size_t hi = 0; hi < hoses.size(); ++hi) {
         const ojson& h = hoses[hi];
@@ -764,6 +896,16 @@ Built build(const ojson& params, const Settings& st) {
             ps.positive(*bw, hown + ".wall_bulk_modulus_bar");
             if (*bw > 0.0) cw = vol / (*bw * kBar);
         }
+        if (!ps.has(h, "id_mm") || !ps.has(h, "length_mm"))
+            assumed_lines += (assumed_lines.empty() ? "" : ", ") + hown;
+        Line ln;
+        ln.id = hown;
+        ln.id_m = id_mm * 1e-3;
+        ln.len_m = std::max(len_mm, 0.0) * 1e-3;
+        ln.area = M_PI / 4.0 * ln.id_m * ln.id_m;
+        ln.wall_inv = vol > 0.0 ? cw / vol : 0.0;
+        B.lines.push_back(ln);
+        hose_eps.emplace_back();
         int first = -1;
         for (const auto& conn : h["connections"]) {
             const std::string cid = conn["component_id"].get<std::string>();
@@ -798,6 +940,7 @@ Built build(const ojson& params, const Settings& st) {
             const int ep = ci * kRoles + role;
             if (!used[ep]) ep_order.push_back(ep);
             used[ep] = 1;
+            hose_eps.back().push_back(ep);
             if (first < 0) {
                 first = ep;
             } else {
@@ -828,6 +971,34 @@ Built build(const ojson& params, const Settings& st) {
     std::map<std::string, int> hose_node;
     for (size_t hi = 0; hi < hose_first_ep.size(); ++hi)
         hose_node[hose_ids[hi]] = root_node.at(find(hose_first_ep[hi]));
+    for (size_t hi = 0; hi < hose_eps.size(); ++hi) {
+        Line& ln = B.lines[hi];
+        ln.node = hose_node.at(ln.id);
+        for (size_t j = 0; j < hose_eps[hi].size(); ++j) {
+            // everything reachable from this end without passing through the hose itself
+            std::set<int> seen{hose_eps[hi][j]};
+            for (bool grew = true; grew;) {
+                grew = false;
+                for (size_t k = 0; k < hose_eps.size(); ++k) {
+                    if (k == hi) continue;
+                    if (std::none_of(hose_eps[k].begin(), hose_eps[k].end(),
+                                     [&](int e) { return seen.count(e) > 0; }))
+                        continue;
+                    for (const int e : hose_eps[k]) grew = seen.insert(e).second || grew;
+                }
+            }
+            bool tank = false;
+            for (const int e : seen) tank = tank || m.comps[e / kRoles].kind == Kind::Reservoir;
+            for (size_t i = 0; i < hose_eps[hi].size(); ++i)
+                if (i != j && seen.count(hose_eps[hi][i])) ln.parallel = true;
+            ln.side.emplace_back(seen.begin(), seen.end());
+            ln.tank_side.push_back(tank);
+        }
+    }
+    if (!assumed_lines.empty())
+        ps.warnings.push_back("no id_mm / length_mm on " + assumed_lines +
+                              ": assumed 12.7 mm bore, 1000 mm long. Trapped oil volume sets "
+                              "the pressure spikes and the natural frequency");
     for (const int ep : ep_order) {
         const int ni = root_node.at(find(ep));
         Comp& c = m.comps[ep / kRoles];
@@ -865,6 +1036,8 @@ Built build(const ojson& params, const Settings& st) {
             c.comp_band = ps.opt(prm, "compensator_band_bar", c.id,
                                  std::max(2.0, 0.03 * *cp)) * kBar;
             ps.positive(c.comp_band, c.id + ".compensator_band_bar");
+            c.tau = ps.opt(prm, "compensator_response_ms", c.id, 0.0) * 1e-3 / 3.0;
+            ps.nonneg(c.tau, c.id + ".compensator_response_ms");
         }
         c.max_p = ps.opt(prm, "max_pressure_bar", c.id, 0.0) * kBar;
         c.series = {"flow_lpm", "pressure_bar", "power_kw", "shaft_power_kw"};
@@ -887,6 +1060,11 @@ Built build(const ojson& params, const Settings& st) {
                 ps.nonneg(rod, id + ".rod_mm");
                 if (std::isfinite(bore) && rod >= bore)
                     ps.invalid.push_back(id + ".rod_mm must be < bore_mm");
+                if (std::isfinite(bore) && !ps.has(prm, "rod_mm") &&
+                    prm.value("actuator_type", std::string()) != "single_acting")
+                    ps.warnings.push_back(id + ": no rod_mm; the rod side is computed with the "
+                                          "full bore area, which overstates its pull force and "
+                                          "misses the pressure intensification of a real rod");
                 c.single_acting = prm.value("actuator_type", std::string()) == "single_acting";
                 c.area_a = M_PI / 4.0 * std::pow(bore * 1e-3, 2);
                 c.area_b = M_PI / 4.0 * (std::pow(bore * 1e-3, 2) - std::pow(rod * 1e-3, 2));
@@ -964,6 +1142,7 @@ Built build(const ojson& params, const Settings& st) {
                 c.cda = ps.capacity(prm, id, m.fl, def_flow, 5.0);
                 c.response_s = ps.opt(prm, "response_ms", id, 30.0) * 1e-3;
                 ps.nonneg(c.response_s, id + ".response_ms");
+                c.response_s = std::max(c.response_s, 1e-4);  // 0 = a 0.1 ms ramp, not a jump
                 c.s0 = c.positions == 3 ? 0.0 : -1.0;
                 if (prm.contains("initial_position") && !prm["initial_position"].is_null()) {
                     auto s = parse_position(prm["initial_position"]);
@@ -995,11 +1174,21 @@ Built build(const ojson& params, const Settings& st) {
                 if (auto q = ps.num(prm, "rated_flow_lpm", id)) {
                     ps.positive(*q, id + ".rated_flow_lpm");
                     qr = *q * kLpm;
+                } else {
+                    ps.warnings.push_back(id + ": no rated_flow_lpm; assumed the valve passes the "
+                                          "full pump flow (" + pyutil::fmt_f(qr / kLpm, 1) +
+                                          " L/min) at set_pressure_bar + override_bar. A smaller "
+                                          "valve lets the pressure rise higher");
                 }
                 c.p_set = set * kBar;
                 c.q_rated = qr;
                 c.gain = (ovr > 0.0) ? qr / (ovr * kBar) : 0.0;
                 c.smooth_w = std::max(0.02 * ovr * kBar, 100.0);
+                // The poppet is taken as fully open at its rated flow: beyond that the
+                // valve is a fixed orifice, not a longer straight override line.
+                c.cda_full = qr / std::sqrt(2.0 * (set + ovr) * kBar / m.fl.rho);
+                c.tau = ps.opt(prm, "response_ms", id, 0.0) * 1e-3 / 3.0;
+                ps.nonneg(c.tau, id + ".response_ms");
                 c.series = {"flow_lpm", "pressure_bar"};
                 B.has_relief = true;
                 break;
@@ -1308,39 +1497,39 @@ Built build(const ojson& params, const Settings& st) {
 
     // ── state layout and initial state ───────────────────────────────────
     int n = 0;
-    for (auto& nd : m.nodes) {
-        if (nd.boundary) continue;
-        nd.si = n++;
-        m.atol.push_back(0.02 * kBar);
-        m.typ.push_back(1.0 * kBar);
-    }
+    auto state = [&](double atol, double rtol, double typ) {
+        m.atol.push_back(atol);
+        m.rtol.push_back(rtol);
+        m.typ.push_back(typ);
+        return n++;
+    };
+    for (auto& nd : m.nodes)
+        if (!nd.boundary) nd.si = state(100.0, kRtol, 1.0 * kBar);
+    m.n_press = n;
     for (auto& c : m.comps) {
         switch (c.kind) {
             case Kind::Cylinder:
-                c.si = n;
-                n += 2;
-                m.atol.insert(m.atol.end(), {1e-6, 1e-5});
-                m.typ.insert(m.typ.end(), {1e-2, 1e-2});
+                // position carries no relative tolerance: against an end stop or trapped
+                // oil a fixed distance is a fixed force, however long the stroke
+                c.si = state(2e-7, 0.0, 1e-2);
+                state(1e-6, kRtol, 1e-2);
                 c.k_stop = 1e10;
                 c.c_stop = 1.4 * std::sqrt(c.k_stop * c.mass);
                 break;
             case Kind::Rotary:
-                c.si = n;
-                n += 2;
-                m.atol.insert(m.atol.end(), {1e-5, 1e-3});
-                m.typ.insert(m.typ.end(), {1e-1, 1.0});
+                c.si = state(1e-6, 0.0, 1e-1);
+                state(1e-4, kRtol, 1.0);
                 c.k_stop = 1e7;
                 c.c_stop = 1.4 * std::sqrt(c.k_stop * c.mass);
                 break;
-            case Kind::Motor:
-                c.si = n++;
-                m.atol.push_back(1e-3);
-                m.typ.push_back(10.0);
-                break;
+            case Kind::Motor: c.si = state(1e-4, kRtol, 10.0); break;
             case Kind::Accumulator:
-                c.si = n++;
-                m.atol.push_back(1e-8 + 1e-6 * c.v_gas0);
-                m.typ.push_back(std::max(1e-2 * c.v_gas0, 1e-7));
+                c.si = state(1e-9 + 1e-7 * c.v_gas0, kRtol, std::max(1e-2 * c.v_gas0, 1e-7));
+                break;
+            case Kind::Relief:
+            case Kind::Pump:
+                if (c.tau > 0.0 && (c.kind == Kind::Relief || c.comp_p >= 0.0))
+                    c.sx = state(1e-4, 0.0, 1.0);
                 break;
             default: break;
         }
@@ -1349,6 +1538,7 @@ Built build(const ojson& params, const Settings& st) {
     m.p.assign(m.nodes.size(), 0.0);
     m.qn.assign(m.nodes.size(), 0.0);
     m.vn.assign(m.nodes.size(), 0.0);
+    m.pq.assign(nc, {});
 
     B.y0.assign(n, 0.0);
     for (auto& [ci, pacc] : acc_init) {
@@ -1373,6 +1563,17 @@ Built build(const ojson& params, const Settings& st) {
                 break;
             case Kind::Motor: B.y0[c.si] = c.v0; break;
             case Kind::Accumulator: B.y0[c.si] = c.vl0; break;
+            case Kind::Pump:
+                if (c.sx >= 0) B.y0[c.sx] = 1.0;  // full stroke until the pressure asks for less
+                break;
+            case Kind::Relief:
+                if (c.sx >= 0) {
+                    auto p0 = [&](int i) {
+                        return i < 0 ? 0.0 : m.nodes[i].boundary ? m.nodes[i].p_fixed : m.nodes[i].p_init;
+                    };
+                    B.y0[c.sx] = m.relief_opening(c, p0(c.nd[RP]) - p0(c.nd[RT]));
+                }
+                break;
             default: break;
         }
     }
@@ -1426,8 +1627,43 @@ void lu_solve(const std::vector<double>& a, const std::vector<int>& piv, int n, 
 }
 
 struct CylTrack {
-    bool moved = false, end_reached = false;
-    double t_start = 0.0, t_end = -1.0, vmax = 0.0;
+    bool moved = false, end_reached = false, hit = false;
+    double t_start = 0.0, t_end = -1.0, vmax = 0.0, v_hit = 0.0, v_prev = 0.0;
+};
+
+struct NodeTrack {
+    double pmax = -1e300, pmin = 1e300, t_max = 0.0;
+};
+
+// Flow history of one hose, for the two effects a lumped node cannot show.
+// Surge: a flow change Δv within one wave round trip 2L/a raises the pressure by
+// ρ·a·Δv (Joukowsky 1898); a slower change gives the Michaud value 2ρL·dv/dt. Both
+// are ρ·a·max|v(t) − v(s)| over s in [t − 2L/a, t], which is what is kept here.
+struct LineTrack {
+    struct End {
+        std::vector<std::pair<double, double>> hist;  // (t, v) inside the window
+        size_t head = 0;
+        double dv = 0.0, vmax = 0.0;
+        void add(double t, double v, double window) {
+            hist.push_back({t, v});
+            while (head + 1 < hist.size() && hist[head + 1].first <= t - window) ++head;
+            for (size_t i = head; i < hist.size(); ++i) {
+                double vi = hist[i].second;
+                if (hist[i].first < t - window && i + 1 < hist.size()) {
+                    const auto& n = hist[i + 1];
+                    vi += (n.second - vi) * (t - window - hist[i].first) / (n.first - hist[i].first);
+                }
+                dv = std::max(dv, std::abs(v - vi));
+            }
+            vmax = std::max(vmax, std::abs(v));
+            if (head > 4096) {
+                hist.erase(hist.begin(), hist.begin() + static_cast<long>(head));
+                head = 0;
+            }
+        }
+    };
+    std::vector<End> ends;
+    double window = 0.0, wave = 0.0;
 };
 
 ojson round_series(const std::vector<double>& v, int nd) {
@@ -1480,85 +1716,226 @@ ojson run(const ojson& params) {
             for (size_t s = 0; s < comp_out[ci].size(); ++s) comp_out[ci][s].push_back(obs[ci][s]);
     };
 
-    std::vector<double> y = B.y0, y1(N), f0(N), f1(N), fb(N), res(N), yp(N), J(N * N), M(N * N);
+    std::vector<double> y = B.y0, y1(N), f1(N), fb(N), res(N), yp(N), J(N * N), M(N * N), base(N);
+    std::array<std::vector<double>, kStages> K;
+    for (auto& k : K) k.assign(N, 0.0);
+    std::array<Rates, kStages> SR;
+    std::array<Obs, kStages> SO;
+    std::array<std::vector<double>, kStages> SQ;  // net node inflow at each stage
+    for (auto& o : SO) o.resize(nc);
     std::vector<int> piv(N);
-    m.eval(0.0, y.data(), f0.data(), nullptr, nullptr);
-    size_t next_out = 0;
+    m.eval(0.0, y.data(), K[0].data(), nullptr, nullptr);
     sample(0.0, y.data());
-    next_out = 1;
+    size_t next_out = 1;
 
-    auto jacobian = [&](double t1, const std::vector<double>& yy, double h) {
-        m.eval(t1, yy.data(), fb.data(), nullptr, nullptr);
+    auto jacobian = [&](double tj, const std::vector<double>& yy, double hg) {
+        m.eval(tj, yy.data(), fb.data(), nullptr, nullptr);
         yp = yy;
         for (int j = 0; j < N; ++j) {
             const double d = 1e-7 * std::max(std::abs(yy[j]), m.typ[j]);
             yp[j] = yy[j] + d;
-            m.eval(t1, yp.data(), f1.data(), nullptr, nullptr);
+            m.eval(tj, yp.data(), f1.data(), nullptr, nullptr);
             yp[j] = yy[j];
             for (int i = 0; i < N; ++i) J[i * N + j] = (f1[i] - fb[i]) / d;
         }
         for (int i = 0; i < N; ++i)
-            for (int j = 0; j < N; ++j) M[i * N + j] = (i == j ? 1.0 : 0.0) - h * J[i * N + j];
+            for (int j = 0; j < N; ++j) M[i * N + j] = (i == j ? 1.0 : 0.0) - hg * J[i * N + j];
         return lu_factor(M, piv, N);
     };
     auto wnorm = [&](const std::vector<double>& d, const std::vector<double>& ref) {
         double mx = 0.0;
-        for (int j = 0; j < N; ++j) {
-            const double w = m.atol[j] + kRtol * std::abs(ref[j]);
-            mx = std::max(mx, std::abs(d[j]) / w);
-        }
+        for (int j = 0; j < N; ++j)
+            mx = std::max(mx, std::abs(d[j]) / m.weight(j, ref[j]));
         return mx;
     };
-    auto newton = [&](double t1, double h) {
-        y1 = y;
-        if (N == 0) return true;
-        if (!jacobian(t1, y1, h)) return false;
+    // Solve y1 = base + hγ·f(ts, y1) by simplified Newton, refreshing the Jacobian once
+    // when it converges slowly; K[stage] becomes the slope the solution implies.
+    auto solve_stage = [&](int stage, double ts, double hg) {
+        for (int i = 0; i < N; ++i) y1[i] = base[i] + hg * K[stage - 1][i];
         bool refreshed = false;
-        for (int it = 0; it < 12; ++it) {
-            m.eval(t1, y1.data(), f1.data(), nullptr, nullptr);
-            for (int i = 0; i < N; ++i) res[i] = -(y1[i] - y[i] - h * f1[i]);
+        double prev = 0.0;
+        for (int it = 0, since = 0; it < 14; ++it, ++since) {
+            m.eval(ts, y1.data(), f1.data(), nullptr, nullptr);
+            for (int i = 0; i < N; ++i) res[i] = base[i] + hg * f1[i] - y1[i];
             lu_solve(M, piv, N, res.data());
             for (int i = 0; i < N; ++i) y1[i] += res[i];
             const double nrm = wnorm(res, y1);
             if (!std::isfinite(nrm)) return false;
-            if (nrm < 1e-3) return true;
-            if (it == 4 && !refreshed) {
-                refreshed = true;
-                if (!jacobian(t1, y1, h)) return false;
+            const double rate = since > 0 ? nrm / prev : 1.0;
+            if (nrm < 1e-3 || (rate < 1.0 && rate / (1.0 - rate) * nrm < 1e-2)) {
+                for (int i = 0; i < N; ++i) K[stage][i] = (y1[i] - base[i]) / hg;
+                return true;
             }
+            if (since >= 2 && rate > 0.3) {
+                if (refreshed) {
+                    if (rate > 0.9) return false;
+                } else {
+                    refreshed = true;
+                    since = -1;
+                    if (!jacobian(ts, y1, hg)) return false;
+                }
+            }
+            prev = nrm;
         }
         return false;
     };
 
     // summary trackers
     Rates acc_r;
-    double peak_p = -1e300, min_p = 1e300, relief_open = 0.0;
-    for (size_t i = 0; i < nn; ++i) {
-        peak_p = std::max(peak_p, m.p[i]);
-        min_p = std::min(min_p, m.p[i]);
-    }
+    double relief_open = 0.0, store_state = 0.0;
+    std::vector<NodeTrack> nt(nn);
     std::vector<CylTrack> cyl(nc);
     std::vector<double> pump_p_int(nc, 0.0), pump_e(nc, 0.0), pump_pmax(nc, 0.0);
     std::vector<double> motor_wmax(nc, 0.0), motor_pmax(nc, 0.0);
+    std::vector<double> crack_rate(nc, 0.0);   // fastest dp/dt as a lag-free relief/compensator acts
+    std::vector<char> acted(nc, 0);
+    std::vector<LineTrack> lt(B.lines.size());
+    for (size_t i = 0; i < lt.size(); ++i) {
+        const Line& ln = B.lines[i];
+        // wave speed with air-free oil: entrained air only slows and softens the wave
+        lt[i].wave = 1.0 / std::sqrt(m.fl.rho * (1.0 / m.fl.beta + ln.wall_inv));
+        lt[i].window = 2.0 * ln.len_m / lt[i].wave;
+        lt[i].ends.resize(ln.side.size());
+    }
     const double tol_end_frac = 0.002;
 
-    double t = 0.0, h = std::min(1e-5, st.max_step);
+    std::vector<double> pseg(nn), vseg(nn);   // node state at the previous track point
+    auto remember = [&] {
+        for (size_t i = 0; i < nn; ++i) {
+            pseg[i] = m.p[i];
+            vseg[i] = m.vn[i];
+        }
+    };
+    // Extremes, motion events, line flows and the oil's elastic energy at one point.
+    auto track = [&](double tt, const double* yy) {
+        for (auto& o : obs) o.fill(0.0);
+        m.eval(tt, yy, nullptr, nullptr, &obs);
+        for (size_t i = 0; i < nn; ++i) {
+            if (m.p[i] > nt[i].pmax) {
+                nt[i].pmax = m.p[i];
+                nt[i].t_max = tt;
+            }
+            nt[i].pmin = std::min(nt[i].pmin, m.p[i]);
+            if (!m.nodes[i].boundary && tt > 0.0)
+                store_state += 0.5 * (vseg[i] + m.vn[i]) * m.strain_energy(pseg[i], m.p[i]);
+        }
+        remember();
+        for (size_t ci = 0; ci < nc; ++ci) {
+            const Comp& c = m.comps[ci];
+            switch (c.kind) {
+                case Kind::Pump: pump_pmax[ci] = std::max(pump_pmax[ci], obs[ci][1] * kBar); break;
+                case Kind::Motor:
+                    motor_wmax[ci] = std::max(motor_wmax[ci], std::abs(yy[c.si]));
+                    motor_pmax[ci] = std::max(motor_pmax[ci], std::abs(obs[ci][3]) * kBar);
+                    break;
+                case Kind::Cylinder:
+                case Kind::Rotary: {
+                    CylTrack& ct = cyl[ci];
+                    const double x = yy[c.si], v = yy[c.si + 1];
+                    ct.vmax = std::max(ct.vmax, std::abs(v));
+                    if (((x <= 0.0 && v < 0.0) || (x >= c.stroke && v > 0.0)) && tt > 0.0)
+                        ct.v_hit = std::max({ct.v_hit, std::abs(v), std::abs(ct.v_prev)});
+                    ct.v_prev = v;
+                    const double tol = std::max(c.kind == Kind::Cylinder ? 5e-4 : 5e-3,
+                                                tol_end_frac * c.stroke);
+                    if (!ct.moved && std::abs(x - c.x0) > std::min(1e-4, 0.5 * tol)) {
+                        ct.moved = true;
+                        ct.t_start = tt;
+                    }
+                    if (ct.moved && !ct.end_reached) {
+                        const bool at_hi = x >= c.stroke - tol && std::abs(c.x0 - c.stroke) > tol;
+                        const bool at_lo = x <= tol && c.x0 > tol;
+                        if (at_hi || at_lo) {
+                            ct.end_reached = true;
+                            ct.t_end = tt;
+                        }
+                    }
+                    break;
+                }
+                default: break;
+            }
+        }
+        for (size_t i = 0; i < lt.size(); ++i) {
+            const Line& ln = B.lines[i];
+            double through = 0.0;
+            std::vector<double> q(ln.side.size(), 0.0);
+            for (size_t j = 0; j < q.size(); ++j) {
+                for (const int e : ln.side[j]) {
+                    const double qe = m.pq[e / kRoles][e % kRoles];
+                    q[j] += qe;
+                    through += std::max(qe, 0.0);
+                }
+            }
+            const long tanks = std::count(ln.tank_side.begin(), ln.tank_side.end(), 1);
+            for (size_t j = 0; j < q.size(); ++j) {
+                double qj = q[j];
+                if (ln.parallel) {
+                    qj = through;  // upper bound: this branch carries everything
+                } else if (ln.tank_side[j]) {
+                    if (tanks > 1) continue;
+                    qj = 0.0;
+                    for (size_t k = 0; k < q.size(); ++k)
+                        if (k != j) qj -= q[k];
+                }
+                lt[i].ends[j].add(tt, qj / ln.area, lt[i].window);
+            }
+        }
+    };
+    auto mech_energy = [&](const std::vector<double>& yy) {
+        double e = 0.0;
+        for (const auto& c : m.comps) {
+            if (c.kind == Kind::Cylinder || c.kind == Kind::Rotary)
+                e += 0.5 * c.mass * yy[c.si + 1] * yy[c.si + 1];
+            else if (c.kind == Kind::Motor)
+                e += 0.5 * c.mass * yy[c.si] * yy[c.si];
+            else if (c.kind == Kind::Accumulator)
+                e += m.acc_energy(c, yy[c.si]);
+        }
+        for (const auto& nd : m.nodes)
+            if (!nd.boundary) e += 0.5 * nd.c_wall * yy[nd.si] * yy[nd.si];
+        return e;
+    };
+    const double e_start = mech_energy(y);
+    track(0.0, y.data());
+
+    double t = 0.0, h = std::min(1e-6, st.max_step);
     // After a Newton failure the step may only regrow slowly past the size
     // that failed (non-smooth events — end stops, valve cracking, cavitation —
     // otherwise make the controller oscillate between growth and failure).
     double h_cap = std::numeric_limits<double>::infinity();
-    const double hmin = 1e-12;
+    const double hmin = 1e-13;
     long steps = 0, rejected = 0, newton_fail = 0;
     size_t bp_idx = 0;
-    Rates rr;
+    // cubic Hermite interpolant of the current step
+    auto interp = [&](double a) {
+        const double b = 1.0 - a;
+        for (int j = 0; j < N; ++j)
+            yi[j] = b * y[j] + a * y1[j] +
+                    a * b * (b * (h * K[0][j] - (y1[j] - y[j])) - a * (h * K[kStages - 1][j] - (y1[j] - y[j])));
+    };
     while (t < st.duration - 1e-12) {
         while (bp_idx < B.breakpoints.size() && B.breakpoints[bp_idx] <= t + 1e-12) ++bp_idx;
         double hlim = std::min(st.max_step, st.duration - t);
         if (bp_idx < B.breakpoints.size()) hlim = std::min(hlim, B.breakpoints[bp_idx] - t);
         h = std::min(h, hlim);
         if (hlim - h < 1e-12) h = hlim;
-        const double t1 = t + h;
-        if (!newton(t1, h)) {
+        const double t1 = t + h, hg = h * kGamma;
+        bool ok = N == 0 || jacobian(t, y, hg);
+        for (int s = 1; ok && s < kStages; ++s) {
+            for (int i = 0; i < N; ++i) {
+                double b = 0.0;
+                for (int j = 0; j < s; ++j) b += kA[s][j] * K[j][i];
+                base[i] = y[i] + h * b;
+            }
+            const double ts = s == kStages - 1 ? t1 : t + kC[s] * h;
+            ok = solve_stage(s, ts, hg);
+            if (ok) {
+                for (auto& o : SO[s]) o.fill(0.0);
+                m.eval(ts, y1.data(), nullptr, &SR[s], &SO[s]);
+                SQ[s] = m.qn;
+            }
+        }
+        if (!ok) {
             ++newton_fail;
             h_cap = 0.5 * h;
             h *= 0.25;
@@ -1569,116 +1946,165 @@ ojson run(const ojson& params) {
                        ojson::object({{"t_s", t}}));
             continue;
         }
-        m.eval(t1, y1.data(), f1.data(), nullptr, nullptr);
         double err = 0.0;
-        for (int j = 0; j < N; ++j) {
-            const double e = 0.5 * h * (f1[j] - f0[j]);
-            const double w = m.atol[j] + kRtol * std::max(std::abs(y[j]), std::abs(y1[j]));
-            err = std::max(err, std::abs(e) / w);
+        if (N > 0) {
+            for (int i = 0; i < N; ++i) {
+                res[i] = 0.0;
+                for (int s = 0; s < kStages; ++s)
+                    res[i] += h * (kA[kStages - 1][s] - kBhat[s]) * K[s][i];
+            }
+            lu_solve(M, piv, N, res.data());  // damp the stiff part of the estimate
+            for (int j = 0; j < N; ++j)
+                err = std::max(err, std::abs(res[j]) / std::max(m.weight(j, y[j]), m.weight(j, y1[j])));
         }
         if (!std::isfinite(err)) err = 1e6;
+        // As a cavity opens or closes, compliance changes a thousandfold within a few hundred
+        // pascals and a step can jump past it with a small error estimate. Hold the step to
+        // the volume balance of the node instead: a lost cavity is a lost pressure spike.
+        if (err <= 1.0) {
+            const std::vector<double> v1 = m.vn;  // still at the last stage, i.e. at t1
+            for (auto& o : SO[0]) o.fill(0.0);
+            m.eval(t, y.data(), nullptr, &SR[0], &SO[0]);
+            SQ[0] = m.qn;
+            const std::vector<double>& v0 = m.vn;
+            for (size_t i = 0; i < nn; ++i) {
+                const int si = m.nodes[i].si;
+                if (si < 0 || std::min(y[si], y1[si]) + kPatm > 2.0 * kCavPa) continue;
+                double in = -m.nodes[i].c_wall * (y1[si] - y[si]);
+                for (int s = 0; s < kStages; ++s) in += h * kA[kStages - 1][s] * SQ[s][i];
+                const double strain = m.volume_strain(y[si], y1[si]);
+                const double off = std::abs(in / (0.5 * (v0[i] + v1[i])) - strain);
+                if (off > 1e-5 + 0.01 * std::abs(strain)) err = std::max(err, 16.0);
+            }
+        }
         if (err > 1.0) {
             ++rejected;
-            h *= std::max(0.2, 0.9 / std::sqrt(err));
+            h *= std::max(0.1, 0.9 / std::pow(err, 0.25));
             if (h < hmin)
                 refuse("solver_failed", "step size underflow at t=" + pyutil::fmt_f(t, 6) + " s",
                        ojson::object({{"t_s", t}}));
             continue;
         }
-        // accepted: samples inside (t, t1]
-        while (next_out < t_out.size() && t_out[next_out] <= t1 + 1e-12) {
-            const double ts = t_out[next_out];
-            const double a = h > 0.0 ? std::clamp((ts - t) / h, 0.0, 1.0) : 1.0;
-            for (int j = 0; j < N; ++j) yi[j] = y[j] + a * (y1[j] - y[j]);
-            sample(ts, yi.data());
-            ++next_out;
-        }
-        for (auto& o : obs) o.fill(0.0);
-        m.eval(t1, y1.data(), nullptr, &rr, &obs);
-        acc_r.pump += rr.pump * h;
-        acc_r.shaft += rr.shaft * h;
-        acc_r.heat += rr.heat * h;
-        acc_r.useful += rr.useful * h;
-        acc_r.store += rr.store * h;
-        acc_r.boundary += rr.boundary * h;
-        bool relief_is_open = false;
-        for (size_t ci = 0; ci < nc; ++ci) {
-            const Comp& c = m.comps[ci];
-            switch (c.kind) {
-                case Kind::Relief:
-                    if (obs[ci][0] * kLpm > 0.01 * c.q_rated) relief_is_open = true;
-                    break;
-                case Kind::Pump:
-                    pump_p_int[ci] += obs[ci][1] * h;
-                    pump_e[ci] += obs[ci][2] * h;
-                    pump_pmax[ci] = std::max(pump_pmax[ci], obs[ci][1] * kBar);
-                    break;
-                case Kind::Motor:
-                    motor_wmax[ci] = std::max(motor_wmax[ci], std::abs(y1[c.si]));
-                    motor_pmax[ci] = std::max(motor_pmax[ci], std::abs(obs[ci][3]) * kBar);
-                    break;
-                case Kind::Cylinder:
-                case Kind::Rotary: {
-                    CylTrack& ct = cyl[ci];
-                    const double x = y1[c.si];
-                    ct.vmax = std::max(ct.vmax, std::abs(y1[c.si + 1]));
-                    const double tol = std::max(c.kind == Kind::Cylinder ? 5e-4 : 5e-3,
-                                                tol_end_frac * c.stroke);
-                    if (!ct.moved && std::abs(x - c.x0) > std::min(1e-4, 0.5 * tol)) {
-                        ct.moved = true;
-                        ct.t_start = t1;
-                    }
-                    if (ct.moved && !ct.end_reached) {
-                        const bool at_hi = x >= c.stroke - tol && std::abs(c.x0 - c.stroke) > tol;
-                        const bool at_lo = x <= tol && c.x0 > tol;
-                        if (at_hi || at_lo) {
-                            ct.end_reached = true;
-                            ct.t_end = t1;
-                        }
-                    }
-                    break;
-                }
-                default: break;
-            }
-        }
-        if (relief_is_open) relief_open += h;
         for (size_t i = 0; i < nn; ++i) {
-            peak_p = std::max(peak_p, m.p[i]);
-            min_p = std::min(min_p, m.p[i]);
-            if (std::abs(m.p[i]) > kRunawayPa) {
+            if (m.nodes[i].si >= 0 && std::abs(y1[m.nodes[i].si]) > kRunawayPa) {
                 refuse("pressure_runaway",
                        "node " + m.nodes[i].id + " exceeded 5000 bar at t=" + pyutil::fmt_f(t1, 4) +
                            " s; add a valve_relief (or a pressure-compensated pump) on the "
-                           "pressure line",
+                           "pressure line, or a cross-port relief where a closed valve stops a "
+                           "moving load",
                        ojson::object({{"node_id", m.nodes[i].id}, {"t_s", t1}}));
             }
         }
+        // accepted: samples inside (t, t1]
+        while (next_out < t_out.size() && t_out[next_out] <= t1 + 1e-12) {
+            const double ts = t_out[next_out];
+            interp(h > 0.0 ? std::clamp((ts - t) / h, 0.0, 1.0) : 1.0);
+            sample(ts, yi.data());
+            ++next_out;
+        }
+        m.eval(t, y.data(), nullptr, nullptr, nullptr);
+        remember();
+        for (int s = 0; s < kStages; ++s) {
+            const double w = h * kA[kStages - 1][s];
+            acc_r.pump += SR[s].pump * w;
+            acc_r.shaft += SR[s].shaft * w;
+            acc_r.heat += SR[s].heat * w;
+            acc_r.useful += SR[s].useful * w;
+            acc_r.boundary += SR[s].boundary * w;
+            for (size_t ci = 0; ci < nc; ++ci) {
+                if (m.comps[ci].kind != Kind::Pump) continue;
+                pump_p_int[ci] += SO[s][ci][1] * w;
+                pump_e[ci] += SO[s][ci][2] * w;
+            }
+        }
+        for (const double a : {0.25, 0.5, 0.75}) {
+            interp(a);
+            track(t + a * h, yi.data());
+        }
+        track(t1, y1.data());
+        bool relief_is_open = false;
+        for (size_t ci = 0; ci < nc; ++ci) {
+            const Comp& c = m.comps[ci];
+            const bool relief = c.kind == Kind::Relief;
+            if (!relief && !(c.kind == Kind::Pump && c.comp_p >= 0.0)) continue;
+            const bool now = relief ? obs[ci][0] * kLpm > 0.01 * c.q_rated
+                                    : m.p[c.nd[RP]] > c.comp_p;
+            if (relief && now) relief_is_open = true;
+            const int si = m.nodes[c.nd[RP]].si;
+            if (now && !acted[ci] && c.tau <= 0.0 && si >= 0 && steps > 0)
+                crack_rate[ci] = std::max(crack_rate[ci], K[0][si]);
+            acted[ci] = now;
+        }
+        if (relief_is_open) relief_open += h;
         t = t1;
         y.swap(y1);
-        f0 = f1;
-        m.eval(t, y.data(), f0.data(), nullptr, nullptr);
+        K[0] = K[kStages - 1];
         if (++steps > kMaxSteps)
             refuse("solver_failed", "step limit exceeded; raise max_step_s or shorten duration_s");
-        h *= std::min(4.0, std::max(0.2, 0.9 / std::sqrt(std::max(err, 1e-8))));
-        h_cap *= 1.05;
+        h *= std::min(4.0, std::max(0.2, 0.9 / std::pow(std::max(err, 1e-8), 0.25)));
+        h_cap *= 1.2;
         h = std::min(h, h_cap);
     }
     while (next_out < t_out.size()) {  // float slack on the final sample
         sample(t_out[next_out], y.data());
         ++next_out;
     }
+    store_state += mech_energy(y) - e_start;
 
     // ── assemble ─────────────────────────────────────────────────────────
     std::vector<std::string> warnings = B.warnings;
     ojson out = ojson::object();
     out["ok"] = true;
     out["time_s"] = round_series(t_out, 6);
+    // Lines: friction and water hammer, the two effects outside the lumped model.
+    ojson jlines = ojson::object();
+    std::vector<double> node_surge(nn, 0.0);
+    double worst_surge = 0.0, worst_loss = 0.0;
+    std::string surge_line, loss_line;
+    for (size_t i = 0; i < lt.size(); ++i) {
+        const Line& ln = B.lines[i];
+        double vmax = 0.0, dv = 0.0;
+        for (const auto& e : lt[i].ends) {
+            vmax = std::max(vmax, e.vmax);
+            dv = std::max(dv, e.dv);
+        }
+        const double q = vmax * ln.area, surge = m.fl.rho * lt[i].wave * dv / kBar;
+        double loss = 0.0;
+        if (q > 1e-12 && ln.len_m > 0.0) {
+            const ojson est = estimate_line_dp(q / kLpm, ln.id_m * 1e3, ln.len_m * 1e3, m.fl.rho,
+                                               m.fl.rho * m.fl.nu);
+            if (est.value("ok", false)) loss = est["dp_kpa"].get<double>() / 100.0;
+        }
+        jlines[ln.id] = ojson::object({{"peak_flow_lpm", pyround(q / kLpm, 4)},
+                                       {"peak_velocity_m_s", pyround(vmax, 4)},
+                                       {"friction_loss_bar", pyround(loss, 4)},
+                                       {"surge_bound_bar", pyround(surge, 4)},
+                                       {"wave_round_trip_ms", pyround(lt[i].window * 1e3, 4)},
+                                       {"flow_is_upper_bound", ln.parallel}});
+        node_surge[ln.node] = std::max(node_surge[ln.node], surge);
+        if (surge > worst_surge) {
+            worst_surge = surge;
+            surge_line = ln.id;
+        }
+        if (loss > worst_loss) {
+            worst_loss = loss;
+            loss_line = ln.id;
+        }
+    }
+    double peak_p = -1e300, min_p = 1e300, peak_surge = -1e300;
     ojson jnodes = ojson::object();
     for (size_t i = 0; i < nn; ++i) {
         ojson nd = ojson::object();
         nd["pressure_bar"] = round_series(node_out[i], 4);
         nd["members"] = m.nodes[i].members;
         nd["boundary"] = m.nodes[i].boundary;
+        nd["peak_pressure_bar"] = pyround(nt[i].pmax / kBar, 4);
+        nd["peak_at_s"] = pyround(nt[i].t_max, 6);
+        nd["min_pressure_bar"] = pyround(nt[i].pmin / kBar, 4);
+        nd["peak_with_surge_bar"] = pyround(nt[i].pmax / kBar + node_surge[i], 4);
+        peak_p = std::max(peak_p, nt[i].pmax);
+        min_p = std::min(min_p, nt[i].pmin);
+        peak_surge = std::max(peak_surge, nt[i].pmax / kBar + node_surge[i]);
         jnodes[m.nodes[i].id] = std::move(nd);
     }
     out["nodes"] = std::move(jnodes);
@@ -1691,6 +2117,7 @@ ojson run(const ojson& params) {
         jcomps[c.id] = ojson::object({{"kind", c.type}, {"series", std::move(series)}});
     }
     out["components"] = std::move(jcomps);
+    out["lines"] = std::move(jlines);
 
     const size_t ns = t_out.size();
     const size_t tail0 = ns - std::max<size_t>(1, ns / 10);
@@ -1714,12 +2141,22 @@ ojson run(const ojson& params) {
                 j["max_speed_rpm"] = pyround(ct.vmax * 60.0 / (2.0 * M_PI), 4);
             }
             j["end_reached"] = ct.end_reached;
+            j[c.kind == Kind::Cylinder ? "end_impact_velocity_mms" : "end_impact_speed_rpm"] =
+                pyround(c.kind == Kind::Cylinder ? ct.v_hit * 1e3 : ct.v_hit * 60.0 / (2.0 * M_PI), 4);
+            j["end_impact_energy_j"] = pyround(0.5 * c.mass * ct.v_hit * ct.v_hit, 4);
             cyls[c.id] = std::move(j);
         } else if (c.kind == Kind::Motor) {
             motors[c.id] = ojson::object(
                 {{"steady_speed_rpm", pyround(tail_mean(comp_out[ci][0]), 4)},
                  {"steady_torque_nm", pyround(tail_mean(comp_out[ci][1]), 4)},
                  {"max_speed_rpm", pyround(motor_wmax[ci] * 60.0 / (2.0 * M_PI), 4)}});
+            const double dp_end = tail_mean(comp_out[ci][3]);
+            if (std::abs(tail_mean(comp_out[ci][0])) < 1.0 && std::abs(dp_end) > 10.0)
+                warnings.push_back(c.id + ": ends the run stalled with " +
+                                   pyutil::fmt_f(std::abs(dp_end), 0) +
+                                   " bar across it. The model has no leakage at standstill and no "
+                                   "extra breakaway friction: a real motor creeps under load (use "
+                                   "a brake to hold) and starts at only 70-90 % of this torque");
             if (c.max_w > 0.0 && motor_wmax[ci] > c.max_w)
                 warnings.push_back(c.id + ": speed " +
                                    pyutil::fmt_f(motor_wmax[ci] * 60.0 / (2.0 * M_PI), 0) +
@@ -1742,24 +2179,61 @@ ojson run(const ojson& params) {
     if (min_p < -0.5 * kBar)
         warnings.push_back("a node fell to " + pyutil::fmt_f(min_p / kBar, 2) +
                            " bar(g): cavitation / air release likely (check meter-out or "
-                           "anti-cavitation valves)");
+                           "anti-cavitation valves). Motion and pressures after that are "
+                           "indicative only");
+    for (size_t ci = 0; ci < nc; ++ci) {
+        const Comp& c = m.comps[ci];
+        if (c.kind != Kind::Relief && !(c.kind == Kind::Pump && c.comp_p > 0.0)) continue;
+        const double limit = c.kind == Kind::Relief ? c.p_set : c.comp_p;
+        const double per10 = crack_rate[ci] * 0.01 / kBar;
+        if (per10 * kBar > 0.05 * limit)
+            warnings.push_back(
+                c.id + ": modelled as opening instantly, but the pressure was rising at " +
+                pyutil::fmt_f(per10, 0) + " bar per 10 ms when it acted. A real valve overshoots by "
+                "up to that much for each 10 ms it takes; set " +
+                (c.kind == Kind::Relief ? "response_ms" : "compensator_response_ms") +
+                " to include it");
+        if (c.kind == Kind::Relief) {
+            double qmax = 0.0;
+            for (const double q : comp_out[ci][0]) qmax = std::max(qmax, q);
+            if (qmax * kLpm > 1.02 * c.q_rated)
+                warnings.push_back(c.id + ": relief passed " + pyutil::fmt_f(qmax, 1) +
+                                   " L/min, above its rated " +
+                                   pyutil::fmt_f(c.q_rated / kLpm, 1) +
+                                   " L/min; it is computed as a fully open orifice there, choose "
+                                   "a larger valve");
+        }
+    }
+    if (worst_surge > std::max(5.0, 0.05 * peak_p / kBar))
+        warnings.push_back("water hammer is outside the lumped model: the fastest flow change in " +
+                           surge_line + " can add up to " + pyutil::fmt_f(worst_surge, 0) +
+                           " bar (Joukowsky bound); see lines and nodes.*.peak_with_surge_bar");
+    if (worst_loss > std::max(2.0, 0.05 * peak_p / kBar))
+        warnings.push_back("hose friction is not in the simulated pressures: " + loss_line +
+                           " loses about " + pyutil::fmt_f(worst_loss, 1) +
+                           " bar at its peak flow; see lines, and add it to the pump pressure");
 
     const double pump_kj = acc_r.pump / 1e3, useful_kj = acc_r.useful / 1e3,
-                 heat_kj = acc_r.heat / 1e3, store_kj = acc_r.store / 1e3,
+                 heat_kj = acc_r.heat / 1e3, store_kj = store_state / 1e3,
                  bnd_kj = acc_r.boundary / 1e3;
     const double scale = std::max({std::abs(pump_kj), std::abs(useful_kj) + std::abs(heat_kj) +
                                                           std::abs(store_kj) + std::abs(bnd_kj),
                                    1e-12});
     ojson summary = ojson::object();
     summary["peak_pressure_bar"] = pyround(peak_p / kBar, 4);
+    summary["peak_with_surge_bar"] = pyround(peak_surge, 4);
     summary["pump_energy_kj"] = pyround(pump_kj, 6);
     summary["shaft_energy_kj"] = pyround(acc_r.shaft / 1e3, 6);
     summary["useful_work_kj"] = pyround(useful_kj, 6);
     summary["heat_kj"] = pyround(heat_kj, 6);
     summary["stored_energy_change_kj"] = pyround(store_kj, 6);
     summary["boundary_energy_kj"] = pyround(bnd_kj, 6);
-    summary["energy_balance_error_pct"] =
-        pyround(100.0 * std::abs(pump_kj - useful_kj - heat_kj - store_kj - bnd_kj) / scale, 6);
+    const double e_err = 100.0 * std::abs(pump_kj - useful_kj - heat_kj - store_kj - bnd_kj) / scale;
+    summary["energy_balance_error_pct"] = pyround(e_err, 6);
+    if (e_err > 1.0)
+        warnings.push_back("energy balance is off by " + pyutil::fmt_f(e_err, 1) +
+                           " %: treat this run as unreliable and repeat it with a smaller "
+                           "max_step_s");
     summary["efficiency"] =
         pump_kj > 1e-12 ? ojson(pyround(useful_kj / pump_kj, 6)) : ojson(nullptr);
     summary["relief_open_time_s"] = pyround(relief_open, 4);
@@ -1768,15 +2242,15 @@ ojson run(const ojson& params) {
     summary["pumps"] = std::move(pumps);
     out["summary"] = std::move(summary);
     out["solver"] = ojson::object(
-        {{"method", "adaptive implicit Euler (L-stable), Newton + finite-difference Jacobian"},
+        {{"method", "adaptive ESDIRK4(3)6L[2]SA (4th order, L-stable), Newton + finite-difference Jacobian"},
          {"steps", steps},
          {"rejected_steps", rejected},
          {"newton_failures", newton_fail},
          {"states", N},
          {"rtol", kRtol}});
     out["warnings"] = warnings;
-    out["hint"] = "Time series are sampled every output_dt_s; summary energies integrate every "
-                  "solver step.";
+    out["hint"] = "Time series are sampled every output_dt_s; peaks and energies follow every "
+                  "solver step, so they catch events between samples.";
     out["next_actions"] = ojson::array(
         {"compare summary.cylinders / summary.motors against the duty-cycle targets",
          "resize with hydraulic_size_cylinder / hydraulic_size_pump / hydraulic_size_motor if "

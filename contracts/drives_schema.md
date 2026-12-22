@@ -245,3 +245,14 @@ Hand checks: centrifugal 50 m³/h, 30 m, η 0.7 → P_hyd 4.078 kW, shaft
 5.826 kW, ×1.15 = 6.699 kW → IEC 7.5 kW, 4-pole, 132M, IE3 90.4 %, FLC 14.26 A
 @ 400 V. Hydraulic HPU 40 L/min, 180 bar, η 0.85 → 12.0 kW, shaft 14.12 kW,
 ×1.15 = 16.24 kW → IEC 18.5 kW (180M); NEMA → 21.77 hp → 25 hp, 284T @ 460 V 60 Hz.
+
+## Amendment 2026-12-22: supply frequency, VFD duty and NEMA frames (append-only)
+
+- Below its rated frequency (IEC 50 Hz, NEMA 60 Hz) a motor supplies `f / f_rated` of nameplate
+  power; the rating is now chosen for that instead of only warning.
+- `motor_rated_torque_nm` belongs to the synchronous speed, not to a slower duty speed. When the
+  duty is more than 8 % below it, a warning gives the rating a direct VFD drive needs.
+- NEMA 4-pole TEFC frames: 100 hp 405T, 125 hp 444T, 150 hp 445T, 200 hp 447T (200 hp is
+  manufacturer-typical). The values listed above for these ratings are the open drip-proof ones.
+- The `pump_drive_size` MCP tool no longer sends 50 Hz / 400 V for NEMA motors; the standard's
+  own defaults apply.
