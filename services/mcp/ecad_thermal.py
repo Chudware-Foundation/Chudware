@@ -2068,7 +2068,7 @@ def register_ecad_airflow_tools(mcp) -> None:
            couple). Components without power metadata get no solid (honesty).
         2. Air domain: open ambient by default; pass enclosure={"clearance_mm":10,
            "wall_mm":2} for a passive 4-wall duct open along the flow (+x) axis.
-        3. Runs chtMultiRegionFoam via the conjugate-CFD seam (run_openfoam_tunnel thermal=
+        3. Runs chtMultiRegionSimpleFoam via the conjugate-CFD seam (run_openfoam_tunnel thermal=
            {mode:'conjugate', solids:[...]}) with the given inlet velocity/temperature;
            per-region volumetric heat sources carry each component's power_w.
         4. Maps per-region mean/peak temperatures back to component refs.
@@ -2446,7 +2446,7 @@ def register_ecad_airflow_tools(mcp) -> None:
                 "available": True,
                 "map_back_complete": map_back_complete,
                 "unmapped_result_refs": missing,
-                "solver": "OpenFOAM chtMultiRegionFoam (conjugate solid+fluid)",
+                "solver": "OpenFOAM chtMultiRegionSimpleFoam (conjugate solid+fluid)",
                 "reynolds": reynolds,
                 "board_t_mean_c": board_rt.get("mean_c"),
                 "board_t_peak_c": board_rt.get("peak_c"),

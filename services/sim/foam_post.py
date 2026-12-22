@@ -2,8 +2,8 @@
 
 Reads the converged case with pyvista's native OpenFOAM reader (no foamToVTK hop) and:
 
-* parses ``forceCoeffs`` for Cd / Cl and ``forces`` for the resolved side force,
-  never replacing missing solver output with a fabricated zero;
+* takes the settled Cd / Cl and wall heat flow from the run and ``forces`` for the resolved
+  side force, never replacing missing solver output with a fabricated zero;
 * maps the part-patch kinematic pressure to a per-vertex Cp on the world-space surface and
   packs it as the ``pressure_cp`` SCLR chunk;
 * integrates a few forward streamlines through the volume and packs them as a ``streamlines``
@@ -15,6 +15,7 @@ so the viewport consumes the same AICM format as the LBM path.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
 import tempfile
@@ -24,65 +25,10 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from services.sim.foam_case import CaseInfo
+from services.sim.lbm import FlowResult
 
 
 # --------------------------------------------------------------------------- forces
-
-def parse_coefficients(case_dir: str, expected_time: Optional[float] = None) -> Tuple[float, float]:
-    """Return finite (Cd, Cl) from the newest forceCoeffs row.
-
-    Missing, malformed, stale or non-finite force output is a failed solve, never a zero-force
-    success. ``expected_time`` pins the row to the solver iteration observed on stdout.
-    """
-    pp = Path(case_dir) / "postProcessing"
-    dats = sorted(pp.glob("forceCoeffs*/**/coefficient.dat"))
-    if not dats:
-        dats = sorted(pp.glob("**/coefficient.dat"))
-    rows: List[Tuple[float, float, float]] = []
-    seen_times: List[float] = []
-    for dat in dats:
-        cd_col: Optional[int] = None
-        cl_col: Optional[int] = None
-        for line in dat.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            if line.startswith("#"):
-                header = line.lstrip("#").split()
-                if header and header[0].lower() == "time":
-                    try:
-                        cd_col = header.index("Cd")
-                        cl_col = header.index("Cl")
-                    except ValueError:
-                        cd_col = cl_col = None
-                continue
-            cols = line.split()
-            try:
-                time_value = float(cols[0])
-            except (IndexError, ValueError):
-                continue
-            if not math.isfinite(time_value):
-                continue
-            seen_times.append(time_value)
-            if cd_col is None or cl_col is None:
-                continue
-            try:
-                cd, cl = float(cols[cd_col]), float(cols[cl_col])
-            except (IndexError, ValueError):
-                continue
-            if math.isfinite(cd) and math.isfinite(cl):
-                rows.append((time_value, cd, cl))
-    if not rows:
-        raise ValueError("forceCoeffs produced no finite coefficient rows")
-    time_value, cd, cl = max(rows, key=lambda row: row[0])
-    if seen_times and time_value + 1e-9 < max(seen_times):
-        raise ValueError("latest forceCoeffs row is malformed or non-finite")
-    if expected_time is not None:
-        expected = float(expected_time)
-        if not math.isfinite(expected) or time_value + 1e-9 < expected:
-            raise ValueError(
-                f"forceCoeffs output is stale (latest {time_value}, solver reached {expected})")
-    return cd, cl
 
 _NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _FORCE_ROW = re.compile(
@@ -166,14 +112,19 @@ def parse_forces(case_dir: str, expected_time: Optional[float] = None) -> Tuple[
 
 # --------------------------------------------------------------------------- pyvista read
 
-def _read_case(case_dir: str, expected_time: Optional[float] = None):
+def _read_case(case_dir: str, expected_time: Optional[float] = None, parallel: bool = False):
     """Open the case at its current final time; return (internalMesh, {patch: poly})."""
     import pyvista as pv
 
     foam = Path(case_dir) / "case.foam"
     if not foam.exists():
         foam.write_text("", encoding="utf-8")
-    reader = pv.OpenFOAMReader(str(foam))
+    # A parallel run leaves its mesh and fields split over processor folders.
+    if parallel:
+        reader = pv.POpenFOAMReader(str(foam))
+        reader.case_type = "decomposed"
+    else:
+        reader = pv.OpenFOAMReader(str(foam))
     times = [float(t) for t in reader.time_values if math.isfinite(float(t))]
     if not times:
         raise ValueError("OpenFOAM case contains no finite result time")
@@ -211,30 +162,6 @@ def _cp_on_surface(world_verts_mm: np.ndarray, info: CaseInfo, part_poly, q_kin:
     """Per-world-vertex Cp by nearest-neighbour from the part-patch pressure (case-m space)."""
     p_kin = np.asarray(part_poly.point_data["p"], dtype=np.float64)   # kinematic p (m^2/s^2)
     return (_sample_on_surface(world_verts_mm, info, part_poly, p_kin) / max(q_kin, 1e-9)).astype(np.float32)
-
-
-def parse_wall_heat_flux(case_dir: str, expected_time: Optional[float] = None):
-    """Return finite total wall heat flow from the newest current output row, or None."""
-    pp = Path(case_dir) / "postProcessing"
-    dats = sorted(pp.glob("wallHeatFlux*/**/wallHeatFlux.dat"))
-    rows: List[Tuple[float, float]] = []
-    for dat in dats:
-        for line in dat.read_text(encoding="utf-8", errors="ignore").splitlines():
-            cols = line.strip().split()
-            if not cols or cols[0].startswith("#"):
-                continue
-            try:
-                time_value, heat = float(cols[0]), float(cols[-1])
-            except (IndexError, ValueError):
-                continue
-            if math.isfinite(time_value) and math.isfinite(heat):
-                rows.append((time_value, heat))
-    if not rows:
-        return None
-    time_value, heat = max(rows, key=lambda row: row[0])
-    if expected_time is not None and time_value + 1e-9 < float(expected_time):
-        return None
-    return heat
 
 
 def _streamlines(internal, info: CaseInfo, n_seeds: int = 60
@@ -338,167 +265,41 @@ def build_overlay(stl_path: str, info: CaseInfo, internal, patches,
 
 # --------------------------------------------------------------------------- top level
 
-def _read_vtm_combined(pattern_dir: Path, exclude=("boundary",)):
-    """Read the first non-excluded .vtm under a foamToVTK region dir; return a merged dataset."""
-    import pyvista as pv
-    vtms = [p for p in pattern_dir.glob("*.vtm")
-            if not any(x in p.stem for x in exclude)]
-    if not vtms:
-        return None
-    mb = pv.read(str(sorted(vtms)[-1]))
-    try:
-        return mb.combine() if hasattr(mb, "combine") else mb
-    except Exception:
-        return mb
+@dataclasses.dataclass
+class FoamResult(FlowResult):
+    """FlowResult plus what an engineer needs to judge an OpenFOAM number."""
+    cd_error: float = -1.0          # estimated numerical (mesh) error of cd; -1 = unknown
+    cl_error: float = -1.0
+    cd_swing: float = 0.0           # peak-to-peak movement of cd over the averaging window
+    steady: bool = True             # False: the forces kept moving; values are averages
+    cells: int = 0
+    y_plus: float = -1.0            # average over the wall
+    layer_coverage: float = 0.0     # % of the intended boundary-layer thickness achieved
+    blockage: float = 0.0
+    turbulence: str = ""
+    side_area_mm2: float = 0.0      # plan-view (top) silhouette, the usual wing area
+    heat_w: float = 0.0             # wall heat flow into the fluid (thermal runs)
+    heat_error: float = -1.0
+    wall_t_mean_c: float = 0.0
+    wall_t_max_c: float = 0.0
 
 
-def _xyz_and_T(ds):
-    """(points, T) from a dataset, handling foamToVTK cell-data OR point-data layouts."""
-    if ds is None or ds.n_points == 0:
-        return None, None
-    if "T" in ds.point_data:
-        return np.asarray(ds.points, dtype=np.float64), np.asarray(ds.point_data["T"], dtype=np.float64)
-    if "T" in ds.cell_data:
-        try:
-            cc = ds.cell_centers()
-            return np.asarray(cc.points, dtype=np.float64), np.asarray(ds.cell_data["T"], dtype=np.float64)
-        except Exception:
-            return None, None
-    return None, None
+def mesh_error(fine: float, coarse: float, ratio: float) -> float:
+    """Numerical error of ``fine`` from the same flow on a mesh ``ratio`` times coarser.
 
-
-def postprocess_cht(case_dir: str, stl_path: str, info, residual: Optional[float] = None):
-    """Assemble a FlowResult from a finished chtMultiRegionFoam (CHT) run.
-
-    Reads the solid region temperature (foamToVTK export), reports the part's hot/mean
-    temperature + dissipated power, and colours the part surface by temperature.
+    Richardson's estimate for a first-order scheme, |fine - coarse| / (ratio - 1): the least
+    favourable order the discretisation can show, so the estimate errs on the large side.
     """
-    from services.sim.lbm import FlowResult
-    from services.sim import overlay as ov
-    from services.sim import tessellate as tess
-
-    cd = Path(case_dir)
-    Tin_c = info.inlet_temp_k - 273.15
-    t_min = t_max = t_mean = Tin_c
-    regions = list(getattr(info, "solid_regions", None) or [info.solid_region])
-
-    # Aggregate solid temperatures over EVERY solid region (multi-solid CHT),
-    # keeping a per-region summary for the notes.
-    per_region: List[str] = []
-    all_xyz: list = []
-    all_T: list = []
-    got_any = False
-    for reg in regions:
-        solid = _read_vtm_combined(cd / "VTK" / reg)
-        xyz, Tsolid = _xyz_and_T(solid)
-        if Tsolid is None or not Tsolid.size:
-            raise ValueError(f"CHT output for region {reg!r} has no temperature field")
-        if (xyz is None or not np.isfinite(xyz).all() or not np.isfinite(Tsolid).all() or
-                np.any(Tsolid <= 0.0)):
-            raise ValueError(
-                f"CHT output for region {reg!r} contains non-finite/incomplete/unphysical data")
-        Tc = Tsolid - 273.15
-        rmin, rmax, rmean = float(Tc.min()), float(Tc.max()), float(Tc.mean())
-        per_region.append(f"{reg}: {rmean:.0f} C mean, {rmax:.0f} C peak")
-        if not got_any:
-            t_min, t_max, t_mean = rmin, rmax, rmean
-            got_any = True
-        else:
-            t_min = min(t_min, rmin)
-            t_max = max(t_max, rmax)
-        if xyz is not None:
-            all_xyz.append(xyz)
-            all_T.append(Tsolid)
-
-    all_tc = np.concatenate(all_T) - 273.15
-    t_min, t_max, t_mean = (float(all_tc.min()), float(all_tc.max()),
-                            float(all_tc.mean()))
-    # Surface temperature overlay: map the solids' outer-surface (boundary patch) T onto the
-    # world STL vertices.  Prefer the boundary patches; fall back to the solid cell fields.
-    bt = ov._tessellate_stl_world(stl_path)
-    surf = ov._surface_verts(bt)
-    chunks: list = []
-    scalar_fields: List[str] = []
-    b_xyz: list = []
-    b_T: list = []
-    import pyvista as pv
-    for reg in regions:
-        for bvtm in list((cd / "VTK" / reg).rglob("*boundary*.vtm"))[-1:]:
-            try:
-                bmb = pv.read(str(bvtm))
-                bnd = bmb.combine() if hasattr(bmb, "combine") else bmb
-                xyz, T = _xyz_and_T(bnd)
-                if xyz is not None and T is not None and T.size:
-                    b_xyz.append(xyz)
-                    b_T.append(T)
-            except Exception:
-                pass
-    if b_xyz:
-        src_xyz = np.concatenate(b_xyz)
-        src_T = np.concatenate(b_T)
-    elif all_xyz:                            # fall back to the solid volume fields
-        src_xyz = np.concatenate(all_xyz)
-        src_T = np.concatenate(all_T)
-    else:
-        src_xyz, src_T = None, None
-    if src_xyz is None or src_T is None or not src_T.size:
-        raise ValueError("CHT output has no surface or volume temperature samples")
-    if not np.isfinite(src_xyz).all() or not np.isfinite(src_T).all():
-        raise ValueError("CHT temperature handoff contains non-finite samples")
-    from scipy.spatial import cKDTree
-    Tc_b = src_T - 273.15
-    tree = cKDTree(src_xyz)
-    _, idx = tree.query(info.world_mm_to_case_m(surf), k=1)
-    t_surf = Tc_b[idx].astype(np.float32)
-    if not np.isfinite(t_surf).all():
-        raise ValueError("CHT surface interpolation produced non-finite temperatures")
-    lo, hi = float(min(Tin_c, t_surf.min())), float(max(t_surf.max(), Tin_c + 1.0))
-    chunks.append(tess.scalar_chunk(1, "temperature", t_surf, vmin=lo, vmax=hi))
-    scalar_fields.append("temperature")
-
-    with tempfile.NamedTemporaryFile(suffix=".aicm", delete=False) as tf:
-        overlay_path = tf.name
-    tess.write_aicm_file(overlay_path, [bt], extra_chunks=chunks)
-
-    what = "solid" if len(regions) == 1 else f"{len(regions)} solids"
-    re_note = (f"OpenFOAM CHT (conjugate) - Re {info.reynolds:,.0f}; {info.power_w:.1f} W in {what} "
-               f"(k={info.solid_kappa:.0f} W/mK), inlet {Tin_c:.0f} C -> part {t_mean:.0f} C "
-               f"(peak {t_max:.0f} C).")
-    residual_note = (
-        f"final coupled residual {float(residual):.3g} met the 1e-3 acceptance gate"
-        if residual is not None and math.isfinite(float(residual)) and float(residual) >= 0.0
-        else "final coupled residual was not reported")
-    notes = [
-        f"chtMultiRegionFoam physics-derived transient horizon {info.end_time:.4g} s "
-        f"completed; {residual_note}.",
-        "per-region: " + "; ".join(per_region) + ".",
-        f"solid temperature {t_min:.0f}-{t_max:.0f} C.",
-    ]
-    return FlowResult(
-        drag_n=0.0, lift_n=0.0, cd=0.0, frontal_area_mm2=info.frontal_area_mm2,
-        reynolds_note=re_note, trace=[], slices=[], slice_transforms=[],
-        streamline_points=[], streamline_speeds=[],
-        diverged=False, steps_run=0, side_n=0.0, cl=0.0, ld=0.0, reynolds=info.reynolds,
-        ref_area_mm2=info.frontal_area_mm2, cp_min=t_min, cp_max=t_max, vmax_mps=info.speed_mps,
-        solver_notes=notes, overlay_path=overlay_path, scalar_fields=scalar_fields,
-        converged=True, residual=float(residual if residual is not None else -1.0),
-        mass_imbalance=-1.0,
-    )
+    return abs(fine - coarse) / (ratio - 1.0)
 
 
-def postprocess(case_dir: str, stl_path: str, info: CaseInfo, converged: bool,
-                solver_notes: Optional[List[str]] = None,
-                expected_time: Optional[float] = None):
-    """Assemble a FlowResult from a current, converged OpenFOAM run."""
-    from services.sim.lbm import FlowResult
-    if not converged:
-        raise ValueError("OpenFOAM solver did not converge")
+def postprocess(case_dir: str, stl_path: str, info: CaseInfo, run: dict,
+                rough: Optional[dict] = None) -> FoamResult:
+    """Assemble the result of a finished run; ``rough`` is the same flow on the check mesh."""
+    from services.sim.openfoam import CHECK_RATIO
 
-    actual_steps = (int(round(float(expected_time)))
-                    if expected_time is not None and math.isfinite(float(expected_time))
-                    else 0)
-    internal, patches = _read_case(case_dir, expected_time=expected_time)
-    part = patches.get(info.part_patch)
+    expected = run["last_time"]
+    internal, patches = _read_case(case_dir, expected_time=expected, parallel=run["ranks"] > 1)
     if info.part_patch not in patches:
         raise ValueError(f"OpenFOAM result is missing boundary patch {info.part_patch!r}")
     part = patches[info.part_patch]
@@ -507,80 +308,175 @@ def postprocess(case_dir: str, stl_path: str, info: CaseInfo, converged: bool,
     U = np.asarray(internal.point_data["U"], dtype=np.float64)
     if U.ndim != 2 or U.shape[1] != 3 or not U.size or not np.isfinite(U).all():
         raise ValueError("OpenFOAM velocity field is empty or non-finite")
-    vmax = float(np.linalg.norm(U, axis=1).max())
-    notes = list(solver_notes or [])
+    if "p" not in part.point_data:
+        raise ValueError("OpenFOAM result is missing wall pressure")
+
+    q = 0.5 * info.rho_kgm3 * info.speed_mps ** 2
+    aref_m2 = info.ref_area_mm2 * 1e-6
+    cd, cl = run["cd"], run["cl"]
+    if not all(math.isfinite(v) for v in (cd, cl)):
+        raise ValueError("force coefficients are not finite")
+    side_n = parse_forces(case_dir, expected_time=expected)[1] - info.buoyancy_n[1]
+    steps = int(round(expected))
+    errors = {k: mesh_error(run[k], rough[k], CHECK_RATIO) if rough else -1.0
+              for k in ("cd", "cl", "heat") if k in run}
+
+    notes = list(run["notes"])
+    notes.append(
+        f"{info.app}, {info.turbulence}, {run['cells']:,} cells, {steps} iterations; "
+        + ("forces settled." if run["steady"] else
+           f"forces did not settle (drag swings {100 * run['cd_swing'] / max(abs(cd), 1e-12):.0f} % "
+           f"peak to peak), so the values are averages of the last {run['window']} iterations. "
+           "The real flow is probably unsteady."))
+    notes += accuracy_notes(info, run, rough, errors)
+
+    common = dict(
+        drag_n=cd * q * aref_m2, lift_n=cl * q * aref_m2, side_n=side_n, cd=cd, cl=cl,
+        ld=cl / cd if abs(cd) > 1e-9 else 0.0,
+        frontal_area_mm2=info.frontal_area_mm2, ref_area_mm2=info.ref_area_mm2,
+        side_area_mm2=info.plan_area_mm2, reynolds=info.reynolds, trace=[], slices=[],
+        slice_transforms=[], diverged=False, converged=True, steps_run=steps, residual=-1.0,
+        mass_imbalance=-1.0, vmax_mps=float(np.linalg.norm(U, axis=1).max()),
+        cd_error=errors["cd"], cl_error=errors["cl"], cd_swing=run["cd_swing"],
+        steady=run["steady"], cells=run["cells"],
+        y_plus=run["y_plus"][2] if run["y_plus"] else -1.0,
+        layer_coverage=run["layer_coverage"], blockage=info.mesh.blockage,
+        turbulence=info.turbulence)
 
     if info.thermal:
-        # Temperature legend (degC) from the part wall.
-        t_lo, t_hi = info.inlet_temp_k - 273.15, info.inlet_temp_k - 273.15 + 1.0
         if "T" not in part.point_data:
             raise ValueError("OpenFOAM thermal result is missing wall temperature")
+        sized = part.compute_cell_sizes(length=False, volume=False).point_data_to_cell_data()
         t_c = np.asarray(part.point_data["T"], dtype=np.float64) - 273.15
-        if (not t_c.size or not np.isfinite(t_c).all() or
-                np.any(t_c <= -273.15)):
+        if not t_c.size or not np.isfinite(t_c).all() or np.any(t_c <= -273.15):
             raise ValueError("OpenFOAM wall temperature is empty, non-finite, or below 0 K")
-        heat_w = parse_wall_heat_flux(case_dir, expected_time=expected_time)
-        if heat_w is None or not math.isfinite(heat_w):
-            raise ValueError("wallHeatFlux produced no finite current result")
-        overlay_path, scalar_fields, sl_pts, sl_spd = build_overlay(
-            stl_path, info, internal, patches, -1.0, 1.0, temp_range=(t_lo, t_hi))
-        heat_txt = f", wall heat flow {heat_w:.1f} W"
-        re_note = (f"OpenFOAM buoyant RANS - Re {info.reynolds:,.0f}; inlet "
-                   f"{info.inlet_temp_k - 273.15:.0f} C; surface T {t_lo:.0f}-{t_hi:.0f} C{heat_txt}.")
-        notes.append(
-            f"OpenFOAM buoyant RANS converged after {actual_steps} SIMPLE iterations "
-            f"(cap {info.iters}; k-omega SST, heat transfer).")
-        return FlowResult(
-            drag_n=0.0, lift_n=0.0, cd=0.0, frontal_area_mm2=info.frontal_area_mm2,
-            reynolds_note=re_note, trace=[], slices=[], slice_transforms=[],
-            streamline_points=sl_pts, streamline_speeds=sl_spd,
-            diverged=False, steps_run=actual_steps,
-            side_n=0.0, cl=0.0, ld=0.0, reynolds=info.reynolds,
-            ref_area_mm2=info.ref_area_mm2,
-            cp_min=t_lo, cp_max=t_hi, vmax_mps=vmax, solver_notes=notes,
-            overlay_path=overlay_path, scalar_fields=scalar_fields,
-            converged=True, residual=-1.0, mass_imbalance=-1.0,
-        )
+        area = np.asarray(sized.cell_data["Area"], dtype=np.float64)
+        t_mean = float(np.average(np.asarray(sized.cell_data["T"]) - 273.15, weights=area))
+        heat_w = run["heat"]
+        t_in = info.inlet_temp_k - 273.15
+        htc = heat_w / (area.sum() * (t_mean - t_in)) if abs(t_mean - t_in) > 1e-9 else 0.0
+        t_lo, t_hi = float(t_c.min()), float(t_c.max())
+        overlay_path, fields, sl_pts, sl_spd = build_overlay(
+            stl_path, info, internal, patches, -1.0, 1.0, temp_range=(t_lo, max(t_hi, t_lo + 0.1)))
+        notes.append(f"Wall heat flow {heat_w:.4g} W over {area.sum() * 1e6:.0f} mm2, mean heat "
+                     f"transfer coefficient {htc:.4g} W/m2K. Radiation is not included.")
+        if info.wall_power_w:
+            notes.append(f"Energy check: {heat_w:.4g} W left the wall against "
+                         f"{info.wall_power_w:.4g} W applied.")
+        return FoamResult(
+            **common, streamline_points=sl_pts, streamline_speeds=sl_spd, cp_min=t_lo, cp_max=t_hi,
+            reynolds_note=(f"OpenFOAM heat transfer - Re {info.reynolds:,.0f}; inlet {t_in:.0f} C; "
+                           f"surface {t_lo:.1f} to {t_hi:.1f} C, mean {t_mean:.1f} C; wall heat "
+                           f"flow {heat_w:.4g} W."),
+            solver_notes=notes, overlay_path=overlay_path, scalar_fields=fields,
+            heat_w=heat_w, heat_error=errors["heat"], wall_t_mean_c=t_mean, wall_t_max_c=t_hi)
 
-    # ---- aero ----
-    cd, cl = parse_coefficients(case_dir, expected_time=expected_time)
-    _raw_drag_n, side_n, _raw_lift_n = parse_forces(
-        case_dir, expected_time=expected_time)
-    q = 0.5 * info.rho_kgm3 * info.speed_mps ** 2
-    aref_m2 = max(info.ref_area_mm2 * 1e-6, 1e-9)
-    drag_n = cd * q * aref_m2
-    lift_n = cl * q * aref_m2
-    ld = (cl / cd) if abs(cd) > 1e-9 else 0.0
-
-    cp_min, cp_max = -1.0, 1.0
-    if "p" not in part.point_data:
-        raise ValueError("OpenFOAM aero result is missing wall pressure")
-    q_kin = max(0.5 * info.speed_mps ** 2, 1e-9)
-    cp_all = np.asarray(part.point_data["p"], dtype=np.float64) / q_kin
+    cp_all = np.asarray(part.point_data["p"], dtype=np.float64) / (0.5 * info.speed_mps ** 2)
     if not cp_all.size or not np.isfinite(cp_all).all():
         raise ValueError("OpenFOAM wall pressure is empty or non-finite")
     cp_min = float(min(-0.5, np.percentile(cp_all, 1)))
     cp_max = float(max(1.0, np.percentile(cp_all, 99)))
-
-    overlay_path, scalar_fields, sl_pts, sl_spd = build_overlay(
+    overlay_path, fields, sl_pts, sl_spd = build_overlay(
         stl_path, info, internal, patches, cp_min, cp_max)
+    return FoamResult(
+        **common, streamline_points=sl_pts, streamline_speeds=sl_spd, cp_min=cp_min, cp_max=cp_max,
+        reynolds_note=(f"OpenFOAM - Re {info.reynolds:,.0f}; Cd {cd:.4g}, Cl {cl:.4g} on "
+                       f"Aref {info.ref_area_mm2:.0f} mm2."),
+        solver_notes=notes, overlay_path=overlay_path, scalar_fields=fields)
 
-    notes.append(
-        f"OpenFOAM RANS converged after {actual_steps} SIMPLE iterations "
-        f"(cap {info.iters}; k-omega SST).")
-    notes.append(
-        "Steady RANS on an automatic mesh: on blunt shapes Cd has measured 45% low to 12% "
-        "high (sphere) and 61-66% high (cube) against experiment. Compare presets, and confirm with test data.")
-    re_note = (f"OpenFOAM RANS - Re {info.reynolds:,.0f}; "
-               f"Cd {cd:.3f}, Cl {cl:.3f} on Aref {info.ref_area_mm2:.0f} mm2.")
-    return FlowResult(
-        drag_n=drag_n, lift_n=lift_n, cd=cd, frontal_area_mm2=info.frontal_area_mm2,
-        reynolds_note=re_note, trace=[], slices=[], slice_transforms=[],
-        streamline_points=sl_pts, streamline_speeds=sl_spd,
-        diverged=False, steps_run=actual_steps,
-        side_n=side_n, cl=cl, ld=ld, reynolds=info.reynolds,
-        ref_area_mm2=info.ref_area_mm2,
-        cp_min=cp_min, cp_max=cp_max, vmax_mps=vmax, solver_notes=notes,
-        overlay_path=overlay_path, scalar_fields=scalar_fields,
-        converged=True, residual=-1.0, mass_imbalance=-1.0,
-    )
+
+def accuracy_notes(info: CaseInfo, run: dict, rough: Optional[dict], errors: dict) -> List[str]:
+    """Plain statements about how far this result can be trusted."""
+    notes: List[str] = []
+    if rough:
+        notes.append(
+            f"Numerical error estimate: Cd {run['cd']:.4g} +/- {errors['cd']:.2g}, Cl "
+            f"{run['cl']:.4g} +/- {errors['cl']:.2g} (check mesh gave {rough['cd']:.4g} and "
+            f"{rough['cl']:.4g}). Turbulence-model error comes on top.")
+    if run["layer_coverage"] < 70.0:
+        notes.append(
+            f"The boundary-layer mesh reached only {run['layer_coverage']:.0f} % of its intended "
+            "thickness (sharp corners or small gaps), so skin friction and separation are less "
+            "reliable.")
+    if 5e4 < info.reynolds < 3e6:
+        notes.append(
+            "At this Reynolds number a clean, smooth surface keeps part of its boundary layer "
+            "laminar. That transition is not predicted: friction is computed as (nearly) fully "
+            "turbulent, and the sudden drag drop of smooth round shapes above Re 2e5 is missed.")
+    if info.mesh.capped:
+        notes.append("The part is long or intricate for this preset: surface cells were enlarged "
+                     "to stay within its size budget. A finer preset resolves it better.")
+    return notes
+
+
+def postprocess_cht(case_dir: str, stl_path: str, info, state) -> FoamResult:
+    """Assemble the result of a steady conjugate run from every solid's temperature field."""
+    import pyvista as pv
+    from scipy.spatial import cKDTree
+    from services.sim import overlay as ov
+    from services.sim import tessellate as tess
+
+    foam = Path(case_dir) / "case.foam"
+    foam.write_text("", encoding="utf-8")
+    reader = pv.OpenFOAMReader(str(foam))
+    reader.set_active_time_value(max(reader.time_values))
+    data = reader.read()
+
+    t_in = info.inlet_temp_k - 273.15
+    per_region: List[str] = []
+    points: List[np.ndarray] = []
+    temps: List[np.ndarray] = []
+    volume = heat_content = 0.0
+    t_min, t_max = math.inf, -math.inf
+    for region in info.solid_regions:
+        if region not in data.keys() or "T" not in data[region]["internalMesh"].cell_data:
+            raise ValueError(f"CHT output for region {region!r} has no temperature field")
+        mesh = data[region]["internalMesh"]
+        t_c = np.asarray(mesh.cell_data["T"], dtype=np.float64) - 273.15
+        vol = np.abs(np.asarray(mesh.compute_cell_sizes(length=False, area=False)
+                                .cell_data["Volume"], dtype=np.float64))
+        if not t_c.size or not np.isfinite(t_c).all() or np.any(t_c <= -273.15):
+            raise ValueError(f"CHT output for region {region!r} contains unphysical temperatures")
+        # Volume-weighted: cells are much smaller near edges, so a plain average is biased.
+        mean = float(np.average(t_c, weights=vol))
+        volume += vol.sum()
+        heat_content += mean * vol.sum()
+        per_region.append(f"{region}: {mean:.1f} C mean, {t_c.max():.1f} C peak")
+        t_min, t_max = min(t_min, float(t_c.min())), max(t_max, float(t_c.max()))
+        nodal = mesh.cell_data_to_point_data()
+        points.append(np.asarray(nodal.points, dtype=np.float64))
+        temps.append(np.asarray(nodal.point_data["T"], dtype=np.float64) - 273.15)
+    all_t = np.concatenate(temps)
+    t_mean = heat_content / volume
+
+    bt = ov._tessellate_stl_world(stl_path)
+    _, idx = cKDTree(np.concatenate(points)).query(
+        info.world_mm_to_case_m(ov._surface_verts(bt)), k=1)
+    t_surf = all_t[idx].astype(np.float32)
+    chunks = [tess.scalar_chunk(1, "temperature", t_surf, vmin=float(min(t_in, t_surf.min())),
+                                vmax=float(max(t_surf.max(), t_in + 1.0)))]
+    with tempfile.NamedTemporaryFile(suffix=".aicm", delete=False) as tf:
+        overlay_path = tf.name
+    tess.write_aicm_file(overlay_path, [bt], extra_chunks=chunks)
+
+    n = len(info.solid_regions)
+    heat_w = state.heat[-1]
+    notes = [
+        f"{info.app}, {info.turbulence}: steady after {state.iteration} iterations.",
+        f"Energy check: {heat_w:.4g} W leaves the solids against {info.power_w:.4g} W put in "
+        f"({100 * state.balance_error:.2g} % apart). Radiation is not included.",
+        "per-region: " + "; ".join(per_region) + ".",
+        f"solid temperature {t_min:.1f}-{t_max:.1f} C.",
+    ]
+    return FoamResult(
+        drag_n=0.0, lift_n=0.0, cd=0.0, frontal_area_mm2=info.frontal_area_mm2,
+        reynolds_note=(
+            f"OpenFOAM CHT (conjugate) - Re {info.reynolds:,.0f}; {info.power_w:.1f} W in "
+            f"{'solid' if n == 1 else f'{n} solids'} (k={info.solid_kappa:.0f} W/mK), inlet "
+            f"{t_in:.0f} C -> part {t_mean:.1f} C (peak {t_max:.1f} C)."),
+        trace=[], slices=[], slice_transforms=[], streamline_points=[], streamline_speeds=[],
+        diverged=False, steps_run=state.iteration, reynolds=info.reynolds,
+        ref_area_mm2=info.frontal_area_mm2, cp_min=t_min, cp_max=t_max, vmax_mps=info.speed_mps,
+        solver_notes=notes, overlay_path=overlay_path, scalar_fields=["temperature"],
+        converged=True, residual=state.balance_error, turbulence=info.turbulence,
+        blockage=info.mesh.blockage, heat_w=heat_w, wall_t_mean_c=t_mean, wall_t_max_c=t_max)

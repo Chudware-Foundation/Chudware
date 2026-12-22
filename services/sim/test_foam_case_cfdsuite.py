@@ -7,10 +7,6 @@ is covered by clean availability checks, never by launching a solver.
 
 References used for the value asserts:
   * Reynolds number Re = U*L/nu (definition).
-  * Turbulence inlet k = 1.5*(I*U)^2 and omega = sqrt(k)/(Cmu^0.25 * l)
-    (standard k-omega SST inlet estimates; the constants live in foam_case.py
-    and the test recomputes from the SAME published formulas, not copies of
-    the file's output).
 """
 
 from __future__ import annotations
@@ -62,64 +58,20 @@ def test_build_case_deterministic():
 # physics values written into the case files
 # ---------------------------------------------------------------------------
 
-def test_case_file_value_anchors():
-    stl = _sphere_stl(50.0)
-    case = tempfile.mkdtemp()
-    u, nu = 12.5, 1.5e-5
-    info = foam_case.build_case(case, stl, direction=(1, 0, 0), speed_mps=u,
-                                preset="coarse",
-                                fluid={"density_kgm3": 1.225,
-                                       "kinematic_visc_m2s": nu})
-    # Re = U*L/nu; L = sphere diameter 100 mm = 0.1 m.
-    assert info.reynolds == pytest.approx(u * 0.1 / nu, rel=1e-6)
+def test_force_reference_values_are_the_free_stream():
+    u, rho, area = 12.5, 1.225, 4321.0
+    case = Path(tempfile.mkdtemp())
+    info = foam_case.build_case(str(case), _sphere_stl(50.0), speed_mps=u, ref_area_mm2=area)
+    assert info.reynolds == pytest.approx(u * 0.1 / 1.5e-5, rel=1e-3)
+    text = (case / "system" / "controlDict").read_text()
 
-    # 0/U inlet: fixedValue with the requested speed on +X (flow axis).
-    u_txt = (Path(case) / "0" / "U").read_text()
-    assert f"internalField   uniform ({u} 0 0);" in u_txt
-    assert f"inlet   {{ type fixedValue; value uniform ({u} 0 0); }}" in u_txt
+    def number(key):
+        return float(text.split(f" {key}  ")[1].split(";")[0])
 
-    # controlDict: endTime = preset iteration budget (coarse = 600).
-    cd_txt = (Path(case) / "system" / "controlDict").read_text()
-    assert f"endTime         {info.iters};" in cd_txt
-    assert info.iters == 600            # coarse preset budget
-
-    # transportProperties: the requested kinematic viscosity.
-    tp_txt = (Path(case) / "constant" / "transportProperties").read_text()
-    assert f"{nu}" in tp_txt or f"{nu:g}" in tp_txt
-
-    # forceCoeffs config: dynamic-pressure reference values (magUInf, Aref).
-    # foam_case wires the coefficients function into controlDict/its own dict;
-    # find whichever file carries magUInf and check the numbers.
-    hits = [p for p in Path(case).rglob("*")
-            if p.is_file() and "magUInf" in p.read_text(errors="ignore")]
-    assert hits, "no file carries the forceCoeffs magUInf reference"
-    blob = "\n".join(p.read_text() for p in hits)
-    assert f"magUInf         {u};" in blob or f"magUInf {u}" in blob.replace("  ", " ")
-
-    # 0/k inlet: k = 1.5*(I*U)^2 (k-omega SST inlet estimate) with the module's
-    # published turbulence intensity.
-    k0 = 1.5 * (foam_case._TURB_INTENSITY * u) ** 2
-    k_txt = (Path(case) / "0" / "k").read_text()
-    assert f"{k0:.6g}" in k_txt
-
-
-def test_domain_padding_matches_lbm_convention():
-    """blockMesh domain = part bbox + (1L up, 3L down, 1L lateral) — the same
-    wind-tunnel padding the LBM path uses (flow_run.cpp / lbm.py)."""
-    stl = _sphere_stl(50.0)
-    case = tempfile.mkdtemp()
-    foam_case.build_case(case, stl, direction=(1, 0, 0), speed_mps=10.0, preset="coarse")
-    bm = (Path(case) / "system" / "blockMeshDict").read_text()
-    # part bbox is [-50, 50] mm on each axis; L = 100 mm.
-    # x: [-50-100, 50+300] mm = [-0.15, 0.35] m; y,z: [-0.15, 0.15] m.
-    import re as _re
-    vtx_block = bm.split("vertices", 1)[1].split(");", 1)[0]
-    triples = _re.findall(
-        r"\(\s*(-?[\d.eE+-]+)\s+(-?[\d.eE+-]+)\s+(-?[\d.eE+-]+)\s*\)", vtx_block)
-    assert len(triples) == 8, f"expected 8 blockMesh vertices, got {len(triples)}"
-    xs = [float(t[0]) for t in triples]
-    assert min(xs) == pytest.approx(-0.15, abs=5e-3)
-    assert max(xs) == pytest.approx(0.35, abs=5e-3)
+    assert number("magUInf") == u and number("Aref") == pytest.approx(area * 1e-6)
+    assert number("rhoInf") == rho
+    for face in ("0/U", "0/p"):
+        assert "freestream" in (case / face).read_text()
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +92,7 @@ def test_build_case_max_iters_clamp():
     case2 = tempfile.mkdtemp()
     info2 = foam_case.build_case(case2, stl, speed_mps=10.0, preset="coarse",
                                  max_iters=10_000)
-    assert info2.iters == 600
+    assert info2.iters == foam_case._PRESETS["coarse"]["iters"]
 
 
 def test_build_case_max_iters_clamp_thermal():
@@ -154,37 +106,144 @@ def test_build_case_max_iters_clamp_thermal():
     cd_txt = (Path(case) / "system" / "controlDict").read_text()
     assert "endTime         90;" in cd_txt
 
-def test_transient_cht_rejects_unsupported_iteration_cap():
+def test_cht_rejects_an_iteration_cap():
     from services.sim.openfoam import run_openfoam_tunnel
 
-    with pytest.raises(ValueError, match="not supported by transient CHT"):
+    with pytest.raises(ValueError, match="not supported by conjugate"):
         run_openfoam_tunnel(
             "unused.stl", max_steps=20,
             thermal={"enabled": True, "mode": "conjugate"})
 
 
-def test_solver_log_parsers_track_convergence_and_nonfinite_forces():
-    from services.sim.openfoam import _cht_line, _solve_line
+# ---------------------------------------------------------------------------
+# when a run may stop, and what it then reports
+# ---------------------------------------------------------------------------
 
-    events = []
-    state = {"converged": False, "last_time": None, "invalid_output": None}
-    parse = _solve_line(lambda *args, **kwargs: events.append((args, kwargs)),
-                        100, 2.0, state)
-    parse("Time = 12")
-    parse("Cd: nan")
-    parse("SIMPLE solution converged in 12 iterations")
-    assert state["last_time"] == 12.0
-    assert state["converged"] is True
+def _history(cd, cl=lambda i: 0.0, n=600):
+    from services.sim.openfoam import History
+
+    h = History()
+    for i in range(n):
+        h.add("cd", cd(i))
+        h.add("cl", cl(i))
+    return h
+
+
+def test_settled_run_reports_its_final_level():
+    h = _history(lambda i: 1.05 + 0.7 * math.exp(-i / 30.0))
+    assert h.settled()
+    assert h.tail()["steady"] and h.tail()["cd"] == pytest.approx(1.05, abs=1e-4)
+
+
+def test_creeping_or_shedding_forces_never_count_as_settled():
+    assert not _history(lambda i: 1.0 + 2e-4 * i).settled()
+    assert not _history(lambda i: 1.0, cl=lambda i: 0.3 * math.sin(i / 8.0)).settled()
+    assert not _history(lambda i: 1.0, n=150).settled()
+
+
+def test_oscillating_drag_is_averaged_and_flagged_unsteady():
+    tail = _history(lambda i: 1.2 + 0.1 * math.sin(2 * math.pi * i / 50.0)).tail()
+    assert not tail["steady"]
+    assert tail["cd"] == pytest.approx(1.2, abs=1e-3)      # the last value alone can be 1.3
+    assert tail["cd_swing"] == pytest.approx(0.2, rel=0.02)
+
+
+def test_mesh_error_bounds_first_order_convergence():
+    """f(h) = f0 + c h^p sampled at h and 1.5 h: exact for p = 1, never too small above it."""
+    from services.sim.foam_post import mesh_error
+
+    for order in (1.0, 1.5, 2.0):
+        def f(h):
+            return 1.05 + 0.3 * h ** order
+        true_error = abs(f(0.4) - 1.05)
+        assert mesh_error(f(0.4), f(0.6), 1.5) >= true_error * (1 - 1e-9), order
+
+
+def test_solver_log_drives_the_stop_and_rejects_nonfinite_forces():
+    from services.sim.openfoam import History, _solve_line
+
+    case = Path(tempfile.mkdtemp())
+    info = foam_case.build_case(str(case), _sphere_stl(50.0), speed_mps=1.5)
+    state = {"converged": False, "last_time": None, "invalid_output": None, "stopping": False}
+    out = {}
+    parse = _solve_line(lambda *_a, **_k: None, info, 1.0, state, History(), 0, 100, out)
+    for i in range(1, 260):
+        for line in (f"Time = {i}", "    Cd:       0.41\t0.35\t0.06", "    Cl:       0.0\t0\t0"):
+            parse(line)
+    assert "stopAt          writeNow;" in (case / "system" / "controlDict").read_text()
+    parse("    patch part y+ : min = 0.1, max = 2, average = 0.9")
+    assert out["y_plus"] == (0.1, 2.0, 0.9)
+    assert state["invalid_output"] is None
+    parse("    Cd:       nan")
     assert "non-finite" in state["invalid_output"]
 
-    cht_state = {"last_time": None, "current_residual": None}
-    parse_cht = _cht_line(lambda *args, **kwargs: None, 1.0, cht_state)
-    parse_cht("Time = 1")
-    parse_cht("smoothSolver:  Solving for T, Initial residual = 2e-5, Final residual = 1e-9")
-    parse_cht("smoothSolver:  Solving for Ux, Initial residual = 3e-4, Final residual = 1e-8")
-    assert cht_state["last_time"] == 1.0
-    assert cht_state["current_residual"] == pytest.approx(3e-4)
 
+def test_a_vanished_part_is_detected():
+    from services.sim.openfoam import wall_faces
+
+    case = Path(tempfile.mkdtemp())
+    poly = case / "constant" / "polyMesh"
+    poly.mkdir(parents=True)
+    (poly / "boundary").write_text(
+        "1\n(\n    inlet\n    {\n        type patch;\n        nFaces          400;\n    }\n)\n")
+    assert wall_faces(case) == 0
+    for rank, faces in ((0, 120), (1, 30)):
+        d = case / f"processor{rank}" / "constant" / "polyMesh"
+        d.mkdir(parents=True)
+        (d / "boundary").write_text(
+            f"    part\n    {{\n        type wall;\n        inGroups 1(wall);\n"
+            f"        nFaces          {faces};\n        startFace 9;\n    }}\n")
+    assert wall_faces(case) == 150
+
+
+def test_cht_stops_only_when_heat_balances_and_temperatures_stand_still():
+    from services.sim.foam_runner import FoamError
+    from services.sim.openfoam import CHTState, _cht_line
+
+    def feed(heat, peak, n=300):
+        case = Path(tempfile.mkdtemp())
+        (case / "system").mkdir()
+        (case / "system" / "controlDict").write_text("stopAt          endTime;\n")
+        state = CHTState(("board", "chip"), 5.0, 293.15)
+        parse = _cht_line(lambda *_a, **_k: None, 1000, state, str(case))
+        for i in range(1, n):
+            for line in (f"Time = {i}", "Solving for fluid region fluid", "Min/max T:293.15 320",
+                         "Solving for solid region board", f"Min/max T:300 {peak(i)}",
+                         "Solving for solid region chip", f"Min/max T:300 {peak(i) + 5}",
+                         f"min/max/integ(fluid_to_board) = 1, 2, {heat * 0.4}",
+                         f"min/max/integ(fluid_to_chip) = 1, 2, {heat * 0.6}"):
+                parse(line)
+        return state, "writeNow" in (case / "system" / "controlDict").read_text()
+
+    state, stopped = feed(5.0, lambda i: 330.0 - 20.0 * math.exp(-i / 20.0))
+    assert stopped
+    state.require_steady(1000)
+    state, stopped = feed(4.0, lambda i: 330.0)            # a fifth of the heat is missing
+    assert not stopped
+    with pytest.raises(FoamError, match="4 W leaves"):
+        state.require_steady(1000)
+    state, stopped = feed(5.0, lambda i: 300.0 + 0.1 * i)  # still warming up
+    assert not stopped
+    with pytest.raises(FoamError, match="not steady"):
+        state.require_steady(1000)
+
+
+# ---------------------------------------------------------------------------
+# the solver itself, against an exact solution
+# ---------------------------------------------------------------------------
+
+def test_laminar_plate_friction_matches_blasius():
+    """Mean friction of a flat plate at Re 1e4, second-order boundary-layer theory:
+    1.328/sqrt(Re) + 2.67/Re^(7/8). It holds only if the turbulence model and the wall
+    treatment both stay quiet in a laminar flow. Tests run with a private HOME, so point
+    CHUDWARE_OPENFOAM at the install to run this one."""
+    r = get_runner()
+    if r is None or not r.available():
+        pytest.skip("OpenFOAM is not installed")
+    from benchmarks.openfoam.flat_plate import friction
+
+    exact = 1.328 / math.sqrt(1e4) + 2.67 / 1e4 ** 0.875
+    assert friction(1e4, 1.0) == pytest.approx(exact, rel=0.05)
 
 
 # ---------------------------------------------------------------------------

@@ -347,6 +347,21 @@ class LinuxRunner(FoamRunner):
                 return True
         return False
 
+    def _mpi_pstream(self) -> Optional[Path]:
+        """The MPI build of libPstream when the install does not find it by itself.
+
+        The conda-forge package keeps it in ``lib/mpich-<ver>`` but its programs look in
+        ``lib/sys-mpich`` and then ``lib/dummy``, so a parallel run loads the serial stub and
+        stops with "The dummy Pstream library cannot be used in parallel mode".
+        """
+        if not self._bashrc:
+            return None
+        lib = Path(self._bashrc).parent.parent / "lib"
+        if not (lib / "dummy" / "libPstream.so").is_file():
+            return None
+        found = sorted(p for p in lib.glob("*/libPstream.so") if p.parent.name != "dummy")
+        return found[-1] if found else None
+
     def to_case_path(self, path: str) -> str:
         return path                 # native posix: no translation
 
@@ -357,7 +372,14 @@ class LinuxRunner(FoamRunner):
         args = args or []
         app_argv = [app, *args]
         if np > 1:
-            app_argv = ["mpirun", "-np", str(np), app, "-parallel", *args]
+            app_argv = ["mpirun", "-np", str(np)]
+            if pstream := self._mpi_pstream():
+                # Preloaded into the ranks only: mpirun itself cannot load an OpenFOAM library.
+                # Ranks talk over System V shared memory, because /dev/shm is tiny in
+                # containers and under a per-user quota elsewhere; MPICH crashes when it fills.
+                app_argv += ["env", f"LD_PRELOAD={pstream}", "MPIR_CVAR_NOLOCAL=1",
+                             "UCX_TLS=self,sysv,cma"]
+            app_argv += [app, "-parallel", *args]
         body = f"cd {shlex.quote(case_dir)} && {shlex.join(app_argv)}"
         if self._bashrc:
             body = f"source {shlex.quote(self._bashrc)} >/dev/null 2>&1; {body}"

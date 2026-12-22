@@ -2936,6 +2936,14 @@ def _collect_job_openfoam(st: dict, raw: dict) -> dict:
                 "reynolds",
                 "ref_area_mm2",
                 "vmax_mps",
+                "cd_error",
+                "cl_error",
+                "cd_swing",
+                "y_plus",
+                "layer_coverage",
+                "blockage",
+                "frontal_area_mm2",
+                "side_area_mm2",
             )
         }
         iters = _positive_int(raw.get("steps_run"), "OpenFOAM iterations")
@@ -2968,6 +2976,9 @@ def _collect_job_openfoam(st: dict, raw: dict) -> dict:
         "solver": f"OpenFOAM RANS (k-omega SST, {meta.get('openfoam_kind')})",
         "preset": meta.get("preset"),
         **values,
+        "steady": bool(raw.get("steady")),
+        "cells": raw.get("cells"),
+        "turbulence": raw.get("turbulence"),
         "converged": (not diverged),
         "iters": iters,
         "notes": list(raw.get("solver_notes") or []),
@@ -5919,6 +5930,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         aoa: float = 0.0,
         fluid: str = "air",
         preset: str = "coarse",
+        ref_area_mm2: float = 0.0,
         doc_id: Optional[str] = None,
     ) -> str:
         """Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
@@ -5959,6 +5971,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     f"fluid must be 'air' or 'water', got {fluid!r}; refusing "
                     "to silently use air."
                 )
+            ref_area_mm2 = _finite_float(ref_area_mm2, "ref_area_mm2")
+            if ref_area_mm2 < 0.0:
+                raise ValueError("ref_area_mm2 must be >= 0 (0 = the frontal area)")
             preset = str(preset).strip().lower()
             if preset not in simjobs.FOAM_PRESETS:
                 return _dumps(
@@ -6023,6 +6038,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "speed_mps": velocity,
                     "aoa_deg": aoa,
                     "preset": preset,
+                    "ref_area_mm2": ref_area_mm2,
                     "fluid": fluid_dict,
                 },
                 _job_meta(ctx, []),

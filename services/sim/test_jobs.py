@@ -386,11 +386,32 @@ def test_openfoam_job_drops_the_overlay_it_does_not_report(tmp_path, geometry, m
     overlay.write_bytes(b"mesh")
     monkeypatch.setattr(openfoam, "run_openfoam_tunnel", lambda *_a, **_k: SimpleNamespace(
         diverged=False, steps_run=3, solver_notes=[], overlay_path=str(overlay),
+        cells=10, steady=True, turbulence="kOmegaSST",
         **dict.fromkeys(J._FOAM_SCALARS, 1.0)))
     out = J._stage_openfoam_tunnel({"stl_path": str(geometry), "speed_mps": 10.0},
                                    lambda _event: None)
     assert out["ok"] and out["cd"] == 1.0
     assert not overlay.exists()
+
+
+def test_openfoam_job_runs_the_requested_fluid(geometry, monkeypatch):
+    """Water used to run as air: the job's fluid keys were not the ones the case reads."""
+    from services.sim import foam_case, openfoam
+
+    seen = {}
+
+    def tunnel(_stl, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(openfoam, "run_openfoam_tunnel", tunnel)
+    with pytest.raises(RuntimeError, match="stop here"):
+        J._stage_openfoam_tunnel({"stl_path": str(geometry), "speed_mps": 1.0,
+                                  "ref_area_mm2": 250.0,
+                                  "fluid": {"nu": 1.0e-6, "rho": 1000.0}}, lambda _event: None)
+    fluid = foam_case.fluid_properties(seen["fluid"])
+    assert (fluid["density_kgm3"], fluid["kinematic_visc_m2s"]) == (1000.0, 1.0e-6)
+    assert seen["ref_area_mm2"] == 250.0
 
 
 def test_a_present_solver_that_rejects_the_probe_still_queues(
