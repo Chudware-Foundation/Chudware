@@ -78,6 +78,12 @@ bool point_in_polygon(const Vec2& q, const Path2& p) {
     }
     return in;
 }
+bool loop_in_polygon(const Path2& loop, const Path2& p) {
+    constexpr size_t kSamples = 7;
+    size_t in = 0;
+    for (size_t k = 0; k < kSamples; ++k) in += point_in_polygon(loop[k * loop.size() / kSamples], p);
+    return 2 * in > kSamples;
+}
 bool point_in_region(const Vec2& q, const Region& r) {
     if (!point_in_polygon(q, r.outer)) return false;
     for (auto& h : r.holes) if (point_in_polygon(q, h)) return false;

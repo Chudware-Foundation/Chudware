@@ -282,6 +282,9 @@ std::vector<Path2> OclSurface::waterline(double z, double sampling) const {
     impl_->water->setSampling(std::max(sampling, 1e-3));
     impl_->water->setZ(z - impl_->lift);
     impl_->water->run();
+    const auto before = [](const Vec2& a, const Vec2& b) {
+        return a.x != b.x ? a.x < b.x : a.y < b.y;
+    };
     for (const auto& loop : impl_->water->getLoops()) {
         Path2 p;
         p.reserve(loop.size());
@@ -291,29 +294,45 @@ std::vector<Path2> OclSurface::waterline(double z, double sampling) const {
         }
         while (p.size() > 1 && std::hypot(p.front().x - p.back().x, p.front().y - p.back().y) < 1e-9)
             p.pop_back();
-        if (p.size() >= 3) out.push_back(std::move(p));
+        if (p.size() < 3) continue;
+        // OpenCAMLib keeps its points ordered by memory address, so where a loop starts and
+        // which loop comes first change from run to run. The same part must cut the same way.
+        size_t first = 0;
+        for (size_t i = 1; i < p.size(); ++i)
+            if (before(p[i], p[first])) first = i;
+        std::rotate(p.begin(), p.begin() + first, p.end());
+        out.push_back(std::move(p));
     }
+    std::sort(out.begin(), out.end(), [&](const Path2& a, const Path2& b) {
+        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), before);
+    });
     impl_->water->reset();
     // OpenCAMLib works on surfaces, not solids: inside a closed part the tool also
     // "fits", and those loops come back too. A loop is real when the space on its free
     // side (outside a loop nested an even number of times, inside an odd one) is not
-    // inside the part.
+    // inside the part. Single edges can give the wrong answer where the loop runs along a
+    // face at this very height, so most of the edges looked at decide.
     std::vector<Path2> real;
     for (size_t i = 0; i < out.size(); ++i) {
+        const Path2& p = out[i];
         int depth = 0;
         for (size_t j = 0; j < out.size(); ++j)
-            if (j != i && geo::point_in_polygon(out[i][0], out[j])) ++depth;
-        const Path2& p = out[i];
-        const Vec2& a = p[0];
-        const Vec2& b = p[1];
-        const double len = std::hypot(b.x - a.x, b.y - a.y);
-        if (len < 1e-12) continue;
-        // Left normal of the first edge points into a CCW loop.
+            if (j != i && geo::loop_in_polygon(p, out[j])) ++depth;
+        // Left normal of an edge points into a CCW loop.
         const double side = (geo::is_ccw(p) ? 1.0 : -1.0) * (depth % 2 == 1 ? 1.0 : -1.0);
-        const double eps = std::min(1e-3, len * 0.25);
-        const double fx = (a.x + b.x) * 0.5 - side * eps * (b.y - a.y) / len;
-        const double fy = (a.y + b.y) * 0.5 + side * eps * (b.x - a.x) / len;
-        if (!inside_solid(impl_->mesh, fx, fy, z)) real.push_back(p);
+        constexpr size_t kMajority = 4;  // of 7
+        size_t inside = 0, free = 0;
+        for (size_t k = 0; inside < kMajority && free < kMajority; ++k) {
+            const size_t at = k * p.size() / (2 * kMajority - 1);
+            const Vec2& a = p[at];
+            const Vec2& b = p[(at + 1) % p.size()];
+            const double len = std::hypot(b.x - a.x, b.y - a.y);
+            const double eps = std::min(1e-3, len * 0.25);
+            const double fx = (a.x + b.x) * 0.5 - side * eps * (b.y - a.y) / len;
+            const double fy = (a.y + b.y) * 0.5 + side * eps * (b.x - a.x) / len;
+            ++(inside_solid(impl_->mesh, fx, fy, z) ? inside : free);
+        }
+        if (free == kMajority) real.push_back(p);
     }
     return real;
 }
