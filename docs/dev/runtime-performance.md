@@ -236,6 +236,11 @@ the full archive. The Windows publisher can map its own large temporary
 files read-only. This reduces private memory even when the mapped pages
 still count toward the working set.
 
+A part that fails to rebuild is remembered like one that loads, until its file changes
+or an assembly is opened or explicitly rebuilt. Those try again, because a feature can
+also fail on a time limit. In a robot arm of 27 components, one failing fillet had made
+every mate solve take 22 s; a solve now takes 15 ms.
+
 The archive still contained a redundant copy of the display. In one further
 paired run (`84f97e3fb45` and `518429cac396`), moving the archive entry and
 publishing directly from its bytes cut the sampled private increase on save
@@ -254,11 +259,6 @@ can still have more than one publication. All revisions remained readable
 until close, which released the mappings and files. Private memory in the
 color workload remained near 531 MiB. Shared payload bytes and private
 commit measure different resources.
-
-A part that fails to rebuild is remembered like one that loads, until its file changes
-or an assembly is opened or explicitly rebuilt. Those try again, because a feature can
-also fail on a time limit. In a robot arm of 27 components, one failing fillet had made
-every mate solve take 22 s; a solve now takes 15 ms.
 
 ### Undo and electronics edits
 
