@@ -12,7 +12,8 @@ namespace ui {
 
 // Draw the legend into the given draw list, anchored within the viewport rect [r0,r1].
 // No-op when st.legendOn is false or the rect is too short for a readable bar.
-// Reads st.legendMin/Max/Title/Units.
+// Reads st.legendMin/Max/Title/Units/Note. A deformed result also states its shape factor, and keeps
+// a small label for it when the colours are off.
 void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1);
 
 // Width (screen px) the legend takes at the clear rect's right edge, including its margins, when

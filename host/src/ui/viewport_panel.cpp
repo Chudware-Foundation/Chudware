@@ -6885,7 +6885,16 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             }
         }
 
-        // ---- C19: result colormap legend (bottom-right) ----
+        // ---- C19: result colormap legend (bottom-right) and the marked critical point ----
+        if (st.simManager) {
+            ui::simscene::ViewportCtx resultView;
+            resultView.cam = renderer.camera();
+            resultView.imgMin = vr0;
+            resultView.imgMax = vr1;
+            resultView.vw = vw;
+            resultView.vh = vh;
+            st.simManager->drawResultExtreme(st, resultView, vdl);
+        }
         ui::drawLegend(st, vdl, cr0, cr1);
         }  // end overlay colors scope
     } else {

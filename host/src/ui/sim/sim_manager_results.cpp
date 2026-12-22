@@ -1,5 +1,6 @@
 // SimManager results: result overlays, view sync/restore, result controls, advisor, provenance.
 #include "sim_manager_internal.h"
+#include "sim_common.h"
 #include "sim_scene.h"
 
 #include <filesystem>
@@ -33,6 +34,33 @@ static bool flowFieldPresent(const std::vector<std::string> &fields,
     if (f == chunk)
       return true;
   return false;
+}
+
+// Bring the renderer and legend in line with st.colormapOn and the active field.
+void applyColormapToggle(AppState &st) {
+  result_ramp::Display display;
+  display.reversed = lowIsBad(st.activeScalarField);
+  st.legendMaxOpen = false;
+  if (st.renderer) {
+    st.renderer->setColormapMode(st.colormapOn, display);
+    // Safety factors are stored as they are, so a probe gives the real number. The colours stop at
+    // 15 to keep the critical end readable, and the legend then says "15+". A life of 10^6 cycles
+    // is the engine's run-out value, so it reads "6+".
+    constexpr float kFosTop = 15.0f;
+    float lo = 0.0f, hi = 0.0f;
+    if (display.reversed && st.renderer->scalarRange(lo, hi)) {
+      const bool life = st.activeScalarField == "life_log10";
+      st.legendMaxOpen = life ? hi >= 6.0f : hi >= kFosTop;  // older results were cut at 15
+      if (!life && hi > kFosTop) {
+        display.fixedRange = true;
+        display.min = lo < kFosTop ? lo : 0.0f;
+        display.max = kFosTop;
+        st.legendValueScale = 1.0f;
+        st.renderer->setColormapMode(st.colormapOn, display);
+      }
+    }
+  }
+  st.legendOn = st.colormapOn && st.docMeshHasScalar;
 }
 } // namespace
 
@@ -72,8 +100,13 @@ void SimManager::applyResultField(AppState &st, Study &s) {
     st.activeScalarField = "von_mises";
   else if (s.type == StudyType::Fatigue && !supports(kFatigueFields))
     st.activeScalarField = "fatigue_fos";
-  else if (s.type == StudyType::Modal)
-    st.activeScalarField = "mode_amplitude";
+  else if ((s.type == StudyType::Modal || s.type == StudyType::Buckling) &&
+           (!shapeModeOf(st.activeScalarField) ||
+            st.activeScalarField !=
+                shapeChunk(s.type, shapeModeOf(st.activeScalarField))))
+    st.activeScalarField = shapeChunk(s.type, 1);
+  else if (s.type == StudyType::ThermalFea && st.activeScalarField != "temperature_peak")
+    st.activeScalarField = "temperature";
   else if (isFlowFamily(s.type) && (!supports(kFlowFields) ||
            !flowFieldPresent(s.flowFields, st.activeScalarField.c_str())))
     st.activeScalarField = (s.type == StudyType::Thermal || s.flowThermal)
@@ -82,7 +115,7 @@ void SimManager::applyResultField(AppState &st, Study &s) {
   // activeScalarField at commit, and setMeshes re-applies a standing nonzero
   // deformScale_.
   st.colormapOn = true;
-  st.renderer->setColormapMode(true);
+  applyColormapToggle(st);
   // Prefer a standing auto scale so async commit (WASM) lands deformed without
   // a second pass.
   if (st.renderer && st.dispScaleHint > 0)
@@ -104,12 +137,32 @@ void SimManager::applyResultField(AppState &st, Study &s) {
 #endif
 }
 
+bool SimManager::showResultField(AppState &st, const std::string &chunk) {
+  if (sel_ < 0 || sel_ >= (int)studies_.size() || !studies_[sel_].hasResult ||
+      studies_[sel_].overlayPath.empty())
+    return false;
+  st.activeScalarField = chunk;
+  applyResultField(st, studies_[sel_]);
+  return st.activeScalarField == chunk && st.docMeshHasScalar;
+}
+
 void SimManager::finishResultOverlay(AppState &st, Study &s) {
   if (!st.renderer)
     return;
-  st.colormapOn = true;
-  st.renderer->setColormapMode(true);
-  st.legendOn = st.docMeshHasScalar;
+  extreme_ = {};
+  // A field this result does not hold is said to be missing. Another field never stands in for it.
+  const bool missing = !st.docMeshFields.empty() &&
+      std::find(st.docMeshFields.begin(), st.docMeshFields.end(), st.activeScalarField) ==
+          st.docMeshFields.end();
+  if (missing) {
+    std::string name, unused;
+    double scale = 1.0;
+    fieldMeta(st, st.activeScalarField, name, unused, scale);
+    st.docMeshHasScalar = false;
+    st.toast(ToastLevel::Warn, name + " is not in this result. Run the study again to get it.");
+  }
+  st.colormapOn = !missing;
+  applyColormapToggle(st);
   probeMeshGeneration_ = st.renderer->meshGeneration();
   // Show the deformed shape at the auto (visible) scale EVERY time the result
   // is (re)applied — not only on a fresh solve. clearResultOverlay() zeroes the
@@ -141,6 +194,29 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
     // cosmetic and keeps the gradient correct.
     st.legendMin = (float)(vmin * fromSI);
     st.legendMax = (float)(vmax * fromSI);
+  }
+  const bool lowest = lowIsBad(st.activeScalarField);
+  st.legendNote = lowest ? "Red is lowest" : "";
+  Vec3 at, shift;
+  float extreme = 0.0f;
+  if (!isFlowFamily(s.type) && s.type != StudyType::Topology &&
+      !shapeModeOf(st.activeScalarField) && !missing &&
+      st.renderer->scalarExtreme(st.activeScalarField, lowest, at, shift, extreme)) {
+    extreme_.present = true;
+    extreme_.position = {at.x, at.y, at.z};
+    extreme_.displacement = {shift.x, shift.y, shift.z};
+    extreme_.text = std::string(lowest ? "Lowest " : "Highest ") +
+                    kit::fmtQuantity(extreme * fromSI, unit.c_str(), 4);
+  }
+  if (const int mode = shapeModeOf(st.activeScalarField)) {
+    st.legendNote = "Relative size";
+    double factor = 0.0;
+    if (s.type == StudyType::Modal && mode <= (int)s.freqs.size())
+      st.legendNote = kit::fmtQuantity(s.freqs[mode - 1], "Hz", 4) + ", relative size";
+    else if (s.type == StudyType::Buckling && s.advResult.contains("modes") &&
+             mode <= (int)s.advResult["modes"].size() &&
+             finiteNumber(s.advResult["modes"][mode - 1], "load_factor", factor))
+      st.legendNote = "Load factor " + kit::fmtValue(factor, 4) + ", relative size";
   }
 }
 
@@ -180,6 +256,8 @@ void SimManager::clearResultOverlay(AppState &st) {
   probePressed_ = false;
   st.colormapOn = false;
   st.legendOn = false;
+  st.legendNote.clear();
+  st.legendMaxOpen = false;
   st.docMeshHasScalar = false;
   st.docMeshHasDisp = false;
   clearMeshPreview();
@@ -448,13 +526,6 @@ void drawAdvisorDisclosure(const Study &s) {
   kit::cardEnd();
 }
 
-// Flow-family colormap toggle side effects shared by both result families.
-void applyColormapToggle(AppState &st) {
-  if (st.renderer)
-    st.renderer->setColormapMode(st.colormapOn);
-  st.legendOn = st.colormapOn && st.docMeshHasScalar;
-}
-
 } // namespace
 
 // Results step with no result. The pinned footer owns the actions (primary "Run <type>", plus
@@ -477,6 +548,28 @@ bool SimManager::probingResult() const {
   return !probingStudyId_.empty() && resultShown_ && node_ == SimNode::Results &&
          probingStudyId_ == shownStudyId_ && sel_ >= 0 && sel_ < (int)studies_.size() &&
          studies_[sel_].id == probingStudyId_ && studies_[sel_].hasResult;
+}
+
+void SimManager::drawResultExtreme(AppState &st, const simscene::ViewportCtx &vp, ImDrawList *dl) {
+  if (!resultShown_ || !extreme_.present || !st.renderer || !st.colormapOn || !st.legendOn) return;
+  float p[3];
+  for (int axis = 0; axis < 3; ++axis)
+    p[axis] = extreme_.position[axis] + st.renderer->deformScale() * extreme_.displacement[axis];
+  ImVec2 at;
+  if (!simscene::worldToScreen(vp, p, at)) return;
+  const float r = ImGui::GetTextLineHeight() * 0.4f, pad = metrics::px(4);
+  const ImVec2 size = ImGui::CalcTextSize(extreme_.text.c_str());
+  // To the right of the point, or to its left where the view ends.
+  const bool left = at.x + r + pad * 3.0f + size.x > vp.imgMax.x;
+  const ImVec2 box0(left ? at.x - r - pad * 3.0f - size.x : at.x + r + pad, at.y - size.y * 0.5f - pad);
+  const ImVec2 box1(box0.x + size.x + pad * 2.0f, box0.y + size.y + pad * 2.0f);
+  const ImU32 ink = Palette::toU32(palette.text), paper = Palette::toU32(palette.panelBg);
+  dl->PushClipRect(vp.imgMin, vp.imgMax, true);
+  dl->AddCircle(at, r, paper, 0, metrics::stroke(3.5f));
+  dl->AddCircle(at, r, ink, 0, metrics::stroke(1.5f));
+  dl->AddRectFilled(box0, box1, paper, metrics::px(3));
+  dl->AddText({box0.x + pad, box0.y + pad}, ink, extreme_.text.c_str());
+  dl->PopClipRect();
 }
 
 bool SimManager::handleResultProbe(AppState &st, const simscene::ViewportCtx &vp, ImDrawList *dl) {
@@ -811,7 +904,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                             : kit::Status::Done;
       if (fos > 0.0) {
         chips.push_back({"Min FoS",
-                         fosAtCap ? std::string("15+") : kit::fmtValue(fos, 3),
+                         fosAtCap ? std::string("15 or more") : kit::fmtValue(fos, 3),
                          fosFail ? kit::Tone::Err : kit::Tone::Ok, fosTip.c_str()});
         verdict = std::string(fosFail ? "Yields under this load ("
                                       : "Holds under this load (") +
@@ -859,7 +952,8 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
         status = ffos < 1.0 ? kit::Status::Failed : kit::Status::Done;
         fatigueTip = std::string("Fatigue factor of safety (") +
                      kTheoryNames[m] + " mean-stress theory).";
-        chips.push_back({"Fatigue FoS", kit::fmtValue(ffos, 3),
+        chips.push_back({"Fatigue FoS",
+                         saeq > 1e-9 ? kit::fmtValue(ffos, 3) : std::string("15 or more"),
                          ffos < 1.0 ? kit::Tone::Err : kit::Tone::Ok,
                          fatigueTip.c_str()});
         chips.push_back({"Life",
@@ -1002,134 +1096,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
     kit::keyValueCard("metrics", "Forces & coefficients", "study_flow", rows);
   }
 
-  // ---- 4. viewport: field selector + display toggles (after the key metrics;
-  // collapsible, open until the user folds it away)
-  {
-    const bool hasFlowPlot = flow && !s.overlayPath.empty();
-    const bool hasFields =
-        s.type == StudyType::Static || s.type == StudyType::Fatigue || hasFlowPlot;
-    const bool hasDeform = !flow && st.docMeshHasDisp && st.renderer;
-    if (disclosureCardBegin("view", "Viewport", "display_shaded", true)) {
-      kit::FieldGroup group("view_fields", "Viewport field");
-      if (hasFields) {
-        const ResultField *arr = (s.type == StudyType::Static)    ? kStaticFields
-                                 : (s.type == StudyType::Fatigue) ? kFatigueFields
-                                                                  : kFlowFields;
-        const int n = (s.type == StudyType::Static)    ? kNStaticFields
-                      : (s.type == StudyType::Fatigue) ? kNFatigueFields
-                                                       : kNFlowFields;
-        // Flow/thermal results only offer the fields they carry (aero ->
-        // pressure_cp/velocity; thermal/CHT -> temperature/velocity); FEA
-        // studies expose their full field set.
-        std::vector<int> idx;
-        std::vector<const char *> labels;
-        for (int i = 0; i < n; ++i)
-          if (!flow || flowFieldPresent(s.flowFields, arr[i].chunk)) {
-            idx.push_back(i);
-            labels.push_back(arr[i].label);
-          }
-        int cur = 0;
-        for (int k = 0; k < (int)idx.size(); ++k)
-          if (st.activeScalarField == arr[idx[k]].chunk)
-            cur = k;
-        if (!labels.empty() &&
-            kit::fieldEnum("field", "Viewport field", &cur, labels.data(),
-                           (int)labels.size(),
-                           kit::FieldOpts().withTip(
-                               "Which result field colors the model. Switching "
-                               "is instant: the same result is re-colored, no "
-                               "re-solve."))) {
-          st.activeScalarField = arr[idx[cur]].chunk;
-          applyResultField(st, s);
-          // Velocity reads on the slice planes; pressure reads on the body. The
-          // body carries only the Cp scalar, so for the velocity view drop the
-          // body colormap (it would otherwise fall back to Cp) and let the
-          // speed-colored slices carry the field.
-          if (flow) {
-            if (st.activeScalarField == "velocity") {
-              flowShowSlices_ = true;
-              st.colormapOn = false;
-              st.legendOn = false;
-              if (st.renderer)
-                st.renderer->setColormapMode(false);
-            } else {
-              flowShowSlices_ = false;
-            }
-            rebuildFlowLines(st, s);
-          }
-        }
-      }
-      if (kit::fieldCheckbox(
-              "colormap", "Show colormap", &st.colormapOn,
-              kit::FieldOpts()
-                  .withDisabled(flow && !hasFlowPlot, "This run has no display field.")
-                  .withTip(
-                  flow ? "Color the model by the selected field (Cp or "
-                         "temperature; velocity shows on the slices)."
-                       : "Color the model by the selected result field.")))
-        applyColormapToggle(st);
-      if (flow) {
-        if (kit::fieldCheckbox("streamlines", "Show streamlines",
-                               &flowShowStreamlines_,
-                               kit::FieldOpts()
-                                   .withDisabled(!hasFlowPlot, "This run has no streamlines.")
-                                   .withTip(
-                                   "Trace the flow as speed-colored streamlines "
-                                   "over the model.")))
-          rebuildFlowLines(st, s);
-        if (kit::fieldCheckbox("slices", "Show velocity slices", &flowShowSlices_,
-                               kit::FieldOpts()
-                                   .withDisabled(!hasFlowPlot, "This run has no velocity slices.")
-                                   .withTip(
-                                   "Velocity cross-section planes (mid-X / mid-Y "
-                                   "/ mid-Z) drawn as a speed-colored grid.")))
-          rebuildFlowLines(st, s);
-      }
-      if (hasDeform) {
-        // Deformation: the presets are the primary control (Auto = the suggested
-        // visible exaggeration; 1x = real displacement; Off = undeformed); the
-        // slider below sets a custom exaggeration. Its range always contains
-        // every preset and the current scale, so drawing it never clamps
-        // (mutates) the view.
-        const float autoS = st.dispScaleHint > 0 ? st.dispScaleHint : 1.0f;
-        const std::string tip =
-            "How the deformed shape is drawn. Auto (" + kit::fmtValue(autoS, 3) +
-            "\xc3\x97) picks a visible scale; 1\xc3\x97 is the true-scale "
-            "displacement; Off shows the undeformed model.";
-        static const char *const kPresets[] = {"Auto", "1\xc3\x97", "Off"};
-        static const char *const kPresetTips[] = {
-            "Suggested visible exaggeration.", "True-scale displacement.",
-            "Undeformed model."};
-        const float cur = st.renderer->deformScale();
-        int preset = cur == autoS ? 0 : cur == 1.0f ? 1 : cur == 0.0f ? 2 : -1;
-        const float w = kit::fieldBegin("deform_preset", "Deformation",
-                                        kit::FieldOpts().withTip(tip.c_str()));
-        if (kit::segmented("presets", kPresets, 3, &preset, w, kPresetTips))
-          st.renderer->setDeformScale(preset == 0   ? autoS
-                                      : preset == 1 ? 1.0f
-                                                    : 0.0f);
-        kit::fieldEnd();
-        float scale = st.renderer->deformScale();
-        const float maxScale = std::max({autoS * 2.0f, 1.0f, scale});
-        kit::fieldSlider("deform", "Exaggeration", &scale, 0.0f, maxScale,
-                         kit::FieldOpts()
-                             .withUnit("\xc3\x97")
-                             .withSigFigs(3)
-                             .withTip("Drag for a custom exaggeration of the "
-                                      "deformed shape (0 = undeformed)."));
-        if (scale != st.renderer->deformScale())
-          st.renderer->setDeformScale(scale);
-      }
-      if (flow && flowLinesBuiltFor_ == s.id && flowSegStride_ > 1) {
-        const std::string note =
-            "Line overlay shows " + groupedCount((uint64_t)flowSegsShown_) +
-            " of " + groupedCount((uint64_t)flowSegsTotal_) + " segments (1 in " +
-            std::to_string(flowSegStride_) + ") to stay inside the display budget.";
-        kit::dimText(note.c_str());
-      }
-    }
-    kit::cardEnd();
-  }
+  drawViewportCard(st, s);
 
   // ---- 5. details: adaptive convergence history
   if (isStatic && !s.adaptPasses.empty()) {
@@ -1170,8 +1137,13 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   }
 
   // ---- 6. plots
-  if (s.type == StudyType::Fatigue)
+  if (s.type == StudyType::Fatigue) {
+    // A setup edit clears the result, so this is the size the run used.
+    kit::dimText(("Section size " + kit::fmtQuantity(s.fatigueSizeMm * u.lenFromMm, kit::unitText(u.len)) +
+                  " (entered in the setup, not measured from the part), size factor kb " +
+                  kit::fmtValue(marin_kb(s.fatigueSizeMm, s.fatigueLoadCase), 3) + ".").c_str());
     drawFatigueGraphs(st, s);
+  }
   if (flow && !s.dragTrace.empty()) {
     // The live trace is thinned at ingestion so a long run cannot grow it
     // without bound; say so rather than implying every iteration is plotted.
@@ -1187,6 +1159,183 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
   // ---- 7. provenance, collapsed
   drawMeshSolverCard(s);
   drawAdvisorDisclosure(s);
+}
+
+// Field or mode selector and display toggles of the result shown in the viewport.
+void SimManager::drawViewportCard(AppState &st, Study &s) {
+  const bool flow = isFlowFamily(s.type);
+  const bool hasFlowPlot = flow && !s.overlayPath.empty();
+  const bool hasFields =
+      s.type == StudyType::Static || s.type == StudyType::Fatigue || hasFlowPlot;
+  const bool hasDeform = !flow && st.docMeshHasDisp && st.renderer;
+  // Switching a field or mode reloads the plot, which picks the automatic exaggeration. Keep a
+  // scale the user chose (Off, 1x, or a custom one).
+  const auto show = [&](const std::string &chunk) {
+    const float scale = st.renderer ? st.renderer->deformScale() : 0.0f;
+    const bool chosen = hasDeform && scale != st.dispScaleHint;
+    st.activeScalarField = chunk;
+    applyResultField(st, s);
+    if (chosen) st.renderer->setDeformScale(scale);
+  };
+  if (disclosureCardBegin("view", "Viewport", "display_shaded", true)) {
+    kit::FieldGroup group("view_fields", "Viewport field");
+    if (hasFields) {
+      const ResultField *arr = (s.type == StudyType::Static)    ? kStaticFields
+                               : (s.type == StudyType::Fatigue) ? kFatigueFields
+                                                                : kFlowFields;
+      const int n = (s.type == StudyType::Static)    ? kNStaticFields
+                    : (s.type == StudyType::Fatigue) ? kNFatigueFields
+                                                     : kNFlowFields;
+      // Flow/thermal results only offer the fields they carry (aero ->
+      // pressure_cp/velocity; thermal/CHT -> temperature/velocity); FEA
+      // studies expose their full field set.
+      std::vector<int> idx;
+      std::vector<const char *> labels;
+      for (int i = 0; i < n; ++i)
+        if (!flow || flowFieldPresent(s.flowFields, arr[i].chunk)) {
+          idx.push_back(i);
+          labels.push_back(arr[i].label);
+        }
+      int cur = 0;
+      for (int k = 0; k < (int)idx.size(); ++k)
+        if (st.activeScalarField == arr[idx[k]].chunk)
+          cur = k;
+      if (!labels.empty() &&
+          kit::fieldEnum("field", "Viewport field", &cur, labels.data(),
+                         (int)labels.size(),
+                         kit::FieldOpts().withTip(
+                             "Which result field colors the model. Switching "
+                             "is instant: the same result is re-colored, no "
+                             "re-solve."))) {
+        show(arr[idx[cur]].chunk);
+        // Velocity reads on the slice planes; pressure reads on the body. The
+        // body carries only the Cp scalar, so for the velocity view drop the
+        // body colormap (it would otherwise fall back to Cp) and let the
+        // speed-colored slices carry the field.
+        if (flow) {
+          if (st.activeScalarField == "velocity") {
+            flowShowSlices_ = true;
+            st.colormapOn = false;
+            st.legendOn = false;
+            if (st.renderer)
+              st.renderer->setColormapMode(false);
+          } else {
+            flowShowSlices_ = false;
+          }
+          rebuildFlowLines(st, s);
+        }
+      }
+    }
+    if (s.type == StudyType::Modal || s.type == StudyType::Buckling ||
+        (s.type == StudyType::ThermalFea && st.docMeshFields.size() > 1)) {
+      // One entry per mode shape (or temperature field) the result holds.
+      std::vector<std::string> names;
+      int cur = 0;
+      for (size_t i = 0; i < st.docMeshFields.size(); ++i) {
+        const std::string &chunk = st.docMeshFields[i];
+        std::string label, unit;
+        double fromSI = 1.0, factor = 0.0;
+        fieldMeta(st, chunk, label, unit, fromSI);
+        const size_t mode = (size_t)shapeModeOf(chunk);
+        if (s.type == StudyType::Modal && mode && mode <= s.freqs.size())
+          label += ": " + kit::fmtQuantity(s.freqs[mode - 1], "Hz", 4);
+        else if (s.type == StudyType::Buckling && mode && s.advResult.contains("modes") &&
+                 mode <= s.advResult["modes"].size() &&
+                 finiteNumber(s.advResult["modes"][mode - 1], "load_factor", factor))
+          label += ": load factor " + kit::fmtValue(factor, 4);
+        names.push_back(std::move(label));
+        if (chunk == st.activeScalarField) cur = (int)i;
+      }
+      std::vector<const char *> labels;
+      for (const auto &name : names) labels.push_back(name.c_str());
+      const bool shapes = s.type != StudyType::ThermalFea;
+      if (!labels.empty() &&
+          kit::fieldEnum("shape", shapes ? "Mode shape" : "Viewport field", &cur, labels.data(),
+                         (int)labels.size(),
+                         kit::FieldOpts().withTip(
+                             shapes ? "Which mode is drawn. A mode has a shape but no size: the "
+                                      "colors compare points of one mode, they are not millimetres."
+                                    : "The final temperature, or the highest temperature each point "
+                                      "reached during the run.")))
+        show(st.docMeshFields[cur]);
+    }
+    if (kit::fieldCheckbox(
+            "colormap", "Show colormap", &st.colormapOn,
+            kit::FieldOpts()
+                .withDisabled(flow && !hasFlowPlot, "This run has no display field.")
+                .withTip(
+                flow ? "Color the model by the selected field (Cp or "
+                       "temperature; velocity shows on the slices)."
+                     : "Color the model by the selected result field.")))
+      applyColormapToggle(st);
+    if (st.renderer && st.renderer->hasMeshEdges()) {
+      bool edges = st.renderer->meshEdges();
+      if (kit::fieldCheckbox("mesh_edges", "Show mesh edges", &edges,
+                             kit::FieldOpts().withTip(
+                                 "Draw the elements the solver used over the result.")))
+        st.renderer->setMeshEdges(edges);
+    }
+    if (flow) {
+      if (kit::fieldCheckbox("streamlines", "Show streamlines",
+                             &flowShowStreamlines_,
+                             kit::FieldOpts()
+                                 .withDisabled(!hasFlowPlot, "This run has no streamlines.")
+                                 .withTip(
+                                 "Trace the flow as speed-colored streamlines "
+                                 "over the model.")))
+        rebuildFlowLines(st, s);
+      if (kit::fieldCheckbox("slices", "Show velocity slices", &flowShowSlices_,
+                             kit::FieldOpts()
+                                 .withDisabled(!hasFlowPlot, "This run has no velocity slices.")
+                                 .withTip(
+                                 "Velocity cross-section planes (mid-X / mid-Y "
+                                 "/ mid-Z) drawn as a speed-colored grid.")))
+        rebuildFlowLines(st, s);
+    }
+    if (hasDeform) {
+      // Deformation: the presets are the primary control (Auto = the suggested
+      // visible exaggeration; 1x = real displacement; Off = undeformed); the
+      // slider below sets a custom exaggeration. Its range always contains
+      // every preset and the current scale, so drawing it never clamps
+      // (mutates) the view.
+      const float autoS = st.dispScaleHint > 0 ? st.dispScaleHint : 1.0f;
+      const std::string tip =
+          "How the deformed shape is drawn. Auto (" + kit::fmtValue(autoS, 3) +
+          "\xc3\x97) picks a visible scale; 1\xc3\x97 is the true-scale "
+          "displacement; Off shows the undeformed model.";
+      static const char *const kPresets[] = {"Auto", "1\xc3\x97", "Off"};
+      static const char *const kPresetTips[] = {
+          "Suggested visible exaggeration.", "True-scale displacement.",
+          "Undeformed model."};
+      const float cur = st.renderer->deformScale();
+      int preset = cur == autoS ? 0 : cur == 1.0f ? 1 : cur == 0.0f ? 2 : -1;
+      const float w = kit::fieldBegin("deform_preset", "Deformation",
+                                      kit::FieldOpts().withTip(tip.c_str()));
+      if (kit::segmented("presets", kPresets, 3, &preset, w, kPresetTips))
+        st.renderer->setDeformScale(preset == 0   ? autoS
+                                    : preset == 1 ? 1.0f
+                                                  : 0.0f);
+      kit::fieldEnd();
+      float scale = st.renderer->deformScale();
+      const float maxScale = std::max({autoS * 2.0f, 1.0f, scale});
+      kit::fieldSlider("deform", "Exaggeration", &scale, 0.0f, maxScale,
+                       kit::FieldOpts()
+                           .withUnit("\xc3\x97")
+                           .withSigFigs(3)
+                           .withTip("Drag for a custom exaggeration of the "
+                                    "deformed shape (0 = undeformed)."));
+      if (scale != st.renderer->deformScale())
+        st.renderer->setDeformScale(scale);
+    }
+    if (flow && flowLinesBuiltFor_ == s.id && flowSegStride_ > 1) {
+      const std::string note =
+          "Line overlay shows " + groupedCount((uint64_t)flowSegsShown_) +
+          " of " + groupedCount((uint64_t)flowSegsTotal_) + " segments (1 in " +
+          std::to_string(flowSegStride_) + ") to stay inside the display budget.";
+      kit::dimText(note.c_str());
+    }
+  }
+  kit::cardEnd();
 }
 
 void SimManager::drawProvenance(const nlohmann::json &result) {
@@ -1335,6 +1484,9 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
                         kit::Tone::Info);
     kit::dimText(res.value("note", std::string()).c_str());
   } else if (s.type == StudyType::FreqResponse && haveRes) {
+    // The response is built on the modal solve, so its warnings apply here too.
+    if (const auto modal = res.find("modal_evidence"); modal != res.end() && modal->is_object())
+      sim::warningsList(*modal);
     if (!s.freqs.empty()) {
       std::vector<kit::KeyValueItem> rows;
       for (size_t i = 0; i < s.freqs.size(); ++i)
@@ -1360,10 +1512,8 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     kit::keyValueCard("thermal",
                       s.thermTransient ? "Transient conduction" : "Steady conduction",
                       "study_thermal_fea", rows);
-    kit::inlineStatus("No temperature colormap yet: the conduction solver "
-                      "reports a numeric summary and flux audit only.",
-                      kit::Tone::Info);
   }
+  if (!s.overlayPath.empty()) drawViewportCard(st, s);
   drawMeshSolverCard(s);
   drawAdvisorDisclosure(s);
   drawProvenance(res);

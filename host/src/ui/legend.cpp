@@ -253,7 +253,14 @@ float legendReserveWidth() {
 }
 
 void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1) {
-    if (!st.legendOn) return;
+    // Lines under the title: what the field is relative to, and how far the shape is stretched. The
+    // second one stays while a deformed shape is on screen, colours or not.
+    std::vector<std::string> notes;
+    if (st.legendOn && st.colormapOn && !st.legendNote.empty()) notes.push_back(st.legendNote);
+    const float deform = st.renderer && st.docMeshHasDisp ? st.renderer->deformScale() : 0.0f;
+    if (deform != 0.0f) notes.push_back("Shape \xc3\x97" + kit::fmtValue(deform, 3));
+    const bool bar = st.legendOn;
+    if (!bar && notes.empty()) return;
 
     const float lineH  = ImGui::GetTextLineHeight() + ui::metrics::px(2);
     const float barW   = ui::metrics::px(18);
@@ -283,13 +290,13 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     // Title: the field label on ONE line (elided with a hover tooltip when it cannot fit) and the
     // display unit on its own line below — the same two-row shape for every field, never a
     // word-wrap that splits "Von Mises / stress (psi)".
-    const std::string label = legendLabel(st.legendTitle);
+    const std::string label = bar ? legendLabel(st.legendTitle) : std::string("Deformed");
     const std::string unitCanon = kit::unitText(st.legendUnits.c_str());
     const result_ramp::Display display = st.colormapOn && st.renderer
         ? st.renderer->scalarDisplay() : result_ramp::Display{};
     const double rawMin = display.fixedRange ? display.min * st.legendValueScale : st.legendMin;
     const double rawMax = display.fixedRange ? display.max * st.legendValueScale : st.legendMax;
-    const LegendScale scale = legendScale(rawMin, rawMax, unitCanon);
+    const LegendScale scale = bar ? legendScale(rawMin, rawMax, unitCanon) : LegendScale{};
     const double vmin = rawMin / scale.div, vmax = rawMax / scale.div;
     const bool reversed = display.reversed;
 
@@ -299,28 +306,32 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     const LegendCache* cached = &cachedLegend(0, vmin, vmax, barPref, minGap, reversed);
     const float labelW = cached->labelW;
 
-    // Shrink-wrap the pill to the bar+labels; the title may widen it (up to 2x the body) so
-    // ordinary field names ("Peak pressure", "Von Mises") stay whole, and the unit line always
+    // Shrink-wrap the pill to the bar+labels; the title may widen it (up to 4x the body) so
+    // ordinary field names ("Peak pressure", "Factor of safety") stay whole, and the unit line always
     // fits. Never wider than the rect.
-    const float bodyW = pad + barW + tickGap + labelW + pad;
+    const float openW = st.legendMaxOpen ? ImGui::CalcTextSize("+").x : 0.0f;
+    const float bodyW = bar ? pad + barW + tickGap + labelW + openW + pad : 0.0f;
     const float labelTextW = ImGui::CalcTextSize(label.c_str()).x;
     const float unitTextW = scale.unit.empty() ? 0.0f : ImGui::CalcTextSize(scale.unit.c_str()).x;
-    float boxW = std::max({bodyW, std::min(labelTextW + pad * 2.0f, bodyW * 2.0f),
-                           unitTextW + pad * 2.0f});
+    float notesW = 0.0f;
+    for (const auto& note : notes) notesW = std::max(notesW, ImGui::CalcTextSize(note.c_str()).x);
+    float boxW = std::max({bodyW, bar ? std::min(labelTextW + pad * 2.0f, bodyW * 4.0f)
+                                      : labelTextW + pad * 2.0f,
+                           std::max(unitTextW, notesW) + pad * 2.0f});
     boxW = std::min(boxW, availW);
     const float innerW = boxW - pad * 2.0f;
     const bool labelElided = labelTextW > innerW;
     const std::string labelShown = labelElided ? kit::elide(label.c_str(), innerW) : label;
     const std::string unitShown =
         unitTextW > innerW ? kit::elide(scale.unit.c_str(), innerW) : scale.unit;
-    const int titleRows = unitShown.empty() ? 1 : 2;
+    const int titleRows = (unitShown.empty() ? 1 : 2) + (int)notes.size();
     const float titleH = lineH * (float)titleRows;
 
     // Clamp the bar to what the viewport rect leaves after the title and padding. Too short to
     // carry even the two end labels: draw nothing rather than spill over the rect.
-    const float chromeH = pad * 2.0f + titleH + titleGap + lineH;   // + half a label above/below
-    const float barH = std::min(barPref, availH - chromeH);
-    if (barH < lineH * 2.0f) return;
+    const float chromeH = pad * 2.0f + titleH + (bar ? titleGap + lineH : 0.0f);  // + half a label above/below
+    const float barH = bar ? std::min(barPref, availH - chromeH) : 0.0f;
+    if (bar ? barH < lineH * 2.0f : availH < chromeH) return;
     if (barH < barPref) cached = &cachedLegend(1, vmin, vmax, barH, minGap, reversed);
     const float boxH = chromeH + barH;
 
@@ -345,6 +356,16 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     if (!unitShown.empty())
         ui::glassText(dl, nullptr, ImGui::GetFontSize(), ImVec2(titleTL.x, titleTL.y + lineH), surf,
                       unitShown.c_str());
+    float noteY = titleTL.y + titleH - lineH * (float)notes.size();
+    for (const auto& note : notes) {
+        const std::string shown = kit::elide(note.c_str(), innerW);
+        ui::glassText(dl, nullptr, ImGui::GetFontSize(), ImVec2(titleTL.x, noteY), surf, shown.c_str());
+        noteY += lineH;
+    }
+    if (!bar) {
+        dl->PopClipRect();
+        return;
+    }
 
     // Colour bar (top = max, bottom = min), sampled from the renderer's LUT stops.
     const ImVec2 barTL(b0.x + pad, b0.y + pad + titleH + titleGap + lineH * 0.5f);
@@ -364,7 +385,8 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
         dl->AddLine(ImVec2(barBR.x, y), ImVec2(barBR.x + tickL, y), tick,
                     ui::metrics::stroke(1.0f));
         ui::glassText(dl, nullptr, ImGui::GetFontSize(),
-                      ImVec2(barBR.x + tickGap, y - textH * 0.5f), surf, t.text.c_str());
+                      ImVec2(barBR.x + tickGap, y - textH * 0.5f), surf,
+                      (st.legendMaxOpen && t.frac == 1.0f ? t.text + "+" : t.text).c_str());
     }
     dl->PopClipRect();
 
