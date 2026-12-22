@@ -517,8 +517,8 @@ static const u64 K[80] =
 };
 
 /* One SHA-512 round with the working variables renamed instead of shifted, so nothing is copied
- * between rounds. About 4x faster than the original loop, which hashed the 7.6 MB release
- * manifest in ~0.13 s each time it was authenticated. */
+ * between rounds. That is about a third off the time to hash the 7.6 MB release manifest, which
+ * is authenticated several times per launch. */
 #define ROUND(a,b,c,d,e,f,g,h,i) \
   t = h + Sigma1(e) + Ch(e,f,g) + K[r+i] + w[i]; \
   d += t; \
