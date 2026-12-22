@@ -573,7 +573,7 @@ and high-DPI ribbon arithmetic.
 | Heads-up — 'S' shortcut bar | Context-aware quick commands | done | shortcut_bar.cpp; part, assembly, 2D and 3D sketch sets |
 | Heads-up — customizable 'S' bar | Drag commands in/out | **missing** | hardcoded arrays |
 | Command search | Search box jumps to commands | done | command_search.cpp; Ctrl+P |
-| Keyboard — standard shortcuts | F/Ctrl+1-8/S/Space/Ctrl+Z/Y/Del/Esc; Alt+1-9 workspaces | done | viewport_panel + app.cpp + shortcut_bar |
+| Keyboard — standard shortcuts | F/Ctrl+1-8/S/Space/Ctrl+Z/Y/Del/Esc | done | viewport_panel + app.cpp + shortcut_bar |
 | Keyboard — customizable bindings | Tools>Customize>Keyboard | **missing** | hardcoded |
 | Rollback bar — keyboard Ctrl+Up/Down | Step rollback bar | **partial** | Ctrl+Up/Down reorders features, not rollback bar |
 | Instant3D — face drag | Pull arrow drives feature dim, 1 undo, Esc cancel | done | PushPullDrag; checkpoint/revert/commit |

@@ -50,9 +50,9 @@ each have their own set.
 |---|---|
 | **Ctrl+1** to **Ctrl+7** | Front, Back, Left, Right, Top, Bottom, Isometric |
 | **Ctrl+8** | Normal To; press again to flip |
-| **Alt+1** to **Alt+9** | Switch workspace, in the order of the title bar tabs |
 
-Where no 3D model is showing, such as Electronics, **Ctrl** with a number also switches workspace.
+Where no 3D model is showing, such as Electronics, **Ctrl** with a number switches workspace,
+in the order of the title bar tabs.
 
 ## Keep your place while modeling
 

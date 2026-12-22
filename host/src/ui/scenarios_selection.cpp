@@ -310,7 +310,8 @@ void selectionActionsTick(AppState& st) {
         if (!check("measure_button_opens_measure",
                    st.evaluateDialogs->openWindowKind() == "measure")) return;
         shoot("measure_button"); next(); return;
-    // Ctrl+digit turns the view and never leaves Model; Alt+digit switches from anywhere.
+    // Ctrl+digit turns a 3D view and never leaves Model; elsewhere it switches workspace.
+    // Alt+digit does nothing.
     case 37:
         if (ctrl(ImGuiKey_5)) next(60);
         return;
@@ -322,7 +323,8 @@ void selectionActionsTick(AppState& st) {
         if (alt(ImGuiKey_4)) next();
         return;
     case 40:
-        if (!check("alt_4_opens_electronics", st.activeWorkspace == WS::Electronics)) return;
+        if (!check("alt_4_stays_in_model", st.activeWorkspace == WS::Model)) return;
+        st.activeWorkspace = WS::Electronics;
         next(); return;
     case 41:
         if (ctrl(ImGuiKey_6)) next();
@@ -332,10 +334,10 @@ void selectionActionsTick(AppState& st) {
         next(); return;
     case 43:
         st.shotWorkspacePin = -1;  // captures otherwise hold the last workspace but Model
-        if (alt(ImGuiKey_1)) next(30);
+        if (ctrl(ImGuiKey_1)) next(30);
         return;
     case 44: {
-        if (!check("alt_1_opens_model", st.activeWorkspace == WS::Model,
+        if (!check("ctrl_1_without_a_3d_view_opens_model", st.activeWorkspace == WS::Model,
                    {{"workspace", int(st.activeWorkspace)}, {"typing", ImGui::GetIO().WantTextInput},
                     {"last_step_took", pipingNow() - s.since}})) return;
         nlohmann::json saved;
