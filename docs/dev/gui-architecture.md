@@ -109,7 +109,14 @@ theme/DPI matrix. `CHUDWARE_TEXT_CONTRAST_OUT` selects the report/capture direct
 presented and user-opened live documents; use an isolated daemon instance and private
 paths. `settings_routes` uses private HOME/XDG paths and `CHUDWARE_ENGINE_DAEMON=0`;
 it exercises Quick Settings → Prompts and keyboard/click search navigation across the
-AI tabs and sections, reporting to `scratch/settings_routes_shots/report.json`.
+AI tabs and sections, then command search itself (one row per command, arrow keys, refused
+commands), reporting to `scratch/settings_routes_shots/report.json`. `selection_actions` uses the
+same private paths; it right-clicks a flat face, a curved face, an edge and an assembly component,
+runs the first command of each menu, and presses the Ctrl and Alt number keys, reporting to
+`scratch/selection_actions_shots/report.json`. `ribbon_choices` does the same for the ribbon's own
+buttons, remembered split buttons and optional tabs, reporting to
+`scratch/ribbon_choices_shots/report.json`, and `left_column` for the tools and tabs of the left
+column, reporting to `scratch/left_column_shots/report.json`.
 
 `asm_refresh` exercises unsaved component edits through the actual active/background
 assembly meshes, selection preservation and editor deferral. Run both
@@ -398,7 +405,8 @@ unless something declares work; presented FPS therefore varies with activity by 
 | `host/src/ui/feature_tree.cpp/.h` | FeatureManager tree: hierarchy, suppress/reorder, rollback bar, badges, context menus, viewport-to-tree sync |
 | `host/src/ui/property_manager.cpp` | PropertyManager shell (per-doc form state); `PropertyManager::openForCommand` |
 | `host/src/ui/pm_forms.cpp` | Per-feature form schemas |
-| `host/src/ui/command_search.cpp` | Command palette over the ribbon table |
+| `host/src/ui/command_search.cpp` | Command search: one ranked list of ribbon commands (each once), File / View actions (`kActions`) and settings entries |
+| `host/src/ui/command_match.cpp/.h` | Its GL-free name matching, and the SolidWorks names of ribbon commands (`kAliases`) |
 | `host/src/app_commands.cpp/.h` | `buildRibbonCommandRouter`: ordered rules mapping ids/prefixes to modules; `CommandRouter::authorize` |
 
 `RibbonCmd` fields: `cmd_id` (unique snake_case), `label` (12 characters fit a big button),

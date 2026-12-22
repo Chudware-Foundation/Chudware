@@ -388,6 +388,8 @@ void featureDragTick(AppState& st) {
         const char* mode = std::getenv("CHUDWARE_SHOT");
         g.want = st.shot && mode && std::strcmp(mode, "featuredrag") == 0;
         if (!g.want) return;
+        // Another window taking the focus would let go of the button and end the drag early.
+        ImGui::GetIO().ConfigDebugIgnoreFocusLoss = true;
         if (const char* v = std::getenv("CHUDWARE_FEATUREDRAG_HOLES")) g.holes = std::max(6, std::atoi(v));
         if (const char* v = std::getenv("CHUDWARE_FEATUREDRAG_PIXELS")) g.pixels = std::atoi(v) != 0;
         const char* out = std::getenv("CHUDWARE_FEATUREDRAG_OUT");

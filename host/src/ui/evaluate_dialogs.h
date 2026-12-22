@@ -101,6 +101,10 @@ public:
     // Which exclusive result window is open ("measure","check",...; empty = none). Mass and
     // Section use independent flags (massOpen_/sectionOpen_) so they can coexist.
     const std::string& openWindowKind() const { return openWindow_; }
+    // Measure's content, in the current window (the left column hosts it, see LeftTool).
+    void drawMeasure(AppState& st);
+    // Close the exclusive window and clear what it drew. Mass and Section stay open.
+    void closeExclusive(AppState& st);
     const nlohmann::json& analysisResult() const { return result_; }
     const std::string& analysisError() const {
         return errorText_.empty() ? thicknessProfileError_ : errorText_;
@@ -155,7 +159,6 @@ private:
     void drawSectionWindow(AppState& st);
     void drawExclusiveWindow(AppState& st);
     void syncDocument(AppState& st);
-    void drawMeasure(AppState& st);
     void runGeometryAnalysis(AppState& st);
     void drawGeometryAnalysis(AppState& st);
     void drawCheck(AppState& st);

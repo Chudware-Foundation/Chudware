@@ -2950,8 +2950,7 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
     const bool cpOpen = ImGui::Begin("Copilot###AI", nullptr, flags);
     ImGui::PopStyleVar(2);
     if (!cpOpen) { ImGui::End(); return; }
-    // Theme glass slab under the whole column (no-op in light theme): in dark theme the adaptive
-    // ink follows the theme, so the column must never let light ink sit on a light viewport.
+    // Theme glass slab under the whole column: its ink follows the theme, never the viewport.
     {
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
         ui::pinnedColumnSurface(ImGui::GetWindowDrawList(),

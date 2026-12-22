@@ -16,6 +16,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -155,7 +156,9 @@ struct Settings {
                                  // default: cloud large, local 8192). Input + output are fitted to
                                  // this so a small LOCAL model never overruns it and breaks the chain.
     std::string systemPrompt;    // system prompt override; empty = built-in
-    std::string theme = "light";  // "dark" | "light" — persisted to config.json (default: light)
+    std::string theme = "light";  // ui::themeId: "light" | "dark"
+    // User zoom on top of the display's own scaling. Serialized "ui_scale".
+    float uiScale = 1.0f;
     Units units = Units::MMGS;   // document display/input unit system — persisted to config.json
     bool orthographic = true;    // viewport projection: true=orthographic (CAD default), false=perspective
                                  // — persisted to config.json as "orthographic"
@@ -247,6 +250,11 @@ struct Settings {
     bool panelDesignTable = false;
     bool panelCutList = false;
     bool panelEquations = false;
+    bool equationsFloat = false;         // Equations in its own window, not the left column
+    // Ribbon choices (ui::RibbonPrefs): the command each split button last ran, and the optional
+    // Model tabs the user hid.
+    std::map<std::string, std::string, std::less<>> ribbonVariants;
+    std::set<std::string, std::less<>> ribbonHiddenTabs;
     // Global sketch defaults a new document's SketchMode starts from (each document keeps its own
     // live value afterwards). The in-sketch inference master switch has no UI, so it is not here.
     bool sketchShowGrid = false;
@@ -273,16 +281,6 @@ struct Settings {
     // read via ui::tesseractAnimFromInt. Serialized "appearance.brand_anim" (omitted when 0).
     int brandAnim = 0;
     int brandMotion = 0;  // appearance.brand_motion: follow system (0), still (1), animate (2)
-
-    // User accent pair (Settings → Appearance). PRIMARY is the color a modelling operation's
-    // RESULT is drawn in — including the geometry baked into the 3D ribbon icon tiles; SECONDARY
-    // is the direction cue those tiles' arrows use. Mirrored into ui::setAccentColors, which
-    // writes the palette AND retints the baked atlas so chrome and ribbon never disagree. Plain
-    // float[3] (not an ImVec4) so core/ carries no ImGui type. Serialized
-    // "appearance.accent.primary" / "appearance.accent.secondary" as 3-element arrays, omitted
-    // when they equal the defaults below (== ui::kDefaultAccentPrimary/Secondary).
-    float accentPrimary[3]   = {0.949f, 0.510f, 0.086f};   // #F28216 orange
-    float accentSecondary[3] = {0.000f, 0.471f, 0.843f};   // #0078D7 blue
 };
 
 std::string appdataDir();
@@ -1460,6 +1458,9 @@ struct AppState {
     std::unordered_map<std::string, bool> componentHiddenOverrides;
     bool componentHidden(const std::string& id, bool documentHidden) const;
     void setComponentHidden(const std::string& id, bool hidden);
+    // Isolated: it is the only component showing. Toggling again shows them all.
+    bool componentIsolated(const std::string& id) const;
+    void toggleComponentIsolated(const std::string& id);
     // FeatureManager per-feature eye toggle (the hide/show eye on every tree row). Holds the fids of
     // features hidden via the eye that DON'T own bodies (sketches, datums) — body-owning features
     // route their eye straight to bodyVisible instead. Consulted by the sketch-ghost renderer; per-doc
@@ -1787,7 +1788,7 @@ struct AppState {
         // W17 drawing overhaul: contextual tabs shown ONLY while a Drawing doc is active
         // (they replace the mechanical tabs, SolidWorks-style). See ribbon_tabVisible().
         RT_ViewLayout = 9, RT_Annotation = 10,
-        // Appearance workspace — per-body color / RealView material / display style (3D docs).
+        // Appearance workspace — per-body color / RealView material (3D docs).
         RT_Appearance = 11,
         // Manufacture workspace — CAM toolpaths / post / material-removal sim (3D docs).
         RT_Manufacture = 12,
@@ -1801,7 +1802,7 @@ struct AppState {
         RT_Topology = 21,
     };
     bool showRibbon = true;        // View > Ribbon visibility toggle
-    bool profilerRunning = false;  // Evaluate > Profiler: sampling profiler active (libchudware prof_*)
+    bool profilerRunning = false;  // Settings > Diagnostics: sampling profiler active (libchudware prof_*)
     bool showProfilerWindow = false;  // in-app profiler results window (text report + flamegraph)
     bool showCommandSearch  = false;  // top-bar unified search popup (settings + modeling tools)
     bool showWeb            = false;  // "Web" title-bar chip: full-window in-app CEF browser overlay

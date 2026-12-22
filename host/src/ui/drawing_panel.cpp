@@ -32,9 +32,8 @@
 
 namespace ui {
 
-// Sheet ink. The drawing sheet is white paper in BOTH themes (exactly like the 3D viewport), so
-// everything painted on it comes from the on-canvas sketch-ink family and the light-canvas
-// viewport roles — never the panel text/chrome roles, which are near-white in the dark theme.
+// Sheet ink. The drawing sheet is white paper in every theme, so its lines and text come from
+// the sheet* roles, never the panel text/chrome or viewport ink roles, which follow the theme.
 static inline ImU32 sheetCol(const float role[4], float a = 1.0f) {
     float c[4] = {role[0], role[1], role[2], role[3] * a};
     return Palette::toU32(c);
@@ -1686,11 +1685,11 @@ void drawDrawingSheet(AppState& st) {
                           ImVec2(paper1.x + grow, paper1.y + grow + drop),
                           sheetCol(pal.glassShadow, 0.22f), grow);
     }
-    dl->AddRectFilled(paper0, paper1, sheetCol(pal.viewportTop));
-    dl->AddRect(paper0, paper1, sheetCol(pal.sketchInk, 0.14f), 0.0f, 0, ui::metrics::stroke(1.0f));
+    dl->AddRectFilled(paper0, paper1, sheetCol(pal.sheetPaper));
+    dl->AddRect(paper0, paper1, sheetCol(pal.sheetInk, 0.14f), 0.0f, 0, ui::metrics::stroke(1.0f));
 
     // One sheet ink for every line class; selection/hover stays the theme accent.
-    const ImU32 ink = sheetCol(pal.sketchInk);
+    const ImU32 ink = sheetCol(pal.sheetInk);
     const ImU32 accent = ui::Palette::toU32(pal.accent);
     SheetPen pen(dl, origin, z);
     pen.inspectText = overSheet && !anyDrawToolActive(tab) && !panning &&
@@ -1723,7 +1722,7 @@ void drawDrawingSheet(AppState& st) {
                 const float px = ui::metrics::U(1.5f), py = ui::metrics::U(0.75f);
                 const ImVec2 t0(anchor.x - ts.x * 0.5f - px, anchor.y - ts.y * 0.5f - py);
                 const ImVec2 t1(t0.x + ts.x + px * 2.0f, t0.y + ts.y + py * 2.0f);
-                dl->AddRectFilled(t0, t1, sheetCol(pal.viewportTop, 0.92f), ui::metrics::rounding(3.0f));
+                dl->AddRectFilled(t0, t1, sheetCol(pal.sheetPaper, 0.92f), ui::metrics::rounding(3.0f));
                 dl->AddRect(t0, t1, sheetCol(pal.statusErr, 0.85f), ui::metrics::rounding(3.0f), 0,
                             ui::metrics::stroke(1.0f));
                 dl->AddText(ImVec2(t0.x + px, t0.y + py), sheetCol(pal.statusErr), note.c_str());
@@ -2176,8 +2175,8 @@ void drawDrawingSheet(AppState& st) {
         const float tableH = rowH * (nRows + 2) + pad * 2;   // header + title + rows
         ImVec2 t0(clear.Max.x - tableW - 10 * s, clear.Min.y + 10 * s);
         ImVec2 t1(t0.x + tableW, t0.y + tableH);
-        dl->AddRectFilled(t0, t1, sheetCol(pal.viewportTop, 0.94f), 3.0f);
-        dl->AddRect(t0, t1, sheetCol(pal.sketchDimLine), 3.0f, 0, 1.2f * s);
+        dl->AddRectFilled(t0, t1, sheetCol(pal.sheetPaper, 0.94f), 3.0f);
+        dl->AddRect(t0, t1, sheetCol(pal.sheetLine), 3.0f, 0, 1.2f * s);
         float yy = t0.y + pad;
         dl->AddText(ImVec2(t0.x + pad, yy), ink, "Bill of Materials");
         yy += rowH;
@@ -2185,14 +2184,14 @@ void drawDrawingSheet(AppState& st) {
             const char* msg = bom.is_object() && bom.contains("note") && bom["note"].is_string()
                                   ? bom["note"].get_ptr<const std::string*>()->c_str()
                                   : (isAsm ? "no components" : "part drawing - no BOM");
-            dl->AddText(ImVec2(t0.x + pad, yy), sheetCol(pal.sketchInk, 0.55f), msg);
+            dl->AddText(ImVec2(t0.x + pad, yy), sheetCol(pal.sheetInk, 0.55f), msg);
         } else {
             // Header row.
             dl->AddText(ImVec2(t0.x + pad, yy), ink, "#");
             dl->AddText(ImVec2(t0.x + pad + wItem, yy), ink, "Part");
             dl->AddText(ImVec2(t0.x + pad + wItem + wName, yy), ink, "Qty");
             dl->AddLine(ImVec2(t0.x + pad, yy + rowH - 2), ImVec2(t1.x - pad, yy + rowH - 2),
-                        sheetCol(pal.sketchInk, 0.35f), 1.0f * s);
+                        sheetCol(pal.sheetInk, 0.35f), 1.0f * s);
             yy += rowH;
             for (const auto& r : *rows) {
                 if (!r.is_object()) continue;

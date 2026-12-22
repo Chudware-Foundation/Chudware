@@ -36,7 +36,8 @@ using Cell = icons_sdf::CellUV;
 
 // Pixel rect of one atlas cell. The retint indexes texels, so it needs the integer rect from
 // atlas.json, not the normalized UVs Cell carries.
-struct PxRect { int x, y, w, h; };
+// lineArt: a flat glyph rather than a rendered accent_tinted tile (see recolorAtlasPixels).
+struct PxRect { int x, y, w, h; bool lineArt = false; };
 
 struct AtlasState {
     GLuint texDark  = 0;
@@ -61,24 +62,21 @@ struct AtlasState {
     // --- accent retint state (recolorIconAtlas) -----------------------------
     // Both decoded atlases are retained for the life of the process instead of being freed
     // right after upload. 280x1904x4 twice is ~4.3 MB — negligible against the app's footprint,
-    // and far cheaper than re-running stbi_load on a PNG for every frame of a color-picker
-    // drag. More importantly it is what makes the retint idempotent: every recolor is computed
+    // and cheaper than re-running stbi_load on each theme switch. More importantly it is what makes the retint idempotent: every recolor is computed
     // from these ORIGINAL bake texels, never from the previous recolor's output. That is not a
     // theoretical nicety — re-running the rotation over its own output once, measured on the
     // real extrude_boss cells, moves accent texels a mean of 7 and a worst of 198 per channel,
-    // because a second pass rotates an already-rotated hue again. A live color-picker drag fires
-    // this dozens of times, and chaining would walk the accent right off its hue.
+    // because a second pass rotates an already-rotated hue again.
     std::vector<unsigned char> pristineDark, pristineLight;
     std::vector<unsigned char> scratch;       // recolor destination, reused across calls
-    std::vector<PxRect>        accentRects;   // @32/@20 rects of the accent_tinted tiles
+    std::vector<PxRect>        accentRects;   // @32/@20 rects of every tile with accent texels
     float refPrimary[3]   = {0, 0, 0};        // atlas.json accent_ref
     float refSecondary[3] = {0, 0, 0};
     bool  accentMeta    = false;  // atlas.json carried usable accent_tinted + accent_ref
     bool  accentApplied = false;  // GL texels currently differ from the pristine decode
     // The startup order is applyTheme() -> recolorIconAtlas() -> ... -> loadIcons(), so the
-    // first request for the user's saved accent arrives before there is anything to retint.
-    // Recording it here and replaying it at the end of loadIcons() is what stops a user who
-    // picked their own colors from booting to orange tiles until they touch the picker.
+    // first request arrives before there is anything to retint. Recording it here and replaying it
+    // at the end of loadIcons() is what gives the startup theme its own accent on the tiles.
     float reqPrimary[3]   = {0, 0, 0};
     float reqSecondary[3] = {0, 0, 0};
     bool  accentRequested = false;
@@ -133,7 +131,7 @@ static GLuint uploadTexture(unsigned char* px, int w, int h, const char* what) {
 // Rewrite the texels of an ALREADY-uploaded atlas, keeping the same GL texture name.
 // A retint must never allocate a second texture: the ImTextureID handed out by getIcon() is
 // baked into every ImDrawCmd the ribbon emitted this frame, so swapping names mid-frame would
-// draw stale art, and doing it per color-picker frame would churn GL names for nothing.
+// draw stale art, and doing it per theme switch would churn GL names for nothing.
 static void refreshTexture(GLuint tex, const std::vector<unsigned char>& px) {
     if (!tex || px.empty()) return;
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -244,8 +242,7 @@ void loadIcons(const std::string& assetsDir) {
             readRgb(jroot["accent_ref"], "primary", gAtlas.refPrimary) &&
             readRgb(jroot["accent_ref"], "secondary", gAtlas.refSecondary)) {
             // Resolve the tile names to integer cell rects once, here. The retint then walks a
-            // flat rect list instead of doing a string build + two hash lookups per tinted tile
-            // on every frame of a color-picker drag.
+            // flat rect list instead of doing a string build + two hash lookups per tinted tile.
             for (const auto& n : jroot["accent_tinted"]) {
                 if (!n.is_string()) continue;
                 const std::string base = n.get<std::string>();
@@ -263,6 +260,21 @@ void loadIcons(const std::string& assetsDir) {
                         continue;
                     gAtlas.accentRects.push_back(r);
                 }
+            }
+            // Line-art glyphs carry the brand orange as their highlight. Photographic tiles that are
+            // not accent_tinted show the color of a real thing and are left alone.
+            std::set<std::string> tinted;
+            for (const auto& n : jroot["accent_tinted"])
+                if (n.is_string()) tinted.insert(n.get<std::string>());
+            for (const auto& [key, cell] : gAtlas.cells) {
+                const std::string base = key.substr(0, key.rfind('@'));
+                if (tinted.count(base) || rasterOnly.count(base)) continue;
+                const PxRect r{(int)std::lround(cell.u0 * aw), (int)std::lround(cell.v0 * ah),
+                               (int)std::lround((cell.u1 - cell.u0) * aw),
+                               (int)std::lround((cell.v1 - cell.v0) * ah), true};
+                if (r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 || r.x + r.w > aw || r.y + r.h > ah)
+                    continue;
+                gAtlas.accentRects.push_back(r);
             }
             gAtlas.accentMeta = !gAtlas.accentRects.empty();
         }
@@ -504,6 +516,10 @@ static inline bool sameRgb(const float a[3], const float b[3]) {
 static constexpr float kAccentSatLo = 0.15f;
 static constexpr float kAccentSatHi = 0.32f;
 
+// Line art also uses red, amber and green as status colors, so only hues this close to the primary
+// reference count as accent there. The glyphs' orange sits within 4 degrees; warning amber is 10 away.
+static constexpr float kLineArtHueWindow = 7.0f;
+
 // Rotate the accent texels of one decoded atlas from the bake references to the target colors.
 // `pristine` is never modified — see AtlasState for why every recolor restarts from the bake.
 static void recolorAtlasPixels(const std::vector<unsigned char>& pristine,
@@ -519,6 +535,7 @@ static void recolorAtlasPixels(const std::vector<unsigned char>& pristine,
                 const Hsv px = toHsv(p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f);
                 const float w = smoothstep(kAccentSatLo, kAccentSatHi, px.s);
                 if (w <= 0.0f) continue;  // stock steel, shadow, neutral shading — leave alone
+                if (r.lineArt && std::fabs(hueDelta(ref[0].h, px.h)) > kLineArtHueWindow) continue;
 
                 // Which role painted it? Nearest reference by circular hue distance. The two
                 // references are ~185 deg apart by construction (assets/test_icons.py fails the
@@ -535,7 +552,8 @@ static void recolorAtlasPixels(const std::vector<unsigned char>& pristine,
                 // S and V scale rather than rotate: a target that is darker or less saturated
                 // than the reference has to darken the whole body, highlights included.
                 const float sK = ref[role].s > 0.0f ? target[role].s / ref[role].s : 1.0f;
-                const float vK = ref[role].v > 0.0f ? target[role].v / ref[role].v : 1.0f;
+                // Line art keeps its value: each atlas already draws it at the right one for its theme.
+                const float vK = !r.lineArt && ref[role].v > 0.0f ? target[role].v / ref[role].v : 1.0f;
                 const float rotS = clamp01(px.s * sK);
                 const float rotV = clamp01(px.v * vK);
 
@@ -573,9 +591,7 @@ void recolorIconAtlas(const float primary[3], const float secondary[3]) {
     if (!gAtlas.loaded || !gAtlas.accentMeta) return;
     if (gAtlas.pristineDark.empty() && gAtlas.pristineLight.empty()) return;
 
-    // The overwhelmingly common case is a user who never changed the colors, so comparing
-    // against the bake reference short-circuits the entire pass; it only pays an upload when a
-    // previous retint is actually being undone.
+    // The bake reference pair itself needs no retint, only an upload when a previous one is undone.
     if (sameRgb(primary, gAtlas.refPrimary) && sameRgb(secondary, gAtlas.refSecondary)) {
         if (!gAtlas.accentApplied) return;
         refreshTexture(gAtlas.texDark, gAtlas.pristineDark);
@@ -595,9 +611,7 @@ void recolorIconAtlas(const float primary[3], const float secondary[3]) {
     // have to remember the last colors AND hook the theme switch, and getting either wrong shows
     // up as one theme quietly keeping the old accent. Doing both up front removes that state.
     //
-    // Cost: ~170 tinted tiles x (32^2 + 20^2) = ~240k texels per atlas, ~480k for the pair, plus
-    // two ~2 MB memcpys and two glTexSubImage2D uploads. Sub-millisecond, so calling this on
-    // every frame of a color-picker drag for a live preview is entirely fine.
+    // This runs once per theme switch.
     if (!gAtlas.pristineDark.empty()) {
         recolorAtlasPixels(gAtlas.pristineDark, gAtlas.scratch, ref, target);
         refreshTexture(gAtlas.texDark, gAtlas.scratch);

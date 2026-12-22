@@ -2190,6 +2190,9 @@ PITFALLS (details in the topics above):
     cut that removes none is refused.
   - plane.top/front/right pass through the origin; normals +Z / -Y / +X. A sketch `offset`
     and a blind extrude run along that normal (plane.front goes toward -Y).
+  - An extrude can also take flat faces of the body as its profile, holes included:
+    refs.profile=[{"of":"face","side":"top"}]. It grows away from the face; mode:"cut" goes into
+    the body. Several faces must share one plane; a curved face is refused.
   - A blind cut starts along the sketch normal; params.flip:true reverses it. Without flip,
     the engine retries the other direction only when the first removes no material.
   - Region centroid picks choose one closed-loop region, voids included: omit centroid for
