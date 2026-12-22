@@ -1425,7 +1425,9 @@ void native_reference(NativeReferences& refs, const json& value,
             const auto found = chudware::util::resolveStoredRef(literal, parent);
             if (found.path.empty()) {
                 row["supported"] = false;
-                row["reason"] = "unsupported URI or foreign-platform path";
+                row["reason"] = std::string(found.how) == "network"
+                                    ? "network path on another share than the document's"
+                                    : "unsupported URI or foreign-platform path";
             } else {
                 const auto resolved = native_canonical(found.path);
                 row["resolved_path"] = native_policy::path_utf8(resolved);

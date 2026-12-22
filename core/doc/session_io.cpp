@@ -540,6 +540,7 @@ static std::string export_source_hash(const json& doc, const std::string& doc_pa
                 sources.insert(native_policy::resolve_reference(path, native_policy::path_utf8(base)));
             } else {
                 const auto p = std::filesystem::u8path(path);
+                if (chudware::util::networkRefRefused(path, base)) continue;
                 sources.insert(native_policy::path_utf8((p.is_absolute() ? p : base / p).lexically_normal()));
             }
         } catch (...) {
@@ -574,7 +575,9 @@ static std::string export_source_hash(const json& doc, const std::string& doc_pa
 // no longer exists or cannot be read.
 static json stale_step_export(const std::string& step_path) {
     const auto provenance = read_step_provenance(step_path);
-    if (!provenance) return nullptr;
+    if (!provenance || chudware::util::networkRefRefused(
+                           provenance->source, std::filesystem::u8path(step_path).parent_path()))
+        return nullptr;
     std::string current;
     try {
         current = export_source_hash(stepplus_read_document(provenance->source),
@@ -798,6 +801,8 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
         } catch (...) {
             continue;
         }
+        if (chudware::util::networkRefRefused(
+                source, std::filesystem::u8path(s.path).parent_path())) continue;
         json stale = stale_step_export(source);
         if (!stale.is_null()) {
             stale["imported_step"] = source;
@@ -1042,6 +1047,7 @@ struct FailedImportCleanup {
 json doc_import_file(const std::string& path, const std::string& into, bool as_solid,
                      const std::string& fmt, const json& body_select) {
     const std::string authored_path = native_policy::authored_reference(path);
+    chudware::util::allowNetworkShareOf(path);
     // keep_bodies / exclude_bodies ride through onto the import feature's params, where
     // the compiler's body sub-selection filter (DocumentCompiler::build_import) reads
     // them. Copied verbatim (arrays of 1-based ordinals or body-name strings) so a later
@@ -3348,6 +3354,8 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
     // as a fresh part doc is what the user expects (and is why "open a non-.step+ part"
     // previously did nothing: the zip reader rejected it and nothing fell back). Route it
     // through the import lane, which mints a new part doc with the file's geometry baked in.
+    chudware::util::allowNetworkShareOf(path);
+    chudware::util::allowNetworkShareOf(recovery_original_path);
     if (!path.empty() && !is_stepplus_path(path))
         return doc_import_file(path, "", as_solid, "", json{{"with_exact", with_exact}});
     wait_for_open_writeback(path);

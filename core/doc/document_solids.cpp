@@ -16,6 +16,7 @@
 #include "geom/self_check.h"
 #include "geom/surfacing.h"
 #include "geom/transform.h"
+#include "util/portable_ref.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -896,6 +897,8 @@ void DocumentCompiler::build_import(const json& feat, const std::string& id, Fea
         // No usable embedded blob — read the source file (legacy path).
         const std::string src_path = native_policy::resolve_reference(
             str_field(feat, "source_path", ""));
+        if (chudware::util::networkRefRefused(src_path, {}))
+            throw std::runtime_error("import: " + chudware::util::networkRefMessage(src_path));
         if (src_path.empty())
             throw std::runtime_error(
                 "import feature has neither embedded geometry nor 'source_path'");
