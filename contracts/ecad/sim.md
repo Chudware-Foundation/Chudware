@@ -95,6 +95,7 @@ be drawn on the schematic.
 - Newton with damping; **gmin stepping** then **source stepping** fallback on DC non-convergence.
 - Transient: trapezoidal default with the standard LTE-based time-step control; backward-Euler
   bootstrap for the first step and after breakpoints (source edges added as breakpoints).
+- Device models follow the SPICE equations (diode, Gummel-Poon BJT, level-1 MOSFET). A model parameter the built-in solver does not use is listed in `ignored_params:["Q1.RB",…]` (absent when there are none). `VTO` carries the device's own sign (PMOS negative), as in SPICE.
 - Singular-matrix / non-convergence → return `convergence.*: false` + a diagnostic in `log`
   (never NaNs silently). Matrix solve via `scipy.sparse.linalg.splu` (LU) with a dense fallback.
 - **Accuracy gates (tests, vs closed form, ≤1% unless noted):** resistive divider (exact);

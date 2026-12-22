@@ -332,6 +332,10 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
 
         if result.get("backend_note"):
             warns.append(result["backend_note"])
+        if result.get("ignored_params"):
+            warns.append("the built-in solver does not model " +
+                         ", ".join(result["ignored_params"]) +
+                         "; use backend='ngspice' if they matter")
         payload: dict = {
             "ok": converged, "doc_id": session.doc_id, "analysis": an["type"],
             "backend": result.get("backend", "mna"),
@@ -1460,6 +1464,10 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
             return _err("transfer-function backend returned a non-object response")
         if result.get("backend_note"):
             warns.append(result["backend_note"])
+        if result.get("ignored_params"):
+            warns.append("the built-in solver does not model " +
+                         ", ".join(result["ignored_params"]) +
+                         "; use backend='ngspice' if they matter")
         tf = result.get("tf")
         if not isinstance(tf, dict):
             return _err("transfer-function backend returned no tf result")

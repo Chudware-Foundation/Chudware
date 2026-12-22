@@ -313,6 +313,16 @@ TEST_CASE("modal: an attached mass lowers a cantilever's frequency as beam theor
         const double moving = grams + (e == 0.0 ? 33.0 / 140.0 * beam_g : 0.0);
         CHECK(r.freqs_hz[0] ==
               doctest::Approx(std::sqrt(k * 1e6 / moving) / (2.0 * pi)).epsilon(0.03));
+        // The base moving along y carries the heavy mass with it, and the first bending pair
+        // is nearly all of that motion, so those modes add up to about 1 at the mass.
+        double moved = 0.0;
+        for (int mode = 0; mode < 2; ++mode)
+            for (std::size_t i = 0; i < tie->nodes.size(); ++i) {
+                const std::size_t n = (static_cast<std::size_t>(mode) * r.n_nodes + tie->nodes[i]) * 3;
+                const Eigen::Vector3d u(r.mode_shapes[n], r.mode_shapes[n + 1], r.mode_shapes[n + 2]);
+                moved += r.participation[mode * 3 + 1] * tie->follow(m.pts, i, at).row(1).dot(u);
+            }
+        CHECK(moved == doctest::Approx(1.0).epsilon(0.06));
     }
 }
 

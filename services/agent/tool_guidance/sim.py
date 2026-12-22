@@ -305,8 +305,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "run_fea_convergence": {
         "prompt_note": (
             "Same static study at 2+ explicit mesh sizes (sizes_mm or "
-            "fineness ladder); the table with delta_pct_vs_prev is the "
-            "convergence evidence a release needs. Never cite one mesh. "
+            "fineness ladder); the table and discretization_uncertainty."
+            "gci_pct (estimated mesh error band) are the convergence "
+            "evidence a release needs. Quote the band with the result. Use "
+            "three sizes, each at least 1.3x finer. Never cite one mesh. "
             "Pass vtu_dir=/abs/dir to get one .vtu per leg: the reply's "
             "released_leg then names the finest solved leg's field, which "
             "sim_evidence_packet hashes — without it the ladder has no "

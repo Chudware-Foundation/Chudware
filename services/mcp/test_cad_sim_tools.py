@@ -2018,6 +2018,43 @@ def test_convergence_legs_solve_one_at_a_time_coarse_to_fine(
     assert out["job_ids"] == ["sim-leg0", "sim-leg1", "sim-leg2"], out
 
 
+def _mesh_rows(sizes, value, order=2):
+    """Ladder rows for a monitored value known exactly as a function of element size."""
+    rows, prev = [], None
+    for h in sizes:
+        v = value(h)
+        rows.append({"n_dof": 1e6 / h**3, "n_elems": 1e6 / h**3, "mesh_order": order,
+                     "monitored_value": v,
+                     "delta_pct_vs_prev": None if prev is None else 100 * (v - prev) / prev})
+        prev = v
+    return rows
+
+
+def test_grid_convergence_index_recovers_the_order_and_bounds_the_true_error():
+    for p, sizes in ((2.0, (4, 2, 1)), (1.3, (4, 2.5, 1.4))):
+        rows = _mesh_rows(sizes, lambda h: 100.0 - 0.5 * h**p)
+        u = sim_tools._discretization_uncertainty(rows, "max_von_mises_mpa")
+        true_pct = 100 * abs(rows[-1]["monitored_value"] - 100.0) / rows[-1]["monitored_value"]
+        assert u["order_used"] == pytest.approx(p, abs=2e-3), u
+        assert u["safety_factor"] == 1.25
+        assert u["gci_pct"] == pytest.approx(1.25 * true_pct, rel=5e-3), u
+
+
+def test_nearly_identical_meshes_do_not_count_as_converged():
+    # The last change is 0.9 %, but the finest mesh is still 18 % from the exact 100.
+    rows = _mesh_rows((2.0, 1.9), lambda h: 100.0 - 8.0 * h, order=1)
+    out = sim_tools._convergence_envelope("doc", "max_von_mises_mpa", 5, rows, [])
+    assert abs(out["final_delta_pct"]) < 5
+    assert out["discretization_uncertainty"]["gci_pct"] > 15
+    assert out["converged"] is False
+
+
+def test_oscillating_ladder_falls_back_to_the_conservative_safety_factor():
+    values = {4: 100.0, 2: 104.0, 1: 103.0}
+    u = sim_tools._discretization_uncertainty(_mesh_rows((4, 2, 1), values.get), "min_fos")
+    assert u["safety_factor"] == 3.0 and u["order_used"] == 1.0 and "oscillating" in u["basis"]
+
+
 def test_falling_dof_cannot_certify_convergence_and_names_admission():
     rows = [
         {"n_dof": 1000, "n_elems": 200, "monitored_value": 20.0,

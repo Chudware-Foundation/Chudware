@@ -5,6 +5,7 @@
 // unit-max mode-shape normalization mirror engine/sim/fea_modal.py exactly.
 
 #include "sim/fea_modal.h"
+#include "sim/tet10_jacobian.h"
 #include "sim/fea_eigen.h"
 
 #include "sim/solver_threads.h"
@@ -21,7 +22,7 @@
 #include <Eigen/SparseCore>
 #include <Eigen/SparseCholesky>
 #ifdef CHUDWARE_WITH_CHOLMOD
-#include <Eigen/CholmodSupport>  // Eigen::CholmodSupernodalLLT (SuiteSparse BLAS3 Cholesky)
+#include "sim/cholmod_llt.h"
 #endif
 #ifdef CHUDWARE_HAVE_OPENMP
 #include <omp.h>
@@ -45,47 +46,6 @@ constexpr double kPi = 3.14159265358979323846;
 // the dominant modal cost on real meshes. sigma < 0 here (see the shift note below),
 // so K - sigma*M = K + |sigma|*M is strictly SPD and CHOLMOD's LLT applies. Throws on
 // factorization failure so the caller can fall back to the stock LDLT op.
-class CholmodTriangularFactor
-    : public Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> {
-public:
-    ~CholmodTriangularFactor() {
-        cholmod_free_dense(&solution_, &context());
-        cholmod_free_dense(&work_y_, &context());
-        cholmod_free_dense(&work_e_, &context());
-    }
-    void prepare_cholesky() { scratch_.resize(rows()); }
-    void lower_triangular_solve(const double* input, double* output) const {
-        const auto* permutation = static_cast<const int*>(m_cholmodFactor->Perm);
-        for (Eigen::Index i = 0; i < rows(); ++i) scratch_[i] = input[permutation[i]];
-        triangular_solve(CHOLMOD_L, scratch_.data(), output);
-    }
-    void upper_triangular_solve(const double* input, double* output) const {
-        triangular_solve(CHOLMOD_Lt, input, scratch_.data());
-        const auto* permutation = static_cast<const int*>(m_cholmodFactor->Perm);
-        for (Eigen::Index i = 0; i < rows(); ++i) output[permutation[i]] = scratch_[i];
-    }
-private:
-    cholmod_common& context() const {
-        return const_cast<CholmodTriangularFactor*>(this)->cholmod();
-    }
-    void triangular_solve(int system, const double* input, double* output) const {
-        cholmod_dense rhs{};
-        rhs.nrow = rhs.nzmax = rhs.d = static_cast<size_t>(rows());
-        rhs.ncol = 1;
-        rhs.x = const_cast<double*>(input);
-        rhs.xtype = CHOLMOD_REAL;
-        rhs.dtype = CHOLMOD_DOUBLE;
-        if (!cholmod_solve2(system, m_cholmodFactor, &rhs, nullptr, &solution_,
-                            nullptr, &work_y_, &work_e_, &context()) || !solution_)
-            throw std::runtime_error("CHOLMOD triangular solve failed");
-        std::copy_n(static_cast<const double*>(solution_->x), rows(), output);
-    }
-    mutable Eigen::VectorXd scratch_;
-    mutable cholmod_dense* solution_ = nullptr;
-    mutable cholmod_dense* work_y_ = nullptr;
-    mutable cholmod_dense* work_e_ = nullptr;
-};
-
 class CholmodShiftInvert {
 public:
     using Scalar = double;
@@ -108,18 +68,18 @@ public:
         Eigen::Map<Eigen::VectorXd> y(y_out, K_.rows());
         y = llt_.solve(x);
     }
-    void prepare_cholesky() { llt_.prepare_cholesky(); }
+    void prepare_cholesky() {}
     void lower_triangular_solve(const double* input, double* output) const {
-        llt_.lower_triangular_solve(input, output);
+        llt_.lower_solve(input, output);
     }
     void upper_triangular_solve(const double* input, double* output) const {
-        llt_.upper_triangular_solve(input, output);
+        llt_.upper_solve(input, output);
     }
 
 private:
     const Eigen::SparseMatrix<double>& K_;
     const Eigen::SparseMatrix<double>& M_;
-    CholmodTriangularFactor llt_;
+    CholmodLLT llt_;
 };
 #endif
 
@@ -406,6 +366,8 @@ bool fea_shift_invert(const Eigen::SparseMatrix<double>& K,
     try {
         CholmodShiftInvert op(K, M);
         if (solve(op)) return true;
+    } catch (const FactorOutOfMemory&) {
+        throw;
     } catch (const std::exception&) {}
 #else
     try {
@@ -513,6 +475,10 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // split + low reading (Bug N-1).
     std::vector<Eigen::Triplet<double>> trips;
     std::vector<Eigen::Triplet<double>> mtrips;
+    // Mass each free DOF feels when the whole body translates along x, y or z (the
+    // columns): row sums over ALL nodes,
+    // fixed ones included, because a moving base carries them.
+    Eigen::MatrixX3d translated_mass = Eigen::MatrixX3d::Zero(n_free, 3);
     const int npe = nodes_per_elem;
     trips.reserve(static_cast<std::size_t>(n_tets) * (npe == 10 ? 900 : 144));
     mtrips.reserve(static_cast<std::size_t>(n_tets) * (npe == 10 ? 300 : 48));
@@ -549,7 +515,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                     for (int k = 0; k < 3; ++k) {
                         int ra = reduced[tn[a] * 3 + k];
                         int rb = reduced[tn[b] * 3 + k];
-                        if (ra < 0 || rb < 0) continue;
+                        if (ra < 0) continue;
+                        translated_mass(ra, k) += coef;
+                        if (rb < 0) continue;
                         mtrips.emplace_back(ra, rb, coef);
                     }
                 }
@@ -561,6 +529,12 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             std::array<Eigen::Vector3d, 10> ep;
             std::array<int, 10> tn;
             for (int j = 0; j < 10; ++j) { tn[j] = tets[e * 10 + j]; ep[j] = node_pt(tn[j]); }
+            const double* nodes[10];
+            for (int j = 0; j < 10; ++j) nodes[j] = ep[j].data();
+            if (!tet10_jacobian_certified(nodes, 0.0)) {
+                res.error = "fea_modal: degenerate or inverted element " + std::to_string(e);
+                return res;
+            }
             // Stiffness Ke (30x30): sum_g w_g * detJ_g * B_g^T C B_g.
             Eigen::Matrix<double, 30, 30> Ke = Eigen::Matrix<double, 30, 30>::Zero();
             bool ok = true;
@@ -612,7 +586,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                     for (int k = 0; k < 3; ++k) {
                         int ra = reduced[tn[a] * 3 + k];
                         int rb = reduced[tn[b] * 3 + k];
-                        if (ra < 0 || rb < 0) continue;
+                        if (ra < 0) continue;
+                        translated_mass(ra, k) += coef;
+                        if (rb < 0) continue;
                         mtrips.emplace_back(ra, rb, coef);
                     }
                 }
@@ -624,7 +600,13 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         std::vector<Eigen::Matrix3d> follow;
         for (std::size_t i = 0; i < mass.tie.nodes.size(); ++i)
             follow.push_back(mass.tie.follow(points, i, mass.at));
-        for (std::size_t i = 0; i < follow.size(); ++i)
+        for (std::size_t i = 0; i < follow.size(); ++i) {
+            // The point translates with the body, so its row sum is m T_i^T. An offset
+            // mass also loads a DOF across its own axis.
+            for (int a = 0; a < 3; ++a) {
+                const int ra = reduced[mass.tie.nodes[i] * 3 + a];
+                if (ra >= 0) translated_mass.row(ra) += mass.mass_g * follow[i].col(a).transpose();
+            }
             for (std::size_t j = 0; j < follow.size(); ++j) {
                 const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j];
                 for (int a = 0; a < 3; ++a)
@@ -634,6 +616,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                         if (ra >= 0 && rb >= 0) mtrips.emplace_back(ra, rb, block(a, b));
                     }
             }
+        }
     }
     Eigen::SparseMatrix<double> Kff(n_free, n_free);
     Kff.setFromTriplets(trips.begin(), trips.end());
@@ -739,6 +722,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     res.n_modes = k;
     res.freqs_hz.resize(k);
     res.mode_shapes.assign(static_cast<std::size_t>(k) * n_nodes * 3, 0.0);
+    res.participation.assign(static_cast<std::size_t>(k) * 3, 0.0);
     for (int m = 0; m < k; ++m) {
         res.freqs_hz[m] = order[m].first;
         int src = order[m].second;
@@ -763,6 +747,13 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             for (int c = 0; c < 3; ++c)
                 res.mode_shapes[(static_cast<std::size_t>(m) * n_nodes + i) * 3 + c] =
                     u_full[i * 3 + c] * inv;
+        // Dividing by the unscaled modal mass and by inv expresses it for the scaled shape.
+        const double modal_mass = evecs.col(src).dot(Mff * evecs.col(src));
+        for (int d = 0; d < n_dof; ++d)
+            if (reduced[d] >= 0)
+                for (int c = 0; c < 3; ++c)
+                    res.participation[static_cast<std::size_t>(m) * 3 + c] +=
+                        u_full[d] * translated_mass(reduced[d], c) / (modal_mass * inv);
     }
     res.ok = true;
     return res;

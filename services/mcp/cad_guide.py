@@ -93,6 +93,9 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   still be under-resolved; examine mesh quality and perform convergence checks.
   A closed_gap warning means the elements filled a gap the CAD leaves open, so its two
   sides are joined and that result is too stiff: re-solve with mesh_size_mm below the gap.
+  run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
+  change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
+  quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to the slower iterative
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
@@ -122,7 +125,7 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
   soderberg/asme/morrow) + Marin endurance correction + Shigley S-N line to report cycles-
   to-failure and a factor of safety. load_type "reversed"|"zero_based"|"ratio" sets the
-  cyclic spectrum. regime="infinite" ⇒ runout (>1e6 cycles). Same FEA backend as run_fea_static.
+  cyclic spectrum; any mean stress is taken as tensile. regime="infinite" ⇒ runout (>1e6 cycles). Same FEA backend as run_fea_static.
   Supply explicit kf >= 1. A kf above 1 requires stress_basis="nominal": only use it
   when the local notch is not already resolved in the FEA field. For a resolved notch,
   explicitly use kf=1 to avoid double-counting. Do not treat a global fatigue peak as
@@ -218,17 +221,17 @@ run_cfd_flow(velocity, aoa, fluid) — LBM wind tunnel over the whole part/assem
   thin part alone) and `converged` / `residual` (a non-converged run is under-iterated, not
   physically zero). For heavy runs pass background=True and poll get_job(job_id).
 
-run_cfd_accurate(velocity, aoa, fluid, preset) — HIGH-FIDELITY OpenFOAM RANS (k-omega SST + prism
+run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-omega SST + prism
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
-  subprocesses (GPL isolation — never linked). The TRUSTWORTHY absolute Cd/Cl path (validated:
-  sphere/cube land in the documented ±10-15%-class experiment bands, see tools/foam_validation.py)
-  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — Chudware's setup installs it on
+  subprocesses (GPL isolation — never linked). Closer than run_cfd_flow's coarse
+  LBM estimate, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
+  12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
   Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
   If absent the tool returns an honest {ok:false} with what to do (on Linux
   `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
-  run_cfd_accurate to certify the chosen design.
+  run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
   Conjugate-heat-transfer variant (buoyant chtMultiRegionFoam) lives at the engine seam:
   engine.sim.openfoam.run_openfoam_tunnel(thermal={enabled, mode:"conjugate", inlet_temp_c,
   solids:[{name, stl_path, kappa_w_mk, power_w}, ...]}) — multi-solid regions with per-solid

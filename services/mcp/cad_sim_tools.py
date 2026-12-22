@@ -2777,7 +2777,7 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "freqs_hz": freqs,
         "mode_shapes_flat": shapes,
         "n_nodes": n_nodes,
-        "total_mass_kg": float(meta["total_mass_kg"]),
+        "participation": raw.get("participation") or [],
         "excitation_dir": list(meta.get("excitation_dir") or [0.0, 0.0, 1.0]),
         "zeta": zeta,
     }
@@ -3843,6 +3843,66 @@ def _released_leg(rows: list) -> Optional[dict]:
     return None
 
 
+def _discretization_uncertainty(rows: list, monitor: str) -> Optional[dict]:
+    """Numerical uncertainty of the finest leg: Roache's Grid Convergence Index (GCI).
+
+    A small change between two meshes proves little when the meshes are nearly the same
+    size, so the change is scaled by how much finer the last mesh is. With error C*h^p and
+    refinement ratio r, the error left on the finest mesh is delta / (r^p - 1). The GCI
+    multiplies that by a safety factor: 1.25 when three monotone legs measure p, else 3
+    with an assumed p (Roache 1994; Celik et al., J. Fluids Eng. 130, 2008).
+
+    p is capped at the element's theoretical order, because a larger measured value would
+    only shrink the estimate, and the assumed p is 1. Returns None when the legs cannot
+    support an estimate. Derivation: docs/simulation/SOLVER_VERIFICATION.md.
+    """
+    legs = [
+        (row["n_elems"] ** (-1.0 / 3.0), float(row["monitored_value"]))
+        for row in rows
+        if isinstance(row.get("n_elems"), (int, float)) and row["n_elems"] > 0
+        and isinstance(row.get("monitored_value"), (int, float))
+        and not row.get("implausible")
+    ][-3:]
+    if len(legs) < 2 or legs[-1][1] == 0.0:
+        return None
+    (h2, f2), (h1, f1) = legs[-2:]
+    r21, e21 = h2 / h1, f2 - f1
+    if r21 <= 1.0:
+        return None
+    # Displacement converges one order faster than stress.
+    formal = (rows[-1].get("mesh_order") or 1) + (monitor == "max_disp_mm")
+    order, factor, basis = 1.0, 3.0, "assumed first order"
+    if len(legs) == 3:
+        h3, f3 = legs[0]
+        r32, e32 = h3 / h2, f3 - f2
+        if r32 > 1.0 and e21 * e32 > 0.0:
+            # e32/e21 = (r21^p)(r32^p - 1)/(r21^p - 1) increases with p: bisect.
+            def ratio(p: float) -> float:
+                return r21**p * (r32**p - 1.0) / (r21**p - 1.0)
+
+            target, low, high = e32 / e21, 1e-3, float(formal)
+            if target >= ratio(high):
+                order, factor, basis = high, 1.25, "measured, capped at the theoretical order"
+            elif target > ratio(0.5):
+                low = 0.5
+                for _ in range(60):
+                    mid = 0.5 * (low + high)
+                    low, high = (mid, high) if ratio(mid) < target else (low, mid)
+                order, factor, basis = low, 1.25, "measured"
+            else:
+                order, basis = 0.5, "not in the asymptotic range; order floored at 0.5"
+        elif e21 * e32 < 0.0:
+            basis = "oscillating legs; assumed first order"
+    gci = 100.0 * factor * abs(e21 / f1) / (r21**order - 1.0)
+    return {
+        "gci_pct": round(gci, 3),
+        "order_used": round(order, 3),
+        "safety_factor": factor,
+        "refinement_ratio": round(r21, 4),
+        "basis": basis,
+    }
+
+
 def _convergence_envelope(
     doc_id, monitor: str, tol_pct: float, rows: list, notes: list
 ) -> dict:
@@ -3853,6 +3913,10 @@ def _convergence_envelope(
     implausible = [i for i, r in enumerate(rows) if r.get("implausible")]
     delivery = _size_delivery(rows)
     last_delta = rows[-1].get("delta_pct_vs_prev") if rows else None
+    uncertainty = (
+        None if failed or skipped or degenerate or implausible
+        else _discretization_uncertainty(rows, monitor)
+    )
     converged = (
         not failed
         and not skipped
@@ -3861,6 +3925,8 @@ def _convergence_envelope(
         and len(rows) >= 2
         and isinstance(last_delta, (int, float))
         and abs(last_delta) < tol_pct
+        and uncertainty is not None
+        and uncertainty["gci_pct"] < tol_pct
     )
     values = [r.get("monitored_value") for r in rows]
     if converged:
@@ -3889,9 +3955,11 @@ def _convergence_envelope(
         # size the caller asked for.
         "size_delivery": delivery,
         "final_delta_pct": last_delta,
+        "discretization_uncertainty": uncertainty,
         "resources": _resources_line(rows),
         "note": (
-            "converged is |delta of the FINEST leg| < tol_pct on the monitored value; "
+            "converged needs both |delta of the FINEST leg| and the estimated mesh error "
+            "(discretization_uncertainty.gci_pct) below tol_pct on the monitored value; "
             "a peak that keeps growing with refinement may indicate a singularity; investigate."
         ),
     }
@@ -3987,7 +4055,7 @@ def _convergence_envelope(
             study["convergence_evidence"] = {
                 "monitor": monitor, "tolerance_pct": tol_pct, "table": rows,
                 "converged": converged, "degenerate_ladder": bool(degenerate),
-                "trend": trend,
+                "trend": trend, "discretization_uncertainty": uncertainty,
             }
             if converged and monitor == "max_von_mises_mpa":
                 study["mesh_convergence"] = {
@@ -4906,8 +4974,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         delivered_size_mm, mesh_order, n_dof,
         n_nodes, n_elems, max_von_mises_mpa, max_disp_mm, min_fos, monitored_value,
         delta_pct_vs_prev, mesh_quality, equilibrium_error_pct, plausibility,
-        implausible, mesh_governor_notes, memory_budget}]}. `converged` is |the FINEST
-        leg's delta| < tol_pct. A failed or skipped leg keeps its row and forces
+        implausible, mesh_governor_notes, memory_budget}], discretization_uncertainty}.
+        `converged` needs both |the FINEST leg's delta| and
+        discretization_uncertainty.gci_pct below tol_pct. gci_pct is the estimated error
+        band on the finest leg (Grid Convergence Index): quote it with the result. Two
+        nearly equal sizes give a large band, so refine by at least 1.3x per leg and use
+        three legs. A failed or skipped leg keeps its row and forces
         ok:false — a table missing its finest mesh would read as "converged at the
         coarse end".
         `released_leg` names the leg a release quotes — the FINEST one that actually
@@ -5692,21 +5764,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "mesh_order": 2,
                 "fineness": mesh_fineness,
             }
-            # Total mass comes from the LIVE document at the study material's density
-            # (eval_mass returns mass_g = volume_mm3 * density; kg = g / 1000). It is a
-            # setup input to the modal superposition, so it is measured HERE, while the
-            # document is certainly open — the collect stage may run in a later turn, after
-            # a restart, with nothing but the job's metadata to work from.
-            dens = _finite_float(mat.get("density_g_cm3"), "material.density_g_cm3")
-            meas = cb.call("eval_mass", {"doc_id": d, "density_g_cm3": dens}) or {}
-            total_mass_kg = (
-                _finite_float(meas.get("mass_g"), "eval_mass.mass_g") / 1000.0
-            )
-            if total_mass_kg <= 0.0:
-                raise ValueError(
-                    "could not determine part mass (volume or density missing) — set a "
-                    "material with density_g_cm3 and ensure the part has solid volume"
-                )
             ctx = {
                 "analysis": "fea_frequency_response",
                 "doc": d,
@@ -5723,7 +5780,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "base_accel_g": base_accel_g,
                 "psd_breakpoints": [list(p) for p in psd] if psd is not None else None,
                 "vibration_spec": vibration_spec,
-                "total_mass_kg": total_mass_kg,
             }
             _autosave_all_open()
             return _dumps(
@@ -5778,8 +5834,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         over-counts force (more so on curved/angled faces), so the magnitude of drag_n/cd can be
         off by an order of magnitude and is resolution-dependent. Use it to COMPARE configurations
         and read TRENDS (does +aoa add lift? does a fillet cut drag? A vs B?), which it now gets
-        right (drag scales as V^2, Cd is velocity-independent). For a TRUSTWORTHY absolute Cd/Cl,
-        use run_cfd_accurate() (OpenFOAM RANS — validated, but minutes per run). Treat these LBM
+        right (drag scales as V^2, Cd is velocity-independent). run_cfd_accurate()
+        (OpenFOAM RANS, body-fitted mesh) is closer, with its own stated error. Treat these LBM
         numbers as a fast directional estimate, not a certified coefficient.
         """
         try:
@@ -5857,11 +5913,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         preset: str = "coarse",
         doc_id: Optional[str] = None,
     ) -> str:
-        """HIGH-FIDELITY external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
+        """Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
 
-        Use this when you need a TRUSTWORTHY absolute Cd/Cl, not the coarse directional estimate
-        from run_cfd_flow (the built-in LBM). This is the validated path — sphere/cube land within
-        ~10-15% of experiment (regression gate: tools/foam_validation.py). It body-fits a
+        Closer than run_cfd_flow (the built-in LBM), but NOT an absolute Cd/Cl to size a part on
+        by itself. Measured on blunt shapes: sphere 45% below to 12% above experiment, cube 61-66% above
+        (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
+        not been measured. Compare two presets, and check a decision against test data. It body-fits a
         snappyHexMesh with boundary layers and solves to convergence, so it takes MINUTES and
         requires OpenFOAM installed — detected automatically on Linux (sourced env / system install /
         user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
@@ -6047,6 +6104,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                          an explicit material is required.
         load_type      : "reversed" (R=-1, default) | "zero_based" (R=0) | "ratio" (use
                          load_ratio) — the cyclic load spectrum on the static result.
+                         Any mean stress is taken as tensile (von Mises has no sign).
         surface        : "ground"|"machined"|"hot_rolled"|"as_forged" (Marin ka).
         reliability_pct: design reliability for ke (50/90/99/99.9...).
         theory         : which mean-stress theory to report at top level (default goodman).

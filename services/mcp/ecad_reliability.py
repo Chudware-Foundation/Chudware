@@ -807,7 +807,7 @@ def register_ecad_reliability_tools(mcp) -> None:
                 raise ValueError("modal solve returned no valid mode shapes/n_nodes")
             rand = miles_response(
                 freqs_hz=freqs, mode_shapes_flat=shapes, n_nodes=n_nodes,
-                total_mass_kg=mass_model["total_mass_g"] / 1000.0,
+                participation=res.get("participation") or [],
                 excitation_dir=[0.0, 0.0, 1.0],
                 psd_breakpoints=psd, zeta=zeta)
             per_mode = []

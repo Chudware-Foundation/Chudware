@@ -77,6 +77,10 @@ them outward against the element centroid. The pressure/force consistency regres
 `benchmarks/simsuite/fea_static_cases.py` retains the native-pressure benchmark. The fix and
 tripwire alone do not constitute S1 acceptance.
 
+[SOLVER_VERIFICATION.md](SOLVER_VERIFICATION.md) holds the mathematical basis of the structural
+and thermal solvers, the convergence orders measured against it, and the external routes. It is
+input to an S1 review, not a registered evidence record, and raises no tier.
+
 ## 4. Simulation-family evidence matrix
 
 Every released solver family appears in this matrix. A family not yet backed by registered,

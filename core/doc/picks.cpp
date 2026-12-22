@@ -815,7 +815,7 @@ bool is_seam_edge(const TopoDS_Shape& s) {
 
 // The first min(n, size) candidates of `keep` in `near` order. A point on a round rim can sit
 // exactly where the seam ends, so among equally near edges a real edge beats a seam.
- Exact distances are computed
+// Exact distances are computed
 // only for candidates whose bbox lower bound can still reach the n-th smallest centroid
 // distance (an upper bound of every selected key) plus its tie band.
 std::vector<const QCand*> rank_near(const std::vector<const QCand*>& keep,
