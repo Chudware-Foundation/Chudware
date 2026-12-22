@@ -3632,6 +3632,14 @@ class OmpSessionHost:
                                 "--trusted-extension", str(extension))
         asset_journal = Path(resume_file).expanduser().resolve() if resume_file else None
         env = dict(kwargs.get("env", {}))
+        if self._client_factory is None and not no_session and not tenancy.in_cell():
+            from services import paths
+            from services.agent import agent_python
+
+            env.update(agent_python.environment(
+                paths.ROOT, env.get("PATH", os.environ.get("PATH", ""))))
+            kwargs["append_system_prompt"] = "\n\n".join(
+                filter(None, (kwargs.get("append_system_prompt"), agent_python.PROMPT)))
         env.update({"OMP_CAD_BRIDGE_TRANSPORT": info["transport"],
                     "OMP_CAD_BRIDGE_ENDPOINT": info["endpoint"],
                     "OMP_CAD_BRIDGE_TOKEN": info["token"],
