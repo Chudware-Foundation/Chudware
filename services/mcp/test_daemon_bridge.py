@@ -1080,3 +1080,40 @@ def test_an_agent_call_retries_hostd_after_an_earlier_failure(monkeypatch):
     with core_bridge.agent_tool_scope():
         assert core_bridge._dispatch_call("doc_list") == {"docs": []}
     assert core_bridge.active_daemon_mode()
+
+
+class _LiveChild:
+    returncode = None
+
+    def poll(self):
+        return None
+
+
+def _alive_but_unbound(monkeypatch, tmp_path, platform):
+    """A spawned hostd that stays alive and never opens its endpoint."""
+    hostd = tmp_path / "chudware-hostd"
+    hostd.write_text("")
+    hostd.chmod(0o755)
+    monkeypatch.setenv("CHUDWARE_HOSTD_BIN", str(hostd))
+    monkeypatch.setattr(daemon_bridge, "socket_path", lambda _bin: str(tmp_path / "absent"))
+    monkeypatch.setattr(daemon_bridge, "_spawn_hostd_detached", lambda _path: _LiveChild())
+    monkeypatch.setattr(DaemonClient, "SPAWN_BIND_GRACE_S", 0.2)
+    if sys.platform != platform:
+        pytest.skip(f"{platform} startup behaviour")
+
+
+def test_a_windows_engine_that_is_still_alive_is_reported_as_starting(monkeypatch, tmp_path):
+    _alive_but_unbound(monkeypatch, tmp_path, "win32")
+    with pytest.raises(DaemonError, match="still starting") as error:
+        DaemonClient().connect(budget_s=10)
+    assert "wedged" not in str(error.value) and "restart_engine" not in str(error.value)
+
+
+def test_restart_engine_is_never_suggested_to_the_in_app_agent(monkeypatch):
+    refusals = ({}, {"reason": "stale_binary"})
+    for refusal in refusals:
+        assert "restart_engine()" in str(daemon_bridge.DaemonDraining(refusal))
+    monkeypatch.setattr(daemon_bridge, "agent_turn_active", lambda: True)
+    for refusal in refusals:
+        text = str(daemon_bridge.DaemonDraining(refusal))
+        assert "restart_engine" not in text and "tell the user" in text
