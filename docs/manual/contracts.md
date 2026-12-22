@@ -1,6 +1,6 @@
 # Contracts Summary
 
-56 top-level `contracts/*.md` files; nested files and machine-readable contracts are excluded:
+57 top-level `contracts/*.md` files; nested files and machine-readable contracts are excluded:
 
 - `README.md` — contracts/ — frozen interface seams
 - `advisor.md` — contracts/advisor.md — Advisory Layer contracts (aicad.advisor/1.7)
@@ -56,6 +56,7 @@
 - `stepplus.md` — Contract: `.step+` container — v1
 - `structural_schema.md` — Contract: Structural Schema — v1
 - `telemetry.md` — Contract: Telemetry — AI-Artifact Envelope & Consent Tiers — v1
+- `update_manifest.md` — Contract: Signed update manifest — v2
 - `web_parity.md` — Web parity contract (aicad.webparity/1)
 - `worker_rpc.md` — Contract: Worker RPC — protocol 2
 

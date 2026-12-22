@@ -69,7 +69,7 @@ WORKFLOW:
      Line list, pipe/elbow/tee/reducer/flange quantities with masses, shop
      spools broken at flanges and at max spool length, shop/field weld counts.
   7. run_pipe_flow(...)                  3-D internal-flow check of a CRITICAL
-     fitting or manifold (native D3Q19 LBM over the bore). Geometry: either
+     fitting or manifold (flow solved inside the bore). Geometry: either
      piping=<doc or network> + run_id (bore and inlet/outlet planes derived from
      the run ends) or stl_path / doc_id(+body) of a fluid-volume solid with
      inlet={'point','normal'} / outlet={...} (normals point INTO the domain).
@@ -94,10 +94,15 @@ WORKFLOW:
 1-D vs 3-D: piping_solve is the sizing truth for straight runs and catalogue
   fittings (fast, deterministic). Use run_pipe_flow only where the K-factor
   model is doubtful — close-coupled fittings, manifolds, tees with strong
-  branch flow, custom transitions — and compare its dp_pa with the 1-D link
-  dP. piping_cfd_handoff(doc, boundary) + piping_verify_cfd(solve_result,
-  cfd_result) remain the one-call bore -> run_cfd_flow chain with a 1-D vs
-  3-D verdict; piping_internal_volume(doc) gives the bore STEP + volume_mm3.
+  branch flow, custom transitions — and compare its total_loss_pa with the 1-D
+  link dP. Read accuracy {rating, dp_error_pct} first: laminar flow and turbulent
+  straight ducts are 'verified' on the built-in solver; turbulent bends and area
+  changes go to OpenFOAM (solver='auto') and without it are rated
+  'fitting_loss_unreliable' (5-45% low) and must not size anything; Re 2300-4000 is
+  'transitional'. piping_cfd_handoff(doc, boundary, run_id) +
+  piping_verify_cfd(solve_result, cfd_result) run the same solve on one run with a
+  1-D vs 3-D verdict (never feed it run_cfd_flow, a wind tunnel);
+  piping_internal_volume(doc) gives the bore STEP + volume_mm3.
 
 FITTINGS + MINOR LOSSES: piping_edit draws runs (tees/elbows appear at
   junctions/bends) and adds inline valve/orifice/custom/reducer/flange fittings.

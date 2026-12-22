@@ -36,7 +36,7 @@ def test_unsupported_fitting_refuses_before_native_call(kind):
 
 
 def test_k_model_table_shape_and_sorted_points():
-    provenance = {"engine": "cpp-lbm-internal", "cells_across": 12, "steps": [20, 30],
+    provenance = {"engine": "openfoam-internal", "steps": [20, 30],
                   "converged": True, "quality": "quick", "started_at": "start", "completed_at": "end"}
     model = fc.make_k_model([{"re": 1e5, "K": 0.2}, {"re": 1e4, "K": 0.3}], 50, provenance)
     assert model["kind"] == "table" and model["source"] == "cfd"
@@ -64,15 +64,17 @@ def test_custom_pipeline_subtracts_darcy_and_uses_durable_jobs(monkeypatch, tmp_
                 "inlet": {"point": [0, 0, 0], "normal": [1, 0, 0]},
                 "outlet": {"point": [500, 0, 0], "normal": [-1, 0, 0]}}
     payloads = []
+    rating = "verified"
     def start(kind, stage, payload):
         payloads.append(copy.deepcopy(payload))
         return {"job_id": str(len(payloads))}
     def raw(job):
         velocity = payloads[int(job) - 1]["params"]["mean_velocity_ms"]
         dynamic = 0.5 * 1000 * velocity ** 2
-        return {"ok": True, "converged": True, "steps": 500, "dp_pa": 10 + 0.3 * dynamic,
-                "darcy_estimate_pa": 10, "provenance": {"collision": "regularized"},
-                "bend_loss_band": {"k_ratio_min": 1.3, "k_ratio_max": 1.9}}
+        return {"ok": True, "converged": True, "steps": 500, "total_loss_pa": 10 + 0.3 * dynamic,
+                # A static drop that also holds the speed change of an area change.
+                "dp_pa": 10 + 0.9 * dynamic, "accuracy": {"rating": rating, "dp_error_pct": 15},
+                "darcy_estimate_pa": 10, "provenance": {"engine": "openfoam-internal"}}
     monkeypatch.setattr(fc.jobs, "start", start)
     monkeypatch.setattr(fc.jobs, "status", lambda job: {"state": "done"})
     monkeypatch.setattr(fc.jobs, "raw_result", raw)
@@ -86,10 +88,16 @@ def test_custom_pipeline_subtracts_darcy_and_uses_durable_jobs(monkeypatch, tmp_
     assert result["ok"]
     assert [p["K"] for p in result["points"]] == pytest.approx([0.3, 0.3])
     assert result["deviation_pct"] == pytest.approx(20)
-    assert result["bend_loss_band"]["k_ratio_max"] == 1.9  # the panel warns with it
+    assert [p["error_pct"] for p in result["points"]] == [15, 15]
+    assert result["k_model"]["provenance"]["engine"] == "openfoam-internal"
     assert len(payloads) == 2
-    assert all(p["method"] == "sim_run_pipe_flow" and p["params"]["cells_across"] == 12 for p in payloads)
+    assert all(p["method"] == "sim_run_pipe_flow" and p["solver"] == "auto" for p in payloads)
     assert result["k_model"]["provenance"]["converged"] is True
+    # A loss the solver itself calls unreliable never becomes a K model.
+    rating = "fitting_loss_unreliable"
+    result = fc.compute({"type": "custom"}, geometry=geometry, fluid={"rho": 1000, "mu": 0.001},
+                        rpc=rpc)
+    assert not result["ok"] and result["reason"] == "openfoam_required"
 
 
 def test_worker_status_cancel_never_wait_for_solver(monkeypatch):
@@ -178,7 +186,8 @@ def test_progress_names_each_stage_and_never_goes_back(monkeypatch):
     monkeypatch.setattr(fc.jobs, "status", lambda job: {"state": next(states),
                                                         "progress": {"pct": next(readings)}})
     monkeypatch.setattr(fc.jobs, "raw_result", lambda job: {
-        "ok": True, "converged": True, "dp_pa": 1000.0, "darcy_estimate_pa": 10.0})
+        "ok": True, "converged": True, "dp_pa": 1000.0, "total_loss_pa": 1000.0,
+        "darcy_estimate_pa": 10.0, "accuracy": {"rating": "verified"}})
     monkeypatch.setattr(fc.jobs, "refusal_result", lambda job: None)
     seen = []
     out = fc.compute({"type": "custom", "params": {}},

@@ -182,10 +182,10 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                 return props
             rho, mu = _positive(props["rho"], "density"), _positive(props["mu"], "viscosity")
         res = sorted(float(x) for x in (reynolds or ([1e4, 1e5] if quality == "quick" else [1e4, 1e5, 1e6])))
-        cells = 12 if quality == "quick" else 16
         with tempfile.TemporaryDirectory(prefix="fitting_k_") as directory:
-            payload = {"method": "sim_run_pipe_flow", "progress_file": jobs.PROGRESS_TOKEN}
-            params = {"density_kgm3": rho, "viscosity_pas": mu, "cells_across": cells,
+            payload = {"method": "sim_run_pipe_flow", "progress_file": jobs.PROGRESS_TOKEN,
+                       "quality": quality}
+            params = {"density_kgm3": rho, "viscosity_pas": mu,
                       "roughness_mm": 0.0, "progress_path": jobs.PROGRESS_TOKEN}
             if geometry is None:
                 doc, inlet, outlet, diameter = elbow_test_section(fitting, schedule)
@@ -222,6 +222,7 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                     raise Cancelled()
                 velocity = re * mu / (rho * diameter / 1000)
                 payload["params"] = {**params, "mean_velocity_ms": velocity}
+                payload["solver"] = "auto"
                 active_job = jobs.start("piping_fitting_k_point", "core_rpc", payload)["job_id"]
                 while True:
                     if cancel_event.is_set():
@@ -242,20 +243,33 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                     return failed or _err("cfd_failed", status.get("error") or "Internal-flow job failed or was cancelled")
                 if not raw.get("converged"):
                     return _err("cfd_not_converged", f"Re {re:g} did not converge; no K model was applied")
+                accuracy = raw.get("accuracy") or {}
+                if accuracy.get("rating") != "verified":
+                    if accuracy.get("rating") == "fitting_loss_unreliable":
+                        reason = next((c for c in raw.get("caveats") or []
+                                       if c.startswith("OpenFOAM did not solve")), None)
+                        return _err("openfoam_required", (reason or "OpenFOAM is not installed") +
+                                    ". The built-in solver reads turbulent fitting losses 5 to 45% "
+                                    "low, so no K was derived; use piping_fitting_k's correlation")
+                    return _err("cfd_not_verified", f"Re {re:g}: the flow solve is rated "
+                                f"{accuracy.get('rating')}; no K model was derived")
                 breakdown = raw.get("one_d_breakdown") or {}
                 if geometry is None and "friction_pa" not in breakdown:
                     return _err("one_d_unavailable", "Native solve returned no straight-friction breakdown")
                 friction = breakdown["friction_pa"] if geometry is None else raw["darcy_estimate_pa"]
                 dynamic = breakdown.get("dynamic_pressure_pa", 0.5 * rho * velocity ** 2)
                 dynamic = _positive(dynamic, "dynamic pressure")
-                k = (float(raw["dp_pa"]) - float(friction)) / dynamic
+                # Total-pressure loss: a static drop would count the speed change of a reducer.
+                k = (float(raw["total_loss_pa"]) - float(friction)) / dynamic
                 if not math.isfinite(k) or k < 0:
                     return _err("invalid_cfd_k", f"Re {re:g}: CFD pressure loss minus friction gives K={k}; refine the geometry/resolution")
-                points.append({"re": re, "K": k, "dp_pa": raw["dp_pa"], "velocity_ms": velocity,
+                points.append({"re": re, "K": k, "dp_pa": raw["dp_pa"],
+                               "total_loss_pa": raw["total_loss_pa"], "velocity_ms": velocity,
+                               "error_pct": accuracy.get("dp_error_pct"),
                                "converged": True, "steps": raw.get("steps"),
                                "provenance": raw.get("provenance") or {}})
                 warnings.extend(raw.get("warnings") or [])
-            provenance = {"engine": "cpp-lbm-internal", "cells_across": cells,
+            provenance = {"engine": (raw.get("provenance") or {}).get("engine", "cpp-fv-internal"),
                           "steps": [p["steps"] for p in points], "converged": True,
                           "quality": quality, "started_at": started,
                           "completed_at": datetime.now(timezone.utc).isoformat(),
@@ -265,9 +279,6 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
             provenance["fit_method"] = "nonnegative_least_squares_hooper_2k"
             model = make_k_model(points, diameter, provenance)
             out = {"ok": True, "k_model": model, "points": points, "warnings": warnings}
-            # How far the solver is known to read high on a bend at this resolution.
-            if raw.get("bend_loss_band"):
-                out["bend_loss_band"] = raw["bend_loss_band"]
             reference = copy.deepcopy(fitting)
             reference.setdefault("params", {}).pop("k_model", None)
             try:

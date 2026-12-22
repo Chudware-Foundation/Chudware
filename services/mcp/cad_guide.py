@@ -272,8 +272,8 @@ CROSS-SIM HANDOFF (aicad.simhandoff/1 — contracts/sim_handoff.md):
   carries {checks[] ({quantity, units, source_value, target_value, deviation_pct,
   tolerance_pct, pass}), pass, verdict, advisories}. Study refs {domain, tool, doc_id?,
   study?, handoff_id?} let any sim result name exactly what produced it.
-  Proven pair: piping_cfd_handoff (one-call 1D solve → bore STEP → run_cfd_flow with
-  1D-derived BCs) then piping_verify_cfd (1D vs 3D pressure-drop verdict + velocity-limit
+  Proven pair: piping_cfd_handoff (one-call 1D solve → bore STEP → run_pipe_flow at
+  the 1D velocity) then piping_verify_cfd (1D vs 3D pressure-drop verdict + velocity-limit
   advisories). Hydraulic pairs: hydraulic_piping_handoff/hydraulic_verify_piping (hose
   runs → piping 1D solve, real line losses back into the pump margin; doc-to-doc — the
   generated piping doc rides INLINE in the envelope, consumable via
@@ -3550,7 +3550,7 @@ def cad_guide_text(topic: str = "") -> str:
             "     Line list, pipe/elbow/tee/reducer/flange quantities with masses, shop\n"
             "     spools broken at flanges and at max spool length, shop/field weld counts.\n"
             "  7. run_pipe_flow(...)                  3-D internal-flow check of a CRITICAL\n"
-            "     fitting or manifold (native D3Q19 LBM over the bore). Geometry: either\n"
+            "     fitting or manifold (flow solved inside the bore). Geometry: either\n"
             "     piping=<doc or network> + run_id (bore and inlet/outlet planes derived from\n"
             "     the run ends) or stl_path / doc_id(+body) of a fluid-volume solid with\n"
             "     inlet={'point','normal'} / outlet={...} (normals point INTO the domain).\n"
@@ -3574,10 +3574,15 @@ def cad_guide_text(topic: str = "") -> str:
             "1-D vs 3-D: piping_solve is the sizing truth for straight runs and catalogue\n"
             "  fittings (fast, deterministic). Use run_pipe_flow only where the K-factor\n"
             "  model is doubtful — close-coupled fittings, manifolds, tees with strong\n"
-            "  branch flow, custom transitions — and compare its dp_pa with the 1-D link\n"
-            "  dP. piping_cfd_handoff(doc, boundary) + piping_verify_cfd(solve_result,\n"
-            "  cfd_result) remain the one-call bore -> run_cfd_flow chain with a 1-D vs\n"
-            "  3-D verdict; piping_internal_volume(doc) gives the bore STEP + volume_mm3.\n\n"
+            "  branch flow, custom transitions — and compare its total_loss_pa with the 1-D\n"
+            "  link dP. Read accuracy {rating, dp_error_pct} first: laminar flow and turbulent\n"
+            "  straight ducts are 'verified' on the built-in solver; turbulent bends and area\n"
+            "  changes go to OpenFOAM (solver='auto') and without it are rated\n"
+            "  'fitting_loss_unreliable' (5-45% low) and must not size anything; Re 2300-4000 is\n"
+            "  'transitional'. piping_cfd_handoff(doc, boundary, run_id) +\n"
+            "  piping_verify_cfd(solve_result, cfd_result) run the same solve on one run with a\n"
+            "  1-D vs 3-D verdict (never feed it run_cfd_flow, a wind tunnel);\n"
+            "  piping_internal_volume(doc) gives the bore STEP + volume_mm3.\n\n"
             "FITTINGS + MINOR LOSSES: piping_edit draws runs (tees/elbows appear at\n"
             "  junctions/bends) and adds inline valve/orifice/custom/reducer/flange fittings.\n"
             "  A fixed loss is params.k_model={'kind':'constant','K':k} (also two_k,\n"

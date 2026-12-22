@@ -473,3 +473,17 @@ absolute zero, gas outlet Mach above 0.3 or choked, elbow angle mismatch. Solve,
 edit: two pipe sizes meeting with no reducer. BOM: corners and joints with no elbow
 fitting, elbow angle mismatch, fittings without catalogued dimensions. Edit: a refused
 elbow angle, a run crossing a joint without connecting.
+
+## 10. Amendment 2026-12-22: `sim_run_pipe_flow` results
+
+Added: `total_loss_pa` (total-pressure loss between the end planes; `dp_pa` is the static drop
+and differs from it where the area changes), `outlet_area_mm2`, and `accuracy {rating,
+dp_error_pct, basis}`. Ratings: `verified`, `approximate`, `transitional`,
+`fitting_loss_unreliable`, `not_converged`. `cfd_over_one_d` uses `total_loss_pa`. Optional
+params: `probe_points` -> `probes`, and `shells_stl_path` (writes the solved fluid volume).
+`roughness_mm` now acts on the 3-D wall.
+
+Removed: `bend_loss_band`, `simulated_reynolds`, and `provenance.{collision,tau}`; they described
+the lattice solver this method no longer uses. `provenance.engine` is `cpp-fv-internal`, or
+`openfoam-internal` for turbulent bends and area changes solved by OpenFOAM (those results carry
+no `pressure_profile`).

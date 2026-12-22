@@ -387,6 +387,7 @@ add_library(chudware_sim STATIC
   sim/lbm.cpp
   sim/flow_run.cpp
   sim/pipe_flow.cpp
+  sim/pipe_fv.cpp
   sim/sim_cache.cpp
   sim/sim_cancel.cpp
   sim/spice_sweep.cpp)

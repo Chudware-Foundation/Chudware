@@ -70,7 +70,8 @@ values.
   `piping_fitting_k_cfd(fitting_id=..., network="process", doc_id=...,
   quality="quick", background=True, apply=True)`. Poll this same tool with
   `job_id=...`; `cancel=True` stops the actual solver child. Quick uses two Reynolds
-  points / 12 cells across; standard uses three / 16. Both return table K(Re),
+  points, standard three, each on two meshes. Turbulent points need OpenFOAM
+  (`openfoam_required`: keep the `piping_fitting_k` value). Both return table K(Re),
   2-K least-squares fit, convergence, resolution, steps, timestamps and comparison
   to deterministic K. Never treat coarse-resolution CFD as a certification.
 - Elbows of arbitrary angle/radius use the existing bore sweep and native pipe-flow
@@ -108,7 +109,7 @@ values.
 
 ## 5. When to run 3-D CFD
 
-The 1-D solve is the sizing basis. Use `run_pipe_flow` (native LBM through the bore)
+The 1-D solve is the sizing basis. Use `run_pipe_flow` (3-D flow through the bore; quote it only when `accuracy.rating` is `verified`)
 only where K-factors are doubtful:
 
 - close-coupled fittings
