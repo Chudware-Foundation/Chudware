@@ -38,7 +38,7 @@ try {
         }
     }
     if (-not $CoreBin) { throw "libchudware.dll not found. Build windows-occt first." }
-    foreach ($name in @("chudware-hostd.exe", "chudware-shape-build-worker.exe")) {
+    foreach ($name in @("chudware-hostd.exe", "chudware-shape-build-worker.exe", "polymesh.exe")) {
         if (-not (Test-Path -LiteralPath (Join-Path $CoreBin $name) -PathType Leaf)) {
             throw "$name not found beside libchudware.dll. Build windows-occt first."
         }
@@ -70,7 +70,7 @@ try {
 
     New-Item -ItemType Directory -Force -Path $Dist | Out-Null
     Write-Host "[stage] core from $CoreBin -> $Dist"
-    Invoke-Robocopy $CoreBin $Dist *.dll chudware-hostd.exe chudware-hostd.pdb chudware-shape-build-worker.exe /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
+    Invoke-Robocopy $CoreBin $Dist *.dll chudware-hostd.exe chudware-hostd.pdb chudware-shape-build-worker.exe polymesh.exe /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
     foreach ($name in @("chudware.exe", "chudware.pdb")) {
         $p = Join-Path $HostBin $name
         if (Test-Path -LiteralPath $p -PathType Leaf) {
@@ -79,7 +79,7 @@ try {
         }
     }
     Write-Host "[stage] also next to host bin: $HostBin"
-    Invoke-Robocopy $CoreBin $HostBin *.dll chudware-hostd.exe chudware-shape-build-worker.exe /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
+    Invoke-Robocopy $CoreBin $HostBin *.dll chudware-hostd.exe chudware-shape-build-worker.exe polymesh.exe /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
 
     $App = Join-Path $Dist "app"
     New-Item -ItemType Directory -Force -Path $App | Out-Null

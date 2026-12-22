@@ -47,6 +47,7 @@ import os
 import re
 import shutil
 import subprocess
+import zipfile
 
 from .cad_common import (
     archive_before_write,
@@ -793,10 +794,12 @@ def _resolve_polymesh_cli() -> tuple:
             return str(p.resolve()), searched
     hostd = resolve_hostd_bin()
     if hostd:
-        cand = Path(hostd).parent / _POLYMESH_BIN
-        searched.append(str(cand))
-        if cand.is_file() and os.access(cand, os.X_OK):
-            return str(cand.resolve()), searched
+        beside = Path(hostd).parent
+        # The Linux package keeps the engine family in usr/lib and hostd in usr/bin.
+        for cand in (beside / _POLYMESH_BIN, beside.parent / "lib" / _POLYMESH_BIN):
+            searched.append(str(cand))
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand.resolve()), searched
     else:
         searched.append("<beside chudware-hostd> (no hostd binary resolved)")
     which = shutil.which(_POLYMESH_BIN)
@@ -1360,8 +1363,9 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                  "solve"  — linear static (optionally adaptive) -> <case>_result.vtu
                  "diag"   — setup diagnostics as JSON -> <case>_diag.json (parsed back into
                             the reply's "json" field)
-        step_path : path to the exact STEP revision. A relative path is project-root
-                   relative.
+        step_path : path to the exact STEP revision, or a .step+ file: its saved geometry
+                   is written to <out_dir>/<case>_input.step and used. A relative path is
+                   project-root relative.
         model_units : units the STEP file itself is written in — "mm" (default; every
                    Chudware export) or "m". With "mm" the CLI is invoked with
                    `--scale 0.001`, which converts the loaded geometry to metres BEFORE
@@ -1448,6 +1452,13 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
             units = (model_units or "").strip().lower()
             if units not in ("mm", "m"):
                 raise ValueError(f'model_units must be "mm" or "m", got {model_units!r}.')
+            if zipfile.is_zipfile(step):  # a native .step+ carries its geometry as STEP
+                with zipfile.ZipFile(step) as package:
+                    if "geometry.step" not in package.namelist():
+                        raise ValueError(f"{step.name} holds no saved geometry; rebuild and save "
+                                         "it, or export a .step file.")
+                    step = Path(f"{prefix}_input.step")
+                    step.write_bytes(package.read("geometry.step"))
             argv = [cli, action, str(step)]
             if units == "mm":
                 # The STEP is millimetre-based; scale it to metres before any work so

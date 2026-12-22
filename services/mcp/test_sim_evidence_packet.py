@@ -651,3 +651,44 @@ def test_sim_cancel_ends_the_program_a_background_job_waits_on():
                               "progress": progress})
     assert out["ok"] is True and progress["cancelled"] is True
     assert proc.wait(10) != 0
+
+
+@pytest.mark.parametrize("folder", ["bin", "lib"])
+def test_polymesh_cli_is_found_in_both_package_layouts(tmp_path, monkeypatch, folder):
+    from services.mcp import sim_evidence_tools as tools
+
+    hostd = tmp_path / "usr" / "bin" / "chudware-hostd"
+    cli = tmp_path / "usr" / folder / tools._POLYMESH_BIN
+    for path in (hostd, cli):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        path.chmod(0o755)
+    monkeypatch.delenv("CHUDWARE_POLYMESH_CLI", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(tools, "resolve_hostd_bin", lambda: str(hostd))
+    assert tools._resolve_polymesh_cli()[0] == str(cli.resolve())
+
+
+def test_every_package_ships_the_polymesh_cli():
+    root = Path(__file__).resolve().parents[2]
+    for name in (".github/workflows/release.yml", "scripts/stage_windows.ps1",
+                 "packaging/linux/build_appimage.sh"):
+        assert "polymesh.exe" in (text := (root / name).read_text(encoding="utf-8")) or \
+            '"$APPDIR/usr/lib/polymesh"' in text, name
+
+
+def test_polymesh_cli_reads_the_geometry_of_a_native_file(tmp_path, monkeypatch):
+    import zipfile
+
+    monkeypatch.setenv("CHUDWARE_POLYMESH_CLI", str(_stub_polymesh(tmp_path, "native")))
+    part, out = tmp_path / "part.step+", tmp_path / "CASE"
+    with zipfile.ZipFile(part, "w") as package:
+        package.writestr("geometry.step", "ISO-10303-21;")
+    rep = _call(_tools(), "polymesh_cli", action="check", step_path=str(part), out_dir=str(out))
+    assert rep["ok"] is True, rep
+    assert Path(rep["argv"][2]).read_text() == "ISO-10303-21;"
+
+    with zipfile.ZipFile(part, "w") as package:
+        package.writestr("document.json", "{}")
+    rep = _call(_tools(), "polymesh_cli", action="check", step_path=str(part), out_dir=str(out))
+    assert rep["ok"] is False and "no saved geometry" in rep["error"]
