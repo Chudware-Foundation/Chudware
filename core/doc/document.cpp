@@ -412,11 +412,10 @@ double VolumeMemo::mass(const TopoDS_Shape& shape) {
         known_.Bind(shape, *earlier);
         return *earlier;
     }
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(shape, props);
+    const double volume = ::geom::exact_volume(shape);
     g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
-    known_.Bind(shape, props.Mass());
-    return props.Mass();
+    known_.Bind(shape, volume);
+    return volume;
 }
 
 // heal_volume's contract: 0.0 for a null shape or a failed integral.

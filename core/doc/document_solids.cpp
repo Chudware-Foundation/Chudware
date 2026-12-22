@@ -205,14 +205,20 @@ DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape
         Bnd_Box body_box;
         if (tool_bounded && ::geom::enclosing_box(body, body_box) && tool_box.IsOut(body_box))
             continue;
-        BRepExtrema_DistShapeShape distance(body, tool);
-        if (!distance.IsDone())
-            throw std::runtime_error("add: could not determine contact with body '" + id + "'");
-        // The distance only counts a solid's inside when its first shape IS one solid. A
-        // body that came back as a compound (two solids meeting on an edge) put every
-        // boss buried in it at its surface distance, so each became a separate body
-        // overlapping it. Classify one point of each shape inside the other's solids.
-        if (distance.Value() > Precision::Confusion() && !point_inside_solids(body, tool) &&
+        // Contact is decided by the faces near the tool; a body can have hundreds of others.
+        const TopoDS_Shape near = tool_bounded ? ::geom::faces_near(body, tool_box) : body;
+        bool touching = false;
+        if (!near.IsNull()) {
+            BRepExtrema_DistShapeShape distance(near, tool);
+            if (!distance.IsDone())
+                throw std::runtime_error("add: could not determine contact with body '" + id +
+                                         "'");
+            touching = distance.Value() <= Precision::Confusion();
+        }
+        // The distance is between surfaces, so a boss buried in the body (or the body in the
+        // boss) is not touching by it. Classify one point of each shape inside the other's
+        // solids.
+        if (!touching && !point_inside_solids(body, tool) &&
             !point_inside_solids(tool, body))
             continue;
         targets.ids.push_back(id);
@@ -607,8 +613,11 @@ void DocumentCompiler::build_primitive(const json& feat, const std::string& id, 
                              raw_volume <= vt + vs + tol;
             return sane;
         };
-        TopoDS_Shape out = (pmode == "cut") ? ::geom::cut_unify(target, solid, accept)
-                                            : ::geom::fuse_unify(target, solid, accept);
+        // The primitive is outward by construction; the volume tells for the body.
+        const bool outward =
+            target.ShapeType() == TopAbs_SOLID && volumes.mass_or_zero(target) > 0.0;
+        TopoDS_Shape out = (pmode == "cut") ? ::geom::cut_unify(target, solid, accept, outward)
+                                            : ::geom::fuse_unify(target, solid, accept, outward);
         if (out.IsNull())
             throw std::runtime_error("primitive boolean " + pmode +
                                      " produced an empty shape");
@@ -618,8 +627,10 @@ void DocumentCompiler::build_primitive(const json& feat, const std::string& id, 
         // a small fuzzy value or, for a round tool, a turned seam, and keep a
         // retry only if it is valid AND its volume is the exact one the
         // operands imply; otherwise refuse the feature instead of carrying a
-        // broken body forward.
-        if ((!sane || !BRepCheck_Analyzer(out).IsValid()) &&
+        // broken body forward. Only a body that was valid before is retried, so the
+        // faces the result shares with it need no second look.
+        if ((!sane || (!::geom::valid_except_shared_faces(out, target) &&
+                       !BRepCheck_Analyzer(out).IsValid())) &&
             BRepCheck_Analyzer(target).IsValid()) {
             auto vol_of = [](const TopoDS_Shape& s) {
                 GProp_GProps g;
