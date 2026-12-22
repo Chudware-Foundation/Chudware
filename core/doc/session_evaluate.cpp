@@ -1119,6 +1119,12 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
     constexpr double SI_BUDGET_S = 20.0;  // wall-clock cap per body on the CheckerSI run
     auto round6 = [](double x) { return std::abs(x) < 1e-9 ? 0.0 : std::round(x * 1e6) / 1e6; };
 
+    // Forget the solids that only the memo still holds.
+    TopTools_ListOfShape unused;
+    for (decltype(s.self_checks)::Iterator it(s.self_checks); it.More(); it.Next())
+        if (it.Key().TShape()->GetRefCount() == 1) unused.Append(it.Key());
+    for (const TopoDS_Shape& solid : unused) s.self_checks.UnBind(solid);
+
     json bodies = json::array();
     bool all_watertight = shapes.complete;
     bool all_sound = shapes.complete;
@@ -1261,7 +1267,7 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                             std::chrono::duration<double>(SI_BUDGET_S));
             std::string si_reason;
             int si_count = 0;
-            int si_completed = 0;
+            int si_completed = 0, si_reused = 0;
             int si_faces_checked = 0, si_faces_total = 0;
             const int si_units = has_solid ? somap.Extent() : 1;
             std::set<std::string> si_kinds;
@@ -1300,6 +1306,12 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                             ++si_count;
                         }
                     };
+                    if (const ::geom::SelfCheckResult* known = s.self_checks.Seek(checked)) {
+                        record(*known);
+                        ++si_reused;
+                        ++si_completed;
+                        continue;
+                    }
                     // The whole check gets most of what is left of the budget. If it cannot
                     // finish, the rest goes to checking the faces in batches against the whole
                     // constituent, so a slow body still reports which of its faces were checked
@@ -1343,6 +1355,7 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                         break;
                     }
                     record(check);
+                    s.self_checks.Bind(checked, check);
                     ++si_completed;
                 }
                 si_checked = si_completed == si_units;
@@ -1362,6 +1375,7 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                                               {"self_intersecting", si_self_intersecting},
                                               {"interference_count", si_count},
                                               {"kinds", std::move(kinds)},
+                                              {"reused_solids", si_reused},
                                               {"elapsed_ms", std::round(si_ms * 10.0) / 10.0}};
             } else {
                 // An interference found by a partial check is real; finding none proves
