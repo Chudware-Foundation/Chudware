@@ -1,0 +1,5 @@
+seg/
+out/
+__pycache__/
+music.wav
+footage/s_*.mkv
