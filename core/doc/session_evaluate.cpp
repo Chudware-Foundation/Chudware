@@ -37,6 +37,7 @@
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
+#include <IntCurvesFace_Intersector.hxx>
 #include <ShapeFix_Solid.hxx>
 #include <Standard_Failure.hxx>
 #include <TopAbs.hxx>
@@ -59,6 +60,7 @@
 #include <gp_Ax3.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Mat.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
@@ -1882,6 +1884,181 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
     };
 }
 
+namespace {
+
+// A solid and what decides quickly that a straight segment does not cross its boundary.
+struct SolidFaces {
+    struct Face {
+        Bnd_Box box;
+        double margin;  // a point this close to the surface may be on the boundary
+        GeomAbs_SurfaceType type;
+        gp_Pln plane;
+        gp_Cylinder cylinder;
+        TopoDS_Face face;
+    };
+    TopoDS_Shape solid;
+    Bnd_Box box;
+    std::vector<Face> faces;
+};
+
+std::vector<SolidFaces> faces_of_solids(const std::vector<TopoDS_Shape>& solids) {
+    std::vector<SolidFaces> out;
+    for (const TopoDS_Shape& solid : solids) {
+        SolidFaces entry;
+        entry.solid = solid;
+        for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+            const TopoDS_Face& f = TopoDS::Face(ex.Current());
+            SolidFaces::Face face;
+            face.face = f;
+            face.margin = BRep_Tool::MaxTolerance(f, TopAbs_FACE);
+            face.margin = std::max(face.margin, BRep_Tool::MaxTolerance(f, TopAbs_EDGE));
+            face.margin = std::max(face.margin, BRep_Tool::MaxTolerance(f, TopAbs_VERTEX)) + 1e-6;
+            BRepBndLib::Add(f, face.box, Standard_False);
+            face.box.Enlarge(face.margin);
+            entry.box.Add(face.box);
+            const BRepAdaptor_Surface surface(f, Standard_False);
+            face.type = surface.GetType();
+            if (face.type == GeomAbs_Plane) face.plane = surface.Plane();
+            else if (face.type == GeomAbs_Cylinder) face.cylinder = surface.Cylinder();
+            entry.faces.push_back(std::move(face));
+        }
+        out.push_back(std::move(entry));
+    }
+    return out;
+}
+
+// Whether the segment a-b certainly keeps clear of the face.
+bool segment_misses(const SolidFaces::Face& face, const gp_Pnt& a, const gp_Pnt& b,
+                    const Bnd_Box& segment) {
+    if (face.box.IsOut(segment)) return true;
+    if (face.type == GeomAbs_Plane) {
+        const gp_Vec normal(face.plane.Axis().Direction());
+        const double da = gp_Vec(face.plane.Location(), a).Dot(normal);
+        const double db = gp_Vec(face.plane.Location(), b).Dot(normal);
+        return std::min(da, db) > face.margin || std::max(da, db) < -face.margin;
+    }
+    if (face.type == GeomAbs_Cylinder) {
+        const gp_Vec axis(face.cylinder.Axis().Direction());
+        const auto across = [&](const gp_Pnt& p) {
+            const gp_Vec v(face.cylinder.Location(), p);
+            return v - axis * v.Dot(axis);
+        };
+        const gp_Vec ra = across(a), rb = across(b), along = rb - ra;
+        const double radius = face.cylinder.Radius();
+        if (std::max(ra.Magnitude(), rb.Magnitude()) < radius - face.margin) return true;
+        const double length2 = along.SquareMagnitude();
+        const double at = length2 > 0 ? std::clamp(-ra.Dot(along) / length2, 0.0, 1.0) : 0.0;
+        return (ra + along * at).Magnitude() > radius + face.margin;
+    }
+    return false;
+}
+
+// Classifies many points against the same solids. The state of a point follows from that of
+// one classified before and the number of faces on the segment between them, which is far
+// cheaper than the kernel's ray casting past every edge of the solid. The kernel can be
+// wrong for a single point: a state is passed on only after two points agreed on it.
+class PointLocator {
+public:
+    PointLocator() = default;
+    explicit PointLocator(const std::vector<SolidFaces>& solids) {
+        for (const SolidFaces& solid : solids) solids_.push_back({&solid, nullptr, {}, {}});
+    }
+
+    // IN when inside any of the solids, ON when on the boundary of one, else OUT.
+    TopAbs_State state(const gp_Pnt& q) {
+        TopAbs_State result = TopAbs_OUT;
+        for (Solid& solid : solids_) {
+            const TopAbs_State one = state(solid, q);
+            if (one == TopAbs_IN) return one;
+            if (one != TopAbs_OUT) result = TopAbs_ON;
+        }
+        return result;
+    }
+
+private:
+    struct Known {
+        gp_Pnt point;
+        TopAbs_State state;
+        bool confirmed;
+    };
+    struct Solid {
+        const SolidFaces* faces;
+        std::unique_ptr<BRepClass3d_SolidClassifier> classifier;  // building one is slow
+        std::map<std::size_t, std::unique_ptr<IntCurvesFace_Intersector>> intersectors;
+        std::vector<Known> known;  // latest used last
+    };
+
+    // Whether the segment crosses the boundary an odd number of times; nothing when it
+    // touches a face, meets an edge or ends too close to a face to be sure.
+    static std::optional<bool> crosses(Solid& solid, const gp_Pnt& a, const gp_Pnt& b) {
+        Bnd_Box segment;
+        segment.Add(a);
+        segment.Add(b);
+        const double length = a.Distance(b);
+        bool odd = false;
+        for (std::size_t i = 0; i < solid.faces->faces.size(); ++i) {
+            const SolidFaces::Face& face = solid.faces->faces[i];
+            if (segment_misses(face, a, b, segment)) continue;
+            if (length < face.margin) return std::nullopt;
+            auto& hits = solid.intersectors[i];
+            if (!hits)
+                hits = std::make_unique<IntCurvesFace_Intersector>(face.face, face.margin);
+            hits->Perform(gp_Lin(a, gp_Vec(a, b)), -face.margin, length + face.margin);
+            if (!hits->IsDone() || hits->IsParallel()) return std::nullopt;
+            for (int k = 1; k <= hits->NbPnt(); ++k) {
+                const double at = hits->WParameter(k);
+                if (hits->State(k) != TopAbs_IN || at < face.margin ||
+                    at > length - face.margin ||
+                    hits->Transition(k) == IntCurveSurface_Tangent)
+                    return std::nullopt;
+                odd = !odd;
+            }
+        }
+        return odd;
+    }
+
+    static TopAbs_State state(Solid& solid, const gp_Pnt& q) {
+        if (solid.faces->box.IsOut(q)) return TopAbs_OUT;
+        std::vector<Known>& known = solid.known;
+        std::size_t k = known.size();
+        std::optional<bool> odd;
+        while (!odd && k > 0) odd = crosses(solid, known[--k].point, q);
+        TopAbs_State expected = TopAbs_UNKNOWN;
+        if (odd) {
+            std::rotate(known.begin() + k, known.begin() + k + 1, known.end());
+            const Known& from = known.back();
+            expected = (from.state == TopAbs_IN) != *odd ? TopAbs_IN : TopAbs_OUT;
+            if (from.confirmed) {
+                if (*odd) remember(known, {q, expected, true});
+                else known.back().point = q;
+                return expected;
+            }
+        }
+        if (!solid.classifier)
+            solid.classifier = std::make_unique<BRepClass3d_SolidClassifier>(solid.faces->solid);
+        solid.classifier->Perform(q, 1e-7);
+        const TopAbs_State state = solid.classifier->State();
+        if (odd && expected == state) {
+            known.back().confirmed = true;
+        } else if (odd) {
+            known.pop_back();
+        } else if (state == TopAbs_IN || state == TopAbs_OUT) {
+            remember(known, {q, state, false});
+        }
+        return state;
+    }
+
+    static void remember(std::vector<Known>& known, const Known& point) {
+        constexpr std::size_t kMostKnown = 8;
+        if (known.size() == kMostKnown) known.erase(known.begin());
+        known.push_back(point);
+    }
+
+    std::vector<Solid> solids_;
+};
+
+}  // namespace
+
 // Feature ATTACHMENT (2026-09-27) — does each additive feature's material actually hang on
 // the rest of the part? A boss sketched on the wrong plane lands in the air as a second
 // solid; a rib whose profile runs past the plate rim fuses fine and still overhangs it; a
@@ -1931,11 +2108,21 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
     const double min_contact_frac = num_param("min_contact_frac", 0.02, 0.0, 1.0);
     const double budget_s = num_param("budget_s", 10.0, 0.1, 120.0);
 
-    auto area_of = [](const TopoDS_Shape& shape) {
+    // Most faces of the rest of the part are the part's own, whichever feature is split off.
+    NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> face_areas;
+    auto area_of = [&](const TopoDS_Shape& shape) {
         try {
-            GProp_GProps gp;
-            BRepGProp::SurfaceProperties(shape, gp);
-            return std::max(0.0, gp.Mass());
+            double total = 0.0;
+            for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+                const double* area = face_areas.Seek(ex.Current());
+                if (!area) {
+                    GProp_GProps gp;
+                    BRepGProp::SurfaceProperties(ex.Current(), gp);
+                    area = face_areas.Bound(ex.Current(), gp.Mass());
+                }
+                total += *area;
+            }
+            return std::max(0.0, total);
         } catch (const Standard_Failure&) {
             return 0.0;
         }
@@ -2016,6 +2203,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
     const double gap_tol = std::max(1e-3, 1e-6 * diag);
     const double probe = std::max(0.01, 1e-4 * diag);
     const double part_area = area_of(part);
+    const double part_vol = eval_vol_or_zero(part);
 
     // The base body: the first feature (tree order) that produced solid material.
     std::set<std::string> add_fids;
@@ -2042,49 +2230,19 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
     // INSIDE one of the rest-of-part solids. A point whose inner side (p - probe * normal) is
     // not in the feature's KEPT material is skipped: a later cut or shell removed the
     // feature there, so nothing has to hold it up (a collar over a shelled duct's bore).
-    // Solids a probe point is tested against, with their probe-enlarged boxes.
-    struct SolidSet {
-        std::vector<TopoDS_Shape> solids;
-        std::vector<Bnd_Box> boxes;
-    };
-    auto solid_set = [&](std::vector<TopoDS_Shape> solids) {
-        SolidSet set;
-        set.solids = std::move(solids);
-        for (const TopoDS_Shape& so : set.solids) {
-            Bnd_Box bb;
-            BRepBndLib::Add(so, bb, Standard_False);
-            bb.Enlarge(probe);
-            set.boxes.push_back(bb);
-        }
-        return set;
-    };
-    // One classifier per solid.
-    struct Classify {
-        const SolidSet& set;
-        std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> cls;
-        explicit Classify(const SolidSet& s) : set(s) {
-            for (const TopoDS_Shape& so : s.solids)
-                cls.push_back(std::make_unique<BRepClass3d_SolidClassifier>(so));
-        }
-        bool inside_any(const gp_Pnt& q) {
-            for (std::size_t k = 0; k < cls.size(); ++k) {
-                if (set.boxes[k].IsOut(q)) continue;
-                cls[k]->Perform(q, 1e-7);
-                if (cls[k]->State() == TopAbs_IN) return true;
-            }
-            return false;
-        }
-    };
-    // Sampling state of one pool thread for one feature instance: classifiers for its
-    // solid sets and the adaptors of the face it is sampling. Classifiers and surface
-    // adaptors are stateful, so no two threads share one; a thread reuses its own across
-    // rows and faces because building a classifier walks every face of its solid.
+    // Probe points are classified against the finished part and the feature's own tool:
+    // X is where a point is inside both, Y where it is inside the part and outside the tool.
+    const std::vector<SolidFaces> part_faces = faces_of_solids(part_solids);
+    // Sampling state of one pool thread: locators for the part and the current feature
+    // instance, and the adaptors of the face it is sampling. All are stateful, so no two
+    // threads share one.
     struct ThreadSampler {
-        Classify rest, kept;
+        PointLocator part, tool;
+        std::size_t instance = 0;
         TopoDS_Face face;
         std::unique_ptr<BRepAdaptor_Surface> sa;
         std::unique_ptr<BRepTopAdaptor_FClass2d> inside;
-        ThreadSampler(const SolidSet& r, const SolidSet& k) : rest(r), kept(k) {}
+        explicit ThreadSampler(const std::vector<SolidFaces>& p) : part(p) {}
         void bind(const TopoDS_Face& f) {
             if (sa && face.IsEqual(f)) return;
             sa.reset();
@@ -2093,26 +2251,41 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             sa = std::make_unique<BRepAdaptor_Surface>(f);
             inside = std::make_unique<BRepTopAdaptor_FClass2d>(f, 1e-7);
         }
-    };
-    struct Samplers {
-        const SolidSet& rest;
-        const SolidSet& kept;
-        std::mutex mu;
-        std::map<std::thread::id, std::unique_ptr<ThreadSampler>> by_thread;
-        Samplers(const SolidSet& r, const SolidSet& k) : rest(r), kept(k) {}
-        ThreadSampler& mine() {
-            const std::thread::id self = std::this_thread::get_id();
-            {
-                std::lock_guard<std::mutex> lock(mu);
-                const auto it = by_thread.find(self);
-                if (it != by_thread.end()) return *it->second;
-            }
-            auto built = std::make_unique<ThreadSampler>(rest, kept);  // may raise
-            std::lock_guard<std::mutex> lock(mu);
-            return *(by_thread[self] = std::move(built));
+        bool in_kept(const gp_Pnt& q) {
+            return tool.state(q) == TopAbs_IN && part.state(q) == TopAbs_IN;
+        }
+        bool in_rest(const gp_Pnt& q) {
+            return tool.state(q) == TopAbs_OUT && part.state(q) == TopAbs_IN;
         }
     };
-    auto sample_face = [&](const TopoDS_Face& f, int n, Samplers& samplers, int* in_face) {
+    struct Samplers {
+        const std::vector<SolidFaces>& part;
+        std::vector<SolidFaces> tool;
+        std::size_t instance = 0;
+        std::mutex mu;
+        std::map<std::thread::id, std::unique_ptr<ThreadSampler>> by_thread;
+        explicit Samplers(const std::vector<SolidFaces>& p) : part(p) {}
+        void set_tool(const TopoDS_Shape& t) {
+            tool = faces_of_solids({t});
+            ++instance;
+        }
+        ThreadSampler& mine() {
+            ThreadSampler* ts;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                auto& slot = by_thread[std::this_thread::get_id()];
+                if (!slot) slot = std::make_unique<ThreadSampler>(part);
+                ts = slot.get();
+            }
+            if (ts->instance != instance) {
+                ts->tool = PointLocator(tool);
+                ts->instance = instance;
+            }
+            return *ts;
+        }
+    };
+    Samplers samplers(part_faces);
+    auto sample_face = [&](const TopoDS_Face& f, int n, int* in_face) {
         // Per grid index: -1 outside the face or without a normal, 0 no kept material
         // behind it, 1 kept, 2 kept and supported. Rows are classified in parallel;
         // collecting in grid order up to the first kernel failure reproduces the serial
@@ -2147,10 +2320,10 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     const gp_Pnt p = props.Value();
                     const gp_Vec step = gp_Vec(nrm) * probe;
                     state[index] = 0;
-                    if (!ts.kept.inside_any(p.Translated(-step))) continue;
+                    if (!ts.in_kept(p.Translated(-step))) continue;
                     where[index] = p;
                     normal[index] = nrm;
-                    state[index] = ts.rest.inside_any(p.Translated(step)) ? 2 : 1;
+                    state[index] = ts.in_rest(p.Translated(step)) ? 2 : 1;
                 }
             } catch (const Standard_Failure&) {
                 // The serial walk had already counted a sample whose normal was defined
@@ -2222,7 +2395,8 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             // feature IS the whole remaining part: attachment is not the question.
             if (kept < std::max(1e-3, 1e-4 * tool_vol)) continue;
             const std::vector<TopoDS_Shape> rest = solids_of(Y);
-            if (rest.empty() || eval_vol_or_zero(Y) < 1e-3) continue;
+            // What the split removed is known, so only a nearly empty rest needs measuring.
+            if (rest.empty() || (part_vol - kept < 1.0 && eval_vol_or_zero(Y) < 1e-3)) continue;
 
             json e{{"feature_id", tr.feature_id}, {"name", feature_name(tr.feature_id)},
                    {"tool_volume_mm3", tool_vol}, {"kept_volume_mm3", kept}};
@@ -2274,10 +2448,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             e["contact_area_mm2"] =
                 std::max(0.0, 0.5 * (area_of(X) + area_of(Y) - part_area));
 
-            const SolidSet rest_set = solid_set(rest);
-            // The feature's material that survives downstream features.
-            const SolidSet kept_set = solid_set(solids_of(X));
-            Samplers samplers(rest_set, kept_set);
+            samplers.set_tool(t);
             // The base is the feature's FOOT: the face that sits on the part. Rank the faces
             // by the SHARE of their kept area that has material behind it, not by the
             // supported area. A proud boss's side wall is only partly buried, and that
@@ -2327,7 +2498,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     }
                     max_face_area = std::max(max_face_area, fs.area);
                     int in_face = 0;
-                    auto pts = sample_face(fs.face, grid, samplers, &in_face);
+                    auto pts = sample_face(fs.face, grid, &in_face);
                     if (pts.empty()) continue;
                     std::size_t sup = 0;
                     for (const Sample& sm : pts) sup += sm.supported ? 1 : 0;
@@ -2399,7 +2570,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 FaceSupport& fs = *cands[c];
                 if (c > 0 && fs.frac < coarse_floor) break;
                 if (fs.fine.empty())
-                    fs.fine = sample_face(fs.face, fine_grid, samplers, &fs.fine_in_face);
+                    fs.fine = sample_face(fs.face, fine_grid, &fs.fine_in_face);
                 if (fs.fine.empty() || fs.fine_in_face <= 0) continue;
                 std::size_t sup = 0;
                 for (const Sample& sm : fs.fine) sup += sm.supported ? 1 : 0;
@@ -2483,7 +2654,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                         auto it = fine.find(wall);
                         if (it == fine.end()) {
                             int sampled = 0;
-                            it = fine.emplace(wall, sample_face(wall->face, 36, samplers,
+                            it = fine.emplace(wall, sample_face(wall->face, 36,
                                                                 &sampled)).first;
                         }
                         stations.emplace_back();
@@ -2502,7 +2673,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     std::vector<char> joined(kSlices, 0);
                     std::size_t joint = 0, flush = 0;
                     try {
-                        Classify& rest_cls = samplers.mine().rest;
+                        ThreadSampler& here = samplers.mine();
                         const gp_Vec along(axis);
                         const double margin = (hi - lo) / kSlices + 2.0 * probe;
                         for (const FaceSupport* wall : walls)
@@ -2513,8 +2684,8 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                                                 int((h - lo) / (hi - lo) * kSlices))] = 1;
                                 ++joint;
                                 const gp_Pnt behind = sm.p.Translated(gp_Vec(sm.n) * probe);
-                                if (!rest_cls.inside_any(behind.Translated(along * (hi - h + margin))) &&
-                                    !rest_cls.inside_any(behind.Translated(along * (lo - h - margin))))
+                                if (!here.in_rest(behind.Translated(along * (hi - h + margin))) &&
+                                    !here.in_rest(behind.Translated(along * (lo - h - margin))))
                                     ++flush;
                             }
                     } catch (const Standard_Failure&) {
