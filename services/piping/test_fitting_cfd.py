@@ -71,7 +71,8 @@ def test_custom_pipeline_subtracts_darcy_and_uses_durable_jobs(monkeypatch, tmp_
         velocity = payloads[int(job) - 1]["params"]["mean_velocity_ms"]
         dynamic = 0.5 * 1000 * velocity ** 2
         return {"ok": True, "converged": True, "steps": 500, "dp_pa": 10 + 0.3 * dynamic,
-                "darcy_estimate_pa": 10, "provenance": {"collision": "regularized"}}
+                "darcy_estimate_pa": 10, "provenance": {"collision": "regularized"},
+                "bend_loss_band": {"k_ratio_min": 1.3, "k_ratio_max": 1.9}}
     monkeypatch.setattr(fc.jobs, "start", start)
     monkeypatch.setattr(fc.jobs, "status", lambda job: {"state": "done"})
     monkeypatch.setattr(fc.jobs, "raw_result", raw)
@@ -85,6 +86,7 @@ def test_custom_pipeline_subtracts_darcy_and_uses_durable_jobs(monkeypatch, tmp_
     assert result["ok"]
     assert [p["K"] for p in result["points"]] == pytest.approx([0.3, 0.3])
     assert result["deviation_pct"] == pytest.approx(20)
+    assert result["bend_loss_band"]["k_ratio_max"] == 1.9  # the panel warns with it
     assert len(payloads) == 2
     assert all(p["method"] == "sim_run_pipe_flow" and p["params"]["cells_across"] == 12 for p in payloads)
     assert result["k_model"]["provenance"]["converged"] is True
@@ -148,3 +150,43 @@ def test_finished_jobs_are_pruned_past_the_cap_but_not_while_recent_or_running(m
     assert list(worker._JOBS) == ["running", "recent", "newest", job_id]
     failed = worker.status({"job_id": job_id})
     assert failed["state"] == "failed" and failed["completed_at"] >= now
+
+
+@pytest.mark.parametrize("radius,mm", [("LR", 76.2), ("SR", 50.8)])
+def test_elbow_section_uses_the_b16_9_bend_radius(radius, mm):
+    pytest.importorskip("fluids")
+    doc, _, _, bore = fc.elbow_test_section(
+        {"type": "elbow", "nps": 2, "params": {"angle": 90, "radius": radius}}, "40")
+    run = doc["runs"][0]
+    assert run["bend_radius"] == pytest.approx(mm)  # 1.5 / 1.0 x 2 in, not x the 60.3 mm OD
+    assert run["path"][0][0] == pytest.approx(-(mm + bore))
+
+
+@pytest.mark.parametrize("nps,schedule,wall", [
+    (10, "STD", 9.27), (12, "STD", 9.53), (24, "std", 9.53), (8, "XS", 12.70), (24, "XS", 12.70)])
+def test_std_and_xs_walls(nps, schedule, wall):
+    pytest.importorskip("fluids")
+    assert fc.catalog.nearest_pipe(nps, schedule).wall == pytest.approx(wall)
+
+
+def test_progress_names_each_stage_and_never_goes_back(monkeypatch):
+    # The first solver reading (0 %) is below the 2 % already shown, and the job's own
+    # percentage drops between readings.
+    readings = iter([0, 60, 20, 100, 0, 100])
+    states = iter(["running", "running", "running", "done", "running", "done"])
+    monkeypatch.setattr(fc.jobs, "start", lambda *a: {"job_id": "1"})
+    monkeypatch.setattr(fc.jobs, "status", lambda job: {"state": next(states),
+                                                        "progress": {"pct": next(readings)}})
+    monkeypatch.setattr(fc.jobs, "raw_result", lambda job: {
+        "ok": True, "converged": True, "dp_pa": 1000.0, "darcy_estimate_pa": 10.0})
+    monkeypatch.setattr(fc.jobs, "refusal_result", lambda job: None)
+    seen = []
+    out = fc.compute({"type": "custom", "params": {}},
+                     geometry={"doc_id": "d1", "inner_dia_mm": 50,
+                               "inlet": {"point": [0, 0, 0], "normal": [1, 0, 0]},
+                               "outlet": {"point": [500, 0, 0], "normal": [-1, 0, 0]}},
+                     fluid={"rho": 1000, "mu": 0.001}, rpc=lambda m, p: {"ok": True, "K": 0.2},
+                     progress=lambda pct, stage: seen.append((pct, stage)))
+    assert out["ok"], out
+    assert seen[1:3] == [(1, "Building the fluid volume"), (2, "Starting the solver")]
+    assert [p for p, _ in seen] == sorted(p for p, _ in seen)

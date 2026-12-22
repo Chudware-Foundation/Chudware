@@ -25,6 +25,7 @@
 #include "../core/app_state.h"
 #include "../renderer.h"
 #include "../ui_theme.h"
+#include "settings_model.h"
 
 namespace ui {
 
@@ -141,7 +142,9 @@ static void evalPlaceAppearing(const char* windowName, ImVec2 preferredSizePx,
     } else {
         // Leave part of the evaluated model visible beside the initial readout.
         size.x = std::min(size.x, std::max(minimum.x, maximum.x * 0.6f));
-        pos = ImVec2(hi.x - size.x, lo.y);
+        // Below the view toolbar, which shares this corner.
+        pos = ImVec2(hi.x - size.x, lo.y + metrics::px(28));
+        size.y = std::min(size.y, std::max(minimum.y, hi.y - pos.y));
     }
     size.x = std::clamp(size.x, minimum.x, maximum.x);
     size.y = std::clamp(size.y, minimum.y, maximum.y);
@@ -2409,8 +2412,7 @@ void EvaluateDialogs::drawMassWindow(AppState& st) {
                     firstAxis = false;
                     if (sec.contains("error")) {
                         const std::string msg = axis + ": " +
-                            (sec["error"].is_string() ? sec["error"].get<std::string>()
-                                                      : sec["error"].dump());
+                            ui::form::inlineText(sec["error"]);
                         kit::inlineStatus(msg.c_str(), kit::Tone::Err);
                         ImGui::PopID();
                         continue;
@@ -2920,7 +2922,7 @@ void EvaluateDialogs::drawModelHistory(AppState& st) {
             }
             if (finding.contains("evidence")) drawHistoryEvidence(st, finding["evidence"]);
             if (ImGui::TreeNode("Diagnostic details")) {
-                const std::string details = finding.dump(2);
+                const std::string details = ui::form::readableText(finding);
                 if (kit::secondaryButton("Copy details")) ImGui::SetClipboardText(details.c_str());
                 ImGui::TextWrapped("%s", details.c_str());
                 ImGui::TreePop();
@@ -3185,9 +3187,9 @@ void EvaluateDialogs::drawInterference(AppState& st) {
                 std::string subject = failure.value("name",
                     failure.value("component", failure.value("feature", std::string())));
                 if (failure.contains("a") && failure.contains("b"))
-                    subject = failure["a"].is_string() ? failure["a"].get<std::string>() : failure["a"].dump();
+                    subject = ui::form::inlineText(failure["a"]);
                 if (failure.contains("b"))
-                    subject += " / " + (failure["b"].is_string() ? failure["b"].get<std::string>() : failure["b"].dump());
+                    subject += " / " + ui::form::inlineText(failure["b"]);
                 rows.push_back({subject.empty() ? "Geometry" : subject,
                                 failure.value("reason", std::string("Analysis failed")),
                                 kit::Tone::Err});
@@ -3582,6 +3584,7 @@ void EvaluateDialogs::drawExclusiveFooter(AppState& st, const std::string& kind)
 
 void EvaluateDialogs::drawExclusiveWindow(AppState& st) {
     if (openWindow_.empty()) return;
+    if (openWindow_ == "measure" && leftToolDocked(LeftTool::Measure)) return;
 
     bool open = true;
     const std::string winTitle = evalExclusiveWindowName(title_, openWindow_);
@@ -3634,26 +3637,28 @@ void EvaluateDialogs::drawExclusiveWindow(AppState& st) {
         kit::panelEnd();
     }
     ImGui::End();
-    if (!open || openWindow_.empty()) {
-        ++gen_;
-        ++thicknessProfileGen_;
-        thicknessProfilePending_ = false;
-        pending_ = false;
-        measureDirty_ = false;
-        result_ = nlohmann::json::object();
-        errorText_.clear();
-        if (openWindow_ == "zebra" && st.renderer) st.renderer->setZebra(false, gZebraFreq);
-        if (openWindow_ == "draft" || openWindow_ == "thickness" || openWindow_ == "curvature" ||
-            openWindow_ == "field_wait" || openWindow_ == "field_err")
-            clearFieldColormap(st);
-        // Exclusive close does NOT clear mass/section — only exclusive overlays.
-        clearOverlays();
-        openWindow_.clear();
-        // Body alpha: leave translucent if mass/section still open.
-        if (!massOpen_ && !sectionOpen_) {
-            massBodyAlpha_ = 1.0f;
-            if (st.renderer) st.renderer->setBodyAlpha(1.0f);
-        }
+    if (!open || openWindow_.empty()) closeExclusive(st);
+}
+
+void EvaluateDialogs::closeExclusive(AppState& st) {
+    ++gen_;
+    ++thicknessProfileGen_;
+    thicknessProfilePending_ = false;
+    pending_ = false;
+    measureDirty_ = false;
+    result_ = nlohmann::json::object();
+    errorText_.clear();
+    if (openWindow_ == "zebra" && st.renderer) st.renderer->setZebra(false, gZebraFreq);
+    if (openWindow_ == "draft" || openWindow_ == "thickness" || openWindow_ == "curvature" ||
+        openWindow_ == "field_wait" || openWindow_ == "field_err")
+        clearFieldColormap(st);
+    // Exclusive close does NOT clear mass/section — only exclusive overlays.
+    clearOverlays();
+    openWindow_.clear();
+    // Body alpha: leave translucent if mass/section still open.
+    if (!massOpen_ && !sectionOpen_) {
+        massBodyAlpha_ = 1.0f;
+        if (st.renderer) st.renderer->setBodyAlpha(1.0f);
     }
 }
 

@@ -22,6 +22,9 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face
+               {"face": "top", "force": [0, 0, -5], "at": [0, 40, 60]}  # acts at a point (mm)
+                 off the face: the weight of a bolted-on part with its lever arm. "moment":
+                 [mx,my,mz] (N*mm) adds a torque. Never work out force couples by hand.
   Check mesh_quality.pressure_area for each nonzero pressure. Compare mesh_area_mm2,
   coverage (mesh/CAD area, when available) and applied_force_n against the intended
   loaded region. Opposite normals cancel in the resultant. A warning above 2% area
@@ -36,6 +39,8 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   Static/contact mesh fill-guard refusal: use a smaller mesh_size_mm and, if necessary,
   lower min_size_mm (MCP sizes are millimetres; CLI -h values are metres). A retry may
   still be under-resolved; examine mesh quality and perform convergence checks.
+  A closed_gap warning means the elements filled a gap the CAD leaves open, so its two
+  sides are joined and that result is too stiff: re-solve with mesh_size_mm below the gap.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
@@ -60,7 +65,9 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, masses) — natural frequencies (Hz) of the held part.
+  masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
+  battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
@@ -358,6 +365,31 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
     modal + density_g_cm3; thermal/cht k_w_mk; thermomechanical E_mpa, nu, k_w_mk,
     alpha_per_k; flow none (fluid properties live in flow{}).
 
+  Several simulations, one design (topology.physics "multiphysics"; simp/ramp; model tools
+  only: the GUI opens such a study and its results but cannot edit or run it):
+    study.simulations [{name, physics (any of the seven), objective?, weight? >= 0 (1; 0 =
+      limits only), limits?{the limit keys above}, material?{only what differs, such as a
+      hot E_mpa; never density}, fixtures?, loads?, load_cases?, thermal?, flow?,
+      temperature_from?, pressure_from?}]. topology{}, material, preserve, exclude and
+      build_plate stay at the top and are shared; volume_fraction budgets SOLID. Every
+      limit of every simulation is a constraint on the same material layout.
+    Objectives: mass (needs a limit in some simulation) | weighted_sum (default; sum of
+      weight x objective relative to the start) | worst_case (smooth maximum of those).
+    Coupling, thermomechanical only: temperature_from names a thermal or cht simulation,
+      pressure_from a flow or cht one. The gradient carries both back through their source.
+      Fluid pressure pushes on the walls inside the design domain; load a wall outside it
+      with an ordinary pressure load.
+    Results: `simulations` by name (objective and each limit, optimized and re-solved on
+      the reconstructed part). Read reanalysis per limit: it can fail where the relaxed
+      design passed. Limits that conflict end infeasible with the violated one named.
+    Rocket chambers and other printed hot parts: one simulation each for wall heat, hot-fire
+      stress (temperature_from the heat one, hot E_mpa), proof pressure and vibration, with
+      objective mass and volume_fraction 1. Preserve the gas-side wall. Combustion gas and
+      engine coolant are far outside flow/cht (Re <= 1): give them as thermal flux or
+      convection loads with a correlated film coefficient, plus pressure loads. Creep,
+      plasticity, fatigue and burn-through are NOT modelled; the result is a concept to
+      verify, never a hot-fire clearance.
+
   Setup by physics (sections a physics does not use stay saved but are not sent):
     structural / buckling / thermomechanical: fixtures [{faces, dofs?:[0,1,2]}] (no dofs =
       all) and loads {faces, type:"force", vec:[N,N,N]} | {faces, type:"pressure",
@@ -409,6 +441,9 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
     fields are re-evaluated at the FINAL design (summary.fields_at); summary carries baseline
     vs final objective, volume fraction and mass, max_constraint_violation,
     convergence_criterion and iterations. Report units: mm, N, MPa, C, W, Pa, Hz, g.
+    summary.mass_final_g and volume_fraction_final count partly dense elements; quote
+    summary.mass_reconstructed_g, the thresholded part. When the two differ much the design
+    is grey: raise projection_beta (8 to 16), refine the mesh or shorten the filter radius.
     Thresholded actual-domain reanalysis: a completed design is cut at density_threshold
     into a closed surface plus conforming clipped tets, the study's ORIGINAL selectors are
     resolved again on that new mesh, and the physics is solved once on it (solid physics:
@@ -470,6 +505,7 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
       flow → heat coupling.
     thermomechanical: one-way steady coupling (temperature drives thermal strain), linear
       elastic.
+    multiphysics: steady one-way couplings; film coefficients do not follow the design.
     All physics are linear and small-strain: no contact, plasticity, geometric nonlinearity,
       post-buckling or design-dependent convection.
     The output is a mesh surface plus fields, NOT a reconstructed parametric CAD feature
@@ -499,7 +535,8 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       DC, AC and transient settings; PCB thermal and heatsink handoffs retain
       their native mesh, schedule, source and thermal-interface parameters.
     Firmware: the simulation panel and Firmware workspace share editable native
-      scenarios, event tracks and assertions; scenario files can be loaded/dropped.
+      scenarios and event tracks, and pass or fail checks (serial text, pin level, changes
+      or period) as fields; scenario files can be loaded/dropped.
     Hydraulics: choose a Start template (power unit, cylinder circuit, motor circuit)
       or blank; drag components from the canvas toolbar and click two ports to connect.
       Delete removes a selection; Ctrl+Z undoes. Ribbon Simulate runs when ready and

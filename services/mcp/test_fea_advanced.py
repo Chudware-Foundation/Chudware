@@ -208,7 +208,7 @@ def test_run_ccx_default_keeps_success_outputs_through_parse_then_cleans(
 def test_run_ccx_default_cleans_every_error_workdir(
         monkeypatch, tmp_path, outcome):
     created = _fake_ccx_run(monkeypatch, tmp_path, outcome)
-    run = fa.run_ccx("*NODE\n1, 0, 0, 0\n", job="failed")
+    run = fa.run_ccx("*NODE\n1, 0, 0, 0\n", job="failed", timeout=5.0)
     assert run["ok"] is False and run["workdir"] is None
     assert run["retained"] is False
     assert created and not created[0].exists()
@@ -220,7 +220,7 @@ def test_run_ccx_default_cleans_every_error_workdir(
 def test_run_ccx_keep_dir_retains_and_reports_every_outcome(
         monkeypatch, tmp_path, outcome):
     created = _fake_ccx_run(monkeypatch, tmp_path, outcome)
-    run = fa.run_ccx("*NODE\n1, 0, 0, 0\n", job="kept", keep_dir=True)
+    run = fa.run_ccx("*NODE\n1, 0, 0, 0\n", job="kept", timeout=5.0, keep_dir=True)
     assert run["workdir"] == str(created[0])
     assert run["retained"] is True
     assert created[0].is_dir()

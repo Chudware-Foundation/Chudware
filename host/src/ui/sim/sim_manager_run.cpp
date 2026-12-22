@@ -10,6 +10,7 @@
 
 #include "../../core/sim_client.h"
 #include "engine_backend.h" // engine::daemonMode — server-owned export paths
+#include "util/managed_tools.h"
 
 namespace ui {
 
@@ -317,15 +318,14 @@ std::string SimManager::runBlockerFor(AppState &st, const Study &s) const {
     if (capsStatus_ == 0)
       return "Checking solver availability\xe2\x80\xa6";
     if (capsStatus_ < 0)
-      return "Solver check failed; restart the worker.";
+      return "Chudware could not check its simulation parts. It tries again by itself.";
     const char *leg = s.type == StudyType::Contact ? "ccx" : "freq_response";
     const char *flag = s.type == StudyType::Contact ? "found" : "available";
-    const std::string fallback = s.type == StudyType::Contact
-                                     ? "CalculiX is unavailable."
-                                     : "Vibration post-processing is unavailable.";
     const auto it = caps_.find(leg);
     if (it == caps_.end() || !it->is_object() || !it->value(flag, false))
-      return it != caps_.end() && it->is_object() ? it->value("hint", fallback) : fallback;
+      return s.type == StudyType::Contact
+                 ? chudware::platform::toolNotReady("CalculiX", "CalculiX was not found, and a contact study needs it.")
+                 : chudware::platform::builtInNotLoaded("The frequency response solver");
   }
   // Solver availability last: setup problems are the user's to fix first.
   if (running_ || advRunning_ || prepInFlight_ || motionRun_)
@@ -1272,6 +1272,8 @@ void SimManager::tick(AppState &st) {
     if (fwStatus_ == 1 && !fwCanEmulate_)
       fwStatus_ = 0;
   }
+  if (capsStatus_ < 0 && ImGui::GetTime() >= capsRetryT_)
+    capsStatus_ = 0;
   if (capsStatus_ == 0 && !capsInflight_ &&
       st.activeWorkspace == AppState::Workspace::Simulate)
     probeCaps(st);

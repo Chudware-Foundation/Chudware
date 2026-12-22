@@ -811,9 +811,9 @@ static void saBuildSteps(SimAuditShot& A) {
                              return true;
                          }, kSaIdleTimeoutS, VP));
     S.push_back(saExpanded("hyd_simulate_advanced_settings", hydTab, nullptr,
-                            "Advanced simulation settings", VP));
+                            "More simulation settings", VP));
     S.push_back(saExpanded("hyd_handoff_advanced_settings", hydTab, "sim_hyd_piping",
-                            "Advanced handoff settings", VP));
+                            "Hose and oil details", VP));
 
     // Author a real native schematic. The CAD manager remains active while its circuit panel
     // targets the separate schematic tab by stable identity; no probe/netlist data is fabricated.
@@ -2269,7 +2269,7 @@ void simInteractiveTick(AppState& st) {
         I.edited["order"] = 1;
         const bool refused = !st.simManager->configureActiveStudy(st, I.edited, error);
         if (!check("mesh_alias_conflict_reports_actual_error", refused &&
-                   error.rfind("/mesh_order and /order conflict; give both the same element order.", 0) == 0 &&
+                   error == "The element order was given twice with different values. Choose it once." &&
                    st.simManager->activeStudyDefinition() == I.before, error)) return;
         I.fidelityCase = 0;
         siGo(140); break;
@@ -2818,7 +2818,18 @@ void simInteractiveTick(AppState& st) {
             if (!check("hydraulic_canvas_drag_press_stages_without_hose",
                        hp.selectedComponentId() == I.pump &&
                        hp.circuit() == I.report["hydraulic_before_click_connection"],
-                       {{"selected_component", hp.selectedComponentId()}, {"circuit", hp.circuit()}})) return;
+                       {{"selected_component", hp.selectedComponentId()}, {"circuit", hp.circuit()},
+                        {"pointer", {io.MousePos.x, io.MousePos.y}}, {"clicked", io.MouseClicked[0]},
+                        {"held_s", io.MouseDownDuration[0]}, {"busy", hp.busy()},
+                        {"hovered_window", GImGui->HoveredWindow ? GImGui->HoveredWindow->Name : ""},
+                        {"canvas_drawn", [] {
+                            const ImGuiWindow* window = nullptr;
+                            for (const ImGuiWindow* w : GImGui->Windows)
+                                if (std::strstr(w->Name, "/hyd_central_")) window = w;
+                            return window && window->Active;
+                        }()},
+                        {"popup_open", ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)},
+                        {"drag_payload", ImGui::GetDragDropPayload() != nullptr}})) return;
             io.AddMousePosEvent(midpoint.x, midpoint.y);
             I.phase = 2;
         } else if (I.phase == 2) {
@@ -2923,7 +2934,7 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 202: {
-        if (!siExpand("Advanced simulation settings", "Open the advanced hydraulic simulation settings")) return;
+        if (!siExpand("More simulation settings", "Open the advanced hydraulic simulation settings")) return;
         if (siSetting(("/initial/" + I.hose + "/pressure_bar").c_str(), "-5")) siNext();
         break;
     }
@@ -2991,7 +3002,7 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 211:
-        if (!siExpand("Advanced hose settings", "Open the gesture-created hose's advanced settings")) return;
+        if (!siExpand("More hose settings", "Open the gesture-created hose's advanced settings")) return;
         if (siSetting("/wall_bulk_modulus_bar", "0")) siNext();
         break;
     case 212: {
@@ -3079,7 +3090,7 @@ void simInteractiveTick(AppState& st) {
         if (siType("0", p, true, "Type a zero verification tolerance")) siNext();
         break;
     case 222:
-        if (!siExpand("Advanced handoff settings", "Open the advanced handoff settings")) return;
+        if (!siExpand("Hose and oil details", "Open the hose and oil details")) return;
         if (siSetting("/default_length_mm", "1200")) siNext();
         break;
     case 223:
@@ -3483,8 +3494,22 @@ void simInteractiveTick(AppState& st) {
         }
         st.simManager->handleCommand(st, "sim_parameters");
         siGo(31); break;
+    // One field per time: add it, then type its value.
     case 31:
-        if (siSetting("/transient/frame_times_s", "0, 0.1, 0.2")) siNext();
+    case 312:
+    case 314:
+        if (!siSeek("/transient/frame_times_s/add", p)) return;
+        siGesture(p, p, false, "Add a time to save");
+        siGo(I.step == 31 ? 311 : I.step + 1);
+        break;
+    case 311:
+        if (siSetting("/transient/frame_times_s/0", "0")) siNext();
+        break;
+    case 313:
+        if (siSetting("/transient/frame_times_s/1", "0.1")) siNext();
+        break;
+    case 315:
+        if (siSetting("/transient/frame_times_s/2", "0.2")) siGo(32);
         break;
     case 32:
         if (siItem("On and off", p)) {

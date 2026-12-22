@@ -3172,6 +3172,22 @@ VectorXd nullspace_projection(const MatrixXd& J) {
             reduced.col(i) = J.col(active[i]);
         matrix = &reduced;
     }
+    // The last columns of Q of the transposed Jacobian span the same null space for a fraction
+    // of the time. Only a pivot near the threshold needs singular values to decide the rank.
+    const Eigen::ColPivHouseholderQR<MatrixXd> qr(matrix->transpose());
+    const VectorXd pivots = qr.matrixR().diagonal().cwiseAbs();
+    const double limit =
+        std::max(1e-7, 1e3 * std::numeric_limits<double>::epsilon() * pivots(0));
+    const auto decided = [&](double pivot) { return pivot > 1e4 * limit || pivot < 1e-4 * limit; };
+    if (std::all_of(pivots.begin(), pivots.end(), decided)) {
+        const int n = static_cast<int>(active.size());
+        const int free = n - static_cast<int>((pivots.array() > limit).count());
+        MatrixXd basis = MatrixXd::Zero(n, free);
+        basis.bottomRows(free).setIdentity();
+        basis.applyOnTheLeft(qr.householderQ());
+        for (int i = 0; i < n; ++i) projection(active[i]) = basis.row(i).norm();
+        return projection;
+    }
     Eigen::JacobiSVD<MatrixXd> svd(*matrix, Eigen::ComputeFullV);
     const VectorXd& s = svd.singularValues();
     const double s0 = s.size() ? s(0) : 1.0;

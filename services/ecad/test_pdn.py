@@ -394,3 +394,70 @@ def test_density_at_a_via_does_not_follow_the_grid_and_the_barrel_has_its_own_li
     hot = _solve_via_board(board, amps=2.0)
     assert {h["id"] for h in hot["hot_vias"]} == {"v1", "v2"}
     assert any("plated hole" in v for v in hot["violations"])
+
+
+# ── copper that does not follow the grid ─────────────────────────────────────────
+
+def _drop(board, sink="U1", **kw) -> dict:
+    return pdn.solve_pdn(board, "+5V", vsrc=5.0, source_refs=["J1"], sink_overrides={sink: 1.0}, **kw)
+
+
+@pytest.mark.parametrize("width", [0.25, 0.5, 1.0])
+@pytest.mark.parametrize("angle", [0, 15, 30, 45, 70])
+def test_a_track_has_the_same_resistance_and_density_at_any_angle(angle, width):
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    b = _board()
+    b["tracks"].append(_track("t1", (0, 0), (40 * c, 40 * s), width, "+5V"))
+    for ref, at in (("J1", 0.0), ("U1", 40.0)):
+        b["footprints"].append(_fp(ref, at * c, at * s, "+5V", width, width))
+        b["footprints"][-1]["pads"][0]["shape"] = "circle"
+    r = _drop(b)
+    # the current enters and leaves within the round pads, a fifth of a width from their rims
+    assert r["worst_drop"]["drop_v"] == pytest.approx(RS * (40.0 - 0.8 * width) / width, rel=0.02)
+    assert r["i2r_map"]["total_w"] == pytest.approx(r["worst_drop"]["drop_v"], rel=0.02)
+    assert 0.98 < r["max_j_a_mm2"] * width * T_CU < 1.15
+
+
+@pytest.mark.parametrize("res,limit", [(0.25, 0.01), (0.1, 0.004), (0.05, 0.002)])
+def test_a_right_angle_corner_counts_as_056_squares(res, limit):
+    # Conformal mapping: the corner square of a bend adds 0.5587 squares (P. M. Hall, 1968).
+    corner = [[19.5, -0.5], [20.5, -0.5], [20.5, 0.5], [19.5, 0.5]]
+    b = _board()
+    b["tracks"] += [_track("a", (0, 0), (20, 0), 1.0, "+5V"), _track("b", (20, 0), (20, 20), 1.0, "+5V")]
+    b["zones"].append({"id": "z", "net": "+5V", "layer": "F.Cu", "polygon": corner,
+                       "filled_polys": [corner]})
+    b["footprints"] += [_fp("J1", 0, 0, "+5V", 0.02, 1.0), _fp("U1", 20, 20, "+5V", 1.0, 0.02)]
+    drop = _drop(b, resolution_mm=res)["worst_drop"]["drop_v"]
+    assert drop == pytest.approx(RS * (2 * 19.5 + 0.5587), rel=limit)
+
+
+def test_an_arc_track_conducts_like_its_length():
+    b = _board()
+    b["tracks"].append({"id": "t1", "kind": "arc", "center": [0, 0], "radius": 20.0, "a0": 0.0,
+                        "a1": 90.0, "p1": [20, 0], "p2": [0, 20], "width": 1.0, "net": "+5V",
+                        "layer": "F.Cu"})
+    b["footprints"] += [_fp("J1", 20, 0, "+5V", 1.0, 0.02), _fp("U1", 0, 20, "+5V", 0.02, 1.0)]
+    r = _drop(b)
+    assert r["drops"][0]["connected"] and r["unresolved_tracks"] == []
+    assert r["worst_drop"]["drop_v"] == pytest.approx(RS * 10 * math.pi, rel=0.015)
+
+
+@pytest.mark.parametrize("turn", [0.0, 10.0, 30.0])
+def test_a_long_pad_across_a_track_is_solved_over_its_whole_length(turn):
+    # 10 x 1 mm pads across a 1 mm track. The load is drawn evenly along the pad, so its ends sit
+    # about (4.5 mm)^2 / (2 x 10 mm) = 1 square below the track, which adds 19 to 20 squares.
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    b = _board()
+    b["tracks"].append(_track("t1", (0, 0), (20 * c, 20 * s), 1.0, "+5V"))
+    b["footprints"] += [_fp("J1", 0, 0, "+5V", 1.0, 10.0), _fp("U1", 20 * c, 20 * s, "+5V", 1.0, 10.0)]
+    for fp in b["footprints"]:
+        fp["angle"] = turn
+    squares = _drop(b, resolution_mm=0.1)["worst_drop"]["drop_v"] / RS
+    assert 20.0 < squares < 21.1
+
+
+def test_wide_copper_at_the_edge_of_the_net_is_not_cut_off():
+    b = _board()
+    b["tracks"].append(_track("t1", (0, 0), (60, 0), 12.0, "+5V"))
+    b["footprints"] += [_fp("J1", 0, 0, "+5V", 0.4, 12.0), _fp("U1", 60, 0, "+5V", 0.4, 12.0)]
+    assert _drop(b)["worst_drop"]["drop_v"] == pytest.approx(RS * 60.0 / 12.0, rel=0.02)

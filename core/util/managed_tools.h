@@ -36,7 +36,13 @@ inline std::string toolNotReady([[maybe_unused]] const std::string& tool,
 #endif
 }
 
-// The same for a program that `overrideVariable` can point somewhere else. When it is set, it
+// What to tell the user when a part that ships inside Chudware does not load: its files are missing
+// or damaged, which a restart does not repair.
+inline std::string builtInNotLoaded(const std::string& part) {
+    return part + " is part of Chudware but could not be loaded. Repair Chudware under Settings > Diagnostics.";
+}
+
+// The same as toolNotReady for a program that `overrideVariable` can point somewhere else. When it is set, it
 // is what is wrong, so the message names it.
 std::string toolNotReady(const std::string& tool, const std::string& elsewhere,
                          const char* overrideVariable);

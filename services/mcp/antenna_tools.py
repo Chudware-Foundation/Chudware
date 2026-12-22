@@ -50,8 +50,8 @@ def _compact_geometry(geom: dict) -> dict:
 
 def _design(kind, freq_hz, substrate_er, substrate_h_mm, copper_t_mm, feed_kind, feed_z0,
             meander_turns, inset_frac, velocity_factor, array_count, spacing_mm, steer_deg):
-    if not 0 <= meander_turns <= 64 or not 0 <= inset_frac < 1:
-        raise ValueError("meander_turns must be 0..64 and inset_frac in [0,1)")
+    if not 0 <= meander_turns <= 64 or not 0 <= (inset_frac or 0) < 0.5:
+        raise ValueError("meander_turns must be 0..64 and inset_frac in [0,0.5)")
     if not all(math.isfinite(v) and v > 0 for v in (
             freq_hz, substrate_er, substrate_h_mm, copper_t_mm, feed_z0)) or substrate_er < 1:
         raise ValueError("frequency, substrate, copper and impedance must be positive and finite, er >= 1")
@@ -73,6 +73,14 @@ def _warnings(design, array):
         warnings.append("Add the coplanar side grounds and verify the gap before routing.")
     if design["kind"] in ("ifa", "pifa"):
         warnings.append("The intentional feed-to-ground short requires a net tie and DRC review.")
+    if design["kind"] == "patch":
+        warnings.append("A patch is narrow-band: 1 % of error in the real er moves it 0.5 %. "
+                        "Leave copper to trim.")
+    else:
+        warnings.append("Join the antenna's ground to the board's. The length assumes a ground about "
+                        "a third of a wavelength on a side and can be "
+                        f"{antenna_mod.RESONANCE_TOLERANCE_PCT[design['kind']]:g} % off: leave room "
+                        "for a matching network and trim against a measurement.")
     if array:
         warnings.append("Drive each feed separately. The ideal array factor excludes element coupling.")
         if array["grating_lobes_deg"]:
@@ -124,7 +132,7 @@ def register_antenna_tools(mcp) -> None:
         feed_z0: float = 50.0,
         meander_turns: int = 3,
         velocity_factor: float = 0.0,
-        inset_frac: float = 0.3,
+        inset_frac: float | None = None,
         origin_x: float = 0.0,
         origin_y: float = 0.0,
         include_geometry: bool = True,
@@ -140,7 +148,7 @@ def register_antenna_tools(mcp) -> None:
     ) -> str:
         """Parametric PCB antenna design (patch / monopole / ifa / pifa).
 
-        Returns closed-form dimensions (mm) from textbook design equations plus
+        Returns dimensions (mm) plus
         board copper geometry (tracks/zones/pads) placeable on an aicad.pcb/1
         document. Preview by default. Set place=True and doc_id to add the copper as one
         undoable edit. Supply base_revision to reject stale placements. Check fit and
@@ -148,11 +156,13 @@ def register_antenna_tools(mcp) -> None:
         array_count=2..64, spacing_mm=0 for half free-space wavelength, steer_deg off
         broadside toward +X. The origin locates element one. Feed nets use net with
         1-based suffixes, e.g. ANT1. No feed network is synthesized.
-        Feed width is synthesised for ``feed_z0`` via the IPC-2141 /
-        CPWG calculators in services.ecad.impedance.
+        Sizes are a starting point for trimming, not a finished design: read the warnings.
 
         ``kind``: 'patch' | 'monopole' | 'ifa' | 'pifa'.
-        ``velocity_factor``: optional monopole vf (0 = auto from microstrip eeff).
+        ``velocity_factor``: monopole or ifa path over a free-space quarter wave (0 = fitted value).
+        After measuring, retune by multiplying it by measured / wanted frequency; for an ifa or
+        pifa by the square root of that, because they shift about twice as fast as they lengthen.
+        ``inset_frac``: patch feed depth over its length (omit to match ``feed_z0``).
         """
         try:
             design, array = _design(kind, freq_hz, substrate_er, substrate_h_mm, copper_t_mm,
@@ -222,13 +232,15 @@ def register_antenna_tools(mcp) -> None:
         array_count: int = 1,
         spacing_mm: float = 0.0,
         steer_deg: float = 0.0,
-        inset_frac: float = 0.3,
+        inset_frac: float | None = None,
     ) -> str:
         """Antenna resonance / return-loss analysis.
 
-        Always returns an analytic closed-form resonance estimate. When
+        Always returns the resonance the design equations give for the design's own sizes. That is
+        close to the target by construction, not an independent check; analytic.tolerance_pct is
+        its error in independent wave simulations. When
         ``want_fullwave`` is True and openEMS is installed, also runs a real
-        FDTD S11 sweep on a simplified single element. For array_count=2..64
+        FDTD S11 sweep on a simplified single element (that model is unverified). For array_count=2..64
         use spacing_mm (0 = half free-space wavelength) and steer_deg off broadside.
         Arrays return the ideal normalized array factor and isolated element resonance.
         Coupled array S11 and installed board radiation are outside this model.

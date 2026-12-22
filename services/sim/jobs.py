@@ -632,6 +632,7 @@ def _validate_driving_loads(method: str, study: dict) -> None:
             if not isinstance(vector, list) or len(vector) != 3:
                 raise ValueError(f"{method} force load needs a three-component vector")
             values = [_finite(v, f"{method} load vector") for v in vector]
+            values += [_finite(v, f"{method} load moment") for v in load.get("moment") or ()]
             driven = driven or any(value != 0.0 for value in values)
         else:
             raise ValueError(f"{method} load type must be pressure or force")

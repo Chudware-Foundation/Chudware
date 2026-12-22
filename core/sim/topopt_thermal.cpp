@@ -664,7 +664,7 @@ nlohmann::json ThermalSystem::evidence() const {
 // ── Thermal-compliance Physics
 namespace {
 
-class ThermalPhysics final : public Physics {
+class ThermalPhysics final : public Physics, public FieldSource {
 public:
   explicit ThermalPhysics(std::shared_ptr<const Problem> problem)
       : problem_(problem), system_(std::move(problem)) {
@@ -684,6 +684,28 @@ public:
   }
 
   PhysicsKind kind() const override { return PhysicsKind::Thermal; }
+  const FieldSource *field_source() const override { return this; }
+  const Problem &source_problem() const override { return *problem_; }
+  bool has_temperature() const override { return true; }
+  bool has_pressure() const override { return false; }
+  void source_temperature_k(Eigen::VectorXd &out) const override {
+    system_.temperature(out);
+  }
+  void source_pressure_pa(Eigen::VectorXd &) const override {
+    fail("coupling_not_applicable", "conduction solves no pressure");
+  }
+  void add_source_gradient(const Eigen::VectorXd &dj_dtemperature,
+                           const Eigen::VectorXd &dj_dpressure,
+                           Eigen::VectorXd &grad,
+                           const std::atomic<bool> *cancel) const override {
+    if (dj_dpressure.size() != 0)
+      fail("coupling_not_applicable", "conduction solves no pressure");
+    if (dj_dtemperature.size() == 0)
+      return;
+    Eigen::VectorXd lambda;
+    system_.solve_adjoint(dj_dtemperature, lambda, cancel);
+    system_.add_state_gradient(lambda, 1.0, grad);
+  }
   std::string formulation() const override { return formulation_; }
 
   Evaluation evaluate(const Eigen::VectorXd &density, bool derivatives,

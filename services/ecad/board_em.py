@@ -281,11 +281,12 @@ def net_impedance(board: dict, net: str, target: float | None = None, tol_pct: f
                                  sum(d[0] for d in section["below"]))
             key = (layer, width, gaps, tuple(sorted(refs.items())))
             if key not in groups:
-                r = solve((width,), 0.0, coplanar=gaps, **section)
+                cut = {"widths": (width,), "gap": 0.0, "coplanar": gaps, **section}
+                r = solve(**cut)
                 groups[key] = {"layer": layer, "width": width, "length_mm": 0.0,
                                "reference_layers": [refs[s][0] for s in ("above", "below") if s in refs],
                                "reference_verified": all(v for _, v in refs.values()),
-                               "ground_gap_mm": [g or None for g in gaps], **r}
+                               "ground_gap_mm": [g or None for g in gaps], "cut": cut, **r}
             groups[key]["length_mm"] += each * len(points)
         except ValueError as e:
             if str(e) not in problems:
@@ -350,13 +351,13 @@ def pair_impedance(board: dict, net_p: str, net_n: str, target: float | None = N
             gap = _snap(gap) if coupled else 0.0
             key = (layer, width, other_width, gap, tuple(sorted(refs.items())))
             if key not in groups:
+                cut = {"widths": (width, other_width) if coupled else (width,), "gap": gap, **section}
+                r = solve(**cut)
                 if coupled:
-                    r = solve((width, other_width), gap, **section)
                     z0 = r["z0_diff"]
                 else:
-                    r = solve((width,), 0.0, **section)
                     r, z0 = {**r, "z0_se": r["z0"]}, 2 * r["z0"]
-                groups[key] = {**r, "layer": layer, "width": width, "gap_mm": gap or None,
+                groups[key] = {**r, "cut": cut, "layer": layer, "width": width, "gap_mm": gap or None,
                                "coupled": coupled, "length_mm": 0.0, "z0": z0,
                                "reference_layers": [refs[s][0] for s in ("above", "below") if s in refs],
                                "reference_verified": all(v for _, v in refs.values())}
@@ -378,10 +379,7 @@ def net_loss(result: dict, freq_ghz: float, roughness_um: float = 0.0) -> dict:
     """Insertion loss of a :func:`net_impedance` / :func:`pair_impedance` result."""
     total = {"dielectric_db": 0.0, "conductor_db": 0.0}
     for g in result["segments"]:
-        # One leg of a pair: its odd-mode impedance carries its own current.
-        z0 = g["z0"] / 2 if "coupled" in g else g["z0"]
-        per = loss_db_per_mm(z0, g["width"], g["delay_ps_per_mm"], g["loss_tangent"],
-                             freq_ghz, roughness_um)
+        per = loss_db_per_mm(**g["cut"], freq_ghz=freq_ghz, roughness_um=roughness_um)
         total["dielectric_db"] += per["dielectric_db_per_mm"] * g["length_mm"]
         total["conductor_db"] += per["conductor_db_per_mm"] * g["length_mm"]
     return {"freq_ghz": freq_ghz, **total, "total_db": sum(total.values())}

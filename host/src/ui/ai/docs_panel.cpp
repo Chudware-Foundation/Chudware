@@ -35,6 +35,7 @@
 #include "ui/metrics.h"       // cpMenu* rhythm tokens (gutter / row pad / corner)
 #include "ui/ai/ai_prefs.h"   // ui::chatShowRenders (chat display prefs)
 #include "ui/widgets/kit.h"   // ui::kit::emptyState / elide — the shared painters
+#include "../settings_model.h"
 
 namespace ui {
 namespace {
@@ -582,7 +583,7 @@ void drawOfficeResult(AppState& st, const nlohmann::json& res,
                     if (!r.is_array()) continue;
                     std::vector<std::string> row;
                     for (const auto& c : r)
-                        row.push_back(c.is_string() ? c.get<std::string>() : c.dump());
+                        row.push_back(ui::form::inlineText(c));
                     if (!row.empty()) rows.push_back(std::move(row));
                     if (rows.size() >= kCsvMaxRows) break;
                 }

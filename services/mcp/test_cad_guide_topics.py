@@ -27,6 +27,17 @@ def test_sheet_metal_spellings_resolve_to_the_sheetmetal_guide():
         assert cad_guide_text(topic) == guide, topic
 
 
+def test_every_feature_type_gets_an_answer(monkeypatch):
+    from services.mcp import op_vocab
+
+    monkeypatch.setattr(op_vocab, "feature_params", lambda: {"csys": ["origin", "x_dir"]})
+    assert "count1" in cad_guide_text("linear_pattern")
+    assert cad_guide_text("circular_pattern") == cad_guide_text("pattern")
+    assert cad_guide_text("surf_thicken") == cad_guide_text("surfacing")
+    assert "origin, x_dir" in cad_guide_text("csys")
+    assert _missing(cad_guide_text("no_such_feature"))
+
+
 def test_topics_state_the_engine_conventions():
     planes = cad_guide_text("planes")
     assert "-Y" in planes and "offset:-1385" in planes and "NOT the top face" in planes

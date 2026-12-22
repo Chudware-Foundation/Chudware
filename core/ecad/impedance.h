@@ -1,9 +1,8 @@
-// Controlled-impedance + propagation-delay calculators — C++ port of
-// engine/ecad/impedance.py. Pure closed-form transmission-line models
-// (IPC-2141 microstrip/stripline, Wadell/Wheeler grounded-CPW via complete
-// elliptic integrals, edge-coupled differential pair) plus the stackup-driven
-// track_impedance() board helper. Existing result keys/model strings stay stable;
-// additive reference-layer diagnostics expose the closed-form model's plane assumption.
+// Controlled-impedance + propagation-delay calculators: closed-form transmission-line
+// models (Hammerstad-Jensen microstrip, Wheeler stripline, conformal grounded CPW,
+// Kirschning-Jansen and Cohn edge-coupled pairs) plus the stackup-driven
+// track_impedance() board helper. services/ecad/impedance.py gives each model's source
+// and its measured error against the 2-D field solver.
 #pragma once
 
 #include <string>
@@ -12,7 +11,7 @@
 
 namespace chudware::ecad {
 
-// All geometry in mm; er dimensionless. Non-finite/non-physical inputs throw OpError.
+// All geometry in mm; er dimensionless. A stripline's h is the spacing between its planes. Non-finite/non-physical inputs throw OpError.
 nlohmann::json microstrip_z0(double w, double h, double t, double er);
 nlohmann::json stripline_z0(double w, double h, double t, double er);
 nlohmann::json coplanar_z0(double w, double s, double h, double t, double er);

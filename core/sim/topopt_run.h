@@ -21,7 +21,12 @@
 //           fluid_k_w_mk?, fluid_cp_j_kgk?, inlets:[{faces, velocity_m_s,
 //           temperature_c?}], outlets:[{faces, pressure_pa}], walls:[{faces}]},
 //     preserve / exclude:[{faces, thickness_mm?} | {box_min_mm, box_max_mm}],
-//     build_plate?:{faces:<faceset>, label?} }
+//     build_plate?:{faces:<faceset>, label?},
+//     simulations?:[{name, physics, objective?, weight?, limits?, material?,
+//       temperature_from?, pressure_from?, fixtures?, loads? | load_cases?,
+//       thermal?, flow?}] }
+// simulations goes with topology.physics "multiphysics" (topopt_model.h): the
+// boundary sections then live in each entry, the design ones stay on top.
 // where <faceset> is a resolved doc_face_points faceset ({points, tol_mm,
 // face_normal?, perp_tol_mm?, surface?, selector?}); a one-element array of
 // facesets is accepted, an unresolved selector or several facesets are refused.
@@ -42,7 +47,9 @@
 //
 // Result: the RESULT JSON documented in host/src/ui/sim_topology.h, plus
 // reconstruction{}, evidence{}, result_dir and fields/density arrays. Report
-// units: mm, N, MPa, C, W, Pa, Hz, g; objective units in summary.
+// units: mm, N, MPa, C, W, Pa, Hz, g; objective units in summary. A multiphysics
+// result adds simulations[]: per simulation its objective (start, final,
+// reanalysed) and its limits; names elsewhere carry "@<simulation>".
 //
 // Durable artifacts: <topology.result_dir or the owned default
 // <data>/Chudware/sim/topology_runs>/native-<utc>-<physics>-<method>-<hex>/

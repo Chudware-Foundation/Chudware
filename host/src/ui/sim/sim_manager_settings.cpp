@@ -82,7 +82,23 @@ bool isOn(const json &record, const std::string &block) {
   return value.is_object() && value.value("enabled", json(true)) != json(false);
 }
 
-void addContact(const json &record, std::vector<Setting> &out) {
+// The part's bodies under the names the feature tree gives them; the engine numbers them from 1.
+std::vector<form::Choice> bodyChoices(const AppState &st) {
+  std::vector<form::Choice> out;
+  for (std::size_t i = 0; st.hasDocMesh && i < st.docBodyIds.size(); ++i)
+    out.push_back({static_cast<int>(i) + 1, "Body" + std::to_string(st.docBodyIds[i])});
+  return out;
+}
+
+std::string bodyName(const std::vector<form::Choice> &bodies, const std::string &number) {
+  for (const auto &body : bodies)
+    if (body.value.dump() == number)
+      return body.label;
+  return "Body " + number;
+}
+
+void addContact(const json &record, const std::vector<form::Choice> &bodies,
+                std::vector<Setting> &out) {
   const char *group = "Contact between bodies";
   out.push_back(form::toggle("/contact/enabled", "Let bodies press on each other",
                              onByDefault(record, "/contact"))
@@ -120,12 +136,13 @@ void addContact(const json &record, std::vector<Setting> &out) {
   const auto pairs = [&](const char *path, const char *label, const char *help) {
     Setting s = form::table(path, label, {"First body", "Second body"});
     s.wholeNumbers = true;
+    s.choices = bodies;
     out.push_back(s.in(group).atLeast(1).prune().tip(help));
   };
   pairs("/interfaces/bonded", "Bonded pairs",
-        "Body numbers, in the order of the feature tree, that move together as if glued.");
+        "Bodies that move together as if glued.");
   pairs("/interfaces/contact", "Contact pairs",
-        "Body numbers, in the order of the feature tree, that push but can separate.");
+        "Bodies that push on each other but can separate.");
   out.push_back(form::number("/bond_gap_mm", "Join bodies across gaps up to", "mm")
                     .in(group).atLeast(0.0).empty("Off")
                     .tip("Glues bodies that are this close. Use it for welded or glued joints, "
@@ -139,7 +156,7 @@ void addThermal(const Study &s, const json &record, std::vector<Setting> &out) {
   const json times = {{"t_end_s", s.thermTEndS}, {"dt_s", s.thermDtS}, {"t_init_c", s.thermTInitC}};
   out.push_back(form::numberList("/transient/frame_times_s", "Save results at", "s")
                     .in("Heating over time").atLeast(0.0).startingFrom(times).empty("Auto")
-                    .tip("Times to keep a temperature field for, separated by commas."));
+                    .tip("Times to keep a temperature field for."));
   out.push_back(form::choice("/transient/capacitance", "Heat storage model",
                              {{"lumped", "Lumped", "Stable, no overshoot. The usual choice."},
                               {"consistent", "Consistent", "Smoother in space, can overshoot."}})
@@ -162,7 +179,7 @@ void addVibration(std::vector<Setting> &out) {
                     .tip("Any direction instead of the axis picked above, as X, Y and Z."));
   out.push_back(form::numberList("/sweep_hz", "Frequencies", "Hz")
                     .in("Vibration input").above(0.0).empty("10 to 2,000 Hz")
-                    .tip("Frequencies to calculate the response at, separated by commas."));
+                    .tip("Frequencies to calculate the response at."));
   out.push_back(form::table("/psd_breakpoints", "Random vibration",
                             {"Frequency (Hz)", "Level (g\xc2\xb2/Hz)"})
                     .in("Vibration input").atLeast(0.0)
@@ -175,13 +192,14 @@ void addVibration(std::vector<Setting> &out) {
                     .tip("Overall (RMS) acceleration in the random vibration test."));
 }
 
-std::vector<Setting> studySettings(const Study &s, const json &record) {
+std::vector<Setting> studySettings(const Study &s, const json &record,
+                                   const std::vector<form::Choice> &bodies) {
   using T = StudyType;
   std::vector<Setting> out;
   const bool solid = s.type != T::Motion && s.type != T::Contact && s.type != T::Topology &&
                      !isFlowFamily(s.type);
   if (s.type == T::Static || s.type == T::Fatigue)
-    addContact(record, out);
+    addContact(record, bodies, out);
   if (s.type == T::ThermalFea)
     addThermal(s, record, out);
   if (s.type == T::FreqResponse)
@@ -309,13 +327,14 @@ void addMaterial(const Study &s, const json &record, const std::string &root,
                     .in(group).above(0.0).usually(0.001));
 }
 
-std::vector<Setting> materialSettings(const Study &s, const json &record) {
+std::vector<Setting> materialSettings(const Study &s, const json &record,
+                                      const std::vector<form::Choice> &names) {
   std::vector<Setting> out;
   const json bodies = form::valueAt(record, "/material/per_body");
   addMaterial(s, record, materialRoot(record), bodies.is_object() ? "Every other body" : "", out);
   if (bodies.is_object())
     for (auto it = bodies.begin(); it != bodies.end(); ++it)
-      addMaterial(s, record, "/material/per_body/" + it.key(), "Body " + it.key(), out);
+      addMaterial(s, record, "/material/per_body/" + it.key(), bodyName(names, it.key()), out);
   return out;
 }
 
@@ -435,7 +454,7 @@ void SimManager::drawParameterEditor(AppState &st, Study &s) {
     ImGui::SetScrollHereY(0.0f);
   if (kit::cardBegin("sim_parameters", "Advanced parameters", nullptr, &parameterEditorOpen_)) {
     const json record = studyToJson(s);
-    auto settings = studySettings(s, record);
+    auto settings = studySettings(s, record, bodyChoices(st));
     auto others = s.type == StudyType::Topology
                             ? otherTopologySettings(record, studyCovered(s))
                             : form::otherSettings(record, settings, studyCovered(s));
@@ -465,7 +484,8 @@ void SimManager::drawParameterEditor(AppState &st, Study &s) {
 // The fields of a material entered for this study alone, on the Material card.
 void SimManager::drawStudyMaterial(AppState &st, Study &s) {
   const json record = studyToJson(s);
-  auto settings = materialSettings(s, record);
+  const auto names = bodyChoices(st);
+  auto settings = materialSettings(s, record, names);
   std::vector<std::string> covered = {"/material/key", "/material/name", "/material/label"};
   if (s.type == StudyType::ThermalFea)
     covered.insert(covered.end(), {"/material/k_w_mk", "/material/cp_j_kgk",
@@ -479,16 +499,31 @@ void SimManager::drawStudyMaterial(AppState &st, Study &s) {
   const json bodies = form::valueAt(record, "/material/per_body");
   std::string error;
   json candidate = record;
-  if (kit::secondaryButton("Use another material for one body###add_body")) {
-    int body = 1;
-    while (bodies.is_object() && bodies.contains(std::to_string(body)))
-      ++body;
-    candidate["material"] = form::withBodyMaterial(record["material"], body);
+  const auto stored = [&](const std::string &body) {
+    return bodies.is_object() && bodies.contains(body);
+  };
+  std::vector<form::Choice> free;
+  for (const auto &body : names)
+    if (!stored(body.value.dump()))
+      free.push_back(body);
+  if (names.size() > 1 && !free.empty()) {
+    std::vector<const char *> labels;
+    for (const auto &body : free)
+      labels.push_back(body.label.c_str());
+    int picked = -1;
+    if (kit::fieldEnum("add_body", "Another material for", &picked, labels.data(),
+                       static_cast<int>(labels.size()),
+                       kit::FieldOpts().withPreview("Choose a body").withTip(
+                           "Gives one body a material of its own. Bodies are named as in the "
+                           "feature tree.")) &&
+        picked >= 0)
+      candidate["material"] = form::withBodyMaterial(
+          record["material"], free[static_cast<std::size_t>(picked)].value.get<int>());
   }
-  kit::itemTooltip("Bodies are numbered in the order of the feature tree.");
   if (bodies.is_object())
     for (auto it = bodies.begin(); it != bodies.end(); ++it)
-      if (kit::secondaryButton(("Remove body " + it.key() + " material###remove_" + it.key()).c_str()))
+      if (kit::secondaryButton(("Remove the material of " + bodyName(names, it.key()) + "###remove_" +
+                                it.key()).c_str()))
         candidate["material"] = form::withoutBodyMaterial(record["material"], it.key());
   if (candidate != record && !configureActiveStudy(st, candidate, error))
     st.toast(ui::ToastLevel::Error, form::plainMessage(error, settings));

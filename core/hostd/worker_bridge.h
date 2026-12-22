@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -151,6 +152,12 @@ private:
     bool spawn(std::string& err);
     void reap();  // close fds, waitpid; leaves running_=false
     bool childAlive();  // caller holds mtx_; does not discard buffered stdout
+    // Restart back-off; the caller holds mtx_. A lane whose child keeps ending soon after its
+    // start is restarted after a growing delay, not on every call (see startAllowed).
+    bool startAllowed(bool userAction, nlohmann::json& result, std::string& err);
+    // Returns the text for the log when this loss is a change worth a line, else "".
+    std::string noteChildLost(const std::string& reason);
+    void noteChildSteady();
     bool transportReady() const;
     void terminateInFlightChild();  // safe without mtx_
     void stopChildLocked();  // graceful child shutdown; caller holds mtx_
@@ -195,6 +202,14 @@ private:
     std::string readBuf_;
     int nextId_ = 1;
     bool running_ = false;
+    // Guarded by mtx_, like running_.
+    int quickLosses_ = 0;       // children in a row that ended before staying up
+    bool childAnswered_ = false;
+    std::string childExit_;     // how the last child ended, "" while unknown
+    std::string loggedLoss_;    // what ended the child in the last log line
+    std::chrono::steady_clock::time_point childStarted_{};
+    std::chrono::steady_clock::time_point nextStart_{};      // for background reads
+    std::chrono::steady_clock::time_point nextUserStart_{};  // for every other call
     int pendingActivityId_ = -1;  // retained across bounded probe timeouts
     bool discardingLine_ = false;
     // Resolved once on first spawn. Packaged builds use only the canonical adjacent worker;

@@ -412,11 +412,10 @@ double VolumeMemo::mass(const TopoDS_Shape& shape) {
         known_.Bind(shape, *earlier);
         return *earlier;
     }
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(shape, props);
+    const double volume = ::geom::exact_volume(shape);
     g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
-    known_.Bind(shape, props.Mass());
-    return props.Mass();
+    known_.Bind(shape, volume);
+    return volume;
 }
 
 // heal_volume's contract: 0.0 for a null shape or a failed integral.
@@ -608,7 +607,7 @@ namespace document_detail {
 // sketch feature-id string. We PRESERVE the full selector payload (index/centroid)
 // so resolve_profile_faces can pick specific regions; only the sketch id is
 // extracted when the profile is a bare string or a selector without any region
-// targeting fields. Other selector kinds (face profiles) are not yet supported here.
+// targeting fields. An extrude also takes flat model faces, which pass through as-is.
 json canonical_profile_to_id(const json& profile) {
     if (profile.is_string()) return profile;  // already simplified
     // List of region selectors — keep the list (or a single selector object) so
@@ -1718,7 +1717,9 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             restore_solid = eligible;
         } else if ((type == "extrude" || type == "revolve") && solid_mode(feat, "new") == "new") {
             auto profile = feat.find("profile");
-            eligible = before && profile != feat.end() &&
+            // A picked face can change with a later feature even when its original owner
+            // is unchanged. Only reuse sketch profiles.
+            eligible = before && profile != feat.end() && !picks_model_face(*profile) &&
                        same_input(profile_sketch_id(*profile)) &&
                        standalone_solid() && tool && op;
             if (eligible && type == "revolve" && feat.contains("axis") && feat["axis"].is_string())

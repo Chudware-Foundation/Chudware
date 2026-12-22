@@ -717,6 +717,14 @@ def test_pytest_workers_only_when_xdist_can_help(monkeypatch, jobs, xdist, files
     assert lite.pytest_command(paths, fail_fast=True) == [*expected, '-x', *paths]
 
 
+def test_only_listed_files_are_split_between_workers():
+    import conftest
+    for path in conftest._SPLIT_TEST_FILES:
+        assert (Path(conftest.__file__).parent / path).is_file(), path
+        assert conftest._xdist_scope(f'{path}::test_a[x::y]') == f'{path}::test_a[x::y]'
+    assert conftest._xdist_scope('services/mcp/test_other.py::TestA::test_b') == 'services/mcp/test_other.py'
+
+
 @pytest.mark.parametrize('level', ['', 'many', '0', '-3'])
 def test_parallel_jobs_fall_back_to_the_cpu_count(monkeypatch, level):
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', level)
@@ -761,6 +769,14 @@ def test_serial_changes_keep_individual_files(monkeypatch, level, xdist):
         (['-x', path], path) for path in files]
 
 
+@pytest.mark.parametrize(('cpus', 'jobs', 'threads'), [
+    (16, '16', 1), (4, '8', 1), (22, '6', 3), (64, '4', 4), (8, '', 1)])
+def test_solver_threads_share_the_cpus_between_workers(monkeypatch, cpus, jobs, threads):
+    monkeypatch.setenv('CTEST_PARALLEL_LEVEL', jobs)
+    monkeypatch.setattr(lite, 'available_cpus', lambda: cpus)
+    assert lite.worker_solver_threads() == threads
+
+
 @pytest.mark.parametrize('threads', [None, '2'])
 def test_budgeted_batch_preserves_per_file_history(tmp_path, monkeypatch, threads):
     suite_manifest(tmp_path)
@@ -776,6 +792,7 @@ def test_budgeted_batch_preserves_per_file_history(tmp_path, monkeypatch, thread
         else:
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', '4')
+    monkeypatch.setattr(lite, 'available_cpus', lambda: 12)
     monkeypatch.setattr(lite, 'has_xdist', lambda: True)
     monkeypatch.setattr(lite, 'ROOT', tmp_path)
     monkeypatch.setattr(lite, 'default_files', lambda root, now: set())
@@ -786,7 +803,7 @@ def test_budgeted_batch_preserves_per_file_history(tmp_path, monkeypatch, thread
         if pytest:
             calls.append(command)
             assert 0 < timeout <= 10
-            assert env['OMP_NUM_THREADS'] == env['CHUDWARE_SIM_THREADS'] == (threads or '1')
+            assert env['OMP_NUM_THREADS'] == env['CHUDWARE_SIM_THREADS'] == (threads or '3')
         else:
             assert env['OMP_NUM_THREADS'] == (threads or '4')
             assert env.get('CHUDWARE_SIM_THREADS') == threads

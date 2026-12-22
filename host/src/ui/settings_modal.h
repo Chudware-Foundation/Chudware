@@ -38,6 +38,9 @@ extern const SettingsEntry kSettingsEntries[];
 extern const int           kSettingsEntryCount;
 
 namespace ui {
+enum class Theme;
+// Apply a theme and save it. Settings and the File > View menu share this.
+void selectTheme(AppState& st, Theme theme);
 
 // Draw the Settings popup (opened when state.openSettings is set) and the About popup (opened
 // when state.showAbout is set). `busy` whether a job is running (disables worker-dependent

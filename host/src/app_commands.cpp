@@ -348,7 +348,7 @@ CommandRouter buildRibbonCommandRouter(const RibbonCommandHooks& hooks) {
         return ui::drawingHandleCommand(st, cmd);
     });
 
-    // Appearance tab: Display group.
+    // Display styles.
     r.registerExact("display_shaded",       hooks.displayStyle);
     r.registerExact("display_shaded_edges", hooks.displayStyle);
     r.registerExact("display_hlr",          hooks.displayStyle);

@@ -46,6 +46,7 @@
 #include "ui/tesseract.h"
 #include "ui/widgets/kit.h"
 #include "ui_theme.h"
+#include "../settings_model.h"
 
 namespace ui {
 namespace {
@@ -394,7 +395,7 @@ std::string jstr(const nlohmann::json &j, const char *k) {
     return "";
   if (it->is_string())
     return it->get<std::string>();
-  return it->dump();
+  return ui::form::inlineText(*it);
 }
 
 std::string summarizeMeta(const nlohmann::json &meta) {
@@ -405,8 +406,8 @@ std::string summarizeMeta(const nlohmann::json &meta) {
   for (auto it = meta.begin(); it != meta.end() && n < 6; ++it, ++n) {
     if (!out.empty())
       out += " · ";
-    out += it.key();
-    out += "=";
+    out += ui::form::labelFromKey(it.key());
+    out += " ";
     if (it.value().is_string())
       out += it.value().get<std::string>();
     else if (it.value().is_number_integer())
@@ -418,7 +419,7 @@ std::string summarizeMeta(const nlohmann::json &meta) {
     } else if (it.value().is_boolean())
       out += it.value().get<bool>() ? "true" : "false";
     else
-      out += it.value().dump();
+      out += ui::form::inlineText(it.value());
   }
   if ((int)meta.size() > n)
     out += " …";
@@ -3681,10 +3682,8 @@ void drawSidePanel(AppState &st, float panelW) {
     row("origin", srcE ? srcE->origin : ve.origin);
     if (srcE && srcE->meta.is_object()) {
       for (auto it = srcE->meta.begin(); it != srcE->meta.end(); ++it) {
-        std::string v = it->is_string()
-                            ? it->get<std::string>()
-                            : (it->is_null() ? std::string() : it->dump());
-        row(it.key().c_str(), v);
+        std::string v = ui::form::inlineText(*it);
+        row(ui::form::labelFromKey(it.key()).c_str(), v);
       }
     }
     ImGui::Dummy(ImVec2(0, 10 * S));

@@ -18,6 +18,7 @@
 #include "../core/doc_mirror.h"
 #include "../ui_theme.h"   // ui::uiScale
 #include "property_manager.h"   // pmFormatDim — match the rest of the UI's dim formatting
+#include "settings_model.h"
 
 namespace ui {
 
@@ -37,12 +38,12 @@ static std::string formatOverrideValue(AppState& st, const nlohmann::json& v) {
         auto it = v.find("value");
         if (it != v.end() && it->is_number())
             return pmFormatDim(it->get<double>(), st.ips());
-        if (it != v.end()) return it->dump();
-        return v.dump();
+        if (it != v.end()) return ui::form::inlineText(*it);
+        return ui::form::inlineText(v);
     }
     if (v.is_number()) return pmFormatDim(v.get<double>(), st.ips());
     if (v.is_string()) return v.get<std::string>();
-    return v.dump();
+    return ui::form::inlineText(v);
 }
 
 // True when the active document is a part/asm we can show configs for (not a drawing tab, not the
@@ -155,13 +156,6 @@ void ConfigPanel::drawBody(AppState& st) {
     // elsewhere): the cached name/active/detail set may be stale.
     if (cacheValid_ && cacheRevision_ != st.docMirror.revision()) cacheValid_ = false;
     if (!cacheValid_) refresh(st);
-
-    // ---- header ----
-    ImGui::PushFont(st.fonts.medium);
-    ImGui::TextColored(accentCol, "Configurations");
-    ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::TextColored(dimCol, "(%d)", (int)names_.size());
 
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(dimCol, "Saved in this document. Select a row to inspect overrides. "

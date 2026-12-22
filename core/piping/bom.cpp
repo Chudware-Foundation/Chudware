@@ -197,8 +197,9 @@ ojson piping_bom(const ojson& params) {
     // ── fittings: take-out leg, mass, welds ─────────────────────────────────
     std::vector<FitInfo> fits;
     std::vector<std::pair<size_t, double>> flange_claims;  // (run, s) already flanged
+    std::vector<std::string> no_dims;  // fittings with no catalogued dimensions
     for (const auto& ft : doc["fittings"]) {
-        if (ft.value("suppressed", false)) continue;
+        if (!fitting_active(doc, ft, kSnap)) continue;
         FitInfo f;
         f.id = pyutil::py_str(ft["id"]);
         f.type = ft["type"].get<std::string>();
@@ -250,16 +251,26 @@ ojson piping_bom(const ojson& params) {
         f.item["nps"] = nps;
 
         if (f.type == "elbow") {
-            const double angle =
+            double angle =
                 prm.value("angle", ojson(nullptr)).is_number() ? prm["angle"].get<double>() : 90.0;
             const std::string radius =
                 prm.value("radius", ojson(nullptr)).is_string() ? prm["radius"].get<std::string>() : "LR";
+            const double turn = turn_angle_deg(doc, ft["origin"], kSnap);
+            if (turn > 0.5 && turn < 179.5 && std::abs(turn - angle) > 0.5) {
+                warnings.push_back("elbow " + f.id + ": angle " + pyutil::fmt_g(angle, 4) +
+                                   " deg does not match the " + pyutil::fmt_g(turn, 4) +
+                                   " deg turn of the pipe; the pipe's angle was used");
+                angle = pyround(turn, 4);
+            }
             const ojson dims = fitting_dims("elbow", nps_d);
             // B16.9 LR 90° centre-to-end A equals the bend radius (1.5·NPS);
             // SR radius is 1.0·NPS.
             double r_lr = 1.5 * nps_d * 25.4;
             if (dims.value("center_to_end", ojson(nullptr)).is_number()) r_lr = dims["center_to_end"].get<double>();
-            const double R = radius == "SR" ? r_lr * (2.0 / 3.0) : r_lr;
+            const ojson radius_mm = prm.value("radius_mm", ojson(nullptr));
+            const double R = radius_mm.is_number() ? radius_mm.get<double>()
+                             : radius == "SR"      ? r_lr * (2.0 / 3.0)
+                                                   : r_lr;
             const double theta = angle * kPi / 180.0;
             f.leg = R * std::tan(theta / 2.0);
             if (aw >= 0) f.mass = aw * 1e-6 * (R * theta * 1e-3) * rho;
@@ -269,6 +280,10 @@ ojson piping_bom(const ojson& params) {
             f.item["angle"] = angle;
             f.item["radius"] = radius;
             f.key = "elbow|" + nps.dump() + "|" + sched + "|" + mat + "|" + pyutil::py_float(angle) + "|" + radius;
+            if (radius_mm.is_number()) {
+                f.item["radius_mm"] = R;
+                f.key += "|" + pyutil::py_float(R);
+            }
         } else if (f.type == "tee") {
             const ojson dims = fitting_dims("tee", nps_d);
             if (dims.value("center_to_end", ojson(nullptr)).is_number()) {
@@ -287,7 +302,7 @@ ojson piping_bom(const ojson& params) {
             f.key = "tee|" + nps.dump() + "|" + f.item["branch_nps"].dump() + "|" + sched + "|" + mat;
         } else if (f.type == "reducer") {
             const ojson nps2 = ft["nps2"];
-            const ojson dims = fitting_dims("reducer", nps_d, nps2);
+            const ojson dims = reducer_dims(nps, nps2);
             const ojson small = nearest_pipe(nps2, sched);
             if (dims.value("length", ojson(nullptr)).is_number()) {
                 const double H = dims["length"].get<double>();
@@ -306,7 +321,18 @@ ojson piping_bom(const ojson& params) {
             f.item["schedule"] = sched;
             f.item["material"] = mat;
             f.key = "reducer|" + nps.dump() + "|" + nps2.dump() + "|" + sched + "|" + mat;
-        } else {  // flange
+        } else if (f.type != "flange") {  // valve, orifice, custom
+            no_dims.push_back(f.id);
+            f.item["schedule"] = sched;
+            f.item["material"] = mat;
+            f.key = f.type + "|" + nps.dump() + "|" + sched + "|" + mat;
+            for (const char* k : {"valve_type", "beta", "bore_mm", "label"}) {
+                const ojson v = prm.value(k, ojson(nullptr));
+                if (v.is_null()) continue;
+                f.item[k] = v;
+                f.key += std::string("|") + k + "=" + v.dump();
+            }
+        } else {
             const double cls =
                 prm.value("flange_class", ojson(nullptr)).is_number() ? prm["flange_class"].get<double>() : 150.0;
             const std::string face =
@@ -343,6 +369,29 @@ ojson piping_bom(const ojson& params) {
         fits.push_back(std::move(f));
     }
 
+    if (!no_dims.empty()) {
+        std::string ids;
+        for (const auto& id : no_dims) ids += (ids.empty() ? "" : ", ") + id;
+        warnings.push_back("valves, orifices and custom fittings have no catalogued dimensions; "
+                           "mass, take-out and welds are not counted for " + ids);
+    }
+    for (const RunInfo& r : runs) {
+        int bare = 0;
+        for (size_t i = 1; i + 1 < r.pts.size(); ++i) {
+            const V3& p = r.pts[i];
+            const bool elbow = std::any_of(fits.begin(), fits.end(), [&](const FitInfo& f) {
+                return f.type == "elbow" && dist(f.origin, p) <= kSnap;
+            });
+            if (!elbow && turn_angle_deg(doc, ojson::array({p[0], p[1], p[2]}), kSnap) > 0.5) ++bare;
+        }
+        if (bare > 0) {
+            warnings.push_back("run " + r.id + ": " + std::to_string(bare) +
+                               " corner(s) with no elbow fitting: taken as bent pipe, no elbow or "
+                               "weld counted");
+        }
+    }
+    for (const auto& w : joint_warnings(doc, kSnap)) warnings.push_back(w);
+
     // ── junctions between runs: connectivity, flange breaks, direct welds ───
     struct Junction {
         V3 p{};
@@ -376,6 +425,12 @@ ojson piping_bom(const ojson& params) {
                 bool threaded = false;
                 for (const Touch& t : j.touches) threaded = threaded || runs[t.run].end_type == "THD";
                 j.welds = threaded ? 0 : static_cast<int>(j.touches.size()) - 1;
+                const double turn = turn_angle_deg(doc, ojson::array({end[0], end[1], end[2]}), kSnap);
+                if (j.touches.size() == 2 && turn > 0.5) {
+                    warnings.push_back("runs " + runs[j.touches[0].run].id + " and " +
+                                       runs[j.touches[1].run].id + " meet at " +
+                                       pyutil::fmt_g(turn, 4) + " deg with no elbow fitting");
+                }
                 for (const Touch& t : j.touches) {
                     if (!t.at_end) {
                         warnings.push_back("run " + runs[t.run].id +

@@ -223,6 +223,10 @@ class BuiltinFdfdAdapter(EmAdapter):
         return result
 
 
+IDEAL_GUIDE = ("ideal straight guide: lossless walls and dielectric, one mode, perfectly matched ports, "
+               "so S11 is zero by assumption, not a result")
+
+
 class AnalyticAdapter(EmAdapter):
     """Closed-form uniform-guide model — real physics for straight sections only.
 
@@ -279,6 +283,7 @@ class AnalyticAdapter(EmAdapter):
         result = {"solver": self.name, "cross_section": cs, "mode": md["name"],
                   "fc_ghz": md["fc_hz"] / 1e9, "length_mm": length_mm,
                   **sparam_payload(f, s11, s21),
+                  "assumptions": IDEAL_GUIDE,
                   "solver_detail": {"method": "S21=exp(-gamma L), matched modal ports"}}
         _validate_result_finite(result)
         return result
@@ -313,6 +318,7 @@ class AnalyticAdapter(EmAdapter):
                             "port2_v": np.round(res["v_out"][:keep], 6).tolist()},
                   "excitation": {"f0_ghz": f0_ghz, "bw_ghz": bw_ghz,
                                  "shape": "gaussian-modulated sine"},
+                  "assumptions": IDEAL_GUIDE,
                   "solver_detail": {"method": "dispersive IFFT through gamma(f)"}}
         _validate_result_finite(result)
         return result

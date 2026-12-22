@@ -51,6 +51,63 @@ std::string simVerdict(const json& summary, double relief, bool us, kit::Tone& t
            " relief setting: normal while the relief valve opens (up to 15 %).";
 }
 
+// Values the engine reads that few components need; the common ones are on the component's card.
+std::vector<form::Setting> extraParams(const std::string& type) {
+    std::vector<form::Setting> out;
+    const auto number = [&](const char* key, const char* label, const char* unit) -> form::Setting& {
+        out.push_back(form::number(std::string("/") + key, label, unit));
+        return out.back();
+    };
+    // How much flow a valve or a filter lets through, for catalogs that give no Kv.
+    const auto capacity = [&](const char* insteadOf) {
+        const std::string group = "Flow capacity from a datasheet";
+        number("Cv", "Cv", "").in(group).above(0.0).empty("Not used")
+            .tip(std::string("US flow coefficient. Used when ") + insteadOf + " is empty.");
+        number("orifice_area_mm2", "Opening area", "mm2").in(group).above(0.0).empty("Not used")
+            .tip(std::string("Used when ") + insteadOf + " and Cv are empty.");
+        number("cd", "Discharge coefficient", "").in(group).above(0.0).usually(0.7)
+            .tip("Share of the ideal flow that passes the opening area. 0.6 to 0.8 is common.");
+    };
+    if (type == "cylinder_linear") {
+        number("dead_volume_ml", "Oil left at the end of travel", "mL").atLeast(0.0).empty("1 % of the stroke area")
+            .tip("Oil volume in each chamber when the piston is at its end.");
+    } else if (type == "cylinder_rotary") {
+        number("mech_efficiency", "Mechanical efficiency", "").above(0.0).range(0.0, 1.0).usually(0.95)
+            .tip("Share of the ideal torque that reaches the shaft, 0 to 1.");
+        number("inertia_kgm2", "Rotor inertia", "kg m2").above(0.0).usually(0.001)
+            .tip("The actuator's own rotor. The driven load's inertia goes in Simulate > Loads.");
+        number("friction_nm", "Friction torque", "N m").atLeast(0.0).usually(0.0);
+        number("dead_volume_ml", "Oil left at the end of travel", "mL").atLeast(0.0).empty("Auto")
+            .tip("Oil volume in each chamber when the actuator is at its end.");
+    } else if (type == "valve_directional") {
+        out.push_back(form::choice("/initial_position", "Position at the start",
+                                   {{json(), "Rest position", "Center for three positions, side B for two."},
+                                    {"a", "Side A"}, {"center", "Center", "Only for three positions."},
+                                    {"b", "Side B"}}));
+        capacity("Kv");
+    } else if (type == "valve_check") {
+        number("opening_band_bar", "Pressure to open fully", "bar").above(0.0).usually(1.0)
+            .tip("Rise above the cracking pressure until the valve is fully open.");
+        number("rated_flow_lpm", "Rated flow", "L/min").above(0.0).empty("Total pump flow");
+        number("rated_dp_bar", "Rated drop", "bar").above(0.0).usually(1.0)
+            .tip("Pressure drop at the rated flow. Used when Kv is empty.");
+        capacity("Kv");
+    } else if (type == "valve_flow_control") {
+        out.push_back(form::toggle("/reverse_free_flow", "Free flow backwards")
+                          .tip("A built-in check valve lets oil pass freely the other way."));
+        capacity("Kv");
+    } else if (type == "filter" || type == "heat_exchanger") {
+        number("Kv", "Kv", "m3/h").in("Flow capacity from a datasheet").above(0.0).empty("Not used")
+            .tip("Flow at a 1 bar drop. Used instead of the rated flow and drop.");
+        capacity("Kv");
+    } else if (type == "accumulator") {
+        number("port_area_mm2", "Port area", "mm2").above(0.0).usually(80.0);
+        number("cd", "Discharge coefficient", "").above(0.0).usually(0.7)
+            .tip("Share of the ideal flow that passes the port. 0.6 to 0.8 is common.");
+    }
+    return out;
+}
+
 }  // namespace
 
 void HydraulicPanel::revealHere(Reveal r) {
@@ -64,8 +121,9 @@ void HydraulicPanel::drawOtherParams(AppState& st, const std::string& type, cons
     std::vector<std::string> covered;
     if (const TypeDef* def = typeDef(type))
         for (const auto& pd : def->params) covered.push_back(std::string("/") + pd.key);
-    form::drawCard("other_params", "Other settings", "settings", params,
-                   form::otherSettings(params, {}, covered), settingDrafts_["component_" + id], save,
+    std::vector<form::Setting> settings = extraParams(type);
+    for (const auto& other : form::otherSettings(params, settings, covered)) settings.push_back(other);
+    form::drawCard("other_params", "Other settings", "settings", params, settings, settingDrafts_["component_" + id], save,
                    sim::formU(SimManager::unitSys(st).us, busy() ? kLocked : nullptr));
 }
 
@@ -128,7 +186,9 @@ void HydraulicPanel::drawCircuitForm(AppState& st) {
             row.icon = "cat_hydraulics";
             row.selected = i == selected_ && selectedHose_ < 0;
             row.tooltip = ports.empty() ? "Select to edit this component." : warning.c_str();
-            row.actionsW = ports.empty() ? 0 : ImGui::GetFrameHeight();
+            const char* open = "Not connected";
+            const ImVec2 openSize(ImGui::CalcTextSize(open).x, ImGui::GetTextLineHeight());
+            row.actionsW = ports.empty() ? 0 : openSize.x + kit::padX();
             ImGui::PushID(jstr(component, "id").c_str());
             if (kit::row("component", title.c_str(), row)) {
                 selected_ = i;
@@ -137,12 +197,11 @@ void HydraulicPanel::drawCircuitForm(AppState& st) {
             }
             IMGUI_TEST_ENGINE_ITEM_INFO(ImGui::GetItemID(), title.c_str(), GImGui->LastItemData.StatusFlags);
             if (!ports.empty()) {
-                const ImVec2 end = ImGui::GetItemRectMax();
-                const ImVec2 saved = ImGui::GetCursorScreenPos();
-                ImGui::SetCursorScreenPos(ImVec2(end.x - ImGui::GetFrameHeight() - kit::padX(),
-                                                 end.y - ImGui::GetFrameHeight() - kit::padY()));
-                kit::chip("", kit::Tone::Warn, true, warning.c_str());
-                ImGui::SetCursorScreenPos(saved);
+                // Words on the row's own line: the tooltip of the row names the ports.
+                const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+                ImGui::GetWindowDrawList()->AddText(
+                    ImVec2(hi.x - openSize.x - kit::padX(), (lo.y + hi.y - openSize.y) * 0.5f),
+                    kit::toneU32(kit::Tone::Warn), open);
             }
             ImGui::PopID();
         }
@@ -321,7 +380,7 @@ void HydraulicPanel::drawComponentEditor(AppState& st) {
                 }
                 if (pd.optional) {
                     o.present = &present;
-                    o.hint = "engine default";
+                    o.hint = "Default";
                 }
                 if (kit::fieldNumber(pd.key, pd.label, &v, o)) {
                     if (pd.optional && (!present || v == 0.0))
@@ -456,7 +515,7 @@ void HydraulicPanel::drawHoses(AppState& st, int onlyIndex) {
     const ui::Palette& pal = ui::palette;
     int removeIdx = -1;
     bool geomEdited = false;
-    const char* kVolumeTip = "Sets the line's oil volume in the simulation and its pressure drop in the piping handoff.";
+    const char* kVolumeTip = "Sets the line's oil volume in the simulation and its pressure drop in the pipe flow check.";
     // One removable card per hose: its ends as chips, then length, bore and rating. The selected
     // hose (highlighted on the schematic) carries an accent outline.
     for (int i = 0; i < (int)hoses.size(); ++i) {
@@ -488,9 +547,9 @@ void HydraulicPanel::drawHoses(AppState& st, int onlyIndex) {
                 if (kit::fieldNumber("bore", "Inside diameter", &bore,
                                      fieldU("mm", us).withMin(0.1).withTip(us ?
                                          "Hose inside diameter (a -8 hose is 1/2 in, a -12 is 3/4 in). It sets the "
-                                         "line's oil volume in the simulation and its pressure drop in the piping handoff." :
+                                         "line's oil volume in the simulation and its pressure drop in the pipe flow check." :
                                          "Hose inside diameter (1/2\" = 12.7 mm, 3/4\" = 19.0 mm). It sets the line's "
-                                         "oil volume in the simulation and its pressure drop in the piping handoff."))) {
+                                         "oil volume in the simulation and its pressure drop in the pipe flow check."))) {
                     h["id_mm"] = bore;
                     geomEdited = true;
                 }
@@ -532,7 +591,7 @@ void HydraulicPanel::drawHoses(AppState& st, int onlyIndex) {
                      h, settings, {"/id", "/net_name", "/length_mm", "/id_mm", "/rating_bar",
                                    "/connections/*/component_id", "/connections/*/port"}))
                 settings.push_back(other);
-            form::drawCard("advanced", "Advanced hose settings", "settings", h, settings,
+            form::drawCard("advanced", "More hose settings", "settings", h, settings,
                            settingDrafts_["hose_" + hoseId],
                            [&](const json& candidate, std::string& error) {
                                return configureHose(st, hoseId, candidate, error);
@@ -615,7 +674,7 @@ void HydraulicPanel::drawConnect(AppState& st) {
                            "Optional label shown on the schematic and the plots, e.g. \"Pressure line\"."));
         kit::fieldNumber("len", "Length", &hoseLengthMm_,
                          fieldU("mm", us).withMin(0.0).withTip(
-                             "Sets the line's oil volume in the simulation and its pressure drop in the piping handoff."));
+                             "Sets the line's oil volume in the simulation and its pressure drop in the pipe flow check."));
         kit::fieldNumber("bore", "Inside diameter", &hoseIdMm_,
                          fieldU("mm", us).withMin(0.1).withTip(us ?
                              "Hose inside diameter: a -8 hose is 1/2 in, a -12 is 3/4 in." :
@@ -1062,9 +1121,9 @@ void HydraulicPanel::drawSimulateForm(AppState& st) {
                            sel ? ui::palette.accent : nullptr)) {
             kit::FieldGroup g("load", "Start position");
             const json& L = jobj(loads_, id.c_str());
-            auto loadField = [&](const char* key, const char* label, kit::Unit unit, const char* tip) {
+            auto loadField = [&](const char* key, const char* label, const char* unit, const char* tip) {
                 double v = jnum(L, key, 0.0);
-                if (!kit::fieldNumber(key, label, &v, fieldU(kit::unitText(unit), us).withTip(tip))) return;
+                if (!kit::fieldNumber(key, label, &v, fieldU(unit, us).withTip(tip))) return;
                 setupChanged = true;
                 json& dst = loads_[id];
                 if (!dst.is_object()) dst = json::object();
@@ -1073,22 +1132,30 @@ void HydraulicPanel::drawSimulateForm(AppState& st) {
                 else
                     dst[key] = v;
             };
+            auto startField = [&](const char* key, const char* label, const char* unit, const char* tip) {
+                double v = jnum(jobj(initial_, id.c_str()), key, 0.0);
+                if (!kit::fieldNumber("x0", label, &v, fieldU(unit, us).withMin(0.0).withTip(tip))) return;
+                setupChanged = true;
+                json& row = initial_[id];
+                if (!row.is_object()) row = json::object();
+                if (v == 0.0) row.erase(key);
+                else row[key] = v;
+            };
             if (cyl) {
-                loadField("force_n", "External force", kit::Unit::N, "Load force on the rod; positive opposes extension.");
-                loadField("mass_kg", "Moved mass", kit::Unit::kg, "Mass of the driven load.");
-                loadField("friction_n", "Load friction", kit::Unit::N, "Coulomb friction of the driven load.");
-                double x0 = jnum(jobj(initial_, id.c_str()), "position_mm", 0.0);
-                if (kit::fieldNumber("x0", "Start position", &x0,
-                                     fieldU("mm", us).withMin(0.0).withTip("Rod extension at t = 0."))) {
-                    json& row = initial_[id];
-                    if (!row.is_object()) row = json::object();
-                    if (x0 == 0.0) row.erase("position_mm");
-                    else row["position_mm"] = x0;
-                    setupChanged = true;
-                }
+                loadField("force_n", "External force", "N", "Load force on the rod; positive opposes extension.");
+                loadField("mass_kg", "Moved mass", "kg", "Mass of the driven load.");
+                loadField("friction_n", "Load friction", "N", "Constant friction of the driven load.");
+                loadField("viscous_ns_m", "Load damping", "N\xc2\xb7s/m",
+                          "Friction that grows with speed, per meter per second.");
+                startField("position_mm", "Start position", "mm", "Rod extension when the run starts.");
             } else {
-                loadField("torque_nm", "Load torque", kit::Unit::N_m, "Positive opposes A-to-B rotation.");
-                loadField("inertia_kgm2", "Load inertia", kit::Unit::kg_m2, "Inertia of the driven load.");
+                loadField("torque_nm", "Load torque", "N m", "Positive opposes A-to-B rotation.");
+                loadField("inertia_kgm2", "Load inertia", "kg m2", "Inertia of the driven load.");
+                loadField("friction_nm", "Load friction", "N m", "Constant friction torque of the driven load.");
+                loadField("viscous_nms", "Load damping", "N\xc2\xb7m\xc2\xb7s/rad",
+                          "Friction torque that grows with speed, per radian per second.");
+                if (type == "cylinder_rotary")
+                    startField("angle_deg", "Start angle", "\xc2\xb0", "Shaft angle when the run starts.");
             }
         }
         kit::cardEnd();
@@ -1147,12 +1214,14 @@ void HydraulicPanel::drawSimulateForm(AppState& st) {
     std::vector<std::string> covered = {"/duration_s", "/output_dt_s", "/max_step_s", "/valve_schedule",
                                         "/fluid/density_kgm3", "/fluid/bulk_modulus_bar",
                                         "/fluid/viscosity_cst", "/fluid/air_fraction"};
-    for (const char* key : {"force_n", "mass_kg", "friction_n", "torque_nm", "inertia_kgm2"})
+    for (const char* key : {"force_n", "mass_kg", "friction_n", "viscous_ns_m", "torque_nm", "inertia_kgm2",
+                            "friction_nm", "viscous_nms"})
         covered.push_back(std::string("/loads/*/") + key);
     covered.push_back("/initial/*/position_mm");
+    covered.push_back("/initial/*/angle_deg");
     for (const auto& other : form::otherSettings(record, settings, covered))
         if (other.kind != form::Kind::Readout) settings.push_back(other);  // blocks without values yet
-    form::drawCard("advanced_simulation", "Advanced simulation settings", "settings", record, settings,
+    form::drawCard("advanced_simulation", "More simulation settings", "settings", record, settings,
                    settingDrafts_["simulation"],
                    [&](const json& candidate, std::string& error) {
                        return configureSimulation(st, candidate, error);
@@ -1365,7 +1434,7 @@ void HydraulicPanel::drawPipingForm(AppState& st) {
     const bool us = SimManager::unitSys(st).us;
     const json& hoses = jarr(circuit_, "hoses");
     if (hoses.empty()) {
-        if (kit::emptyState("route_pipe", "No hoses to hand off",
+        if (kit::emptyState("route_pipe", "No hoses to check",
                             "Connect components with hoses first; each hose becomes a pipe run.", "Connect ports"))
             handleCommand(st, "sim_hyd_hose");
         return;
@@ -1432,7 +1501,7 @@ void HydraulicPanel::drawPipingForm(AppState& st) {
                  handoffParams_, settings,
                  {"/supply_pressure_bar", "/flow_lpm", "/load_pressure_bar", "/tolerance_pct"}))
             settings.push_back(other);
-        form::drawCard("advanced_handoff", "Advanced handoff settings", "settings", handoffParams_, settings,
+        form::drawCard("advanced_handoff", "Hose and oil details", "settings", handoffParams_, settings,
                        settingDrafts_["handoff"],
                        [&](const json& candidate, std::string& error) {
                            return configureHandoff(st, candidate, error);

@@ -18,6 +18,10 @@
 #include <BRepIntCurveSurface_Inter.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <BRep_Tool.hxx>
+#include <TopoDS_Wire.hxx>
 #include <Bnd_Box.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
@@ -495,6 +499,147 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes, double zmax) {
     return json{{"points", points}, {"holes", holes}};
 }
 
+// Outward normal of a face at surface parameters (u, v); false where it is undefined.
+bool outward_normal(const TopoDS_Face& f, const BRepAdaptor_Surface& surf, double u, double v,
+                    gp_Pnt& p, gp_Dir& n) {
+    gp_Vec du, dv;
+    surf.D1(u, v, p, du, dv);
+    gp_Vec c = du.Crossed(dv);
+    if (c.Magnitude() < 1e-9) return false;
+    if (f.Orientation() == TopAbs_REVERSED) c.Reverse();
+    n = gp_Dir(c);
+    return true;
+}
+
+// Side walls a tool's flank can follow. Planes and cones about Z (and any other ruled face
+// whose steepest line is straight) have their ruling along the steepest slope, so a rail is
+// the face's lower edge plus the end of that line at the top edge. A face where that line
+// leaves the surface is not ruled this way and is skipped, never approximated.
+json walls_json(const std::vector<TopoDS_Shape>& shapes, double defl) {
+    json rails = json::array();
+    for (auto& s : shapes) {
+        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+            const TopoDS_Face f = TopoDS::Face(ex.Current());
+            BRepAdaptor_Surface surf(f);
+            const Handle(Geom_Surface) geom = BRep_Tool::Surface(f);
+            Bnd_Box fb;
+            BRepBndLib::AddOptimal(f, fb, false, false);
+            double x0, y0, z0, x1, y1, z1;
+            fb.Get(x0, y0, z0, x1, y1, z1);
+            if (z1 - z0 < 0.5) continue;
+            // The lower edge: every point within tolerance of the face's lowest Z.
+            std::vector<std::array<double, 3>> lower;
+            for (TopExp_Explorer ee(f, TopAbs_EDGE); ee.More(); ee.Next()) {
+                const TopoDS_Edge e = TopoDS::Edge(ee.Current());
+                if (BRep_Tool::Degenerated(e)) continue;
+                auto pts = edge_points(e, defl);
+                if (std::any_of(pts.begin(), pts.end(),
+                                [&](const auto& p) { return p[2] > z0 + 1e-3; })) continue;
+                if (pts.size() > lower.size() || lower.empty()) lower = pts;
+            }
+            if (lower.size() < 2) continue;
+            auto closest = [&](const gp_Pnt& p, gp_Pnt& foot, gp_Dir& n) {
+                GeomAPI_ProjectPointOnSurf proj(p, geom);
+                if (proj.NbPoints() < 1) return -1.0;
+                double u, v;
+                proj.LowerDistanceParameters(u, v);
+                if (!outward_normal(f, surf, u, v, foot, n)) return -1.0;
+                return proj.LowerDistance();
+            };
+            json bottom = json::array(), top = json::array();
+            bool ok = true, leaning = false;
+            gp_Dir first_n(0, 0, 1);
+            for (size_t i = 0; ok && i < lower.size(); ++i) {
+                const gp_Pnt p(lower[i][0], lower[i][1], lower[i][2]);
+                gp_Pnt foot; gp_Dir n;
+                if (closest(p, foot, n) < 0 || std::fabs(n.Z()) > 0.9) { ok = false; break; }
+                if (i == 0) first_n = n;
+                // steepest line in the tangent plane: Z less its part along the normal
+                gp_Vec up = gp_Vec(0, 0, 1) - gp_Vec(n) * n.Z();
+                up.Multiply((z1 - p.Z()) / up.Z());
+                const gp_Pnt q = p.Translated(up);
+                for (double t : {0.5, 1.0}) {
+                    gp_Dir m;
+                    const double d = closest(p.Translated(up * t), foot, m);
+                    if (d < 0 || d > 0.01) ok = false;
+                }
+                leaning = leaning || std::fabs(n.Z()) > 1e-3;
+                bottom.push_back(json::array({p.X(), p.Y(), p.Z()}));
+                top.push_back(json::array({q.X(), q.Y(), q.Z()}));
+            }
+            if (!ok || !leaning) continue;
+            // Travel with the solid on the right: the outward normal is on the left.
+            const double tx = lower[1][0] - lower[0][0], ty = lower[1][1] - lower[0][1];
+            if (-ty * first_n.X() + tx * first_n.Y() < 0) {
+                std::reverse(bottom.begin(), bottom.end());
+                std::reverse(top.begin(), top.end());
+            }
+            rails.push_back(json{{"bottom", bottom}, {"top", top}});
+        }
+    }
+    return rails;
+}
+
+// Outlines cut into the largest cylinder about the X axis: the inner wires of its faces,
+// unrolled the way rotary_wrap reads them (x, arc length from +Z toward +Y).
+json wrap_json(const std::vector<TopoDS_Shape>& shapes, double defl) {
+    auto coaxial = [](const BRepAdaptor_Surface& surf) {
+        if (surf.GetType() != GeomAbs_Cylinder) return false;
+        const gp_Ax1 ax = surf.Cylinder().Axis();
+        return std::fabs(ax.Direction().X()) > 0.99999 &&
+               std::hypot(ax.Location().Y(), ax.Location().Z()) < 1e-2;
+    };
+    double radius = 0, below = 0;
+    for (auto& s : shapes)
+        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+            BRepAdaptor_Surface surf(TopoDS::Face(ex.Current()));
+            if (coaxial(surf)) radius = std::max(radius, surf.Cylinder().Radius());
+        }
+    json contours = json::array();
+    if (radius <= 0) return json{{"radius", 0.0}, {"contours", contours}, {"depth", 0.0}};
+    for (auto& s : shapes)
+        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+            const TopoDS_Face f = TopoDS::Face(ex.Current());
+            BRepAdaptor_Surface surf(f);
+            if (!coaxial(surf)) continue;
+            const double r = surf.Cylinder().Radius();
+            if (r < radius - 1e-3) {
+                // a pocket floor faces outward; a bore's wall faces the axis
+                gp_Pnt p; gp_Dir n;
+                double u0, u1, v0, v1;
+                BRepTools::UVBounds(f, u0, u1, v0, v1);
+                if (outward_normal(f, surf, 0.5 * (u0 + u1), 0.5 * (v0 + v1), p, n) &&
+                    n.Y() * p.Y() + n.Z() * p.Z() > 0)
+                    below = std::max(below, r);
+                continue;
+            }
+            const TopoDS_Wire outer = BRepTools::OuterWire(f);
+            for (TopExp_Explorer we(f, TopAbs_WIRE); we.More(); we.Next()) {
+                const TopoDS_Wire w = TopoDS::Wire(we.Current());
+                if (w.IsSame(outer)) continue;
+                json loop = json::array();
+                double last = 0;
+                bool first = true;
+                for (BRepTools_WireExplorer e(w, f); e.More(); e.Next()) {
+                    auto pts = edge_points(e.Current(), defl);
+                    if (e.Orientation() == TopAbs_REVERSED) std::reverse(pts.begin(), pts.end());
+                    for (size_t i = first ? 0 : 1; i < pts.size(); ++i) {
+                        double a = std::atan2(pts[i][1], pts[i][2]);
+                        if (!first) while (a - last > M_PI) a -= 2 * M_PI;
+                        if (!first) while (a - last < -M_PI) a += 2 * M_PI;
+                        last = a;
+                        first = false;
+                        loop.push_back(json::array({pts[i][0], a * radius}));
+                    }
+                }
+                if (loop.size() > 3) loop.erase(loop.size() - 1);   // the closing point repeats
+                if (loop.size() >= 3) contours.push_back(loop);
+            }
+        }
+    return json{{"radius", radius}, {"contours", contours},
+                {"depth", below > 0 ? radius - below : 1.0}};
+}
+
 // +X turning silhouette from a Y=0 section (radius vs axial Z)
 // The part's XZ section (x >= 0 half), chained into its outside profile from the free end
 // to the chuck-side corner, plus the bore when there is one. Points are [z, radius].
@@ -575,6 +720,10 @@ json cam_extract(const json& params) {
         } else if (kind == "holes") {
             json h = holes_json(L.shapes, zmax);
             out["points"] = h["points"]; out["holes"] = h["holes"];
+        } else if (kind == "walls") {
+            out["rails"] = walls_json(L.shapes, defl);
+        } else if (kind == "wrap") {
+            out.update(wrap_json(L.shapes, defl));
         } else if (kind == "profile") {
             json bore;
             out["profile"] = profile_json(L.shapes, defl, &bore);

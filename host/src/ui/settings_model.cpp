@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 
 namespace ui {
 namespace form {
@@ -144,8 +145,10 @@ void walk(const json& value, const std::string& path, const std::vector<Setting>
         for (const std::string& pattern : covered)
             if (pathMatches(pattern, path)) return;
         for (const Setting& s : settings)
-            // A choice between blocks shows which block it is, not what is inside.
+            // A choice between blocks shows which block it is and a list how many entries it has,
+            // not what is inside.
             if (s.kind == Kind::Choice ? s.path == path && (!value.is_object() || value.empty())
+                : s.kind == Kind::List ? s.path == path && (!value.is_structured() || value.empty())
                                        : pathMatches(s.path, path)) return;
     }
     const bool rows = numberRows(value), list = allNumbers(value);
@@ -208,21 +211,6 @@ bool inRange(const Setting& s, double v, std::string& error) {
     return true;
 }
 
-bool parseList(const std::string& typed, json& out) {
-    out = json::array();
-    const char* p = typed.c_str();
-    for (;;) {
-        while (*p == ' ' || *p == '\t' || *p == ',' || *p == ';') ++p;
-        if (!*p) return true;
-        char* end = nullptr;
-        const double v = std::strtod(p, &end);
-        if (end == p || !std::isfinite(v)) return false;
-        if (*end && *end != ' ' && *end != '\t' && *end != ',' && *end != ';') return false;
-        out.push_back(v);
-        p = end;
-    }
-}
-
 // A whole number stays a whole number in the record, as solvers check the type.
 json likeStored(const json& stored, double v) {
     if (stored.is_number_integer() && v == std::floor(v) && std::fabs(v) < 9.0e15)
@@ -260,6 +248,13 @@ Setting numberList(std::string path, std::string label, std::string unit) {
 Setting table(std::string path, std::string label, std::vector<std::string> columns) {
     Setting s = make(Kind::Table, std::move(path), std::move(label));
     s.columns = std::move(columns);
+    return s;
+}
+
+Setting list(std::string path, std::string label, std::string entryName, json newEntry) {
+    Setting s = make(Kind::List, std::move(path), std::move(label));
+    s.entryName = std::move(entryName);
+    s.newEntry = std::move(newEntry);
     return s;
 }
 
@@ -347,6 +342,51 @@ std::string readableText(const json& record) {
     }
     for (auto it = record.begin(); it != record.end(); ++it)
         readable(it.value(), labelFromKey(it.key()), unitFromKey(it.key()), 0, out);
+    return out;
+}
+
+std::string inlineText(const json& value) {
+    if (value.is_null()) return {};
+    if (value.is_string()) return value.get<std::string>();
+    return value.is_structured() ? valueText(value) : value.dump();
+}
+
+namespace {
+
+// The start of a record with what it left open closed again.
+std::string closed(const std::string& cut) {
+    std::string out = cut, open;
+    bool inText = false;
+    for (std::size_t i = 0; i < cut.size(); ++i) {
+        const char c = cut[i];
+        if (inText && c == '\\') ++i;
+        else if (c == '"') inText = !inText;
+        else if (inText) continue;
+        else if (c == '{' || c == '[') open += c == '{' ? '}' : ']';
+        else if ((c == '}' || c == ']') && !open.empty()) open.pop_back();
+    }
+    if (inText) out += '"';
+    return out.append(open.rbegin(), open.rend());
+}
+
+}  // namespace
+
+std::string readableJson(const std::string& text) {
+    const std::size_t start = text.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos || (text[start] != '{' && text[start] != '[')) return text;
+    json record = json::parse(text, nullptr, false);
+    const bool whole = !record.is_discarded();
+    std::string cut = text;
+    for (int tries = 0; record.is_discarded() && tries < 32; ++tries) {
+        record = json::parse(closed(cut), nullptr, false);
+        const std::size_t comma = cut.rfind(',');
+        if (comma == std::string::npos) break;
+        cut.resize(comma);
+    }
+    if (record.is_discarded()) return text;
+    std::string out = readableText(record);
+    if (!whole) out += "\xe2\x80\xa6";
+    else if (!out.empty()) out.pop_back();
     return out;
 }
 
@@ -458,31 +498,22 @@ bool checkValue(const Setting& s, const json& record, json& value, std::string& 
             return false;
         }
         return true;
-    case Kind::NumberList: {
-        if (value.is_string()) {
-            json list;
-            if (!parseList(value.get_ref<const std::string&>(), list)) {
-                error = "Enter numbers separated by commas, for example 0, 0.1, 0.2.";
-                return false;
-            }
-            if (list.empty()) {
-                if (!s.optional) { error = "Enter at least one number."; return false; }
-                value = json();
-                return true;
-            }
-            for (std::size_t i = 0; i < list.size(); ++i)
-                list[i] = likeStored(stored.is_array() && !stored.empty()
-                                         ? stored[std::min(i, stored.size() - 1)] : json(),
-                                     list[i].get<double>());
-            value = std::move(list);
+    case Kind::NumberList:
+        if (!value.is_array()) { error = "This list could not be read."; return false; }
+        if (value.empty()) {
+            if (!s.optional) { error = "Keep at least one number."; return false; }
+            value = json();
+            return true;
         }
-        if (!value.is_array()) { error = "Enter numbers separated by commas."; return false; }
-        for (const json& v : value) {
-            if (!finite(v)) { error = "Enter numbers separated by commas."; return false; }
-            if (!inRange(s, v.get<double>(), error)) return false;
+        for (std::size_t i = 0; i < value.size(); ++i) {
+            if (!finite(value[i])) { error = "Enter a number in every row."; return false; }
+            const double v = value[i].get<double>();
+            if (!inRange(s, v, error)) return false;
+            if (!value[i].is_number_integer())
+                value[i] = likeStored(stored.is_array() && !stored.empty()
+                                          ? stored[std::min(i, stored.size() - 1)] : json(), v);
         }
         return true;
-    }
     case Kind::Table:
         if (!value.is_array()) { error = "Enter one row per point."; return false; }
         if (value.empty()) {
@@ -507,6 +538,10 @@ bool checkValue(const Setting& s, const json& record, json& value, std::string& 
                 if (!inRange(s, v.get<double>(), error)) return false;
             }
         }
+        return true;
+    case Kind::List:
+        if (!value.is_array()) { error = "This list could not be read."; return false; }
+        if (value.empty() && s.optional) value = json();
         return true;
     case Kind::Readout:
         error = "This value cannot be edited here.";
@@ -581,6 +616,9 @@ bool commit(Drafts& drafts, const json& record, const Setting& setting, json val
         }
         if (save(withValue(record, setting, value), error)) {
             drafts.byPath.erase(setting.path);
+            if (setting.kind == Kind::List)  // entries may have moved, so their drafts no longer fit
+                for (auto it = drafts.byPath.begin(); it != drafts.byPath.end();)
+                    it = pathMatches(setting.path, it->first) ? drafts.byPath.erase(it) : std::next(it);
             return true;
         }
         error = error.empty() ? "This value could not be saved." : plainMessage(error, settings);

@@ -1,7 +1,7 @@
 // core/piping/pipe_tables.h — GENERATED from the MIT-licensed `fluids` package
 // (fluids.piping.schedule_lookup, v1.3.1): ASME B36.10M/B36.19M pipe dimensional
 // data (dimensions are facts; no ASME text). Only the schedules the aicad.piping/1
-// schema enumerates are vendored (STD/XS are aliased to 40/80 by the catalog).
+// schema enumerates are vendored.
 // Arrays are in mm, ascending NPS, exactly as fluids' NPS_lookup consumes them.
 // Regenerate from fluids' schedule tables (do not hand-edit).
 #pragma once
@@ -386,6 +386,72 @@ static const double SCH_XXs_T[14] = {
   25.4, 25.4
 };
 
+static const double SCH_STD_NPS[36] = {
+  0.125, 0.25, 0.375, 0.5, 0.75, 1.0,
+  1.25, 1.5, 2.0, 2.5, 3.0, 3.5,
+  4.0, 5.0, 6.0, 8.0, 10.0, 12.0,
+  14.0, 16.0, 18.0, 20.0, 22.0, 24.0,
+  26.0, 28.0, 30.0, 32.0, 34.0, 36.0,
+  38.0, 40.0, 42.0, 44.0, 46.0, 48.0
+};
+static const double SCH_STD_DI[36] = {
+  6.84, 9.22, 12.48, 15.76, 20.96, 26.64,
+  35.08, 40.94, 52.48, 62.68, 77.92, 90.12,
+  102.26, 128.2, 154.08, 202.74, 254.46, 304.74,
+  336.54, 387.34, 437.94, 488.94, 539.94, 590.94,
+  640.94, 691.94, 742.94, 793.94, 844.94, 894.94,
+  945.94, 996.94, 1047.94, 1098.94, 1148.94, 1199.94
+};
+static const double SCH_STD_DO[36] = {
+  10.3, 13.7, 17.1, 21.3, 26.7, 33.4,
+  42.2, 48.3, 60.3, 73.0, 88.9, 101.6,
+  114.3, 141.3, 168.3, 219.1, 273.0, 323.8,
+  355.6, 406.4, 457.0, 508.0, 559.0, 610.0,
+  660.0, 711.0, 762.0, 813.0, 864.0, 914.0,
+  965.0, 1016.0, 1067.0, 1118.0, 1168.0, 1219.0
+};
+static const double SCH_STD_T[36] = {
+  1.73, 2.24, 2.31, 2.77, 2.87, 3.38,
+  3.56, 3.68, 3.91, 5.16, 5.49, 5.74,
+  6.02, 6.55, 7.11, 8.18, 9.27, 9.53,
+  9.53, 9.53, 9.53, 9.53, 9.53, 9.53,
+  9.53, 9.53, 9.53, 9.53, 9.53, 9.53,
+  9.53, 9.53, 9.53, 9.53, 9.53, 9.53
+};
+
+static const double SCH_XS_NPS[36] = {
+  0.125, 0.25, 0.375, 0.5, 0.75, 1.0,
+  1.25, 1.5, 2.0, 2.5, 3.0, 3.5,
+  4.0, 5.0, 6.0, 8.0, 10.0, 12.0,
+  14.0, 16.0, 18.0, 20.0, 22.0, 24.0,
+  26.0, 28.0, 30.0, 32.0, 34.0, 36.0,
+  38.0, 40.0, 42.0, 44.0, 46.0, 48.0
+};
+static const double SCH_XS_DI[36] = {
+  5.48, 7.66, 10.7, 13.84, 18.88, 24.3,
+  32.5, 38.14, 49.22, 58.98, 73.66, 85.44,
+  97.18, 122.24, 146.36, 193.7, 247.6, 298.4,
+  330.2, 381.0, 431.6, 482.6, 533.6, 584.6,
+  634.6, 685.6, 736.6, 787.6, 838.6, 888.6,
+  939.6, 990.6, 1041.6, 1092.6, 1142.6, 1193.6
+};
+static const double SCH_XS_DO[36] = {
+  10.3, 13.7, 17.1, 21.3, 26.7, 33.4,
+  42.2, 48.3, 60.3, 73.0, 88.9, 101.6,
+  114.3, 141.3, 168.3, 219.1, 273.0, 323.8,
+  355.6, 406.4, 457.0, 508.0, 559.0, 610.0,
+  660.0, 711.0, 762.0, 813.0, 864.0, 914.0,
+  965.0, 1016.0, 1067.0, 1118.0, 1168.0, 1219.0
+};
+static const double SCH_XS_T[36] = {
+  2.41, 3.02, 3.2, 3.73, 3.91, 4.55,
+  4.85, 5.08, 5.54, 7.01, 7.62, 8.08,
+  8.56, 9.53, 10.97, 12.7, 12.7, 12.7,
+  12.7, 12.7, 12.7, 12.7, 12.7, 12.7,
+  12.7, 12.7, 12.7, 12.7, 12.7, 12.7,
+  12.7, 12.7, 12.7, 12.7, 12.7, 12.7
+};
+
 static const ScheduleTable SCHEDULES[] = {
   {"5", 22, SCH_5_NPS, SCH_5_DI, SCH_5_DO, SCH_5_T},
   {"5S", 22, SCH_5s_NPS, SCH_5s_DI, SCH_5s_DO, SCH_5s_T},
@@ -402,6 +468,8 @@ static const ScheduleTable SCHEDULES[] = {
   {"120", 12, SCH_120_NPS, SCH_120_DI, SCH_120_DO, SCH_120_T},
   {"140", 9, SCH_140_NPS, SCH_140_DI, SCH_140_DO, SCH_140_T},
   {"160", 20, SCH_160_NPS, SCH_160_DI, SCH_160_DO, SCH_160_T},
+  {"STD", 36, SCH_STD_NPS, SCH_STD_DI, SCH_STD_DO, SCH_STD_T},
+  {"XS", 36, SCH_XS_NPS, SCH_XS_DI, SCH_XS_DO, SCH_XS_T},
   {"XXS", 14, SCH_XXs_NPS, SCH_XXs_DI, SCH_XXs_DO, SCH_XXs_T},
 };
 static const int N_SCHEDULES = sizeof(SCHEDULES)/sizeof(SCHEDULES[0]);

@@ -445,6 +445,14 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
                     double x = flo.x + i * res_mm, y = flo.y + j * res_mm;
                     double zt;
                     if (!swept_disc_z(x, y, a, b, r, zt)) continue;
+                    if (shaped) {
+                        // Only rapids get here with a shaped end. Its height over this cell where
+                        // the move passes closest: a ball lifting out of its own groove is clear.
+                        const double vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy;
+                        const double t = l2 < 1e-12 ? 0
+                            : std::clamp(((x - a.x) * vx + (y - a.y) * vy) / l2, 0.0, 1.0);
+                        zt = std::min(a.z, b.z) + profile(std::hypot(x - a.x - vx * t, y - a.y - vy * t));
+                    }
                     if (cutting) {
                         if (zt < field.raw(i, j)) {
                             field.set_raw(i, j, zt);

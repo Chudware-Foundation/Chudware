@@ -51,10 +51,16 @@ bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, 
     // once the cell is left.
     static ImGuiID activeCell = 0;
     static double activeValue = 0.0;
+    const bool list = s.kind == Kind::NumberList;  // one number in each row
     json rows = value.is_array() ? value : json::array();
+    if (list)
+        for (json& v : rows) v = json::array({v});
+    // The columns of a list: its unit, or none.
+    const std::size_t cells = list ? 1 : s.columns.size();
     bool changed = false;
     std::string columns;
     for (const std::string& c : s.columns) columns += (columns.empty() ? "" : " | ") + c;
+    if (list) columns = s.unit.empty() ? std::to_string(rows.size()) : std::string(kit::unitText(s.unit.c_str()));
     kit::FieldOpts head = base;
     head.unit = nullptr;
     kit::fieldReadout("head", s.label.c_str(), rows.empty() ? "None" : columns.c_str(), head);
@@ -70,12 +76,33 @@ bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, 
         for (std::size_t c = 0; c < n; ++c) {
             ImGui::PushID(static_cast<int>(c));
             const ImGuiID gid = ImGui::GetID("##cell");
-            double v = rows[r][c].is_number() ? rows[r][c].get<double>() : 0.0;
             ImGui::SetNextItemWidth(cell);
+            if (!s.choices.empty()) {
+                const auto now = std::find_if(s.choices.begin(), s.choices.end(),
+                                              [&](const Choice& x) { return x.value == rows[r][c]; });
+                const std::string shown = now == s.choices.end() ? valueText(rows[r][c]) : now->label;
+                if (ImGui::BeginCombo("##cell", shown.c_str())) {
+                    for (const Choice& x : s.choices)
+                        if (ImGui::Selectable(x.label.c_str(), x.value == rows[r][c]) &&
+                            x.value != rows[r][c]) {
+                            rows[r][c] = x.value;
+                            changed = true;
+                        }
+                    ImGui::EndCombo();
+                } else if (c < s.columns.size()) {
+                    kit::itemTooltip(s.columns[c].c_str());
+                }
+                ImGui::PopID();
+                ImGui::SameLine(0.0f, gap);
+                continue;
+            }
+            double v = rows[r][c].is_number() ? rows[r][c].get<double>() : 0.0;
             if (ImGui::InputDouble("##cell", &v, 0.0, 0.0, "%.6g")) {
                 activeCell = gid;
                 activeValue = v;
             }
+            ui::audit::nameItem(gid, (s.path + "/" + std::to_string(r) +
+                                      (list ? "" : "/" + std::to_string(c))).c_str());
             if (c < s.columns.size()) kit::itemTooltip(s.columns[c].c_str());
             if (ImGui::IsItemDeactivatedAfterEdit() && activeCell == gid) {
                 rows[r][c] = activeValue;
@@ -85,25 +112,63 @@ bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, 
             ImGui::PopID();
             ImGui::SameLine(0.0f, gap);
         }
-        if (kit::iconButton("remove", "delete", "Remove this row", true, kit::Tone::Neutral, button)) {
+        if (kit::iconButton("remove", "delete", "Remove this row", s.optional || rows.size() > 1, kit::Tone::Neutral, button)) {
             rows.erase(r);
             changed = true;
         }
         kit::fieldEnd();
         ImGui::PopID();
     }
-    if (kit::secondaryButton("Add row###add")) {
+    const bool add = kit::secondaryButton(list ? "Add number###add" : "Add row###add");
+    ui::audit::nameItem(ImGui::GetItemID(), (s.path + "/add").c_str());
+    if (add) {
         json row = json::array();
-        for (std::size_t c = 0; c < s.columns.size(); ++c) {
+        for (std::size_t c = 0; c < cells; ++c) {
+            if (!s.choices.empty()) {  // two different entries to start with
+                row.push_back(s.choices[std::min(c, s.choices.size() - 1)].value);
+                continue;
+            }
             const json last = rows.empty() || !rows.back().is_array() || rows.back().size() <= c
                                   ? json(1.0) : rows.back()[c];
-            // Most tables run upwards in their first column, so the next row starts past the last.
-            row.push_back(c == 0 && !rows.empty() && !s.wholeNumbers
-                              ? json(last.get<double>() + std::max(1.0, last.get<double>()))
-                              : last);
+            // Most tables run upwards in their first column, so the next row goes one step past the
+            // last: the step between the last two rows, when there is one.
+            if (c != 0 || rows.empty() || s.wholeNumbers) {
+                row.push_back(last);
+                continue;
+            }
+            const double end = last.get<double>();
+            const json before = rows.size() > 1 && rows[rows.size() - 2].is_array() ? rows[rows.size() - 2][c] : json();
+            const double step = before.is_number() ? end - before.get<double>() : 0.0;
+            row.push_back(end + (step > 0.0 ? step : std::max(1.0, end)));
         }
         rows.push_back(std::move(row));
         changed = true;
+    }
+    if (changed && list) {
+        out = json::array();
+        for (json& row : rows) out.push_back(std::move(row[0]));
+    } else if (changed) {
+        out = std::move(rows);
+    }
+    return changed;
+}
+
+// How many entries a list has, with buttons that add one and remove each.
+bool drawList(const Setting& s, const json& value, const kit::FieldOpts& base, json& out) {
+    json rows = value.is_array() ? value : json::array();
+    kit::fieldReadout("count", s.label.c_str(),
+                      rows.empty() ? "None" : std::to_string(rows.size()).c_str(), base);
+    bool changed = false;
+    if (kit::secondaryButton(("Add " + s.entryName + "###add").c_str())) {
+        rows.push_back(s.newEntry);
+        changed = true;
+    }
+    for (std::size_t i = 0; i < rows.size() && !changed; ++i) {
+        const std::string number = std::to_string(i + 1);
+        if (kit::secondaryButton(("Remove " + s.entryName + " " + number + "###remove_" + number).c_str())) {
+            rows.erase(i);
+            changed = true;
+        }
     }
     if (changed) out = std::move(rows);
     return changed;
@@ -120,7 +185,8 @@ bool drawSetting(const Setting& s, const json& value, const std::string& problem
     std::string help = s.help;
     if (s.kind == Kind::Vector && s.fallback.is_array())
         help += " The default is " + valueText(s.fallback) + ".";
-    if (s.optional && s.kind != Kind::Toggle && s.kind != Kind::Choice && s.kind != Kind::Table)
+    if (s.optional && s.kind != Kind::Toggle && s.kind != Kind::Choice && s.kind != Kind::Table &&
+        s.kind != Kind::List && s.kind != Kind::NumberList)
         help += std::string(help.empty() ? "" : " ") + "Clear it to go back to the default.";
 
     bool present = !value.is_null();
@@ -161,7 +227,7 @@ bool drawSetting(const Setting& s, const json& value, const std::string& problem
     case Kind::Choice: {
         std::vector<const char*> labels, tips;
         for (const Choice& c : s.choices) {
-            labels.push_back(c.label);
+            labels.push_back(c.label.c_str());
             tips.push_back(c.help);
         }
         int sel = selectedChoice(s, value);
@@ -192,18 +258,14 @@ bool drawSetting(const Setting& s, const json& value, const std::string& problem
         out = present || !s.optional ? json{v[0], v[1], v[2]} : json();
         return true;
     }
-    case Kind::NumberList: {
-        // A refused entry comes back as the text that was typed.
-        std::string t = value.is_string() ? value.get<std::string>()
-                        : value.is_null() ? std::string() : valueText(value);
-        const bool entered = kit::fieldText("v", label, &t, o);
-        nameInput("##t", s.path);
-        if (!entered) return false;
-        out = t;
-        return true;
-    }
+    case Kind::NumberList:
     case Kind::Table: {
         const bool edited = drawTable(s, value, o, out);
+        if (!problem.empty()) kit::inlineStatus(problem.c_str(), kit::Tone::Err);
+        return edited;
+    }
+    case Kind::List: {
+        const bool edited = drawList(s, value, o, out);
         if (!problem.empty()) kit::inlineStatus(problem.c_str(), kit::Tone::Err);
         return edited;
     }
@@ -339,6 +401,7 @@ bool drawNamedValues(const char* id, json& values, Drafts& drafts, std::string& 
     if (toggles) {
         ImGui::SameLine();
         add("Add yes or no", true);
+        add("Add list of numbers", json::array({0}));
     }
     for (auto it = stored.begin(); it != stored.end(); ++it)
         if (kit::secondaryButton(("Remove " + it.key() + "###remove_" + it.key()).c_str())) {
@@ -349,6 +412,15 @@ bool drawNamedValues(const char* id, json& values, Drafts& drafts, std::string& 
     ImGui::PopID();
     if (next == stored) return false;
     values = std::move(next);
+    return true;
+}
+
+bool drawNumbers(const char* label, json& list) {
+    const Setting s = numberList("", label).required();
+    json out;
+    std::string error;
+    if (!drawSetting(s, list, "", out, FormOptions()) || !checkValue(s, list, out, error)) return false;
+    list = std::move(out);
     return true;
 }
 

@@ -1082,11 +1082,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
                                  definition["mesh_order"] != before["mesh_order"];
     const bool aliasEdited = !before.contains("order") || definition["order"] != before["order"];
     if (canonicalEdited == aliasEdited) {
-      error = "/mesh_order and /order conflict; give both the same element order. Current: mesh_order=" +
-              (before.contains("mesh_order") ? before["mesh_order"].dump() : "unset") +
-              ", order=" + (before.contains("order") ? before["order"].dump() : "unset") +
-              "; draft: mesh_order=" + definition["mesh_order"].dump() +
-              ", order=" + definition["order"].dump() + ".";
+      error = "The element order was given twice with different values. Choose it once.";
       return false;
     }
     if (canonicalEdited) definition["order"] = definition["mesh_order"];
@@ -1548,6 +1544,8 @@ void SimManager::persist(AppState &st, const std::string &docId, Study &s) {
     const auto edit = unsavedStudyEdits_.find({docId, studyId});
     if (edit != unsavedStudyEdits_.end() && edit->second == generation)
       unsavedStudyEdits_.erase(edit);
+    if (pendingStudyEdits_.empty())
+      catchUpStudyRevision(st, docId, r.result.value("revision", 0));
   }, docId + "|" + studyId,
      type == StudyType::Motion || type == StudyType::Topology ? 120000 : 15000, 150);
 }
@@ -1670,6 +1668,7 @@ void SimManager::requestNewStudy(AppState &st, StudyType t) {
       return;
     }
     st.markHumanEdit(docId, res.value("revision", 0));
+    catchUpStudyRevision(st, docId, res.value("revision", 0));
     const auto id = res.find("study_id");
     const auto records = res.find("studies");
     if (id == res.end() || !id->is_string() || id->get_ref<const std::string &>().empty() ||
@@ -2388,6 +2387,7 @@ void SimManager::probeCaps(AppState &st) {
         } else {
           caps_.clear();
           capsStatus_ = -1;
+          capsRetryT_ = ImGui::GetTime() + 15.0;
         }
       },
       8000);
@@ -2424,9 +2424,9 @@ void SimManager::probeFwStatus(AppState &st) {
                               "error",
                               r.result.value(
                                   "message",
-                                  r.err.empty() ? "fw_status unavailable"
+                                  r.err.empty() ? "The firmware tools did not answer."
                                                 : r.err))
-                        : (r.err.empty() ? "fw_status unavailable" : r.err);
+                        : (r.err.empty() ? "The firmware tools did not answer." : r.err);
           return;
         }
         fwStatus_ = 1;
@@ -2437,7 +2437,7 @@ void SimManager::probeFwStatus(AppState &st) {
         }
         if (!fwCanEmulate_)
           fwHint_ = chudware::platform::toolNotReady("The firmware emulator",
-                    "Emulation unavailable: install Renode (preferred) or qemu-system-arm.");
+                    "Renode or QEMU is needed to run firmware here.");
       },
       8000);
   // Project list for the emulation panel + picker disclosure

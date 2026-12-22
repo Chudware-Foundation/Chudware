@@ -17,6 +17,11 @@ struct CommandContext;
 
 // Adopt an existing CAM job doc (for example one built by cam_program).
 void camLoadJob(AppState& st, const std::string& docId);
+// Open a .cam+ job file.
+void camOpenJob(AppState& st, std::string path);
+// Undo / redo the last job edit.
+void camUndoRedo(AppState& st, bool redo);
+bool camOwnsUndo(const AppState& st);   // Manufacture is open and has a job
 // Route Manufacture ribbon commands against the integrated workspace selection.
 void camHandleCommand(AppState& st, const std::string& cmd);
 // Copy job, setup, busy and source facts without invoking the engine.
@@ -25,7 +30,7 @@ void camPopulateCommandContext(const AppState& st, CommandContext& context);
 // Integrated left-rail bodies. They draw inside their caller's surface (no Begin/End).
 void drawCamTreeBody(AppState& st);
 void drawCamOutputBody(AppState& st);
-// Global Manufacture modal: incomplete posts remain unexported until explicitly approved.
+// Manufacture dialogs, and the modal that holds back incomplete posts until explicitly approved.
 void camDrawPostConfirm(AppState& st);
 
 // Active classified toolpath geometry for the native viewport overlay.
@@ -68,7 +73,8 @@ ViewportHudRect viewportHudRect();
 void camDebugSetPlayhead(float frac);
 // Shot-only: select the Job Setup row with library machine `id` (and toolhead) in the picker.
 void camDebugShowMachine(const std::string& id, const std::string& head);
-// Shot-only: open the cutter editor on the first tool ("tool") or the stock editor ("stock").
+// Shot-only: open the editor of the first tool ("tool"), the stock ("stock"), the first
+// operation ("operation") or the setup ("setup").
 void camDebugShowEditor(const std::string& which);
 // Cached stock-box overlay geometry for the selected setup.
 bool camStockBoxVisible();

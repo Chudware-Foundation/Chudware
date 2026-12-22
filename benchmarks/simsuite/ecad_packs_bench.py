@@ -2,14 +2,11 @@
 
 Reuses the reference MCU board fixture from services/mcp/test_ecad_packs.py (connector ->
 regulator -> MCU on a +5V trace, GND zone, CLK trace, CLK_P/N pair) and times every pack
-against it. Regression-only (ref=None) except:
+against it. Impedance is checked in services/ecad/test_impedance.py: this board has no reference
+plane, so its nets have none. Regression-only (ref=None) except:
 
   * pdn_ir_drop            ref = Pouillet's law hand calc, R = rho*L/(w*t) per segment,
                            drop(U2) = 2A*R(10mm) + 1A*R(20mm) (superposed segment currents)
-  * impedance_microstrip   ref = IPC-2141A surface microstrip
-                           Z0 = 87/sqrt(er+1.41) * ln(5.98*h/(0.8*w + t))
-  * diff_impedance         ref = IPC/National edge-coupled de-rating
-                           Z_diff = 2*Z0_se*(1 - 0.48*exp(-0.96*s/h))
   * stackup_solve          ref = the 50-ohm target read back through ecad_check_impedance
   * power_budget           ref = battery life_h = capacity_ah / i_avg_a (charge bookkeeping)
 
@@ -20,7 +17,6 @@ trace-heating thermal variant.
 from __future__ import annotations
 
 import json
-import math
 import sys
 import time
 from pathlib import Path
@@ -99,7 +95,6 @@ def run(quick: bool = False) -> list[dict]:
     # rel_err acceptance per analytic case (rasterised PDN gets a wide band; the
     # closed-form checks share the exact formula so they must be tight).
     _REL_TOL = {"pdn_ir_drop": 0.25, "pdn_ir_drop_fine": 0.25,
-                "impedance_microstrip": 1e-3, "diff_impedance": 1e-3,
                 "stackup_solve": 0.02, "power_budget": 1e-6}
 
     # ---- PDN: IR drop at U2 vs Pouillet's law hand calc ------------------------
@@ -125,38 +120,6 @@ def run(quick: bool = False) -> list[dict]:
                                     if d["ref"] == "U2"),
               ref=drop_u2_ref, ok_pred=lambda r: r.get("ok"),
               detail="V drop at U2, 0.1 mm grid")
-
-    # ---- single-ended impedance vs IPC-2141A ----------------------------------
-    def _z0_ref(r):
-        # IPC-2141A surface microstrip: Z0 = 87/sqrt(er+1.41)*ln(5.98h/(0.8w+t))
-        return 87.0 / math.sqrt(r["er"] + 1.41) * math.log(
-            5.98 * r["h"] / (0.8 * r["width"] + r["t"]))
-
-    t = time.perf_counter()
-    try:
-        rz = _call(tools, "ecad_check_impedance", net_or_ref="CLK", target=50.0,
-                   doc_id=board)
-        dt = time.perf_counter() - t
-        cases.append(_case("impedance_microstrip", solve_s=dt, metric=rz.get("z0"),
-                           ref=(_z0_ref(rz) if rz.get("ok") else None),
-                           status=("ok" if rz.get("ok") else "fail"),
-                           detail="ohm, CLK 0.3 mm on 1.53 mm core"))
-    except Exception as e:  # noqa: BLE001
-        cases.append(_fail("impedance_microstrip", e, time.perf_counter() - t))
-
-    # ---- differential impedance vs the coupling de-rating ----------------------
-    t = time.perf_counter()
-    try:
-        rd = _call(tools, "ecad_check_diff_impedance", net_p="CLK_P", net_n="CLK_N",
-                   target=100.0, doc_id=board)
-        dt = time.perf_counter() - t
-        zd_ref = (2.0 * rd["z0_se"] * (1.0 - 0.48 * math.exp(
-            -0.96 * rd["gap_mm"] / rd["h"])) if rd.get("ok") else None)
-        cases.append(_case("diff_impedance", solve_s=dt, metric=rd.get("z_diff"),
-                           ref=zd_ref, status=("ok" if rd.get("ok") else "fail"),
-                           detail="ohm, 0.25 mm pair / 0.2 mm gap"))
-    except Exception as e:  # noqa: BLE001
-        cases.append(_fail("diff_impedance", e, time.perf_counter() - t))
 
     # ---- SI rule pack ----------------------------------------------------------
     _call(tools, "ecad_set_net_class", name="clk_grp",

@@ -23,6 +23,7 @@
 #include "metrics.h"
 #include "widgets/kit.h"
 #include "property_manager.h"   // pmFindForm / PMFieldKind / pmFormatDim / pmParseDim
+#include "settings_model.h"
 
 namespace ui {
 
@@ -524,7 +525,7 @@ void DesignTablePanel::draw(AppState& st) {
                                     : overrideNumber(*e, n)
                                           ? (c.angle ? (std::to_string((int)n) + "\xc2\xb0")
                                                      : pmFormatDim(n, st.ips()))
-                                          : e->dump();
+                                          : ui::form::inlineText(*e);
                                 std::snprintf(buf, sizeof(buf), "%s", disp.c_str());
                             }
                         }

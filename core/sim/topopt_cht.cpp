@@ -113,12 +113,31 @@ require_cht(const std::shared_ptr<const Problem> &p) {
   return p;
 }
 
-class ChtPhysics final : public Physics {
+class ChtPhysics final : public Physics, public FieldSource {
 public:
   explicit ChtPhysics(std::shared_ptr<const Problem> problem);
   ~ChtPhysics() override;
 
   PhysicsKind kind() const override { return PhysicsKind::Cht; }
+  const FieldSource *field_source() const override { return this; }
+  const Problem &source_problem() const override { return *problem_; }
+  bool has_temperature() const override { return true; }
+  bool has_pressure() const override { return true; }
+  void source_temperature_k(Eigen::VectorXd &out) const override {
+    out = theta_.array() + reference_k_;
+  }
+  void source_pressure_pa(Eigen::VectorXd &out) const override {
+    flow_.pressure(out);
+  }
+  void add_source_gradient(const Eigen::VectorXd &dj_dtemperature,
+                           const Eigen::VectorXd &dj_dpressure,
+                           Eigen::VectorXd &grad,
+                           const std::atomic<bool> *cancel) const override {
+    const Eigen::VectorXd none = Eigen::VectorXd::Zero(N_);
+    response_gradient(dj_dtemperature.size() ? dj_dtemperature : none, 1.0,
+                      grad, cancel,
+                      dj_dpressure.size() ? &dj_dpressure : nullptr);
+  }
   std::string formulation() const override;
   Evaluation evaluate(const Eigen::VectorXd &density, bool derivatives,
                       const std::atomic<bool> *cancel) override;
@@ -143,7 +162,8 @@ private:
                              const std::atomic<bool> *cancel) const;
   void response_gradient(const Eigen::VectorXd &j_theta, double weight,
                          Eigen::VectorXd &grad,
-                         const std::atomic<bool> *cancel) const;
+                         const std::atomic<bool> *cancel,
+                         const Eigen::VectorXd *j_pressure = nullptr) const;
   double ks_beta(double limit_k) const;
   Constraint max_temperature_constraint(double limit_k, bool derivatives,
                                         const std::atomic<bool> *cancel) const;
@@ -404,16 +424,19 @@ void ChtPhysics::solve_thermal_adjoint(const Eigen::VectorXd &rhs,
     mu[reduction_.free_to_full[i]] = adj_free_[i];
 }
 
-// grad += weight * dJ/drho for J(theta) with dJ/dtheta = j_theta (no explicit
-// density or flow-state dependence of J).
+// grad += weight * dJ/drho for J(theta) with dJ/dtheta = j_theta, or for
+// J(theta, p) with dJ/dp = *j_pressure (no explicit density dependence of J).
 void ChtPhysics::response_gradient(const Eigen::VectorXd &j_theta,
                                    double weight, Eigen::VectorXd &grad,
-                                   const std::atomic<bool> *cancel) const {
+                                   const std::atomic<bool> *cancel,
+                                   const Eigen::VectorXd *j_pressure) const {
   solve_thermal_adjoint(j_theta, mu_full_, cancel);
   const int E = mesh_.element_count();
   const Eigen::VectorXd &rho = flow_.density();
   const int p0 = flow_.pressure_offset();
   flow_rhs_.setZero(4 * N_);
+  if (j_pressure)
+    flow_rhs_.segment(p0, N_) = weight * *j_pressure;
   FlowElementVelocity v;
   Eigen::Vector4d mu, th;
   for (int e = 0; e < E; ++e) {

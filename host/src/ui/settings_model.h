@@ -30,12 +30,13 @@ enum class Kind {
     Vector,      // three numbers, X / Y / Z
     NumberList,  // any count of numbers, typed as "0, 0.1, 0.2"
     Table,       // rows of numbers with named columns; rows can be added and removed
+    List,        // entries added and removed here; each one's values are settings of their own
     Readout,     // shown, not editable (an empty list, nothing stored)
 };
 
 struct Choice {
     json value;             // stored value; null = leave unset
-    const char* label = "";
+    std::string label;
     const char* help = nullptr;
     // For a choice between whole blocks: selected when the stored object has this key.
     const char* key = nullptr;
@@ -54,9 +55,11 @@ struct Setting {
     std::string hint;       // shown in the empty field; defaults to `fallback`
     double minV = -1.0e300, maxV = 1.0e300;
     bool aboveMin = false;  // minV itself is not allowed
-    std::vector<Choice> choices;
+    std::vector<Choice> choices;       // Choice; Table: a menu in every cell instead of a number
     std::vector<std::string> columns;  // Table: "Frequency (Hz)"
     bool wholeNumbers = false;         // Table: body numbers and other counts
+    std::string entryName;  // List: what one entry is called ("Nozzle")
+    json newEntry;          // List: what an added entry starts as
     json seed;              // a missing parent block starts as this before the value is set
     bool pruneEmpty = false;  // clearing the last value of the parent block removes the block
 
@@ -80,6 +83,7 @@ Setting text(std::string path, std::string label);
 Setting vector3(std::string path, std::string label, std::string unit = {});
 Setting numberList(std::string path, std::string label, std::string unit = {});
 Setting table(std::string path, std::string label, std::vector<std::string> columns);
+Setting list(std::string path, std::string label, std::string entryName, json newEntry);
 
 // ---- words from keys -------------------------------------------------------------------------
 // "max_gap_mm" -> "Max gap", "nozzleTempC" -> "Nozzle temp C".
@@ -90,6 +94,11 @@ std::string unitFromKey(const std::string& key);
 std::string valueText(const json& value);
 // A whole record as an indented list of "Label: value unit" lines, to read or paste somewhere.
 std::string readableText(const json& record);
+// One value within a sentence or a row: text and numbers as they are, lists and blocks in words.
+std::string inlineText(const json& value);
+// Text that may hold a record (tool arguments): the record as readableText, also when it was cut
+// off somewhere; anything else unchanged.
+std::string readableJson(const std::string& text);
 // An engine or validation message with every "/contact/max_gap_mm" replaced by the field's label.
 std::string plainMessage(const std::string& message, const std::vector<Setting>& settings);
 

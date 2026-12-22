@@ -106,6 +106,14 @@ class DaemonSessionLost(DaemonError):
         self.detail = {"method": method, "outcome": outcome, "retryable": False}
 
 
+def _restart_step(call: str) -> str:
+    """*call* for a client that has restart_engine; what to tell the user for the in-app
+    agent, which runs under hostd and is never given that tool."""
+    if agent_turn_active():
+        return "tell the user the engine needs a restart (tray: Quit, or restart Chudware)"
+    return call
+
+
 class DaemonDraining(DaemonError):
     """hostd refused this new client because it drains (see Server::admitWhileDraining).
 
@@ -129,7 +137,7 @@ class DaemonDraining(DaemonError):
             text = (
                 f"{who} is draining after an engine rebuild ({changed} changed on disk). "
                 f"It refuses new clients until {sessions} end. "
-                "Call restart_engine() to load the new engine now. "
+                f"To load the new engine now, {_restart_step('call restart_engine()')}. "
                 "Do not set CHUDWARE_ENGINE_DAEMON=0: an in-process engine does not share documents."
             )
         elif reason:
@@ -143,7 +151,8 @@ class DaemonDraining(DaemonError):
             # connection before it answered hello).
             text = (
                 f"{who} is draining after an engine rebuild or a stop request, and refuses "
-                "new clients. Wait until it exits, or call restart_engine() to replace it now."
+                "new clients. Wait until it exits, or "
+                f"{_restart_step('call restart_engine() to replace it now')}."
             )
         super().__init__(text)
         self.detail = detail
@@ -621,9 +630,11 @@ class DaemonClient:
     # executable/library (~800 MB) under Defender's on-read scan BEFORE the pipe binds:
     # measured 5.8-6.4 s cold on the dev box (2026-11-13), so the old 5 s bound failed
     # every cold spawn ("hostd rendezvous broken", then a spawn cooldown) — the
-    # "chudware-hostd failed to start" errors the HERC rover agents hit.
-    SPAWN_BIND_GRACE_S = 25.0 if sys.platform == "win32" else 5.0
-    CONNECT_BUDGET_S = 30.0 if sys.platform == "win32" else 15.0
+    # "chudware-hostd failed to start" errors the HERC rover agents hit. The first start
+    # after an install scans every file for the first time: 68-85 s on the dev box with
+    # three engines starting at once (2026-12-21), so 25 s failed the first agent turn.
+    SPAWN_BIND_GRACE_S = 150.0 if sys.platform == "win32" else 5.0
+    CONNECT_BUDGET_S = 160.0 if sys.platform == "win32" else 15.0
     # The kind this connection's hello declares. hostd fixes a connection's kind at its
     # first hello, so a test that stands in for another client sets it before connect().
     client_kind = "mcp"
@@ -755,14 +766,26 @@ class DaemonClient:
                             ) from e
                         if exited and not child_gone_at:
                             child_gone_at = now
-                        if (exited and now - child_gone_at > 2.0) or (
-                                not exited and now - child_spawned_at > self.SPAWN_BIND_GRACE_S):
+                        still_starting = (not exited
+                                          and now - child_spawned_at > self.SPAWN_BIND_GRACE_S)
+                        if still_starting and sys.platform == "win32":
+                            # A Windows hostd that loses the singleton race exits at once, so
+                            # a live child is not wedged: it is still checking its files.
+                            raise DaemonError(
+                                f"chudware-hostd is still starting after "
+                                f"{now - child_spawned_at:.0f}s ({e}). The first start after an "
+                                "install or update checks every program file and can take "
+                                "minutes. Nothing is broken: wait a minute, then retry."
+                            ) from e
+                        if (exited and now - child_gone_at > 2.0) or still_starting:
                             raise DaemonError(
                                 "hostd rendezvous broken: a daemon holds the singleton "
                                 f"lock but its socket is unreachable ({e}). It is wedged "
-                                "or stuck shutting down; call restart_engine() to stop it "
-                                "and start a fresh one (open documents recover from "
-                                "autosave), then list_parts() for their ids."
+                                "or stuck shutting down; "
+                                + _restart_step("call restart_engine() to stop it and start "
+                                                "a fresh one")
+                                + " (open documents recover from autosave), then "
+                                "list_parts() for their ids."
                             ) from e
                     if time.monotonic() > deadline:
                         raise DaemonError(f"hostd spawn timed out ({e})") from e

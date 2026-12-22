@@ -112,12 +112,12 @@ configure then prints `Polyhedral-FEA: LOCAL SOURCE <dir> @ <sha>` instead of
 ## 4. GUI app (`host/`)
 
 ```bat
-cmake -S host -B host\build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_LTO=ON -DCHUDWARE_ENABLE_CEF=OFF
+cmake -S host -B host\build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_ENABLE_CEF=OFF
 cmake --build host\build-win
 ```
 
-`scripts/build_windows.ps1` runs the `windows-occt` core build and this Release/LTO host
-build in one step, followed by developer staging and MCP registration when the local
+`scripts/build_windows.ps1` builds the programs the app runs (`chudware_release_programs` from
+`windows-occt`, then this host build), without LTO and without the test programs, followed by developer staging and MCP registration when the local
 interpreter is present. Every native builder/setup exit code is checked before the next
 stage; the script restores its caller's location and compiler environment on success or
 failure. Visual Studio environment capture preserves Unicode without a shared temporary

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -112,11 +113,17 @@ IntegrityResult verifyInstalledPayload(const std::filesystem::path& executable,
 // the process exits. Later ProtectedOperation checks in this process skip the hash of a
 // row whose path still names its pinned file and whose signed manifest row is unchanged;
 // everything else is hashed as before. A failed verification pins nothing.
+// `rootFilesVerified` is called once, from the calling thread, as soon as every program and
+// library directly in the payload root (libcef.dll aside, which hostd never loads) has passed
+// and is held against writing, while the rest is still to be hashed. hostd loads the engine
+// from there. It is not called when one of them failed.
 IntegrityResult verifyPayloadManifestPinned(const std::filesystem::path& root,
                                             const std::filesystem::path& manifest,
                                             const std::filesystem::path& signature,
-                                            const std::filesystem::path& executable);
-IntegrityResult verifyInstalledPayloadPinned(const std::filesystem::path& executable);
+                                            const std::filesystem::path& executable,
+                                            const std::function<void()>& rootFilesVerified = {});
+IntegrityResult verifyInstalledPayloadPinned(const std::filesystem::path& executable,
+                                             const std::function<void()>& rootFilesVerified = {});
 #endif
 
 const char* integrityReasonName(IntegrityReason reason) noexcept;
