@@ -2793,14 +2793,20 @@ def cad_guide_text(topic: str = "") -> str:
             "steer_deg=30, origin_x=40, origin_y=40). Also supports monopole, ifa and pifa. "
             "Use actual substrate_er, substrate_h_mm and copper_t_mm. Check geometry.bbox_mm "
             "against free board space. For independent feeds along +X, spacing_mm=0 means "
-            "half a free-space wavelength. Drive net1..netN (default ANT1..ANTN) with the "
+            "half a free-space wavelength. Sizes are a starting point: monopole and ifa lengths are "
+            "fitted to wave simulations of a board with ground about a third of a wavelength on a "
+            "side, so join the grounds, leave room for a matching network, measure, then set "
+            "velocity_factor to the old value times measured / wanted frequency (ifa and pifa: times "
+            "its square root, they shift about twice as fast as they lengthen). Drive net1..netN (default ANT1..ANTN) with the "
             "listed phases_deg. Inspect grating_lobes_deg. Repeat the design with place=True, "
             "doc_id and base_revision to add copper. No feed network is synthesized. "
             "Fill zones, run ecad_run_drc and ecad_run_sicheck, check each feed using "
             "ecad_check_impedance at freq_ghz. Review intentional IFA shorts. "
             "ecad_antenna_analyze takes the same design parameters without placement fields. "
+            "Its resonance repeats the design equations, so it agrees by construction and checks "
+            "nothing; analytic.tolerance_pct is the design rule's measured error. "
             "Arrays show an ideal normalized pattern and isolated resonance. Only simplified "
-            "single elements can run openEMS here. Null S11 means no simulated match result."
+            "single elements can run openEMS here, with an unverified model. Null S11 means no simulated match result."
         )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
