@@ -216,6 +216,7 @@ TEST_CASE("assembly face and edge queries keep the local owners across repeated 
         const json all = doc::doc_query(cleanup.id, {{"of", kind}}).at("matches");
         const json second = doc::doc_query(cleanup.id, {{"of", kind}, {"body_id", 2}}).at("matches");
         REQUIRE(all.size() == 4 * per_box);
+        CHECK(doc::doc_query(cleanup.id, {{"of", kind}}).at("matches") == all);
         REQUIRE(second.size() == 2 * per_box);
         for (const auto& m : all) {
             const int topo = m.at("topo").get<int>();
@@ -233,6 +234,15 @@ TEST_CASE("assembly face and edge queries keep the local owners across repeated 
     const auto subset = doc::component_pick_owners(assembly, {}, built.bodies.back(),
                                                     "face", {9, 0, 1, 19, 9});
     CHECK(subset == std::vector<std::string>{"post", "", "base", "", "post"});
+
+    // A remembered owner must not outlive a change of the part it came from.
+    doc::stepplus_save({{"schema", "aicad.part/1"}, {"features", json::array({
+        {{"id", "slab"}, {"type", "box"}, {"params", {
+            {"length", 14}, {"width", 8}, {"height", 2}, {"mode", "new"}}}}
+    })}}, part.string(), {});
+    const json changed = doc::doc_query(cleanup.id, {{"of", "face"}}).at("matches");
+    REQUIRE(changed.size() == 12);
+    for (const auto& m : changed) CHECK(m.at("owner_feature") == "slab");
 }
 
 TEST_CASE("missing component paths retain other geometry and usable assembly history") {
@@ -1564,6 +1574,64 @@ TEST_CASE("a component that fails to rebuild leaves the mate solve converged and
     CHECK_MESSAGE(saved.at("cache").value("skipped_reason", std::string()) == "component_failed",
                   saved.dump());
     CHECK(saved.at("cache").at("failed_components") == json::array({cid_prop}));
+}
+
+// One failing fillet made every mate solve of a robot arm rebuild its part for 22 s. The failure
+// is remembered while the part is unchanged, but an explicit rebuild or a new open tries again.
+TEST_CASE("a part with a failed feature is rebuilt once, not on every mate solve") {
+    auto part = [](double radius) {
+        return json{{"schema", "aicad.part/1"}, {"id", "p"}, {"name", "P"},
+                    {"units", {{"system", "MMGS"}}},
+                    {"features", json::array({
+                        {{"id", "f1"}, {"name", "Box"}, {"type", "box"}, {"suppressed", false},
+                         {"params", {{"length", 40.0}, {"width", 40.0}, {"height", 5.0},
+                                     {"centered", false}, {"mode", "new"}}},
+                         {"refs", json::object()}},
+                        {{"id", "f2"}, {"name", "Rod"}, {"type", "cylinder"}, {"suppressed", false},
+                         {"params", {{"radius", radius}, {"height", 5.0}, {"mode", "boss"}}},
+                         {"refs", json::object()}}})}};
+    };
+    const fs::path path = tmp("failed_part.step+");
+    const fs::path saved = tmp("failed_part_asm.step+");
+    doc::stepplus_save(part(-1.0), path.string(), {});
+    struct Cleanup {
+        std::vector<std::string> ids;
+        std::vector<fs::path> files;
+        ~Cleanup() {
+            for (const auto& id : ids) close_session_when_idle(id);
+            std::error_code ec;
+            for (const fs::path& p : files) fs::remove(p, ec);
+        }
+    } cleanup{{}, {path, saved}};
+    const std::string did = doc::doc_new("assembly", "failed part").at("doc_id").get<std::string>();
+    cleanup.ids.push_back(did);
+    const json inserted = doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", path.string()}}}}}), false);
+    REQUIRE_MESSAGE(!inserted.contains("code"), inserted.dump());
+    REQUIRE(doc::doc_solve_mates(did, json(), -1).at("rebuild").at("complete") == false);
+
+    auto compiles = [] { return doc::compile_cache_stats().at("compiles").get<long>(); };
+    long before = compiles();
+    for (int i = 0; i < 3; ++i) {
+        const json rb = doc::doc_solve_mates(did, json(), -1).at("rebuild");
+        CHECK(rb.at("complete") == false);
+        CHECK_MESSAGE(rb.at("components")[0].at("error").get<std::string>().find("f2") !=
+                      std::string::npos, rb.dump());
+    }
+    CHECK(compiles() == before);
+
+    CHECK(doc::doc_rebuild(did).at("rebuild").at("complete") == false);
+    CHECK(compiles() == before + 1);
+
+    doc::doc_save(did, saved.string());
+    before = compiles();
+    const std::string again = doc::doc_open(saved.string()).at("doc_id").get<std::string>();
+    if (again != did) cleanup.ids.push_back(again);
+    CHECK(compiles() == before + 1);
+
+    // The repaired part is a new document, so its failure is not remembered.
+    doc::stepplus_save(part(4.0), path.string(), {});
+    CHECK(doc::doc_solve_mates(did, json(), -1).at("rebuild").at("complete") == true);
 }
 
 // The daemon trims idle caches on a timer, whatever the documents are doing. Trimming

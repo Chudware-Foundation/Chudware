@@ -1292,6 +1292,23 @@ TEST_CASE("a missing sub-sheet file is reported and left alone") {
     for (const auto& file : ki::write_kicad_sch_files(doc)) CHECK(file.path != "sub/filt.kicad_sch");
 }
 
+TEST_CASE("a sub-sheet on another computer is reported, not opened") {
+    HierarchyCopy copy;
+    const fs::path psu = copy.dir / "sub" / "psu.kicad_sch";
+    std::ifstream in(psu);
+    std::string text((std::istreambuf_iterator<char>(in)), {});
+    in.close();
+    const std::string local = "\"filt.kicad_sch\"";
+    const std::size_t at = text.find(local);
+    REQUIRE(at != std::string::npos);
+    text.replace(at, local.size(), "\"//server.invalid/share/filt.kicad_sch\"");
+    std::ofstream(psu) << text;
+    const json doc = ki::import_kicad_sch(copy.root.u8string());
+    REQUIRE(doc["warnings"].size() == 1);
+    CHECK(doc["warnings"][0].get<std::string>().find("kicad_network_sheet_refused") == 0);
+    CHECK_FALSE(refs_by_sheet(doc).count("R401"));
+}
+
 TEST_CASE("saving a hierarchical schematic session writes changed sub-sheets only") {
     using namespace chudware::ecad;
     HierarchyCopy copy;

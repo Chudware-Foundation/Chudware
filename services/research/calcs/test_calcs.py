@@ -249,6 +249,12 @@ class TestBoltedJoint:
         assert abs(ans["F_i_n"] - 10000) < 10, f"F_i={ans['F_i_n']:.1f}, expected 10000"
         assert ans["utilisation_pct"] < 100.0  # not overstressed
 
+    def test_inch_size_does_not_borrow_a_metric_pitch(self):
+        # 1/4 in is 6.35 mm: not M6, so the pitch has to be given.
+        for calc in ("bolted_joint", "thread_engagement"):
+            r = run_calc(calc, {"d_mm": 6.35, "grade": "8.8"})
+            assert r["ok"] is False and "pitch_mm" in r["hint"]
+
     def test_unknown_grade_fails(self):
         from ...research.calcs.bolted_joint import bolted_joint
         r = bolted_joint(d_mm=6, grade="3.6")

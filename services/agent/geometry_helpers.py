@@ -41,6 +41,9 @@ _PROCESS_ALIASES: dict[str, str] = {
     "sla": "sla", "stereolithography": "sla",
     "sls": "sls", "selective laser sintering": "sls",
     "mjf": "mjf", "multi jet fusion": "mjf", "multi-jet fusion": "mjf",
+    "dmls": "dmls", "direct metal laser sintering": "dmls", "slm": "dmls",
+    "selective laser melting": "dmls", "lpbf": "dmls", "metal 3d printing": "dmls",
+    "metal 3d print": "dmls", "metal printing": "dmls",
     "cast": "cast", "casting": "cast", "sand casting": "cast",
     "molded": "injection", "moulded": "injection", "injection": "injection",
     "injection molded": "injection",
@@ -118,6 +121,15 @@ _OFFLINE_PROFILE_PARAMS: dict[str, dict[str, Any]] = {
         "draft": {"required": True, "min_deg": 1.0},
         "overhang": {"max_deg": None, "max_bridge_mm": None},
         "thread": {"strategy": "molded", "printed_ok_min": None},
+    },
+    # Strictest supplier limits, as the C++ profile returns with no supplier or alloy.
+    "dmls": {
+        "min_wall_mm": 1.5, "min_feature_mm": 1.0, "hole_comp_mm": None,
+        "tolerance_band_mm": None,
+        "fit_classes_mm": {"slip": None, "location": None, "press": None, "free": None},
+        "draft": {"required": False, "min_deg": None},
+        "overhang": {"max_deg": 35.0, "max_bridge_mm": 2.0},
+        "thread": {"strategy": "tapped", "printed_ok_min": None},
     },
     # The C++ profile sources the wall limits from sand-casting, Formlabs
     # Form 4/Fuse 1 and Tempus 3D MJF design guides, respectively.

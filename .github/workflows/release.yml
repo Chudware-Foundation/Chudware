@@ -241,7 +241,7 @@ jobs:
           # --clear: a self-hosted runner can leave an emptied venv skeleton behind, which
           # makes ensurepip believe pip is already installed.
           python3.14 -m venv --clear "${venv}"
-          "${venv}/bin/python" -m pip install --disable-pip-version-check \
+          "${venv}/bin/python" -m pip install --disable-pip-version-check --no-compile \
             -r requirements.txt -r packaging/requirements-release.txt
           echo "CHUDWARE_RELEASE_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
 
@@ -283,6 +283,9 @@ jobs:
           ccache --show-stats
 
       - name: Run the core and host test suites
+        env:
+          # CTest reads this itself. Tests that need the machine to themselves are RUN_SERIAL.
+          CTEST_PARALLEL_LEVEL: '4'
         run: |
           "${CHUDWARE_RELEASE_PYTHON}" scripts/run_release_ctest.py \
             --core-dir "build/${CORE_PRESET}/core" --host-dir "${HOST_BUILD_DIR}" \
@@ -417,12 +420,24 @@ jobs:
           # job container, which the runner.temp expression is not guaranteed to be.
           echo "dist=${dist}" >> "$GITHUB_OUTPUT"
           cp "${APPIMAGE}" "${dist}/"
+          # Both at once, each in its own folder: the script clears its work folder there.
+          pids=()
+          for format in deb rpm; do
+            packaging/linux/build_linux_packages.sh --appdir "${APPDIR}" \
+              --version "${RELEASE_VERSION}" --out "${RUNNER_TEMP}/package-${format}" \
+              --format "${format}" > "${RUNNER_TEMP}/package-${format}.log" 2>&1 &
+            pids+=("$!")
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait "${pid}" || failed=1; done
+          cat "${RUNNER_TEMP}"/package-{deb,rpm}.log
+          [ "${failed}" -eq 0 ] || { echo "::error::building the Linux packages failed"; exit 1; }
           for format in deb rpm; do
             name="$(python3 packaging/artifact_names.py --version "${RELEASE_VERSION}" \
               --platform "${RELEASE_PLATFORM}" --arch "${RELEASE_ARCH}" --format "${format}")"
-            packaging/linux/build_linux_packages.sh --appdir "${APPDIR}" \
-              --version "${RELEASE_VERSION}" --out "${dist}" --format "${format}"
-            test -s "${dist}/${name}" || { echo "::error::package output missing: ${name}"; exit 1; }
+            test -s "${RUNNER_TEMP}/package-${format}/${name}" || {
+              echo "::error::package output missing: ${name}"; exit 1; }
+            mv "${RUNNER_TEMP}/package-${format}/${name}" "${dist}/"
           done
           ls -l "${dist}"
 
@@ -569,7 +584,8 @@ jobs:
           $venv = Join-Path $env:RUNNER_TEMP 'release-python'
           python -m venv --clear $venv
           $python = Join-Path $venv 'Scripts\python.exe'
-          & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
+          # This environment only runs the build; compiling all of it took two minutes.
+          & $python -m pip install --disable-pip-version-check --no-compile -r requirements.txt -r packaging/requirements-release.txt
           "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Seed the pinned ONNX Runtime archive
@@ -643,10 +659,10 @@ jobs:
           cmake -S host -B $env:HOST_BUILD_DIR -G Ninja -DCMAKE_BUILD_TYPE=Release @releaseFlags @browserFlags
           cmake --build $env:HOST_BUILD_DIR
           # The installer ships the whole host bin directory, so the engine, its
-          # OCCT DLLs, the daemon and the geometry helper must sit beside chudware.exe.
+          # OCCT DLLs, the daemon, the geometry helper and the polymesh mesher must sit beside chudware.exe.
           Get-ChildItem -LiteralPath "build/$env:CORE_PRESET/bin" -File |
             Where-Object { $_.Extension -eq '.dll' -or
-                           $_.Name -in 'chudware-hostd.exe', 'chudware-shape-build-worker.exe' } |
+                           $_.Name -in 'chudware-hostd.exe', 'chudware-shape-build-worker.exe', 'polymesh.exe' } |
             Copy-Item -Destination "$env:HOST_BUILD_DIR/bin" -Force
 
           # A clean Windows has no Visual C++ runtime, so it installs beside the programs.

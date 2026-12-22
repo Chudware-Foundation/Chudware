@@ -185,6 +185,14 @@ const std::vector<Profile>& profiles() {
          {{"required", false}, {"min_deg", nullptr}},
          {{"max_deg", nullptr}, {"max_bridge_mm", nullptr}},
          {{"strategy", nullptr}, {"printed_ok_min", nullptr}}},
+        // Direct metal laser sintering (also sold as SLM or LPBF). Its wall, feature and
+        // overhang limits come from the supplier table below, through add_dmls_rules.
+        {"dmls", "Metal powder (alloy not set)", "", nullptr,
+         nullptr, nullptr, nullptr, nullptr,
+         {{"slip", nullptr}, {"location", nullptr}, {"press", nullptr}, {"free", nullptr}},
+         {{"required", false}, {"min_deg", nullptr}},
+         {{"max_deg", nullptr}, {"max_bridge_mm", nullptr}},
+         {{"strategy", "tapped"}, {"printed_ok_min", nullptr}}},
     };
     return k;
 }
@@ -250,14 +258,16 @@ void add_rules(const std::string& process, json& params) {
         // Protolabs, How and When to Add Bend Reliefs, 90-degree bends:
         // relief depth = material thickness + inside bend radius.
         add("relief_depth_over_bend_radius_extra", 0.0, "Protolabs How and When to Add Bend Reliefs, 90-degree bend: depth >= t + r + 0 mm");
-        // Fabcon Sheet Metal DFM, Bend Radius Recommendations by Material:
-        // 5052-H32 1t-1.5t and 6061-T6 3t across grain are starting points,
-        // not a guarantee for grain direction, gauge or the actual press brake.
-        // https://fabcon.com/articles/sheet-metal-fabrication/sheet-metal-design-dfm-guide/
+        // Starting points, not a guarantee for grain direction, gauge or the actual brake.
+        // 6061-T6: Fathom, Designing for Sheet Metal, Aluminum Alloys table, 3x thickness.
+        // https://fathommfg.com/app/uploads/2025/12/Designing-for-Sheet-Metal.pdf
+        // 5052: Fictiv, Sheet Metal Specifications, Bending Guidelines, 0.5t to 1.0t; the
+        // upper end is used. https://blog.fictiv.com/specifications/sheet-metal
         add("min_bend_radius_per_thickness",
             {{"aluminum_6061_t6", 3.0}, {"alu_6061", 3.0},
-             {"aluminum_6061_t6_plate_unwelded_min240", 3.0}, {"5052-h32", 1.0}},
-            "Fabcon Sheet Metal DFM, Bend Radius Recommendations by Material: 6061-T6 3t and 5052-H32 1t across grain starting points; confirm gauge, grain and tooling");
+             {"aluminum_6061_t6_plate_unwelded_min240", 3.0},
+             {"5052-h32", 1.0}, {"aluminum_5052_h32_sheet", 1.0}},
+            "6061-T6 3t: Fathom Designing for Sheet Metal, Aluminum Alloys; 5052 1t: Fictiv Sheet Metal Specifications, Bending Guidelines (0.5t to 1.0t); confirm gauge, grain and tooling");
     } else if (process == "injection") {
         // Protolabs Injection Molding Wall Thickness Guidelines: ABS range
         // 0.045-0.140 in, boss/rib 40-60% of wall, draft 1 degree/inch.
@@ -309,6 +319,223 @@ void add_rules(const std::string& process, json& params) {
         add("min_pin_mm", 0.9, "Tempus 3D HP Multi Jet Fusion Design Guide, unsupported wire diameter, mm");
         add("drain_hole_min_mm", 4.0, "Tempus 3D HP Multi Jet Fusion Design Guide, single powder escape hole diameter, mm");
     }
+    params["rules"] = std::move(rules);
+    params["rule_sources"] = std::move(sources);
+}
+
+// ---------------------------------------------------------------- DMLS suppliers
+
+// Canonical alloy id for a material name, or "" when it names no DMLS alloy.
+std::string dmls_alloy(const std::string& material) {
+    std::string m;
+    for (const char ch : lower(material))
+        if (std::isalnum(static_cast<unsigned char>(ch))) m += ch;
+    static const std::vector<std::pair<const char*, const char*>> k = {
+        {"316", "316l"}, {"174", "17-4ph"}, {"14542", "17-4ph"},
+        {"alsi10", "alsi10mg"}, {"6061", "al6061"},
+        {"ti6al4v", "ti6al4v"}, {"ti64", "ti6al4v"}, {"tc4", "ti6al4v"},
+        {"718", "in718"}, {"625", "in625"},
+        {"cuni2sicr", "cuni2sicr"}, {"cobalt", "cocr"}, {"cocr", "cocr"},
+        {"maraging", "maraging"}, {"12709", "maraging"},
+    };
+    for (const auto& [text, alloy] : k)
+        if (m.find(text) != std::string::npos) return alloy;
+    return "";
+}
+
+// One published limit. `alloy` narrows it to one alloy; a limit without an alloy covers
+// the rest. Lengths are mm. `supplier` "" is general guidance that no listed supplier
+// publishes for itself.
+struct DmlsLimit {
+    const char* supplier;
+    const char* key;
+    const char* alloy;
+    json value;
+    const char* source;
+};
+
+const std::vector<std::pair<const char*, const char*>>& dmls_suppliers() {
+    static const std::vector<std::pair<const char*, const char*>> k = {
+        {"protolabs", "Protolabs"}, {"xometry", "Xometry"}, {"materialise", "Materialise"},
+        {"jlc3dp", "JLC3DP"}, {"pcbway", "PCBWay"},
+    };
+    return k;
+}
+
+// Limits read from the suppliers' pages in December 2026. A tolerance band reads
+// "up to up_to_mm: +/-(base_mm + per_mm * max(0, L - from_mm))"; up_to_mm null is open.
+const std::vector<DmlsLimit>& dmls_limits() {
+    static const char* const pl = "Protolabs DMLS service page, normal resolution: https://www.protolabs.com/services/3d-printing/direct-metal-laser-sintering/";
+    static const char* const plt = "Protolabs Design for 3D Printing Toolkit, DMLS normal resolution: https://www.protolabs.com/resources/design-for-3d-printing-toolkit/";
+    static const char* const plg = "Protolabs Metal 3D Printing design guide: https://www.protolabs.com/media/bn1dvyuy/pl_3dp_dmls_design_guide_en.pdf";
+    static const char* const xs = "Xometry Manufacturing Standards, DMLS: https://www.xometry.com/manufacturing-standards/";
+    static const char* const xg = "Xometry Europe DMLS design tips: https://xometry.pro/en-eu/articles/dmls-design-tips/";
+    static const char* const mt = "Materialise Design for Additive Manufacturing, titanium: https://www.materialise.com/en/academy/industrial/design-am/titanium";
+    static const char* const jl = "JLC3DP 3D Printing Design Guideline, Metal (SLM): https://jlc3dp.com/help/article/3D-Printing-Design-Guideline";
+    static const char* const pw = "PCBWay SLM 3D printing: https://www.pcbway.com/rapid-prototyping/3d-printing/3d-printing-SLM.html";
+    static const char* const hb = "Protolabs Network, How to design parts for metal 3D printing, DMLS/SLM: https://www.hubs.com/knowledge-base/how-design-parts-metal-3d-printing/";
+    const auto band = [](json up_to, double base, double per, double from) {
+        return json{{"up_to_mm", std::move(up_to)}, {"base_mm", base}, {"per_mm", per}, {"from_mm", from}};
+    };
+    static const std::vector<DmlsLimit> k = {
+        {"", "max_wall_aspect_ratio", nullptr, 8.0, hb},
+
+        {"protolabs", "min_wall_mm", nullptr, 0.381, plt},
+        {"protolabs", "min_wall_mm", "alsi10mg", 0.762, plt},
+        {"protolabs", "wall_risk_mm", nullptr, 1.0, plg},
+        {"protolabs", "min_feature_mm", nullptr, 0.381, pl},
+        {"protolabs", "min_feature_mm", "alsi10mg", 0.762, pl},
+        {"protolabs", "min_gap_mm", nullptr, 0.635, plt},
+        {"protolabs", "min_hole_mm", nullptr, 0.635, "Protolabs, 7 mistakes to avoid when designing 3D-printed parts: smaller holes may seal shut: https://www.protolabs.com/resources/design-tips/7-mistakes-to-avoid-when-designing-3d-printed-parts/"},
+        {"protolabs", "max_unsupported_hole_mm", nullptr, 7.62, plg},
+        {"protolabs", "min_self_supporting_deg", nullptr, 45.0, plg},
+        {"protolabs", "min_self_supporting_deg", "316l", 55.0, plg},
+        {"protolabs", "min_self_supporting_deg", "cuni2sicr", 55.0, plg},
+        {"protolabs", "max_bridge_mm", nullptr, 2.0, plg},
+        {"protolabs", "max_wall_aspect_ratio", nullptr, 40.0, "Protolabs DMLS design guide, walls under 1 mm: https://www.protolabs.com/media/1020535/protolabs_dmls_design_guide.pdf"},
+        {"protolabs", "surface_ra_um", nullptr, 10.2, plg},
+        {"protolabs", "machined_tolerance_mm", nullptr, 0.025, plg},
+        {"protolabs", "envelope_mm", nullptr, {245.0, 245.0, 330.0}, pl},
+        // The page gives X/Y and Z separately; the Z band covers any print orientation.
+        {"protolabs", "tolerance_bands_mm", nullptr, json::array({band(nullptr, 0.152, 0.001, 0.0)}), pl},
+        {"protolabs", "tolerance_bands_xy_mm", nullptr, json::array({band(nullptr, 0.076, 0.001, 0.0)}), pl},
+        {"protolabs", "alloys", nullptr, {"316l", "17-4ph", "alsi10mg", "ti6al4v", "in718", "cocr", "cuni2sicr"}, pl},
+
+        {"xometry", "min_wall_mm", nullptr, 0.8, xg},
+        {"xometry", "wall_risk_mm", nullptr, 1.2, xg},
+        {"xometry", "min_feature_mm", nullptr, 0.75, xg},
+        {"xometry", "min_pin_mm", nullptr, 1.0, xg},
+        {"xometry", "min_gap_mm", nullptr, 0.5, xg},
+        {"xometry", "min_hole_mm", nullptr, 1.0, xg},
+        {"xometry", "max_unsupported_hole_mm", nullptr, 6.0, xg},
+        {"xometry", "min_self_supporting_deg", nullptr, 45.0, xg},
+        {"xometry", "max_bridge_mm", nullptr, 2.0, xg},
+        {"xometry", "min_escape_hole_mm", nullptr, 2.0, xg},
+        {"xometry", "surface_ra_um", nullptr, 25.4, xs},
+        {"xometry", "envelope_mm", nullptr, {250.0, 250.0, 250.0}, "Xometry DMLS service page: https://www.xometry.com/direct-metal-laser-sintering-dmls/"},
+        {"xometry", "tolerance_bands_mm", nullptr, json::array({band(nullptr, 0.127, 0.002, 25.4)}), xs},
+        {"xometry", "alloys", nullptr, {"alsi10mg", "17-4ph", "316l", "in625", "in718", "maraging", "ti6al4v"}, "Xometry DMLS service page: https://www.xometry.com/direct-metal-laser-sintering-dmls/"},
+
+        {"materialise", "min_wall_mm", nullptr, 1.0, mt},
+        {"materialise", "min_feature_mm", nullptr, 0.5, mt},
+        {"materialise", "min_hole_mm", nullptr, 2.0, mt},
+        {"materialise", "min_self_supporting_deg", nullptr, 45.0, mt},
+        {"materialise", "min_escape_hole_mm", nullptr, 3.0, mt},
+        {"materialise", "min_corner_radius_mm", nullptr, 3.0, mt},
+        {"materialise", "envelope_mm", nullptr, {250.0, 250.0, 305.0}, mt},
+        {"materialise", "envelope_mm", "alsi10mg", {500.0, 280.0, 345.0}, "Materialise Design for Additive Manufacturing, aluminum: https://www.materialise.com/en/academy/industrial/design-am/aluminum"},
+        {"materialise", "tolerance_bands_mm", nullptr,
+         json::array({band(30.0, 0.2, 0.0, 0.0), band(60.0, 0.5, 0.0, 0.0), band(120.0, 0.7, 0.0, 0.0),
+                      band(250.0, 0.9, 0.0, 0.0), band(400.0, 1.1, 0.0, 0.0)}), mt},
+        {"materialise", "alloys", nullptr, {"ti6al4v", "alsi10mg"}, mt},
+
+        // The published wall minimum grows with the part, so it is a table by part size.
+        {"jlc3dp", "min_wall_mm", nullptr, 1.5, jl},
+        {"jlc3dp", "min_wall_by_part_size", nullptr,
+         json::array({{{"over_mm", 50.0}, {"wall_mm", 2.0}}, {{"over_mm", 100.0}, {"wall_mm", 2.5}}}), jl},
+        {"jlc3dp", "min_feature_mm", nullptr, 1.0, jl},
+        {"jlc3dp", "min_pin_mm", nullptr, 2.0, jl},
+        {"jlc3dp", "min_gap_mm", nullptr, 0.5, jl},
+        {"jlc3dp", "min_hole_mm", nullptr, 1.5, jl},
+        {"jlc3dp", "min_escape_hole_mm", nullptr, 2.5, jl},
+        {"jlc3dp", "envelope_mm", nullptr, {390.0, 290.0, 390.0}, jl},
+        {"jlc3dp", "tolerance_bands_mm", nullptr, json::array({band(100.0, 0.3, 0.0, 0.0), band(nullptr, 0.0, 0.004, 0.0)}), jl},
+        {"jlc3dp", "hole_tolerance_mm", nullptr, 0.5, jl},
+        {"jlc3dp", "alloys", nullptr, {"316l", "ti6al4v", "al6061"}, "JLC3DP Selective Laser Melting: https://jlc3dp.com/capabilities/3d-printing-service/selective-laser-melting"},
+
+        {"pcbway", "min_wall_mm", nullptr, 1.0, pw},
+        {"pcbway", "envelope_mm", nullptr, {300.0, 300.0, 300.0}, pw},
+        {"pcbway", "tolerance_bands_mm", nullptr, json::array({band(100.0, 0.3, 0.0, 0.0), band(nullptr, 0.0, 0.003, 0.0)}), pw},
+        {"pcbway", "alloys", nullptr, {"alsi10mg", "316l", "ti6al4v"}, pw},
+    };
+    return k;
+}
+
+// The stricter of two values of one limit: the smaller for a maximum or a build envelope
+// (per sorted side), the larger for a minimum.
+json stricter(const std::string& key, const json& a, const json& b) {
+    if (key == "envelope_mm") {
+        std::vector<double> x = a, y = b;
+        std::sort(x.begin(), x.end());
+        std::sort(y.begin(), y.end());
+        for (size_t i = 0; i < x.size(); ++i) x[i] = std::min(x[i], y[i]);
+        return x;
+    }
+    const bool maximum = key.rfind("max_", 0) == 0;
+    return (a.get<double>() < b.get<double>()) == maximum ? a : b;
+}
+
+// Limits that only mean something for one supplier, so they are never merged.
+bool per_supplier_only(const std::string& key) {
+    return key == "alloys" || key == "tolerance_bands_mm" || key == "tolerance_bands_xy_mm" ||
+           key == "hole_tolerance_mm";
+}
+
+// params.suppliers[id] = {name, rules, rule_sources}: each supplier's own limits.
+// params.rules: the chosen supplier's limits; where it publishes none, or no supplier is
+// chosen, the strictest published limit. An unknown alloy takes the strictest alloy value.
+void add_dmls_rules(const json* overrides, json& params) {
+    const auto text = [&](const char* key) -> std::string {
+        if (!overrides || !overrides->is_object()) return "";
+        const auto it = overrides->find(key);
+        return it != overrides->end() ? norm(*it) : "";
+    };
+    const std::string supplier = text("supplier");
+    const std::string material = text("material");
+    const std::string alloy = dmls_alloy(material);
+
+    json suppliers = json::object();
+    for (const auto& [id, name] : dmls_suppliers())
+        suppliers[id] = {{"name", name}, {"rules", json::object()}, {"rule_sources", json::object()}};
+    if (!supplier.empty() && !suppliers.contains(supplier)) {
+        std::vector<std::string> known;
+        for (const auto& [id, name] : dmls_suppliers()) known.push_back(id);
+        throw DfmError("Unknown DMLS supplier " + repr_s(supplier) + ". Known: " + repr_list(known) + ".");
+    }
+
+    json general = {{"rules", json::object()}, {"rule_sources", json::object()}};
+    for (const DmlsLimit& limit : dmls_limits()) {
+        if (limit.alloy && !alloy.empty() && alloy != limit.alloy) continue;
+        json& own = *limit.supplier ? suppliers[limit.supplier] : general;
+        json& rules = own["rules"];
+        const std::string key = limit.key;
+        const bool first = !rules.contains(key);
+        // A limit for the chosen alloy replaces the supplier's general one.
+        const json value = first || !alloy.empty() ? limit.value
+                                                   : stricter(key, limit.value, rules[key]);
+        if (!first && value == rules[key]) continue;
+        rules[key] = value;
+        own["rule_sources"][key] = limit.source;
+    }
+
+    json rules = json::object(), sources = json::object();
+    const auto merge = [&](const json& own, bool replace) {
+        for (auto it = own["rules"].begin(); it != own["rules"].end(); ++it) {
+            const std::string& key = it.key();
+            if (!replace && per_supplier_only(key)) continue;
+            const bool first = replace || !rules.contains(key);
+            const json value = first ? it.value() : stricter(key, it.value(), rules[key]);
+            if (!first && value == rules[key]) continue;
+            rules[key] = value;
+            sources[key] = own["rule_sources"][key];
+        }
+    };
+    for (const auto& [id, name] : dmls_suppliers()) merge(suppliers[id], false);
+    merge(general, false);
+    if (!supplier.empty()) {
+        rules.erase("min_wall_by_part_size");  // extends another supplier's minimum wall
+        sources.erase("min_wall_by_part_size");
+        merge(suppliers[supplier], true);
+    }
+
+    params["min_wall_mm"] = rules["min_wall_mm"];
+    params["min_feature_mm"] = rules["min_feature_mm"];
+    // Suppliers measure from the build plate, params.overhang from vertical.
+    params["overhang"] = {{"max_deg", 90.0 - rules["min_self_supporting_deg"].get<double>()},
+                          {"max_bridge_mm", rules["max_bridge_mm"]}};
+    params["supplier"] = supplier.empty() ? json() : json(supplier);
+    params["alloy"] = alloy.empty() ? json() : json(alloy);
+    params["suppliers"] = std::move(suppliers);
     params["rules"] = std::move(rules);
     params["rule_sources"] = std::move(sources);
 }
@@ -460,6 +687,7 @@ std::string spec_text(const json& request_or_spec) {
 std::string explicit_process(const std::string& text) {
     // Check specific processes before generic "print" and "mold" substrings.
     static const std::vector<std::pair<std::regex, const char*>> specific = {
+        {std::regex(R"(\b(dmls|slm|lpbf|direct metal laser sinter\w*|selective laser melt\w*|laser powder bed fusion|metal (3-?d[ -]?print|additive)\w*)\b)"), "dmls"},
         {std::regex(R"(\b(sla|stereolithography)\b)"), "sla"},
         {std::regex(R"(\b(sls|selective laser sintering)\b)"), "sls"},
         {std::regex(R"(\b(mjf|multi[ -]jet fusion)\b)"), "mjf"},
@@ -561,6 +789,7 @@ std::string pretty(const std::string& proc) {
         {"injection", "injection mold"},
         {"lathe", "lathe (turned)"},
         {"laser", "laser cut"},
+        {"dmls", "DMLS metal 3D print"},
     };
     for (const auto& [id, label] : k)
         if (id == proc) return label;
@@ -625,7 +854,10 @@ json get_profile(const std::string& process, const json* overrides) {
         {"overhang", p->overhang},
         {"thread", p->thread},
     };
-    add_rules(key, params);
+    if (key == "dmls")
+        add_dmls_rules(overrides, params);
+    else
+        add_rules(key, params);
     if (overrides && overrides->is_object() && !overrides->empty()) {
         const auto hc = overrides->find("hole_comp");
         if (hc != overrides->end() && !hc->is_null() && hc->is_number())
@@ -640,7 +872,9 @@ json get_profile(const std::string& process, const json* overrides) {
         }
         std::vector<std::string> unknown;
         for (auto it = overrides->begin(); it != overrides->end(); ++it)
-            if (it.key() != "xy_comp" && it.key() != "hole_comp") unknown.push_back(it.key());
+            if (it.key() != "xy_comp" && it.key() != "hole_comp" &&
+                !(key == "dmls" && (it.key() == "supplier" || it.key() == "material")))
+                unknown.push_back(it.key());
         if (!unknown.empty()) {
             std::sort(unknown.begin(), unknown.end());
             json extra = json::object();
@@ -724,10 +958,11 @@ json resolve_process(const json& request_or_spec, const json& material,
             const json clar = {
                 {"ask",
                  "You asked to 3D-print this, but named a metal material. FDM cannot "
-                 "print metal. Switch to a metal process (CNC mill / sheet metal), or "
+                 "print metal. Switch to a metal process (CNC mill / sheet metal / DMLS metal "
+                 "printing), or "
                  "keep FDM with a plastic?"},
                 {"suggested", "cnc_mill"},
-                {"options", {"cnc_mill", "sheet_metal", "fdm"}},
+                {"options", {"cnc_mill", "sheet_metal", "dmls", "fdm"}},
             };
             return resolution("fdm", 0.99, runner_up_after("fdm", Scores{}), true, true,
                               clar, {},

@@ -110,8 +110,7 @@ def run_openfoam_tunnel(
         state = {"converged": False, "last_time": None, "invalid_output": None}
         prog("solve", 18, f"{info.app} ({'buoyant RANS' if info.thermal else 'RANS'}, {info.iters} iters)...")
         runner.run(case_dir, info.app,
-                   on_line=_solve_line(prog, info.iters, q * aref_m2, state),
-                   timeout=3300)
+                   on_line=_solve_line(prog, info.iters, q * aref_m2, state))
         if state["invalid_output"]:
             raise FoamError(info.app, -1, state["invalid_output"])
         if not state["converged"]:
@@ -176,7 +175,7 @@ def run_openfoam_cht(stl_path, direction, speed_mps, preset, on_progress,
         state = {"last_time": None, "last_residual": None, "current_residual": None}
         prog("solve", 20, f"chtMultiRegionFoam (coupled transient, {info.end_time:.2g}s horizon)...")
         runner.run(case_dir, "chtMultiRegionFoam",
-                   on_line=_cht_line(prog, info.end_time, state), timeout=3300)
+                   on_line=_cht_line(prog, info.end_time, state))
         if state["last_time"] is None or state["last_time"] < info.end_time * (1.0 - 1e-6):
             raise FoamError(
                 "chtMultiRegionFoam", -1,

@@ -377,6 +377,38 @@ def pytest_configure(config):
     )
 
 
+# `--dist loadfile` keeps each test file on one worker, so a parallel run lasts at least
+# as long as its slowest file. These files take minutes and their tests do not depend on
+# each other, so their tests are handed out one by one. A module-scoped fixture is then
+# set up once per worker that needs it.
+_SPLIT_TEST_FILES = frozenset({
+    "services/mcp/test_cad_sim_tools.py",
+    "services/mcp/test_cad_tools.py",
+    "services/mcp/test_fea_static_suite.py",
+    "services/mcp/test_hostd_registry.py",
+    "services/sim/test_lbm.py",
+})
+
+
+def _xdist_scope(nodeid: str) -> str:
+    """The unit of work a test belongs to: its file, or itself in a split file."""
+    path = nodeid.split("::", 1)[0]
+    return nodeid if path in _SPLIT_TEST_FILES else path
+
+
+@_pytest.hookimpl(optionalhook=True)
+def pytest_xdist_make_scheduler(config, log):
+    if config.getoption("dist") != "loadfile":
+        return None
+    from xdist.scheduler import LoadFileScheduling
+
+    class SplitFileScheduling(LoadFileScheduling):
+        def _split_scope(self, nodeid):
+            return _xdist_scope(nodeid)
+
+    return SplitFileScheduling(config, log)
+
+
 def pytest_collection_finish(session):
     global _collection_engine_override
     if _collection_engine_override:

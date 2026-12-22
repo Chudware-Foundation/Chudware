@@ -200,29 +200,6 @@ TriMesh transformed(const TriMesh& m, const Frame& f) {
     return out;
 }
 
-// Stock bounds in part coordinates (false when the stock is not resolved).
-bool stock_bounds(const Stock& s, Vec3& lo, Vec3& hi) {
-    if (s.type == StockType::Cylinder || s.type == StockType::CylinderOffset) {
-        if (s.radius <= 0 || s.height <= 0) return false;
-        lo = {s.base.x - s.radius, s.base.y - s.radius, s.base.z};
-        hi = {s.base.x + s.radius, s.base.y + s.radius, s.base.z + s.height};
-        return true;
-    }
-    if (s.type == StockType::FromSolid && !s.solid.verts.empty()) {
-        lo = {kInf, kInf, kInf};
-        hi = {-kInf, -kInf, -kInf};
-        for (const Vec3& v : s.solid.verts) {
-            lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)};
-            hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)};
-        }
-        return true;
-    }
-    if (s.max.x <= s.min.x || s.max.y <= s.min.y || s.max.z <= s.min.z) return false;
-    lo = s.min;
-    hi = s.max;
-    return true;
-}
-
 GenResult dispatch_local(const Operation& op, const OpContext& ctx);
 
 }  // namespace

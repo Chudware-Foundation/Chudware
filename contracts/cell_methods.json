@@ -319,6 +319,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "cam_auto_operation": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
   "cam_bend_plan": {
     "cell": "allow",
     "right": "read",
@@ -578,6 +583,16 @@
     "cell": "allow",
     "right": "read",
     "scope": "actor"
+  },
+  "design_calc": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
+  "design_calc_list": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
   },
   "detach_doc": {
     "cell": "allow",

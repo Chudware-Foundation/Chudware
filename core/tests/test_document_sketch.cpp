@@ -445,6 +445,86 @@ TEST_CASE("a sketch offset given as an expression is read from the document's eq
     doc_close(id);
 }
 
+TEST_CASE("a transform follows the variables in its move, axis and pivot") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "ExpressionMove").at("doc_id");
+    const json made = doc_apply_ops(id, -1, json::array({
+        {{"op", "eq_set"}, {"name", "reach"}, {"expr", "40"}},
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"params",
+            {{"length", 10.0}, {"width", 10.0}, {"height", 10.0}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "transform"}, {"params",
+            {{"translate", {{{"value", 40}, {"expr", "reach"}}, "reach / 4", 5}}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "transform"}, {"params",
+            {{"rotate", {0, 0, 1}}, {"angle", 180}, {"pivot", {"reach", 0, 0}}}}}}},
+    }), false);
+    // The half turn about x = reach leaves the box's own x and flips its y.
+    const auto centre = [&](double x, double y) {
+        const json found = doc_query(id, {{"of", "face"}, {"side", "top"}, {"near", {x, y, 10}}});
+        REQUIRE(found.at("count") == 1);
+        const json at = found.at("matches")[0].at("centroid");
+        CHECK(at[0].get<double>() == doctest::Approx(x));
+        CHECK(at[1].get<double>() == doctest::Approx(y));
+        CHECK(at[2].get<double>() == doctest::Approx(10.0));
+    };
+    centre(40, -10);
+    doc_apply_ops(id, made.at("revision").get<long>(), json::array({
+        {{"op", "eq_set"}, {"name", "reach"}, {"expr", "60"}}}), false);
+    centre(60, -15);
+    doc_close(id);
+}
+
+TEST_CASE("a near pick written with variables follows them when the part is resized") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "NearExpression").at("doc_id");
+    const json corner{{"of", "edge"}, {"parallel", "z"}, {"count", 1},
+                      {"near", json::array({"L/2", {{"expr", "W/2"}}, 0})}};
+    const auto dim = [](const char* expr) { return json{{"value", 0}, {"expr", expr}}; };
+    const auto fillet = [](const json& edge) {
+        return json{{"op", "add_feature"}, {"feature", {{"type", "fillet"},
+            {"params", {{"radius", 2.0}}}, {"refs", {{"edges", json::array({edge})}}}}}};
+    };
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "eq_set"}, {"name", "L"}, {"expr", "20"}},
+        {{"op", "eq_set"}, {"name", "W"}, {"expr", "10"}},
+        {{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", dim("L")}, {"width", dim("W")}, {"height", 8.0},
+                        {"mode", "new"}}}}}}}), false);
+    // Reading a query takes the same form as storing one.
+    const json before = doc_query(id, corner);
+    REQUIRE(before.at("count") == 1);
+    CHECK(before.at("matches")[0].at("centroid")[0].get<double>() == doctest::Approx(10.0));
+
+    const json built = doc_apply_ops(id, -1, json::array({fillet(corner)}), false);
+    const std::string blend = built.at("id_map").at("$0");
+    const auto round_x = [&] {
+        const json q = doc_query(id, json{{"of", "face"}, {"surf", "cylinder"}});
+        REQUIRE(q.at("count") == 1);
+        const json c = q.at("matches")[0].at("centroid");
+        CHECK(c[1].get<double>() > 0.0);
+        return c[0].get<double>();
+    };
+    CHECK(round_x() == doctest::Approx(9.3).epsilon(0.02));
+    doc_apply_ops(id, -1, json::array({{{"op", "eq_set"}, {"name", "L"}, {"expr", "60"}}}), false);
+    CHECK(round_x() == doctest::Approx(29.3).epsilon(0.02));
+    // Only an evaluated pick can move to the opposite corner.
+    json mirrored = corner;
+    mirrored["near"][0] = "side*L/2";
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "eq_set"}, {"name", "side"}, {"expr", "1"}},
+        {{"op", "edit_feature"}, {"id", blend}, {"refs", {{"edges", json::array({mirrored})}}}}}), false);
+    CHECK(round_x() == doctest::Approx(29.3).epsilon(0.02));
+    doc_apply_ops(id, -1, json::array({{{"op", "eq_set"}, {"name", "side"}, {"expr", "-1"}}}), false);
+    CHECK(round_x() == doctest::Approx(-29.3).epsilon(0.02));
+
+    // The variable name is what the reader needs when one is missing.
+    json unknown = corner;
+    unknown["near"][0] = "Lenght/2";
+    std::string error;
+    try { doc_query(id, unknown); } catch (const std::exception& e) { error = e.what(); }
+    CHECK(error.find("Lenght") != std::string::npos);
+    doc_close(id);
+}
+
 TEST_CASE("dogfood: query plane is the historical back face and an unresolved plane errors") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "DogfoodBackPlane").at("doc_id");
@@ -1598,7 +1678,7 @@ TEST_CASE("the ops reply flags a BRepCheck-invalid body in exact.invalid_bodies"
     const TopoDS_Shape folded = BRepPrimAPI_MakePrism(
         BRepBuilderAPI_MakeFace(bowtie.Wire()).Face(), gp_Vec(0.0, 0.0, 10.0)).Shape();
     REQUIRE_FALSE(folded.IsNull());
-    REQUIRE_FALSE(BRepCheck_Analyzer(folded, Standard_True, Standard_True).IsValid());
+    REQUIRE_FALSE(BRepCheck_Analyzer(folded).IsValid());
     const fs::path brep_path = fs::temp_directory_path() / "chudware_exact_invalid_body.brep";
     REQUIRE(BRepTools::Write(folded, brep_path.string().c_str()));
 

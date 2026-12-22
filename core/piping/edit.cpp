@@ -75,6 +75,7 @@ void record(ojson& list,const ojson& id) {
 struct Editor {
     ojson doc, created=ojson::array(), removed=ojson::array(), changed=ojson::array();
     double tol;
+    ojson warnings=ojson::array();
     size_t find(const char* list,const std::string& id) const {
         const auto& items=doc[list];
         for(size_t i=0;i<items.size();++i) if(items[i]["id"]==id) return i;
@@ -112,23 +113,32 @@ struct Editor {
         else hint+=". A fixed loss coefficient is k_model = {\"kind\":\"constant\",\"K\":<K>}";
         refuse("unknown_param",hint);
     }
+    // B16.9 LR centre-to-end = the long bend radius; SR is 2/3 of it.
+    static double long_radius(const ojson& run) {
+        const auto pipe=nearest_pipe(run["nps"],run.value("schedule",std::string("40")));
+        return fitting_dims("elbow",run["nps"].get<double>())
+            .value("center_to_end",1.5*pipe.value("outer_dia",60.3));
+    }
     std::string radius(const ojson& run) const {
-        const auto spec=nearest_pipe(run["nps"],run.value("schedule",std::string("40")));
-        const double od=spec.value("outer_dia",60.3);
         const auto r=run.value("bend_radius",ojson(nullptr));
-        return r.is_number() && r.get<double>()<1.25*od ? "SR" : "LR";
+        return r.is_number() && r.get<double>()<long_radius(run)*5/6 ? "SR" : "LR";
     }
     void spec(ojson& run,const ojson& op) {
+        // A standard LR/SR bend keeps its kind, not its millimetres, when the size changes.
+        ojson bend=op.value("bend_radius",ojson(nullptr));
+        const auto old_radius=run.value("bend_radius",ojson(nullptr));
+        if(!op.contains("bend_radius") && op.contains("nps") && old_radius.is_number()) {
+            const double r=old_radius.get<double>(),lr=long_radius(run);
+            if(std::abs(r-lr)<0.5) bend="LR"; else if(std::abs(r-lr*2/3)<0.5) bend="SR";
+        }
         for(const char* key:{"nps","schedule","material","end_type","name","suppressed"})
             if(op.contains(key)) run[key]=op[key];
         const auto pipe=nearest_pipe(run["nps"],run.value("schedule",std::string("40")));
         if(!pipe.value("ok",false)) refuse("invalid_params","unsupported NPS/schedule");
-        if(op.contains("bend_radius")) {
-            const auto r=op["bend_radius"];
-            if(r!="LR" && r!="SR") refuse("invalid_params","bend_radius must be LR or SR");
-            const auto dims=fitting_dims("elbow",run["nps"].get<double>());
-            const double lr=dims.value("center_to_end",1.5*pipe["outer_dia"].get<double>());
-            run["bend_radius"]=(r=="SR" ? lr*2/3 : lr);
+        if(op.contains("bend_radius") || !bend.is_null()) {
+            if(bend!="LR" && bend!="SR") refuse("invalid_params","bend_radius must be LR or SR");
+            const double lr=long_radius(run);
+            run["bend_radius"]=(bend=="SR" ? lr*2/3 : lr);
         }
         const auto errors=validate_run(run);
         if(!errors.empty()) refuse("invalid_params",errors.front());
@@ -186,6 +196,108 @@ struct Editor {
         }
         return result;
     }
+    ojson* find_run(const ojson& id) {
+        for(auto& run:doc["runs"]) if(run["id"]==id) return &run;
+        return nullptr;
+    }
+    // A tee takes the size of its through pipe (the larger leg); a different branch is branch_nps.
+    void size_tee(ojson& ft) {
+        auto& params=ft["params"];
+        const auto ids=params.value("run_ids",ojson(nullptr));
+        if(!ids.is_array() || ids.size()!=2) return;
+        const ojson *header=find_run(ids[0]),*other=find_run(ids[1]);
+        const ojson *branch=find_run(params.value("branch_run",ojson(nullptr)));
+        if(!header || !other || !branch) return;
+        if((*other)["nps"].get<double>()>(*header)["nps"].get<double>()) header=other;
+        for(const char* key:{"nps","schedule","material"}) ft[key]=(*header)[key];
+        if((*branch)["nps"]!=(*header)["nps"]) params["branch_nps"]=(*branch)["nps"];
+        else params.erase("branch_nps");
+        record(changed,ft["id"]);
+    }
+    // Carry a run's size to the fittings on it and to the tees and reducers at its ends.
+    void resize(const std::string& id) {
+        const auto run=*find_run(id);
+        for(auto& ft:doc["fittings"]) {
+            const V at=vec(ft["origin"]);
+            const bool at_end=distance(at,vec(run["path"].front()))<=eps || distance(at,vec(run["path"].back()))<=eps;
+            if(ft["type"]=="tee") {
+                if(at_end || ft.value("run_id",ojson(nullptr))==id) size_tee(ft);
+            } else if(ft.value("run_id",ojson(nullptr))==id) {
+                for(const char* key:{"nps","schedule","material"}) ft[key]=run[key];
+                record(changed,ft["id"]);
+            } else if(ft["type"]=="reducer" && at_end && ft["nps2"]!=run["nps"]) {
+                ft["nps2"]=run["nps"]; record(changed,ft["id"]);
+            }
+        }
+    }
+    // One bend radius per elbow: its params and both of its pipes agree, starting from `id`.
+    void sync_radius(const std::string& id) {
+        std::vector<std::string> todo{id};
+        for(size_t n=0;n<todo.size();++n) {
+            const std::string kind=radius(*find_run(todo[n]));
+            for(auto& ft:doc["fittings"]) {
+                if(ft["type"]!="elbow") continue;
+                const auto c=ends(vec(ft["origin"]));
+                bool on=ft.value("run_id",ojson(nullptr))==todo[n];
+                for(const auto& e:c) on=on || e.id==todo[n];
+                if(!on) continue;
+                if(ft["params"].value("radius",ojson("LR"))!=kind) {
+                    ft["params"]["radius"]=kind; record(changed,ft["id"]);
+                }
+                for(const auto& e:c) {
+                    auto& leg=*find_run(e.id);
+                    if(radius(leg)==kind) continue;
+                    spec(leg,{{"bend_radius",kind}}); record(changed,e.id);
+                    todo.push_back(e.id);
+                }
+            }
+        }
+    }
+    // Put a pipe end that lies within tol of another run on it: at that run's end if one is in
+    // reach, else on its centreline, which splits it so the ends share a node.
+    V snap(V p,const std::vector<std::string>& skip,std::string* on=nullptr) {
+        Projection nearest; std::string target;
+        for(const auto& run:doc["runs"]) {
+            const auto id=run["id"].get<std::string>();
+            if(std::find(skip.begin(),skip.end(),id)!=skip.end()) continue;
+            const auto q=project(p,run["path"]);
+            if(q.distance<nearest.distance) {nearest=q;target=id;}
+        }
+        if(target.empty() || nearest.distance>tol) return p;
+        if(on) *on=target;
+        const auto path=(*find_run(target))["path"];
+        for(const V& end:{vec(path.front()),vec(path.back())})
+            if(distance(nearest.point,end)<=std::max(tol,eps)) return end;
+        split(target,nearest.point);
+        return nearest.point;
+    }
+    // Join the ends of other runs that `id` passes over: split it there and place the tee.
+    void tap(const std::string& id) {
+        std::vector<std::string> pieces{id};
+        std::vector<V> others;
+        for(const auto& run:doc["runs"]) if(run["id"]!=id)
+            for(const V& e:{vec(run["path"].front()),vec(run["path"].back())})
+                if(std::none_of(others.begin(),others.end(),[&](V o) {return distance(o,e)<=eps;})) others.push_back(e);
+        const double reach=std::max(tol,eps);
+        for(const V& e:others) for(size_t n=0;n<pieces.size();++n) {
+            const auto path=(*find_run(pieces[n]))["path"];
+            const auto hit=project(e,path);
+            if(hit.distance>reach || distance(hit.point,vec(path.front()))<=reach ||
+               distance(hit.point,vec(path.back()))<=reach) continue;
+            const auto there=ends(e);
+            if(there.size()!=1) {
+                warnings.push_back(pieces[n]+" crosses the joint of "+there[0].id+" and "+there[1].id+
+                                   " without connecting: a pipe node supports at most three runs");
+                break;
+            }
+            pieces.push_back(split(pieces[n],hit.point));
+            auto& other=(*find_run(there[0].id))["path"];
+            (there[0].start ? other.front() : other.back())=point(hit.point);
+            for(auto& ft:doc["fittings"]) if(distance(vec(ft["origin"]),e)<=eps) ft["origin"]=point(hit.point);
+            junction(hit.point);
+            break;
+        }
+    }
     void junction(V p) {
         const auto connected=ends(p);
         if(connected.size()>3) refuse("node_full","a pipe node supports at most three runs");
@@ -226,13 +338,14 @@ struct Editor {
         else {
             auto& ft=doc["fittings"][existing];
             if(ft["type"]==type) for(auto it=params.begin();it!=params.end();++it) ft["params"][it.key()]=it.value();
-            else {ft["type"]=type;ft["params"]=params;}
+            else {ft["type"]=type;ft["params"]=params;ft["orient"]=ojson::array({0.0,0.0,0.0});}
             ft["run_id"]=owner; record(changed,ft["id"]);
         }
         if(type=="elbow") {
             const auto orient=elbow_orient(mul(connected[0].direction,-1),connected[1].direction);
             doc["fittings"][existing]["orient"]=ojson::array({orient[0],orient[1],orient[2]});
-        }
+            sync_radius(owner);
+        } else size_tee(doc["fittings"][existing]);
     }
     void corners(const std::string& id) {
         const auto run=doc["runs"][find("runs",id)];
@@ -304,21 +417,16 @@ struct Editor {
                 auto defaults=op; defaults["bend_radius"]=radius(base); spec(base,defaults);
             } else spec(base,op);
             for(size_t end:{size_t(0),path.size()-1}) {
-                Projection nearest; std::string target;
-                for(const auto& run:doc["runs"]) {
-                    const auto q=project(vec(path[end]),run["path"]);
-                    if(q.distance<nearest.distance) {nearest=q;target=run["id"].get<std::string>();}
-                }
-                if(!target.empty() && nearest.distance<=tol) {
-                    path[end]=point(nearest.point);
-                    const auto target_path=doc["runs"][find("runs",target)]["path"];
-                    if(distance(nearest.point,vec(target_path.front()))>eps &&
-                       distance(nearest.point,vec(target_path.back()))>eps) split(target,nearest.point);
-                }
+                std::string target;
+                path[end]=point(snap(vec(path[end]),{},&target));
+                // Continue the bend radius of the pipe it extends unless one was asked for.
+                if(!target.empty() && !op.contains("bend_radius"))
+                    spec(base,{{"bend_radius",radius(*find_run(target))}});
             }
             const std::string id=next_id(doc,"r"); base["id"]=id;
             base["path"]=simplify(path); doc["runs"].push_back(base); record(created,id);
             corners(id); junction(vec(base["path"].front())); junction(vec(base["path"].back()));
+            tap(id);
         } else if(kind=="split_run") {
             const auto id=op.at("run_id").get<std::string>();
             const auto far=split(id,vec(op.at("point")));
@@ -345,6 +453,7 @@ struct Editor {
                 auto& downstream=doc["runs"][find("runs",far)];
                 spec(downstream,{{"nps",op["nps2"]}});
                 record(changed,far);
+                resize(far);
             }
             const auto fid=fitting(type,nearest.point,id,op.value("params",ojson::object()));
             auto& ft=doc["fittings"][find("fittings",fid)];
@@ -363,8 +472,20 @@ struct Editor {
                 if(owner.is_string()) {
                     auto& run=doc["runs"][find("runs",owner.get<std::string>())];
                     const auto radius_value=ft["params"].value("radius",ojson("LR"));
+                    if(!op["params"].contains("radius_mm")) ft["params"].erase("radius_mm");
                     spec(run,{{"bend_radius",radius_value}});
                     record(changed,run["id"]);
+                    sync_radius(owner.get<std::string>());
+                }
+            }
+            if(ft["type"]=="elbow" && op.contains("params") && op["params"].contains("angle")) {
+                const double turn=turn_angle_deg(doc,ft["origin"],eps);
+                const auto asked=op["params"]["angle"];
+                if(turn>1e-5) {
+                    ft["params"]["angle"]=turn;
+                    if(asked.is_number() && std::abs(asked.get<double>()-turn)>0.5)
+                        warnings.push_back("elbow "+ft["id"].get<std::string>()+" stays at "+pyutil::fmt_g(turn,4)+
+                                           " deg: its angle follows the pipe, so move a pipe vertex to change it");
                 }
             }
             if(ft["type"]=="reducer" &&
@@ -382,11 +503,7 @@ struct Editor {
                        distance(vec(run["path"].back()),at)>eps) continue;
                     spec(run,{{"nps",size}});
                     record(changed,run["id"]);
-                    for(auto& attached:doc["fittings"])
-                        if(attached.value("run_id",ojson(nullptr))==run["id"] &&
-                           attached["id"]!=ft["id"]) {
-                            attached["nps"]=size; record(changed,attached["id"]);
-                        }
+                    resize(run["id"].get<std::string>());
                 }
             }
             if(op.contains("name")) ft["name"]=op["name"];
@@ -413,29 +530,44 @@ struct Editor {
             const std::string id=op.at("run_id").get<std::string>(); const size_t ri=find("runs",id);
             if(!op.at("index").is_number_integer() || op["index"].get<long long>()<0 ||
                 op["index"].get<size_t>()>=doc["runs"][ri]["path"].size()) refuse("invalid_params","vertex index out of range");
-            const size_t index=op["index"].get<size_t>(); const V old=vec(doc["runs"][ri]["path"][index]),p=vec(op.at("point"));
+            const size_t index=op["index"].get<size_t>(); const V old=vec(doc["runs"][ri]["path"][index]);
+            V p=vec(op.at("point"));
             const bool endpoint=index==0 || index+1==doc["runs"][ri]["path"].size();
             std::vector<std::string> moved;
-            for(auto& run:doc["runs"]) {
-                bool touched=false;
-                if(run["id"]==id) {run["path"][index]=point(p);touched=true;}
-                else if(endpoint) {
-                    if(distance(vec(run["path"].front()),old)<=tol) {run["path"].front()=point(p);touched=true;}
-                    if(distance(vec(run["path"].back()),old)<=tol) {run["path"].back()=point(p);touched=true;}
-                }
-                if(touched) {record(changed,run["id"]);moved.push_back(run["id"].get<std::string>());}
-            }
+            for(const auto& run:doc["runs"])
+                if(run["id"]==id || (endpoint && (distance(vec(run["path"].front()),old)<=tol ||
+                                                  distance(vec(run["path"].back()),old)<=tol)))
+                    moved.push_back(run["id"].get<std::string>());
+            if(endpoint) p=snap(p,moved);
+            ojson placed=ojson::array();  // fittings already moved
             for(auto& ft:doc["fittings"]) if(distance(vec(ft["origin"]),old)<=eps) {
-                ft["origin"]=point(p); record(changed,ft["id"]);
+                ft["origin"]=point(p); record(changed,ft["id"]); record(placed,ft["id"]);
             }
-            for(const auto& rid:moved) {corners(rid); const auto& path=doc["runs"][find("runs",rid)]["path"];junction(vec(path.front()));junction(vec(path.back()));}
+            for(const auto& rid:moved) {
+                auto& path=(*find_run(rid))["path"]; const auto before=path;
+                if(rid==id) path[index]=point(p);
+                if(endpoint) for(auto* end:{&path.front(),&path.back()}) if(distance(vec(*end),old)<=tol) *end=point(p);
+                simplify(path);  // refuses a path the move folded onto itself
+                record(changed,rid);
+                // Inline fittings keep their place along the segment they sit on.
+                for(auto& ft:doc["fittings"]) {
+                    const auto owner=ft.value("run_id",ojson(nullptr));
+                    const auto at=project(vec(ft["origin"]),before);
+                    if((!owner.is_null() && owner!=rid) || at.distance>eps ||
+                       std::find(placed.begin(),placed.end(),ft["id"])!=placed.end()) continue;
+                    const V a=vec(before[at.segment]),b=vec(before[at.segment+1]);
+                    const V c=vec(path[at.segment]),d=vec(path[at.segment+1]);
+                    const V to=add(c,mul(sub(d,c),distance(at.point,a)/distance(a,b)));
+                    if(distance(to,at.point)<=eps) continue;
+                    ft["origin"]=point(to); record(changed,ft["id"]); record(placed,ft["id"]);
+                }
+            }
+            for(const auto& rid:moved) {corners(rid); const auto path=(*find_run(rid))["path"];junction(vec(path.front()));junction(vec(path.back()));}
+            for(const auto& rid:moved) tap(rid);
         } else if(kind=="set_run") {
             const std::string id=op.at("id").get<std::string>(); spec(doc["runs"][find("runs",id)],op); record(changed,id);
-            for(auto& ft:doc["fittings"]) if(ft.value("run_id",ojson(nullptr))==id) {
-                const auto& run=doc["runs"][find("runs",id)]; ft["nps"]=run["nps"];ft["schedule"]=run["schedule"];ft["material"]=run["material"];
-                if(ft["type"]=="elbow") ft["params"]["radius"]=radius(run);
-                record(changed,ft["id"]);
-            }
+            resize(id);
+            if(op.contains("bend_radius")) sync_radius(id);
         } else refuse("invalid_params","unknown edit operation "+kind);
         for(const auto& ft:doc["fittings"]) {
             const auto p=ft.value("params",ojson::object());
@@ -471,10 +603,11 @@ pyutil::ojson piping_edit(const pyutil::ojson& params) {
         auto doc=params.value("piping",ojson(nullptr)); if(doc.is_null()) doc=new_piping();
         const auto errors=validate_piping(doc);
         if(!errors.empty()) return failure("invalid_params",errors.front());
-        Editor editor{std::move(doc),ojson::array(),ojson::array(),ojson::array(),tolerance.get<double>()};
+        Editor editor{std::move(doc),ojson::array(),ojson::array(),ojson::array(),tolerance.get<double>(),ojson::array()};
         for(const auto& op:params["ops"]) {editor.apply(op);++index;}
+        for(const auto& w:joint_warnings(editor.doc,1.0)) editor.warnings.push_back(w);
         return {{"ok",true},{"piping",std::move(editor.doc)},{"created",std::move(editor.created)},
-                {"removed",std::move(editor.removed)},{"changed",std::move(editor.changed)},{"warnings",ojson::array()}};
+                {"removed",std::move(editor.removed)},{"changed",std::move(editor.changed)},{"warnings",std::move(editor.warnings)}};
     } catch(const Refusal& e) {return failure(e.reason,e.hint);}
       catch(const nlohmann::json::exception&) {return failure("invalid_params","operation has missing fields or incorrect types");}
 }

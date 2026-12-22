@@ -20,21 +20,14 @@ struct CamOpRow {
     std::string type;
     int tool_number = 0;
     bool suppressed = false;
-    double stepover = 0.0;
-    double stepdown = 0.0;
-    double stock_leave = 0.0;  // serialized as stock_to_leave
-    double feed = 0.0;
-    double rpm = 0.0;
-    double top = 0.0;
-    double bottom = 0.0;
-    double clearance = 0.0;
-    double retract = 0.0;
+    nlohmann::json detail;             // every Operation field (cam_tree operations[].detail)
 };
 
 struct CamSetupRow {
     std::string id;
     std::string name;
     std::string machine;
+    nlohmann::json workholding;        // lathe chuck / collet, {} = not declared
     nlohmann::json stock;
     nlohmann::json wcs;                // work offset (origin, axes, register)
     std::vector<float> stockSegments;  // cached 12 box edges, empty for non-box stock

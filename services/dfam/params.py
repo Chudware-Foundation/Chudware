@@ -30,6 +30,11 @@ class PrintParams:
     filament_density_g_cm3: float = 1.24
     volumetric_speed_mm3_s: float = 8.0
     access_mm: float = 3.0
+    # Metal powder bed limits (process "dmls"); None means the profile publishes none.
+    min_gap_mm: float | None = None
+    escape_hole_mm: float | None = None
+    wall_risk_mm: float | None = None
+    max_wall_aspect: float | None = None
 
     def __post_init__(self) -> None:
         for name in ("nozzle_mm", "line_width_mm", "layer_height_mm", "max_bridge_mm",
@@ -37,6 +42,10 @@ class PrintParams:
                      "top_bottom_mm", "filament_density_g_cm3", "volumetric_speed_mm3_s", "access_mm"):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be positive and finite")
+        for name in ("min_gap_mm", "escape_hole_mm", "wall_risk_mm", "max_wall_aspect"):
+            value = getattr(self, name)
+            if value is not None and (not math.isfinite(value) or value <= 0):
                 raise ValueError(f"{name} must be positive and finite")
         if not 0 <= self.overhang_max_deg <= 90:
             raise ValueError("overhang_max_deg must be between 0 and 90")

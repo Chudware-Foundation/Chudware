@@ -35,6 +35,7 @@ from services.reentry import install_dir
 from services.agent import demo_lane, omp_settings
 from services.agent.omp_bridge import BridgeError
 from services.agent.omp_events import provider_error_detail
+from services.agent.job_notices import JobNotices
 from services.agent.omp_questions import TurnQuestions
 from services.agent.online_turn import format_duration
 from services.agent.progress_watchdog import ProgressWatchdog, TurnBudgetReminder
@@ -62,6 +63,8 @@ _UNBOUNDED_WAIT_SLICE_SECONDS = 30.0
 # still receives this result instead of its own transport timeout. An unbudgeted turn
 # whose Stop was delivered gets the same grace to settle before it reports cancelled.
 _BUDGET_ABORT_GRACE_SECONDS = 30.0
+#: How often a turn kept open for its background jobs looks for Stop and for new activity.
+_JOB_WAIT_SLICE_SECONDS = 0.5
 # Clock for that post-cancel grace (tests substitute a controlled clock).
 _monotonic = time.monotonic
 # OMP's `/compact <mode>` subcommands (session/compact-modes.ts COMPACT_MODES).
@@ -73,6 +76,9 @@ _HELPER_TIMEOUT_SECONDS = 180.0
 # probe runs.
 _HELPER_WAIT_SLICE_SECONDS = 0.5
 _CONTROL_CALL_SECONDS = 1.5
+#: Starting the runtime and opening a turn on it. Nothing has run yet, Stop still works, and
+#: on a PC busy with builds the runtime needs far longer than a control call allows.
+_OPENING_CALL_SECONDS = 120.0
 _MAINTENANCE_SECONDS = 600.0
 
 class _BoundedCallTimeout(TimeoutError):
@@ -907,6 +913,10 @@ class OmpSessionHost:
         # Set once the prompt is sent, only for a turn with an explicit budget.
         budget_reminder: TurnBudgetReminder | None = None
         budget_timer: threading.Timer | None = None
+        job_notices: JobNotices | None = None
+        # OMP settled while a background job of this turn still runs. The turn stays open,
+        # and the job's message starts the agent again to use the result.
+        waiting_for_jobs = held_open = False
 
         def schedule_progress_timer() -> None:
             nonlocal progress_timer, scheduled_deadline
@@ -925,7 +935,7 @@ class OmpSessionHost:
                 progress_timer.start()
 
         def send_progress_nudge(text: str, feed: dict[str, Any]) -> None:
-            if progress_closed or run.cancel_requested:
+            if progress_closed or run.cancel_requested or waiting_for_jobs:
                 # The turn already ended or was stopped: a steer now lands after it.
                 return
             try:
@@ -1055,7 +1065,7 @@ class OmpSessionHost:
                               "text": rollback_notice})
 
                 def deliver(event: Any, received_at: float) -> None:
-                    nonlocal terminal, progress_closed, budget_timer
+                    nonlocal terminal, progress_closed, budget_timer, waiting_for_jobs, held_open
                     delivered = event.steers if isinstance(event, _SteerDelivery) else []
                     if isinstance(event, _SteerDelivery):
                         event = event.event
@@ -1077,8 +1087,16 @@ class OmpSessionHost:
                             prompt_outcome.update(frame)
                         elif not prompt_outcome:
                             return
+                    if kind == "agent_start":
+                        waiting_for_jobs = False
                     if (kind == "session_settled" or
                             (kind == "prompt_result" and frame.get("sessionSettled") is True)):
+                        if (job_notices is not None and job_notices.pending()
+                                and not run.cancel_requested and not quota_failure
+                                and prompt_outcome.get("status") != "error"
+                                and _unrecovered_provider_failure(provider_frames) is None):
+                            waiting_for_jobs = held_open = True
+                            return
                         frame.pop("control_delegate", None)
                         for key in ("reason", "stopReason", "stop_reason"):
                             if frame.get(key) == "manager_stop":
@@ -1328,6 +1346,12 @@ class OmpSessionHost:
                     context["daemon_connections"] = daemon_connections
                     context["helper_runtime"] = helper_runtime
                     context["user_steer_pending"] = lambda: bool(run.undelivered)
+                from services.mcp.cad_common import job_finished
+
+                job_notices = JobNotices(
+                    lambda text: self.steer(run_id, text, from_user=False), job_finished)
+                for context in observed_contexts:
+                    context["job_notices"] = job_notices
                 if params.get("interactive_questions"):
 
                     def emit_question_frame(frame: dict[str, Any]) -> None:
@@ -1354,15 +1378,15 @@ class OmpSessionHost:
                     for context in observed_contexts:
                         context["ask_human"] = ask_human
                 try:
-                    _bounded_call(lambda: self._configure_turn(session, params), 30.0)
+                    _bounded_call(lambda: self._configure_turn(session, params), _OPENING_CALL_SECONDS)
                 except _BoundedCallTimeout:
                     session.closed = True
                     session.client._omp_force_stop = True
                     raise
                 keyless_providers = _keyless_provider_opt_ins()
                 session.client._omp_bridge.publish_keyless_providers(keyless_providers)
-                opening_state = _safe_client_state(session.client)
-                _require_runtime_model(session.client, opening_state, timeout=_CONTROL_CALL_SECONDS,
+                opening_state = _safe_client_state(session.client, _OPENING_CALL_SECONDS)
+                _require_runtime_model(session.client, opening_state, timeout=_OPENING_CALL_SECONDS,
                                        keyless_providers=keyless_providers)
                 bound_file = opening_state.get("sessionFile") or opening_state.get(
                     "session_file"
@@ -1417,7 +1441,7 @@ class OmpSessionHost:
                 try:
                     accepted_id = _bounded_call(
                         lambda: session.client.prompt(message, images=images or None),
-                        _CONTROL_CALL_SECONDS)
+                        _OPENING_CALL_SECONDS)
                     prompt_id.append(accepted_id)
                     prompt_ready.set()
                     with self._lock:
@@ -1474,7 +1498,23 @@ class OmpSessionHost:
                                 )
                                 budget_timer.daemon = True
                                 budget_timer.start()
+                budget_end = _monotonic() + budget_s if budget_s is not None else None
                 outcome = self._await_turn_idle(run, session, budget_s)
+                forwarder.flush()
+                quiet_since: float | None = None
+                while (outcome == "idle" and held_open and terminal is None
+                       and not run.cancel_requested):
+                    if job_notices is not None and job_notices.pending():
+                        quiet_since = None
+                    elif quiet_since is None:
+                        quiet_since = _monotonic()
+                    elif _monotonic() - quiet_since > _CONTROL_CALL_SECONDS:
+                        break  # the job's message started nothing: end the turn as it is
+                    time.sleep(_JOB_WAIT_SLICE_SECONDS)
+                    outcome = self._await_turn_idle(
+                        run, session,
+                        max(0.0, budget_end - _monotonic()) if budget_end is not None else None)
+                    forwarder.flush()
                 if outcome == "budget" and budget_s is not None:
                     def budget_terminal() -> dict[str, Any] | None:
                         forwarder.flush()
@@ -1592,6 +1632,8 @@ class OmpSessionHost:
                     thread.join(timeout=1)
             if run.questions is not None:
                 run.questions.close()
+            if job_notices is not None:
+                job_notices.close()
             # Metadata-backed immutable contexts cannot carry the observer. Their
             # recovery ownership is independent of that optional callback wiring.
             # Rescan for recoveries lazily created by direct bindings during the run.
@@ -1606,6 +1648,7 @@ class OmpSessionHost:
                 context.pop("ask_human", None)
                 context.pop("helper_runtime", None)
                 context.pop("user_steer_pending", None)
+                context.pop("job_notices", None)
                 context.pop("daemon_connections", None)
             if daemon_connections is not None:
                 daemon_connections.close()
@@ -1750,7 +1793,7 @@ class OmpSessionHost:
                     run.client = session.client
                     self._sessions.move_to_end(run.session_key)
                 try:
-                    _bounded_call(lambda: self._configure_turn(session, params), 30.0)
+                    _bounded_call(lambda: self._configure_turn(session, params), _OPENING_CALL_SECONDS)
                 except _BoundedCallTimeout:
                     session.closed = True
                     session.client._omp_force_stop = True
@@ -2879,7 +2922,7 @@ class OmpSessionHost:
                 "no_skills": True,
                 "no_rules": True,
                 "rpc_defaults": True,
-                "startup_timeout": min(30.0, budget),
+                "startup_timeout": min(_OPENING_CALL_SECONDS, budget),
                 "request_timeout": min(30.0, budget),
                 "cwd": workdir.name,
             }
@@ -2939,7 +2982,7 @@ class OmpSessionHost:
                     raise HelperCompletionError("agent service host is shut down")
                 self._helper_clients.add(client)
                 registered = True
-            _start_client(client, timeout=max(0.01, min(35.0, deadline - _monotonic())))
+            _start_client(client, timeout=max(0.01, min(_OPENING_CALL_SECONDS, deadline - _monotonic())))
             with self._lock:
                 if self._shutdown:
                     raise HelperCompletionError("agent service host is shut down")
@@ -3512,6 +3555,7 @@ class OmpSessionHost:
         if not no_session:
             # Maintenance is bounded separately; control writes have shorter host bounds.
             kwargs["request_timeout"] = _MAINTENANCE_SECONDS
+            kwargs["startup_timeout"] = _OPENING_CALL_SECONDS
             # A CAD conversation re-reads OMP's prompt on every request. Without
             # these, a session carried the user's own OMP skills catalog (18 KB of
             # repo-dev skills; CAD skills come from cad_skill), LSP docs, and a dozen
@@ -3588,6 +3632,19 @@ class OmpSessionHost:
                                 "--trusted-extension", str(extension))
         asset_journal = Path(resume_file).expanduser().resolve() if resume_file else None
         env = dict(kwargs.get("env", {}))
+        if self._client_factory is None and not no_session and not tenancy.in_cell():
+            from services import paths
+            from services.agent import agent_python
+
+            try:
+                commands = agent_python.bin_dir(paths.ROOT)
+            except (OSError, ImportError):  # the shell then has the user's own Python, if any
+                _LOG.warning("could not set up the copilot's Python", exc_info=True)
+            else:
+                env["PATH"] = os.pathsep.join(
+                    (str(commands), env.get("PATH", os.environ.get("PATH", ""))))
+                kwargs["append_system_prompt"] = "\n\n".join(
+                    filter(None, (kwargs.get("append_system_prompt"), agent_python.PROMPT)))
         env.update({"OMP_CAD_BRIDGE_TRANSPORT": info["transport"],
                     "OMP_CAD_BRIDGE_ENDPOINT": info["endpoint"],
                     "OMP_CAD_BRIDGE_TOKEN": info["token"],
@@ -4614,7 +4671,7 @@ def _binary_identity(path: str) -> tuple | None:
 
 _PROBE_OUTPUT: dict[tuple[str, tuple | None, tuple[str, ...]], str] = {}
 _FLAG_SUPPORT_LOCK = threading.Lock()
-_FLAG_PROBE_TIMEOUT_SECONDS = 10.0
+_FLAG_PROBE_TIMEOUT_SECONDS = 120.0  # 37 s was measured on a PC busy with builds
 _TEMPLATE_WARNED: set[tuple[str, tuple | None, str]] = set()
 
 
@@ -4640,7 +4697,11 @@ def _cad_system_prompt_template(binary: str) -> Path | None:
 
 
 def _binary_probe(path: str, args: tuple[str, ...]) -> str:
-    """``<path> <args>`` stdout+stderr, run once per binary identity; "" when it fails."""
+    """``<path> <args>`` stdout+stderr, run once per binary identity; "" when it fails.
+
+    A probe that ran out of time says nothing about the binary, so it is not remembered:
+    one slow start used to refuse every later turn as an unsupported runtime.
+    """
     key = (path, _binary_identity(path), args)
     if key[1] is None:  # nothing on disk to ask
         return ""
@@ -4652,6 +4713,8 @@ def _binary_probe(path: str, args: tuple[str, ...]) -> str:
                                   encoding="utf-8", errors="replace",
                                   timeout=_FLAG_PROBE_TIMEOUT_SECONDS, check=False)
             text = f"{proc.stdout}\n{proc.stderr}"
+        except subprocess.TimeoutExpired:
+            return ""
         except (OSError, subprocess.SubprocessError):
             text = ""
         with _FLAG_SUPPORT_LOCK:
@@ -5024,7 +5087,7 @@ def _install_sdk_activity_listener(client: Any) -> None:
         _LOG.debug("OMP dictation activity listener unavailable")
 
 
-def _start_client(client: Any, *, timeout: float = 35.0) -> None:
+def _start_client(client: Any, *, timeout: float = _OPENING_CALL_SECONDS + 5.0) -> None:
     # Dictation has start/transcript/end notifications, but no status RPC.
     # Subscribe before launch so even an early capture cannot go unobserved.
     _install_sdk_activity_listener(client)
@@ -5277,13 +5340,14 @@ def _json_value(value: Any) -> Any:
     return str(value)
 
 
-def _safe_client_state(client: Any) -> dict[str, Any]:
+def _safe_client_state(client: Any, timeout: float | None = None) -> dict[str, Any]:
     getter = getattr(client, "get_state", None)
     if not callable(getter):
         return {}
     try:
         state = _json_value(_bounded_call(
-            lambda: _invoke_session_canonical(client, "get_state", {}), _CONTROL_CALL_SECONDS))
+            lambda: _invoke_session_canonical(client, "get_state", {}),
+            _CONTROL_CALL_SECONDS if timeout is None else timeout))
         return state if isinstance(state, dict) else {}
     except (RuntimeError, TimeoutError, ValueError) as exc:
         _LOG.debug(

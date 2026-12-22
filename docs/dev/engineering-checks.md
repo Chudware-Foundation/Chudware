@@ -21,12 +21,27 @@ in `services/agent/advisor/triggers.py`, `triggers.yaml` and
 `stress_concentration` and `harness_design`, as well as DFM and assembly pre-operation
 advice. Triggering guidance is not execution of a check.
 
+## Machine-design calculators
+
+`core/mechanical/design_calc.{h,cpp}` is a small framework: a `CalcDef` declares its fields
+once, and the RPC schema, the GUI form (`host/src/ui/design_calc_panel.cpp`) and the
+`machine_calc` help all come from that declaration. `fasteners.cpp` holds the thread and grade
+tables with the bolt calculators; `machine_elements.cpp` holds the rest. To add one, add its
+`CalcDef` with a `steps` entry for every equation and a textbook example in
+`core/tests/test_design_calc.cpp`; nothing else needs registering.
+
+`core/sim/fea_bolts.cpp` puts the same bolts into contact FEA. A bolt is a force between two
+seats (`FeaBolt` in `fea_static.h`), never a mesh. The preload solve has zero bolt stiffness and
+the service solve the real one, so the load share is a result. Contact in a bolted study grips
+tangentially, which is only valid while friction can supply it: the slip check is what makes
+that honest, so do not drop it. See [contracts/design_calc.md](../../contracts/design_calc.md).
+
 ## DFM
 
 `dfm_check` in `services/mcp/intake_tools.py` combines the process profile and general
 checks with geometry-derived rows dispatched by `services/mcp/dfm_rows.py`.
 `dfm_common.py` supplies the context and row conventions. Producers are
-`dfm_rows_additive.py` (FDM/SLA/SLS/MJF), `dfm_rows_machining.py` (mill/lathe),
+`dfm_rows_additive.py` (FDM/SLA/SLS/MJF), `dfm_rows_dmls.py` (metal printing), `dfm_rows_machining.py` (mill/lathe),
 `dfm_rows_sheetmetal.py`, and `dfm_rows_molding.py` (molding/casting). Depending on
 the row, evidence is sampled geometry, process-table limits or a labelled heuristic;
 read the row basis instead of interpreting every row as an exact measurement. For
@@ -47,6 +62,18 @@ this does not establish fit, assembly clearance or strength. `dfm_check` default
 `verify_fixes=True`; `False` preserves findings but skips clone verification and omits
 proposed operations, including reinforcement. Review side effects before applying any
 candidate and repeat the checks afterward.
+
+DMLS (`process="dmls"`) checks a part against what online suppliers publish. The supplier
+table, with the page each number came from, is `dmls_limits()` in
+`core/dfm/process_profiles.cpp`; `dfm_get_profile` takes `supplier` and `material`
+overrides and returns that supplier's limits in `params.rules`, falling back to the
+strictest published limit where the supplier publishes none. With no supplier every limit
+is the strictest, so a pass holds for all of them. `services/dfam/metal.py` adds the
+thin-wall, gap and powder-escape geometry. Tolerances are compared per supplier from
+`critical_dims`; leaving it out is `not_evaluated`, because the check cannot know which
+sizes must fit. The numbers are typical values from web pages, not a quote: re-read the
+pages when a supplier changes its rules. The Xometry wall, pin, hole, gap and overhang
+limits come from its European design tips page, which blocks automated re-checks.
 
 To add a row, put its stable name in the applicable producer's `CHECKS` and process in
 `PROCESSES`, implement `rows(ctx, names)` using `dfm_common` row conventions and

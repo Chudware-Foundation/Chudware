@@ -356,6 +356,69 @@ TEST_CASE("fea_surface_body rejects non-manifold faces") {
     CHECK(fs.surf_to_vol.empty());
 }
 
+// Two pyramids that touch only in their tips, as the mesher leaves them where a small void
+// meets a face: the surface normals at the shared node cancel exactly.
+TEST_CASE("a node where two facing sheets touch keeps the result plot") {
+    BoxMesh m;
+    m.points = {0, 0, 0};
+    for (double z : {1.0, -1.0})
+        for (int c = 0; c < 4; ++c)
+            m.points.insert(m.points.end(), {c == 0 || c == 3 ? -1.0 : 1.0, c < 2 ? -1.0 : 1.0, z});
+    m.tets = {0, 1, 2, 3, 0, 1, 3, 4, 0, 5, 6, 7, 0, 5, 7, 8};
+    HandoffCleanup cleanup;
+    for (const BoxMesh& mesh : {m, promote_to_tet10(m)}) {
+        const FeaSurface fs = fea_surface_body(mesh.points, mesh.tets, mesh.nodes_per_elem);
+        REQUIRE_FALSE(fs.body.idx.empty());
+        REQUIRE(fs.body.pos.size() == fs.surf_to_vol.size() * 3);
+        REQUIRE(fs.body.nrm.size() == fs.body.pos.size());
+        for (size_t v = 0; v < fs.surf_to_vol.size(); ++v)
+            for (size_t c = 0; c < 3; ++c)
+                CHECK(fs.body.pos[v * 3 + c] ==
+                      static_cast<float>(mesh.points[static_cast<size_t>(fs.surf_to_vol[v]) * 3 + c]));
+        for (size_t t = 0; t < fs.body.idx.size(); t += 3) {
+            const float* p[3];
+            for (size_t k = 0; k < 3; ++k) p[k] = &fs.body.pos[fs.body.idx[t + k] * 3];
+            const double u[3] = {p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]};
+            const double v[3] = {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]};
+            const double n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
+                                 u[0] * v[1] - u[1] * v[0]};
+            for (size_t k = 0; k < 3; ++k) {
+                if (fs.surf_to_vol[fs.body.idx[t + k]] != 0) continue;
+                const float* got = &fs.body.nrm[fs.body.idx[t + k] * 3];
+                CHECK(got[0] * n[0] + got[1] * n[1] + got[2] * n[2] > 0.0);
+            }
+        }
+
+        const size_t nodes = mesh.points.size() / 3;
+        std::vector<double> stress(nodes), zero(nodes, 0.0), still(nodes * 3, 0.0);
+        for (size_t i = 0; i < nodes; ++i) stress[i] = 10.0 + static_cast<double>(i);
+        std::string why;
+        const std::string uri = chudware::sim::static_overlay(
+            "", mesh.points, mesh.tets, mesh.nodes_per_elem, stress, zero, still,
+            {}, {}, {}, 200.0, nlohmann::json::object(), why);
+        CHECK(why == "");
+        ScalarWire wire;
+        REQUIRE(read_scalar_wire(uri, "von_mises", wire));
+        REQUIRE(wire.values.size() == fs.surf_to_vol.size());
+        for (size_t v = 0; v < wire.values.size(); ++v)
+            CHECK(wire.values[v] == static_cast<float>(stress[static_cast<size_t>(fs.surf_to_vol[v])]));
+        CHECK_FALSE(chudware::sim::fatigue_overlay("", mesh.points, mesh.tets, mesh.nodes_per_elem,
+                                                   stress, stress, stress, why).empty());
+        CHECK_FALSE(chudware::sim::modal_overlay("", mesh.points, mesh.tets, mesh.nodes_per_elem,
+                                                 std::vector<double>(nodes * 3, 0.5), 10.0, why).empty());
+    }
+}
+
+TEST_CASE("a triangle with no area in float keeps the result plot") {
+    // Nodes 1 and 4 are one float apart in double only.
+    const std::vector<double> points = {0, 0, 0, 1000, 0, 0, 0, 1000, 0, 0, 0, 1000, 1000 + 1e-7, 0, 0};
+    const std::vector<int> tets = {0, 1, 2, 3, 1, 4, 2, 3};
+    const FeaSurface fs = fea_surface_body(points, tets, 4);
+    REQUIRE(fs.body.idx.size() == 6 * 3);
+    CHECK(fs.surf_to_vol.size() == 5);
+    for (float n : fs.body.nrm) CHECK(std::isfinite(n));
+}
+
 TEST_CASE("map_to_surface preserves exact node correspondence and fails closed") {
     const std::vector<double> volume = {
         0, 0, 0,
@@ -394,16 +457,22 @@ TEST_CASE("overlay writers reject mismatched nodal fields") {
     const std::vector<double> scalar(4, 1.0);
 
     const std::vector<double> displacement(12, 0.0);
+    std::string why;
     CHECK(chudware::sim::static_overlay(
               "", points, tet, 4, {1.0, 2.0}, scalar, displacement,
-              {}, {}, {}, 200.0, nlohmann::json::object())
+              {}, {}, {}, 200.0, nlohmann::json::object(), why)
               .empty());
+    CHECK(why == "a result field is incomplete or holds invalid values");
+    why.clear();
     CHECK(chudware::sim::fatigue_overlay(
-              "", points, tet, 4, scalar, {1.0, 2.0}, scalar)
+              "", points, tet, 4, scalar, {1.0, 2.0}, scalar, why)
               .empty());
+    CHECK(why == "a result field is incomplete or holds invalid values");
+    why.clear();
     CHECK(chudware::sim::modal_overlay(
-              "", points, tet, 4, {0.0, 0.0, 0.0}, 10.0)
+              "", points, tet, 4, {0.0, 0.0, 0.0}, 10.0, why)
               .empty());
+    CHECK(why == "a result field is incomplete or holds invalid values");
 }
 
 TEST_CASE("static_overlay maps exact nodal stress and emits a finite honest range") {
@@ -421,10 +490,12 @@ TEST_CASE("static_overlay maps exact nodal stress and emits a finite honest rang
     REQUIRE(fs.surf_to_vol.size() == 4);
 
     HandoffCleanup cleanup;
+    std::string why;
     const std::string uri = chudware::sim::static_overlay(
         "", points, tet, 4, stress, disp_mag, displacement,
-        {}, {}, {}, 200.0, nlohmann::json::object());
+        {}, {}, {}, 200.0, nlohmann::json::object(), why);
     REQUIRE_FALSE(uri.empty());
+    CHECK(why.empty());
     ScalarWire wire;
     REQUIRE(read_scalar_wire(uri, "von_mises", wire));
     REQUIRE(wire.values.size() == fs.surf_to_vol.size());

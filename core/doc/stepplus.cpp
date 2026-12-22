@@ -107,6 +107,8 @@ constexpr mz_uint kMaxArchiveEntries = 4096;
 constexpr mz_uint64 kMaxEntryExpandedBytes = 64ull * 1024ull * 1024ull;
 constexpr mz_uint64 kMaxArchiveExpandedBytes = 256ull * 1024ull * 1024ull;
 constexpr mz_uint64 kMaxCompressionRatio = 200;
+// A 3MF holds its meshes as XML, several times the size of the same mesh in a cache.
+constexpr mz_uint64 kMaxExchangeExpandedBytes = 1024ull * 1024ull * 1024ull;
 
 [[noreturn]] void archive_limit_error(const char* limit, const std::string& format_name) {
     throw OpError("io_error", "doc_open: " + format_name + " archive exceeds " + limit,
@@ -1041,6 +1043,37 @@ std::size_t stepplus_optional_cache_budget(const json& doc,
         thumb_bytes, extra, /*owns_geometry_step=*/true));
 }
 
+void check_zip_archive_limits(const std::string& path, const std::string& format_name) {
+    NativeArchiveReader reader;
+    if (!reader.open(std::filesystem::u8path(path)))
+        io_error("doc_open: not a valid " + format_name + " (zip) container: " + path);
+    const mz_uint count = mz_zip_reader_get_num_files(&reader.zip);
+    if (count > kMaxArchiveEntries) archive_limit_error("entry count limit", format_name);
+    mz_uint64 total = 0;
+    for (mz_uint i = 0; i < count; ++i) {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(&reader.zip, i, &st))
+            io_error("doc_open: invalid " + format_name + " archive metadata: " + path);
+        if (st.m_uncomp_size > kMaxExchangeExpandedBytes - total)
+            archive_limit_error("aggregate expanded byte limit", format_name);
+        total += st.m_uncomp_size;
+        if (st.m_uncomp_size != 0 &&
+            (st.m_comp_size == 0 || st.m_uncomp_size / st.m_comp_size > kMaxCompressionRatio))
+            archive_limit_error("compression ratio limit", format_name);
+    }
+    // The sizes above are only what the archive states: inflate each entry, keeping nothing,
+    // and stop at the stated size.
+    for (mz_uint i = 0; i < count; ++i) {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(&reader.zip, i, &st) || st.m_is_directory) continue;
+        const auto within = [](void* limit, mz_uint64 offset, const void*, size_t n) -> size_t {
+            return offset + n <= *static_cast<const mz_uint64*>(limit) ? n : 0;
+        };
+        if (!mz_zip_reader_extract_to_callback(&reader.zip, i, within, &st.m_uncomp_size, 0))
+            io_error("doc_open: damaged entry in " + format_name + " archive: " + path);
+    }
+}
+
 // ---------------------------------------------------------------- shared editable-container open
 enum class NativeReadMode { Open, Document, Component, Metadata, Relocate };
 
@@ -1425,7 +1458,9 @@ void native_reference(NativeReferences& refs, const json& value,
             const auto found = chudware::util::resolveStoredRef(literal, parent);
             if (found.path.empty()) {
                 row["supported"] = false;
-                row["reason"] = "unsupported URI or foreign-platform path";
+                row["reason"] = std::string(found.how) == "network"
+                                    ? "network path on another share than the document's"
+                                    : "unsupported URI or foreign-platform path";
             } else {
                 const auto resolved = native_canonical(found.path);
                 row["resolved_path"] = native_policy::path_utf8(resolved);

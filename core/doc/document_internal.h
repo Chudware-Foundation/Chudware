@@ -3,6 +3,7 @@
 // Private to the feature compiler. The document API and snapshots exposed to
 // callers remain in document.h.
 #include "doc/document.h"
+#include "geom/exact_volume.h"
 #include "geom/plane.h"
 #include "geom/sheetmetal.h"
 #include "sketch/sketch3d.h"
@@ -13,6 +14,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Wire.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <gp_Pnt.hxx>
 
 #include <chrono>
@@ -172,22 +174,27 @@ inline constexpr std::chrono::seconds kDressValidityBudget{20};
 // inverted-solid check and the cut warnings; the integral walks every face each time.
 class VolumeMemo {
 public:
-    // `prior`: the volumes an earlier compile kept (CompileCache::volumes), or null.
-    explicit VolumeMemo(const NCollection_DataMap<TopoDS_Shape, double>* prior = nullptr)
-        : prior_(prior) {}
+    // Volumes of bodies, and what they are made of.
+    struct Known {
+        NCollection_DataMap<TopoDS_Shape, double> bodies;
+        ::geom::VolumeParts parts;
+    };
+
+    // `prior`: what an earlier compile kept (CompileCache::volumes), or null.
+    explicit VolumeMemo(const Known* prior = nullptr) : prior_(prior) {}
 
     double mass(const TopoDS_Shape& shape);
     // The volume if this memo already measured `shape`, else null; never integrates.
-    const double* known(const TopoDS_Shape& shape) const { return known_.Seek(shape); }
+    const double* known(const TopoDS_Shape& shape) const { return known_.bodies.Seek(shape); }
     double mass_or_zero(const TopoDS_Shape& shape);
 
     // Everything this compile measured or looked up, for the next compile to start from.
-    NCollection_DataMap<TopoDS_Shape, double> take() { return std::move(known_); }
+    Known take() { return std::move(known_); }
 
 private:
-    // Keyed by geometry, location and orientation; holding the shape keeps the key valid.
-    NCollection_DataMap<TopoDS_Shape, double> known_;
-    const NCollection_DataMap<TopoDS_Shape, double>* prior_;
+    // Bodies by geometry, location and orientation; holding the shape keeps the key valid.
+    Known known_;
+    const Known* prior_;
 };
 
 // The lifetime of this state is exactly one compile_document call, including
@@ -266,10 +273,17 @@ private:
     ImportCache import_cache;
     // A volume belongs to its shape, so any earlier compile can supply it.
     VolumeMemo volumes;
+    TopTools_MapOfShape valid_bodies;  // known to pass BRepCheck, see geom::unify_same_domain
 
     struct BodyTargets {
         std::vector<std::string> ids;
         TopoDS_Shape shape;
+    };
+    // Coplanar flat faces of one body, picked as an extrude profile.
+    struct PlanarProfile {
+        std::string body;
+        std::vector<TopoDS_Face> faces;
+        Eigen::Vector3d normal;  // away from the body
     };
     using SeedTool = std::pair<TopoDS_Shape, std::string>;
 
@@ -280,6 +294,8 @@ private:
     static std::string solid_mode(const json& feat, const char* fallback);
     std::string cut_target(const json& feat);
     BodyTargets solid_targets(const TopoDS_Shape& tool, const std::string& mode, const json& feat);
+    // Single solids of positive volume, as the `outward` of geom::fuse_unify asks for.
+    bool outward_solids(const TopoDS_Shape& a, const TopoDS_Shape& b);
     std::string body_ref(const json& feat);
     std::pair<std::string, std::string> live_owner_of(const std::string& gone, bool infer_merge = true);
     std::vector<SeedTool> seed_tool_ops(const json& feat, const char* what);
@@ -295,6 +311,8 @@ private:
     static bool is_datum_ref(const json& ref);
     const TopoDS_Shape& last_body_shape(const char* what);
     TopoDS_Face resolve_face_sel(const json& sel, const char* slot);
+    std::string face_body_id(const json& sel, const std::string& slot);
+    PlanarProfile resolve_planar_profile(const json& profile);
     TopoDS_Edge resolve_edge_on(const TopoDS_Shape& body, const json& sel, const char* slot,
                                 bool require_single);
     TopoDS_Edge resolve_edge_sel(const json& sel, const char* slot);
@@ -391,7 +409,9 @@ json normalize_feature(const json& raw);
 
 TopoDS_Wire start_closed_path_at(const TopoDS_Wire& wire, const gp_Pnt& p, double tol);
 double num_or_expr(const json& v, const EnvMap& env);
+void resolve_near_exprs(json& value, const EnvMap& env);
 std::optional<Eigen::Vector3d> opt_vec3(const json& feat, const char* key);
+std::optional<Eigen::Vector3d> opt_vec3(const json& feat, const char* key, const EnvMap& env);
 Eigen::Vector3d req_vec3(const json& feat, const char* key);
 chudware::geom::SketchPlane plane_from_name(const std::string& name);
 const TopoDS_Shape& require_solid(const FeatureResultMap& results, const std::string& ref_id,
@@ -405,6 +425,7 @@ std::optional<std::pair<Eigen::Vector3d, Eigen::Vector3d>> axis_from_explicit(co
 std::optional<std::pair<Eigen::Vector3d, Eigen::Vector3d>> plane_pt_normal_from_datum( const json& ref);
 std::string selector_owner_id(const json& sel);
 std::string profile_sketch_id(const json& profile);
+bool picks_model_face(const json& ref);
 std::vector<TopoDS_Face> resolve_profile_faces(const FeatureResultMap& results, const json& feat);
 
 void require_cut_removed_material(const std::string& what, double before_mm3, double after_mm3);

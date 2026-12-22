@@ -444,7 +444,8 @@ TEST_CASE("fmu_component: appends a component to an aicad.hydraulic/1 doc") {
                                                        {"component_id", "pump:gear-1cc"}},
                                                       "hydraulic")},
                           {"doc", hydraulic_doc()},
-                          {"params", {{"type", "pump"}, {"displacement_cc_rev", 1.0}}}},
+                          {"params", {{"type", "pump"}, {"displacement_cc_rev", 1.0},
+                                      {"efficiency_vol", 0.92}, {"speed_rpm", 1450}}}},
                      result, err, seams));
     REQUIRE(result["ok"] == true);
     CHECK(result["editable"] == true);
@@ -453,7 +454,9 @@ TEST_CASE("fmu_component: appends a component to an aicad.hydraulic/1 doc") {
     const json comps = result["doc"]["components"];
     REQUIRE(comps.size() == 1);
     CHECK(comps[0]["type"] == "pump");
-    CHECK(comps[0]["displacement_cc_rev"] == 1.0);  // top-level, mirroring the oracle
+    // Where hydraulic_simulate reads them.
+    CHECK(comps[0]["params"] ==
+          json{{"displacement_cc_rev", 1.0}, {"vol_efficiency", 0.92}, {"speed_rpm", 1450}});
 }
 
 TEST_CASE("fmu_component: ISO catalog identity is never substituted") {

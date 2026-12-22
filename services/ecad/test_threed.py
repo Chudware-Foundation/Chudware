@@ -148,6 +148,16 @@ def test_proxy_placement() -> None:
 # --------------------------------------------------------------------------- 3. part doc round-trip
 
 
+def test_a_network_model_is_not_opened(monkeypatch) -> None:
+    from services.ecad import threed
+
+    monkeypatch.setattr(threed.os.path, "isfile", lambda p: (_ for _ in ()).throw(AssertionError(p)))
+    for ref in ("//server/share/m.step", r"\\server\share\m.step", r"\\?\UNC\server\share\m.step"):
+        summary = threed._Summary()
+        assert threed._load_model(ref, summary) is None
+        assert "network path" in summary.warnings[0]
+
+
 def test_part_doc_compiles() -> None:
     """board_to_part_doc produces a re-importable STEP + a well-formed aicad.part/1 envelope.
 

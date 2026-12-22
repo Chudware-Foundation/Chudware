@@ -88,6 +88,22 @@ Point gridInterior(const PipingPanel::DrawSettings& settings,const MeshCache& me
 ImU32 ink(const float* colour,float alpha=1) {
     float c[4]; std::copy_n(colour,4,c); c[3]*=alpha; return ui::palette.toU32(c);
 }
+// The active tool's instruction, along the bottom of the clear part of the viewport.
+void drawHint(const simscene::ViewportCtx& vp,ImDrawList* dl,const char* hint) {
+    const float scale=ui::uiScale;
+    ImVec2 clearMin=vp.imgMin,clearMax=vp.imgMax;
+    ui::viewportClearRect(clearMin,clearMax);
+    const float available=std::max(clearMax.x-clearMin.x-24.0f*scale,1.0f);
+    const float fontSize=std::min(ImGui::GetFontSize(),available/std::max(ImGui::CalcTextSize(hint).x,1.0f)*ImGui::GetFontSize());
+    // The shared kit chip owns ImGui layout, whereas this hook owns only the supplied draw list;
+    // its label is painted directly here so it cannot create an invisible input item over CAD.
+    const float hintWidth=ImGui::CalcTextSize(hint).x*fontSize/ImGui::GetFontSize();
+    const ImVec2 hintMin{(clearMin.x+clearMax.x-hintWidth)*0.5f,
+                         clearMax.y-ImGui::GetTextLineHeight()-14.0f*scale};
+    dl->AddText(ImGui::GetFont(),fontSize,hintMin,ink(ui::palette.sketchInk),hint);
+    ui::publishViewportHudRect(hintMin.x-6.0f*scale,hintMin.y-6.0f*scale,
+                              hintMin.x+hintWidth+6.0f*scale,hintMin.y+fontSize+6.0f*scale);
+}
 }
 void SketchTool::clearPolyline(PipingPanel* panel) {
     points_.clear(); numeric_=false; numberLength_=0; number_[0]='\0';
@@ -452,19 +468,61 @@ void SketchTool::drawHud(PipingPanel& panel,const simscene::ViewportCtx& vp,ImDr
     char hint[320];
     std::snprintf(hint,sizeof(hint),"%s · %s | %s",planes[activePlane_],
                   panel.drawSettings().autoPlane?"Auto":"Locked",action);
-    ImVec2 clearMin=vp.imgMin,clearMax=vp.imgMax;
-    ui::viewportClearRect(clearMin,clearMax);
-    const float available=std::max(clearMax.x-clearMin.x-24.0f*scale,1.0f);
-    const float fontSize=std::min(ImGui::GetFontSize(),available/std::max(ImGui::CalcTextSize(hint).x,1.0f)*ImGui::GetFontSize());
-    // The shared kit chip owns ImGui layout, whereas this hook owns only the supplied draw list;
-    // its label is painted directly here so it cannot create an invisible input item over CAD.
-    const float hintWidth=ImGui::CalcTextSize(hint).x*fontSize/ImGui::GetFontSize();
-    const ImVec2 hintMin{(clearMin.x+clearMax.x-hintWidth)*0.5f,
-                         clearMax.y-ImGui::GetTextLineHeight()-14.0f*scale};
-    dl->AddText(ImGui::GetFont(),fontSize,hintMin,ink(pal.sketchInk),hint);
-    ui::publishViewportHudRect(hintMin.x-6.0f*scale,hintMin.y-6.0f*scale,
-                              hintMin.x+hintWidth+6.0f*scale,hintMin.y+fontSize+6.0f*scale);
+    drawHint(vp,dl,hint);
     dl->PopClipRect();
+}
+bool SketchTool::handleRunEnds(AppState& st,PipingPanel& panel,const simscene::ViewportCtx& vp,
+                               ImDrawList* dl,bool click) {
+    const float scale=ui::uiScale;
+    const auto marks=panel.endMarks();
+    const bool armed=panel.endTool()!=PipingPanel::EndTool::None;
+    int hot=-1; float best=14.0f*scale;
+    std::vector<ImVec2> at(marks.size());
+    std::vector<char> shown(marks.size(),0);
+    for(std::size_t i=0;i<marks.size();++i) {
+        const float p[]={float(marks[i].point[0]),float(marks[i].point[1]),float(marks[i].point[2])};
+        shown[i]=simscene::worldToScreen(vp,p,at[i]);
+        if(!shown[i] || marks[i].runId.empty() || !vp.hovered || vp.navigating) continue;
+        const float d=screenDistance(at[i],ImGui::GetIO().MousePos);
+        if(d<best) { best=d; hot=int(i); }
+    }
+    if(dl) {
+        const auto& pal=ui::palette;
+        dl->PushClipRect(vp.imgMin,vp.imgMax,true);
+        for(std::size_t i=0;i<marks.size();++i) {
+            if(!shown[i]) continue;
+            const auto& m=marks[i]; const bool port=m.runId.empty(),on=int(i)==hot || m.selected;
+            const float r=(on?7.0f:5.0f)*scale;
+            if(port) {
+                const Point origin{float(m.point[0]),float(m.point[1]),float(m.point[2])};
+                const Point tip=origin+unit({float(m.dir[0]),float(m.dir[1]),float(m.dir[2])})*
+                                (worldPerPixel(vp,origin)*36*scale);
+                ImVec2 b;
+                if(project(vp,tip,b) && screenDistance(at[i],b)>1) {
+                    const float len=screenDistance(at[i],b);
+                    const ImVec2 u{(b.x-at[i].x)/len,(b.y-at[i].y)/len};
+                    dl->AddLine(at[i],b,ink(pal.accent),2*scale);
+                    dl->AddTriangleFilled({b.x+u.x*6*scale,b.y+u.y*6*scale},{b.x-u.y*4*scale,b.y+u.x*4*scale},
+                                          {b.x+u.y*4*scale,b.y-u.x*4*scale},ink(pal.accent));
+                }
+            } else {
+                dl->AddCircleFilled(at[i],r,ink(m.caption.empty()?pal.overlayBg:pal.accent));
+                dl->AddCircle(at[i],r,ink(on?pal.accent:pal.sketchInk),0,(on?2.5f:1.5f)*scale);
+            }
+            if(m.caption.empty()) continue;
+            const ImVec2 size=ImGui::CalcTextSize(m.caption.c_str());
+            // A port label sits below its point, a condition above, so the two never overlap.
+            const ImVec2 p{at[i].x+12*scale,port?at[i].y+8*scale:at[i].y-size.y-10*scale};
+            dl->AddRectFilled({p.x-5*scale,p.y-3*scale},{p.x+size.x+5*scale,p.y+size.y+3*scale},ink(pal.overlayBg),4*scale);
+            dl->AddText(p,ink(pal.overlayText),m.caption.c_str());
+        }
+        if(armed) drawHint(vp,dl,panel.endToolHint().c_str());
+        dl->PopClipRect();
+    }
+    if(hot>=0) st.requestCursor(ui::CursorKind::Crosshair);
+    if(!click || hot<0) return false;
+    panel.clickRunEnd(st,marks[hot].runId,marks[hot].end);
+    return true;
 }
 bool SketchTool::handle(AppState& st,PipingPanel& panel,MeshCache& mesh,const simscene::ViewportCtx& vp,ImDrawList* dl) {
     const auto tool=panel.tool();
@@ -482,6 +540,11 @@ bool SketchTool::handle(AppState& st,PipingPanel& panel,MeshCache& mesh,const si
     const bool click=released && pressed_ && !dragged_ && vp.hovered && !vp.navigating && !swallowRelease_;
     if(released) { pressed_=false; swallowRelease_=false; }
     if(tool==PipingPanel::Tool::None) {
+        if(panel.showsRunEnds()) {
+            const bool armed=panel.endTool()!=PipingPanel::EndTool::None;
+            if(handleRunEnds(st,panel,vp,dl,click)) return true;
+            if(armed) { mesh.hoverRun.clear(); mesh.hoverFitting.clear(); return false; }
+        }
         const Hit fit=vp.hovered&&!vp.navigating?hitFitting(mesh,vp,io.MousePos,12.0f*ui::uiScale):Hit{};
         const Hit run=vp.hovered&&!vp.navigating?hitRun(mesh,vp,io.MousePos,10.0f*ui::uiScale,false,true):Hit{};
         mesh.hoverFitting=fit.fitting>=0?mesh.fittings[fit.fitting].id:std::string();
@@ -551,7 +614,13 @@ bool SketchTool::handle(AppState& st,PipingPanel& panel,MeshCache& mesh,const si
             }
         } else if(tool==PipingPanel::Tool::InsertFitting && pendingFittingOps_.is_null()) {
             fittingHit=hitRun(mesh,vp,io.MousePos,12.0f*ui::uiScale);
-            if(fittingHit.run>=0) fittingHit.point=gridInterior(panel.drawSettings(),mesh,fittingHit);
+            if(fittingHit.run>=0) {
+                // Snap to the grid, then keep the body off the bends and joints either side.
+                const auto& run=mesh.runs[fittingHit.run];
+                const bool flange=panel.drawSettings().insertType=="flange";
+                fittingHit.point=clearOfBends(run,gridInterior(panel.drawSettings(),mesh,fittingHit),
+                                              run.od*(flange?0.3f:0.75f));
+            }
             if(fittingHit.run>=0) { cursor_=fittingHit.point; haveCursor_=true; snap_=Snap::Interior; }
             if(click) {
                 consumed=true;

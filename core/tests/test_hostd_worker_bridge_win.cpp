@@ -10,6 +10,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -34,7 +36,16 @@
 
 namespace hostd {
 Log& log() { static Log instance; return instance; }
-void Log::line(const char*, ...) {}
+std::mutex logMutex;
+std::vector<std::string> logLines;
+void Log::line(const char* format, ...) {
+    char text[2048];
+    va_list args; va_start(args, format);
+    std::vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    std::lock_guard<std::mutex> lock(logMutex);
+    logLines.emplace_back(text);
+}
 }
 namespace chudware::security {
 IntegrityResult verifyInstalledPayload(const std::filesystem::path&, VerifyMode) {
@@ -192,6 +203,11 @@ struct Fixture {
     }
 
     int run() {
+        // The restart cases count starts, and end each worker at once while the marker exists.
+        if (const auto starts = hostd::envOr("CHUDWARE_TEST_STARTS", ""); !starts.empty()) {
+            std::ofstream(std::filesystem::u8path(starts), std::ios::app) << "x";
+            if (std::filesystem::exists(std::filesystem::u8path(starts + ".fail"))) std::_Exit(7);
+        }
         startControl();
         std::string line;
         while (std::getline(std::cin, line)) {
@@ -533,6 +549,86 @@ void forcedCase() {
         return !alive(info.at("pid").get<DWORD>()) && !alive(info.at("descendant").get<DWORD>());
     }, "forced shutdown left process tree alive");
 }
+// A worker that always ends at once: polls must not keep starting it, a user action may, the
+// reason is logged once, and one that works again puts everything back to normal.
+void restartCase(const std::filesystem::path& startsPath) {
+    initialize();
+    const std::filesystem::path failing = startsPath.wstring() + L".fail";
+    require(_wputenv_s(L"CHUDWARE_TEST_STARTS", startsPath.c_str()) == 0, "start counter failed");
+    const auto starts = [&] {
+        std::error_code ec; const auto size = std::filesystem::file_size(startsPath, ec);
+        return ec ? 0 : static_cast<int>(size);
+    };
+    const auto logged = [](const std::string& text) {
+        std::lock_guard<std::mutex> lock(hostd::logMutex);
+        return std::count_if(hostd::logLines.begin(), hostd::logLines.end(),
+                             [&](const auto& line) { return line.find(text) != std::string::npos; });
+    };
+    auto& lane = Bridge::general();
+    Json result; std::string error;
+    const auto call = [&](const std::string& method) {
+        return lane.call(method, Json::object(), result, error, 5000);
+    };
+
+    // One crash recovers within the call that met it, even right after the start.
+    const auto first = rpc("plm_fixture_list");
+    TerminateProcess(lane.process_, 9);
+    WaitForSingleObject(lane.process_, 5000);
+    const auto second = rpc("plm_fixture_list");
+    require(second["pid"] != first["pid"] && starts() == 2, "one crash was not recovered at once");
+    require(logged("exit code 9") == 1, "the crash was not logged with its exit code");
+    // Staying up makes the next crash a first one again.
+    lane.childStarted_ -= std::chrono::minutes(1);
+    rpc("plm_fixture_list");
+    require(lane.quickLosses_ == 0, "a worker that stayed up did not reset the back-off");
+
+    { std::ofstream(failing) << "x"; }
+    TerminateProcess(lane.process_, 9);
+    WaitForSingleObject(lane.process_, 5000);
+    const int before = starts();
+    int calls = 0;
+    for (const auto until = Clock::now() + std::chrono::milliseconds(3500); Clock::now() < until; ++calls) {
+        require(!call(calls % 2 ? "plm_fixture_list" : "ai_fixture_get"), "a dead worker answered");
+        Sleep(5);
+    }
+    // One start inside the first call, then after 1 s and 2 s more.
+    require(calls > 50 && starts() - before >= 2 && starts() - before <= 4,
+            "polls started a failing worker " + std::to_string(starts() - before) + " times");
+    require(result.value("code", "") == "worker_restart_delayed" &&
+            error.find("exit code 7") != std::string::npos, "delayed restart was not explained: " + error);
+    require(logged("exit code 7") == 1, "the crash reason was repeated in the log");
+
+    // Far into the back-off a poll still waits; a user action starts the worker, but not in a loop.
+    lane.nextStart_ = Clock::now() + std::chrono::minutes(1);
+    int held = starts();
+    require(!call("plm_fixture_list") && starts() == held, "a poll skipped the delay");
+    require(!call("plm_fixture_save") && starts() == held + 1, "a user action did not start the worker once");
+    for (int i = 0; i < 50; ++i) call("plm_fixture_save");
+    require(starts() == held + 1, "repeated actions restarted the worker without a pause");
+    int delay = 0;
+    for (int i = 0; i < 9; ++i) {
+        lane.nextStart_ = {};
+        call("plm_fixture_list");
+        delay = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
+            lane.nextStart_ - Clock::now()).count());
+    }
+    require(delay >= 55 && delay <= 60, "the delay did not settle at a minute: " + std::to_string(delay));
+
+    // Once the worker can run again, the same action brings it back and polls are served.
+    std::filesystem::remove(failing);
+    lane.nextUserStart_ = {};
+    require(call("plm_fixture_save") && call("plm_fixture_list"), "the worker did not recover: " + error);
+    lane.childStarted_ -= std::chrono::minutes(1);
+    held = starts();
+    rpc("plm_fixture_list");
+    require(starts() == held && lane.quickLosses_ == 0 && logged("is up again") == 1,
+            "recovery was not recorded once");
+    TerminateProcess(lane.process_, 9);
+    WaitForSingleObject(lane.process_, 5000);
+    require(call("plm_fixture_list") && starts() == held + 1, "a later crash was not recovered at once");
+    Bridge::shutdownIfCreated();
+    std::filesystem::remove(startsPath);
+}
 void crashOwnerCase(const std::filesystem::path& resultPath) {
     initialize();
     const auto result = rpc("plm_fixture_descendant");
@@ -569,6 +665,7 @@ int wmain(int argc, wchar_t** argv) {
             if (which == L"standard") standardCase();
             else if (which == L"forced") forcedCase();
             else if (which == L"stdio") { initialize(); outputIoCase(); Bridge::shutdownIfCreated(); }
+            else if (which == L"restart" && argc > 3) restartCase(argv[3]);
             else if (which == L"crash-owner" && argc > 3) crashOwnerCase(argv[3]);
             else throw std::runtime_error("unknown native regression case");
             return 0;
@@ -581,6 +678,7 @@ int wmain(int argc, wchar_t** argv) {
         std::filesystem::copy_file(std::filesystem::u8path(chudware::platform::executablePath()), relocated);
         runCase(L"--case standard", 30000, relocated);
         runCase(L"--case forced", 30000, relocated);
+        runCase(L"--case restart \"" + (directory / "starts").wstring() + L"\"", 60000);
         const auto resultPath = directory / "owned-tree.json";
         runCase(L"--case crash-owner \"" + resultPath.wstring() + L"\"");
         Json owned;

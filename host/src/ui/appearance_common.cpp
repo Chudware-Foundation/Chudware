@@ -19,6 +19,7 @@
 #include "widgets/kit.h"
 
 #include "../bootstrap.h"
+#include "../core/runtime_data.h"
 #include "../core/app_state.h" // appdataAppDir — custom_materials.json
 #include "../ui_theme.h"
 
@@ -171,7 +172,7 @@ static const std::unordered_map<std::string, MatMech> &materialsMechMap() {
   // Same merge order as SimManager: stock engine table, then user custom
   // materials. materials.json moved engine/sim/ -> services/sim/ in the
   // zero-Python cutover.
-  loadFile(appDir() + "/services/sim/materials.json");
+  loadFile(runtimeDataFile("services/sim/materials.json"));
   if (map.empty())
     loadFile(appDir() + "/engine/sim/materials.json");
   loadFile(appdataAppDir() + "/custom_materials.json");

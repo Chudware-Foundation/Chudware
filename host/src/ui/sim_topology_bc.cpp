@@ -520,6 +520,39 @@ void collectFaceKeys(const json &study, WellRole role,
   });
 }
 
+std::vector<json> wellSelectors(const json &study) {
+  std::vector<json> out;
+  visitWells(study, [&](const WellVisit &w) {
+    const auto add = [&](const json &sel) {
+      if (!sel.is_object() || sel.value("kind", std::string()) != "face")
+        return;
+      json clean = stripPick(sel);
+      if (std::find(out.begin(), out.end(), clean) == out.end())
+        out.push_back(std::move(clean));
+    };
+    if (w.bare)
+      add(*w.faces);
+    else
+      for (const json &sel : *w.faces)
+        add(sel);
+  });
+  return out;
+}
+
+void restampPick(json &study, const json &clean, std::uint32_t body,
+                 std::uint32_t topo) {
+  if (study.is_object() && study.contains("kind") && stripPick(study) == clean) {
+    if (body && topo)
+      study["_pick"] = {{"body", body}, {"topo", topo}};
+    else
+      study.erase("_pick");
+    return;
+  }
+  if (study.is_structured())
+    for (json &child : study)
+      restampPick(child, clean, body, topo);
+}
+
 void collectRegionBoxSegments(const json &study, bool preserve,
                               std::vector<float> &segs) {
   const json &arr = member(study, preserve ? "preserve" : "exclude");
@@ -772,6 +805,8 @@ std::vector<Issue> validateBoundaries(const json &study,
   const std::string physics = studyPhysics(study);
   if (physics.empty())
     return out; // validateTopology reports the missing physics
+  if (physics == "multiphysics")
+    return out; // validateTopology blocks it: its boundaries are per simulation
   const std::string pname = physicsName(physics);
 
   // Mesh: tet4 only (never silently changed).

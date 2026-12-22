@@ -94,7 +94,9 @@ const std::vector<TypeDef>& typeDefs() {
          {num("set_pressure_bar", "Cracking pressure", "bar", 160.0),
           opt("override_bar", "Override", "bar", 0.0,
               "Pressure rise from cracking to full flow. Empty = 10 % of the setting."),
-          opt("rated_flow_lpm", "Rated flow", "L/min", 0.0, "Empty = total pump flow.")}},
+          opt("rated_flow_lpm", "Rated flow", "L/min", 0.0, "Empty = total pump flow."),
+          opt("response_ms", "Opening time", "ms", 0.0,
+              "Catalog response time. Empty = instant: the run then misses the overshoot.")}},
         {"valve_check", "Check valve",
          {num("cracking_pressure_bar", "Cracking pressure", "bar", 0.5),
           opt("Kv", "Kv", kKv, 0.0, "Flow capacity at a 1 bar drop. Empty = engine default capacity.")}},
@@ -107,7 +109,8 @@ const std::vector<TypeDef>& typeDefs() {
          {choice("style", "Style", {"bladder", "piston", "diaphragm"}),
           num("volume_l", "Gas volume", "L", 4.0),
           num("pre_charge_bar", "Pre-charge", "bar", 90.0, "Nitrogen pre-charge."),
-          num("polytropic_n", "Polytropic index", nullptr, 1.4, "1.0 isothermal, 1.4 adiabatic.")}},
+          opt("polytropic_n", "Polytropic index", nullptr, 0.0,
+              "Empty = real nitrogen without heat exchange. 1.0 ideal isothermal, 1.4 ideal adiabatic.")}},
         {"reservoir", "Reservoir",
          {opt("volume_l", "Volume", "L", 100.0),
           opt("pressure_bar", "Tank pressure", "bar", 0.0, "Gauge pressure in the tank.")}},
@@ -427,7 +430,7 @@ void HydraulicPanel::adopt(const nlohmann::json& rec) {
     startVisible_ = jarr(circuit_, "components").empty();
     addOpen_ = hosesOpen_ = connectOpen_ = false;
     confirmDelete_ = false;
-    canvas_.connectArmed = false;
+    canvas_.connectArmed = canvas_.stepArmed = false;
     resetHistory();
 }
 
@@ -887,7 +890,14 @@ void HydraulicPanel::onAdd(AppState& st, bool ok, const nlohmann::json& r, const
     selectedHose_ = -1;
     startVisible_ = false;
     focusEditor_ = true;
+    // The placement tool stays on: its payload follows the circuit it just changed.
+    const bool placing = canvas_.placement.is_object() &&
+                         canvas_.placement.value("circuit_generation", json()) == circuitGeneration_;
     circuitChanged(st);
+    if (placing) {
+        canvas_.placement["circuit_generation"] = circuitGeneration_;
+        canvas_.placement["name"] = "";
+    }
     setStatus("Added " + componentName(id) + ".", 1);
 }
 
@@ -1492,7 +1502,7 @@ bool HydraulicPanel::runSimulate(AppState& st) {
         setStatus(why, 3);
         return false;
     }
-    canvas_.connectArmed = false;
+    canvas_.connectArmed = canvas_.stepArmed = false;
     endpointComponent_.clear();
     endpointPort_.clear();
     setStatus("Simulating " + kit::fmtQuantity(durationS_, kit::unitText(kit::Unit::s)) + " of circuit time\xe2\x80\xa6", 0);

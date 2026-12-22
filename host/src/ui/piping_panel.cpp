@@ -7,6 +7,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
 #include <utility>
 #include <climits>
@@ -25,6 +28,7 @@
 #include "sim_manager.h"   // SimManager::unitSys — the Simulation pane's display unit system
 #include "viewport_panel.h"
 #include "widgets/kit.h"
+#include "sim/pipe_geom.h"
 #include "sim/sim_interaction.h"
 
 namespace ui {
@@ -248,8 +252,11 @@ std::string humanToken(std::string s) {
 
 const char* const kValveKeys[] = {"gate", "globe", "angle", "ball", "plug", "butterfly", "check_swing", "check_lift"};
 const char* const kValveLabels[] = {"Gate", "Globe", "Angle", "Ball", "Plug", "Butterfly", "Swing check", "Lift check"};
-const char* const kFittingLabels[] = {"Elbow 90", "Elbow 45", "Tee / splitter", "Valve", "Reducer", "Orifice", "Flange", "Custom"};
-const char* const kFittingTypes[] = {"elbow", "elbow", "tee", "valve", "reducer", "orifice", "flange", "custom"};
+const char* const kFittingTypes[] = {"elbow", "tee", "valve", "reducer", "orifice", "flange", "custom"};
+// What can be placed on a pipe by hand. Elbows and tees are not here: drawing makes them.
+enum PaletteItem { kPaletteValve, kPaletteReducer, kPaletteOrifice, kPaletteFlange, kPaletteCustom };
+const char* const kPaletteLabels[] = {"Valve", "Reducer", "Orifice", "Flange", "Custom"};
+const char* const kPaletteTypes[] = {"valve", "reducer", "orifice", "flange", "custom"};
 const char* const kLossSources[] = {"Correlation", "Constant K", "2-K (Hooper)", "3-K (Darby)", "Cv", "From CFD"};
 // A solver fluid's display name: the built-in's label ("water" -> "Water"), else the name as
 // given (a handed-off oil keeps its own name).
@@ -257,6 +264,85 @@ std::string fluidName(const std::string& key) {
     for (int i = 0; i < countOf(kFluidKeys); ++i)
         if (key == kFluidKeys[i]) return kFluidLabels[i];
     return key.empty() ? std::string(kEmDash) : humanToken(key);
+}
+
+// How the engine worked out a loss coefficient, in words. `method` is its own label
+// ("bend_rounded(LR,90deg)"), kept for the tooltip; an unknown one shows as it is.
+std::string methodLabel(const std::string& method) {
+    static const struct { const char* prefix; const char* text; } kMethods[] = {
+        {"bend_rounded", "Rounded bend (Rennels)"},
+        {"contraction_conical", "Conical contraction (Rennels)"},
+        {"Crane TP-410", "Crane TP-410"},
+        {"sharp-edged orifice", "Sharp-edged orifice (Rennels)"},
+        {"Hooper", "2-K (Hooper)"},
+        {"Darby", "3-K (Darby)"},
+        {"Cv(US)", "Valve Cv"},
+        {"table(", "Loss curve"},
+        {"k_model", "Constant K"},
+        {"default(", "Typical value"}};
+    for (const auto& m : kMethods)
+        if (method.compare(0, std::strlen(m.prefix), m.prefix) == 0) return m.text;
+    return method;
+}
+
+// Pipe sizes on sale (ASME B36.10M), as the size field lists them.
+constexpr double kPipeSizes[] = {0.125, 0.25, 0.375, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 8, 10, 12,
+                                 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 42, 48};
+// Size dropdown. A size off the list (an imported network) stays listed as it is.
+bool fieldPipeSize(const char* id, const char* label, double* nps, const char* tip) {
+    std::vector<std::string> labels;
+    int selected = -1;
+    for (int i = 0; i < (int)std::size(kPipeSizes); ++i) {
+        labels.push_back(npsText(kPipeSizes[i]));
+        if (std::fabs(kPipeSizes[i] - *nps) < 1e-6) selected = i;
+    }
+    if (selected < 0) {
+        selected = (int)labels.size();
+        labels.push_back(npsText(*nps));
+    }
+    if (!kit::fieldCombo(id, label, &selected, labels, kit::FieldOpts().withTip(tip)) ||
+        selected < 0 || selected >= (int)std::size(kPipeSizes)) return false;
+    *nps = kPipeSizes[selected];
+    return true;
+}
+
+// Liquid speed above which the results flag a run: the usual upper design limit.
+constexpr double kFastLiquidMs = 3.0;
+
+// Where the fluid volume of an internal CFD run comes from (PipingPanel::flowSource_).
+enum FlowSource { kFlowDocument, kFlowStl, kFlowRun };
+
+// The bore of a run as a closed binary STL: its path with rounded corners, `boreMm` across.
+bool writeBoreStl(const std::string& file, const json& run, double boreMm) {
+    pipescene::RunGeometry g;
+    g.od = pipescene::outerDiameter(jnum(run, "nps", 2.0));
+    g.bendRadius = (float)jnum(run, "bend_radius", 1.5 * g.od);
+    for (const auto& point : jarr(run, "path")) {
+        double p[3];
+        if (!jvec3(point, p)) continue;
+        const pipescene::Point q{(float)p[0], (float)p[1], (float)p[2]};
+        if (g.path.empty() || pipescene::length(q - g.path.back()) > 1e-3f) g.path.push_back(q);
+    }
+    if (g.path.size() < 2) return false;
+    pipescene::Soup mesh;
+    pipescene::appendRun(mesh, g, (float)boreMm, 96);
+    std::error_code ec;
+    const auto path = std::filesystem::u8path(file);
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::binary);
+    const char header[80] = "Pipe bore";
+    const std::uint32_t count = (std::uint32_t)(mesh.xyz.size() / 9);
+    out.write(header, sizeof header);
+    out.write(reinterpret_cast<const char*>(&count), 4);
+    const float normal[3] = {};
+    const std::uint16_t attributes = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        out.write(reinterpret_cast<const char*>(normal), 12);
+        out.write(reinterpret_cast<const char*>(&mesh.xyz[i * 9]), 36);
+        out.write(reinterpret_cast<const char*>(&attributes), 2);
+    }
+    out.close();
+    return count > 0 && !out.fail();
 }
 
 // Display name of a pump-drive key: a run id ("r1" -> "Run 1"), the fixed supply node, or the
@@ -413,6 +499,7 @@ void PipingPanel::adoptNetwork(AppState& st, const nlohmann::json& rec) {
     netSlot_.bind(rec);
     ++endpointGeneration_[0]; ++endpointGeneration_[1];
     endpointResolving_[0] = endpointResolving_[1] = false;
+    if (endTool_ == EndTool::MoveCondition) endTool_ = EndTool::None;   // its row may be gone
     endpointFace_[0] = endpointFace_[1] = json();
     const json& p = jobj(rec, "params");
     networkParams_ = p;
@@ -573,7 +660,7 @@ void PipingPanel::adoptFlow(AppState& st, const nlohmann::json& rec) {
         // Unknown aliases are shown by their authored name until the native RPC resolves them.
     }
     flowStl_ = jstr(p, "source_stl");
-    flowSource_ = flowStl_.empty() ? 0 : 1;
+    flowSource_ = !flowStl_.empty() ? kFlowStl : jstr(p, "fluid_source") == "run" ? kFlowRun : kFlowDocument;
     flowVoxelMm_ = jnum(p, "voxel_mm", 0.0);
     flowMaxSteps_ = (int)jnum(p, "max_steps", 0.0);
     flowLaunchParams_ = p;
@@ -710,7 +797,7 @@ void PipingPanel::say(Form f, const std::string& text, int tone) {
 void PipingPanel::sayWarn(Form f, const std::string& text, const nlohmann::json& result) {
     std::vector<std::string> warnings;
     for (const auto& w : jarr(result, "warnings"))
-        if (w.is_string()) warnings.push_back(w.get<std::string>());
+        if (w.is_string()) warnings.push_back(withNames(w.get<std::string>()));
     say(f, text, warnings.empty() ? 1 : 2);
     if (warnings.empty()) return;
     warnList_ = std::move(warnings);
@@ -739,7 +826,11 @@ std::string PipingPanel::solveBlocker() const {
         if (b.run < 0) fixed |= jhas(b.native, "pressure") || (!gasNetwork() && jhas(b.native, "head"));
         else fixed |= b.kind == 0 || (!gasNetwork() && b.kind == 1);
     }
-    if (!fixed) return "Add a pressure (or head) condition.";
+    if (!fixed) return gasNetwork() ? "Add a pressure condition." : "Add a pressure or head condition.";
+    for (int i = 0; i < (int)boundary_.size(); ++i) {
+        std::string why = conditionIssue(i);
+        if (!why.empty()) return why;
+    }
     return {};
 }
 
@@ -767,10 +858,12 @@ std::string PipingPanel::flowBlocker(const AppState& st) const {
     if (!(rate > 0.0)) return "Enter a positive velocity or flow rate.";
     if (flowFluid_ == countOf(kFluidKeys) && (!(flowDensity_ > 0.0) || !(flowViscosity_ > 0.0)))
         return "Enter a positive density and viscosity.";
-    if (flowSource_ == 1) {
+    if (flowSource_ == kFlowRun) {
+        if (flowRun_ < 0 || flowRun_ >= (int)jarr(network_, "runs").size()) return "Draw a pipe run first, then pick it here.";
+    } else if (flowSource_ == kFlowStl) {
         if (flowStl_.empty()) return "Choose the STL of the fluid volume.";
     } else if (store_.activeDocId(st).empty() || !st.docMirror.hasDoc()) {
-        return "Open the part whose solid is the fluid volume, or choose an STL.";
+        return "Open the part whose solid is the fluid volume, or solve inside a pipe run.";
     }
     return {};
 }
@@ -831,6 +924,7 @@ void PipingPanel::newNetwork(AppState& st) {
     selectedRun_ = -1;
     selectedFitting_.clear();
     tool_ = Tool::None;
+    endTool_ = EndTool::None;
     routeMode_ = 0;
     flowRun_ = -1;
     routeSeeded_ = false;
@@ -853,6 +947,7 @@ void PipingPanel::deleteNetwork(AppState& st) {
     selectedRun_ = flowRun_ = -1;
     selectedFitting_.clear();
     tool_ = Tool::None;
+    endTool_ = EndTool::None;
     say(Form::Network, "Network deleted from the document.", 0);
 }
 
@@ -1057,6 +1152,64 @@ void PipingPanel::seedBoundaryDefaults() {
     boundary_.push_back({(int)runs.size() - 1, 1, demand, boundaryDefault(gas, demand)});
 }
 
+// A condition's index in the network type's kind list is what the solver key follows, so a switch
+// between water and a gas keeps each condition's role (fixed or drawn) and restarts its value:
+// a volume flow is not a mass flow, and a gas has no elevation head.
+void PipingPanel::setFluidType(bool gas) {
+    const bool wasGas = gasNetwork();
+    networkParams_["network_type"] = gas ? "gas" : "liquid";
+    if (gas == wasGas) return;
+    endTool_ = EndTool::None;
+    for (auto& b : boundary_) {
+        const bool demand = b.run < 0 ? !jhas(b.native, "pressure") && !jhas(b.native, "head")
+                                      : b.kind == (wasGas ? 1 : 2);
+        const int kind = demand ? (gas ? 1 : 2) : 0;
+        if (b.run >= 0 && b.kind == kind && kind == 0) continue;   // gauge pressure means the same
+        if (b.run < 0 && jhas(b.native, "pressure")) continue;
+        b.kind = kind;
+        b.value = boundaryDefault(gas, kind);
+        if (!b.native.is_object()) continue;
+        for (const char* key : {"pressure", "head", "demand", "demand_lps", "mass_demand"}) b.native.erase(key);
+        if (b.run < 0) b.native[gas ? kGasKeys[kind] : kLiquidKeys[kind]] = b.value;
+    }
+}
+
+bool PipingPanel::sameNode(int runA, int endA, int runB, int endB) const {
+    const json& runs = jarr(network_, "runs");
+    if (runA < 0 || runB < 0 || runA >= (int)runs.size() || runB >= (int)runs.size()) return false;
+    if (runA == runB && endA == endB) return true;
+    const json& a = jarr(runs[runA], "path");
+    const json& b = jarr(runs[runB], "path");
+    double p[3], q[3];
+    if (a.empty() || b.empty() || !jvec3(endA ? a.back() : a.front(), p) || !jvec3(endB ? b.back() : b.front(), q))
+        return false;
+    const double d[3] = {p[0] - q[0], p[1] - q[1], p[2] - q[2]};
+    return norm3(d) <= 1.0;   // piping_solve's default node tolerance, mm
+}
+
+// The first condition at or after row `from` on the node of this run end (joined ends are one node).
+int PipingPanel::nodeCondition(int run, int end, int from) const {
+    for (int i = from; i < (int)boundary_.size(); ++i)
+        if (sameNode(boundary_[i].run, boundary_[i].end, run, end)) return i;
+    return -1;
+}
+
+// The solver accepts several demands on one node, but nothing beside a fixed pressure or head.
+std::string PipingPanel::conditionIssue(int row) const {
+    const Boundary& b = boundary_[row];
+    const bool gas = gasNetwork();
+    const auto fixed = [&](const Boundary& c) { return c.kind == 0 || (!gas && c.kind == 1); };
+    if (b.run < 0) return {};
+    for (int i = nodeCondition(b.run, b.end); i >= 0 && i < row; i = nodeCondition(b.run, b.end, i + 1))
+        if (fixed(b) || fixed(boundary_[i])) {
+            refreshRows();
+            const auto& at = runRows_[boundary_[i].run].portLabel[boundary_[i].end];
+            return at + " already has a " + (gas ? kGasKinds : kLiquidKinds)[boundary_[i].kind] +
+                   " condition. Move or remove one of the two.";
+        }
+    return {};
+}
+
 bool PipingPanel::gasNetwork() const {
     const std::string mode = jstr(networkParams_, "network_type");
     return mode == "gas" || mode == "compressible";
@@ -1152,6 +1305,7 @@ void PipingPanel::onSolve(AppState& st, bool ok, const nlohmann::json& r, const 
         say(Form::Solve, "Solve failed: " + why, 3);
         return;
     }
+    if (!hasResult(Form::Solve) && colorBy_ == 0) colorBy_ = 1;   // first answer: show it on the pipes
     solve_ = r;
     ++networkRevision_;  // refresh solved viewport colours as well as the geometry cache
     solve_.erase("next_actions");
@@ -1373,7 +1527,7 @@ nlohmann::json PipingPanel::flowCallParams() const {
     normalize3(out);
     json p = flowLaunchParams_.is_object() ? flowLaunchParams_ : json::object();
     for (const char* key : {"job_id", "stl_path", "source_stl", "network_id", "run_id",
-                            "voxel_mm", "max_steps"}) p.erase(key);
+                            "voxel_mm", "max_steps", "fluid_source"}) p.erase(key);
     p["inlet"].update({{"point", vec3(inlet_)}, {"normal", vec3(in)}});
     p["outlet"].update({{"point", vec3(outlet_)}, {"normal", vec3(out)}});
     if (flowFluid_ == countOf(kFluidKeys)) {
@@ -1403,6 +1557,7 @@ bool PipingPanel::runFlow(AppState& st) {
         say(Form::Flow, why, 3);
         return false;
     }
+    if (flowSource_ == kFlowRun) seedFlowPorts();   // the bore ends where the run ends now
     json params = flowCallParams();
     json meta = json::object();
     const json& runs = jarr(network_, "runs");
@@ -1424,7 +1579,8 @@ bool PipingPanel::runFlow(AppState& st) {
             params["run_id"] = runId;
         }
     }
-    if (flowSource_ == 1) meta["source_stl"] = flowStl_;
+    if (flowSource_ == kFlowStl) meta["source_stl"] = flowStl_;
+    if (flowSource_ == kFlowRun) meta["fluid_source"] = "run";
     core::SimClient* sim = st.simClient;
     const std::string docId = store_.activeDocId(st);
     std::weak_ptr<int> alive = alive_;
@@ -1444,13 +1600,13 @@ bool PipingPanel::runFlow(AppState& st) {
         say(Form::Flow, "Internal flow running\xe2\x80\xa6", 0);
         st.addLog(note.empty() ? "[piping] internal flow started" : note);
     };
-    if (flowSource_ == 0 && !jstr(params, "body").empty()) {
+    if (flowSource_ == kFlowDocument && !jstr(params, "body").empty()) {
         params["doc_id"] = docId;
         launch(std::move(params), 0);
         return flowRunning_;
     }
 
-    if (flowSource_ == 1) {
+    if (flowSource_ == kFlowStl) {
         params["stl_path"] = flowStl_;
         launch(std::move(params), 0);
         return flowRunning_;
@@ -1463,6 +1619,39 @@ bool PipingPanel::runFlow(AppState& st) {
     std::string leaf = "pipeflow_";
     for (char c : docId) leaf += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
     leaf += "_" + std::to_string(token) + ".stl";
+    if (flowSource_ == kFlowRun) {
+        // The bore follows the run's path; its wall comes from the engine's pipe tables.
+        const json run = runs[flowRun_];
+        json one = network_;
+        one["runs"] = json::array({run});
+        one["fittings"] = json::array();
+        const std::string file = appdataAppDir() + "/cache/" + leaf;
+        flowPreparing_ = true;
+        say(Form::Flow, "Building the pipe bore\xe2\x80\xa6", 0);
+        st.rpc.call(
+            "piping_spec_check",
+            {{"piping", one}, {"design_pressure_kpa", designPressureKpa_}, {"design_temp_c", designTempC_}},
+            [this, alive, sim, token, run, file, params, launch](const core::RpcResult& r) mutable {
+                if (alive.expired()) { sim->releaseReservation(token); return; }
+                flowPreparing_ = false;
+                const json& rows = jarr(r.result, "runs");
+                double bore = jnum(run, "bore_mm");
+                if (!(bore > 0) && !rows.empty())
+                    bore = jnum(rows[0], "od_mm") - 2 * jnum(rows[0], "t_nominal_mm");
+                std::string error;
+                if (!(bore > 0)) error = "the pipe's inner diameter is unknown. " + envelopeWhy(r.result, r.err);
+                else if (!writeBoreStl(file, run, bore)) error = "the file could not be written to " + file + ".";
+                if (!error.empty()) {
+                    sim->releaseReservation(token);
+                    say(Form::Flow, "Could not build the pipe bore: " + error, 3);
+                    return;
+                }
+                params["stl_path"] = file;
+                launch(std::move(params), token);
+            },
+            30000);
+        return true;
+    }
     const std::string path = engine::daemonMode() ? leaf : appdataAppDir() + "/cache/" + leaf;
     flowPreparing_ = true;
     say(Form::Flow, "Exporting the fluid volume\xe2\x80\xa6", 0);
@@ -1623,6 +1812,8 @@ void PipingPanel::enterForm(AppState& st, Form f) {
     if ((f != Form::Route && tool_ == Tool::DrawRun) ||
         (f != Form::Fittings && tool_ == Tool::InsertFitting)) tool_ = Tool::None;
     armed_ = 0;
+    endTool_ = EndTool::None;
+    ductMoving_.clear();
     const json& runs = jarr(network_, "runs");
     switch (f) {
         case Form::Fittings:
@@ -1638,8 +1829,10 @@ void PipingPanel::enterForm(AppState& st, Form f) {
             seedBoundaryDefaults();
             break;
         case Form::Flow:
+            if (runs.empty() && flowSource_ == kFlowRun) flowSource_ = kFlowDocument;
             if ((flowRun_ < 0 || flowRun_ >= (int)runs.size()) && !runs.empty()) {
                 ++flowGeneration_;
+                if (flowSlot_.id.empty()) flowSource_ = kFlowRun;
                 flowRun_ = selectedRun_ >= 0 && selectedRun_ < (int)runs.size() ? selectedRun_ : 0;
                 seedFlowPorts();
             }
@@ -1730,10 +1923,42 @@ void PipingPanel::refreshRows() const {
         row.native = f;
         fittingRows_.push_back(std::move(row));
     }
-    for (auto& run : runRows_)
-        for (const auto& fitting : fittingRows_)
-            if (fitting.runLabel == run.label) run.detail += " · " + fitting.label;
+    for (auto& run : runRows_) {
+        const auto count = std::count_if(fittingRows_.begin(), fittingRows_.end(),
+            [&](const FittingRow& f) { return f.runLabel == run.label; });
+        if (count > 0) run.detail += " \xc2\xb7 " + countNoun((long long)count, "fitting");
+    }
     fittingsCount_ = countNoun((long long)fittingRows_.size(), "fitting");
+}
+
+std::string PipingPanel::runText(const std::string& id) const {
+    for (const auto& row : runRows_) if (row.id == id) return row.label;
+    return runName(id);
+}
+
+std::string PipingPanel::fittingText(const std::string& id) const {
+    for (const auto& row : fittingRows_) if (row.id == id) return row.label;
+    return id;
+}
+
+std::string PipingPanel::withNames(const std::string& text) const {
+    std::string out;
+    const auto wordChar = [](char ch) { return std::isalnum((unsigned char)ch) || ch == '_'; };
+    for (std::size_t i = 0; i < text.size();) {
+        std::size_t end = i;
+        while (end < text.size() && wordChar(text[end])) ++end;
+        if (end == i) { out += text[i++]; continue; }
+        const std::string word = text.substr(i, end - i);
+        const std::string run = runText(word), fitting = fittingText(word);
+        out += run != word ? run : fitting;
+        i = end;
+    }
+    return out;
+}
+
+void PipingPanel::drawWarnings(const json& result) const {
+    for (const auto& w : jarr(result, "warnings"))
+        if (w.is_string()) kit::inlineStatus(withNames(w.get<std::string>()).c_str(), kit::Tone::Warn);
 }
 
 std::string PipingPanel::selectedRunId() const {
@@ -1921,7 +2146,6 @@ nlohmann::json PipingPanel::fittingDefinition() const {
     if (type == "elbow") {
         p["angle"] = fittingAngle_; p["radius"] = fittingRadius_ == 0 ? "LR" : "SR";
     }
-    if (type == "tee") p["branch_nps"] = fittingBranchNps_;
     if (type == "flange") {
         static const int classes[] = {150, 300, 400, 600, 900, 1500, 2500};
         p["flange_class"] = classes[fittingFlangeClass_];
@@ -2058,7 +2282,7 @@ void PipingPanel::startFittingCfd(AppState& st) {
     fittingCfdTarget_ = selectedFitting_; fittingCfdNetwork_ = jstr(network_, "id");
     fittingCfdDoc_ = store_.activeDocId(st);
     fittingCfdJob_.clear(); fittingCfdResult_ = json(); fittingCfdError_.clear();
-    fittingCfdPct_ = 0; fittingCfdStage_ = "Preparing fitting CFD";
+    fittingCfdPct_ = 0; fittingCfdStage_ = "Preparing fitting CFD"; fittingCfdStart_ = ImGui::GetTime();
     json f = fittingDefinition();
     f["params"].erase("k_model");
     std::string schedule = kSchedules[scheduleIdx_];
@@ -2110,40 +2334,31 @@ void PipingPanel::cancelFittingCfd(AppState& st) {
 }
 
 void PipingPanel::drawFittingsForm(AppState& st) {
-    if (kit::cardBegin("fitting_palette", "Fitting palette", "route_pipe")) {
+    if (kit::cardBegin("fitting_palette", "Add a fitting", "route_pipe")) {
         kit::FieldGroup fields("palette_fields", "Fitting");
-        bool paletteChanged = kit::fieldEnum("type", "Fitting", &fittingPalette_, kFittingLabels, countOf(kFittingLabels));
-        if (fittingPalette_ == 3)
+        bool paletteChanged = kit::fieldEnum("type", "Fitting", &fittingPalette_, kPaletteLabels, countOf(kPaletteLabels));
+        if (fittingPalette_ == kPaletteValve)
             paletteChanged |= kit::fieldEnum("valve_type", "Valve type", &paletteValve_, kValveLabels, countOf(kValveLabels));
-        if (fittingPalette_ == 4)
-            paletteChanged |= kit::fieldNumber("nps2", "Outlet NPS", &paletteNps2_, kit::FieldOpts().withMin(0)
-                                                   .withTip("Outlet nominal pipe size (NPS designator)."));
-        if (fittingPalette_ == 5)
+        if (fittingPalette_ == kPaletteReducer)
+            paletteChanged |= fieldPipeSize("nps2", "Outlet size", &paletteNps2_,
+                                            "The pipe after the reducer takes this size.");
+        if (fittingPalette_ == kPaletteOrifice)
             paletteChanged |= kit::fieldNumber("beta", "Bore / pipe ratio", &paletteBeta_, kit::FieldOpts().withMin(0.01).withMax(0.99));
-        if (fittingPalette_ == 7)
-            paletteChanged |= kit::fieldNumber("initial_k", "Initial K", &paletteK_, kit::FieldOpts().withMin(0));
+        if (fittingPalette_ == kPaletteCustom)
+            paletteChanged |= kit::fieldNumber("initial_k", "Loss coefficient K", &paletteK_, kit::FieldOpts().withMin(0));
         // Keep a typed placement payload, independent of the selected fitting's draft.
         if (paletteChanged || draw_.insertParams.empty()) {
-            draw_.insertType = kFittingTypes[fittingPalette_];
+            draw_.insertType = kPaletteTypes[fittingPalette_];
             draw_.insertParams = json::object();
-            if (fittingPalette_ == 3) draw_.insertParams["valve_type"] = kValveKeys[paletteValve_];
-            if (fittingPalette_ == 4) draw_.insertParams["nps2"] = paletteNps2_;
-            if (fittingPalette_ == 5) draw_.insertParams["beta"] = paletteBeta_;
-            if (fittingPalette_ == 7) draw_.insertParams["k_model"] = {{"kind", "constant"}, {"K", paletteK_}};
-            if (paletteChanged) {
-                setTool(st, fittingPalette_ <= 2 ? Tool::DrawRun : Tool::InsertFitting);
-                if (fittingPalette_ <= 2) {
-                    bendRadius_ = 0;
-                    say(Form::Route, fittingPalette_ == 2 ?
-                        "Start or end the new run on an existing pipe to add a tee." :
-                        "Corners become elbows automatically.", 0);
-                }
-            }
+            if (fittingPalette_ == kPaletteValve) draw_.insertParams["valve_type"] = kValveKeys[paletteValve_];
+            if (fittingPalette_ == kPaletteReducer) draw_.insertParams["nps2"] = paletteNps2_;
+            if (fittingPalette_ == kPaletteOrifice) draw_.insertParams["beta"] = paletteBeta_;
+            if (fittingPalette_ == kPaletteCustom) draw_.insertParams["k_model"] = {{"kind", "constant"}, {"K", paletteK_}};
+            if (paletteChanged) setTool(st, Tool::InsertFitting);
         }
-        kit::inlineStatus(tool_ == Tool::InsertFitting ? "Placing fittings: click a pipe in the viewport." :
-                          "Choose a fitting, then Place fitting to arm the viewport.", kit::Tone::Info);
-        if (fittingPalette_ == 2)
-            kit::dimText("A tee joins a branch. Draw a branch endpoint onto an existing pipe to connect and split it automatically.");
+        if (tool_ == Tool::InsertFitting)
+            kit::inlineStatus("Click a pipe in the viewport to place it.", kit::Tone::Info);
+        kit::dimText("Elbows and tees are made for you: draw a pipe with a corner, or start one on another pipe.");
     }
     kit::cardEnd();
     kit::sectionHeader("Fittings", "route_pipe", nullptr, (int)fittingRows_.size());
@@ -2189,7 +2404,7 @@ void PipingPanel::drawFittingsForm(AppState& st) {
     for (const auto& row : fittingRows_) if (row.id == selectedFitting_) { fittingTitle = row.label.c_str(); break; }
     bool changed = false;
     if (kit::cardBegin("fitting_editor", fittingTitle, "settings")) {
-        kit::FieldGroup fields("fitting_fields", "Outlet NPS");
+        kit::FieldGroup fields("fitting_fields", "Bore / pipe ratio");
         changed |= kit::fieldText("name", "Name", &fittingName_, kit::FieldOpts().withHint(fittingTitle));
         kit::fieldReadout("type", "Type", humanToken(type).c_str());
         if (type == "elbow") {
@@ -2197,8 +2412,8 @@ void PipingPanel::drawFittingsForm(AppState& st) {
             static const char* const radii[] = {"Long radius", "Short radius"};
             changed |= kit::fieldEnum("radius", "Bend radius", &fittingRadius_, radii, 2);
         }
-        if (type == "tee") changed |= kit::fieldNumber("branch_size", "Branch NPS", &fittingBranchNps_,
-            kit::FieldOpts().withMin(0).withTip("Branch nominal pipe size (NPS designator)."));
+        if (type == "tee") kit::fieldReadout("branch_size", "Branch size", npsText(fittingBranchNps_).c_str(),
+            kit::FieldOpts().withTip("Set by the pipe that branches off here."));
         if (type == "flange") {
             static const char* const classes[] = {"150", "300", "400", "600", "900", "1500", "2500"};
             static const char* const faces[] = {"Raised face", "Ring joint", "Flat face"};
@@ -2208,8 +2423,8 @@ void PipingPanel::drawFittingsForm(AppState& st) {
         if (type == "valve") changed |= kit::fieldEnum("valve", "Valve type", &fittingValve_, kValveLabels, countOf(kValveLabels));
         if (type == "orifice") changed |= kit::fieldNumber("beta", "Bore / pipe ratio", &fittingBeta_,
             kit::FieldOpts().withMin(0.01).withMax(0.99));
-        if (type == "reducer") changed |= kit::fieldNumber("outlet_nps", "Outlet NPS", &fittingNps2_,
-            kit::FieldOpts().withMin(0).withTip("Outlet nominal pipe size (NPS designator)."));
+        if (type == "reducer") changed |= fieldPipeSize("outlet_nps", "Outlet size", &fittingNps2_,
+            "The pipe after the reducer takes this size.");
         if (type == "custom") changed |= kit::fieldText("label", "Description", &fittingLabel_);
     }
     kit::cardEnd();
@@ -2313,7 +2528,8 @@ void PipingPanel::drawFittingsForm(AppState& st) {
         if (previewInflight_) kit::inlineStatus("Calculating loss coefficient", kit::Tone::Info);
         if (fittingPreview_.is_object() && fittingError_.empty()) {
             kit::keyValueRowId("preview_k", "K at selected Re", val(fittingPreview_, "K", 5).c_str());
-            kit::keyValueRowId("method", "Method", fittingMethod_.c_str());
+            kit::keyValueRowId("method", "Method", methodLabel(fittingMethod_).c_str());
+            if (ImGui::IsItemHovered()) kit::itemTooltip(fittingMethod_.c_str());
             kit::linePlot("k_curve", previewPlot_);
         }
         if (type == "custom" && fittingSource_ == 0)
@@ -2341,40 +2557,29 @@ void PipingPanel::drawFittingsForm(AppState& st) {
             kit::fieldEnum("quality", "Quality", &fittingQuality_, qualities, 2);
             kit::fieldReadout("fluid", "Fluid", fluidName(jstr(fluidJson(), "name")).c_str());
         }
-        if (!fittingCfdRunning_ && kit::secondaryButton("Compute K from CFD###compute_k")) startFittingCfd(st);
-        const auto stateLabel = humanToken(fittingCfdState_);
-        kit::keyValueRowId("cfd_state", "CFD state", stateLabel.c_str());
-        if (!fittingCfdStage_.empty())
-            kit::keyValueRowId("cfd_stage", "Stage", fittingCfdStage_.c_str());
-        if (!fittingCfdJob_.empty())
-            kit::keyValueRowId("cfd_job", "Job", fittingCfdJob_.c_str());
-        if (fittingCfdRunning_) {
-            const auto percent = kit::fmtQuantity(fittingCfdPct_, "%");
-            kit::progressBar((float)(fittingCfdPct_ / 100), percent.c_str());
-            if (kit::secondaryButton("Cancel CFD###cancel_fitting_cfd",
-                                     !fittingCfdCancel_)) cancelFittingCfd(st);
-        } else if (fittingCfdState_ == "idle") {
-            kit::dimText("Compute the current draft directly; Apply fitting changes is not required.");
-        }
+        // The footer starts, tracks, cancels and applies; here only a second run once it has a curve.
+        const bool haveCurve = (matching && fittingCfdResult_.is_object()) ||
+            jstr(jobj(jobj(fittingDraft_, "params"), "k_model"), "kind") == "table";
+        if (!fittingCfdRunning_ && haveCurve && kit::secondaryButton("Compute again###compute_k")) startFittingCfd(st);
+        if (fittingCfdRunning_)
+            kit::dimText("Solving the flow through this fitting.");
+        else if (!haveCurve)
+            kit::dimText("Compute K from CFD solves the flow through this fitting at several Reynolds numbers.");
         if (!fittingCfdError_.empty()) kit::inlineStatus(fittingCfdError_.c_str(), kit::Tone::Err);
         if (matching && fittingCfdResult_.is_object()) {
             kit::linePlot("cfd_curve", cfdPlot_);
             const auto& fit = jobj(jobj(fittingCfdResult_, "k_model"), "fit");
             kit::keyValueRowId("fit_k1", "2-K fit K1", val(fit, "K1").c_str());
             kit::keyValueRowId("fit_kinf", "2-K fit K infinite", val(fit, "Kinf").c_str());
-            kit::keyValueRowId("correlation", "Correlation K", val(fittingCfdResult_, "correlation_K").c_str());
-            kit::keyValueRowId("deviation", "Deviation", qty(fittingCfdResult_, "deviation_pct", "%").c_str());
+            kit::keyValueRowId("correlation", "Handbook K", val(fittingCfdResult_, "correlation_K").c_str());
+            kit::keyValueRowId("deviation", "Difference", qty(fittingCfdResult_, "deviation_pct", "%").c_str());
+            const auto& band = jobj(fittingCfdResult_, "bend_loss_band");
+            if (jnum(band, "k_ratio_max", 1.0) > 1.0)
+                kit::inlineStatus(("This CFD is known to read a long-radius bend " + kit::fmtValue(jnum(band, "k_ratio_min"), 3) +
+                                   " to " + kit::fmtValue(jnum(band, "k_ratio_max"), 3) +
+                                   " times too high at this resolution. Prefer the handbook K for a standard elbow.").c_str(),
+                                  kit::Tone::Warn);
             warningsList(fittingCfdResult_);
-            if (kit::secondaryButton("Apply to fitting###apply_cfd",
-                                     fittingCfdState_ == "done" &&
-                                     !jbool(fittingCfdResult_, "_ui_applied", false) &&
-                                     !jobj(fittingCfdResult_, "k_model").empty(),
-                                     "This CFD loss model is already applied or unavailable.")) {
-                json p = fittingDefinition()["params"];
-                p["k_model"] = fittingCfdResult_["k_model"];
-                submitEdit(st, json::array({{{"op", "update_fitting"}, {"id", selectedFitting_},
-                    {"params", p}, {"name", fittingName_}}}), "CFD loss coefficient applied.");
-            }
         } else if (!fittingCfdResult_.is_null()) {
             kit::dimText("The CFD result belongs to another fitting. Select its original fitting to apply it.");
         }
@@ -2405,55 +2610,26 @@ nlohmann::json PipingPanel::routeEndpoints() const {
 }
 
 bool PipingPanel::routeFacePick(AppState& st, const json& selector, uint32_t body, uint32_t topo) {
-    return wantsFacePick() && setRouteFace(st, armed_, selector, body, topo);
+    if (!wantsFacePick()) return false;
+    if (armed_ != 0) return setRouteFace(st, armed_, selector, body, topo);
+    const bool inlet = endTool_ == EndTool::Inlet;
+    return resolveFace(st, inlet ? 2 : 3, Form::Flow, selector, body, topo,
+        [this, &st, inlet](const double c[3], const double n[3], const json&) {
+            for (int k = 0; k < 3; ++k) {
+                (inlet ? inlet_ : outlet_)[k] = c[k];
+                (inlet ? inletN_ : outletN_)[k] = -n[k];   // into the fluid volume
+            }
+            invalidateSetup(st, Form::Flow);
+            say(Form::Flow, inlet ? "Inlet set from face." : "Outlet set from face.", 0);
+        });
 }
 
 bool PipingPanel::setRouteFace(AppState& st, int endpoint, const json& selector,
                               uint32_t body, uint32_t topo) {
-    if (endpoint < 1 || endpoint > 2 || busy() || !selector.is_object() ||
-        jstr(selector, "kind") != "face" || body == 0 || topo == 0) return false;
-    const std::string docId = store_.activeDocId(st);
-    if (docId.empty() || st.docMirror.docId() != docId) return false;
-    const auto it = st.faceNormalCache.find((static_cast<uint64_t>(body) << 32) | topo);
-    double centroid[3], normal[3];
-    if (it == st.faceNormalCache.end()) {
-        say(Form::Route, "Face geometry is unavailable; select a resolved face or enter XYZ.", 2);
-        return false;
-    }
-    for (int k = 0; k < 3; ++k) {
-        normal[k] = it->second[k];
-        centroid[k] = it->second[k + 3];
-    }
-    if (!normalize3(normal)) return false;
-    json face = selector;
-    face["_pick"] = {{"body", body}, {"topo", topo}};
-    json clean = face;
-    clean.erase("_pick");
-    const auto generation = ++endpointGeneration_[endpoint - 1];
-    const int revision = st.docMirror.revision();
+    if (endpoint < 1 || endpoint > 2) return false;
     const double offset = clearanceMm_ + nps_ * 25.4 * 0.6 + 1.0;
-    const json center = vec3(centroid), direction = vec3(normal);
-    const std::weak_ptr<int> alive = alive_;
-    armed_ = 0;
-    endpointResolving_[endpoint - 1] = true;
-    say(Form::Route, "Resolving the route endpoint face...", 0);
-    st.rpc.call("doc_face_points", {{"doc_id", docId}, {"selector", clean}},
-        [this, &st, alive, docId, revision, endpoint, generation, face, center, direction, offset]
-        (const core::RpcResult& r) {
-            if (alive.expired() || endpointGeneration_[endpoint - 1] != generation) return;
-            endpointResolving_[endpoint - 1] = false;
-            if (st.docMirror.docId() != docId || st.docMirror.revision() != revision) return;
-            if (!r.ok || protocolError(r.result) || jarr(r.result, "points").empty()) {
-                say(Form::Route, "Face resolution refused: " + envelopeWhy(r.result, r.err), 3);
-                return;
-            }
-            double n[3], c[3];
-            jvec3(center, c);
-            jvec3(direction, n);
-            // Native planar normals override the mesh cache; curved-face midpoint normals
-            // retain the same cached geometry convention as viewport picking.
-            if (r.result.contains("face_normal")) jvec3(r.result["face_normal"], n);
-            if (!normalize3(n)) return;
+    return resolveFace(st, endpoint - 1, Form::Route, selector, body, topo,
+        [this, &st, endpoint, offset](const double c[3], const double n[3], const json& face) {
             double* p = endpoint == 1 ? start_ : end_;
             double* d = endpoint == 1 ? startDir_ : endDir_;
             for (int k = 0; k < 3; ++k) {
@@ -2465,6 +2641,55 @@ bool PipingPanel::setRouteFace(AppState& st, int endpoint, const json& selector,
             persistNetwork(st);
             say(Form::Route, endpoint == 1 ? "Start set from face; exact coordinates remain editable."
                                           : "End set from face; exact coordinates remain editable.", 0);
+        });
+}
+
+bool PipingPanel::resolveFace(AppState& st, int slot, Form form, const json& selector, uint32_t body,
+                             uint32_t topo,
+                             std::function<void(const double[3], const double[3], const json&)> done) {
+    if (busy() || !selector.is_object() || jstr(selector, "kind") != "face" || body == 0 || topo == 0) return false;
+    const std::string docId = store_.activeDocId(st);
+    if (docId.empty() || st.docMirror.docId() != docId) return false;
+    const auto it = st.faceNormalCache.find((static_cast<uint64_t>(body) << 32) | topo);
+    double centroid[3], normal[3];
+    if (it == st.faceNormalCache.end()) {
+        say(form, "Face geometry is unavailable; select a resolved face or enter XYZ.", 2);
+        return false;
+    }
+    for (int k = 0; k < 3; ++k) {
+        normal[k] = it->second[k];
+        centroid[k] = it->second[k + 3];
+    }
+    if (!normalize3(normal)) return false;
+    json face = selector;
+    face["_pick"] = {{"body", body}, {"topo", topo}};
+    json clean = face;
+    clean.erase("_pick");
+    const auto generation = ++endpointGeneration_[slot];
+    const int revision = st.docMirror.revision();
+    const json center = vec3(centroid), direction = vec3(normal);
+    const std::weak_ptr<int> alive = alive_;
+    armed_ = 0;
+    endTool_ = EndTool::None;
+    endpointResolving_[slot] = true;
+    say(form, "Resolving the picked face...", 0);
+    st.rpc.call("doc_face_points", {{"doc_id", docId}, {"selector", clean}},
+        [this, &st, alive, docId, revision, slot, form, generation, face, center, direction, done]
+        (const core::RpcResult& r) {
+            if (alive.expired() || endpointGeneration_[slot] != generation) return;
+            endpointResolving_[slot] = false;
+            if (st.docMirror.docId() != docId || st.docMirror.revision() != revision) return;
+            if (!r.ok || protocolError(r.result) || jarr(r.result, "points").empty()) {
+                say(form, "Face resolution refused: " + envelopeWhy(r.result, r.err), 3);
+                return;
+            }
+            double n[3], c[3];
+            jvec3(center, c);
+            jvec3(direction, n);
+            // Native planar normals override the mesh cache; curved-face midpoint normals
+            // retain the same cached geometry convention as viewport picking.
+            if (r.result.contains("face_normal")) jvec3(r.result["face_normal"], n);
+            if (normalize3(n)) done(c, n, face);
         }, 30000);
     return true;
 }
@@ -2585,6 +2810,14 @@ void PipingPanel::draw(AppState& st) {
     syncUnits(st);
     refreshRows();
     tickFittingRequests(st);
+    // Esc puts the active pick tool down wherever the pointer is; an open field keeps its own Esc.
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        armed_ = 0;
+        endTool_ = EndTool::None;
+        ductMoving_.clear();
+    }
+    if (!showsRunEnds()) endTool_ = EndTool::None;
     kit::panelBegin("piping_panel");
 
     // Header: the record's own icon; the type chip only when the title does not already say it;
@@ -2892,8 +3125,8 @@ void PipingPanel::drawFooter(AppState& st) {
                     cfdDraftNeedsModel ? "Compute K from CFD" :
                     fittingDirty_ ? "Apply fitting changes" :
                     (tool_ == Tool::InsertFitting ? "Stop placing fittings" :
-                     fittingPalette_ <= 2 ? "Draw connected pipe" : "Place fitting");
-            if (runRows_.empty() && fittingPalette_ > 2) blocker = "Draw a pipe run first.";
+                     "Place fitting");
+            if (runRows_.empty()) blocker = "Draw a pipe run first.";
             break;
         case Form::Count: break;
         case Form::Solve:
@@ -2925,7 +3158,7 @@ void PipingPanel::drawFooter(AppState& st) {
 
     std::string stage;
     if (form_ == Form::Flow && flowBusy) {
-        stage = flowPreparing_ ? std::string("Exporting the fluid volume") : std::string("Solving");
+        stage = flowPreparing_ ? std::string("Building the fluid volume") : std::string("Solving");
         if (flowRunning_ && st.simClient) {
             const std::string s = st.simClient->stage();
             if (!s.empty()) stage += " \xc2\xb7 " + s;
@@ -2939,6 +3172,7 @@ void PipingPanel::drawFooter(AppState& st) {
     } else if (form_ == Form::Fittings && fittingCfdRunning_) {
         a.running = true; a.stage = fittingCfdStage_.c_str();
         a.progress = (float)(fittingCfdPct_ / 100);
+        a.elapsed = ImGui::GetTime() - fittingCfdStart_;
         a.cancellable = true; a.cancelRequested = fittingCfdCancel_;
     } else if (mineBusy) {
         a.running = true;
@@ -2973,11 +3207,7 @@ void PipingPanel::drawFooter(AppState& st) {
                         submitEdit(st, json::array({{{"op", "update_fitting"}, {"id", selectedFitting_},
                             {"name", fittingName_}, {"params", definition["params"]}}}), "Fitting updated.");
                     } else {
-                        setTool(st, tool_ == Tool::InsertFitting ? Tool::None :
-                            fittingPalette_ <= 2 ? Tool::DrawRun : Tool::InsertFitting);
-                        if (fittingPalette_ <= 2) say(Form::Route, fittingPalette_ == 2 ?
-                            "Start or end the new run on an existing pipe to add a tee." :
-                            "Corners become elbows automatically.", 0);
+                        setTool(st, tool_ == Tool::InsertFitting ? Tool::None : Tool::InsertFitting);
                     }
                     break;
                 case Form::Count: break;
@@ -3145,12 +3375,8 @@ void PipingPanel::drawRouteForm(AppState& st) {
 
     if (kit::cardBegin("pipe", "Pipe", "line")) {
         kit::FieldGroup g("pipe_fields", "Clearance");
-        // The designator alone ("NPS 2", like every run, spec and BOM row): NPS is a size name,
-        // not a measured inch dimension, so the field carries no unit.
-        setupEdited_ |= kit::fieldNumber("nps", "NPS", &nps_,
-                         kit::FieldOpts().withMin(0.0).withHint("2")
-                             .withTip("Nominal pipe size designator (ASME B36.10M/B36.19M): 2 for NPS 2, "
-                                      "1.5 for NPS 1-1/2."));
+        setupEdited_ |= fieldPipeSize("nps", "Size", &nps_,
+                                      "Nominal pipe size (ASME B36.10M / B36.19M): a name, not the outside diameter.");
         setupEdited_ |= kit::fieldEnum("schedule", "Schedule", &scheduleIdx_, kSchedules, countOf(kSchedules));
         setupEdited_ |= kit::fieldEnum("material", "Material", &materialIdx_, kPipeMaterials, countOf(kPipeMaterials));
         static const char* const bends[] = {"Long radius", "Short radius"};
@@ -3179,7 +3405,7 @@ void PipingPanel::drawRouteForm(AppState& st) {
     const bool clearOk = jnum(route_, "min_clearance_mm", 0.0) + 1e-6 >= clearanceMm_;
     // The result card carries the route's warnings (wrapped); the footer lists them too.
     if (kit::cardBegin("last_route", "Last route", "route_pipe")) {
-        const std::string run = runName(jstr(route_, "run_id", kEmDash));
+        const std::string run = runText(jstr(route_, "run_id", kEmDash));
         const std::string length = qtyQ(route_, "length_mm", Q::Len, us_);
         const std::string bends = countNoun((long long)jnum(route_, "bends"), "long-radius elbow");
         const std::string gap = qtyQ(route_, "min_clearance_mm", Q::Len, us_, 3);
@@ -3187,7 +3413,7 @@ void PipingPanel::drawRouteForm(AppState& st) {
         kit::keyValueRowId("length", "Length", length.c_str());
         kit::keyValueRowId("bends", "Bends", bends.c_str());
         kit::keyValueRowId("clearance", "Min clearance", gap.c_str(), clearOk ? kit::Tone::Ok : kit::Tone::Warn);
-        warningsList(route_);
+        drawWarnings(route_);
     }
     kit::cardEnd();
     const json& path = jarr(route_, "path");
@@ -3234,7 +3460,6 @@ void PipingPanel::drawSolveForm(AppState& st) {
         drawPumpDrive(st);
         return;
     }
-    const bool gas = gasNetwork();
     if (kit::cardBegin("fluid", "Fluid", "fluid")) {
         kit::FieldGroup g("fluid_fields", "Temperature");
         if (fluidOverride_.is_object()) {
@@ -3248,7 +3473,7 @@ void PipingPanel::drawSolveForm(AppState& st) {
                 ++fluidDisplayGeneration_[0];
                 fluidIdx_ = 0;
                 networkParams_["fluid"] = {{"name", "water"}, {"T", fluidTempC_ + 273.15}};
-                networkParams_["network_type"] = "liquid";
+                setFluidType(false);
                 invalidateSetup(st, Form::Solve);
             }
             kit::itemTooltip("Replace the handed-off fluid properties with water or one of the built-in gases.");
@@ -3257,16 +3482,15 @@ void PipingPanel::drawSolveForm(AppState& st) {
             int selection = fluidIdx_;
             if (selection < 0) {
                 selection = (int)fluids.size();
-                fluids.push_back(jstr(jobj(networkParams_, "fluid"), "name", "Native fluid"));
+                fluids.push_back(jstr(jobj(networkParams_, "fluid"), "name", "Custom fluid"));
             }
             if (kit::fieldCombo("fluid", "Fluid", &selection, fluids,
-                               kit::FieldOpts().withTip("Native aliases are resolved by the engine; selecting a preset explicitly replaces the fluid.")) &&
+                               kit::FieldOpts().withTip("Choosing a fluid here replaces the current one.")) &&
                 selection >= 0 && selection < countOf(kFluidKeys)) {
                 fluidIdx_ = selection;
                 ++fluidDisplayGeneration_[0];
                 networkParams_["fluid"] = {{"name", kFluidKeys[fluidIdx_]}, {"T", fluidTempC_ + 273.15}};
-                for (auto& b : boundary_) b.kind = std::min(b.kind, fluidIdx_ == 0 ? 2 : 1);
-                networkParams_["network_type"] = fluidIdx_ == 0 ? "liquid" : "gas";
+                setFluidType(fluidIdx_ != 0);
                 invalidateSetup(st, Form::Solve);
             }
             if (kit::fieldNumber("temp", "Temperature", &fluidTempC_,
@@ -3283,11 +3507,31 @@ void PipingPanel::drawSolveForm(AppState& st) {
     }
     kit::cardEnd();
 
-    drawRunPorts(st);
+    // The fluid choice above may have just switched the network type.
+    const bool gas = gasNetwork();
+    refreshRows();
     kit::sectionHeader("Boundary conditions", "flow_bc", nullptr, (int)boundary_.size());
     const auto& labels = runLabels_;
     const char* const* kinds = gas ? kGasKinds : kLiquidKinds;
     const int nKinds = gas ? countOf(kGasKinds) : countOf(kLiquidKinds);
+    for (int k = 0; k < nKinds; ++k) {
+        if (k > 0) ImGui::SameLine();
+        const bool on = endTool_ == EndTool::Condition && endToolIndex_ == k;
+        const std::string add = std::string(kinds[k]) + "###add_bc_" + std::to_string(k);
+        if (on ? kit::primaryButton(add.c_str()) : kit::secondaryButton(add.c_str()))
+            setEndTool(st, on ? EndTool::None : EndTool::Condition, k);
+        const bool demand = gas ? k == 1 : k == 2;
+        kit::itemTooltip(on ? "Click again to stop."
+                         : demand ? (gas ? "Then click run ends: a mass flow drawn out (+) or fed in (-)."
+                                         : "Then click run ends: a flow drawn out (+) or fed in (-).")
+                                  : "Then click run ends to fix them. The network needs at least one fixed end.");
+    }
+    if (endTool_ == EndTool::Condition) {
+        const kit::FieldGroup g("bc_tool");
+        kit::fieldNumber("tool_value", kinds[endToolIndex_], &conditionValue_,
+                         fieldQ(boundaryQ(gas, endToolIndex_), us_).withTip("Applied to each run end you click."));
+    }
+    drawRunPorts(st);
     int removeIdx = -1;
     bool edited = false;
     for (int i = 0; i < (int)boundary_.size(); ++i) {
@@ -3299,12 +3543,17 @@ void PipingPanel::drawSolveForm(AppState& st) {
         if (kit::removableCard("bc", kinds[kind], boundaryIcon(gas, kind), nullptr, "Remove this condition",
                                &removed)) {
             kit::FieldGroup g("bc_fields", "Value");
-            kit::secondaryButton("Drop run end here###boundary_port");
+            const bool moving = endTool_ == EndTool::MoveCondition && endToolIndex_ == i;
+            if (moving ? kit::primaryButton("Picking\xe2\x80\xa6###boundary_port")
+                       : kit::secondaryButton("Pick run end###boundary_port"))
+                setEndTool(st, moving ? EndTool::None : EndTool::MoveCondition, i);
+            kit::itemTooltip(moving ? "Click a run end in the list or the 3D view; click here again to stop."
+                                    : "Move this condition: click a run end next, or drop one here.");
             std::string droppedRun; int droppedEnd = 0;
             if (acceptRunPort(st, droppedRun, droppedEnd))
                 assignBoundaryPort(st, i, droppedRun, droppedEnd);
             if (b.run < 0) {
-                kit::dimText("Native node/XYZ boundary: edit its exact address/value in Native parameters, or drop a run end to assign.");
+                kit::dimText("This condition is not tied to a run end. Pick or drop a run end here to place it, or edit it under Advanced parameters.");
                 kit::fieldReadout("native_bc", "Address", jstr(b.native, "node", "XYZ address").c_str());
             }
             if (b.run >= 0) {
@@ -3313,7 +3562,9 @@ void PipingPanel::drawSolveForm(AppState& st) {
                     b.run = run;
                     edited = true;
                 }
-                edited |= kit::fieldEnum("end", "End", &b.end, kEnds, countOf(kEnds));
+                const std::string issue = conditionIssue(i);
+                edited |= kit::fieldEnum("end", "End", &b.end, kEnds, countOf(kEnds),
+                                         kit::FieldOpts().withIssue(issue.empty() ? nullptr : issue.c_str()));
                 const char* tip = kind == 0 ? "Gauge pressure fixed at this node."
                                   : (!gas && kind == 1) ? "Hydraulic head fixed at this node."
                                                         : "Drawn out of the network (+) or fed in (-).";
@@ -3327,23 +3578,50 @@ void PipingPanel::drawSolveForm(AppState& st) {
     }
     if (removeIdx >= 0) {
         boundary_.erase(boundary_.begin() + removeIdx);
+        if (endTool_ == EndTool::MoveCondition) endTool_ = EndTool::None;
         edited = true;
     }
-    // One "+" per condition type: the type is chosen at creation.
-    for (int k = 0; k < nKinds; ++k) {
-        if (k > 0) ImGui::SameLine();
-        const std::string add = std::string("+ ") + kinds[k] + "###add_bc_" + std::to_string(k);
-        if (kit::secondaryButton(add.c_str())) {
-            const bool demand = gas ? k == 1 : k == 2;
-            boundary_.push_back({demand ? (int)runs.size() - 1 : 0, demand ? 1 : 0, k, boundaryDefault(gas, k)});
-            edited = true;
-        }
-        const bool demand = gas ? k == 1 : k == 2;
-        kit::itemTooltip(demand ? (gas ? "A mass flow drawn out (+) or fed in (-) at a run end."
-                                       : "A flow drawn out (+) or fed in (-) at a run end.")
-                                : "A fixed node: the network needs at least one.");
-    }
     if (edited) invalidateSetup(st, Form::Solve);
+}
+
+// The three numbers worth reading first, each with where it is.
+void PipingPanel::drawSolveSummary() const {
+    const json &links = jarr(solve_, "links"), &nodes = jarr(solve_, "nodes");
+    if (links.empty()) return;
+    const json *fastest = nullptr, *drop = nullptr, *lowest = nullptr;
+    const auto larger = [](const json& a, const json* b, const char* key) {
+        return jhas(a, key) && (!b || std::fabs(jnum(a, key)) > std::fabs(jnum(*b, key)));
+    };
+    for (const auto& l : links) {
+        if (larger(l, fastest, "velocity_ms")) fastest = &l;
+        if (larger(l, drop, "dp_kpa")) drop = &l;
+    }
+    for (const auto& n : nodes)
+        if (jhas(n, "pressure_kpa") && (!lowest || jnum(n, "pressure_kpa") < jnum(*lowest, "pressure_kpa"))) lowest = &n;
+    // "Run 1", without the name its list label adds: these rows are narrow.
+    const auto name = [&](const json& link) {
+        const std::string label = runText(jstr(link, "id"));
+        return label.substr(0, label.find(" \xc2\xb7 "));
+    };
+    std::vector<kit::KeyValueItem> rows;
+    if (fastest) {
+        const bool fast = jhas(*fastest, "flow_m3h") && std::fabs(jnum(*fastest, "velocity_ms")) > kFastLiquidMs;
+        rows.push_back({"Highest speed", fmtQ(std::fabs(jnum(*fastest, "velocity_ms")), Q::Vel, us_, 3) + " in " +
+                        name(*fastest), fast ? kit::Tone::Warn : kit::Tone::Neutral});
+    }
+    if (drop) rows.push_back({"Largest drop", fmtQ(std::fabs(jnum(*drop, "dp_kpa")), Q::Press, us_, 3) + " in " +
+                              name(*drop)});
+    if (lowest) {
+        std::string where;
+        for (const auto& l : links) {
+            if (jstr(l, "from") != jstr(*lowest, "id") && jstr(l, "to") != jstr(*lowest, "id")) continue;
+            where = " in " + name(l);
+            break;
+        }
+        const double p = jnum(*lowest, "pressure_kpa");
+        rows.push_back({"Lowest pressure", fmtQ(p, Q::Press, us_, 3) + where, p < 0 ? kit::Tone::Warn : kit::Tone::Neutral});
+    }
+    kit::keyValueCard("solve_summary", "At a glance", "run_study", rows);
 }
 
 void PipingPanel::drawSolveResults() {
@@ -3362,7 +3640,8 @@ void PipingPanel::drawSolveResults() {
     kit::flowValueChip("Iterations", fmtText(solve_, "iterations").c_str());
     kit::flowValueChip("Fluid", fluidTxt.c_str());
     kit::chipFlowEnd();
-    warningsList(solve_);
+    drawSolveSummary();
+    drawWarnings(solve_);
     static const char* const colours[] = {"None", "Pressure", "Velocity"};
     kit::sectionHeader("Color pipes by", "study_piping");
     kit::segmented("pipe_colour", colours, countOf(colours), &colorBy_, ImGui::GetContentRegionAvail().x);
@@ -3375,7 +3654,7 @@ void PipingPanel::drawSolveResults() {
         if (nodeId.empty()) return;
         for (const auto& kv : nodeNames)
             if (kv.first == nodeId) return;
-        nodeNames.emplace_back(nodeId, runName(runId) + end);
+        nodeNames.emplace_back(nodeId, runText(runId) + end);
     };
     for (const auto& l : links) {
         nameNode(jstr(l, "from"), jstr(l, "id"), " start");
@@ -3384,7 +3663,7 @@ void PipingPanel::drawSolveResults() {
     kit::sectionHeader("Runs", "route_pipe", nullptr, (int)links.size());
     // The run column is the narrow one so every numeric header keeps its unit.
     const std::string flowCol = colQ("Flow", massFlow ? Q::MassFlow : Q::Flow, us_);
-    const std::string velCol = colQ("v", Q::Vel, us_), dpCol = colQ("dp", Q::Press, us_);
+    const std::string velCol = colQ("Speed", Q::Vel, us_), dpCol = colQ("Drop", Q::Press, us_);
     if (kit::tableBegin("links", {{"Run", kit::TableAlign::Left, 0.8f},
                                   {flowCol.c_str(), kit::TableAlign::Right, 1.3f},
                                   {velCol.c_str(), kit::TableAlign::Right, 0.95f},
@@ -3393,10 +3672,12 @@ void PipingPanel::drawSolveResults() {
             kit::tableRow();
             const std::string id = jstr(l, "id");
             const std::string tip = "Reynolds " + val(l, "reynolds", 3) + " (engine id " + id + ")";
-            kit::tableCell(runName(id).c_str(), kit::Tone::Neutral, tip.c_str());
+            kit::tableCell(runText(id).c_str(), kit::Tone::Neutral, tip.c_str());
             kit::tableCell((jhas(l, "flow_m3h") ? valQ(l, "flow_m3h", Q::Flow, us_)
                                                 : valQ(l, "mass_flow_kgh", Q::MassFlow, us_)).c_str());
-            kit::tableCell(valQ(l, "velocity_ms", Q::Vel, us_, 3).c_str());
+            const bool fast = !massFlow && std::fabs(jnum(l, "velocity_ms")) > kFastLiquidMs;
+            kit::tableCell(valQ(l, "velocity_ms", Q::Vel, us_, 3).c_str(), fast ? kit::Tone::Warn : kit::Tone::Neutral,
+                           fast ? "Fast for a liquid: expect noise and wear. A larger pipe slows it." : nullptr);
             kit::tableCell(valQ(l, "dp_kpa", Q::Press, us_, 3).c_str());
         }
     }
@@ -3550,7 +3831,7 @@ void PipingPanel::drawSpecForm(AppState& st) {
     for (int i = 0; i < (int)specRuns.size(); ++i) {
         const json& r = specRuns[i];
         const bool pass = jbool(r, "pass", false);
-        const std::string title = runName(jstr(r, "id")) + " \xc2\xb7 " + npsOf(r);
+        const std::string title = runText(jstr(r, "id")) + " \xc2\xb7 " + npsOf(r);
         std::vector<kit::KeyValueItem> rows;
         rows.push_back({"Result", pass ? "Pass" : "Fail", pass ? kit::Tone::Ok : kit::Tone::Err});
         rows.push_back({"Wall (nominal)", qtyQ(r, "t_nominal_mm", Q::Len, us_, 3)});
@@ -3581,11 +3862,8 @@ void PipingPanel::drawSpecForm(AppState& st) {
                 const bool pass = jbool(f, "pass", false);
                 kit::tableRow();
                 const std::string id = jstr(f, "id");
-                const bool numbered = id.size() >= 2 && id[0] == 'f' &&
-                                      std::all_of(id.begin() + 1, id.end(),
-                                                  [](char c) { return std::isdigit((unsigned char)c) != 0; });
                 const std::string tip = "Engine fitting id " + id;
-                kit::tableCell((numbered ? "Flange " + id.substr(1) : id).c_str(), kit::Tone::Neutral, tip.c_str());
+                kit::tableCell(fittingText(id).c_str(), kit::Tone::Neutral, tip.c_str());
                 kit::tableCell(fmtText(f, "flange_class").c_str());
                 kit::tableCell(valQ(f, "rating_kpa", Q::Press, us_).c_str());
                 kit::tableCell(pass ? "Pass" : "Fail", pass ? kit::Tone::Ok : kit::Tone::Err);
@@ -3593,7 +3871,7 @@ void PipingPanel::drawSpecForm(AppState& st) {
         }
         kit::tableEnd();
     }
-    warningsList(spec_);
+    drawWarnings(spec_);
 }
 
 void PipingPanel::drawBomForm(AppState& st) {
@@ -3675,7 +3953,7 @@ void PipingPanel::drawBomForm(AppState& st) {
         for (const auto& s : spools) {
             std::string runsTxt;
             for (const auto& r : jarr(s, "run_ids"))
-                if (r.is_string()) runsTxt += (runsTxt.empty() ? "" : ", ") + runName(r.get<std::string>());
+                if (r.is_string()) runsTxt += (runsTxt.empty() ? "" : ", ") + runText(r.get<std::string>());
             const std::string id = jstr(s, "id");
             const bool numbered = id.size() >= 3 && id.compare(0, 2, "SP") == 0;
             kit::tableRow();
@@ -3686,7 +3964,7 @@ void PipingPanel::drawBomForm(AppState& st) {
         }
     }
     kit::tableEnd();
-    warningsList(bom_);
+    drawWarnings(bom_);
 }
 
 void PipingPanel::drawFlowForm(AppState& st) {
@@ -3757,7 +4035,7 @@ void PipingPanel::drawFlowForm(AppState& st) {
                          .c_str());
     if (hasOneD) {
         kit::sectionHeader("1-D loss breakdown", "flow_arrow", nullptr, (int)jarr(bd, "fittings").size() + 1);
-        const std::string dpCol = colQ("dp", Q::PressPa, us_);
+        const std::string dpCol = colQ("Drop", Q::PressPa, us_);
         if (kit::tableBegin("one_d", {{"Loss"}, {"Type"}, {"K", kit::TableAlign::Right},
                                       {dpCol.c_str(), kit::TableAlign::Right}})) {
             kit::tableRow();
@@ -3768,10 +4046,7 @@ void PipingPanel::drawFlowForm(AppState& st) {
             for (const auto& f : jarr(bd, "fittings")) {
                 kit::tableRow();
                 const std::string id = jstr(f, "id");
-                const bool numbered = id.size() >= 2 && id[0] == 'f' &&
-                                      std::all_of(id.begin() + 1, id.end(),
-                                                  [](char c) { return std::isdigit((unsigned char)c) != 0; });
-                kit::tableCell(id.empty() ? "Corner" : numbered ? ("Fitting " + id.substr(1)).c_str() : id.c_str());
+                kit::tableCell(id.empty() ? "Corner" : fittingText(id).c_str());
                 kit::tableCell(humanToken(jstr(f, "type")).c_str());
                 kit::tableCell(val(f, "K", 3).c_str());
                 kit::tableCell(valQ(f, "dp_pa", Q::PressPa, us_).c_str());
@@ -3807,40 +4082,19 @@ void PipingPanel::drawFlowForm(AppState& st) {
         if (c.is_string()) kit::inlineStatus(c.get<std::string>().c_str(), kit::Tone::Warn);
 }
 
-void PipingPanel::drawFlowSetup(AppState& st) {
+// Inlet and outlet of a fluid volume that is not a run's own bore.
+void PipingPanel::drawFlowPorts(AppState& st) {
     const json& runs = jarr(network_, "runs");
     const kit::FieldOpts len = fieldQ(Q::Len, us_);
-    static const char* const kSources[] = {"This document", "STL file"};
-    static const char* const kSourceTips[] = {"The open part's solid is the fluid volume.",
-                                              "A fluid-volume STL from disk."};
-    if (kit::cardBegin("domain", "Fluid domain", "study_flow")) {
-        kit::FieldGroup g("domain_fields", "Fluid volume");
-        setupEdited_ |= kit::fieldEnum("source", "Source", &flowSource_, kSources, 2,
-                       kit::FieldOpts().withItemTips(kSourceTips)
-                           .withTip("The solid is the fluid volume (for example a pipe bore), not the pipe "
-                                    "wall; the inlet and outlet sit on its end faces."));
-        if (flowSource_ == 1) {
-            bool browse = false;
-            setupEdited_ |= kit::fieldPath("stl", "Fluid volume", &flowStl_, &browse,
-                           kit::FieldOpts().withHint("Choose an STL").withRequired());
-            if (browse) {
-                const std::string p = ui::openFileDialog("STL mesh (*.stl)\0*.stl\0All files (*.*)\0*.*\0");
-                if (!p.empty()) { flowStl_ = p; setupEdited_ = true; }
-            }
-        }
-    }
-    kit::cardEnd();
-    if (!runs.empty()) drawRunPorts(st);
-
     static const char* const kNormHints[] = {"X", "Y", "Z"};
+    if (!runs.empty()) drawRunPorts(st);
     if (kit::cardBegin("ports", "Ports", "flow_bc")) {
         kit::FieldGroup g("port_fields", "Outlet normal");
         if (!runs.empty()) {
             // Entry 0 = no run: the ports are entered by hand (no 1-D comparison).
-            const auto& labels = flowRunLabels_;
             const bool haveRun = flowRun_ >= 0 && flowRun_ < (int)runs.size();
             int sel = haveRun ? flowRun_ + 1 : 0;
-            if (kit::fieldCombo("run", "Run", &sel, labels,
+            if (kit::fieldCombo("run", "Run", &sel, flowRunLabels_,
                                 kit::FieldOpts().withTip("Inlet and outlet come from this run's two ends; "
                                                          "the result is compared with its 1-D loss."))) {
                 flowRun_ = sel - 1;
@@ -3853,22 +4107,88 @@ void PipingPanel::drawFlowSetup(AppState& st) {
             }
             kit::itemTooltip("Reset the inlet and outlet to the selected run's two ends.");
         }
-        kit::secondaryButton("Assign inlet from run end###inlet_port");
+        // One press per port: then a run end, or (when the solid is the fluid) one of its end faces.
+        const auto portTool = [&](const char* name, EndTool tool, const char* id) {
+            const bool on = endTool_ == tool;
+            const std::string label = on ? std::string("Picking\xe2\x80\xa6") + id : std::string("Pick ") + name + id;
+            if (on ? kit::primaryButton(label.c_str()) : kit::secondaryButton(label.c_str()))
+                setEndTool(st, on ? EndTool::None : tool);
+            kit::itemTooltip(on ? "Click again to stop."
+                             : flowSource_ == kFlowDocument ? "Then click an end face of the fluid solid, or a run end."
+                                                : "Then click a run end.");
+        };
+        double unitIn[3] = {inletN_[0], inletN_[1], inletN_[2]};
+        double unitOut[3] = {outletN_[0], outletN_[1], outletN_[2]};
+        const double gap[3] = {outlet_[0] - inlet_[0], outlet_[1] - inlet_[1], outlet_[2] - inlet_[2]};
+        const char* const noNormal = "Give the normal a non-zero direction, or pick the port.";
+        portTool("Inlet", EndTool::Inlet, "###inlet_port");
         std::string droppedRun; int droppedEnd = 0;
         if (acceptRunPort(st, droppedRun, droppedEnd)) assignFlowPort(st, true, droppedRun, droppedEnd);
         setupEdited_ |= kit::fieldVec3("inlet", "Inlet point", inlet_, kit::FieldOpts(len));
         setupEdited_ |= kit::fieldVec3("inlet_n", "Inlet normal", inletN_,
                        kit::FieldOpts().withCellHints(kNormHints).withGroupCommit()
+                           .withIssue(normalize3(unitIn) ? nullptr : noNormal)
                            .withTip("Points into the fluid volume."));
-        kit::secondaryButton("Assign outlet from run end###outlet_port");
+        portTool("Outlet", EndTool::Outlet, "###outlet_port");
         if (acceptRunPort(st, droppedRun, droppedEnd)) assignFlowPort(st, false, droppedRun, droppedEnd);
-        setupEdited_ |= kit::fieldVec3("outlet", "Outlet point", outlet_, kit::FieldOpts(len));
+        setupEdited_ |= kit::fieldVec3("outlet", "Outlet point", outlet_,
+                       kit::FieldOpts(len).withIssue(norm3(gap) < 1e-6 ? "The outlet sits on the inlet. Pick the other end."
+                                                                       : nullptr));
         setupEdited_ |= kit::fieldVec3("outlet_n", "Outlet normal", outletN_,
                        kit::FieldOpts().withCellHints(kNormHints).withGroupCommit()
+                           .withIssue(normalize3(unitOut) ? nullptr : noNormal)
                            .withTip("Points into the fluid volume."));
     }
     kit::cardEnd();
+}
 
+void PipingPanel::drawFlowSetup(AppState& st) {
+    const json& runs = jarr(network_, "runs");
+    const kit::FieldOpts len = fieldQ(Q::Len, us_);
+    static const char* const kSources[] = {"Pipe run", "Model solid", "STL file"};
+    static const char* const kSourceTips[] = {"The inside of a run you drew: nothing to model.",
+                                              "The open part's solid is the fluid volume.",
+                                              "A fluid-volume STL from disk."};
+    static const int kSourceOrder[] = {kFlowRun, kFlowDocument, kFlowStl};
+    const auto& labels = flowRunLabels_;
+    const bool haveRun = flowRun_ >= 0 && flowRun_ < (int)runs.size();
+    if (kit::cardBegin("domain", "Fluid domain", "study_flow")) {
+        kit::FieldGroup g("domain_fields", "Fluid volume");
+        int source = (int)(std::find(kSourceOrder, kSourceOrder + 3, flowSource_) - kSourceOrder);
+        if (kit::fieldEnum("source", "Solve inside", &source, kSources, 3,
+                           kit::FieldOpts().withItemTips(kSourceTips)
+                               .withTip("The volume the fluid fills, not the pipe wall."))) {
+            flowSource_ = kSourceOrder[source];
+            endTool_ = EndTool::None;
+            if (flowSource_ == kFlowRun && !haveRun && !runs.empty()) flowRun_ = 0;
+            if (flowSource_ == kFlowRun) seedFlowPorts();
+            setupEdited_ = true;
+        }
+        if (flowSource_ == kFlowRun) {
+            if (runs.empty()) kit::inlineStatus("Draw a pipe run first.", kit::Tone::Info);
+            else {
+                int sel = haveRun ? flowRun_ : 0;
+                if (kit::fieldCombo("bore_run", "Run", &sel, std::vector<std::string>(labels.begin() + 1, labels.end()),
+                                    kit::FieldOpts().withTip("Flow goes from the run's start to its end. The result is "
+                                                             "compared with the network's own estimate."))) {
+                    flowRun_ = sel;
+                    seedFlowPorts();
+                    setupEdited_ = true;
+                }
+            }
+        }
+        if (flowSource_ == kFlowStl) {
+            bool browse = false;
+            setupEdited_ |= kit::fieldPath("stl", "Fluid volume", &flowStl_, &browse,
+                           kit::FieldOpts().withHint("Choose an STL").withRequired());
+            if (browse) {
+                const std::string p = ui::openFileDialog("STL mesh (*.stl)\0*.stl\0All files (*.*)\0*.*\0");
+                if (!p.empty()) { flowStl_ = p; setupEdited_ = true; }
+            }
+        }
+    }
+    kit::cardEnd();
+    if (flowSource_ != kFlowRun) drawFlowPorts(st);   // a run brings its own inlet and outlet
     static const char* const kFluids[] = {"Water", "Air", "Methane", "Natural gas", "Nitrogen", "Carbon dioxide", "Custom"};
     static const char* const kRates[] = {"Mean velocity", "Volume flow"};
     if (kit::cardBegin("flow", "Flow", "fluid")) {
@@ -3877,7 +4197,7 @@ void PipingPanel::drawFlowSetup(AppState& st) {
         int selection = flowFluid_;
         if (selection < 0) {
             selection = (int)fluids.size();
-            fluids.push_back(jstr(flowLaunchParams_, "fluid", "Native fluid"));
+            fluids.push_back(jstr(flowLaunchParams_, "fluid", "Custom fluid"));
         }
         if (kit::fieldCombo("fluid", "Fluid", &selection, fluids) &&
             selection >= 0 && selection <= countOf(kFluidKeys)) {
@@ -4105,7 +4425,15 @@ void PipingPanel::drawDuctForm(AppState& st) {
         const std::string title = d.id.empty() ? "Segment " + std::to_string(i + 1) : d.id;
         ImGui::PushID(i);
         bool removed = false;
-        kit::secondaryButton(("Move " + title + "###move_segment").c_str());
+        // Move is click-then-click (or a drag): this segment, then the one it goes before.
+        const bool moving = !ductMoving_.empty() && ductMoving_ == d.id;
+        const std::string move = (moving ? "Moving " + title + "\xe2\x80\xa6"
+                                  : ductMoving_.empty() ? "Move " + title : "Place before " + title) + "###move_segment";
+        if (moving ? kit::primaryButton(move.c_str()) : kit::secondaryButton(move.c_str(), !d.id.empty(), "Name this segment first.")) {
+            if (moving) ductMoving_.clear();
+            else if (ductMoving_.empty()) ductMoving_ = d.id;
+            else { moveId = ductMoving_; beforeId = d.id; }
+        }
         if (ImGui::BeginDragDropSource()) {
             if (!ImGui::GetDragDropPayload()) {
                 json p = setupDragOrigin(st, Form::Duct);
@@ -4129,7 +4457,8 @@ void PipingPanel::drawDuctForm(AppState& st) {
             }
             ImGui::EndDragDropTarget();
         }
-        kit::itemTooltip("Drag onto another Move chip to put this segment before it; properties and parent links stay attached.");
+        kit::itemTooltip(moving ? "Click the segment it goes before, or click again to leave it here."
+                                : "Click, then click the segment it goes before (or drag it there); properties and parent links stay attached.");
         if (kit::removableCard("seg", title.c_str(), "duct", nullptr, "Remove this segment", &removed)) {
             kit::FieldGroup g("seg_fields", "Fitting loss (K)");
             setupEdited_ |= kit::fieldText("id", "Name", &d.id,
@@ -4157,7 +4486,11 @@ void PipingPanel::drawDuctForm(AppState& st) {
         ImGui::PopID();
         if (removed) removeIdx = i;
     }
-    if (!moveId.empty()) reorderDuct(st, moveId, beforeId);
+    if (!ductMoving_.empty() && moveId.empty() && kit::secondaryButton("Place last###move_last")) moveId = ductMoving_;
+    if (!moveId.empty()) {
+        ductMoving_.clear();
+        reorderDuct(st, moveId, beforeId);
+    }
     if (removeIdx >= 0) {
         ductSegs_.erase(ductSegs_.begin() + removeIdx);
         setupEdited_ = true;
@@ -4185,7 +4518,8 @@ nlohmann::json PipingPanel::setupDefinition(Form f) const {
     if (f == Form::Duct) return ductDefinition();
     if (f == Form::Flow) {
         json p = flowCallParams();
-        if (flowSource_ == 1) p["stl_path"] = flowStl_;
+        if (flowSource_ == kFlowStl) p["stl_path"] = flowStl_;
+        if (flowSource_ == kFlowRun) p["fluid_source"] = "run";
         const auto& runs = jarr(network_, "runs");
         if (flowRun_ >= 0 && flowRun_ < (int)runs.size()) {
             p["network_id"] = netSlot_.id;
@@ -4211,7 +4545,7 @@ void PipingPanel::invalidateSetup(AppState& st, Form f) {
     } else if (f == Form::Flow) {
         flow_ = json();
         flowLaunchParams_ = setupDefinition(Form::Flow);
-        if (flowSource_ == 1) flowLaunchParams_["source_stl"] = flowStl_;
+        if (flowSource_ == kFlowStl) flowLaunchParams_["source_stl"] = flowStl_;
         persistFlow(st);
     } else {
         solve_ = spec_ = bom_ = json();
@@ -4513,7 +4847,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
         if (flowLaunchParams_.is_object()) flowLaunchParams_.erase("piping");
         if (!flowSlot_.id.empty()) {
             flowLaunchParams_ = setupDefinition(Form::Flow);
-            if (flowSource_ == 1) flowLaunchParams_["source_stl"] = flowStl_;
+            if (flowSource_ == kFlowStl) flowLaunchParams_["source_stl"] = flowStl_;
             persistFlow(st);
         }
     }
@@ -4525,14 +4859,14 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
 void PipingPanel::drawNativeEditor(AppState& st) {
     const int index = (int)form_;
     const bool open = nativeEditorOpen_[index];
-    if (kit::secondaryButton(open ? "Hide native parameters###native_toggle"
-                                 : "Edit native parameters###native_toggle")) {
+    if (kit::secondaryButton(open ? "Hide advanced parameters###native_toggle"
+                                 : "Edit advanced parameters###native_toggle")) {
         nativeEditorOpen_[index] = !open;
         if (!open) { nativeDraft_[index] = setupDefinition(form_).dump(2); nativeError_[index].clear(); }
     }
     if (!nativeEditorOpen_[index]) return;
-    if (kit::cardBegin("native_parameters", "Native parameters", "settings")) {
-        kit::dimText("Exact native inputs. Known parameters feed the existing engine actions. Unknown keys are retained, not promised solver support.");
+    if (kit::cardBegin("native_parameters", "Advanced parameters", "settings")) {
+        kit::dimText("Everything this form sends to the engine, as JSON. Keys the engine does not know are kept but have no effect.");
         kit::FieldGroup group("native_fields", "Definition");
         kit::FieldOpts opts;
         opts.lines = 8;
@@ -4552,16 +4886,151 @@ void PipingPanel::drawNativeEditor(AppState& st) {
     kit::cardEnd();
 }
 
-void PipingPanel::drawRunPorts(AppState& st) {
-    kit::sectionHeader("Drag a run end", "flow_bc");
+bool PipingPanel::showsRunEnds() const {
+    return open_ && page_[(int)form_] == 0 && (form_ == Form::Solve || form_ == Form::Flow);
+}
+
+void PipingPanel::setEndTool(AppState& st, EndTool tool, int index) {
+    endTool_ = tool;
+    endToolIndex_ = index;
+    if (tool == EndTool::Condition) conditionValue_ = boundaryDefault(gasNetwork(), index);
+    if (tool == EndTool::None || selectedEndRun_.empty()) return;
+    const std::string run = std::exchange(selectedEndRun_, std::string());   // select, then press the tool
+    clickRunEnd(st, run, selectedEnd_);
+}
+
+bool PipingPanel::clickRunEnd(AppState& st, const std::string& runId, int end) {
+    if (busy()) return false;
+    switch (endTool_) {
+        case EndTool::None: {
+            const bool same = selectedEndRun_ == runId && selectedEnd_ == end;
+            selectedEndRun_ = same ? std::string() : runId;
+            selectedEnd_ = end;
+            return true;
+        }
+        case EndTool::Condition: return setCondition(st, runId, end, endToolIndex_, conditionValue_);
+        case EndTool::MoveCondition: {
+            const int row = endToolIndex_;
+            endTool_ = EndTool::None;
+            return assignBoundaryPort(st, row, runId, end);
+        }
+        case EndTool::Inlet:
+        case EndTool::Outlet: {
+            const bool inlet = endTool_ == EndTool::Inlet;
+            endTool_ = EndTool::None;
+            return assignFlowPort(st, inlet, runId, end);
+        }
+    }
+    return false;
+}
+
+// Put one condition on a run end. A node carries one, so this replaces what is there.
+bool PipingPanel::setCondition(AppState& st, const std::string& runId, int end, int kind, double value) {
     refreshRows();
+    int run = -1;
+    for (int i = 0; i < (int)runRows_.size(); ++i)
+        if (runRows_[i].id == runId) run = i;
+    if (run < 0 || (end != 0 && end != 1)) return false;
+    int row = nodeCondition(run, end);
+    if (row < 0) {
+        row = (int)boundary_.size();
+        boundary_.push_back({run, end, kind, value});
+    } else {
+        for (int other = nodeCondition(run, end, row + 1); other >= 0; other = nodeCondition(run, end, other))
+            boundary_.erase(boundary_.begin() + other);
+        Boundary& b = boundary_[row];
+        b.kind = kind;
+        b.value = value;
+        if (b.native.is_object())
+            for (const char* key : {"pressure", "head", "demand", "demand_lps", "mass_demand"}) b.native.erase(key);
+    }
+    invalidateSetup(st, Form::Solve);
+    const bool gas = gasNetwork();
+    say(Form::Solve, std::string((gas ? kGasKinds : kLiquidKinds)[kind]) + " " + fmtQ(value, boundaryQ(gas, kind), us_) +
+                         " at " + runRows_[run].portLabel[end] + ".", 0);
+    return true;
+}
+
+std::vector<PipingPanel::EndMark> PipingPanel::endMarks() const {
+    std::vector<EndMark> out;
+    if (!showsRunEnds()) return out;
+    refreshRows();
+    const bool gas = gasNetwork();
+    // Solving inside a run leaves no port to pick, so only its inlet and outlet arrows show.
+    const bool pickable = form_ != Form::Flow || flowSource_ != kFlowRun;
+    for (int i = 0; pickable && i < (int)runRows_.size(); ++i) {
+        const json& path = jarr(runRows_[i].native, "path");
+        for (int end = 0; end < 2; ++end) {
+            EndMark m;
+            m.runId = runRows_[i].id;
+            m.end = end;
+            m.selected = selectedEndRun_ == m.runId && selectedEnd_ == end;
+            if (path.size() < 2 || !jvec3(end ? path.back() : path.front(), m.point)) continue;
+            if (form_ == Form::Solve)
+                for (const auto& b : boundary_)
+                    if (b.run == i && b.end == end)
+                        m.caption += (m.caption.empty() ? "" : ", ") +
+                                     std::string((gas ? kGasKinds : kLiquidKinds)[std::clamp(b.kind, 0, gas ? 1 : 2)]) +
+                                     " " + fmtQ(b.value, boundaryQ(gas, b.kind), us_);
+            out.push_back(std::move(m));
+        }
+    }
+    if (form_ == Form::Flow)
+        for (const bool inlet : {true, false}) {
+            EndMark m;
+            m.caption = inlet ? "Inlet" : "Outlet";
+            for (int k = 0; k < 3; ++k) {
+                m.point[k] = (inlet ? inlet_ : outlet_)[k];
+                m.dir[k] = inlet ? inletN_[k] : -outletN_[k];   // the way the fluid moves
+            }
+            out.push_back(std::move(m));
+        }
+    return out;
+}
+
+std::string PipingPanel::endToolHint() const {
+    switch (endTool_) {
+        case EndTool::Condition:
+            return std::string("Click run ends to apply the ") +
+                   (endToolIndex_ == 0 ? "pressure" : gasNetwork() || endToolIndex_ == 2 ? "demand" : "head") +
+                   ". Esc stops.";
+        case EndTool::MoveCondition: return "Click the run end this condition moves to. Esc stops.";
+        case EndTool::Inlet:
+        case EndTool::Outlet:
+            return std::string("Click ") + (flowSource_ == 0 ? "an end face or a run end" : "a run end") + " for the " +
+                   (endTool_ == EndTool::Inlet ? "inlet" : "outlet") + ". Esc stops.";
+        default: return {};
+    }
+}
+
+void PipingPanel::drawRunPorts(AppState& st) {
+    kit::sectionHeader("Run ends", "flow_bc");
+    kit::dimText(endTool_ != EndTool::None ? endToolHint().c_str()
+                 : form_ == Form::Solve ? "Pick a condition above, then click a run end here or in the 3D view."
+                                        : "Pick a port below, then click a run end here or in the 3D view.");
+    refreshRows();
+    const std::vector<EndMark> marks = endMarks();
+    std::string clicked;
+    int clickedEnd = 0;
+    const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     for (const auto& run : runRows_) {
         const auto& id = run.id;
         ImGui::PushID(id.c_str());
+        // Start and end share a line when both names fit.
+        const float need = std::max(ImGui::CalcTextSize(run.portLabel[0].c_str()).x,
+                                    ImGui::CalcTextSize(run.portLabel[1].c_str()).x) +
+                           ImGui::GetStyle().FramePadding.x * 2.0f;
         for (int end = 0; end < 2; ++end) {
             ImGui::PushID(end);
             const auto& label = run.portLabel[end];
-            kit::secondaryButton(run.portButton[end].c_str());
+            const bool selected = selectedEndRun_ == id && selectedEnd_ == end;
+            const ImVec2 size(need <= half ? half : -FLT_MIN, 0.0f);
+            if (end == 1 && need <= half) ImGui::SameLine();
+            if (selected ? kit::primaryButton(run.portButton[end].c_str(), true, nullptr, size)
+                         : kit::secondaryButton(run.portButton[end].c_str(), true, nullptr, size)) {
+                clicked = id;
+                clickedEnd = end;
+            }
             if (ImGui::BeginDragDropSource()) {
                 if (!ImGui::GetDragDropPayload()) {
                     json p = setupDragOrigin(st, form_);
@@ -4572,11 +5041,17 @@ void PipingPanel::drawRunPorts(AppState& st) {
                 ImGui::TextUnformatted(label.c_str());
                 ImGui::EndDragDropSource();
             }
-            kit::itemTooltip("Drag onto a boundary assignment or CFD Inlet/Outlet assignment.");
+            std::string tip = endTool_ != EndTool::None ? "Click to apply here."
+                              : selected ? "Selected: the next tool you press applies here."
+                                         : "Click to select, or drag onto an assignment.";
+            for (const auto& m : marks)
+                if (m.runId == id && m.end == end && !m.caption.empty()) tip = m.caption + "\n" + tip;
+            kit::itemTooltip(tip.c_str());
             ImGui::PopID();
         }
         ImGui::PopID();
     }
+    if (!clicked.empty()) clickRunEnd(st, clicked, clickedEnd);
 }
 
 bool PipingPanel::acceptRunPort(AppState& st, std::string& runId, int& end) {

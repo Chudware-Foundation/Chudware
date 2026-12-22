@@ -27,6 +27,10 @@ ojson nearest_pipe(const ojson& nps = nullptr, const std::string& schedule = "40
 ojson fitting_dims(const std::string& ftype, double nps, const ojson& nps2 = nullptr,
                    const ojson& flange_class = nullptr);
 
+// Reducer row for either size order. A size pair that is not listed takes the row of its
+// large end: the B16.9 end-to-end length depends on the large end only.
+ojson reducer_dims(const ojson& nps, const ojson& nps2);
+
 // Sorted NPS list catalogued for ftype (empty if none).
 std::vector<double> available_sizes(const std::string& ftype);
 

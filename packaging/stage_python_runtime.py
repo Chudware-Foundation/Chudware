@@ -16,8 +16,11 @@
    <runtime>/app on sys.path.
 4. Precompiles everything else with unchecked-hash bytecode, which is valid wherever the
    installer puts the files and whatever their timestamps; the launcher never writes
-   bytecode into the installation. Test suites, IDLE, Tk and the interpreter program go.
-5. Builds packaging/launcher/sidecar_launcher.c against the runtime, with the generated
+   bytecode into the installation. Test suites, IDLE, Tk, packages no sidecar uses and the interpreter program go.
+5. Moves all that bytecode into one file, <runtime>/code.bin, which
+   packaging/launcher/chudware_code.py imports from: a start opens one file instead of more
+   than a thousand, and the packages hold a third fewer files.
+6. Builds packaging/launcher/sidecar_launcher.c against the runtime, with the generated
    prompt and role tables (--protected-assets, from embed_protected_assets.py) compiled in
    as marshalled code, and writes it to --launcher.
 
@@ -45,6 +48,7 @@ sys.path.insert(0, str(REPO / "packaging"))
 from sidecar_data import data_files  # noqa: E402
 
 LOCK = REPO / "packaging" / "python-runtime.lock.json"
+IMPORTER = REPO / "packaging" / "launcher" / "chudware_code.py"
 REQUIREMENTS = (REPO / "requirements.txt", REPO / "packaging" / "requirements-sidecar.txt")
 # Top-level first-party packages the sidecars import.
 FIRST_PARTY = ("services", "tools")
@@ -65,6 +69,11 @@ _UNUSED_PACKAGE_DATA = ("docx/templates/default-docx-template",)
 # Python 2 modules that installed packages still carry, as a pattern over their paths:
 # olefile's legacy olefile2.py, which nothing imports.
 _PYTHON2_MODULES = r"[\\/]olefile[\\/]olefile2\.py$"
+
+
+# Installed packages no sidecar uses, with their metadata. IPython (which build123d imports)
+# loads jedi, and jedi parso, only to complete code typed at its prompt; it looks for jedi first.
+_UNUSED_PACKAGES = ("jedi", "parso")
 
 
 def log(text: str) -> None:
@@ -135,6 +144,11 @@ def install_packages(python: Path, wheelhouse: Path | None) -> None:
     run(argv)
 
 
+def import_line() -> str:
+    """The .pth line that makes the interpreter import from code.bin (chudware_code.py)."""
+    return "import sys, chudware_code; chudware_code.install(sys.prefix)"
+
+
 def stage_first_party(python: Path, runtime: Path) -> None:
     app = runtime / "app"
     if app.exists():
@@ -168,7 +182,13 @@ def stage_first_party(python: Path, runtime: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / name, target)
     (site_packages(runtime) / "chudware-app.pth").write_text(
-        os.path.relpath(app, site_packages(runtime)).replace(os.sep, "/") + "\n", encoding="utf-8")
+        f"{import_line()}\n{os.path.relpath(app, site_packages(runtime)).replace(os.sep, '/')}\n",
+        encoding="utf-8")
+    run([str(python), "-I", "-S", "-c", (
+        "import py_compile,sys\n"
+        "py_compile.compile(sys.argv[1], cfile=sys.argv[2], dfile='chudware_code.py', doraise=True,\n"
+        "    invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)\n"
+    ), str(IMPORTER), str(site_packages(runtime) / "chudware_code.pyc")])
 
 
 def strip_unused(runtime: Path) -> None:
@@ -177,6 +197,10 @@ def strip_unused(runtime: Path) -> None:
         shutil.rmtree(lib / name, ignore_errors=True)
     for name in _UNUSED_PACKAGE_DATA:
         shutil.rmtree(site_packages(runtime) / name, ignore_errors=True)
+    for name in _UNUSED_PACKAGES:
+        shutil.rmtree(site_packages(runtime) / name, ignore_errors=True)
+        for path in site_packages(runtime).glob(f"{name}-*.dist-info"):
+            shutil.rmtree(path)
     extensions = runtime / "DLLs" if os.name == "nt" else lib / "lib-dynload"
     for name in _UNUSED_EXTENSIONS:
         for path in extensions.glob(f"{name}.*"):
@@ -229,6 +253,12 @@ def precompile(python: Path, runtime: Path) -> None:
         "    rx=re.compile(sys.argv[2]),\n"
         "    invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)\n"
     ), str(stdlib(runtime)), _PYTHON2_MODULES])
+
+
+def bundle_code(python: Path, runtime: Path) -> None:
+    """Move the runtime's bytecode into code.bin, run by the bundled interpreter."""
+    log("moving the bytecode into one file")
+    run([str(python), "-I", str(Path(__file__).resolve().parent / "bundle_python_code.py"), str(runtime)])
 
 
 def write_protected_assets_header(python: Path, source: Path, header: Path) -> None:
@@ -299,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     build_launcher(runtime, args.protected_assets.resolve(), args.launcher.resolve(), args.version, python)
     strip_unused(runtime)
     precompile(python, runtime)
+    bundle_code(python, runtime)
     remove_build_tools(runtime)
     log(f"staged the Python runtime in {runtime}")
     return 0

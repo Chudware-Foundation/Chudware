@@ -88,7 +88,6 @@ struct CommandContext {
     bool camHasSetup = false;
     bool camBusy = false;
     bool camHasSource = false;
-    bool camHasCachedExtract = false;
 };
 
 struct CommandAvailability {

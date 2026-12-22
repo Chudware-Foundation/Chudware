@@ -162,6 +162,33 @@ workload went from 529 to 500 ms, with process CPU time increasing from 711 to
 changed sign across individual runs. Recheck on an idle machine before using
 these numbers as a release threshold.
 
+### Meshing spline surfaces
+
+The display mesher scales the two directions of a spline or extruded surface by how far
+each one can go before the surface bends too much. Before, both used the same scale, so a
+wing skin was cut as finely along its span as around its nose. The scale is the one that
+needs the fewest triangles over the whole face, and a face that gains little keeps the old
+one. Never take it from the tightest bend alone: one kink in a thin tube then cuts the way
+around the tube ever finer, and the mesher does not finish. Rescaled faces also use a
+smaller angle inside the face, because the reported volume is measured on this mesh. It
+shrinks with the square root of the rescaling, down to the edge angle, so it never costs
+more triangles than the rescaling saves.
+
+1,262 bodies from real documents were meshed with both versions, one body per process with
+five in parallel. 124 of them changed, and the figures below cover those:
+
+| | Before | After |
+|---|---|---|
+| Meshing time | 56.0 s | 26.8 s |
+| Triangles | 2.39 M | 1.97 M |
+| Faces without any triangle | 1,773 | 0 |
+| Bodies whose volume is off by more than 0.1% | 30 | 25 |
+
+An aileron that opened in 9.5 s now takes 0.45 s. Another 279 random kinked tubes, lofts and
+wavy sheets took 884 s before and 713 s after, and none stopped finishing. `test_geom_aicm`
+holds a lofted wing, a swept tube, a coil spring and a kinked tube to a triangle budget, and
+the wing and tube to the display tolerance and the volume.
+
 ### Wall thickness and printability
 
 A separate `--cycles 1 --reads 3 --thickness-mm 0` run measured automatic wall
@@ -210,6 +237,28 @@ Editing the last box had similar latency in the two runs. The middle edit rebuil
 more of the checkpoint tables even though it executes only one feature.
 The file size was 26.5 MiB in both runs. Each retained all 1,000 checkpoints.
 
+### Long chains of cuts and bosses
+
+Every box or cylinder feature used to re-check, re-merge and re-measure the whole body, so a
+part made of a few hundred of them cost the square of its length. A feature now checks only
+the faces it made, skips the face merge when no two neighbouring faces could join, and looks
+for contact only near the tool. A forearm frame with 220 primitives rebuilds in 8.5 s instead
+of 21.5 s, with the same volume to the last bit. Over 300 real parts rebuilt from their
+features, the total went from 448 s to 408 s with identical volumes and feature statuses.
+
+Skipping the merge also skips the copy it made. The copy stored flat-face boundary curves that
+the original leaves to be computed, so on a few parts the mesher picks other diagonals on flat
+faces; vertex and triangle counts do not change.
+
+When faces do have to be merged, the merge copies the body, so the next feature shares no face
+with it. The rebuild therefore remembers which bodies it has already found valid, and before and
+after a merge checks only the faces the step made or may have edited. Closed cavities that no
+step touched are not placed again: checking 17 of them against each other took about a third of
+the rebuild of one tube frame. Extrudes also skip the inside-out test for solids of known
+positive volume, as boxes and cylinders already did. Over 61 parts with many booleans, opening
+with a full rebuild went from 297 s to 262 s, and the tube frame from 36 s to 25 s, with
+identical meshes, volumes and feature statuses.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds
@@ -236,6 +285,11 @@ the full archive. The Windows publisher can map its own large temporary
 files read-only. This reduces private memory even when the mapped pages
 still count toward the working set.
 
+A part that fails to rebuild is remembered like one that loads, until its file changes
+or an assembly is opened or explicitly rebuilt. Those try again, because a feature can
+also fail on a time limit. In a robot arm of 27 components, one failing fillet had made
+every mate solve take 22 s; a solve now takes 15 ms.
+
 The archive still contained a redundant copy of the display. In one further
 paired run (`84f97e3fb45` and `518429cac396`), moving the archive entry and
 publishing directly from its bytes cut the sampled private increase on save
@@ -254,6 +308,17 @@ can still have more than one publication. All revisions remained readable
 until close, which released the mappings and files. Private memory in the
 color workload remained near 531 MiB. Shared payload bytes and private
 commit measure different resources.
+
+### Large sketches and mate solves
+
+Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots
+column k on row k and does not move rows, so the damping rows come first, in the column order
+chosen for the Jacobian. A closed chain of 284 arcs then factors in 0.7 ms instead of 450 ms,
+and the factor holds 10,000 entries instead of 650,000. Whether each entity is fully defined
+comes from a pivoted QR; singular values are only computed when a pivot is near the threshold.
+
+That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
+and the test corpus gave the same diagnostics, and coordinates within 3e-14.
 
 ### Undo and electronics edits
 

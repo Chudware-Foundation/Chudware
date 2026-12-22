@@ -92,6 +92,9 @@ bool hydraulicsShotEndFrame(AppState& st, int dw, int dh, const char* screenshot
 void pipeDrawTick(AppState& st);
 bool pipeDrawEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 
+void simClickTick(AppState& st);
+bool simClickEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
+
 std::string saRunRefusal(AppState& st);
 void simAuditTick(AppState& st);
 bool simAuditEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
@@ -148,6 +151,14 @@ bool presentationEndFrame(AppState& st, int dw, int dh, const char* screenshotPa
 
 void textContrastTick(AppState& st);
 bool textContrastEndFrame(AppState& st, int w, int h, const char* screenshotPath, bool& done);
+void selectionActionsTick(AppState& st);
+bool selectionActionsEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
+void ribbonChoicesTick(AppState& st);
+bool ribbonChoicesEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
+void leftColumnTick(AppState& st);
+bool leftColumnEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
+void designCalcTick(AppState& st);
+bool designCalcEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void settingsRouteTick(AppState& st);
 bool settingsRouteEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void modelSettingsTick(AppState& st);

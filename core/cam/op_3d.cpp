@@ -6,6 +6,8 @@
 // HeightField / mesh-section substrate from heightfield.{h,cpp}. OCCT-free.
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -162,69 +164,138 @@ void cut_draped(PathBuilder& pb, const Path2& path, const DropSurface& surf,
     pb.rapid_to_clearance();
 }
 
-// ── pocket entry helper (helix or plunge) ────────────────────────────────────
-void pocket_entry(PathBuilder& pb, const Operation& op, const Region& reg,
-                  double tool_r, double stepover, double z) {
-    Vec2 entry = region_inside_point(reg);
-    double helix_r = std::max(0.5, std::min(tool_r * 0.9, stepover * 0.5));
-    double ramp_f = op.ramp_feed > 0.0 ? op.ramp_feed : op.plunge;
-    double angle  = std::max(0.5, op.ramp.angle);
-    double pitch  = std::max(0.2, helix_r * std::tan(angle * M_PI / 180.0) * 2.0);
-    if (op.ramp.type == RampType::Helix) {
-        pb.helix_entry(entry, helix_r, op.heights.top, z, ramp_f, pitch);
-    } else {
-        pb.rapid_to_clearance();
-        pb.rapid_xy(entry);
-        pb.plunge_to(z);
-    }
+// ── roughing: what is stock and what is part at each depth ───────────────────
+
+// Regions covered by a slice: its loops nest (outline, hole, island in the hole, ...).
+std::vector<Region> slice_regions(const std::vector<Path2>& loops) {
+    std::vector<Region> each;
+    for (const Path2& loop : loops)
+        if (loop.size() >= 3) { Region r; r.outer = geo::ensure_ccw(loop); each.push_back(r); }
+    if (each.empty()) return each;
+    return geo::boolean_op(geo::ClipOp::Union, each, {}, /*even_odd=*/true);
 }
 
-// ── waterline pocket clearing for one region at one Z level ──────────────────
-// Cuts inner->outer concentric offset rings. Shared by gen_pocket3d (plain
-// waterline roughing) and gen_adaptive_clear3d (engagement-limited adaptive
-// clearing). With op.arc_blend_linking (default true), ring-to-ring transitions
-// use the same tangent arc-blend link as gen_adaptive2d (rotate the next ring
-// to start nearest the tool, then a semicircular arc) instead of a direct
-// feed_to, bounding tool engagement at corners; with it off, linking is plain
-// concentric-offset (direct feed_to). Returns the largest ring-transition XY
-// link distance seen (0 if there were <=1 rings), so an adaptive caller can run
-// the same engagement-exceeded check as gen_adaptive2d.
-double clear_waterline_region(PathBuilder& pb, const Operation& op,
-                              const Path2& loop, double tool_r,
-                              double stepover, double z) {
-    if (loop.size() < 3) return 0.0;
-    Region reg;
-    reg.outer = geo::ensure_ccw(loop);
-    auto pocket_lv = geo::pocket_offsets(reg, tool_r, stepover, op.stock_to_leave);
-    if (pocket_lv.empty()) return 0.0;
-
-    pocket_entry(pb, op, reg, tool_r, stepover, z);
-    Vec2 centroid = region_inside_point(reg);
-
-    bool climb = op.direction == CutDirection::Climb;
-    double max_link = 0.0;
-    bool have_prev = false;
-    Vec2 prev{0, 0};
-    // Cut from innermost to outermost (climb from inside out).
-    for (auto it = pocket_lv.rbegin(); it != pocket_lv.rend(); ++it) {
-        for (const Path2& lp : *it) {
-            if (lp.size() < 3) continue;
-            Path2 oriented = climb ? geo::ensure_ccw(lp) : geo::ensure_cw(lp);
-            if (have_prev && op.arc_blend_linking) oriented = rotate_ring_to_nearest(oriented, prev);
-            if (have_prev) {
-                double link_dist = link_ring(pb, prev, oriented.front(), z, op.arc_blend_linking, centroid);
-                max_link = std::max(max_link, link_dist);
-            } else {
-                pb.feed_to(oriented.front(), z);
-            }
-            for (size_t k = 1; k <= oriented.size(); ++k)
-                pb.feed_to(oriented[k % oriented.size()], z);
-            prev = oriented.front();
-            have_prev = true;
-        }
+// Whether the mesh is wound around material (a part), not around air (a bare cavity surface).
+bool encloses_material(const TriMesh& mesh) {
+    const Region box = mesh_bbox_region(mesh);
+    const Vec2 c{(box.outer[0].x + box.outer[2].x) * 0.5, (box.outer[0].y + box.outer[2].y) * 0.5};
+    double flux = 0;   // sideways outward flux of (p - c)
+    for (const auto& t : mesh.tris) {
+        const Vec3 &p = mesh.verts[t[0]], &q = mesh.verts[t[1]], &r = mesh.verts[t[2]];
+        const double nx = (q.y - p.y) * (r.z - p.z) - (q.z - p.z) * (r.y - p.y);
+        const double ny = (q.z - p.z) * (r.x - p.x) - (q.x - p.x) * (r.z - p.z);
+        flux += nx * ((p.x + q.x + r.x) / 3 - c.x) + ny * ((p.y + q.y + r.y) / 3 - c.y);
     }
-    pb.rapid_to_clearance();
-    return max_link;
+    return flux >= 0;
+}
+
+// Seen from above, the stock at this setup; the part's own box when the stock has no size.
+Region stock_outline(const Stock& stock, const TriMesh& mesh) {
+    Vec3 lo, hi;
+    if (!stock_bounds(stock, lo, hi) || hi.x <= lo.x || hi.y <= lo.y) return mesh_bbox_region(mesh);
+    Region r;
+    if (stock.type == StockType::Cylinder) {
+        for (int i = 0; i < 90; ++i) {
+            const double a = 2 * M_PI * i / 90;
+            r.outer.push_back({stock.base.x + stock.radius * std::cos(a), stock.base.y + stock.radius * std::sin(a)});
+        }
+    } else {
+        r.outer = {{lo.x, lo.y}, {hi.x, lo.y}, {hi.x, hi.y}, {lo.x, hi.y}};
+    }
+    return r;
+}
+
+// Also stop at the part's own flat faces, or up to a stepdown of stock is left on them.
+void add_flat_levels(std::vector<double>& levels, const TriMesh& mesh, double top, double leave,
+                     double min_area) {
+    if (levels.empty()) return;
+    std::map<long long, double> flats;   // Z in 0.001 mm -> area facing up
+    for (const auto& t : mesh.tris) {
+        const Vec3 &p = mesh.verts[t[0]], &q = mesh.verts[t[1]], &r = mesh.verts[t[2]];
+        const double nz = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+        if (nz > 0 && std::max({p.z, q.z, r.z}) - std::min({p.z, q.z, r.z}) < 1e-6)
+            flats[std::llround(p.z * 1000)] += nz / 2;
+    }
+    const double bottom = levels.back();
+    for (const auto& [mz, area] : flats) {
+        const double z = mz / 1000.0 + leave;
+        if (area < min_area || z >= top - 0.01 || z <= bottom + 0.01) continue;
+        if (std::none_of(levels.begin(), levels.end(), [&](double l) { return std::fabs(l - z) < 0.01; }))
+            levels.push_back(z);
+    }
+    std::sort(levels.begin(), levels.end(), std::greater<double>());
+}
+
+// Z-level roughing: at every depth, clear the stock that is not part and not under it, as a
+// one-level 2D pocket cut by `clear` (gen_pocket2d or gen_adaptive2d).
+GenResult rough_levels(Operation op, const OpContext& ctx, const char* name,
+                       GenResult (*clear)(const Operation&, const OpContext&)) {
+    GenResult res;
+    const TriMesh mesh = op_mesh(op);
+    if (mesh.verts.empty()) { res.ok = false; res.error = std::string(name) + ": no mesh"; return res; }
+    if (!valid_depth_levels(op.heights.top, op.heights.bottom, op.stock_to_leave_axial)) {
+        res.ok = false; res.error = "depth_levels: final depth must be below top"; return res;
+    }
+    const double r = ctx.tool.effective_radius();
+    auto levels = depth_levels(op.heights.top, op.heights.bottom, op.stepdown, op.stock_to_leave_axial);
+    const bool part = encloses_material(mesh);
+    if (part) add_flat_levels(levels, mesh, op.heights.top, op.stock_to_leave_axial, M_PI * r * r);
+    const Region outline = stock_outline(ctx.stock, mesh);
+    // The cutter may run past the stock edge, so the edge itself is cut clean.
+    const std::vector<Region> stock = geo::offset_region(outline, 2 * r);
+
+    Operation layer = op;
+    layer.stock_to_leave_axial = 0;   // already in the levels
+    std::vector<Region> shadow;       // the part, seen from above, down to this depth
+    double top = op.heights.top;
+    for (double z : levels) {
+        std::vector<Region> open;
+        if (part) {
+            // Slices between the levels catch a bulge that no level passes through. A hair
+            // above each plane: a shelf exactly at the cutting depth is not in the way.
+            constexpr int kSlices = 4;
+            std::vector<double> planes;
+            for (int k = 1; k <= kSlices; ++k) planes.push_back(top + (z - top) * k / kSlices + 1e-3);
+            for (const auto& loops : waterline_sections(mesh, planes, op.tolerance))
+                shadow = geo::boolean_op(geo::ClipOp::Union, shadow, slice_regions(loops));
+            open = geo::boolean_op(geo::ClipOp::Difference, stock, shadow);
+            // Skip what holds no more than the allowance (0.1 mm for a mesh's own error): that is air.
+            std::vector<Region> metal;
+            for (const Region& left : geo::boolean_op(geo::ClipOp::Difference, {outline}, shadow))
+                for (Region& core : geo::offset_region(left, -(op.stock_to_leave / 2 + 0.05)))
+                    metal.push_back(std::move(core));
+            open.erase(std::remove_if(open.begin(), open.end(), [&](const Region& o) {
+                return geo::boolean_op(geo::ClipOp::Intersection, {o}, metal).empty();
+            }), open.end());
+        } else {
+            open = slice_regions(waterline_sections(mesh, {z}, op.tolerance).front());
+        }
+        layer.heights.top = top;
+        layer.heights.bottom = z;
+        top = z;
+        json regions = json::array();
+        for (const Region& r : open)
+            if (!geo::machinable_region(r, ctx.tool.effective_radius(), op.stock_to_leave).empty())
+                regions.push_back(to_json(r));
+        if (regions.empty()) continue;
+        layer.geometry = json{{"regions", regions}};
+        GenResult cut = clear(layer, ctx);
+        if (!cut.ok) return cut;
+        for (const std::string& w : cut.warnings)
+            if (std::find(res.warnings.begin(), res.warnings.end(), w) == res.warnings.end())
+                res.warnings.push_back(w);
+        res.path.moves.insert(res.path.moves.end(), cut.path.moves.begin(), cut.path.moves.end());
+    }
+    if (res.path.moves.empty()) {
+        res.ok = false;
+        res.error = std::string(name) + ": nothing to clear; the stock is no larger than the part here, "
+                    "or the cutter is too wide for the gaps";
+        return res;
+    }
+    res.path.op_id = op.id;
+    res.path.tool_number = ctx.tool.number;
+    res.path.update_stats(ctx.machine);
+    return res;
 }
 
 }  // namespace
@@ -319,7 +390,7 @@ GenResult gen_contour3d(const Operation& opIn, const OpContext& ctx) {
                 // Nested an even number of times: the loop goes around material.
                 int depth = 0;
                 for (size_t j = 0; j < loops.size(); ++j)
-                    if (j != i && geo::point_in_polygon(loops[i][0], loops[j])) ++depth;
+                    if (j != i && geo::loop_in_polygon(loops[i], loops[j])) ++depth;
                 bool material_inside = depth % 2 == 0;
                 Path2 oriented = geo::orient_for_cut(loops[i], material_inside, climb, op.spindle_dir);
                 pb.cut_loop(oriented, z, geo::fit_lead(op.lead_in, oriented, material_inside),
@@ -361,93 +432,21 @@ GenResult gen_contour3d(const Operation& opIn, const OpContext& ctx) {
 
 // ──────────────────────────────────── waterline pocket roughing ──
 GenResult gen_pocket3d(const Operation& opIn, const OpContext& ctx) {
-    GenResult res;
     Operation op = resolved_op(opIn, ctx);
-
-    TriMesh mesh = op_mesh(op);
-    if (mesh.verts.empty()) {
-        res.ok = false; res.error = "pocket3d: no mesh"; return res;
-    }
-
-    double tool_r   = ctx.tool.effective_radius();
-    double stepover = op.stepover > 0.0 ? op.stepover : tool_r * 0.8;
-    double stepdown = op.stepdown > 0.0 ? op.stepdown : tool_r;
-    if (stepdown <= 0.0) stepdown = 1.0;
-
-    if (!valid_depth_levels(op.heights.top, op.heights.bottom, op.stock_to_leave_axial)) {
-        res.ok = false; res.error = "depth_levels: final depth must be below top"; return res;
-    }
-    auto levels   = depth_levels(op.heights.top, op.heights.bottom, stepdown,
-                                 op.stock_to_leave_axial);
-    auto sections = waterline_sections(mesh, levels, op.tolerance);
-
-    PathBuilder pb = make_builder(op);
-    pb.set_spindle((int)std::lround(op.rpm));
-
-    for (size_t li = 0; li < levels.size(); ++li) {
-        double z = levels[li];
-        for (const Path2& loop : sections[li]) {
-            clear_waterline_region(pb, op, loop, tool_r, stepover, z);
-        }
-    }
-
-    res.path = pb.take(ctx.tool.number, ctx.machine);
-    res.path.op_id = op.id;
-    return res;
+    const double tool_r = ctx.tool.effective_radius();
+    if (op.stepover <= 0) op.stepover = tool_r * 0.8;
+    if (op.stepdown <= 0) op.stepdown = tool_r;
+    return rough_levels(op, ctx, "pocket3d", gen_pocket2d);
 }
 
 // ─────────────────────────────── adaptive-clearing (engagement-limited) ──
 GenResult gen_adaptive_clear3d(const Operation& opIn, const OpContext& ctx) {
-    GenResult res;
     Operation op = resolved_op(opIn, ctx);
-
-    TriMesh mesh = op_mesh(op);
-    if (mesh.verts.empty()) {
-        res.ok = false; res.error = "adaptive_clear3d: no mesh"; return res;
-    }
-
-    double tool_r   = ctx.tool.effective_radius();
-    // Engagement-limited: use a small fraction of the tool radius for stepover
-    // (e.g. 30 % vs. the 80 % default of gen_pocket3d).
-    double stepover = op.stepover > 0.0 ? op.stepover : tool_r * 0.3;
-    double stepdown = op.stepdown > 0.0 ? op.stepdown : tool_r * 0.5;
-    if (stepdown <= 0.0) stepdown = 0.5;
-
-    if (!valid_depth_levels(op.heights.top, op.heights.bottom, op.stock_to_leave_axial)) {
-        res.ok = false; res.error = "depth_levels: final depth must be below top"; return res;
-    }
-    auto levels   = depth_levels(op.heights.top, op.heights.bottom, stepdown,
-                                 op.stock_to_leave_axial);
-    auto sections = waterline_sections(mesh, levels, op.tolerance);
-
-    PathBuilder pb = make_builder(op);
-    pb.set_spindle((int)std::lround(op.rpm));
-
-    // Force helical entry for every level (adaptive entry strategy).
-    Operation op_helix = op;
-    op_helix.ramp.type = RampType::Helix;
-
-    // Largest ring-to-ring link distance seen across the whole op (see
-    // clear_waterline_region / op_common.h link_ring); mirrors gen_adaptive2d's
-    // engagement-exceeded check since this is the true "adaptive" 3D path (as
-    // opposed to gen_pocket3d's plain waterline roughing, which shares the same
-    // clearing routine but is not held to the adaptive engagement bound).
-    double max_link_dist = 0.0;
-    for (size_t li = 0; li < levels.size(); ++li) {
-        double z = levels[li];
-        for (const Path2& loop : sections[li]) {
-            max_link_dist = std::max(max_link_dist,
-                                     clear_waterline_region(pb, op_helix, loop, tool_r, stepover, z));
-        }
-    }
-    if (max_link_dist > stepover * 1.5) {
-        res.warnings.push_back("adaptive_clear3d: ring-transition engagement exceeds 1.5x stepover — "
-                               "arc-blend linking recommended");
-    }
-
-    res.path = pb.take(ctx.tool.number, ctx.machine);
-    res.path.op_id = op.id;
-    return res;
+    const double tool_r = ctx.tool.effective_radius();
+    // Engagement-limited: a small fraction of the tool radius (30 % vs. 80 % for pocket3d).
+    if (op.stepover <= 0) op.stepover = tool_r * 0.3;
+    if (op.stepdown <= 0) op.stepdown = tool_r * 0.5;
+    return rough_levels(op, ctx, "adaptive_clear3d", gen_adaptive2d);
 }
 
 // ──────────────────────────────────── constant-stepover scallop finish ──

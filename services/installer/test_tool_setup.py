@@ -4,10 +4,13 @@ from __future__ import annotations
 import functools
 import hashlib
 import http.server
+import io
 import json
 import os
+import re
 import shutil
 import sys
+import tarfile
 import threading
 import zipfile
 from pathlib import Path
@@ -188,6 +191,15 @@ def test_the_release_gate_catches_a_program_nobody_installs():
     assert "newtool" in gate.audit({"newtool": "services/x.py:1"}, [], lists)[0]
     assert not gate.audit({"newtool": "services/x.py:1"}, [], {**lists, "gaps": {"newtool": "ships in 0.4"}})
     assert "stale" in gate.audit({}, [], {**lists, "gaps": {"gone": "ships in 0.4"}})[0]
+    # Each platform by itself: a Windows download does not hide that Linux has none.
+    windows = [tool for tool in json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
+               if tool["name"] == "ngspice"]
+    found = {"ngspice": "services/x.py:1", "ngspice_con": "services/x.py:2"}
+    assert all("linux-x86_64" in error for error in gate.audit(found, windows, lists))
+    known = {"linux-x86_64": "only source"}
+    assert not gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, known)})
+    stale = {"windows-x86_64": "none", **known}
+    assert "stale" in gate.audit(found, windows, {**lists, "gaps": dict.fromkeys(found, stale)})[0]
     assert gate.main() == 0
 
 
@@ -337,13 +349,17 @@ def test_the_app_sets_everything_up_by_itself(world, prepared):
     assert tool_setup.status()["state"] == "ready"
 
 
-@pytest.mark.parametrize("preload", [True, False], ids=["windows", "elsewhere"])
-def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared, monkeypatch, preload):
+@pytest.mark.parametrize("windows, missing, preload", [
+    (True, "tool", True), (True, "copilot", True), (True, "", False), (False, "tool", False),
+], ids=["windows", "windows-copilot", "windows-installed", "elsewhere"])
+def test_setup_loads_the_tool_registry_before_its_thread_starts(
+        world, prepared, monkeypatch, windows, missing, preload):
     """The Store version hung at its first start when the setup thread and the prompt warm-up
     loaded the registry's DLLs at once. On Windows the caller loads them before the thread
-    exists; elsewhere it leaves them to the warm-up, off the worker's first reply. Either way
-    the status file says setup started before anything else happens."""
-    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", preload)
+    exists; elsewhere, and once everything is installed, it leaves them to the warm-up, off the
+    worker's first reply. Either way the status file says setup started before anything else
+    happens."""
+    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", windows)
     import importlib.abc
     import importlib.util
     import types
@@ -370,10 +386,22 @@ def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared,
 
     seen: list[str] = []
     monkeypatch.setattr(omp_runtime, "prepare", lambda: seen.append(tool_setup.status()["state"]) or {"state": "ready"})
+    monkeypatch.setattr(omp_runtime, "locate", lambda: None if missing == "copilot" else object())
     world.add("alpha")
+    if missing != "tool":
+        tool_setup.run()
     _background()
     assert loaded_on == ([threading.current_thread()] if preload else [])
-    assert seen == ["starting"] and tool_setup.status()["state"] == "ready"
+    assert seen == ["starting"]
+    assert tool_setup.status()["state"] == ("ready" if missing == "tool" else "idle")
+
+
+def test_a_wrong_copilot_override_does_not_stop_the_worker(world, prepared, monkeypatch, tmp_path):
+    """The worker calls start_background() before it serves: an error there ends the worker."""
+    monkeypatch.setattr(tool_setup, "PRELOAD_REGISTRY", True)
+    monkeypatch.setenv("CHUDWARE_OMP_BIN", str(tmp_path / "missing"))
+    _background()
+    assert prepared == [True]
 
 
 @pytest.mark.parametrize("second", ["ready", "failed"])
@@ -489,3 +517,80 @@ def test_a_bad_override_is_named(monkeypatch):
     monkeypatch.setenv("CHUDWARE_TEST_TOOL", "/nowhere/tool")
     message = tool_setup.not_ready("Tool", "Install it.", "CHUDWARE_TEST_TOOL")
     assert "CHUDWARE_TEST_TOOL" in message and "/nowhere/tool" in message
+
+
+def test_no_message_says_linux_setup_brings_a_program_it_does_not():
+    """The C++ messages keep their own list of what Linux setup does not install."""
+    header = (Path(__file__).resolve().parents[2] / "core/util/managed_tools.h").read_text(encoding="utf-8")
+    listed = set(re.findall('"([^"]+)"', header.split("for (const char* gap : {")[1].split("}")[0]))
+    tools = json.loads(tool_setup.LOCK_FILE.read_text(encoding="utf-8"))["tools"]
+    linux = {name for tool in tools if tool["platform"] == "linux-x86_64" for name in (tool["title"], *tool["commands"])}
+    windows = {name for tool in tools if tool["platform"] == "windows-x86_64"
+               for name in (tool["title"], *tool["commands"])}
+    assert listed and listed <= windows and not listed & linux
+
+
+def _tar(files: dict[str, bytes], mode: str = "w:xz") -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode=mode) as bundle:
+        for name, data in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode = len(data), 0o755
+            if name.endswith("/"):
+                entry.type = tarfile.DIRTYPE
+            bundle.addfile(entry, io.BytesIO(data))
+    return out.getvalue()
+
+
+def _deb(files: dict[str, bytes]) -> bytes:
+    def member(name: bytes, data: bytes) -> bytes:
+        header = b"%-16s%-12d%-6d%-6d%-8s%-10d`\n" % (name, 0, 0, 0, b"100644", len(data))
+        return header + data + b"\n" * (len(data) % 2)
+
+    return (b"!<arch>\n" + member(b"debian-binary", b"2.0\n") + member(b"control.tar.xz", b"odd")
+            + member(b"data.tar.xz", _tar(files)))
+
+
+def test_debian_packages_unpack_without_dpkg_or_root(tmp_path):
+    """LibreOffice's Linux download is an archive of packages that install to /opt."""
+    archive = tmp_path / "office.tar.gz"
+    archive.write_bytes(_tar({
+        "top/DEBS/a.deb": _deb({"./": b"", "./opt/office/program/run": b"run"}),
+        "top/DEBS/b.deb": _deb({"./opt/office/share/help.txt": b"help", "./usr/bin/office": b"menu"}),
+    }, "w:gz"))
+    tool = {"archive": "tar.gz", "strip": 1, "steps": [["debs", "{dir}/DEBS", "opt/office"]]}
+    tool_setup.unpack(archive, tool, tmp_path / "out")
+    assert sorted(path.relative_to(tmp_path / "out").as_posix() for path in (tmp_path / "out").rglob("*")
+                  if path.is_file()) == ["program/run", "share/help.txt"]
+
+
+@pytest.mark.parametrize("content", [b"not a package", b"!<arch>\n"])
+def test_a_broken_debian_package_is_refused(tmp_path, content):
+    (tmp_path / "x.deb").write_bytes(content)
+    with pytest.raises(tool_setup.ToolSetupError):
+        tool_setup._unpack_deb(tmp_path / "x.deb", tmp_path / "out", "opt")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="AppImages and mode bits are for Linux")
+@pytest.mark.parametrize("folder", ["mkdir squashfs-root", "mkdir AppDir && ln -s ./AppDir squashfs-root"])
+def test_an_appimage_unpacks_itself_without_fuse(tmp_path, folder):
+    archive = tmp_path / "tool.AppImage"
+    archive.write_text(f'#!/bin/sh\n[ "$1" = --appimage-extract ] || exit 9\n{folder}\n'
+                       "mkdir -p squashfs-root/usr/bin && echo hi > squashfs-root/usr/bin/tool\n")
+    out = tmp_path / "out"
+    out.mkdir()
+    tool_setup.unpack(archive, {"archive": "appimage"}, out)
+    assert [path.name for path in out.iterdir()] == ["usr"] and (out / "usr/bin/tool").read_text() == "hi\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="AppImages and mode bits are for Linux")
+def test_a_program_from_a_zip_can_be_started(tmp_path):
+    archive = tmp_path / "tool.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for name, mode in (("tool", 0o755), ("notes.txt", 0o644)):
+            entry = zipfile.ZipInfo(name)
+            entry.external_attr = mode << 16
+            bundle.writestr(entry, "x")
+    out = tmp_path / "out"
+    tool_setup.unpack(archive, {"archive": "zip"}, out)
+    assert os.access(out / "tool", os.X_OK) and not os.access(out / "notes.txt", os.X_OK)

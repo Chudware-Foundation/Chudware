@@ -280,21 +280,22 @@ ImU32 col(const float role[4], float a = 1.0f) {
     return ui::Palette::toU32(c);
 }
 
-// Canvas-safe accent ink for strokes/glyphs painted DIRECTLY on the (always light) viewport.
-// The dark theme's accent teal is itself light (Rec.709 lum ~0.69), so hover/selection ink
-// drawn with it reads WORSE than the resting dark ink; darken it toward the on-canvas ink
-// family while keeping the hue. The light theme accent is already dark — passes through.
+float roleLum(const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
+
+// Light sketch ink needs a dark outline where it crosses a part, which is light in every theme.
+bool darkCanvas() { return roleLum(ui::palette.viewportMid) < 0.5f; }
+
+// Canvas-safe accent ink for strokes/glyphs painted DIRECTLY on the viewport. On a light canvas a
+// light accent reads WORSE than the resting ink, so it is darkened there, keeping the hue.
 ImU32 canvasAccent(float a = 1.0f) {
     const float* r = ui::palette.accent;
-    float lum = 0.2126f * r[0] + 0.7152f * r[1] + 0.0722f * r[2];
-    float k = lum > 0.5f ? 0.55f : 1.0f;
+    float k = roleLum(r) > 0.5f && !darkCanvas() ? 0.55f : 1.0f;
     float c[4] = {r[0] * k, r[1] * k, r[2] * k, r[3] * a};
     return ui::Palette::toU32(c);
 }
 
-// Light backing chip behind on-canvas annotation text (dimension labels). Near-invisible over
-// the light canvas (it IS the canvas tone) but keeps the dark ink readable when a label crosses
-// a dark model face — the same rescue the relation badges get from their green chip fill.
+// Backing chip behind on-canvas annotation text (dimension labels). Near-invisible over the
+// canvas (it IS the canvas tone) but keeps the ink readable when a label crosses a model face — the same rescue the relation badges get from their green chip fill.
 void labelChip(ImDrawList* dl, ImVec2 mn, ImVec2 mx) {
     const float s = ui::uiScale;
     dl->AddRectFilled(ImVec2(mn.x - 3.0f * s, mn.y - 1.5f * s),
@@ -1037,8 +1038,8 @@ bool SketchMode::relationPointUV(const std::string& h, float& u, float& v) const
     } else if (e->type == "arc" &&
                (sub == "start" || sub == "end" || sub == "mid")) {
         float sweep = e->end - e->start;
-        if (e->ccw) { while (sweep < 0) sweep += 360; }
-        else { while (sweep > 0) sweep -= 360; }
+        if (e->ccw && sweep < 0) sweep += 360.0f * std::ceil(-sweep / 360.0f);
+        else if (!e->ccw && sweep > 0) sweep -= 360.0f * std::ceil(sweep / 360.0f);
         const float a = (sub == "start" ? e->start : sub == "end" ? e->end :
                          e->start + sweep * 0.5f) * 3.14159265f / 180.0f;
         u = e->center[0] + e->radius * std::cos(a);
@@ -1517,9 +1518,7 @@ void SketchMode::fullyDefine(AppState& st) {
              "Fully Define Sketch: " + std::to_string(dof_) + " DOF remaining");
 }
 
-void SketchMode::drawRelationList(AppState& st, const ImVec2& lo, const ImVec2& hi) {
-    panelHoverRel_ = stripHoverRel_;   // a relation chip hovered in the ribbon strip lights its badge
-    if (!relationsPanel_.open) return;
+std::vector<RelationRow> SketchMode::relationRows() const {
     std::vector<RelationRow> rows;
     rows.reserve(cons_.size());
     for (const auto& c : cons_) {
@@ -1554,9 +1553,27 @@ void SketchMode::drawRelationList(AppState& st, const ImVec2& lo, const ImVec2& 
         }
         rows.push_back(std::move(row));
     }
-    auto result = drawRelationsPanel(relationsPanel_, rows, selRelIds_, lo, hi);
+    return rows;
+}
+
+void SketchMode::drawRelationList(AppState& st, const ImVec2& lo, const ImVec2& hi) {
+    panelHoverRel_ = std::exchange(dockedHoverRel_, {});
+    // A relation chip hovered in the ribbon strip lights its badge.
+    if (panelHoverRel_.empty()) panelHoverRel_ = stripHoverRel_;
+    if (!relationsPanel_.open || leftToolDocked(LeftTool::RelationList)) return;
+    auto result = drawRelationsPanel(relationsPanel_, relationRows(), selRelIds_, lo, hi);
+    if (!result.hoveredId.empty()) panelHoverRel_ = result.hoveredId;
+    applyRelationList(st, std::move(result));
+}
+
+void SketchMode::drawRelationListBody(AppState& st) {
+    auto result = ui::drawRelationsBody(relationsPanel_, relationRows(), selRelIds_);
+    dockedHoverRel_ = result.hoveredId;
+    applyRelationList(st, std::move(result));
+}
+
+void SketchMode::applyRelationList(AppState& st, RelationsPanelResult result) {
     if (result.selectionChanged) selRelIds_ = std::move(result.selectIds);
-    if (!result.hoveredId.empty()) panelHoverRel_ = std::move(result.hoveredId);
     if (!result.deleteIds.empty()) {
         nlohmann::json ops = nlohmann::json::array();
         for (const auto& id : result.deleteIds)
@@ -1595,6 +1612,7 @@ void SketchMode::syncRelationsStrip(AppState& st) {
     if (clicks.openPanel) { relationsPanel_.open = true; relationsPanel_.filter = 5; }
     if (clicks.openAddRelation) beginRelations(st);
 
+    if (selIds_.empty()) relationsDismissed_ = false;
     SketchRelationsStripModel model;
     model.hasSelection = !selIds_.empty() || !selRelIds_.empty();
     model.drawGlyph = &drawRelationGlyph;
@@ -1886,10 +1904,20 @@ std::vector<SketchMode::RelationOffer> SketchMode::availableRelations(
     return offers;
 }
 
+void SketchMode::closeRelations() {
+    relPopupOpen_ = relModelPicking_ = false;
+    relIds_.clear();
+    relationsDismissed_ = true;
+}
+
 void SketchMode::drawAddRelations(AppState& st, bool& escHandled, ImVec2 lo, ImVec2 hi) {
     if (!relPopupOpen_ && !relModelPicking_) return;
-    if (!relModelPicking_) relIds_ = selIds_;
-    refreshRelationModelRefs(st);
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        closeRelations();
+        escHandled = true;
+        return;
+    }
+    if (leftToolDocked(LeftTool::Relations)) return;
     // Use the left side like a PropertyManager, leaving the geometry visible.
     // On a narrow canvas cover the tree before shrinking the editing controls.
     const auto* viewport = ImGui::GetMainViewport();
@@ -1901,22 +1929,24 @@ void SketchMode::drawAddRelations(AppState& st, bool& escHandled, ImVec2 lo, ImV
     ImGui::SetNextWindowSizeConstraints(ImVec2(panelW, 0), ImVec2(panelW, height));
     const auto flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                        ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove;
+    bool open = true;
+    if (ImGui::Begin("Add Relations##SketchRel", &open, flags)) drawRelationsBody(st);
+    ImGui::End();
+    if (!open) closeRelations();
+}
+
+void SketchMode::drawRelationsBody(AppState& st) {
     if (relModelPicking_) {
-        if (ImGui::Begin("Select model geometry##SketchRelPick", nullptr, flags)) {
-            ImGui::TextWrapped("Pick model vertices, edges or faces. Ctrl-click to add more. "
-                               "Your sketch selection is retained.");
-            if (ui::kit::primaryButton("Use selected geometry##relation_use_model")) {
-                relModelPicking_ = false; relPopupOpen_ = true;
-                relPopupPos_ = ImGui::GetMousePos();
-            }
-            if (ui::kit::secondaryButton("Cancel##relation_cancel_model") ||
-                ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-                relModelPicking_ = false; relPopupOpen_ = false; escHandled = true;
-            }
+        ImGui::TextWrapped("Pick model vertices, edges or faces. Ctrl-click to add more. "
+                           "Your sketch selection is retained.");
+        if (ui::kit::primaryButton("Use selected geometry##relation_use_model")) {
+            relModelPicking_ = false; relPopupOpen_ = true;
         }
-        ImGui::End();
+        if (ui::kit::secondaryButton("Cancel##relation_cancel_model")) closeRelations();
         return;
     }
+    relIds_ = selIds_;
+    refreshRelationModelRefs(st);
 
     std::vector<RelationTarget> targets;
     addRelationTargets(relIds_, targets);
@@ -1929,144 +1959,139 @@ void SketchMode::drawAddRelations(AppState& st, bool& escHandled, ImVec2 lo, ImV
             targets.push_back(makeRelationTarget(ref, &model.entities[j], (int)i));
         }
     }
-    if (ImGui::Begin("Add Relations##SketchRel", &relPopupOpen_, flags)) {
-        ImGui::Text("Selected entities (%zu)", relIds_.size() + relModelRefs_.size());
-        ImGui::TextWrapped("Pick geometry in the sketch. Ctrl-click to add or remove.");
-        std::string selection;
-        for (const auto& target : targets) {
-            if (!selection.empty()) selection += ", ";
-            selection += target.source >= 0 ? "Model " + target.type :
-                         target.type + " " + target.ref;
-        }
-        if (!selection.empty()) ImGui::TextWrapped("%s", selection.c_str());
-        ImGui::Separator();
-        ImGui::PushTextWrapPos(0);
-        bool referencesChanged = false;
-        const bool referencesPending = std::any_of(st.selection.items().begin(), st.selection.items().end(),
-            [](const auto& item) { return modelPickKind(item.hit.kind) && item.selector.empty(); });
-        for (size_t i = 0; i < relModelRefs_.size(); ++i) {
-            auto& model = relModelRefs_[i];
-            if (model.entities.size() < 2) continue;
-            ImGui::PushID((int)i);
-            referencesChanged |= ui::kit::fieldCombo("boundary", "Projected boundary",
-                &model.selectedEntity, model.labels);
-            ImGui::PopID();
-        }
-        bool projectionsReady = true;
-        for (const auto& model : relModelRefs_) {
-            if (!model.entities.empty()) continue;
-            projectionsReady = false;
-            ui::kit::dimText(model.canPierce ? "This edge only supports a Pierce reference here." :
-                                             "This reference does not project into the sketch.");
-        }
-        if (referencesPending) {
-            bool failed = false;
-            for (const auto& item : st.selection.items())
-                if (modelPickKind(item.hit.kind) && !item.resolution_error.empty()) {
-                    ui::kit::dimText(item.resolution_error.c_str()); failed = true;
-                }
-            if (!failed) ui::kit::dimText("Resolving selected model geometry...");
-        }
-        const bool enabled = projectionsReady && !referencesPending && !referencesChanged;
-        const char* disabledWhy = referencesPending ? "Waiting for selected model geometry" :
-                                  !projectionsReady ? "Choose a projectable reference" : nullptr;
-        ImGui::PopTextWrapPos();
-        const auto offers = availableRelations(targets, !relModelRefs_.empty());
-        auto action = [&](const char* type, const char* text, bool allowed) {
-            const float side = ui::metrics::px(21);
-            const ImVec2 start = ImGui::GetCursorScreenPos();
-            const float h = std::max(side + ui::metrics::U(1), ImGui::GetFrameHeight());
-            ImGui::BeginDisabled(!allowed);
-            const bool hit = ImGui::Selectable("##add", false, 0, ImVec2(0, h));
-            const float tx = start.x + side + ui::metrics::U(2);
-            const float room = ImGui::GetItemRectMax().x - tx - ui::metrics::U(2);
-            const std::string label = kit::elide(text, std::max(1.0f, room));
-            auto* dl = ImGui::GetWindowDrawList();
-            const float cy = start.y + h * 0.5f;
-            drawRelationGlyph(dl, ImVec2(start.x + side * 0.5f, cy), side, type,
-                              ImGui::GetColorU32(ImGuiCol_Text));
-            dl->AddText(ImVec2(tx, cy - ImGui::GetTextLineHeight() * 0.5f),
-                        ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                if (!allowed && disabledWhy) ImGui::SetTooltip("%s", disabledWhy);
-                else if (label != text) ImGui::SetTooltip("%s", text);
+    ImGui::Text("Selected entities (%zu)", relIds_.size() + relModelRefs_.size());
+    ImGui::TextWrapped("Pick geometry in the sketch. Ctrl-click to add or remove.");
+    std::string selection;
+    for (const auto& target : targets) {
+        if (!selection.empty()) selection += ", ";
+        selection += target.source >= 0 ? "Model " + target.type :
+                     target.type + " " + target.ref;
+    }
+    if (!selection.empty()) ImGui::TextWrapped("%s", selection.c_str());
+    ImGui::Separator();
+    ImGui::PushTextWrapPos(0);
+    bool referencesChanged = false;
+    const bool referencesPending = std::any_of(st.selection.items().begin(), st.selection.items().end(),
+        [](const auto& item) { return modelPickKind(item.hit.kind) && item.selector.empty(); });
+    for (size_t i = 0; i < relModelRefs_.size(); ++i) {
+        auto& model = relModelRefs_[i];
+        if (model.entities.size() < 2) continue;
+        ImGui::PushID((int)i);
+        referencesChanged |= ui::kit::fieldCombo("boundary", "Projected boundary",
+            &model.selectedEntity, model.labels);
+        ImGui::PopID();
+    }
+    bool projectionsReady = true;
+    for (const auto& model : relModelRefs_) {
+        if (!model.entities.empty()) continue;
+        projectionsReady = false;
+        ui::kit::dimText(model.canPierce ? "This edge only supports a Pierce reference here." :
+                                         "This reference does not project into the sketch.");
+    }
+    if (referencesPending) {
+        bool failed = false;
+        for (const auto& item : st.selection.items())
+            if (modelPickKind(item.hit.kind) && !item.resolution_error.empty()) {
+                ui::kit::dimText(item.resolution_error.c_str()); failed = true;
             }
-            return hit;
-        };
-        bool any = !offers.empty(), applied = false;
-        for (size_t i = 0; i < offers.size() && !applied; ++i) {
-            const RelationOffer& o = offers[i];
-            ImGui::PushID((int)i);
-            const bool clicked = action(o.type.c_str(), o.label.c_str(), enabled);
-            ImGui::PopID();
-            if (!clicked) continue;
-            nlohmann::json ops = nlohmann::json::array(), refs = nlohmann::json::array();
-            for (const auto& model : relModelRefs_) refs.push_back(model.source);
-            if (!refs.empty())
-                ops.push_back({{"op", "sketch_convert"}, {"sketch", fid_}, {"refs", refs},
-                               {"construction", true}, {"fix", true}, {"associative", true}});
-            for (const auto& group : o.groups)
-                ops.push_back({{"op", "sketch_add_constraint"}, {"sketch", fid_},
-                               {"constraint", {{"type", o.type}, {"refs", group}}}});
-            applied = true;
-            addRelationOps(st, ops, o.label);
+        if (!failed) ui::kit::dimText("Resolving selected model geometry...");
+    }
+    const bool enabled = projectionsReady && !referencesPending && !referencesChanged;
+    const char* disabledWhy = referencesPending ? "Waiting for selected model geometry" :
+                              !projectionsReady ? "Choose a projectable reference" : nullptr;
+    ImGui::PopTextWrapPos();
+    const auto offers = availableRelations(targets, !relModelRefs_.empty());
+    auto action = [&](const char* type, const char* text, bool allowed) {
+        const float side = ui::metrics::px(21);
+        const ImVec2 start = ImGui::GetCursorScreenPos();
+        const float h = std::max(side + ui::metrics::U(1), ImGui::GetFrameHeight());
+        ImGui::BeginDisabled(!allowed);
+        const bool hit = ImGui::Selectable("##add", false, 0, ImVec2(0, h));
+        const float tx = start.x + side + ui::metrics::U(2);
+        const float room = ImGui::GetItemRectMax().x - tx - ui::metrics::U(2);
+        const std::string label = kit::elide(text, std::max(1.0f, room));
+        auto* dl = ImGui::GetWindowDrawList();
+        const float cy = start.y + h * 0.5f;
+        drawRelationGlyph(dl, ImVec2(start.x + side * 0.5f, cy), side, type,
+                          ImGui::GetColorU32(ImGuiCol_Text));
+        dl->AddText(ImVec2(tx, cy - ImGui::GetTextLineHeight() * 0.5f),
+                    ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            if (!allowed && disabledWhy) ImGui::SetTooltip("%s", disabledWhy);
+            else if (label != text) ImGui::SetTooltip("%s", text);
         }
-        // Pierce is a coincident relation to the associative edge/plane intersection point.
-        if (!applied && relIds_.size() == 1 && relModelRefs_.size() == 1 &&
-            relModelRefs_[0].canPierce) {
-            float u = 0, v = 0;
-            const auto& h = relIds_[0];
-            const auto* e = entById(skBaseId(h));
-            if ((h == "origin" || (e && (e->type == "point" || h.find('.') != std::string::npos))) &&
-                relationPointUV(h, u, v)) {
-                any = true;
-                if (action("pierce", "Pierce", !referencesPending)) {
-                    auto ref = relModelRefs_[0].source;
-                    ref["mode"] = "pierce"; ref["near"] = {u, v};
-                    auto ops = nlohmann::json::array({
-                        {{"op", "sketch_convert"}, {"sketch", fid_}, {"refs", nlohmann::json::array({ref})},
-                         {"construction", true}, {"fix", true}, {"associative", true}},
-                        {{"op", "sketch_add_constraint"}, {"sketch", fid_},
-                         {"constraint", {{"type", "coincident"}, {"refs", {h, "$0"}}}}}});
-                    addRelationOps(st, ops, "Pierce"); applied = true;
-                }
+        return hit;
+    };
+    bool any = !offers.empty(), applied = false;
+    for (size_t i = 0; i < offers.size() && !applied; ++i) {
+        const RelationOffer& o = offers[i];
+        ImGui::PushID((int)i);
+        const bool clicked = action(o.type.c_str(), o.label.c_str(), enabled);
+        ImGui::PopID();
+        if (!clicked) continue;
+        nlohmann::json ops = nlohmann::json::array(), refs = nlohmann::json::array();
+        for (const auto& model : relModelRefs_) refs.push_back(model.source);
+        if (!refs.empty())
+            ops.push_back({{"op", "sketch_convert"}, {"sketch", fid_}, {"refs", refs},
+                           {"construction", true}, {"fix", true}, {"associative", true}});
+        for (const auto& group : o.groups)
+            ops.push_back({{"op", "sketch_add_constraint"}, {"sketch", fid_},
+                           {"constraint", {{"type", o.type}, {"refs", group}}}});
+        applied = true;
+        // The over-define prompt (if any) opens where the relation was clicked.
+        if (ImGui::IsMousePosValid()) relPopupPos_ = ImGui::GetMousePos();
+        addRelationOps(st, ops, o.label);
+    }
+    // Pierce is a coincident relation to the associative edge/plane intersection point.
+    if (!applied && relIds_.size() == 1 && relModelRefs_.size() == 1 &&
+        relModelRefs_[0].canPierce) {
+        float u = 0, v = 0;
+        const auto& h = relIds_[0];
+        const auto* e = entById(skBaseId(h));
+        if ((h == "origin" || (e && (e->type == "point" || h.find('.') != std::string::npos))) &&
+            relationPointUV(h, u, v)) {
+            any = true;
+            if (action("pierce", "Pierce", !referencesPending)) {
+                auto ref = relModelRefs_[0].source;
+                ref["mode"] = "pierce"; ref["near"] = {u, v};
+                auto ops = nlohmann::json::array({
+                    {{"op", "sketch_convert"}, {"sketch", fid_}, {"refs", nlohmann::json::array({ref})},
+                     {"construction", true}, {"fix", true}, {"associative", true}},
+                    {{"op", "sketch_add_constraint"}, {"sketch", fid_},
+                     {"constraint", {{"type", "coincident"}, {"refs", {h, "$0"}}}}}});
+                addRelationOps(st, ops, "Pierce"); applied = true;
             }
-        }
-        if (!applied && targets.size() == 1 && relModelRefs_.empty() && !targets[0].point &&
-            targets[0].type == "arc" &&
-            ui::kit::secondaryButton("Arc length dimension...##relation_arc_length")) {
-            const auto* e = entById(targets[0].ref);
-            if (e) {
-                float sweep = e->end - e->start;
-                if (e->ccw) { while (sweep < 0) sweep += 360.0f; }
-                else { while (sweep > 0) sweep -= 360.0f; }
-                dimType_ = "arc_length"; dimMeasured_ = e->radius * std::abs(sweep) * 3.141592653589793 / 180.0;
-                dimPending_ = {{"type", dimType_}, {"refs", {e->id}}};
-                SketchConstraint con; con.type = dimType_; con.refs = {e->id};
-                defaultPlacement(con, dimPlaceU_, dimPlaceV_);
-                tool_ = SketchTool::SmartDim; relPopupOpen_ = false; relIds_.clear();
-                dimOpenModify(ImGui::GetMousePos()); applied = true;
-            }
-        }
-        if (!any && !targets.empty())
-            ImGui::TextWrapped("No additional relations for this selection.");
-        ImGui::Separator();
-        if (!applied && !relIds_.empty() && kit::secondaryButton("Display/Delete Relations")) {
-            relationsPanel_.open = true;
-            relationsPanel_.filter = 5;
-            relationsPanel_.search[0] = 0;
-            relPopupOpen_ = false;
-        }
-        if (!applied && ui::kit::secondaryButton("Select model geometry...##relation_model_pick")) {
-            relModelPicking_ = true; relPopupOpen_ = false;
-        }
-        if (!applied && (ui::kit::secondaryButton("Cancel##relation_cancel") ||
-                        ImGui::IsKeyPressed(ImGuiKey_Escape))) {
-            escHandled = true; relPopupOpen_ = false; relIds_.clear();
         }
     }
-    ImGui::End();
+    if (!applied && targets.size() == 1 && relModelRefs_.empty() && !targets[0].point &&
+        targets[0].type == "arc" &&
+        ui::kit::secondaryButton("Arc length dimension...##relation_arc_length")) {
+        const auto* e = entById(targets[0].ref);
+        if (e) {
+            float sweep = e->end - e->start;
+            if (e->ccw && sweep < 0) sweep += 360.0f * std::ceil(-sweep / 360.0f);
+            else if (!e->ccw && sweep > 0) sweep -= 360.0f * std::ceil(sweep / 360.0f);
+            dimType_ = "arc_length"; dimMeasured_ = e->radius * std::abs(sweep) * 3.141592653589793 / 180.0;
+            dimPending_ = {{"type", dimType_}, {"refs", {e->id}}};
+            SketchConstraint con; con.type = dimType_; con.refs = {e->id};
+            defaultPlacement(con, dimPlaceU_, dimPlaceV_);
+            tool_ = SketchTool::SmartDim; relPopupOpen_ = false; relIds_.clear();
+            dimOpenModify(ImGui::GetMousePos()); applied = true;
+        }
+    }
+    if (!any && !targets.empty())
+        ImGui::TextWrapped("No additional relations for this selection.");
+    ImGui::Separator();
+    if (!applied && !relIds_.empty() && kit::secondaryButton("Display/Delete Relations")) {
+        relationsPanel_.open = true;
+        relationsPanel_.filter = 5;
+        relationsPanel_.search[0] = 0;
+        relPopupOpen_ = false;
+    }
+    if (!applied && ui::kit::secondaryButton("Select model geometry...##relation_model_pick")) {
+        relModelPicking_ = true; relPopupOpen_ = false;
+    }
 }
 
 bool SketchMode::smartDimPicking() const {
@@ -2973,8 +2998,7 @@ bool SketchMode::onRibbonCommand(AppState& st, const std::string& cmdId) {
     if (cmdId == "sk_fully_define") { fullyDefine(st); return true; }
     if (cmdId == "sk_relations") {
         if (relPopupOpen_ || relModelPicking_) {
-            relPopupOpen_ = relModelPicking_ = false;
-            relIds_.clear();
+            closeRelations();
         } else beginRelations(st);
         return true;
     }
@@ -3297,8 +3321,8 @@ void SketchMode::drawAirfoilPopup(AppState& st, bool& escHandled) {
         else                     prof = airfoil::fromDatFile(afDatPath_, afChord_, afAoA_);
 
         // ---- live preview ----
-        // Mini canvas: light viewport tone + the sketcher's under-defined blue stroke, so the
-        // preview matches what lands on the real (always light) canvas in both themes.
+        // Mini canvas: viewport tone + the sketcher's under-defined blue stroke, so the preview
+        // matches what lands on the real canvas.
         ImGui::Separator();
         const float pw = 240.0f * ui::uiScale, ph = 90.0f * ui::uiScale;
         ImVec2 org = ImGui::GetCursorScreenPos();
@@ -7902,7 +7926,9 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     char relationsName[96];
     std::snprintf(relationsName, sizeof(relationsName), "Display/Delete Relations###sketch_relations_%p",
                   static_cast<void*>(&relationsPanel_));
-    const ImGuiWindow* relationsWindow = relationsPanel_.open ? ImGui::FindWindowByName(relationsName) : nullptr;
+    const ImGuiWindow* relationsWindow = !relationsPanel_.open ? nullptr :
+        ImGui::FindWindowByName(leftToolDocked(LeftTool::RelationList) ? "FeatureManager##LeftPane"
+                                                                       : relationsName);
     if (relationsWindow && relationsWindow->Rect().Contains(io.MousePos)) imgHovered = false;
     const bool relationsOwnKeyboard = relationsWindow && GImGui->NavWindow &&
         GImGui->NavWindow->RootWindow == relationsWindow->RootWindow;
@@ -8187,7 +8213,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     auto statusCol = [&](const SketchEntity& e) -> ImU32 {
         if (e.status == "over") return col(pal.statusErr);
         // External-ref (Convert Entities) provenance beats the solved-ink color —
-        // violet when live, warning amber when the source no longer resolves (stale).
+        // pink or violet when live, warning amber when the source no longer resolves (stale).
         if (e.externalStale) return col(pal.sketchExternalStale);
         if (e.external) return col(pal.sketchExternal);
         if (e.status == "full") return col(pal.sketchInk);
@@ -8200,6 +8226,9 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // addSeg accumulates points into a local vector so the polyline dash phase is continuous.
     // DPI-scaled marker sizes shared by the entity loop (endpoint/center dots, point crosses).
     const float dotR = 3.0f * ui::uiScale, ctrR = 2.5f * ui::uiScale;
+    if (darkCanvas())
+        for (const auto& e : ents_)
+            strokeEntityOutline(dl, e, col(pal.viewportMid, 0.75f), 5.0f * ui::uiScale);
     auto& pts = projectedScratch_;
     for (const auto& e0 : ents_) {
         const auto& e = e0;
@@ -8407,10 +8436,9 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     {
         const ImU32 dimLineCol = col(pal.sketchDimLine, 0.85f);
         const ImU32 dimTextCol = col(pal.sketchInk);
-        // Driven (reference) dims: dimmed CANVAS ink — consoleDim is a panel role and is light
-        // grey in the dark theme, which washed out on the always-light canvas.
+        // Driven (reference) dims: dimmed CANVAS ink, not a panel role.
         const ImU32 dimDrivenCol = col(pal.sketchInk, 0.55f);
-        const ImU32 dimHoverCol = canvasAccent();           // dark enough on the light canvas
+        const ImU32 dimHoverCol = canvasAccent();
         const ImU32 dimErrCol = col(pal.statusErr);         // C50f: conflicting dims/badges in red
         // C50f: is this constraint id one the solver flagged as conflicting? Conflicting dims/badges
         // render in the error color (SolidWorks paints fighting relations red), matching the entity
@@ -8513,6 +8541,12 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                        (c.driven || c.automatic ? dimDrivenCol : dimTextCol);
             DimHit hit; hit.cid = c.id;
             drawDimension(dl, c, lc, tc, false, pu, pv, &hit, &labels);
+            if (darkCanvas()) {   // the outline needs the segments the first draw reports
+                for (int s = 0; s < hit.nSeg; ++s)
+                    dl->AddLine(hit.seg[s][0], hit.seg[s][1], col(pal.viewportMid, 0.75f),
+                                4.0f * ui::uiScale);
+                drawDimension(dl, c, lc, tc, false, pu, pv, &hit, nullptr, hit.textShift);
+            }
             drawn.push_back({&c, pu, pv, conflict, std::move(hit)});
         }
         // Resolve hover from the collected geometry. Prefer a TEXT-box hit over a line hit; among
@@ -11337,7 +11371,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // ---- per-tool cursor badge ----
     // The armed tool's ribbon icon rides below-right of the OS crosshair (the SolidWorks
     // pencil-glyph affordance) so the active tool is always visible at the cursor. SDF draw
-    // with a light canvas-toned halo keeps it AA, uiScale-crisp and readable over geometry.
+    // with a canvas-toned halo keeps it AA, uiScale-crisp and readable over geometry.
     // Drawn last (still clipped to the image) so no sketch ink paints over it.
     if (tool_ != SketchTool::None && imgHovered && !pastePlacing_) {
         const char* cmd = activeToolCmd();

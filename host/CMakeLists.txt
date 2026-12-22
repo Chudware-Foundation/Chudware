@@ -197,6 +197,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/settings_modal.cpp
   src/ui/tool_panel_catalog.cpp
   src/ui/onboarding.cpp       # first-run provider/test/workspace wizard
+  src/ui/tour.cpp             # first-run guided spotlight tour
   src/ui/provider_logos.cpp             # provider brand color + badge (Settings -> Providers)
   src/ui/provider_usage.cpp             # shared subscription usage poll (Settings + composer rings)
   src/ui/omp_descriptors.cpp           # OMP worker payload parsing (GL-free; unit-tested)
@@ -225,6 +226,7 @@ set(CHUDWARE_CORE_SOURCES
   src/render/re_points.cpp          # RE-21: sparse point-cloud + camera-frusta overlay (GL)
   src/render/re_points_fixture.cpp  # RE-21: GL-free fixture builder (also linked by ctest)
   src/render/ref_datum_geom.cpp     # GL-free batched datum overlay geometry (also linked by ctest)
+  src/render/face_samples.cpp       # GL-free points and normals on a face (also linked by ctest)
   src/core/selection.cpp
   # --- end C15 ---
   # --- C16: feature tree + doc mirror ---
@@ -293,6 +295,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/sim/pipe_scene.cpp        # Piping producer: shaded network, picking, draw/insert tools
   src/ui/sim/pipe_sketch.cpp       # 3D pipe line tool: working plane, snapping, rubber band
   src/ui/sim/pipe_mesh.cpp         # pipe/fitting tube tessellation (cached per network revision)
+  src/ui/sim/pipe_geom.cpp         # pipe, bend and fitting geometry and how run ends join
   src/ui/sim/hydraulic_scene.cpp   # Hydraulics producer: 3D components + hoses, placement tool
   src/ui/sim_topology.cpp
   src/ui/sim_topology_bc.cpp
@@ -305,9 +308,11 @@ set(CHUDWARE_CORE_SOURCES
   # --- end C20b ---
   # --- Equations / Global Variables editor ---
   src/ui/equations_dialog.cpp
+  src/ui/design_calc_panel.cpp   # bolts, welds, shafts, gears and other machine elements
   src/ui/scad_editor.cpp
   src/ui/profiler_window.cpp   # in-app sampling-profiler window (text report + flamegraph)
   src/ui/command_search.cpp    # unified settings + modeling-tools search popup
+  src/ui/command_match.cpp     # its name matching and ranking
   # --- ECAD 2D GUI (schematic / PCB editor) ---
   src/ui/ecad/ecad_mirror.cpp
   src/ui/ecad/ecad_canvas.cpp
@@ -316,6 +321,8 @@ set(CHUDWARE_CORE_SOURCES
   # --- CAM (computer-aided machining) workspace: toolpaths / post / sim ---
   src/ui/cam/cam_mirror.cpp
   src/ui/cam/cam_panel.cpp
+  src/ui/cam/cam_inspector.cpp
+  src/ui/cam/cam_dialogs.cpp
   # --- end CAM ---
   # --- Manufacture: device / run / approval operator surfaces (mfg_* lane mirror) ---
   src/ui/manufacture/mfg_mirror.cpp
@@ -458,16 +465,22 @@ else()
   set(CHUDWARE_SCENARIO_SOURCES
     src/ui/scenarios.cpp
     src/ui/scenarios_ux.cpp
+    src/ui/scenarios_ux_cam.cpp
     src/ui/scenarios_ux_commands.cpp
     src/ui/scenarios_ux_properties.cpp
     src/ui/scenarios_ux_recovery.cpp
     src/ui/scenarios_ux_sketch.cpp
     src/ui/scenarios_piping.cpp
+    src/ui/scenarios_simclick.cpp
     src/ui/scenarios_simulation.cpp
     src/ui/scenarios_modeling.cpp
     src/ui/scenarios_copilot.cpp
     src/ui/scenarios_agent.cpp
     src/ui/scenarios_settings.cpp
+    src/ui/scenarios_selection.cpp
+    src/ui/scenarios_ribbon.cpp
+    src/ui/scenarios_left_column.cpp
+    src/ui/scenarios_design_calc.cpp
     src/ui/scenarios_workspace.cpp)
   set(CHUDWARE_NATIVE_SOURCES
     ${CHUDWARE_SCENARIO_SOURCES}
@@ -475,6 +488,7 @@ else()
     src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
     src/ui/docstall_scenario.cpp  # CHUDWARE_SHOT=docstall open + undo/redo frame stalls
     src/ui/sketchstall_scenario.cpp  # CHUDWARE_SHOT=sketchstall sketch + form-pick frame stalls
+    src/ui/featuredrag_scenario.cpp  # CHUDWARE_SHOT=featuredrag extrude-arrow drag smoothness
     ../core/util/randombytes.cpp
     ../core/util/tweetnacl.c
     ../core/security/integrity.cpp
@@ -826,6 +840,17 @@ set_target_properties(test_command_capability PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_command_capability COMMAND test_command_capability)
 
+add_executable(test_command_match
+  tests/test_command_match.cpp
+  src/ui/command_match.cpp
+  src/ui/ribbon_def.cpp)
+target_include_directories(test_command_match PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+set_target_properties(test_command_match PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_command_match COMMAND test_command_match)
+
 # --- Signed desktop auto-update (GL-free security + semver contract) ---
 add_executable(test_updater
   tests/test_updater.cpp
@@ -948,6 +973,17 @@ add_test(NAME test_ref_datum_geom
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end datum batch ---
 
+# Where boundary-condition glyphs stand on a face, and which way each one points.
+add_executable(test_face_samples
+  src/render/face_samples.cpp
+  tests/test_face_samples.cpp)
+target_include_directories(test_face_samples PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_face_samples PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_face_samples COMMAND test_face_samples
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 # The viewport's bounded reference-page assembly is GL-free and shared with this test.
 add_executable(test_mesh_reference_data tests/test_mesh_reference_data.cpp)
 target_include_directories(test_mesh_reference_data PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -999,6 +1035,16 @@ set_target_properties(test_mcp_clients PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_mcp_clients
   COMMAND test_mcp_clients
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# --- Where the GUI finds the data files a package ships (src/core/runtime_data.h).
+add_executable(test_runtime_data tests/test_runtime_data.cpp)
+target_include_directories(test_runtime_data PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_runtime_data PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_runtime_data
+  COMMAND test_runtime_data
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # --- ask_user question card: links the REAL ask_answers.cpp (GL-free). Covers suggested-default
@@ -1565,6 +1611,11 @@ add_test(NAME test_cam_mirror
 add_executable(test_label_layout tests/test_label_layout.cpp)
 target_include_directories(test_label_layout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${imgui_SOURCE_DIR})
 add_test(NAME test_label_layout COMMAND test_label_layout)
+
+add_executable(test_pipe_geom src/ui/sim/pipe_geom.cpp tests/test_pipe_geom.cpp)
+target_include_directories(test_pipe_geom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_pipe_geom PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME test_pipe_geom COMMAND test_pipe_geom)
 
 add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
 target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

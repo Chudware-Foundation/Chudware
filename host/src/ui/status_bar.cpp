@@ -21,6 +21,7 @@
 #include "feature_tree.h"  // long-open elapsed readout
 #include "sketch3d_mode.h" // 3D sketch status readout
 #include "plm/plm_quickbar.h"  // team presence chips
+#include "property_manager.h"
 #include "parts/parts_internal.h"  // Parts Library download queue (Downloads: N token)
 #include "../core/sim_client.h"
 #include "sim_manager.h"
@@ -199,12 +200,20 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
     std::string work;
     bool workIsStartup = false;
     bool workUsesLivePhase = false;
+    // Quick rebuilds (a drag previews many a second) come and go without a word here: the text
+    // would only flash, and push everything to its right back and forth.
+    static double s_rebuildSince = -1.0;
+    if (st.rebuildsInFlight <= 0) s_rebuildSince = -1.0;
+    else if (s_rebuildSince < 0.0) s_rebuildSince = ImGui::GetTime();
+    // An open feature form says it itself, on a line that stays put.
+    const bool longRebuild = s_rebuildSince >= 0.0 && ImGui::GetTime() - s_rebuildSince > 0.4 &&
+                             !(st.propertyManager && st.propertyManager->hasPreviewTarget());
     if (st.setupRunning.load() || st.workerBootPending || !st.startupPhase.empty()) {
         workIsStartup = true;
         if (st.setupRunning.load()) work = "Provisioning runtime\xe2\x80\xa6";
         else if (!st.startupPhase.empty()) work = st.startupPhase;
         else work = "Starting engine\xe2\x80\xa6";
-    } else if (st.rebuildsInFlight > 0 && !opening) {
+    } else if (longRebuild && !opening) {
         const std::string& lp = st.livePhase;
         if (lp.rfind("Refresh", 0) == 0 || lp.rfind("Rebuilding", 0) == 0 ||
             lp.rfind("Solving", 0) == 0 || lp.find("rebuild") != std::string::npos ||

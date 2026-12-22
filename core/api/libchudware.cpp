@@ -20,6 +20,7 @@
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
+#include "util/portable_ref.h"
 #include "util/resource_governor.h"
 
 #include <algorithm>
@@ -95,6 +96,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "ecad/symlib.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/library.h"
+#include "cam/auto_op.h"
 #include "cam/library.h"
 #include "cam/session.h"
 #include "cam/extract.h"
@@ -1290,6 +1292,7 @@ static chudware::sourcing::Seams build_sourcing_seams() {
             std::transform(ext.begin(), ext.end(), ext.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (ext != ".step+" && ext != ".stepplus") continue;
+            if (chudware::util::networkRefRefused(path, fs::u8path(base))) continue;
             try {
                 const std::string resolved = chudware::doc::native_policy::rooted()
                     ? chudware::doc::native_policy::resolve_reference(path, base)
@@ -2255,7 +2258,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     // resolve_mesh. Recover that exact cached mesh for the overlay too.
                     const auto options = chudware::sim::mesh_options_from_study(study);
                     const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
-                    if (!mesh->ok) return emit(std::move(res), out_json, 0);
+                    if (!mesh->ok) {
+                        res["solver_notes"].push_back(chudware::sim::overlay_note(
+                            "the mesh could not be read again (" + mesh->error + ")"));
+                        return emit(std::move(res), out_json, 0);
+                    }
                     std::vector<double> vm = flat_values<double>(field_or_empty(res, "von_mises"));
                     std::vector<double> dm = flat_values<double>(field_or_empty(res, "disp_magnitude"));
                     std::vector<double> dv = flat_values<double>(field_or_empty(res, "displacement"));
@@ -2266,11 +2273,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     if (study.contains("material") && study["material"].is_object())
                         yield_mpa = study["material"].value("yield_mpa", 250.0);
                     const json& summary = field_or_empty(res, "summary");
+                    std::string why;
                     std::string ov =
                         chudware::sim::static_overlay(step_path, mesh->points, mesh->tets,
                                                      mesh->nodes_per_elem, vm, dm, dv,
-                                                     p1, p3, ms, yield_mpa, summary);
+                                                     p1, p3, ms, yield_mpa, summary, why);
                     if (!ov.empty()) res["overlay_aicm"] = ov;
+                    else res["solver_notes"].push_back(chudware::sim::overlay_note(why));
                 }
             }
             return emit(std::move(res), out_json, 0);
@@ -2332,7 +2341,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     auto options = chudware::sim::mesh_options_from_study(study);
                     options.order = study.value("mesh_order", 2);
                     const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
-                    if (!mesh->ok) return emit(std::move(res), out_json, 0);
+                    if (!mesh->ok) {
+                        res["solver_notes"].push_back(chudware::sim::overlay_note(
+                            "the mesh could not be read again (" + mesh->error + ")"));
+                        return emit(std::move(res), out_json, 0);
+                    }
 
                     // mode_shapes is serialized as one flat [mode][node][xyz] array.
                     // Extract exactly the first mode; indexing the JSON array first
@@ -2345,9 +2358,14 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     if (mode_size > 0 && mode0.size() == mode_size && std::isfinite(freq) &&
                         std::all_of(mode0.begin(), mode0.end(),
                                     [](double value) { return std::isfinite(value); })) {
+                        std::string why;
                         std::string ov = chudware::sim::modal_overlay(
-                            step_path, mesh->points, mesh->tets, mesh->nodes_per_elem, mode0, freq);
+                            step_path, mesh->points, mesh->tets, mesh->nodes_per_elem, mode0, freq, why);
                         if (!ov.empty()) res["overlay_aicm"] = ov;
+                        else res["solver_notes"].push_back(chudware::sim::overlay_note(why));
+                    } else {
+                        res["solver_notes"].push_back(chudware::sim::overlay_note(
+                            "the first mode shape is incomplete or holds invalid values"));
                     }
                 }
             }
@@ -2433,10 +2451,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             std::vector<double> ms = flat_values<double>(field_or_empty(params, "max_shear"));
             double yield_mpa = params.value("yield_mpa", 250.0);
             const json& summary = field_or_empty(params, "summary");
+            std::string why;
             std::string ov =
                 chudware::sim::static_overlay(step_path, pts, tets, npe, vm, dm, dv, p1, p3,
-                                           ms, yield_mpa, summary);
-            if (ov.empty()) return emit_error("sim_static_overlay: overlay packaging failed", out_json);
+                                           ms, yield_mpa, summary, why);
+            if (ov.empty()) return emit_error("sim_static_overlay: " + why, out_json);
             return emit(json{{"overlay_aicm", ov}}, out_json, 0);
         }
         if (m == "sim_modal_overlay") {
@@ -2448,9 +2467,10 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             int npe = params.value("nodes_per_elem", 4);
             std::vector<double> shp = flat_values<double>(field_or_empty(params, "mode_shape"));
             double freq_hz = params.value("freq_hz", 0.0);
+            std::string why;
             std::string ov =
-                chudware::sim::modal_overlay(step_path, pts, tets, npe, shp, freq_hz);
-            if (ov.empty()) return emit_error("sim_modal_overlay: overlay packaging failed", out_json);
+                chudware::sim::modal_overlay(step_path, pts, tets, npe, shp, freq_hz, why);
+            if (ov.empty()) return emit_error("sim_modal_overlay: " + why, out_json);
             return emit(json{{"overlay_aicm", ov}}, out_json, 0);
         }
         if (m == "doc_validate") {
@@ -4211,6 +4231,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // (deterministic recipe; the in-app copilot's CAM fast-path calls the same fn).
             if (m == "cam_program")
                 return emit(cam_program_from_part(jstr(params, "doc_id"), params), out_json, 0);
+            // One operation by type: geometry, setup, machine and cutter chosen for it.
+            if (m == "cam_auto_operation") {
+                const std::string part_id = jstr(params, "part_doc_id");
+                return emit(chudware::cam::cam_auto_operation(params, [&](const json& p) {
+                    return cam_extract_from_doc(part_id, p);
+                }), out_json, 0);
+            }
             // Sheet metal: developed blank -> cutting setup + press-brake bend plan.
             if (m == "cam_sheet_metal_flat") return emit(cam_sheet_metal_flat(params), out_json, 0);
             if (m == "cam_sheet_setup")

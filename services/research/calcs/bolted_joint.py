@@ -119,9 +119,8 @@ def bolted_joint(
                          f"unsupported grade {grade!r}; known: {sorted(_PROOF_STRENGTH)}.")
 
     # Resolve pitch
-    d_key = round(d_mm)
     if pitch_mm is None:
-        pitch_mm = _COARSE_PITCH.get(d_key)
+        pitch_mm = _COARSE_PITCH.get(d_mm)
         if pitch_mm is None:
             return calc_fail(
                 "bad_query",

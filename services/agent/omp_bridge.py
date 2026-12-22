@@ -224,7 +224,7 @@ class ExtensionBridge:
                 if time.monotonic() >= deadline:
                     raise BridgeError("timeout", "extension operation timed out")
             if pending.error:
-                raise BridgeError(pending.error)
+                raise BridgeError(pending.error, f"extension {operation} request failed ({pending.error})")
             return pending.result
         finally:
             with self._lock:

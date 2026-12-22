@@ -101,6 +101,11 @@ if(CHUDWARE_LTO)
   if(_ipo_ok)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MsvcLtoPool.cmake")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      # Keep machine code beside the LTO code in every object, bundled libraries
+      # included, so the test programs can link without LTO (end of this file).
+      add_compile_options(-ffat-lto-objects)
+    endif()
     message(STATUS "CHUDWARE_LTO: interprocedural optimization ENABLED")
   else()
     message(WARNING "CHUDWARE_LTO requested but IPO unsupported by this toolchain: ${_ipo_msg}")
@@ -465,6 +470,7 @@ endif()
 # unit-tested headless (test_cam). A separate OCCT extraction adapter (geom layer)
 # feeds live-part geometry into operations for the product. See contracts/cam.md.
 add_library(chudware_cam STATIC
+  cam/auto_op.cpp
   cam/model.cpp
   cam/geometry.cpp
   cam/feeds.cpp
@@ -800,7 +806,8 @@ add_executable(test_cam
   tests/test_cam_library.cpp
   tests/test_cam_machines.cpp
   tests/test_cam_ocl.cpp
-  tests/test_cam_editors.cpp)
+  tests/test_cam_editors.cpp
+  tests/test_cam_auto_op.cpp)
 target_link_libraries(test_cam PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -1147,7 +1154,10 @@ target_link_libraries(chudware_tolerance PUBLIC nlohmann_json::nlohmann_json)
 
 add_library(chudware_mechanical STATIC
   mechanical/mechanical.cpp
-  mechanical/composite.cpp)
+  mechanical/composite.cpp
+  mechanical/design_calc.cpp
+  mechanical/fasteners.cpp
+  mechanical/machine_elements.cpp)
 target_include_directories(chudware_mechanical PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_mechanical PUBLIC nlohmann_json::nlohmann_json PRIVATE Eigen3::Eigen chudware_materials)
 
@@ -1169,7 +1179,7 @@ set_target_properties(test_tolerance PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME tolerance COMMAND test_tolerance)
 
-add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp)
+add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp tests/test_design_calc.cpp)
 target_link_libraries(test_mechanical PRIVATE chudware_mechanical chudware_source_paths chudware_doctest_main)
 set_target_properties(test_mechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -1434,13 +1444,16 @@ if(CHUDWARE_WITH_OCCT)
   # chudware_geom (SketchPlane/Eigen) and nlohmann_json.
   add_library(chudware_geom_occt STATIC
     geom/tessellate.cpp
+    geom/optimal_box.cpp
     geom/geometry_analysis.cpp
     geom/assembly_clearance.cpp
+    geom/minimum_distance.cpp
     geom/edge_analysis.cpp
     geom/features.cpp
     geom/profile.cpp
     geom/profile3d.cpp
     geom/booleans.cpp
+    geom/exact_volume.cpp
     geom/op_history.cpp
     util/process_isolation.cpp
     geom/blend_sweep.cpp
@@ -1567,11 +1580,20 @@ if(CHUDWARE_WITH_OCCT)
     if(CHUDWARE_WITH_CHOLMOD AND CHOLMOD_INCLUDE_DIR AND CHOLMOD_LIBRARY)
       target_compile_definitions(test_mesher_advanced PRIVATE CHUDWARE_WITH_CHOLMOD)
     endif()
-    add_test(NAME mesher_advanced COMMAND test_mesher_advanced)
+    # The longest test of the suite, so its cases run as three tests side by side.
+    # mesher_advanced takes every case the other two do not name: a new case always runs.
+    set(_mesher_contact "contact:*")
+    set(_mesher_thin "thin ring*,camera cradle*,prop guard*")
+    add_test(NAME mesher_advanced COMMAND test_mesher_advanced "-tce=${_mesher_contact},${_mesher_thin}")
+    add_test(NAME mesher_contact COMMAND test_mesher_advanced "-tc=${_mesher_contact}")
+    add_test(NAME mesher_thin_parts COMMAND test_mesher_advanced "-tc=${_mesher_thin}")
+    # PROCESSORS leaves room for the solver threads, since the cases limit their own wall time.
     # TIMEOUT overrides `ctest --timeout 900` in the release legs: the contact cases mesh and
     # solve 150k-420k element models, which the 2017 Intel iMac runner cannot finish in 900 s.
-    set_tests_properties(mesher_advanced PROPERTIES RUN_SERIAL TRUE TIMEOUT 3600
-      ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    set_tests_properties(mesher_advanced mesher_contact mesher_thin_parts PROPERTIES
+      PROCESSORS 2 TIMEOUT 3600 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    # A propeller guard case needs most of its time limit even with the machine to itself.
+    set_tests_properties(mesher_thin_parts PROPERTIES RUN_SERIAL TRUE)
 
     # Thin-wall tet10: mid-edge projection folds elements when the element size
     # is comparable to the wall thickness, which used to refuse the whole study
@@ -2628,6 +2650,20 @@ set_target_properties(test_hostd_turn_streams PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME hostd_turn_streams COMMAND test_hostd_turn_streams)
 
+# What a crashed worker leaves behind; the driver includes worker_bridge.cpp and is its own worker.
+if(UNIX)
+  add_executable(test_hostd_worker_bridge_posix
+    tests/test_hostd_worker_bridge_posix.cpp util/platform_paths.cpp util/resource_governor.cpp
+    util/parent_death.cpp)
+  target_include_directories(test_hostd_worker_bridge_posix PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_definitions(test_hostd_worker_bridge_posix PRIVATE CHUDWARE_DEVELOPER_BUILD=1)
+  target_link_libraries(test_hostd_worker_bridge_posix PRIVATE
+    Threads::Threads nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+  set_target_properties(test_hostd_worker_bridge_posix PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME hostd_worker_bridge_posix COMMAND test_hostd_worker_bridge_posix)
+endif()
+
 # Exercise the production Windows worker bridge with owned native child processes.
 # The driver includes worker_bridge.cpp; its integrity/log replacements are test-local.
 if(WIN32)
@@ -2848,6 +2884,10 @@ add_test(NAME cam_processes COMMAND test_cam_processes)
 # by fea_static_solve_contact's active-set loop. Appended as target_sources so the
 # chudware_sim source list above is untouched.
 target_sources(chudware_sim PRIVATE sim/fea_contact.cpp)
+# sim/fea_bolts.cpp puts preloaded bolts into that study, sized by the calculators' own
+# thread and grade tables so the two cannot disagree about a bolt.
+target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp)
+target_link_libraries(chudware_sim PRIVATE chudware_mechanical)
 # sim/fea_selection.cpp is the BC-selection half: does one fixture/load selector's
 # resolved node set span a declared contact pair? It lives in chudware_sim (not with
 # its fea_run call site in chudware_mesh) so the contact gates can exercise the
@@ -2928,6 +2968,7 @@ target_sources(chudware_sim PRIVATE
   sim/topopt_flow.cpp
   sim/topopt_cht.cpp
   sim/topopt_thermomechanical.cpp
+  sim/topopt_multiphysics.cpp
   sim/topopt_optimizer.cpp
   sim/topopt_manufacturing.cpp)
 target_link_libraries(chudware_sim PUBLIC chudware_aicm)
@@ -2986,6 +3027,13 @@ target_link_libraries(test_topopt_thermomechanical PRIVATE chudware_sim)
 set_target_properties(test_topopt_thermomechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME topopt_thermomechanical COMMAND test_topopt_thermomechanical)
+
+add_executable(test_topopt_multiphysics tests/test_topopt_multiphysics.cpp)
+target_include_directories(test_topopt_multiphysics PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_topopt_multiphysics PRIVATE chudware_sim)
+set_target_properties(test_topopt_multiphysics PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME topopt_multiphysics COMMAND test_topopt_multiphysics)
 
 add_executable(test_topopt_optimizer tests/test_topopt_optimizer.cpp)
 target_include_directories(test_topopt_optimizer PRIVATE ${doctest_SOURCE_DIR})
@@ -3090,9 +3138,24 @@ chudware_apply_test_suites(core)
 # the daemon and the geometry worker. release.yml builds only this target, because in
 # an LTO build every test program is a link-time code generation link of its own
 # (about 45 minutes on the release runner) and the Windows gate runs those tests.
+set(_chudware_shipped_targets chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl polymesh)
 add_custom_target(chudware_release_programs)
-foreach(_chudware_shipped chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl)
+foreach(_chudware_shipped ${_chudware_shipped_targets})
   if(TARGET ${_chudware_shipped})
     add_dependencies(chudware_release_programs ${_chudware_shipped})
   endif()
 endforeach()
+
+# The Linux release also builds and runs the tests. Optimizing the engine again for each
+# of about 180 test programs took 20 minutes, so they link its ordinary machine code
+# (-ffat-lto-objects above). What ships is still linked with LTO.
+if(CMAKE_INTERPROCEDURAL_OPTIMIZATION AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  get_property(_chudware_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(_target IN LISTS _chudware_targets)
+    get_target_property(_type "${_target}" TYPE)
+    if(_type STREQUAL "EXECUTABLE" AND NOT _target IN_LIST _chudware_shipped_targets)
+      set_property(TARGET "${_target}" PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
+      target_link_options("${_target}" PRIVATE -fno-lto)
+    endif()
+  endforeach()
+endif()

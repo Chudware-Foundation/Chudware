@@ -53,6 +53,10 @@ extern char** environ;
 #endif
 
 #include <Bnd_Box.hxx>
+#include <gp.hxx>
+#include <TopoDS_Wire.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BOPDS_DS.hxx>
 #include <BOPDS_MapOfPair.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -72,6 +76,10 @@ extern char** environ;
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopTools_MapOfShape.hxx>
+#include <gp_Elips.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -120,6 +128,7 @@ extern char** environ;
 
 #include "geom/aicm.h"
 #include "geom/booleans.h"
+#include "geom/exact_volume.h"
 #include "geom/dress.h"
 #include "geom/op_history.h"
 #include "geom/self_check.h"
@@ -308,6 +317,237 @@ TEST_CASE("cut_unify leaves a result its caller refuses un-unified") {
         return n;
     };
     CHECK(faces(refused) >= faces(unified));
+}
+
+TEST_CASE("a cut that leaves nothing to merge keeps the faces it did not touch") {
+    // Two spline walls that meet along an edge: only trying tells whether they merge.
+    BRepOffsetAPI_ThruSections loft(Standard_True);
+    for (const double z : {0.0, 20.0, 50.0}) {
+        const gp_Elips ring(gp_Ax2(gp_Pnt(z / 10, 0, z), gp::DZ()), 20 - z / 10, 9 + z / 20);
+        loft.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(ring, 0, M_PI).Edge(),
+                                             BRepBuilderAPI_MakeEdge(ring, M_PI, 2 * M_PI).Edge()).Wire());
+    }
+    loft.Build();
+    const TopoDS_Shape body = loft.Shape();
+    const TopoDS_Shape out =
+        geom::cut_unify(body, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(5, 0, -1), gp::DZ()), 2, 60).Shape());
+    CHECK_FALSE(geom::nothing_to_unify(out));
+
+    TopTools_MapOfShape before;
+    for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next()) before.Add(ex.Current());
+    REQUIRE(before.Extent() == 4);
+    int kept = 0, faces = 0;
+    for (TopExp_Explorer ex(out, TopAbs_FACE); ex.More(); ex.Next(), ++faces)
+        kept += before.Contains(ex.Current());
+    CHECK(faces == 5);
+    CHECK(kept == 2);  // the walls; the hole goes through both caps
+}
+
+TEST_CASE("an edited body is measured from the faces it kept, with the same result") {
+    // A box, a cylinder, a cone and a torus face, plus the spline wall of a loft.
+    TopoDS_Shape body = BRepPrimAPI_MakeBox(gp_Pnt(300, -40, 7), 60, 50, 40).Shape();
+    body = geom::cut(body, BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(320, -20, 6), gp::DZ()), 9, 4, 50).Shape());
+    body = geom::cut(body, BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(320, -20, 47), gp::DZ()), 12, 3).Shape());
+    BRepOffsetAPI_ThruSections loft(Standard_True);
+    for (const double z : {5.0, 20.0, 50.0}) {
+        const gp_Ax2 at(gp_Pnt(345 + z / 10, -5, z), gp::DZ());
+        loft.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(
+            gp_Elips(at, 9 - z / 10, 3 - z / 25)).Edge()).Wire());
+    }
+    loft.Build();
+    body = geom::cut(body, loft.Shape());
+
+    const auto occt = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        return doctest::Approx(props.Mass()).epsilon(1e-13);
+    };
+    geom::VolumeParts before;
+    CHECK(geom::exact_volume(body, &before) == occt(body));
+    CHECK(before.integrated() > 30);
+    const int all = before.integrated();
+    CHECK(geom::exact_volume(body, &before) == geom::exact_volume(body));
+    CHECK(before.integrated() == all);
+
+    // A hole through two faces, away from their outline: its wall is new, and one edge in each.
+    const TopoDS_Shape edited =
+        geom::cut(body, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(305, 5, 6), gp::DZ()), 2, 50).Shape());
+    const double fresh = geom::exact_volume(edited);
+    CHECK(fresh == occt(edited));
+    geom::VolumeParts after;
+    CHECK(geom::exact_volume(edited, &after, &before) == fresh);  // bit for bit
+    CHECK(after.integrated() == 6);
+
+    // The same parts, moved: nothing is taken from the old place.
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(500, 0, 0));
+    const TopoDS_Shape moved = edited.Moved(TopLoc_Location(shift));
+    CHECK(geom::exact_volume(moved, nullptr, &after) == occt(moved));
+}
+
+// The shortcuts a chain of primitive cuts and bosses takes must answer exactly what the full
+// kernel passes would: a feature that merges nothing skips the unify, the validity check
+// looks at the new faces only, and the volume is BRepGProp's but for rounding.
+TEST_CASE("shortcuts along a chain of cuts and bosses agree with the full kernel passes") {
+    const auto count = [](const TopoDS_Shape& s, TopAbs_ShapeEnum kind) {
+        TopTools_IndexedMapOfShape map;
+        TopExp::MapShapes(s, kind, map);
+        return map.Extent();
+    };
+    int skipped = 0, merged = 0;
+    const auto check_unify = [&](const TopoDS_Shape& raw) {
+        BRepBuilderAPI_Copy copy(raw, Standard_False, Standard_False);
+        ShapeUpgrade_UnifySameDomain full(copy.Shape(), true, true, false);
+        full.Build();
+        const bool same = count(full.Shape(), TopAbs_FACE) == count(raw, TopAbs_FACE) &&
+                          count(full.Shape(), TopAbs_EDGE) == count(raw, TopAbs_EDGE);
+        if (geom::nothing_to_unify(raw)) {
+            CHECK(same);
+            CHECK(geom::unify_same_domain(raw).IsSame(raw));
+            ++skipped;
+        } else if (!same) {
+            ++merged;
+        }
+    };
+    const auto check_volume = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        CHECK(geom::exact_volume(s) == doctest::Approx(props.Mass()).epsilon(1e-13));
+    };
+
+    TopoDS_Shape body = BRepPrimAPI_MakeBox(120, 80, 10).Shape();
+    for (int i = 0; i < 36; ++i) {  // through holes, blind pockets and bosses
+        const double x = 8 + 9 * (i % 12), y = 15 + 25 * (i / 12);
+        const gp_Ax2 at(gp_Pnt(x, y, i % 3 == 1 ? 6 : -1), gp::DZ());
+        const TopoDS_Shape tool = i % 3 == 2
+            ? BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, 9), gp::DZ()), 2.5, 6).Shape()
+            : BRepPrimAPI_MakeCylinder(at, 2.0 + 0.05 * i, 12).Shape();
+        const TopoDS_Shape raw = i % 3 == 2 ? geom::fuse(body, tool) : geom::cut(body, tool);
+        REQUIRE_FALSE(raw.IsNull());
+        check_unify(raw);
+        CHECK(geom::valid_except_shared_faces(raw, body));
+        CHECK(BRepCheck_Analyzer(raw).IsValid());
+        const bool outward = body.ShapeType() == TopAbs_SOLID;
+        const TopoDS_Shape next = i % 3 == 2
+            ? geom::fuse_unify(body, tool, geom::BooleanAccept(), outward)
+            : geom::cut_unify(body, tool, geom::BooleanAccept(), outward);
+        CHECK(count(next, TopAbs_FACE) == count(raw, TopAbs_FACE));
+        check_volume(next);
+        body = next;
+    }
+    CHECK(skipped == 36);
+    CHECK(count(body, TopAbs_FACE) > 48);  // large enough that the volume runs on the pool
+
+    // Flush and concentric neighbours do merge, and are never skipped.
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
+    check_unify(geom::fuse(block, BRepPrimAPI_MakeBox(gp_Pnt(10, 0, 0), 5, 10, 10).Shape()));
+    check_unify(geom::fuse(BRepPrimAPI_MakeCylinder(4, 10).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 10), gp::DZ()), 4, 5).Shape()));
+    CHECK(merged == 2);
+
+    // An invalid new face is reported: a face whose wire is left open.
+    BRep_Builder builder;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    bool broken = false;
+    for (TopExp_Explorer fx(block, TopAbs_FACE); fx.More(); fx.Next()) {
+        if (broken) {
+            builder.Add(shell, fx.Current());
+            continue;
+        }
+        TopoDS_Face open = TopoDS::Face(fx.Current().EmptyCopied());
+        TopoDS_Wire wire;
+        builder.MakeWire(wire);
+        TopExp_Explorer ex(fx.Current(), TopAbs_EDGE);
+        for (ex.Next(); ex.More(); ex.Next()) builder.Add(wire, ex.Current());
+        builder.Add(open, wire);
+        builder.Add(shell, open);
+        broken = true;
+    }
+    TopoDS_Solid solid;
+    builder.MakeSolid(solid);
+    builder.Add(solid, shell);
+    CHECK_FALSE(BRepCheck_Analyzer(solid).IsValid());
+    CHECK_FALSE(geom::valid_except_shared_faces(solid, block));
+
+    // Only the faces that reach the box are near it.
+    Bnd_Box corner;
+    corner.Update(9, 9, 9, 12, 12, 12);
+    CHECK(count(geom::faces_near(block, corner), TopAbs_FACE) == 3);
+    Bnd_Box away;
+    away.Update(20, 20, 20, 21, 21, 21);
+    CHECK(geom::faces_near(block, away).IsNull());
+}
+
+// With a set of known valid bodies only the faces a step touched are checked. A body in the set
+// must pass the full check, and the result must be the one the full check leads to.
+TEST_CASE("a chain of merging steps keeps track of its valid bodies") {
+    const auto faces = [](const TopoDS_Shape& s) {
+        TopTools_IndexedMapOfShape map;
+        TopExp::MapShapes(s, TopAbs_FACE, map);
+        return map.Extent();
+    };
+    const geom::BooleanAccept any;
+    TopTools_MapOfShape valid;
+    TopoDS_Shape body = BRepPrimAPI_MakeBox(60, 40, 10).Shape();
+    int known = 0;
+    for (int i = 0; i < 12; ++i) {  // blocks flush with the end, slots flush with the floor
+        const bool boss = i % 2 == 0;
+        const TopoDS_Shape tool = boss
+            ? BRepPrimAPI_MakeBox(gp_Pnt(60 + 5 * i, 0, 0), 10, 40, 10).Shape()
+            : BRepPrimAPI_MakeBox(gp_Pnt(6 * i - 6, -1, 6), 12, 10, 5).Shape();
+        const TopoDS_Shape plain = boss ? geom::fuse_unify(body, tool) : geom::cut_unify(body, tool);
+        const TopoDS_Shape next = boss ? geom::fuse_unify(body, tool, any, true, &valid)
+                                       : geom::cut_unify(body, tool, any, true, &valid);
+        CHECK(faces(next) == faces(plain));
+        CHECK(geom::exact_volume(next) == doctest::Approx(geom::exact_volume(plain)).epsilon(1e-12));
+        if (valid.Contains(next)) {
+            ++known;
+            CHECK(BRepCheck_Analyzer(next).IsValid());
+        }
+        body = next;
+    }
+    CHECK(known >= 10);
+
+    // Cavities that stay as they were are not placed again; one moved outside is reported.
+    const auto cube = [](double x, double size) {
+        return BRepPrimAPI_MakeBox(gp_Pnt(x, 0, 0), size, size, size).Shape();
+    };
+    const auto shell_of = [](const TopoDS_Shape& s) {
+        return TopExp_Explorer(s, TopAbs_SHELL).Current();
+    };
+    const auto hollow = [&](const TopoDS_Shape& outer, const TopoDS_Shape& a, const TopoDS_Shape& b) {
+        BRep_Builder make;
+        TopoDS_Solid out;
+        make.MakeSolid(out);
+        make.Add(out, shell_of(outer));
+        make.Add(out, shell_of(a).Reversed());
+        make.Add(out, shell_of(b).Reversed());
+        return out;
+    };
+    const TopoDS_Shape outer = BRepPrimAPI_MakeBox(gp_Pnt(-1, -1, -1), 40, 12, 12).Shape();
+    const TopoDS_Shape inside = cube(0, 5), beside = cube(10, 5), outside = cube(60, 5);
+    const TopoDS_Shape good = hollow(outer, inside, beside);
+    REQUIRE(BRepCheck_Analyzer(good).IsValid());
+    CHECK(geom::valid_except_shared_faces(good, good));
+    CHECK(geom::valid_except_shared_faces(good, outer));
+    const TopoDS_Shape bad = hollow(outer, inside, outside);
+    REQUIRE_FALSE(BRepCheck_Analyzer(bad).IsValid());
+    CHECK_FALSE(geom::valid_except_shared_faces(bad, good));
+
+    // An open solid is neither unified nor remembered, even on a target that is known.
+    BRep_Builder builder;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next())
+        if (shell.NbChildren() < 3) builder.Add(shell, ex.Current());
+    TopoDS_Solid open;
+    builder.MakeSolid(open);
+    builder.Add(open, shell);
+    REQUIRE_FALSE(BRepCheck_Analyzer(open).IsValid());
+    valid.Add(body);
+    CHECK(geom::unify_same_domain(open, body, valid).IsSame(open));
+    CHECK_FALSE(valid.Contains(open));
 }
 
 TEST_CASE("unify_same_domain leaves an invalid solid alone") {

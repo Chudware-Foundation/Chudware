@@ -73,8 +73,25 @@ namespace chudware {
 namespace sim {
 namespace topology {
 
+//
+// Coupled fields (Problem::external_temperature / external_pressure, set by a
+// multiphysics study; both sources must already hold the evaluated density):
+//   temperature: step 1 is replaced by theta = T_source - T_ref, so the wall
+//     temperature of a cooled part comes from its conduction or conjugate
+//     heat transfer solution. No conductivity is needed here.
+//   pressure: the fluid pushes on every wall the optimizer creates,
+//     f_p = sum_e phi_e p_e V_e grad N_a - sum_(exterior faces) phi_e p_f A/3 n,
+//     phi = 1 - f(rho) (1 in fluid, 0 in solid), p_e and p_f element and face
+//     means of the solved gauge pressure. For fluid at uniform p the first sum
+//     is exactly p n on the fluid's boundary; the second removes the design
+//     domain's own exterior: ports have no wall, and a wall outside the domain
+//     carries its own load. Viscous wall shear
+//     acts as the balancing pressure-gradient force in the fluid.
+// Both enter every gradient through the source's own adjoint.
 std::unique_ptr<Physics>
-make_thermomechanical_physics(std::shared_ptr<const Problem> problem);
+make_thermomechanical_physics(std::shared_ptr<const Problem> problem,
+                              const FieldSource *temperature = nullptr,
+                              const FieldSource *pressure = nullptr);
 
 } // namespace topology
 } // namespace sim

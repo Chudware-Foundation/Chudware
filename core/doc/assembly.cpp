@@ -249,6 +249,7 @@ std::string resolve_source_path(const std::string& path, const std::string& base
     const auto base = std::filesystem::u8path(base_dir);
     const auto found = chudware::util::resolveStoredRef(path, base);
     if (found.found || !found.path.empty()) return native_policy::path_utf8(found.path);
+    if (chudware::util::networkRefRefused(path, base)) return path;  // callers do not open it
     return native_policy::path_utf8(p.is_absolute() ? p : (base / p).lexically_normal());
 }
 
@@ -1070,7 +1071,8 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
                                                      const std::string& base_dir) {
     // A relative desktop source needs a document/project base. In a rooted cell
     // the configured workspace supplies that base without consulting process cwd.
-    if (std::filesystem::u8path(path).is_relative() && base_dir.empty() && !native_policy::rooted())
+    const bool rooted = native_policy::rooted();
+    if (std::filesystem::u8path(path).is_relative() && base_dir.empty() && !rooted)
         throw OpError("component_source_unresolved",
                       "component source '" + path + "' is a relative path. The assembly has "
                       "no file and no project folder to resolve it. Give an absolute path, "
@@ -1078,6 +1080,10 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
                       {{"path", path}, {"reason", "no base folder"}});
     // Preserve the caller's directory when resolving a symlinked assembly's
     // relative children. Canonical identity is only for cycle detection.
+    const std::string resolved = resolve_source_path(path, base_dir);
+    if (!rooted && chudware::util::networkRefRefused(resolved, std::filesystem::u8path(base_dir)))
+        throw OpError("component_source_refused", chudware::util::networkRefMessage(path),
+                      {{"path", path}, {"reason", "network path"}});
     const std::string abspath = absolute_source_path(path, base_dir);
     const std::string canonical = canonical_component_path(abspath);
     const auto live = native_policy::recomputing_cache ? nullptr : current_assembly_source(canonical);
@@ -1162,7 +1168,10 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
             const bool unverified = lc->build_state.is_object() &&
                 lc->build_state.value("cache_trust", std::string()) == "unverified";
             bool stamp_bound = false;
-            const bool cacheable = lc->error.empty() &&
+            // A part's failed features are kept too, see retry_failed_components.
+            const bool failed_part = !live && lc->source_document &&
+                lc->source_document->value("schema", std::string()) == "aicad.part/1";
+            const bool cacheable = (lc->error.empty() || failed_part) &&
                                    component_cache_key(abspath, current, &stamp_bound) == key &&
                                    (!unverified || stamp_bound);
             // The source moved on during the load: these bodies have no settled identity.
@@ -1176,10 +1185,17 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
             }
             trim_load_cache(abspath);
         } catch (...) {
+            // See retry_failed_components.
+            bool failed_part = false;
+            try { throw; }
+            catch (const OpError& failure) {
+                failed_part = !live && failure.detail.is_object() &&
+                    failure.detail.value("reason", std::string()) == "feature_failed";
+            } catch (...) {}
             mine->set_exception(std::current_exception());
             std::lock_guard<std::mutex> lk(g_cache_mtx);
             auto it = g_load_cache.find(key);
-            if (it != g_load_cache.end() && it->second.inserted_at == mine_age)
+            if (!failed_part && it != g_load_cache.end() && it->second.inserted_at == mine_age)
                 g_load_cache.erase(it);
             trim_load_cache(abspath);
         }
@@ -1193,6 +1209,19 @@ void trim_component_caches() {
     std::lock_guard<std::mutex> lock(g_cache_mtx);
     trim_idle_loads();
     trim_component_documents();
+}
+
+void retry_failed_components() {
+    std::lock_guard<std::mutex> lock(g_cache_mtx);
+    for (auto it = g_load_cache.begin(); it != g_load_cache.end();) {
+        const auto& body = it->second.body;
+        bool failed = false;
+        if (body.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try { failed = !body.get()->error.empty(); }
+            catch (...) { failed = true; }
+        }
+        it = failed ? g_load_cache.erase(it) : std::next(it);
+    }
 }
 
 namespace {
@@ -2221,6 +2250,14 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
             auto lit = loaded.find(cid);
             const json sel_obj = ref.is_object() && ref.contains("selector") ? ref["selector"]
                                                                             : json(nullptr);
+            // A lock holds two components in the relative pose they already have and never
+            // reads the picked geometry, so an edit that removes the picked face or edge
+            // must not release it.
+            const bool component_only = i < 2 && mate.value("type", std::string()) == "lock";
+            if (component_only && lit != loaded.end() && !sel_obj.is_object()) {
+                resolved_geometry[{mid, i}] = chudware::mate::MateGeom{};
+                continue;
+            }
             if (lit == loaded.end() || !sel_obj.is_object()) {
                 dangling[mid].push_back("refs[" + std::to_string(i) + "]");
                 dangling_why[mid].emplace_back(i, dangling_ref_reason(ref, i, lit != loaded.end()));
@@ -2230,6 +2267,10 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
             std::string failure;
             json drift, refreshed;
             if (!selector_to_mategeom(sel_obj, *lit->second, geom, failure, &drift, &refreshed)) {
+                if (component_only) {
+                    resolved_geometry[{mid, i}] = chudware::mate::MateGeom{};
+                    continue;
+                }
                 dangling[mid].push_back("refs[" + std::to_string(i) + "]");
                 static const std::string kReview = "needs review: ";
                 if (failure.compare(0, kReview.size(), kReview) == 0) {
@@ -2451,8 +2492,8 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
     // live for this call only: every call still observes the files on disk afresh.
     std::map<std::string, json> stat_rows;
     auto append_path = [&](const std::string& source_path) {
-        if (source_path.empty()) {
-            // Keep a row for a component without a file source; compilation will
+        if (source_path.empty() || chudware::util::networkRefRefused(source_path, root)) {
+            // Keep a row for a component without a readable file source; compilation will
             // report the component failure while retaining other components' geometry.
             fp.push_back({{"path", ""}, {"size", 0}, {"mtime", 0}});
             return;
@@ -2844,6 +2885,55 @@ gp_Trsf placed_world_trsf(const AsmBodyOut& body,
     return t;
 }
 
+namespace {
+// Copies of parts at placements that are not quite rigid (a transform typed with six decimals
+// scales the part a little). A new copy per call was a new shape: nothing remembered about the
+// last one, from its mesh to its checked pairs, could be used again.
+struct ScaledCopy {
+    TopoDS_Shape source, copy;
+    gp_Trsf placement;
+    std::uint64_t used = 0;
+};
+constexpr std::size_t kScaledCopyLimit = 128;
+std::mutex g_scaled_mtx;
+std::vector<ScaledCopy> g_scaled_copies;
+std::uint64_t g_scaled_clock = 0;  // protected by g_scaled_mtx
+
+ScaledCopy* find_scaled_copy(const TopoDS_Shape& source, const gp_Trsf& t) {  // under g_scaled_mtx
+    for (ScaledCopy& known : g_scaled_copies) {
+        bool same = known.source.IsEqual(source);
+        for (int row = 1; same && row <= 3; ++row)
+            for (int col = 1; same && col <= 4; ++col)
+                same = known.placement.Value(row, col) == t.Value(row, col);
+        if (same) return &known;
+    }
+    return nullptr;
+}
+
+TopoDS_Shape scaled_copy(const TopoDS_Shape& source, const gp_Trsf& t) {
+    {
+        std::lock_guard<std::mutex> lock(g_scaled_mtx);
+        if (ScaledCopy* known = find_scaled_copy(source, t)) {
+            known->used = ++g_scaled_clock;
+            return known->copy;
+        }
+    }
+    const TopoDS_Shape copy = BRepBuilderAPI_Transform(source, t, true).Shape();
+    std::lock_guard<std::mutex> lock(g_scaled_mtx);
+    if (ScaledCopy* known = find_scaled_copy(source, t)) return known->copy;
+    // A source nobody else holds belongs to a closed or changed part.
+    g_scaled_copies.erase(std::remove_if(g_scaled_copies.begin(), g_scaled_copies.end(),
+        [](const ScaledCopy& c) { return c.source.TShape()->GetRefCount() == 1; }),
+        g_scaled_copies.end());
+    if (g_scaled_copies.size() >= kScaledCopyLimit)
+        g_scaled_copies.erase(std::min_element(
+            g_scaled_copies.begin(), g_scaled_copies.end(),
+            [](const ScaledCopy& a, const ScaledCopy& b) { return a.used < b.used; }));
+    g_scaled_copies.push_back({source, copy, t, ++g_scaled_clock});
+    return copy;
+}
+}  // namespace
+
 TopoDS_Shape placed_world_shape(const AsmBodyOut& body,
                                 const std::optional<Eigen::Vector3d>& explode_offset) {
     gp_Trsf t = placed_world_trsf(body, explode_offset);
@@ -2854,8 +2944,9 @@ TopoDS_Shape placed_world_shape(const AsmBodyOut& body,
     // Moved() location is exact; anything non-rigid (scale/mirror) keeps the copying path.
     if (std::abs(t.ScaleFactor() - 1.0) < 1e-12 && !t.IsNegative())
         return body.shape_local.Moved(TopLoc_Location(t));
-    BRepBuilderAPI_Transform xf(body.shape_local, t, true);
-    return xf.Shape();
+    // An explode offset changes with every step of the slider: not worth keeping.
+    if (explode_offset) return BRepBuilderAPI_Transform(body.shape_local, t, true).Shape();
+    return scaled_copy(body.shape_local, t);
 }
 
 namespace {
@@ -2867,7 +2958,9 @@ struct ComponentOwners {
     std::vector<TopoDS_Shape> shapes;
     std::vector<std::map<int, std::string>> faces, edges;
 };
-constexpr std::size_t kOwnerCacheLimit = 16;
+// Room for the distinct parts of a large assembly: queries visit every part in turn, so one
+// part too many made each of them compile again on the next query.
+constexpr std::size_t kOwnerCacheLimit = 128;
 std::mutex g_owner_mtx;
 std::map<std::string, std::pair<std::uint64_t, std::shared_ptr<const ComponentOwners>>>
     g_owner_cache;
@@ -2968,6 +3061,10 @@ std::vector<std::string> component_pick_owners(const json& asm_doc, const std::s
             if (c.is_object() && c.value("id", std::string()) == cid)
                 path = component_load_path(c, base_dir, assembly_project_root(asm_doc, base_dir));
     if (path.empty()) return out;
+    if (!native_policy::rooted() && chudware::util::networkRefRefused(
+                                        resolve_source_path(path, base_dir),
+                                        std::filesystem::u8path(base_dir)))
+        return out;
     try {
         const std::string abspath = absolute_source_path(path, base_dir);
         const std::string low = lower(abspath);

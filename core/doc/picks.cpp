@@ -937,15 +937,28 @@ bool is_geom_query(const nlohmann::json& v) {
     return v.is_object() && (v.value("kind", std::string()) == "query" || v.contains("of"));
 }
 
-bool same_query_shape(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+// IsEqual, with equal placements of separate TopLoc_Locations: an assembly makes a new one for
+// each component every time it is asked for its bodies.
+static bool same_placed_shape(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     if (a.IsEqual(b)) return true;
+    if (a.IsNull() || b.IsNull() || a.TShape() != b.TShape() ||
+        a.Orientation() != b.Orientation()) return false;
+    const gp_Trsf ta = a.Location().Transformation(), tb = b.Location().Transformation();
+    for (int row = 1; row <= 3; ++row)
+        for (int col = 1; col <= 4; ++col)
+            if (ta.Value(row, col) != tb.Value(row, col)) return false;
+    return true;
+}
+
+bool same_query_shape(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    if (same_placed_shape(a, b)) return true;
     if (a.IsNull() || b.IsNull() ||
         a.ShapeType() != TopAbs_COMPOUND || b.ShapeType() != TopAbs_COMPOUND) return false;
     // Topology indices depend on child order. Compare each placed, oriented
     // child by identity, even for two geometrically coincident components.
     TopoDS_Iterator ia(a), ib(b);
     for (; ia.More() && ib.More(); ia.Next(), ib.Next())
-        if (!ia.Value().IsEqual(ib.Value())) return false;
+        if (!same_placed_shape(ia.Value(), ib.Value())) return false;
     return !ia.More() && !ib.More();
 }
 

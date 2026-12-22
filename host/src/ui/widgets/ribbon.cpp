@@ -28,7 +28,6 @@
 #include <set>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -38,8 +37,8 @@
 
 static std::function<void(const char*)> s_RibbonCb;
 
-// C25: last-used variant per parent button cmd_id.
-static std::unordered_map<std::string_view, std::string> s_LastUsed;
+// The user's saved ribbon choices, owned by Settings (setRibbonPrefs).
+static ui::RibbonPrefs s_prefs;
 
 // C25 FIX: flyout open requests must be deferred. The buttons run inside their own PushID
 // scope, so calling OpenPopup there hashes the popup id with the button's seed while the
@@ -152,6 +151,7 @@ static bool ribbon_cmdEnabled(const ui::RibbonCmd* c) {
 // Manufacture workspace: Manufacture tab(12) only.
 // Model workspace (default): Features/Sketch/Evaluate/Assembly (assembly docs only)/Sheet Metal/
 //   Weldments/Surfaces/Appearance — NO sim/cam/ecad unless the legacy bools also say yes.
+static bool ribbon_tabHidden(int tab);
 static bool ribbon_tabVisible(int tab, bool showSimulationTools, bool showPcbTools,
                               bool showDrawingTools) {
     // Drawing workspace (or Drawing doc override) has no mechanical Sketch tab.
@@ -181,7 +181,7 @@ static bool ribbon_tabVisible(int tab, bool showSimulationTools, bool showPcbToo
     if (tab == 20) return showPcbTools;        // Schematic: same legacy ECAD bool as PCB Design
     if (tab == 12) return false;               // Manufacture: only in Manufacture workspace
     if (tab >= 13) return false;               // sim-gui per-type tabs + Topology + Piping + Hydraulics: Simulate only
-    return true;
+    return !ribbon_tabHidden(tab);
 }
 
 // C25c FIX (defect 3): the Draw group gained a big "Ellipse" split button (sk_ellipse_big) as the
@@ -222,15 +222,54 @@ static bool ribbon_isLauncher(const char* cmdId) {
     return false;
 }
 
-// C25c FIX (defect 3): seed last-used so a plain click on a default-mapped split button immediately
-// fires its functional default (e.g. clicking the big Ellipse draws an ellipse). Runs once.
-static void ribbon_seedDefaults() {
-    static bool seeded = false;
-    if (seeded) return;
-    seeded = true;
-    for (const auto& pd : kParentDefaults)
-        if (s_LastUsed.find(pd.parentId) == s_LastUsed.end())
-            s_LastUsed[pd.parentId] = pd.defaultCmd;
+// What a plain click on a split button runs: the user's last choice, else its functional default
+// (clicking the big Ellipse draws an ellipse), else the button's own command.
+static const char* ribbon_lastUsed(const char* parentId) {
+    if (s_prefs.variants)
+        if (const auto it = s_prefs.variants->find(parentId); it != s_prefs.variants->end())
+            return it->second.c_str();
+    const ParentDefault* pd = ribbon_parentDefault(parentId);
+    return pd ? pd->defaultCmd : parentId;
+}
+
+static void ribbon_remember(const char* parentId, const char* cmdId) {
+    if (!s_prefs.variants || std::strcmp(ribbon_lastUsed(parentId), cmdId) == 0) return;
+    (*s_prefs.variants)[parentId] = cmdId;
+    s_prefs.save();
+}
+
+// True when `cmdId` is one of the choices the split button `parentId` offers today.
+static bool ribbon_isVariant(const std::string& parentId, const std::string& cmdId) {
+    int n = 0;
+    const ui::RibbonCmd* all = ui::getRibbonCmds(n);
+    bool split = false, listed = cmdId == parentId;
+    for (int i = 0; i < n; ++i) {
+        if (!all[i].sub_of || parentId != all[i].sub_of || !ui::ribbonRowActive(i)) continue;
+        split = true;
+        if (cmdId == all[i].cmd_id) listed = true;
+    }
+    const ParentDefault* pd = ribbon_parentDefault(parentId.c_str());
+    return split && (listed || (pd && cmdId == pd->defaultCmd));
+}
+
+// Model tabs for special kinds of part. The user can hide them from the tab row's right-click menu.
+static constexpr int kOptionalTabs[] = {5 /*Sheet Metal*/, 6 /*Weldments*/, 8 /*Surfaces*/};
+
+static bool ribbon_tabHidden(int tab) {
+    return s_prefs.hiddenTabs && s_prefs.hiddenTabs->count(kRibbonTabs[tab]) != 0;
+}
+
+static void ribbon_tabMenu() {
+    if (!ImGui::BeginPopup("##ribbon_tab_menu")) return;
+    ImGui::TextDisabled("Show tabs");
+    for (const int tab : kOptionalTabs) {
+        const bool hidden = ribbon_tabHidden(tab);
+        if (!ImGui::MenuItem(kRibbonTabs[tab], nullptr, !hidden)) continue;
+        if (hidden) s_prefs.hiddenTabs->erase(kRibbonTabs[tab]);
+        else        s_prefs.hiddenTabs->insert(kRibbonTabs[tab]);
+        s_prefs.save();
+    }
+    ImGui::EndPopup();
 }
 
 // Ribbon geometry constants (logical pixels at 1x — always multiply by ui::uiScale)
@@ -310,10 +349,19 @@ static float ribbon_bigBtnW(const char* cmd_id, const char* label, bool hasDrop)
 
 // Width of a small button in screen pixels.
 // Mirrors the hit/draw geometry in ribbon_smBtn (icon + 4px gap + label + trailing pad).
+// A compact row drops the "Entities" of "Trim Entities"; the tall button and the tooltip keep it.
+static std::string_view ribbon_rowLabel(std::string_view label) {
+    constexpr std::string_view suffix = " Entities";
+    if (label.size() > suffix.size() && label.substr(label.size() - suffix.size()) == suffix)
+        label.remove_suffix(suffix.size());
+    return label;
+}
 static float ribbon_smBtnW(const char* label) {
+    const std::string_view text = ribbon_rowLabel(label);
     float s = ui::uiScale;
     // Snap so column packing, hit rect, fill, and content centering share one integer width.
-    return snap(kSmIconSlot * s + 4.0f * s + ImGui::CalcTextSize(label).x + 8.0f * s);
+    return snap(kSmIconSlot * s + 4.0f * s + ImGui::CalcTextSize(text.data(), text.data() + text.size()).x +
+                8.0f * s);
 }
 
 // C25c FIX (defect 1): a small-button stack flows top->bottom then wraps into a new column.
@@ -448,25 +496,6 @@ struct RibbonGroup {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-// Glass v2.1: the ribbon stays a SOLID chrome band (locked design — no frosting over the
-// viewport), but it subtly adopts the Global glass group's user tint so the shell follows the
-// Appearance config. Quiet by design: 35% of the resolved tintStrength, hue/sat from the config,
-// value + alpha of the base palette role preserved. Out of the box (strength 0) this returns the
-// palette color unchanged, so the default look is byte-identical.
-static ImVec4 ribbon_chromeTint(const float base[4]) {
-    const ui::GlassStyleResolved& gs = ui::glassStyleResolved(ui::GlassGroup::Global);
-    ImVec4 c(base[0], base[1], base[2], base[3]);
-    if (gs.tintStrength <= 0.001f || gs.tintSat <= 0.001f) return c;
-    float h, sat, v;
-    ImGui::ColorConvertRGBtoHSV(c.x, c.y, c.z, h, sat, v);
-    float tr, tg, tb;
-    ImGui::ColorConvertHSVtoRGB(gs.tintHue / 360.0f, gs.tintSat, v, tr, tg, tb);
-    const float m = ImClamp(gs.tintStrength * 0.35f, 0.0f, 1.0f);
-    c.x += (tr - c.x) * m;
-    c.y += (tg - c.y) * m;
-    c.z += (tb - c.z) * m;
-    return c;
-}
 // Press feedback scrim: the palette's drop-shadow role at a light alpha, so "click-down" darkening
 // is the same wash on every ribbon button size.
 static ImU32 ribbon_pressScrim() {
@@ -568,10 +597,10 @@ struct TabGroupOrder {
     int                count;
 };
 // Manufacture: the machining workflow, left to right. Job -> operation families (2.5D / Holes /
-// 3D / Turning / Cutting) -> Output (Generate / Simulate / Post G-code — what the user is actually
+// 3D / Multi-axis / Turning / Cutting) -> Sheet -> Output (Generate / Simulate / Post G-code — what the user is actually
 // after) -> Reference last, because ref geometry is a helper, not a step toward G-code.
 static const char* const kManufactureGroupOrder[] = {
-    "Job", "2.5D", "Holes", "3D", "Turning", "Cutting", "Output", "Reference",
+    "Job", "2.5D", "Holes", "3D", "Multi-axis", "Turning", "Cutting", "Sheet", "Output", "Reference",
 };
 // Simulate study tabs (standard §7): Study -> Setup -> Boundaries -> Mesh -> Run -> Results ->
 // Reference. A tab simply has no group where one does not apply (Modal: no loads, Motion: no mesh).
@@ -579,19 +608,23 @@ static const char* const kSimStudyGroupOrder[] = {
     "Study", "Setup", "Boundaries", "Mesh", "Run", "Results", "Reference",
 };
 // Piping / Hydraulics are design tools, not studies: the network or circuit, its design (sizing),
-// analysis, results, then Reference.
+// analysis, then results.
 static const char* const kPipingGroupOrder[] = {
-    "Network", "Design", "Analysis", "Results", "Reference",
+    "Network", "Design", "Analysis", "Results",
 };
 static const char* const kHydraulicsGroupOrder[] = {
-    "Circuit", "Design", "Analysis", "Results", "Reference",
+    "Circuit", "Design", "Analysis", "Results",
+};
+static const char* const kFeaturesGroupOrder[] = {
+    "Sketch", "3D Body", "Dress-up", "Hole", "Pattern", "Reference", "Multi-body",
 };
 static const char* const kSketchGroupOrder[] = {
-    "Sketch", "Dimension", "Draw", "Modify", "Relations", "Pattern", "Transform",
+    "Sketch", "Dimension", "Draw", "Modify", "Relations", "Transform", "Insert",
 };
-static const char* const kAppearanceGroupOrder[] = {"Appearance", "Material", "Display"};
+static const char* const kAppearanceGroupOrder[] = {"Appearance", "Material"};
 #define RIBBON_GROUP_ORDER(TAB, ARR) {TAB, ARR, (int)(sizeof(ARR) / sizeof(ARR[0]))}
 static const TabGroupOrder kTabGroupOrder[] = {
+    RIBBON_GROUP_ORDER("Features", kFeaturesGroupOrder),
     RIBBON_GROUP_ORDER("Sketch", kSketchGroupOrder),
     RIBBON_GROUP_ORDER("Appearance", kAppearanceGroupOrder),
     RIBBON_GROUP_ORDER("Manufacture", kManufactureGroupOrder),
@@ -742,7 +775,7 @@ static const char* ribbon_tipFor(const char* cmd_id) {
     struct T { const char* id; const char* tip; };
     static const T tips[] = {
         {"sketch_new",        "Start a 2D sketch on a plane or planar face."},
-        {"extrude_boss",      "Add material by extruding a sketch into a solid."},
+        {"extrude_boss",      "Add material by extruding a sketch or flat face."},
         {"extrude_cut",       "Remove material by extruding a sketch through the body."},
         {"revolve_boss",      "Add material by revolving a sketch around an axis."},
         {"revolve_cut",       "Remove material by revolving a sketch around an axis."},
@@ -820,6 +853,8 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"eval_check",        "Check geometry for errors and bad faces."},
         {"eval_geometry",     "Find small faces, short edges, slivers, gaps and tangency breaks."},
         {"eval_interference", "Detect interference between bodies."},
+        {"eval_calculators",  "Pick bolts and their torque, and size welds, shafts, keys, bearings, gears, "
+                              "springs and beams, with every equation shown."},
         // --- Simulate: Study group (New Study launcher + every study type in its flyout) ---
         {"sim_new_picker",    "Create a study: choose its type from the grouped list (structural, "
                               "thermal, fluids, motion, electromagnetics, optimization). The arrow "
@@ -1047,6 +1082,12 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"display_wireframe",   "Show the model as a wireframe."},
         // --- Manufacture (CAM): job setup, operation families, output ---
         {"cam_new_job",       "Start an empty CAM job for the active part."},
+        {"cam_open_job",      "Open a saved CAM job (.cam+)."},
+        {"cam_save_job",      "Save the CAM job to its .cam+ file."},
+        {"cam_save_job_as",   "Save the CAM job to a new .cam+ file."},
+        {"cam_auto_program",  "Program the open part in one step: setup, cutters, operations and G-code."},
+        {"cam_undo",          "Undo the last CAM job edit."},
+        {"cam_redo",          "Redo the last undone CAM job edit."},
         {"cam_extract",       "Build a CAM job from the part: stock, setup, and candidate features."},
         {"cam_add_setup",     "Add a machining setup — work offset, orientation, and safe heights."},
         {"cam_set_stock",     "Define the raw stock the toolpaths cut away from."},
@@ -1055,6 +1096,9 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"cam_op_contour",    "Profile around a contour, one side of the selected geometry."},
         {"cam_op_chamfer",    "Break a sharp edge with a chamfer tool along the contour."},
         {"cam_op_engrave",    "Trace text or curves at a single depth with a V or engraving bit."},
+        {"cam_op_vcarve",     "Carve closed shapes with a V bit, deeper where they are wider."},
+        {"cam_op_trace",      "Follow the part's outlines with the cutter centered on the line."},
+        {"cam_op_bore",       "Mill holes too large to drill in a helical spiral."},
         {"cam_op_pocket",     "Clear a closed pocket down to depth with stepover passes."},
         {"cam_op_adaptive",   "High-efficiency adaptive clearing with constant tool engagement."},
         {"cam_op_slot",       "Cut a slot along its centerline in stepped-down passes."},
@@ -1064,11 +1108,28 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"cam_op_waterline3d","3D finish in constant-Z levels — best on steep walls."},
         {"cam_op_scallop3d",  "3D finish at constant scallop height over blended surfaces."},
         {"cam_op_pocket3d",   "Rough a 3D cavity level by level down to the surface."},
+        {"cam_op_adaptive3d", "Rough a 3D shape with constant tool engagement."},
+        {"cam_op_pencil3d",   "3D cleanup pass along inside corners a larger cutter left."},
+        {"cam_op_radial3d",   "3D finish in passes that radiate from the center."},
+        {"cam_op_spiral3d",   "3D finish in one spiral from the center outward."},
+        {"cam_op_rotary4",    "Mill all the way around the part on a rotary axis."},
+        {"cam_op_rotary_wrap","Wrap a flat pattern around a cylinder on a rotary axis."},
+        {"cam_op_swarf",      "Finish slanted walls with the side of the cutter (5-axis)."},
+        {"cam_op_multiaxis",  "Finish surfaces with the tool tilted to follow them (5-axis)."},
         {"cam_op_turn_rough", "Rough a turned profile in stepped depth-of-cut passes."},
         {"cam_op_turn_finish","Finish pass along the turned profile to final size."},
         {"cam_op_turn_face",  "Face the end of the bar stock square."},
         {"cam_op_turn_part",  "Part the finished piece off the bar."},
-        {"cam_op_laser",      "2D laser, plasma, or waterjet cut along the selected contours."},
+        {"cam_op_turn_groove","Cut a groove into the turned part."},
+        {"cam_op_turn_thread","Cut a thread on the lathe."},
+        {"cam_op_turn_drill", "Drill along the spindle axis on the lathe."},
+        {"cam_op_laser",      "Cut the part's outline and holes from sheet with a laser."},
+        {"cam_op_plasma",     "Cut the part's outline and holes from sheet with a plasma torch."},
+        {"cam_op_waterjet",   "Cut the part's outline and holes from sheet with a waterjet."},
+        {"cam_sheet_cut",     "Unfold the sheet-metal part and cut its flat blank."},
+        {"cam_nest",          "Pack several parts onto sheets and cut them."},
+        {"cam_bend_plan",     "Work out the press-brake bend order, back gauge and force."},
+        {"cam_setup_sheet",   "Save a printable setup sheet for the machine operator."},
         {"cam_op_probe",      "Probe a feature to set the work offset before cutting."},
         {"cam_generate",      "Generate toolpaths for every operation in the job."},
         {"cam_simulate",      "Run the material-removal simulation over the generated toolpaths."},
@@ -1513,8 +1574,9 @@ static bool ribbon_bigBtnAsSmall(const char* cmd_id, const char* faceId, const c
         ribbon_icon(dl, iconName, ix + slot * 0.5f, cy, iconSz, enabled, isActiveSm);
         if (labeled) {
             const ImVec2 pos(snap(ix + slot + 4.0f * s), snap(cy - ImGui::GetTextLineHeight() * 0.5f));
+            const std::string_view text = ribbon_rowLabel(label);
             dl->AddText(pos, ui::Palette::toU32(enabled ? ui::palette.text : ui::palette.textDisabled),
-                        label);
+                        text.data(), text.data() + text.size());
         }
         if (matRgb) {
             // Vertical color swatch strip to the left of the icon (compact row layout).
@@ -1727,7 +1789,7 @@ static void ribbon_sketchFinishBadge(ImDrawList* dl, float cx, float cy, float s
 }
 
 // Dedicated Cancel-only dropdown for the Finish Sketch button. Deliberately NOT ribbon_flyoutPopup:
-// that path injects the parent (Exit Sketch) row and writes s_LastUsed, which would corrupt the
+// that path injects the parent (Exit Sketch) row and saves the choice, which would corrupt the
 // finish button's face + plain-click action. This one offers a single "Cancel Sketch" item that
 // fires the matching *_cancel command and never touches last-used state. Uses the same deferred
 // s_flyoutOpenReq open handshake as the other split buttons (ID-scope fix, see comment ~L35).
@@ -1845,6 +1907,13 @@ void setRibbonCallback(std::function<void(const char* cmd_id)> cb) {
     s_RibbonCb = std::move(cb);
 }
 
+void setRibbonPrefs(RibbonPrefs prefs) {
+    s_prefs = std::move(prefs);
+    // A saved choice whose command has since left that button's menu is ignored.
+    for (auto it = s_prefs.variants->begin(); it != s_prefs.variants->end();)
+        it = ribbon_isVariant(it->first, it->second) ? std::next(it) : s_prefs.variants->erase(it);
+}
+
 void setRibbonActiveCmd(const char* cmd_id) {
     s_activeCmd = (cmd_id && *cmd_id) ? cmd_id : "";
 }
@@ -1873,12 +1942,15 @@ CommandAvailability ribbonCommandAvailability(const char* cmdId) {
     return commandAvailability(cmdId, s_commandContext);
 }
 
+const char* ribbonTabName(int tab) {
+    return tab >= 0 && tab < (int)(sizeof(kRibbonTabs) / sizeof(kRibbonTabs[0])) ? kRibbonTabs[tab] : "";
+}
+
 float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool showPcbTools,
                  float titleBarH, bool showDrawingTools) {
     if (!visible) return 0.0f;
     // PLM(5), PartsLibrary(6), AI(7): no ribbon band — viewport reclaims the full height.
     if (s_workspace >= 5) return 0.0f;
-    ribbon_seedDefaults();
     // A new assembly's tab is selected before its document lands, and the visibility check below
     // would drop it. Re-select it when the document becomes an assembly; a reload (None) is no change.
     static ui::CommandDocKind s_lastKind = ui::CommandDocKind::None;
@@ -1936,7 +2008,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
     // tooltip does the same via a transparent PopupBg. Keep the chrome-tint hue (so the band still
     // follows the Global glass tint) but drop its alpha; the glass fill/shine/border supply the
     // surface. See docs/dev/gui-theme-layout.md.
-    ImVec4 ribbonBase = ribbon_chromeTint(palette.ribbonBg);
+    ImVec4 ribbonBase(palette.ribbonBg[0], palette.ribbonBg[1], palette.ribbonBg[2], palette.ribbonBg[3]);
     ribbonBase.w = 0.0f;
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ribbonBase);
 
@@ -2067,6 +2139,15 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         tabX += tw + 2.0f * s;
     }
     }
+    if (s_workspace == 0 && !showDrawingTools && s_prefs.hiddenTabs) {
+        ui::pushContextMenuStyle();
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+            ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+            ImGui::IsMouseHoveringRect(wPos, ImVec2(wPos.x + vp->Size.x, wPos.y + tabH)))
+            ImGui::OpenPopup("##ribbon_tab_menu");
+        ribbon_tabMenu();
+        ui::popContextMenuStyle();
+    }
 
     dl->AddLine(ImVec2(wPos.x,              wPos.y + tabH),
                 ImVec2(wPos.x + vp->Size.x, wPos.y + tabH),
@@ -2176,7 +2257,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             g.collapse = COL_SMALL;
             static constexpr std::string_view order[] = {
                 "sk_line", "sk_rect_corner", "sk_circle", "sk_arc_3pt", "sk_slot", "sk_polygon",
-                "sk_spline", "sk_ellipse_big", "sk_text", "sk_airfoil", "sk_point", "sk_centerline"
+                "sk_spline", "sk_ellipse_big", "sk_point", "sk_centerline"
             };
             auto rank = [](const RibbonCmd* c) {
                 return std::find(std::begin(order), std::end(order), c->cmd_id);
@@ -2204,15 +2285,17 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         totalW += natW[i];
     }
     layout.relStrip = relStripWanted;
-    // Keep Add Relations named as long as possible, including while drawing
-    // on small displays. Do not change the visual order when shrinking.
-    auto isRelations = [&](int i) {
+    // Keep Add Relations and the everyday edits (Trim, Convert, Offset) named as long as
+    // possible, including while drawing on small displays; the shapes read well as icons.
+    // Do not change the visual order when shrinking.
+    auto keepsLabels = [&](int i) {
         return std::strcmp(srcTabName, "Sketch") == 0 &&
-               std::strcmp(groups[i].label, "Relations") == 0;
+               (std::strcmp(groups[i].label, "Relations") == 0 ||
+                std::strcmp(groups[i].label, "Modify") == 0);
     };
-    auto shrink = [&](CollapseLevel level, bool relations = false) {
+    auto shrink = [&](CollapseLevel level, bool kept = false) {
         for (int i = (int)groups.size() - 1; i >= 0 && totalW > availW; --i) {
-            if (isRelations(i) != relations || groups[i].collapse >= level) continue;
+            if (keepsLabels(i) != kept || groups[i].collapse >= level) continue;
             const float w = ribbon_groupNaturalW(groups[i], level);
             if (w >= natW[i]) continue;
             totalW += w - natW[i];
@@ -2380,9 +2463,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             showIcon = cmd->icon; showLabel = cmd->label;
             if (ribbon_isLauncher(cmd->cmd_id)) return ribbonPrimaryCommand(*cmd);
             if (!drop) return cmd->cmd_id;
-            auto it = s_LastUsed.find(cmd->cmd_id);
-            if (it == s_LastUsed.end() || it->second.empty()) return cmd->cmd_id;
-            const char* faceId = it->second.c_str();
+            const char* faceId = ribbon_lastUsed(cmd->cmd_id);
             if (const auto* pd = ribbon_parentDefault(cmd->cmd_id)) {
                 if (std::strcmp(faceId, pd->defaultCmd) == 0) {
                     showIcon = pd->icon; showLabel = pd->defaultLabel;
@@ -2407,7 +2488,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             const char* chosen = ribbon_flyoutPopup(cmd->cmd_id, grp.subCmds);
             // A launcher's shortcut fires once; the face stays the launcher (no last-used swap).
             if (chosen) {
-                if (!ribbon_isLauncher(cmd->cmd_id)) s_LastUsed[cmd->cmd_id] = chosen;
+                if (!ribbon_isLauncher(cmd->cmd_id)) ribbon_remember(cmd->cmd_id, chosen);
                 ribbon_fire(chosen);
             }
         };
@@ -2648,7 +2729,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                     }
                     if (rowClicked && enabled) {
                         if (parentId && !ribbon_isLauncher(parentId))
-                            s_LastUsed[parentId] = cmd->cmd_id;
+                            ribbon_remember(parentId, cmd->cmd_id);
                         ribbon_fire(cmd->cmd_id);
                         ImGui::CloseCurrentPopup();
                     }

@@ -18,7 +18,8 @@ bool blocksInteraction(const std::string& method) {
         return false;
     static constexpr std::string_view metadata[] = {
         "plm_timeline", "bench_status", "bench_categories", "doc_mesh_ref_list",
-        "doc_mesh_ref_mesh", "ecad_tree", "ecad_kicad_status"
+        "doc_mesh_ref_mesh", "ecad_tree", "ecad_kicad_status",
+        "doc_face_points"  // a face's points and number: a read that follows every setup edit
     };
     for (const auto name : metadata)
         if (method == name) return false;

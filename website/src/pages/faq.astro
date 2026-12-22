@@ -3,6 +3,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import '../styles/company.css';
 
 const REPO = 'https://github.com/Chudware-Foundation/Chudware';
+const STORE = 'https://apps.microsoft.com/detail/9P8G3S42SP5W';
 ---
 <BaseLayout title="FAQ" description="Answers about Chudware's scope, the MIT license, contributing, building from source, supported platforms, engineering files, and AI provider configuration.">
   <header class="page-hero">
@@ -83,7 +84,7 @@ const REPO = 'https://github.com/Chudware-Foundation/Chudware';
         </details>
         <details class="co-faq">
           <summary>Where do I get it?</summary>
-          <div class="co-faq-answer"><p>Download the installer for Windows or Linux from the <a href="/download/">download page</a> and run it. To build it yourself instead, clone the <a href={REPO}>public source repository</a> and follow its <a href={`${REPO}#building-from-source`}>Building from source</a> section.</p></div>
+          <div class="co-faq-answer"><p>Download the installer for Windows or Linux from the <a href="/download/">download page</a> and run it. On Windows, you can also get it free from the <a href={STORE}>Microsoft Store</a>, which keeps it up to date for you. To build it yourself instead, clone the <a href={REPO}>public source repository</a> and follow its <a href={`${REPO}#building-from-source`}>Building from source</a> section.</p></div>
         </details>
       </div>
     </div>

@@ -259,6 +259,15 @@ call the legacy tools explicitly with either setting.
 
 `omp_tools.py` projects the live `services/mcp` registry and enforces existing authorization, guardrails and result envelopes. `omp_extension.ts` is a trusted per-session extension; each root or child factory binds its own agent identity and reaches the same Python registry through `omp_bridge.py` and its private authenticated control transport. Tools are discoverable, including the CAD toolbox/discovery and enablement helpers; callbacks carry trusted agent context, not identity supplied in tool arguments. Preserve structured results, images and spill references, and consult the actual registry schemas/result contracts instead of inventing tools or fields. `omp_events.py` maps runtime frames to the feed, including real settlement and errors. `omp_questions.py` handles user-question batches.
 
+### Python in the shell
+
+A conversation's PATH starts with `<app data>/agent-python/bin`, whose `python` and `pip`
+start Chudware's own interpreter (`services/agent/agent_python.py`): the worker sidecar with
+`--module python` in a release, `sys.executable` from source. Scripts import everything in
+`requirements.txt`. `pip install` writes to `agent-python/packages-<version>`, never into the
+installation, and takes wheels only. The Python eval backend finds the
+same program on the PATH. Hosted cells keep the Python of their image.
+
 ### Context budget
 
 On a direct copilot `measure_between` call, the model receives the readings,
@@ -267,7 +276,7 @@ and `b.polyline` remain in structured details for the viewer. Eval, command
 bridges and standalone MCP callers retain the complete measurement. Existing
 result limits and spill behavior apply to the model text.
 
-`tools/agent_context_audit.py <journal.jsonl> --steps --pass-tool save_part` splits a conversation's context into system prompt and tool schemas, thinking, the assistant's own output, tool-result text per tool, images and reminders, using the exact per-request `usage` OMP records. On Anthropic requests the extension's `before_provider_request` hook rewrites OMP's `context_management`: `clear_thinking` keeps only the turn in progress (OMP sends `keep: "all"`; the API counts a whole tool loop as one turn, so a running loop keeps its reasoning), and `clear_tool_uses` clears the oldest tool results once a request passes 100k input tokens, at least 25k at a time, keeping the newest 12 and never `cad_guide`, `cad_skill` or `todo`. The edits run on the provider side: the journal and the GUI keep every result. Do not rewrite earlier messages in the `context` hook to save tokens: with thinking block binding, any client-side change to an earlier message drops the thinking of every later assistant message. A repeated identical `cad_guide`/`cad_skill` call (direct, not from eval) returns a one-line pointer to the earlier copy; the next identical call returns the full text again. `list_parts`, `workspace_status`, `describe_part` and `check_sketch` answer compactly unless called with `detail=True`.
+`tools/agent_context_audit.py <journal.jsonl> --steps --pass-tool save_part` splits a conversation's context into system prompt and tool schemas, thinking, the assistant's own output, tool-result text per tool, images and reminders, using the exact per-request `usage` OMP records. Earlier messages stay as they were sent until auto-compaction (400k tokens by default on Anthropic models). The extension used to ask the API to clear old tool results past 100k tokens and old thinking at each user message. In six design sessions (40 to 76 requests each) that emptied the message cache 28 times, and writing it again at 25 times the price of a cache read cost more than the smaller prompts saved: about $26 of input against an estimated $20 without clearing. Do not rewrite earlier messages in the `context` hook to save tokens: with thinking block binding, any client-side change to an earlier message drops the thinking of every later assistant message. A repeated identical `cad_guide`/`cad_skill` call (direct, not from eval) returns a one-line pointer to the earlier copy; the next identical call returns the full text again. `list_parts`, `workspace_status`, `describe_part` and `check_sketch` answer compactly unless called with `detail=True`.
 
 The Copilot transcript mirrors OMP's own activity views from frames the runtime already
 streams, never from a Chudware board or prompt injection: IRC traffic between task

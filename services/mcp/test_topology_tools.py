@@ -1139,3 +1139,115 @@ def test_topology_dfam_worker_refuses_non_topology_results_and_unknown_presets(t
     out = WORKER_METHODS["topology_dfam"](
         {**params, "print_process": "unknown"}, lambda *_: None)
     assert out["code"] == "unknown_print_process"
+
+
+# ---------------------------------------------------------------- several simulations
+
+MULTI_CAPS = {
+    "combinations": [
+        {"method": "simp", "physics": "multiphysics", "supported": True,
+         "objectives": ["weighted_sum", "worst_case", "mass"], "limits": [],
+         "parameters": ["volume_fraction", "max_iterations"], "volume_phase": "solid"},
+        {"method": "beso", "physics": "multiphysics", "supported": False,
+         "reason": "BESO takes a volume budget only"}],
+}
+
+
+def _chamber_study(**over) -> dict:
+    study = {
+        "name": "Chamber", "mesh_target_mm": 3.0,
+        "material": {"E_mpa": 128000, "nu": 0.33, "density_g_cm3": 8.9, "k_w_mk": 320,
+                     "alpha_per_k": 1.7e-5},
+        "topology": {"physics": "multiphysics", "method": "simp", "objective": "mass",
+                     "volume_fraction": 1.0},
+        "simulations": [
+            {"name": "heat", "physics": "thermal", "limits": {"max_temperature_c": 500},
+             "thermal": {"loads": [
+                 {"faces": ["-x"], "type": "flux", "magnitude_w_m2": 4e6},
+                 {"faces": ["+x"], "type": "convection", "h_w_m2k": 4e4, "ambient_c": 60}]}},
+            {"name": "hot fire", "physics": "thermomechanical", "temperature_from": "heat",
+             "material": {"E_mpa": 95000}, "limits": {"stress_limit_mpa": 180},
+             "fixtures": [{"faces": ["bottom"]}],
+             "loads": [{"faces": ["-x"], "type": "pressure", "magnitude": 3}],
+             "thermal": {"reference_temperature_c": 20}},
+            {"name": "vibration", "physics": "modal", "limits": {"min_frequency_hz": 400},
+             "fixtures": ["bottom"]}],
+    }
+    study.update(over)
+    return study
+
+
+def test_multiphysics_study_sends_each_simulation_with_its_own_sections(h):
+    h.doc.caps["multiphysics"] = copy.deepcopy(MULTI_CAPS)
+    out = h.run(study=_chamber_study())
+    assert out["ok"] is True, out
+    assert out["physics"] == "multiphysics" and out["objective"] == "mass"
+    env = h.starts[0]["payload"]["params"]["study"]
+    assert not set(env) & set(topo.SECTION_KEYS)
+    heat, hot, vibration = env["simulations"]
+    assert heat["thermal"]["loads"][1]["faces"]["points"] == RIGHT["points"]
+    assert "material" not in heat and "fixtures" not in heat
+    assert hot["material"] == {"E_mpa": 95000.0} and hot["temperature_from"] == "heat"
+    assert hot["loads"][0] == {"faces": hot["loads"][0]["faces"], "type": "pressure",
+                               "magnitude": 3.0}
+    assert hot["thermal"]["reference_temperature_c"] == 20.0
+    assert vibration["fixtures"][0]["faces"]["points"] == BOTTOM["points"]
+    assert vibration["limits"] == {"min_frequency_hz": 400}
+    # Persisted with selectors, so it re-runs from the document as stored.
+    stored = h.doc.stored(out["study_id"])
+    assert stored["simulations"][1]["fixtures"] == [{"faces": ["bottom"]}]
+    assert h.run(study_id=out["study_id"])["ok"] is True
+
+
+@pytest.mark.parametrize("change, code, mentions", [
+    (lambda s: s.update(simulations=[]), "missing_selection", "simulations"),
+    (lambda s: s["simulations"][2].pop("fixtures"), "missing_selection", "vibration"),
+    (lambda s: s["simulations"][0].update(name="hot fire"), "invalid_input", "hot fire"),
+    (lambda s: s["simulations"][0].update(name="a@b"), "invalid_input", "'@'"),
+    (lambda s: s["simulations"][0].update(physics="multiphysics"), "invalid_input", "physics"),
+    (lambda s: s["simulations"][0]["limits"].update(stress=5), "invalid_input", "stress"),
+    (lambda s: s["simulations"][0].update(wieght=2), "invalid_input", "wieght"),
+    (lambda s: s["simulations"][1]["material"].update(density_g_cm3=8), "invalid_input",
+     "one mass"),
+    (lambda s: s["material"].pop("alpha_per_k"), "missing_material", "hot fire"),
+    (lambda s: s["material"].pop("density_g_cm3"), "missing_material", "density_g_cm3"),
+    (lambda s: [x.pop("limits") for x in s["simulations"]], "mass_needs_limit", "limit"),
+    (lambda s: s["topology"].update(method="beso"), "unsupported_combination", "volume budget"),
+    (lambda s: s["topology"].update(stress_limit_mpa=9), "unsupported_combination",
+     "stress_limit_mpa"),
+])
+def test_multiphysics_mistakes_are_named_before_any_write(h, change, code, mentions):
+    h.doc.caps["multiphysics"] = copy.deepcopy(MULTI_CAPS)
+    study = _chamber_study()
+    change(study)
+    out = h.run(study=study)
+    assert out["ok"] is False and out["code"] == code, out
+    assert mentions in out["error"]
+    assert h.starts == [] and h.doc.studies == []
+
+
+def test_multiphysics_needs_an_engine_that_has_it(h):
+    out = h.run(study=_chamber_study())
+    assert out["code"] == "unsupported_combination"
+    h.doc.caps["multiphysics"] = copy.deepcopy(MULTI_CAPS)
+    caps = h.caps()
+    assert caps["capabilities"]["multiphysics"]["combinations"]
+    assert caps["boundaries"]["multiphysics"][0] == "simulations"
+
+
+def test_job_reply_digest_keeps_every_simulation_and_limit():
+    def limit(name, value, ok):
+        return {"name": name, "limit": 180.0, "units": "MPa", "value": value, "satisfied": ok}
+    digest = topo.simulations_digest({"simulations": [
+        {"name": "heat", "physics": "thermal", "constraints": []},
+        {"name": "hot fire", "physics": "thermomechanical", "objective_final": 2.0,
+         "constraints": [limit("max_von_mises@hot fire/burn", 150.0, True),
+                         limit("max_von_mises@hot fire/start", 170.0, True)],
+         "reanalysis_constraints": [limit("max_von_mises@hot fire/start", 190.0, False)]}]})
+    assert list(digest) == ["heat", "hot fire"]
+    limits = digest["hot fire"]["limits"]
+    assert set(limits) == {"max_von_mises/burn", "max_von_mises/start"}
+    assert limits["max_von_mises/start"]["satisfied"] is True
+    assert limits["max_von_mises/start"]["reconstructed_satisfied"] is False
+    assert limits["max_von_mises/burn"]["reconstructed"] is None
+    assert topo.simulations_digest({"ok": True}) == {}

@@ -684,8 +684,8 @@ static void saBuildSteps(SimAuditShot& A) {
 
     // ---- Piping: every form; route / solve / spec / BOM through the panel's own buttons ----
     S.push_back(saCmd("piping_network", pipeTab, "sim_piping_new"));
-    S.push_back(saExpanded("piping_network_native_parameters", pipeTab, nullptr, "Edit native parameters",
-                            0, "Hide native parameters"));
+    S.push_back(saExpanded("piping_network_native_parameters", pipeTab, nullptr, "Edit advanced parameters",
+                            0, "Hide advanced parameters"));
     S.push_back(saAction("piping_route", pipeTab, "sim_piping_route",
                          [](AppState& st, ui::SimManager& sm) {
                              const double a[3] = {-400.0, 0.0, 0.0}, b[3] = {400.0, 0.0, 0.0};
@@ -700,17 +700,17 @@ static void saBuildSteps(SimAuditShot& A) {
                          [](AppState& st, ui::SimManager& sm) { return sm.piping().runSpecCheck(st); }, 60.0));
     S.push_back(saAction("piping_bom", pipeTab, "sim_piping_bom",
                          [](AppState& st, ui::SimManager& sm) { return sm.piping().runBom(st); }, 60.0));
-    S.push_back(saExpanded("piping_solve_native_parameters", pipeTab, "sim_piping_solve", "Edit native parameters",
-                            0, "Hide native parameters", "Conditions"));
+    S.push_back(saExpanded("piping_solve_native_parameters", pipeTab, "sim_piping_solve", "Edit advanced parameters",
+                            0, "Hide advanced parameters", "Conditions"));
     S.push_back(saCmd("piping_internal_cfd", pipeTab, "sim_piping_flow"));
-    S.push_back(saExpanded("piping_flow_native_parameters", pipeTab, "sim_piping_flow", "Edit native parameters",
-                            0, "Hide native parameters", "Setup"));
+    S.push_back(saExpanded("piping_flow_native_parameters", pipeTab, "sim_piping_flow", "Edit advanced parameters",
+                            0, "Hide advanced parameters", "Setup"));
     S.push_back(saCmd("piping_vessel", pipeTab, "sim_piping_vessel"));
-    S.push_back(saExpanded("piping_vessel_native_parameters", pipeTab, "sim_piping_vessel", "Edit native parameters",
-                            0, "Hide native parameters", "Setup"));
+    S.push_back(saExpanded("piping_vessel_native_parameters", pipeTab, "sim_piping_vessel", "Edit advanced parameters",
+                            0, "Hide advanced parameters", "Setup"));
     S.push_back(saCmd("piping_duct", pipeTab, "sim_piping_duct"));
-    S.push_back(saExpanded("piping_duct_native_parameters", pipeTab, "sim_piping_duct", "Edit native parameters",
-                            0, "Hide native parameters", "Segments"));
+    S.push_back(saExpanded("piping_duct_native_parameters", pipeTab, "sim_piping_duct", "Edit advanced parameters",
+                            0, "Hide advanced parameters", "Segments"));
 
     // ---- Hydraulics: build the circuit through the panel, then every side form + central view ----
     custom("hyd_circuit", VP, [hydTab](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
@@ -1548,7 +1548,7 @@ static bool siNativeEditor(const char* apply) {
 static bool siPipingEditor() {
     auto& I = g_si;
     ImVec2 point;
-    if (I.pipingEditorOpened || shotItem("Hide native parameters", false) || shotItem("Apply parameters", false)) {
+    if (I.pipingEditorOpened || shotItem("Hide advanced parameters", false) || shotItem("Apply parameters", false)) {
         I.pipingEditorOpened = true;
         return siNativeEditor("Apply parameters");
     }
@@ -1561,7 +1561,7 @@ static bool siPipingEditor() {
             return false;
         }
     }
-    if (siSeek("Edit native parameters", point)) {
+    if (siSeek("Edit advanced parameters", point)) {
         I.pipingEditorOpened = true;
         siGesture(point, point, false, "Open actual piping canonical JSON editor");
     }
@@ -1582,7 +1582,8 @@ static bool siStudy(AppState& st, const std::string& doc, const std::string& id,
     return false;
 }
 
-static bool siFacePoint(AppState& st) {
+// Finds a visible model face; `other` skips the face already held in I.face.
+static bool siFacePoint(AppState& st, bool other = false) {
     auto& I = g_si;
     ImVec2 lo, hi;
     auto& probe = I.report["face_source_probe"];
@@ -1612,12 +1613,18 @@ static bool siFacePoint(AppState& st) {
     }
     probe["stage"] = "no_face_in_clear_rect";
     probe["hit_counts"] = nlohmann::json::object();
-    for (int y = 1; y < 20; ++y) for (int x = 1; x < 20; ++x) {
+    // First look clear of the edges, which snap an ordinary click; then take any face pixel.
+    for (int pass = 0; pass < 2; ++pass) for (int y = 1; y < 20; ++y) for (int x = 1; x < 20; ++x) {
         const ImVec2 p(lo.x + (hi.x - lo.x) * x / 20.0f, lo.y + (hi.y - lo.y) * y / 20.0f);
         const auto hit = st.idPass->pickFinal((int)(p.x - x0), (int)(p.y - y0), w, h);
         auto& count = probe["hit_counts"][std::to_string(static_cast<int>(hit.kind))];
         count = count.is_number_integer() ? count.get<int>() + 1 : 1;
         if (hit.kind != render::PickKind::Face || !hit.body_id || !hit.topo_id) continue;
+        if (other && hit == I.face) continue;
+        bool inside = true;
+        for (const auto& [dx, dy] : {std::pair<int, int>{-16, 0}, {16, 0}, {0, -16}, {0, 16}})
+            inside = inside && st.idPass->pickFinal((int)(p.x - x0) + dx, (int)(p.y - y0) + dy, w, h) == hit;
+        if (!pass && !inside) continue;
         I.facePoint = p; I.face = hit;
         probe["stage"] = "face_found";
         I.report["picked_face"] = {{"body", hit.body_id}, {"topo", hit.topo_id},
@@ -1626,6 +1633,21 @@ static bool siFacePoint(AppState& st) {
     }
     return false;
 }
+
+// The setup tools card on every study kind that takes face conditions: tool, face, screenshot.
+struct SiToolShot { const char *command, *tool, *name; };
+static constexpr SiToolShot kSiToolShots[] = {
+    {"sim_new_modal", "Fixture", "tool_modal"},
+    {"sim_new_static", "Pressure", "tool_static"},
+    {"sim_new_buckling", "Force", "tool_buckling"},
+    {"sim_new_fatigue", "Roller", "tool_fatigue"},
+    {"sim_new_freqresp", "Fixture", "tool_freqresp"},
+    {"sim_new_thermal_fea", "Fixed temperature", "tool_thermal_temperature"},
+    {"sim_new_thermal_fea", "Convection", "tool_thermal_convection"},
+    {"sim_new_contact", nullptr, "tool_contact"},
+    {"sim_new_topology", nullptr, "tool_topology"},
+    {"sim_new_flow", nullptr, "tool_flow"},
+};
 
 void simInteractiveTick(AppState& st) {
     auto& I = g_si;
@@ -1728,12 +1750,150 @@ void simInteractiveTick(AppState& st) {
             {"reason", "External/internal CFD, circuit, EM, topology and motion checks prove setup/native store values, not solver execution. Real static/modal query/compound reruns, transient/steady thermal, hydraulic zero-length simulation, zero-load handoff and piping fluid-temperature solves are run."}});
         siNext(); break;
     }
+    // ---- setup tools: click the tool then faces, select then click the tool, click again to undo
     case 1:
-        st.simManager->handleCommand(st, "sim_new_static");
-        siGo(30001); break;
-    case 30001:
+        st.simManager->handleCommand(st, "sim_new_modal");
+        siGo(40000); break;
+    case 40000:
         I.study = st.simManager->activeStudyId();
         if (I.study.empty()) { siFail("new_study", st.status); return; }
+        if (!siSeek("Fixture", p) || !siFacePoint(st)) return;
+        siGesture(p, p, false, "Click the Fixture tool of a modal study");
+        siNext(); break;
+    case 40001:
+        if (!check("tool_active_after_click", st.simManager->wantsViewportFacePick(st) &&
+                   !st.simManager->pickHint(st).empty(), st.simManager->pickHint(st))) return;
+        siGesture(I.facePoint, I.facePoint, false, "Click a face with the Fixture tool active");
+        siNext(); break;
+    case 40002:
+    case 40003:
+    case 40006: {
+        // 40002: tool then face. 40003: the same face again. 40006: face selected before the tool.
+        nlohmann::json persisted;
+        if (!siStudy(st, I.doc, I.study, persisted)) return;
+        const auto fixtures = persisted.value("fixtures", nlohmann::json::array());
+        const bool present = fixtures.size() == 1 && fixtures[0].value("_pick", nlohmann::json()) ==
+            nlohmann::json({{"body", I.face.body_id}, {"topo", I.face.topo_id}});
+        const bool active = st.simManager->wantsViewportFacePick(st) && st.selection.empty();
+        if (I.step == 40002) {
+            if (!check("modal_tool_then_face_persisted", present && active, persisted)) return;
+            siGesture(I.facePoint, I.facePoint, false, "Click the same face again");
+            siNext(); break;
+        }
+        if (I.step == 40003) {
+            if (!check("modal_same_face_removed_tool_stays", fixtures.empty() && active, persisted)) return;
+            ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+            siNext(); break;
+        }
+        if (!check("modal_select_then_tool_persisted", present && active, persisted)) return;
+        if (!siSeek("Fixture", p)) return;
+        siGesture(p, p, false, "Click the active Fixture tool to release it");
+        siNext(); break;
+    }
+    case 40004:
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+        if (!check("escape_releases_tool", !st.simManager->wantsViewportFacePick(st), I.step)) return;
+        siGesture(I.facePoint, I.facePoint, false, "Select a face with no tool active");
+        siNext(); break;
+    case 40005:
+        if (!check("face_selected_without_tool", st.selection.size() == 1, st.selection.size())) return;
+        if (!siSeek("Fixture", p)) return;
+        siGesture(p, p, false, "Click the Fixture tool with a face selected");
+        siNext(); break;
+    case 40007:
+        if (!check("tool_click_releases_tool", !st.simManager->wantsViewportFacePick(st), I.step)) return;
+        st.simManager->handleCommand(st, "sim_new_static");
+        siNext(); break;
+    case 40008:
+        I.study = st.simManager->activeStudyId();
+        if (!siFacePoint(st)) return;
+        I.faceSelector = {{"body", I.face.body_id}, {"topo", I.face.topo_id}};
+        siGesture(I.facePoint, I.facePoint, false, "Select a face before the Force tool");
+        siNext(); break;
+    case 40009:
+        if (!siSeek("Force", p)) return;
+        siGesture(p, p, false, "Click the Force tool with a face selected");
+        siNext(); break;
+    case 40010:
+        if (!siFacePoint(st, true)) return;
+        siGesture(I.facePoint, I.facePoint, false, "Click a second face with the Force tool active");
+        siNext(); break;
+    case 40011:
+    case 40012:
+    case 40014:
+    case 40016: {
+        nlohmann::json persisted;
+        if (!siStudy(st, I.doc, I.study, persisted)) return;
+        const auto loads = persisted.value("loads", nlohmann::json::array());
+        const nlohmann::json second = {{"body", I.face.body_id}, {"topo", I.face.topo_id}};
+        if (I.step == 40011) {
+            if (!check("static_two_faces_one_force", loads.size() == 1 && loads[0]["type"] == "force" &&
+                       loads[0]["faces"].size() == 2 && loads[0]["faces"][0]["_pick"] == I.faceSelector &&
+                       loads[0]["faces"][1]["_pick"] == second, persisted)) return;
+            siGesture(I.facePoint, I.facePoint, false, "Click the second face again");
+        } else if (I.step == 40012) {
+            if (!check("static_second_face_removed", loads.size() == 1 && loads[0]["faces"].size() == 1 &&
+                       loads[0]["faces"][0]["_pick"] == I.faceSelector, persisted)) return;
+            if (!siSeek("Pressure", p)) return;
+            siGesture(p, p, false, "Switch to the Pressure tool");
+        } else if (I.step == 40014) {
+            if (!check("static_pressure_tool_applies", loads.size() == 2 && loads[1]["type"] == "pressure" &&
+                       loads[1]["faces"].size() == 1 && loads[1]["faces"][0]["_pick"] == second, persisted)) return;
+            if (!siSeek("Roller", p)) return;
+            siGesture(p, p, false, "Switch to the Roller tool");
+        } else {
+            const auto fixtures = persisted.value("fixtures", nlohmann::json::array());
+            if (!check("static_roller_holds_one_axis", fixtures.size() == 1 &&
+                       fixtures[0]["_pick"] == second && fixtures[0]["dofs"].size() == 1, persisted)) return;
+            I.fidelityCase = 0;
+        }
+        siNext(); break;
+    }
+    case 40013:
+    case 40015:
+        siGesture(I.facePoint, I.facePoint, false, "Click a face with the new tool");
+        siNext(); break;
+    case 40017:
+        if (I.fidelityCase == static_cast<int>(std::size(kSiToolShots))) {
+            I.fidelityCase = 0;
+            I.study = st.simManager->activeStudyId();
+            st.simManager->handleCommand(st, "sim_new_static");
+            siGo(30001); break;
+        }
+        I.study = st.simManager->activeStudyId();
+        st.simManager->handleCommand(st, kSiToolShots[I.fidelityCase].command);
+        siNext(); break;
+    case 40018: {
+        // The last edit may still be refreshing the study list, which refuses a new study.
+        if (st.simManager->activeStudyId() == I.study) { --I.step; return; }
+        const SiToolShot& shot = kSiToolShots[I.fidelityCase];
+        if (std::strcmp(shot.command, "sim_new_flow") == 0) st.simManager->handleCommand(st, "sim_flow_bc");
+        if (std::strcmp(shot.command, "sim_new_topology") == 0) st.simManager->handleCommand(st, "sim_load_force");
+        if (shot.tool) {
+            if (!siSeek(shot.tool, p) || !siFacePoint(st)) return;
+            siGesture(p, p, false, shot.name);
+        }
+        siNext(); break;
+    }
+    case 40019:
+        if (kSiToolShots[I.fidelityCase].tool) {
+            if (!check("tool_active_on_study", st.simManager->wantsViewportFacePick(st),
+                       kSiToolShots[I.fidelityCase].name)) return;
+            siGesture(I.facePoint, I.facePoint, false, "Apply the tool to a face");
+        }
+        siNext(); break;
+    case 40020:
+        I.capture = I.dir + "/" + kSiToolShots[I.fidelityCase].name + ".png";
+        ++I.fidelityCase;
+        siGo(40017); break;
+    case 30001:
+        // Creating a study is asynchronous and refused while the study list refreshes.
+        if (st.rpc.interactionBusy()) return;
+        if (st.simManager->activeStudyId() == I.study) {
+            st.simManager->handleCommand(st, "sim_new_static");
+            return;
+        }
+        I.study = st.simManager->activeStudyId();
         st.simManager->configureActive(st, 0.25f, "steel_1018");
         st.selection.clear();
         st.simManager->handleCommand(st, "sim_fixture");
@@ -1744,6 +1904,7 @@ void simInteractiveTick(AppState& st) {
             siGesture(p, p, false, "Stop armed click picking before testing face drop");
             return;
         }
+        if (st.rpc.interactionBusy()) return;   // a press on the model orbits until the edit settles
         if (!siSeek("Drop faces here", q) || !siFacePoint(st)) return;
         siGesture(I.facePoint, q, true, "Drag rendered face to fixture well");
         siNext(); break;
@@ -1773,6 +1934,7 @@ void simInteractiveTick(AppState& st) {
         siGesture(p, I.facePoint, true, "Drag force setup tool onto rendered face");
         siNext(); break;
     case 6: {
+        if (ui::setupDropPending() || st.rpc.interactionBusy()) return;
         nlohmann::json persisted;
         if (!siStudy(st, I.doc, I.study, persisted)) return;
         const auto loads = persisted.value("loads", nlohmann::json::array());
@@ -2387,7 +2549,7 @@ void simInteractiveTick(AppState& st) {
         auto geometry = cad["tree"];
         geometry.erase("studies");
         I.report["hydraulic_keyboard_cad_baseline"] = {
-            {"scope", "CAD geometry/mirror history must remain unchanged; each native hydraulic study save intentionally advances the document revision once."},
+            {"scope", "CAD geometry/features must remain unchanged; each native hydraulic study save advances the document revision and the mirror follows it."},
             {"doc_id", I.doc}, {"native_revision", cad["revision"]},
             {"mirror_revision", st.docMirror.revision()}, {"geometry", std::move(geometry)},
             {"mirror_features", st.docMirror.tree().value("features", nlohmann::json::array())}};
@@ -2466,7 +2628,7 @@ void simInteractiveTick(AppState& st) {
         const auto mirrorFeatures = st.docMirror.tree().value("features", nlohmann::json::array());
         if (!check("hydraulic_canvas_ctrl_z_preserves_cad_document_history",
                    st.docMirror.docId() == I.doc &&
-                   st.docMirror.revision() == baseline["mirror_revision"] &&
+                   st.docMirror.revision() == cad.value("revision", -1) &&
                    mirrorFeatures == baseline["mirror_features"] && geometry == baseline["geometry"],
                    {{"baseline", baseline}, {"mirror_revision_after", st.docMirror.revision()},
                     {"native_revision_after", cad.value("revision", -1)},
@@ -2522,11 +2684,12 @@ void simInteractiveTick(AppState& st) {
                               (I.source.y + I.target.y) * 0.5f);
         // Port wiring tracks a held pointer, not an ImGui drag/drop payload.
         // Consume each input frame and hold over the target before releasing.
+        // A focused window also reports the desktop cursor every frame, so resend the held
+        // position each time or a press or release lands wherever the real mouse is.
+        io.AddMousePosEvent(I.phase < 2 ? I.source.x : I.phase == 2 ? midpoint.x : I.target.x,
+                            I.phase < 2 ? I.source.y : I.phase == 2 ? midpoint.y : I.target.y);
         if (I.phase == 0) {
-            if (!at(I.source)) {
-                io.AddMousePosEvent(I.source.x, I.source.y);
-                return;
-            }
+            if (!at(I.source)) return;
             io.AddMouseButtonEvent(0, true);
             I.phase = 1;
         } else if (I.phase == 1) {
@@ -2935,9 +3098,9 @@ void simInteractiveTick(AppState& st) {
             const auto label = item.value("label", std::string());
             if (label.find(" end###run_port") != std::string::npos) { source = label; break; }
         }
-        if (source.empty()) { shotScrollTo("Drag a run end"); return; }
+        if (source.empty()) { shotScrollTo("Run ends"); return; }
         I.before = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Solve);
-        if (!siDragItems(source.c_str(), "Drop run end here", "Drag actual native pipe port across an agent setup refresh")) return;
+        if (!siDragItems(source.c_str(), "Pick run end", "Drag actual native pipe port across an agent setup refresh")) return;
         siNext(); break;
     }
     case 263:
@@ -3110,7 +3273,7 @@ void simInteractiveTick(AppState& st) {
         st.simManager->handleCommand(st, "sim_circuit_ac");
         siNext(); break;
     case 28:
-        if (!siDragItems("V(OUT)", "Copy-drop a native probe here", "Copy native RC output-voltage probe into circuit setup")) return;
+        if (!siDragItems("V(OUT)", "Probe schematic selection", "Copy native RC output-voltage probe into circuit setup")) return;
         siNext(); break;
     case 29: {
         const auto parameters = st.simManager->electronicsSetup();
@@ -3118,7 +3281,7 @@ void simInteractiveTick(AppState& st) {
         if (!check("circuit_probe_copy", std::count(probes.begin(), probes.end(), nlohmann::json("V(OUT)")) == 1,
                    parameters)) return;
         I.before = parameters;
-        if (!siDragItems("V(OUT)", "Copy-drop a native probe here", "Repeat circuit probe copy without duplicate")) return;
+        if (!siDragItems("V(OUT)", "Probe schematic selection", "Repeat circuit probe copy without duplicate")) return;
         siNext(); break;
     }
     case 30:
@@ -3340,14 +3503,17 @@ bool simInteractiveEndFrame(AppState& st, int dw, int dh, const char* screenshot
     auto& I = g_si;
     if (!I.want) return false;
     ++st.frame;
+    // The report grows with every solver result, so writing it each frame would stall the steps.
+    const bool writeReport = I.done || !I.capture.empty();
     if (!I.capture.empty()) {
         writeBackbufferPng(I.capture.c_str(), dw, dh, I.done ? screenshotPath : nullptr);
         I.report["captures"].push_back(I.capture);
         I.capture.clear();
     }
-    std::ofstream out(I.dir + "/report.json", std::ios::trunc);
-    out << I.report.dump(2) << '\n';
-    out.close();
+    if (writeReport) {
+        std::ofstream out(I.dir + "/report.json", std::ios::trunc);
+        out << I.report.dump(2) << '\n';
+    }
     swapScenarioFrame(st.win);
     done = I.done;
     if (done && I.failed) {

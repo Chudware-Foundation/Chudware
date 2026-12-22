@@ -18,6 +18,7 @@ from mcp.server.fastmcp import FastMCP
 
 from . import core_bridge as cb
 from .cam_tools import _CAM, _dumps, _err, _job
+from .model_card import read_member
 from .tool_registry import model_selectors
 
 
@@ -31,7 +32,7 @@ def _load_cam_plus(path: str) -> dict:
             names = set(zf.namelist())
             if "job.json" not in names:
                 raise ValueError(f"no job.json in .cam+ archive: {p}")
-            raw = zf.read("job.json").decode("utf-8")
+            raw = read_member(zf, "job.json").decode("utf-8")
     except zipfile.BadZipFile as e:
         raise ValueError(f"not a .cam+ ZIP archive: {p}") from e
     except FileNotFoundError as e:

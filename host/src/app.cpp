@@ -177,6 +177,7 @@ inline void wasmBootReady() {
 #include "ui/minimized_display.h"
 #include "ui/layout.h" // Wave 1C/1D: buildDefaultLayout + tabbed left pane (drawLeftPane)
 #include "ui/onboarding.h"
+#include "ui/tour.h"
 #include "ui/property_manager.h"
 #include "ui/reveng/dim_review.h" // RE-22 dimension-confirm review + deviation panels
 #include "ui/reveng/reveng_internal.h" // RE-22: S() + Stage enum for shot seeding
@@ -206,6 +207,7 @@ inline void wasmBootReady() {
 #include "ui/asm_panels.h"
 // --- end C20b ---
 #include "ui/command_search.h" // unified settings + modeling-tools search popup
+#include "ui/design_calc_panel.h" // Design Calculators window
 #include "ui/equations_dialog.h" // Equations / Global Variables editor
 #include "ui/scad_editor.h"
 #include "ui/profiler_window.h" // in-app sampling-profiler window (text report + flamegraph)
@@ -1266,8 +1268,9 @@ bool ecadAiDesign(AppState &st, const std::string &request) {
   return true;
 }
 
-// One-click "AI Board": NL request -> AI designs a schematic -> a board is
-// created, populated from the schematic's netlist (real footprints + pads +
+// Scripted "AI Board" flow (CHUDWARE_ECAD_KIND=aiboard): NL request -> AI
+// designs a schematic -> a board is created, populated from the schematic's
+// netlist (real footprints + pads +
 // bound nets), given an auto-sized rectangular outline, and autorouted. The
 // finished board is loaded into the ECAD editor. Each step is a blocking worker
 // RPC mirroring ecadAiDesign's shape; every ops-response is adopted into the
@@ -2177,11 +2180,8 @@ static bool cmdMakeDrawing(AppState &st, const std::string &cmd) {
   return false;
 }
 
-// Appearance tab: Display group (cheap — the viewport applies st.displayStyle
-// each frame).
-static constexpr const char *kDisplayCommands[] = {
-    "display_shaded", "display_shaded_edges", "display_hlr", "display_hlv", "display_wireframe"};
-
+// Display styles, from command search (cheap — the viewport applies
+// st.displayStyle each frame).
 static bool cmdDisplayStyle(AppState &st, const std::string &cmd) {
   int ds = -1;
   if (cmd == "display_shaded")
@@ -3719,10 +3719,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   // applyTheme() again.
   {
     const char *envTheme = std::getenv("CHUDWARE_THEME");
-    ui::Theme initTheme = ui::Theme::Light;
-    if (envTheme && std::strcmp(envTheme, "dark") == 0)
-      initTheme = ui::Theme::Dark;
-    ui::applyTheme(initTheme, scale);
+    ui::applyTheme(envTheme ? ui::themeFromId(envTheme) : ui::Theme::Light,
+                   scale);
   }
   ui::Fonts fonts = ui::loadFonts(assets, scale);
   startup_trace::mark("fonts loaded");
@@ -3797,9 +3795,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                      ui::palette.viewportBottom[1],
                      ui::palette.viewportBottom[2]};
     renderer.setBackground3(top3, mid3, bot3);
-    renderer.setEdgeStyle(ui::palette.viewportEdge[0],
-                          ui::palette.viewportEdge[1],
-                          ui::palette.viewportEdge[2], 1.6f * ui::uiScale);
+    renderer.setEdgeStyle(ui::palette.modelEdge, ui::palette.viewportEdge,
+                          1.6f * ui::uiScale);
     renderer.setDefaultPartColor(ui::palette.partDefault[0],
                                  ui::palette.partDefault[1],
                                  ui::palette.partDefault[2]);
@@ -3846,6 +3843,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       std::strcmp(std::getenv("CHUDWARE_COPILOT_VIEW"), "help") == 0)
     st.focusHelpTab = true;
   st.scale = scale;
+  // The scale before the user's own zoom (Settings::uiScale) is applied.
+  float displayScale = scale;
   // "Open with" / file association (task 05): a document handed in on the
   // command line is queued on the same deferred open pump the menu / OS
   // file-drop use. The pump holds an open request pending until the worker is
@@ -3961,7 +3960,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // Multi-document: handlers resolve the PropertyManager / SketchMode /
     // EvaluateDialogs of the ACTIVE document through the AppState& they are
     // handed (st.* are re-seated on every tab switch), so no per-call shadowing
-    // locals are needed here anymore. Evaluate > Profiler is global and
+    // locals are needed here anymore. The profiler is global and
     // document-independent.
     if (std::strcmp(cmd_id, "prof_toggle") == 0) {
       st.showProfilerWindow = true;
@@ -3988,6 +3987,12 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 
   loadSettings(st.settings);
   startup_trace::mark("settings loaded");
+  // After loadSettings: this drops saved ribbon choices whose command has left its menu.
+  ui::setRibbonPrefs({&st.settings.ribbonVariants, &st.settings.ribbonHiddenTabs,
+                      [&st] {
+                        // As with view preferences, captures never save.
+                        if (!st.shot) saveSettings(st.settings);
+                      }});
   st.orthographic =
       st.settings
           .orthographic; // live projection mode mirrors the persisted setting
@@ -4002,10 +4007,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   // the first frame (idempotent; re-pushed every frame in the loop below so
   // runtime mutations self-heal).
   ui::setGlassConfig(st.settings.glassCfg);
-  // User accent pair: writes the palette + accent-derived ImGuiCol slots and
-  // retints the baked ribbon atlas. Ordered after loadIcons (line ~1939) so the
-  // atlas is decoded and the first retint actually lands.
-  ui::setAccentColors(st.settings.accentPrimary, st.settings.accentSecondary);
   // editor buffer for the system-prompt override (Settings > Agent)
   std::strncpy(st.spBuf.data(), st.settings.systemPrompt.c_str(),
                st.spBuf.size() - 1);
@@ -4024,8 +4025,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     const char *envTheme = std::getenv("CHUDWARE_THEME");
     if (!envTheme) {
       // No env override — use the saved setting.
-      ui::Theme t =
-          (st.settings.theme == "light") ? ui::Theme::Light : ui::Theme::Dark;
+      ui::Theme t = ui::themeFromId(st.settings.theme);
       if (t != ui::activeTheme)
         ui::applyTheme(t, scale);
     }
@@ -4237,8 +4237,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       if (st.propertyManager && st.propertyManager->active() &&
           st.propertyManager->activeWellWantsBody())
         resolveKind = "body";
+      const bool simPick = st.simManager && st.simManager->wantsViewportFacePick(st);
       std::string sel = st.docMirror.resolvePick(
-          st.worker, item.hit.body_id, resolveKind, item.hit.topo_id, err);
+          st.worker, item.hit.body_id, resolveKind, item.hit.topo_id, err, simPick);
       if (!sel.empty()) {
         item.selector = sel;
         item.pending_resolve = false;
@@ -4294,7 +4295,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             // The click resolved to an edge/vertex while a fixture/load well is
             // armed — tell the user instead of silently dropping it.
             st.toast(ui::ToastLevel::Info,
-                     "Fixtures and loads take faces — click a model face");
+                     item.hit.kind == render::PickKind::Edge
+                         ? "That is an edge. Click inside a face."
+                         : "That is a corner. Click inside a face.");
+            simPickConsumed = true; // the tool took the click: leave no stray selection
           }
         }
       } else {
@@ -5627,13 +5631,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 
   auto desiredThemeForFrame = [&st]() {
     static const char *envTheme = std::getenv("CHUDWARE_THEME");
-    if (envTheme) {
-      if (std::strcmp(envTheme, "light") == 0)
-        return ui::Theme::Light;
-      if (std::strcmp(envTheme, "dark") == 0)
-        return ui::Theme::Dark;
-    }
-    return (st.settings.theme == "light") ? ui::Theme::Light : ui::Theme::Dark;
+    return ui::themeFromId(envTheme ? envTheme : st.settings.theme);
   };
   auto styleColorMatchesRole = [](const ImVec4 &c, const float *role) {
     return std::fabs(c.x - role[0]) < 0.006f &&
@@ -7880,6 +7878,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "parts_catalog") == 0 ||
          std::strcmp(shotMode, "simaudit") == 0 ||
          std::strcmp(shotMode, "pipedraw") == 0 ||
+         std::strcmp(shotMode, "simclick") == 0 ||
          std::strcmp(shotMode, "hydraulics3d") == 0 ||
          std::strcmp(shotMode, "chat_inline") == 0 ||
          std::strcmp(shotMode, "text_contrast") == 0 ||
@@ -7887,9 +7886,14 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "copilot_ui") == 0 ||
          std::strcmp(shotMode, "copilot_showcase") == 0 ||
          std::strcmp(shotMode, "settings_routes") == 0 ||
+         std::strcmp(shotMode, "selection_actions") == 0 ||
+         std::strcmp(shotMode, "ribbon_choices") == 0 ||
+         std::strcmp(shotMode, "left_column") == 0 ||
+         std::strcmp(shotMode, "design_calc") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
          std::strcmp(shotMode, "sketchstall") == 0 ||
+         std::strcmp(shotMode, "featuredrag") == 0 ||
          std::strcmp(shotMode, "frameperf") == 0);
     if (!pointerShot) {
       core::framestats::Scope timing("scenario");
@@ -7907,27 +7911,33 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // and Settings modal — deliberately ANY run, not just the viewed one.
     bool busy = st.anyRunActive();
 
+    // Dragging the window to a monitor with another DPI, changing the display scale or choosing a
+    // UI scale in Settings re-bakes the fonts and metrics together. Only safe here, between
+    // frames: every ImFont is replaced.
 #ifndef __EMSCRIPTEN__
-    // Dragging the window to a monitor with another DPI (or changing the display scale) re-bakes
-    // the fonts and metrics, so the ribbon and panels keep their physical size. Only safe here,
-    // between frames: every ImFont is replaced.
     if (!shot && !std::getenv("CHUDWARE_SCALE")) {
       float nx = 1.0f, ny = 1.0f;
       glfwGetWindowContentScale(win, &nx, &ny);
       const float now = std::max(nx, ny);
-      if (now >= 0.5f && now <= 4.0f && std::fabs(now - scale) > 0.01f) {
-        scale = now;
-        st.scale = scale;
-        hitLayout.resizeBorder = (int)(6 * scale);
-        ui::applyTheme(ui::activeTheme, scale);
-        ImGui_ImplOpenGL3_DestroyFontsTexture();
-        io.Fonts->Clear();
-        fonts = ui::loadFonts(assets, scale);
-        st.fonts = fonts;
-        ImGui_ImplOpenGL3_CreateFontsTexture();
-      }
+      if (now >= 0.5f && now <= 4.0f)
+        displayScale = now;
     }
 #endif
+    const float wantedScale =
+        std::clamp(displayScale * st.settings.uiScale, 0.5f, 4.0f);
+    if (std::fabs(wantedScale - scale) > 0.01f) {
+      scale = wantedScale;
+      st.scale = scale;
+#ifndef __EMSCRIPTEN__
+      hitLayout.resizeBorder = (int)(6 * scale);
+#endif
+      ui::applyTheme(ui::activeTheme, scale);
+      ImGui_ImplOpenGL3_DestroyFontsTexture();
+      io.Fonts->Clear();
+      fonts = ui::loadFonts(assets, scale);
+      st.fonts = fonts;
+      ImGui_ImplOpenGL3_CreateFontsTexture();
+    }
 
     core::framestats::Scope newFrameTiming("imgui_new_frame");
     ImGui_ImplOpenGL3_NewFrame();
@@ -7966,6 +7976,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::Scope timing("imgui_new_frame");
       ImGui::NewFrame();
     }
+    ui::holdStartupTourKeyboard();
 #ifndef __EMSCRIPTEN__
     if (io.WantSaveIniSettings) {
       io.WantSaveIniSettings = false;
@@ -8037,12 +8048,16 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           !hydraulicsOwnsUndo &&
           !(st.propertyManager && st.propertyManager->active()) &&
           activeCad && (io.KeyCtrl || io.KeySuper)) {
-        if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        // An open CAM job owns undo in its workspace, not the part it machines.
+        const bool camJob = ui::camOwnsUndo(st);
+        const bool z = ImGui::IsKeyPressed(ImGuiKey_Z, false);
+        const bool redo = (z && io.KeyShift) || ImGui::IsKeyPressed(ImGuiKey_Y, false);
+        if (camJob && (z || redo)) {
+          ui::camUndoRedo(st, redo);
+        } else if (redo) {
           st.docRedoAsync();
-        } else if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        } else if (z) {
           st.docUndoAsync();
-        } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
-          st.docRedoAsync();
         }
       }
       // While the in-app browser overlay owns the screen it is the "text
@@ -8064,14 +8079,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           ImGui::IsKeyPressed(ImGuiKey_P, false))
         st.showCommandSearch = true;
 
-      // [workspace-tabs seam] Ctrl+1..Ctrl+8 switch the title-bar workspace
-      // (matches tab order). The shortcut bar advertises these. Guards: text
+      // [workspace-tabs seam] Ctrl+1..Ctrl+9 switch the title-bar workspace
+      // (matches tab order) where no 3D view is showing; over a 3D view they
+      // belong to the standard views (viewport_panel.cpp). Guards: text
       // input owns digits while typing. Deliberately NOT gated on ecadFocused:
       // the ECAD window is focused for the whole Electronics stay, and its
       // accelerator space has no Ctrl+digit bindings — gating here made the
       // workspace keys dead exactly where users need an exit.
       if (!textFocus && (io.KeyCtrl || io.KeySuper) && !io.KeyShift &&
-          !io.KeyAlt) {
+          !io.KeyAlt && !ui::modelViewShown(st)) {
         using WS = AppState::Workspace;
         static constexpr struct {
           ImGuiKey key;
@@ -8083,7 +8099,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             {ImGuiKey_7, WS::PartsLibrary}, {ImGuiKey_8, WS::AI},
             {ImGuiKey_9, WS::ReverseEng},
         };
-        // Ctrl+digit stays live while the Web overlay is up so it doubles as an
+        // The keys stay live while the Web overlay is up so they double as an
         // exit (switch workspace AND drop the browser), mirroring a
         // workspace-tab click.
         for (const auto &k : kWsKeys)
@@ -8254,9 +8270,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                        ui::palette.viewportBottom[1],
                        ui::palette.viewportBottom[2]};
       renderer.setBackground3(top3, mid3, bot3);
-      renderer.setEdgeStyle(ui::palette.viewportEdge[0],
-                            ui::palette.viewportEdge[1],
-                            ui::palette.viewportEdge[2], 1.6f * ui::uiScale);
+      renderer.setEdgeStyle(ui::palette.modelEdge, ui::palette.viewportEdge,
+                          1.6f * ui::uiScale);
       renderer.setDefaultPartColor(ui::palette.partDefault[0],
                                    ui::palette.partDefault[1],
                                    ui::palette.partDefault[2]);
@@ -8543,9 +8558,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       s_wasInSketch = nowInSketch;
       s_wasInSketch3d = nowInSketch3d;
     }
-    // C40: accent-highlight the armed sketch tool's ribbon button. When the
-    // profiler is running (and no sketch tool is armed) highlight the Profiler
-    // button instead, so its ON state is visible at a glance.
+    // C40: accent-highlight the armed sketch tool's ribbon button.
     const char *activeCmd = st.sketchMode->activeToolCmd();
     // Armed-but-awaiting-pick: "New Sketch" was clicked and we're waiting on a
     // plane/face pick (no sketch tool active yet, so activeToolCmd() above
@@ -8553,11 +8566,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // visible, matching every other armed-tool convention.
     if ((!activeCmd || !*activeCmd) && st.sketchPlanePickActive)
       activeCmd = "sketch_new";
-    if (st.profilerRunning && (!activeCmd || !*activeCmd))
-      activeCmd = "prof_toggle";
-    if (st.ribbonTab == AppState::RT_Appearance && st.displayStyle >= 0 &&
-        st.displayStyle < static_cast<int>(std::size(kDisplayCommands)))
-      activeCmd = kDisplayCommands[st.displayStyle];
     ui::setRibbonActiveCmd(activeCmd);
     // Sketch tab swaps Exit Sketch <-> New Sketch depending on whether a sketch
     // is being edited.
@@ -8580,6 +8588,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     float ribbonH =
         ui::drawRibbon(st.ribbonTab, st.showRibbon, st.showSimulationTools,
                        st.showPcbTools, barH, drawingRibbon);
+    if (ribbonH > 0.0f)
+      ui::tourAnchor("ribbon", ImVec2(vp->Pos.x, vp->Pos.y + barH),
+                     ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + barH + ribbonH));
 
     // Electronics: surface the PCB DRC/unrouted summary in the ribbon band's
     // trailing dead space (the board canvas gave up its bottom results strip to
@@ -9154,10 +9165,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       st.ecadAiGo = false;
       ecadAiDesign(st, st.ecadAiRequest);
     } // Wave P
-    if (st.ecadAiBoardGo) {
-      st.ecadAiBoardGo = false;
-      ecadAiBoard(st, st.ecadAiRequest);
-    } // Wave U
     if (st.ecadSimGo) {
       st.ecadSimGo = false;
       const std::string source = std::move(st.ecadSimRequestedDocId);
@@ -9584,6 +9591,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // node (double-click) or View > Equations. Lists doc.equations.globals;
     // add/edit -> eq_set, delete -> eq_delete, then reloads the mesh.
     ui::drawEquationsDialog(st);
+    ui::drawDesignCalcPanel(st);
     ui::drawScadEditor(st);
 
     // Configurations now lives inside the left manager's ConfigurationManager
@@ -9663,6 +9671,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::Scope timing("toasts");
       ui::drawToasts(st);
     }
+    // The guided tour covers everything drawn above, so it goes last.
+    ui::drawStartupTour(st);
 #ifdef CHUDWARE_ENABLE_CEF
     ui::CefWebView::finishFrame();
 #elif defined(CHUDWARE_ENABLE_WEBVIEW2)

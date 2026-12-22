@@ -37,6 +37,7 @@
 
 #include "sim/fea_prepare.h"
 #include "sim/topopt_model.h"
+#include "sim/topopt_multiphysics.h" // make_topology_physics
 #include "sim/topopt_surface.h"
 
 #include <Eigen/Dense>
@@ -50,10 +51,6 @@
 namespace chudware {
 namespace sim {
 namespace topology {
-
-// Factory dispatch for every implemented physics (structural, thermal,
-// modal/buckling, flow/cht, thermomechanical). ModelError from the factory.
-std::unique_ptr<Physics> make_topology_physics(std::shared_ptr<const Problem>);
 
 inline constexpr const char *kNodalPolicy =
     "volume_weighted_nodal_average; fixed-solid element nodes raised to >= "
@@ -120,12 +117,16 @@ struct ReanalysisResult {
 };
 
 // Throws EvaluationCancelled when *cancel is raised; every other failure is
-// returned as a named status.
+// returned as a named status. `design_physics` (the evaluator that optimized
+// the design) keeps a multiphysics objective on the same normalization. A
+// multiphysics study is reanalysed on conforming_two_phase when any of its
+// simulations has flow, else on clipped_solid.
 ReanalysisResult reanalyze_reconstruction(const Problem &design,
                                           const Reconstruction &,
                                           const nlohmann::json &topology,
                                           const BoundaryResolver &resolver,
-                                          const std::atomic<bool> *cancel);
+                                          const std::atomic<bool> *cancel,
+                                          const Physics *design_physics = nullptr);
 
 } // namespace topology
 } // namespace sim

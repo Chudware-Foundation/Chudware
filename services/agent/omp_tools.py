@@ -1807,6 +1807,16 @@ def _accepts(fn: Callable[..., Any], name: str) -> bool:
     )
 
 
+def _keeps_own_board(fn: Callable[..., Any], doc_id: Any) -> bool:
+    """Whether *fn* works on a schematic or board and *doc_id* is a 3D part's.
+
+    These tools remember their own open document, which an omitted doc_id means."""
+    name = getattr(fn, "__name__", "")
+    return (name.startswith("ecad_") or name == "board_from_schematic") and not str(
+        doc_id
+    ).startswith("ecadcpp")
+
+
 def _document_args(
     fn: Callable[..., Any] | None, args: dict[str, Any], context: Any,
     *, agent_id: str | None = None,
@@ -1836,7 +1846,7 @@ def _document_args(
             from services.mcp.cad_common import current_doc_id
 
             value = current_doc_id() or value
-        if name == "doc_id" and replaced:
+        if name == "doc_id" and (replaced or _keeps_own_board(fn, value)):
             continue
         if (
             value is not None and name not in out and name not in selectors
@@ -2329,6 +2339,13 @@ def _dispatch_host_tool(
         if binding.name == "cad_skill":
             result = _mount_skill_tools(binding, supplied, result)
         safe_result = _json_safe(result)
+        notices = _ctx(binding.context, "job_notices", None)
+        if notices is not None and not parent_agent_id:  # a sub-agent waits for its own jobs
+            reply = safe_result
+            if isinstance(reply, str):
+                parsed = _json_text_value(reply)
+                reply = parsed[0] if parsed is not None else None
+            notices.observe(binding.name, call_args, reply)
         records = _ctx(binding.context, "tool_calls", _ctx(binding.context, "calls", None))
         if records is None:
             records = binding.metadata.get("tool_calls")

@@ -2,6 +2,7 @@
 
 #include "geom/curves.h"
 #include "geom/features.h"  // sweep_profile
+#include "geom/optimal_box.h"
 #include "util/thread_pool.h"
 
 #include <algorithm>
@@ -18,7 +19,6 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
-#include <BRepBndLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -317,8 +317,7 @@ std::pair<double, double> body_axial_extent(const TopoDS_Shape& body,
     gp_Trsf to_axis;
     to_axis.SetTransformation(gp_Ax3(axis_loc, axis_dir));
     const TopoDS_Shape local = BRepBuilderAPI_Transform(body, to_axis, false).Shape();
-    Bnd_Box bb;
-    BRepBndLib::AddOptimal(local, bb, Standard_False, Standard_False);
+    const Bnd_Box bb = ::geom::optimal_box(local, false);
     if (bb.IsVoid()) return {0.0, 0.0};
     double xm, ym, zm, xM, yM, zM;
     bb.Get(xm, ym, zm, xM, yM, zM);

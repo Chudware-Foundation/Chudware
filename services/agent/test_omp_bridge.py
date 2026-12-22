@@ -222,6 +222,28 @@ def test_bounds_admission_and_no_arbitrary_controls(tmp_path):
     assert exc.value.code == "busy"
 
 
+def test_a_failed_extension_request_says_which_one_and_why(tmp_path):
+    bridge = ExtensionBridge(tmp_path, lambda *_: None)
+    errors: list[BridgeError] = []
+
+    def call() -> None:
+        try:
+            bridge.call("memory_status", {}, timeout=5)
+        except BridgeError as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=call)
+    worker.start()
+    deadline = time.monotonic() + 5
+    while not (command := bridge._handle("poll", {})["command"]):
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
+    bridge._handle("result", {"id": command["id"], "error": "busy"})
+    worker.join(5)
+    assert errors[0].code == "busy"
+    assert "memory_status" in str(errors[0]) and "busy" in str(errors[0])
+
+
 def test_child_keyless_policy_updates_immediately(tmp_path):
     bridge = ExtensionBridge(tmp_path, lambda *_: None)
     assert bridge._handle("model_policy", {"provider": "local"}) == {"allowed": False}

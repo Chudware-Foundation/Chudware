@@ -136,6 +136,13 @@ the package's signed block map. That saves a ~6 s re-hash of the payload in both
 and hostd at every Store launch. A `Full` check, and any copy outside the package, still
 hashes every file.
 
+The runtime's Python bytecode is one file, `sidecars\python\code.bin`, that
+`packaging/launcher/chudware_code.py` imports from (Linux releases use it too). Windows checks
+every file of the package when it is first opened, so a worker that opened more than a
+thousand `.pyc` files could take tens of seconds to start after an install. Add no step that
+puts loose `.pyc` files back. Fewer files also make the package quicker to build, install and
+update.
+
 ### One-time setup
 
 1. Use [free Store enrollment](https://storedeveloper.microsoft.com/) and complete
@@ -163,6 +170,9 @@ image and GitHub publication. It builds with LTO on the same machine as a normal
 release, then `store-check.yml` installs a signed copy on a clean hosted machine, starts
 it, uninstalls it and runs the Windows App Certification Kit. The `store-check-report`
 artifact holds the results; run the workflow by hand to check an earlier run's package.
+To check that installed copies update, run it by hand with `update-from` set to the release run
+of the version that is live in the Store: it installs that package, starts it, updates it in
+place and checks that the new version starts and keeps the user's data (`store-update-report`).
 The suffix numbers attempts before submission.
 Use a new patch version after uploading a package to Partner Center.
 

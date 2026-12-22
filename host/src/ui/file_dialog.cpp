@@ -932,3 +932,27 @@ void revealInFileManager(const std::string& path) {
 }  // namespace ui
 
 #endif  // platform
+
+#include <filesystem>
+#include <string>
+
+namespace ui {
+
+bool localDocumentFile(const std::string& path) {
+    const auto slash = [&](size_t i) { return path[i] == '/' || path[i] == '\\'; };
+    if (path.size() < 2 || path.find('\0') != std::string::npos || (slash(0) && slash(1)) ||
+        path.find(':', 2) != std::string::npos)
+        return false;
+    const auto file = std::filesystem::u8path(path);
+    std::string type = file.extension().u8string();
+    for (char& ch : type)
+        if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+    for (const char* known : {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff",
+                              ".dwg", ".dxf"}) {  // the drawings a reference library may hold
+        std::error_code ec;
+        if (type == known) return file.is_absolute() && std::filesystem::is_regular_file(file, ec);
+    }
+    return false;
+}
+
+}  // namespace ui

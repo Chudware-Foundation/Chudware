@@ -81,10 +81,11 @@ try {
 
     Write-Host "=== windows-occt ==="
     Invoke-Native $cmake --preset windows-occt
-    Invoke-Native $cmake --build --preset windows-occt --parallel
+    # What the app runs, without the test programs: scripts\test_lite.py builds the tests it needs.
+    Invoke-Native $cmake --build --preset windows-occt --parallel --target chudware_release_programs
     Write-Host "=== host GUI ==="
-    Invoke-Native $cmake -S host -B host\build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_LTO=ON -DCHUDWARE_ENABLE_CEF=OFF
-    Invoke-Native $cmake --build host\build-win --parallel
+    Invoke-Native $cmake -S host -B host\build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_LTO=OFF -DCHUDWARE_ENABLE_CEF=OFF
+    Invoke-Native $cmake --build host\build-win --parallel --target Chudware
 
     Write-Host "=== stage ==="
     Invoke-Native (Join-Path $PSHOME "powershell.exe") -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\stage_windows.ps1")

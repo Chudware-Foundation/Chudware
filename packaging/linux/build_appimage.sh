@@ -246,6 +246,10 @@ audit_production_payload() {
         -o -name '.svn' -o -name '*.dSYM' \) \) -print -quit)"
     [ -z "$bad" ] || { echo "error: forbidden source/debug/repository artifact survived staging: $bad" >&2; exit 1; }
     [ -d "$runtime/app/services" ] || { echo "error: the bundled runtime has no services modules" >&2; exit 1; }
+    # The app reads these itself, at this place (host/src/core/runtime_data.h).
+    for bad in services/sim/materials.json services/sim/topology_print_processes.json; do
+        [ -s "$runtime/app/$bad" ] || { echo "error: the bundled runtime has no $bad" >&2; exit 1; }
+    done
     bad="$(find "$runtime" \( -type l -o -name '*.pdb' -o -name '*.dSYM' -o -name '.git' \
         -o \( -path "$runtime/app/*" \( -name '*.py' -o -name '__pycache__' \) \) \) -print -quit)"
     [ -z "$bad" ] || { echo "error: forbidden link, source or debug artifact in the bundled runtime: $bad" >&2; exit 1; }
@@ -422,6 +426,12 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         if [ -f "$LIBDIR/lib3mf.so" ]; then
             cp "$LIBDIR/lib3mf.so" "$APPDIR/usr/lib/lib3mf.so"
         fi
+        # The polymesh_cli tool's mesher, beside the libraries it loads.
+        [ -x "$LIBDIR/polymesh" ] || {
+            echo "error: selected engine has no polymesh beside it: $LIBDIR/polymesh" >&2
+            exit 1
+        }
+        cp "$LIBDIR/polymesh" "$APPDIR/usr/lib/polymesh"
         # So does the openNURBS .3dm plugin the engine loads from beside itself.
         if [ -f "$LIBDIR/libchudware_3dm.so" ]; then
             cp "$LIBDIR/libchudware_3dm.so" "$APPDIR/usr/lib/libchudware_3dm.so"
@@ -486,7 +496,7 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         SEEDS=("$LIBCHUDWARE" "$SHAPE_WORKER")
         for s in "$APPDIR/usr/lib/libnglib.so" "$APPDIR/usr/lib/libngcore.so" \
                  "$APPDIR/usr/lib/lib3mf.so" "$APPDIR/usr/lib/libchudware_3dm.so" \
-                 "$APPDIR/usr/lib/libocl.so" \
+                 "$APPDIR/usr/lib/libocl.so" "$APPDIR/usr/lib/polymesh" \
                  "$APPDIR/usr/bin/chudware-hostd"; do
             [ -e "$s" ] && SEEDS+=("$s")
         done
@@ -525,6 +535,7 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         # build machine's paths.
         patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/chudware-hostd"
         patchelf --force-rpath --set-rpath '$ORIGIN' "$APPDIR/usr/lib/libchudware.so"
+        patchelf --force-rpath --set-rpath '$ORIGIN' "$APPDIR/usr/lib/polymesh"
 
         # The build host's C++ runtime, in a directory of its own named after its version
         # (libstdc++.so.6.0.N). AppRun uses it only where the host's is not newer: the engine
