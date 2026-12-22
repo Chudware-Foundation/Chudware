@@ -219,6 +219,7 @@ json fea_run_adaptive(const json& study) {
             const std::vector<double> vm = result.value("von_mises", std::vector<double>());
             if (!vm.empty() && vm.size() == mesh.points.size() / 3) {
                 const json summary = result.value("summary", json::object());
+                std::string why;
                 const std::string overlay = static_overlay(
                     step_path, mesh.points, mesh.tets, mesh.nodes_per_elem, vm,
                     result.value("disp_magnitude", std::vector<double>()),
@@ -226,8 +227,10 @@ json fea_run_adaptive(const json& study) {
                     result.value("principal1", std::vector<double>()),
                     result.value("principal3", std::vector<double>()),
                     result.value("max_shear", std::vector<double>()),
-                    study.value("material", json::object()).value("yield_mpa", 250.0), summary);
+                    study.value("material", json::object()).value("yield_mpa", 250.0), summary,
+                    why);
                 if (!overlay.empty()) result["overlay_aicm"] = overlay;
+                else notes.push_back(overlay_note(why));
             }
         }
         return result;
