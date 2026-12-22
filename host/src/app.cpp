@@ -177,6 +177,7 @@ inline void wasmBootReady() {
 #include "ui/minimized_display.h"
 #include "ui/layout.h" // Wave 1C/1D: buildDefaultLayout + tabbed left pane (drawLeftPane)
 #include "ui/onboarding.h"
+#include "ui/tour.h"
 #include "ui/property_manager.h"
 #include "ui/reveng/dim_review.h" // RE-22 dimension-confirm review + deviation panels
 #include "ui/reveng/reveng_internal.h" // RE-22: S() + Stage enum for shot seeding
@@ -8541,6 +8542,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     float ribbonH =
         ui::drawRibbon(st.ribbonTab, st.showRibbon, st.showSimulationTools,
                        st.showPcbTools, barH, drawingRibbon);
+    if (ribbonH > 0.0f)
+      ui::tourAnchor("ribbon", ImVec2(vp->Pos.x, vp->Pos.y + barH),
+                     ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + barH + ribbonH));
 
     // Electronics: surface the PCB DRC/unrouted summary in the ribbon band's
     // trailing dead space (the board canvas gave up its bottom results strip to
@@ -9622,6 +9626,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::Scope timing("toasts");
       ui::drawToasts(st);
     }
+    // The guided tour covers everything drawn above, so it goes last.
+    ui::drawStartupTour(st);
 #ifdef CHUDWARE_ENABLE_CEF
     ui::CefWebView::finishFrame();
 #elif defined(CHUDWARE_ENABLE_WEBVIEW2)

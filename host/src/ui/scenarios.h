@@ -295,6 +295,13 @@ private:
     std::string apSavePath, apCapture;
     bool apDirReady = false;
 
+    // ---------- guided tour scenario (CHUDWARE_SHOT=startup_tour) ----------
+    // Opens every tour step in turn and captures each to scratch/startup_tour_shots.
+    void runStartupTour(AppState& st);
+    bool stInit = false, stWant = false, stDone = false;
+    int stStep = 0, stSettle = 0;
+    std::string stSavePath, stCapture;
+
     // ---------- first-run onboarding scenario (CHUDWARE_SHOT=onboarding) ----------
     // Forces each wizard step open explicitly, independent of ambient completed_version, and
     // captures all three. Optional CHUDWARE_ONBOARDING_VERIFY_MERGE=1 persists completion through

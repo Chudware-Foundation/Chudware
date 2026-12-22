@@ -1,5 +1,12 @@
 # Desktop controls
 
+## Take the guided tour
+
+The first time Chudware opens, a short tour follows the setup page. It highlights one
+part of the window at a time and visits every workspace. Use **Next** and **Back**, or
+the Right and Left arrow keys. **Skip tour** or Esc closes it at any step. To see it
+again, choose **File → Guided tour**.
+
 ## Keep your place while modeling
 
 Completing a sketch entity keeps the current view. Use **Zoom to Fit** or press

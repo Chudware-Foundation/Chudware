@@ -1841,6 +1841,9 @@ void ScenarioRunner::tick(AppState& st) {
     // ---------- first-run onboarding scenario (CHUDWARE_SHOT=onboarding) ----------
     runOnboarding(st);
 
+    // ---------- guided tour scenario (CHUDWARE_SHOT=startup_tour) ----------
+    runStartupTour(st);
+
     // ---------- Icon pipeline (CHUDWARE_SHOT=iconpipe) ----------
     runIconPipe(st);
 
@@ -2072,6 +2075,19 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
         }
         swapScenarioFrame(st.win);
         return apDone ? FrameAction::Break : FrameAction::Continue;
+    }
+
+    // guided tour scenario: one capture per step to scratch/startup_tour_shots.
+    if (stWant) {
+        ++st.frame;
+        if (!stCapture.empty()) {
+            writeBackbufferPng(stCapture.c_str(), dw, dh, nullptr);
+            std::printf("startup_tour screenshot -> %s (%dx%d)\n", stCapture.c_str(), dw, dh);
+            std::fflush(stdout);
+            stCapture.clear();
+        }
+        swapScenarioFrame(st.win);
+        return stDone ? FrameAction::Break : FrameAction::Continue;
     }
 
     // onboarding scenario: the single setup page is captured to scratch/onboarding_shots and

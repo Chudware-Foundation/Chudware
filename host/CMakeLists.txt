@@ -197,6 +197,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/settings_modal.cpp
   src/ui/tool_panel_catalog.cpp
   src/ui/onboarding.cpp       # first-run provider/test/workspace wizard
+  src/ui/tour.cpp             # first-run guided spotlight tour
   src/ui/provider_logos.cpp             # provider brand color + badge (Settings -> Providers)
   src/ui/provider_usage.cpp             # shared subscription usage poll (Settings + composer rings)
   src/ui/omp_descriptors.cpp           # OMP worker payload parsing (GL-free; unit-tested)
