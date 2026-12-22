@@ -122,7 +122,7 @@ public:
                       study["job_id"].is_string()
                   ? study["job_id"].get<std::string>()
                   : std::string()),
-          token_(sim_job_register(id_)) {}
+          token_(sim_job_register(id_)), scope_(token_) {}
     ~FatigueJobScope() { sim_job_unregister(id_, token_); }
     const SimCancelToken& token() const { return token_; }
     bool cancelled() const {
@@ -132,6 +132,7 @@ public:
 private:
     std::string id_;
     SimCancelToken token_;
+    SimCancelScope scope_;
 };
 
 }  // namespace

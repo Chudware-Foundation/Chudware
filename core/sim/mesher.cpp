@@ -62,6 +62,7 @@
 #include <TopTools_ListOfShape.hxx>
 
 #include "sim/mesh_size_band.h"
+#include "sim/sim_cancel.h"
 #include "sim/solver_threads.h"
 #include "util/resource_governor.h"
 
@@ -3822,6 +3823,15 @@ void adapt_plate(const pm::mesh::SizeFieldFn &field, double h, int order,
     mesh.elements.push_back({pm::fea::ElementType::kTet4, {t[0], t[1], t[2], t[3]}});
 }
 
+// Thrown out of a fill when its run is cancelled. Not a std::exception: the retry ladder
+// takes those for a failed element size and tries the next one.
+struct MeshCancelled {};
+void stop_if_cancelled() {
+  const SimCancelToken &token = current_sim_cancel_token();
+  if (token && token->load(std::memory_order_relaxed))
+    throw MeshCancelled{};
+}
+
 // Fill at coarse element size `h`, optionally under a spatial size field h(x),
 // promote to tet10 when asked, and normalize into MeshOut. `feature_refine` is
 // an explicit caller decision rather than a re-derivation of the fineness gate,
@@ -3849,8 +3859,10 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   // fixed-stride tet solve contract and accepts the spatial size field used by
   // adaptive refinement.
   pm::mesh::FillOptions fill_options;
-  if (progress_detail::sink) {
+  stop_if_cancelled();
+  if (progress_detail::sink || current_sim_cancel_token()) {
     fill_options.on_progress = [&](const pm::mesh::FillProgress &progress) {
+      stop_if_cancelled();
       report_mesh_progress(options.local_refine.active() ? "mesh_interface_band_fill"
                                                         : "mesh_background_probe",
                            h, progress.elements_so_far, progress.cells_done,
@@ -3892,7 +3904,7 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
         // sharp-edge/thickness pass is the caller's choice.
         feature_refine, refine_seeds, seed_band,
         /*element_tendency=*/0.0, resolved.element_ceiling, resolved.dof_ceiling,
-        /*auto_retry_budget=*/0, /*cancel_check=*/{}, effective_field,
+        /*auto_retry_budget=*/0, stop_if_cancelled, effective_field,
         /*on_stage=*/{}, fill_options);
   }();
 
@@ -5589,6 +5601,10 @@ MeshOut mesh_step(const std::string &step_path, const MeshOptions &options) {
     if (!out.ok && !out.error.starts_with("polymesh mesher failed: "))
       out.error = "polymesh mesher failed: " + out.error;
     return out;
+  } catch (const MeshCancelled &) {
+    out = MeshOut();
+    out.error = "cancelled";
+    return out;
   } catch (const std::exception &e) {
     out.ok = false;
     out.error = "polymesh mesher failed: " + in_model_units(e.what());
@@ -5670,6 +5686,9 @@ bool AdaptiveMesher::mesh(MeshOut &out, std::string &error) {
       return false;
     }
     return true;
+  } catch (const MeshCancelled &) {
+    error = "cancelled";
+    return false;
   } catch (const std::exception &e) {
     error = "polymesh adaptive mesh failed: " + in_model_units(e.what());
     return false;

@@ -24,6 +24,7 @@ std::map<SimCancelToken, SimOwner> g_anonymous_jobs;
 std::map<std::string, std::map<std::string, std::int64_t>> g_revoke_through;
 thread_local const CellPrincipal* t_principal = nullptr;
 thread_local bool t_revoked = false;
+thread_local SimCancelToken t_cancel;
 
 bool owns(const SimOwner& owner, bool allowManager) {
     return !t_principal ||
@@ -54,6 +55,12 @@ CellRequestScope::~CellRequestScope() {
     t_principal = previous_;
     t_revoked = previousRevoked_;
 }
+
+SimCancelScope::SimCancelScope(const SimCancelToken& token) : previous_(t_cancel) {
+    if (token) t_cancel = token;
+}
+SimCancelScope::~SimCancelScope() { t_cancel = std::move(previous_); }
+const SimCancelToken& current_sim_cancel_token() { return t_cancel; }
 
 SimCancelToken sim_job_register(const std::string& job_id) {
     std::lock_guard<std::mutex> lk(g_sim_jobs_mtx);
