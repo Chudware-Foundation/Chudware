@@ -416,7 +416,7 @@ void recordConflicts() {
 // A glyph by one corner of its atlas rectangle. ImGui's fine clipping moves the cut edge's UV, so a
 // clipped glyph still matches on the corner that was left alone.
 struct GlyphRef {
-    const ImFont* font;
+    ImFont* font;
     const ImFontGlyph* glyph;
 };
 struct GlyphIndex {
@@ -440,7 +440,7 @@ void indexGlyphs(const ImFontAtlas* atlas) {
     gGlyphs = GlyphIndex();
     gGlyphs.atlas = atlas;
     gGlyphs.glyphs = count;
-    for (const ImFont* font : atlas->Fonts)
+    for (ImFont* font : atlas->Fonts)
         for (const ImFontGlyph& g : font->Glyphs) {
             if (!g.Visible) continue;
             const GlyphRef ref{font, &g};
