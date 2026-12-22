@@ -1547,8 +1547,16 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     section: Optional[Union[str, dict]] = None,
                     exploded: bool = False,
                     depth: Optional[Literal["color", "gray"]] = None,
-                    component_colors: bool = False) -> list:
+                    component_colors: bool = False,
+                    measure_page: int = 1) -> list:
         """Render one plain isometric image and caption by default. Use view="grid" for four views.
+
+        view="measure" draws an isometric wireframe including back edges. Each wire
+        shows its 3D length in mm, with a nearby pointer if the number won't fit.
+        Curves show arc length. Counts group equal parallel edges and matching rims.
+        Teal dimensions show selected center distances and tangent gaps around circles.
+        Dense parts split across sheets. Repeat with measure_page=2, 3, ... as indicated.
+        Use this view alone, optionally with save_path, background or display_quality.
 
         Assembly previews omit hidden components. A component target such as "k2"
         reveals that component. For touching faces that share an SID, target one
@@ -1608,6 +1616,13 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         poses. Mates and the document are unchanged."""
         view = coerce_json_or_repr(view)
         grid = isinstance(view, str) and view.strip().lower() == "grid"
+        measure = isinstance(view, str) and view.strip().lower() == "measure"
+        if measure_page < 1 or (measure_page != 1 and not measure):
+            raise ValueError("render_part: measure_page starts at 1 and requires view='measure'.")
+        if measure and (annotate is False or component_colors or exploded or any(
+                x is not None for x in (target, emphasize, highlight, section, depth))):
+            raise ValueError("render_part: view='measure' requires an annotated wireframe "
+                             "without other overlays, targets or explosions.")
         if component_colors and (grid or exploded or any(x is not None for x in
                 (target, emphasize, highlight, section, depth))):
             raise ValueError("render_part: component_colors requires one exterior "
@@ -1659,6 +1674,13 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                      "quality": str(coerce_json_or_repr(display_quality)).strip().lower()})
         emp_spec = emphasize if emphasize is not None else target
         with _assembly_display(d, emp_spec, highlight):
+            if measure:
+                from .measure_view import measure_view
+                png = render_output_path(_render_stem(d, "measure"), ".png")
+                caption = measure_view(d, png, _check_views("render_part", ["iso"])[0],
+                                       bg, measure_page)
+                return _with_save_note(_captioned_render(png, d, ["measure"], caption=caption),
+                                       _render_save_note(png, save_to))
             return _part_view(d, view, grid, emp_spec, emphasis_mode, highlight, annotate, bg,
                               save_to, sec, sec_desc, depth, component_colors)
 

@@ -2647,6 +2647,14 @@ def cad_guide_text(topic: str = "") -> str:
             describe_scene and measurements and state what remains unseen.
 
             Choose one follow-up for the specific uncertainty.
+            * render_part(view="measure") labels an isometric wireframe, including
+              back edges. Each value gives the full 3D length in mm. Short or crowded
+              edges can use a nearby pointer. Curves show arc length, so a
+              complete circle gives circumference. Counts are edges (a through hole
+              has two rims). Teal dimensions show selected coplanar center distances
+              and tangent gaps on the 0.05 mm grid. Use save_path to keep a PNG. For dense
+              models repeat with measure_page=2 and up as the caption indicates, using
+              a separate filename per sheet. Use measure_between for critical checks.
             * render_part(view="top") adds visible edges for counting holes or checking a
               pattern. Choose front or right if it faces the feature more directly.
               Set annotate=False for a clean axis view. Fine outlines on the lower

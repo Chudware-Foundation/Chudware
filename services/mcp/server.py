@@ -248,6 +248,8 @@ _TOOL_CALL_GUIDANCE = (
     "or view='grid' for four complementary views. An explicit section applies to all four. "
     "On an assembly grid the caption pairs each face ID with its component (F… on k2). "
     "Colors can repeat. Read the caption for incomplete ID coverage. "
+    "Use render_part(view='measure') for an isometric wireframe with full 3D edge lengths "
+    "in mm, repeat counts and circle spacing. Use measure_page=2 and up for dense parts. "
     "For visible steps and recesses use render_part(view='top', depth='color') for "
     "shading beside sampled depth in mm. Use depth='gray' for grayscale. Combine section with depth='color' "
     "for face-on depth behind the cut. Wide sections stack above the depth map. "
