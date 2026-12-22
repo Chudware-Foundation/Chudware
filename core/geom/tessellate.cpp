@@ -14,6 +14,13 @@
 #include <Bnd_Box.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
+#include <BRepMesh_Context.hxx>
+#include <BRepMesh_CustomDelaunayBaseMeshAlgo.hxx>
+#include <BRepMesh_DelabellaBaseMeshAlgo.hxx>
+#include <BRepMesh_DelabellaMeshAlgoFactory.hxx>
+#include <BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx>
+#include <BRepMesh_ExtrusionRangeSplitter.hxx>
+#include <BRepMesh_FaceDiscret.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
@@ -505,6 +512,37 @@ void attach_planar_face(const PlanarFace& pf, double lin) {
     }
 }
 
+// OCCT 7.9.3's Delabella factory hands an extruded spline the splitter made for B-spline
+// surfaces. That one asks for the surface's own bounds, which are infinite along the
+// extrusion, finds no nodes and leaves the face without a triangle: a hole in the picture.
+// Its Watson factory uses the splitter for extrusions, as here.
+class DisplayMeshFactory : public BRepMesh_DelabellaMeshAlgoFactory {
+public:
+    Handle(IMeshTools_MeshAlgo) GetAlgo(const GeomAbs_SurfaceType type,
+                                        const IMeshTools_Parameters& params) const override {
+        if (type != GeomAbs_SurfaceOfExtrusion)
+            return BRepMesh_DelabellaMeshAlgoFactory::GetAlgo(type, params);
+        auto* algo = new BRepMesh_DelaunayDeflectionControlMeshAlgo<
+            BRepMesh_ExtrusionRangeSplitter,
+            BRepMesh_CustomDelaunayBaseMeshAlgo<BRepMesh_DelabellaBaseMeshAlgo>>;
+        algo->SetPreProcessSurfaceNodes(Standard_True);
+        return algo;
+    }
+};
+
+void run_mesher(const TopoDS_Shape& shape, const IMeshTools_Parameters& params) {
+    if (params.MeshAlgo != IMeshTools_MeshAlgoType_Delabella) {
+        BRepMesh_IncrementalMesh mesher(shape, params);
+        return;
+    }
+    Handle(BRepMesh_Context) context = new BRepMesh_Context(params.MeshAlgo);
+    context->SetFaceDiscret(new BRepMesh_FaceDiscret(new DisplayMeshFactory));
+    BRepMesh_IncrementalMesh mesher;
+    mesher.SetShape(shape);
+    mesher.ChangeParameters() = params;
+    mesher.Perform(context);
+}
+
 // Mesh `shape` for display, doing work only for the faces that need it. BRepMesh keeps
 // a triangulation that already matches, but still rebuilds its model of every face and
 // edge to find that out; on a body with hundreds of faces that walk alone costs as much
@@ -536,7 +574,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
         if (params.InParallel && all_planar && rest.size() <= 6 &&
             chudware::pool::shared().in_worker())
             params.InParallel = Standard_False;
-        BRepMesh_IncrementalMesh mesher(shape, params);
+        run_mesher(shape, params);
         return;
     }
 
@@ -566,7 +604,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params)
             builder.Add(part, ex.Current());
             any = true;
         }
-        if (any) BRepMesh_IncrementalMesh mesher(part, params);
+        if (any) run_mesher(part, params);
     };
     // The other faces first: they fix the nodes of the edges the planar faces share.
     brepmesh(rest, true);

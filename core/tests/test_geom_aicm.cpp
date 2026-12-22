@@ -17,13 +17,22 @@
 
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <GProp_GProps.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
@@ -389,4 +398,35 @@ TEST_CASE("a perforated plate meshes like BRepMesh, and an edit re-meshes only w
     REQUIRE(ld.doc.bodies.size() == 1);
     check_common(ld.doc.bodies[0]);
     CHECK(ld.doc.bodies[0].faces.size() == 6 + 64 + 26);
+}
+
+// The wall of an extruded spline profile is a surface of extrusion, not a B-spline surface.
+// OCCT's Delabella mesher left such a wall without triangles, so the part showed a hole.
+TEST_CASE("the walls of an extruded spline profile are meshed") {
+    Handle(TColgp_HArray1OfPnt) through = new TColgp_HArray1OfPnt(1, 5);
+    through->SetValue(1, gp_Pnt(40, 0, 0));
+    through->SetValue(2, gp_Pnt(30, 14, 0));
+    through->SetValue(3, gp_Pnt(18, 9, 0));
+    through->SetValue(4, gp_Pnt(6, 16, 0));
+    through->SetValue(5, gp_Pnt(0, 0, 0));
+    GeomAPI_Interpolate spline(through, Standard_False, 1e-7);
+    spline.Perform();
+    REQUIRE(spline.IsDone());
+    BRepBuilderAPI_MakeWire wire(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(40, 0, 0)).Edge(),
+                                 BRepBuilderAPI_MakeEdge(spline.Curve()).Edge());
+    const TopoDS_Shape prism =
+        BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(), gp_Vec(0, 0, 30));
+
+    const geom::DisplayDeflections d = geom::display_deflections(geom::DisplayQuality::Fine, prism);
+    geom::mesh_body(prism, d.lin, d.ang);
+
+    const MeshCounts got = mesh_counts(prism);
+    CHECK(got.faces == 4);
+    CHECK(got.unmeshed == 0);
+    GProp_GProps exact;
+    BRepGProp::SurfaceProperties(prism, exact);
+    CHECK(got.area == doctest::Approx(exact.Mass()).epsilon(1e-3));
+    int broken = 0;
+    CHECK(shared_edge_gap(prism, broken) < 1e-9);
+    CHECK(broken == 0);
 }
