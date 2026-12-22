@@ -3636,10 +3636,15 @@ class OmpSessionHost:
             from services import paths
             from services.agent import agent_python
 
-            env.update(agent_python.environment(
-                paths.ROOT, env.get("PATH", os.environ.get("PATH", ""))))
-            kwargs["append_system_prompt"] = "\n\n".join(
-                filter(None, (kwargs.get("append_system_prompt"), agent_python.PROMPT)))
+            try:
+                commands = agent_python.bin_dir(paths.ROOT)
+            except (OSError, ImportError):  # the shell then has the user's own Python, if any
+                _LOG.warning("could not set up the copilot's Python", exc_info=True)
+            else:
+                env["PATH"] = os.pathsep.join(
+                    (str(commands), env.get("PATH", os.environ.get("PATH", ""))))
+                kwargs["append_system_prompt"] = "\n\n".join(
+                    filter(None, (kwargs.get("append_system_prompt"), agent_python.PROMPT)))
         env.update({"OMP_CAD_BRIDGE_TRANSPORT": info["transport"],
                     "OMP_CAD_BRIDGE_ENDPOINT": info["endpoint"],
                     "OMP_CAD_BRIDGE_TOKEN": info["token"],

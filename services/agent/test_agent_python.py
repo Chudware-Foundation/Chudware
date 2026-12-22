@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import zipfile
@@ -19,7 +18,7 @@ RELEASE_AS_SYS_EXECUTABLE = ("-m", "services.compiled_entry")
 
 
 def _run(command, tmp_path: Path, *arguments: str, stdin: str = "") -> subprocess.CompletedProcess:
-    env = dict(os.environ, PYTHONPATH=str(REPO), **agent_python.environment(tmp_path, os.environ["PATH"]))
+    env = dict(os.environ, PYTHONPATH=str(REPO), CHUDWARE_AGENT_PACKAGES=str(tmp_path / "packages"))
     return subprocess.run([*command, *arguments], cwd=tmp_path, env=env, input=stdin,
                           capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
 
@@ -62,27 +61,30 @@ def test_pip_installs_beside_the_app_and_later_runs_import_it(tmp_path):
 
     installed = _run(python, tmp_path, "-m", "pip", "install", "--no-index", str(wheel))
     assert installed.returncode == 0, installed.stderr
-    assert list((tmp_path / "agent-python").glob("packages-*/chudware_probe.py"))
+    assert list((tmp_path / "packages").glob("chudware_probe.py"))
     used = _run(python, tmp_path, "-c", "import chudware_probe; print(chudware_probe.VALUE)")
     assert used.stdout.strip() == "7", used.stderr
 
 
-def test_the_commands_start_it_from_a_shell(tmp_path):
+def test_the_commands_work_with_only_the_path_set(tmp_path):
     folder = agent_python.bin_dir(tmp_path)
-    for shell in filter(None, ([str(folder / "python.cmd")] if os.name == "nt" else None,
-                               [bash, str(folder / "python")] if (bash := _bash()) else None)):
-        result = _run(shell, tmp_path, "-c", "import scipy; print('found it')")
-        assert result.stdout.strip() == "found it", result.stderr
-    before = (folder / "python").stat().st_mtime_ns
+    ending = ".exe" if os.name == "nt" else ""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PYTHON", "PIP_"))}
+
+    def start(name: str, *arguments: str) -> str:
+        done = subprocess.run([str(folder / (name + ending)), *arguments], cwd=tmp_path, env=env, text=True,
+                              capture_output=True, encoding="utf-8", timeout=120, check=False)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    # A whole program in one argument, as the copilot's eval tool starts Python.
+    assert start("python", "-c", "import scipy\nif scipy:\n    print(\"found 'it'\")") == "found 'it'"
+    assert start("python3", "-c", "import sys; print(sys.path[1])").startswith(str(tmp_path / "agent-python"))
+    assert start("pip", "--version").startswith("pip ")
+
+    before = (folder / ("python" + ending)).stat().st_mtime_ns
     assert agent_python.bin_dir(tmp_path) == folder
-    assert (folder / "python").stat().st_mtime_ns == before
-
-
-def _bash() -> str | None:
-    if os.name != "nt":
-        return shutil.which("sh")
-    git = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
-    return str(git) if git.is_file() else None
+    assert (folder / ("python" + ending)).stat().st_mtime_ns == before
 
 
 def test_a_conversation_starts_with_the_commands_first_on_its_path(tmp_path, monkeypatch):

@@ -10,10 +10,12 @@ folder of its own and never into the installation.
 
 from __future__ import annotations
 
+import io
 import os
 import runpy
 import sys
 import types
+import zipfile
 from pathlib import Path
 
 PROMPT = (
@@ -25,9 +27,8 @@ PROMPT = (
 _PACKAGES_ENV = "CHUDWARE_AGENT_PACKAGES"
 
 
-def _write(path: Path, text: str) -> None:
-    """Write *path* unless it already says this: another chat may be running it."""
-    data = text.encode("utf-8")
+def _write(path: Path, data: bytes) -> None:
+    """Write *path* unless it already holds *data*: another chat may be running it."""
     try:
         if path.read_bytes() == data:
             return
@@ -36,7 +37,29 @@ def _write(path: Path, text: str) -> None:
     temporary = path.with_name(f".{path.name}.{os.getpid()}")
     temporary.write_bytes(data)
     temporary.chmod(0o755)
-    os.replace(temporary, path)
+    try:
+        os.replace(temporary, path)
+    except PermissionError:  # Windows, while it runs: the next chat replaces it
+        temporary.unlink()
+
+
+def _windows_program(command: str, packages: Path, first: list[str]) -> bytes:
+    """A program that runs *command* with *first* and its own arguments.
+
+    pip's launcher for installed scripts: it runs the ``#!`` line that follows it on the zip
+    archive after that. A .cmd file cannot replace it: it loses arguments that hold line breaks,
+    and the copilot's eval tool passes a whole program that way.
+    """
+    from pip._vendor import distlib
+
+    main = (f"import os, sys\nos.environ.setdefault({_PACKAGES_ENV!r}, {str(packages)!r})\n"
+            "from services.agent.agent_python import run\n"
+            f"raise SystemExit(run({first!r} + sys.argv[1:]))\n")
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as out:
+        out.writestr(zipfile.ZipInfo("__main__.py"), main)
+    launcher = Path(distlib.__file__).with_name("t64.exe").read_bytes()
+    return launcher + f"#!{command}\r\n".encode() + archive.getvalue()
 
 
 def bin_dir(root: Path) -> Path:
@@ -44,23 +67,18 @@ def bin_dir(root: Path) -> Path:
     from services.packaged import packaged
     from services.reentry import module_argv
 
-    command = module_argv("python") if packaged() else [sys.executable, str(Path(__file__).resolve())]
+    argv = module_argv("python") if packaged() else [sys.executable, str(Path(__file__).resolve())]
+    command = " ".join(f'"{part}"' for part in argv)
+    packages = root / "agent-python" / f"packages-{sys.version_info[0]}.{sys.version_info[1]}"
     folder = root / "agent-python" / "bin"
     folder.mkdir(parents=True, exist_ok=True)
-    quoted = " ".join(f'"{part}"' for part in command)
-    for name, first in (("python", ""), ("python3", ""), ("pip", " -m pip"), ("pip3", " -m pip")):
-        shell = quoted.replace("\\", "/") if os.name == "nt" else quoted
-        _write(folder / name, f'#!/bin/sh\nexec {shell}{first} "$@"\n')
+    for name, first in (("python", []), ("python3", []), ("pip", ["-m", "pip"]), ("pip3", ["-m", "pip"])):
         if os.name == "nt":
-            _write(folder / f"{name}.cmd", f"@{quoted}{first} %*\r\n")
+            _write(folder / f"{name}.exe", _windows_program(command, packages, first))
+        else:
+            _write(folder / name, (f'#!/bin/sh\nexport {_PACKAGES_ENV}="{packages}"\n'
+                                   f'exec {" ".join([command, *first])} "$@"\n').encode())
     return folder
-
-
-def environment(root: Path, path: str) -> dict[str, str]:
-    """What an agent process needs in its environment for these commands; *path* is its PATH."""
-    packages = root / "agent-python" / f"packages-{sys.version_info[0]}.{sys.version_info[1]}"
-    return {"PATH": os.pathsep.join(filter(None, (str(bin_dir(root)), path))),
-            _PACKAGES_ENV: str(packages)}
 
 
 def run(arguments: list[str]) -> int:
@@ -119,5 +137,5 @@ def run(arguments: list[str]) -> int:
 
 if __name__ == "__main__":
     # Run from source: this folder must not shadow the packages a script imports.
-    del sys.path[0]
+    sys.path[0] = str(Path(__file__).resolve().parents[2])
     raise SystemExit(run(sys.argv[1:]))

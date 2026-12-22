@@ -265,7 +265,8 @@ A conversation's PATH starts with `<app data>/agent-python/bin`, whose `python` 
 start Chudware's own interpreter (`services/agent/agent_python.py`): the worker sidecar with
 `--module python` in a release, `sys.executable` from source. Scripts import everything in
 `requirements.txt`. `pip install` writes to `agent-python/packages-<version>`, never into the
-installation, and takes wheels only. Hosted cells keep the Python of their image.
+installation, and takes wheels only. The Python eval backend finds the
+same program on the PATH. Hosted cells keep the Python of their image.
 
 ### Context budget
 
