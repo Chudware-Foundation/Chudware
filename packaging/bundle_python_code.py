@@ -70,9 +70,10 @@ def bundle(runtime: Path, library: Path, early: set[Path]) -> int:
     for folder, _module, _package, name, pyc in found:
         if (runtime / folder / name) not in early:
             pyc.unlink()
-    for cache in list(runtime.rglob("__pycache__")):
-        if not any(cache.iterdir()):
-            cache.rmdir()
+    # An installer copies only files, so leave no empty folder that would hide a difference.
+    for folder in sorted((path for path in runtime.rglob("*") if path.is_dir()), reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()
     return len(found)
 
 

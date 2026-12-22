@@ -37,7 +37,7 @@ def runtime(tmp_path: Path) -> Path:
     compileall.compile_dir(library, quiet=1, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
     source = tmp_path / "source.py"
     source.write_text("VALUE = 4\n", encoding="utf-8")
-    for name in ("services/__init__.pyc", "services/deep/mod.pyc"):
+    for name in ("services/__init__.pyc", "services/deep/mod.pyc", "services/a/b/mod.pyc"):
         py_compile.compile(str(source), cfile=str(root / "app" / name), dfile=name, doraise=True)
     bundle_python_code.bundle(root, library, {library / "early.py"})
     return root
@@ -61,6 +61,7 @@ def test_the_file_replaces_the_bytecode_but_not_the_sources(runtime):
     left = {path.relative_to(runtime).as_posix() for path in runtime.rglob("*.pyc")}
     # Left: what loads before code.bin does, and files the import system never picks.
     assert {Path(name).name.partition(".")[0] for name in left} == {"early", "native", "pkg"}
+    assert not (runtime / "app").exists()  # nothing but bytecode was there
     assert (runtime / "Lib/plain.py").is_file() and (runtime / "Lib/pkg/data.txt").is_file()
 
 
@@ -68,16 +69,16 @@ def test_modules_come_from_the_file_with_their_usual_places(runtime):
     # Different sources beside it prove where the code comes from.
     (runtime / "Lib/plain.py").write_text("VALUE = 'source'\ndef fail():\n    raise ValueError('here')\n")
     result = _python(runtime, (
-        "import plain, pkg, pkg.sub, space.inner, services, services.deep.mod, pkgutil, traceback\n"
+        "import plain, pkg, pkg.sub, space.inner, services, services.deep.mod, services.a.b.mod, pkgutil, traceback\n"
         "from importlib import resources\n"
         "try: plain.fail()\n"
         "except ValueError: trace = traceback.format_exc()\n"
-        "print(json.dumps([installed, plain.VALUE, pkg.VALUE, space.inner.VALUE, services.deep.mod.VALUE,\n"
+        "print(json.dumps([installed, plain.VALUE, pkg.VALUE, space.inner.VALUE, services.deep.mod.VALUE + services.a.b.mod.VALUE,\n"
         "    pkg.__file__, list(pkg.__path__), services.__file__, plain.__file__ in trace,\n"
         "    \"raise ValueError('here')\" in trace, resources.files(pkg).joinpath('data.txt').read_text(),\n"
         "    sorted(m.name for m in pkgutil.iter_modules(pkg.__path__))]))\n"))
     package = runtime / "Lib" / "pkg"
-    assert result[:5] == [True, 1, 2, 3, 4]
+    assert result[:5] == [True, 1, 2, 3, 8]
     assert [Path(result[5]), [Path(p) for p in result[6]], Path(result[7])] == [
         package / "__init__.py", [package], runtime / "app/services/__init__.pyc"]
     assert result[8:] == [True, True, "data", ["native", "sub"]]

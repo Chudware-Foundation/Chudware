@@ -13,14 +13,15 @@ that is not in the file (extension modules, for one) is found by the normal find
 The file is a header, the code objects and the index:
     MAGIC, bytecode magic number, index offset and size (<QQ), then marshalled code, then
     marshal({folder: {module: (offset, size, is package, file name)}})
-Folders are relative to the runtime, with "/" between names and "" for the runtime itself.
+Folders are relative to the runtime, with "/" between names. A folder that holds only other
+folders is listed too: it may not exist on disk any more, as an installer copies only files.
 """
 import _imp
 import marshal
 import os
 import struct
 import sys
-from importlib.machinery import (EXTENSION_SUFFIXES, ExtensionFileLoader, FileFinder,
+from importlib.machinery import (EXTENSION_SUFFIXES, ExtensionFileLoader, FileFinder, ModuleSpec,
                                  SOURCE_SUFFIXES, SourceFileLoader, SourcelessFileLoader)
 from importlib.util import MAGIC_NUMBER, spec_from_file_location
 
@@ -37,6 +38,9 @@ def write(runtime: str, modules) -> None:
         out.write(bytes(_HEADER.size))
         for folder, module, package, name, code in modules:
             index.setdefault(folder, {})[module] = (out.tell(), len(code), package, name)
+            while "/" in folder:
+                folder = folder.rpartition("/")[0]
+                index.setdefault(folder, {})
             out.write(code)
         start = out.tell()
         table = marshal.dumps(index)
@@ -71,16 +75,23 @@ class _SourcelessLoader(_Code, SourcelessFileLoader):
 class _Finder(FileFinder):
     """FileFinder (so pkgutil still lists the folder) that looks in the file first."""
 
-    def __init__(self, path, modules, data):
+    def __init__(self, path, folders, data):
         super().__init__(path, (ExtensionFileLoader, EXTENSION_SUFFIXES),
                          (SourceFileLoader, SOURCE_SUFFIXES), (SourcelessFileLoader, [".pyc"]))
-        self._modules = modules
+        self._folders = folders
+        self._modules = folders[_key(path)]
         self._data = data
 
     def find_spec(self, fullname, target=None):
-        found = self._modules.get(fullname.rpartition(".")[2])
+        module = fullname.rpartition(".")[2]
+        found = self._modules.get(module)
         if found is None:
-            return super().find_spec(fullname, target)
+            spec = super().find_spec(fullname, target)
+            folder = os.path.join(self.path, module)
+            if spec is None and _key(folder) in self._folders:  # a package without __init__
+                spec = ModuleSpec(fullname, None)
+                spec.submodule_search_locations = [folder]
+            return spec
         offset, size, package, name = found
         path = os.path.join(self.path, *name.split("/"))
         loader = _SourceLoader if name.endswith(".py") else _SourcelessLoader
@@ -110,10 +121,9 @@ def install(runtime: str) -> bool:
                for folder, modules in marshal.loads(data[start:start + size]).items()}
 
     def hook(path):
-        modules = folders.get(_key(path)) if path else None
-        if modules is None:
+        if not path or _key(path) not in folders:
             raise ImportError("not a folder of the bundled runtime", path=path)
-        return _Finder(path, modules, data)
+        return _Finder(path, folders, data)
 
     sys.path_hooks.insert(0, hook)
     # The start-up imports already made plain finders for sys.path.
