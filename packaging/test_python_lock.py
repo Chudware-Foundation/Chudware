@@ -106,3 +106,13 @@ def test_the_release_installs_from_the_locks():
         assert "python_lock.py install --tools" in jobs[name]
         assert "-r requirements" not in jobs[name]
     assert "--require-hashes" in jobs["publish"]
+
+
+def test_the_release_jobs_install_from_the_locks():
+    yaml = pytest.importorskip("yaml")
+    jobs = yaml.safe_load((REPO / ".github/workflows/release.yml").read_text(encoding="utf-8"))["jobs"]
+    for job in ("linux", "windows"):
+        assert any("python_lock.py install --tools" in step.get("run", "").replace("\\", "/")
+                   for step in jobs[job]["steps"]), job
+    assert any("--require-hashes" in step.get("run", "") and "requirements-tools.lock" in step["run"]
+               for step in jobs["publish"]["steps"])
