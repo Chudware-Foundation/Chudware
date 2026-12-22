@@ -57,11 +57,14 @@ Compute on the build machines is the bottleneck. These rules come before the res
    target that covers the change and run its targeted tests. A change that would need a full,
    gate, LTO or release build to check goes to the merge train as it is, with that stated in the
    PR.
-3. **Hand off and move on.** Push the branch, open the PR and label it `merge-train`. Don't wait
-   for a full build or merge it yourself.
-4. **One merge-train session at a time** takes the labelled PRs as a batch, builds them together
-   once in its persistent trees, fixes or sends back what breaks, lands the batch on `master`,
-   and from time to time builds or releases from it.
+3. **Hand off and move on.** Push the branch, open the PR, then message the merge-train session
+   with its number, head commit, test results and risks. Don't wait for a full build or merge it
+   yourself. Coordinate by session message, not on GitHub: no queue labels, coordination comments
+   or status notes there.
+4. **One merge-train session at a time** takes those PRs as a batch, builds them together once in
+   its persistent trees, fixes or sends back what breaks, lands the batch on `master`, and from
+   time to time builds or releases from it. It also checks the open PRs when it assembles a
+   batch, for work from anyone who can't message it.
 5. **Use the machines between builds.** The merge train installs each batch build on the test
    machines, so it can be evaluated by hand while nothing is compiling.
 
@@ -190,7 +193,7 @@ lands it, and Hunter reviews what he wants to.
 
 2. **Commit and push to that branch** as each piece is verified, staging explicit paths. Keep
    unrelated fixes for their own branch.
-3. **Open the PR** against `master` with `gh pr create --label merge-train`, filling in
+3. **Open the PR** against `master` with `gh pr create`, filling in
    [the template](.github/PULL_REQUEST_TEMPLATE.md): what changed and why, the suites you ran
    with their results, and anything you could not verify.
 4. **Show visible changes.** A PR that changes anything on screen includes screenshots of the
