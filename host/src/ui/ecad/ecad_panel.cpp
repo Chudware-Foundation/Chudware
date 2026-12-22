@@ -1425,6 +1425,36 @@ void ecadEditorSelect(const std::string& sel) {
     es.selected.clear();
     if (!sel.empty()) es.selected.push_back(sel);
 }
+void ecadSchematicSelection(const std::string& docId, std::vector<std::string>& nets,
+                            std::vector<std::string>& refs) {
+    nets.clear();
+    refs.clear();
+    const EcadEditorState* es = stateForDoc(docId);
+    if (!es || !es->mirror.isSch()) return;
+    const EcadMirror& m = es->mirror;
+    const auto add = [](std::vector<std::string>& out, const std::string& name) {
+        if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+    };
+    const auto netOf = [&](const auto& items, const std::string& id) {
+        for (const auto& item : items)
+            if (item.id == id) add(nets, item.net);
+    };
+    std::string kind, id;
+    for (const auto& token : es->selected) {
+        if (!splitToken(token, kind, id)) continue;
+        if (kind == "wire") netOf(m.wires(), id);
+        else if (kind == "label") netOf(m.labels(), id);
+        else if (kind == "power") netOf(m.powers(), id);
+        else if (kind == "junction") netOf(m.junctions(), id);
+        else if (kind == "sym" || kind == "pin")
+            for (const auto& s : m.symbols()) {
+                if (kind == "sym" && s.id == id) add(refs, s.ref);
+                if (kind == "pin")
+                    for (const auto& pin : s.pins)
+                        if (s.id + "." + pin.number == id) add(nets, pin.net);
+            }
+    }
+}
 void ecadEditorHighlightNet(const std::string& net) {
     EcadEditorState& es = state();
     es.highlightedNet = net;

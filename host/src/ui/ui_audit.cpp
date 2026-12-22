@@ -693,6 +693,7 @@ const nlohmann::json& observedItems() {
                                       std::strcmp(shot, "agent_live") == 0 ||
                                       std::strcmp(shot, "simaudit") == 0 ||
                                       std::strcmp(shot, "pipedraw") == 0 ||
+                                      std::strcmp(shot, "simclick") == 0 ||
                                       std::strcmp(shot, "hydraulics3d") == 0 ||
                                       std::strcmp(shot, "chat_inline") == 0 ||
                                       std::strcmp(shot, "compact_ui") == 0 ||

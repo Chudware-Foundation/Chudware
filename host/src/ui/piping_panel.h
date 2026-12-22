@@ -33,13 +33,15 @@
 // quiet while the page's result card already says it. A saved network / vessel / duct system is
 // deleted from the header's Delete icon (inline confirmation). Users read runs, nodes, spools and
 // fittings by name ("Run 1", "Run 1 start", "Spool 1"); engine ids appear only in tooltips.
-// Setup supports document-scoped face drops, run-end boundary/CFD drops, editable presets and duct reordering.
+// Setup is click-to-apply: pick a condition or port tool, then click run ends in the list or the 3D
+// view. Document-scoped face drops, run-end drops, presets and duct reordering also work by dragging.
 // Gesture payloads retain their original document/study/network and setup generations.
 // Native fluid aliases and T-over-T_C precedence stay untouched until a structured fluid edit.
 // Native parameter edits apply transactionally; unknown keys survive persistence without capability claims.
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -87,21 +89,43 @@ public:
     // sim_piping_new / _draw / _route / _fitting / _solve / _spec / _bom / _flow / _vessel / _duct.
     bool handleCommand(AppState& st, const std::string& cmdId);
     bool isOpen() const { return open_; }
-    void close() { open_ = false; armed_ = 0; tool_ = Tool::None; }
+    void close() { open_ = false; armed_ = 0; tool_ = Tool::None; endTool_ = EndTool::None; }
     // Draws the panel (takes over the Simulation pane like the EM / SPICE panels).
     void draw(AppState& st);
 
     // ---- viewport ----------------------------------------------------------------------------
-    // A route endpoint is armed for a viewport face pick.
-    bool wantsFacePick() const { return open_ && armed_ != 0; }
+    // A route endpoint, or a CFD port on the document's solid, is armed for a viewport face pick.
+    bool wantsFacePick() const {
+        return open_ && (armed_ != 0 || (flowSource_ == 0 && (endTool_ == EndTool::Inlet ||
+                                                              endTool_ == EndTool::Outlet)));
+    }
     // Consume a face pick: the face centroid (offset out by the clearance) becomes the armed
-    // endpoint and the face normal its direction.
+    // endpoint and the face normal its direction; a CFD port sits on the centroid, facing inward.
     bool routeFacePick(AppState& st, const nlohmann::json& selector, uint32_t body, uint32_t topo);
     bool setRouteFace(AppState& st, int endpoint, const nlohmann::json& selector,
                       uint32_t body, uint32_t topo);
     // Canonical native setup, also used by the advanced editor and gesture scenarios.
     nlohmann::json setupDefinition(Form form) const;
     bool configureSetup(AppState& st, Form form, const nlohmann::json& definition, std::string& error);
+    // ---- run ends (Solve conditions and Internal CFD ports) ----------------------------------
+    // Pick a tool, then click run ends in the panel's list or in the 3D view. With no tool active
+    // a click selects the end, and the next tool applies there. A condition tool stays active for
+    // more ends until Esc or a second click; a tool with one target ends once it is applied.
+    enum class EndTool { None, Condition, MoveCondition, Inlet, Outlet };
+    struct EndMark {
+        std::string runId, caption;   // runId empty: a CFD port, shown but not clickable
+        int end = 0;
+        double point[3] = {}, dir[3] = {};
+        bool selected = false;
+    };
+    EndTool endTool() const { return endTool_; }
+    // The visible page assigns run ends.
+    bool showsRunEnds() const;
+    // `index`: the condition kind (Condition) or its row (MoveCondition).
+    void setEndTool(AppState& st, EndTool tool, int index = 0);
+    bool clickRunEnd(AppState& st, const std::string& runId, int end);
+    std::vector<EndMark> endMarks() const;
+    std::string endToolHint() const;
     bool assignBoundaryPort(AppState& st, int row, const std::string& runId, int end);
     bool assignFlowPort(AppState& st, bool inlet, const std::string& runId, int end);
     bool reorderDuct(AppState& st, const std::string& segmentId, const std::string& beforeId);
@@ -135,7 +159,8 @@ public:
     void setPage(Form f, int page);
     void setColorBy(int c) { colorBy_ = c < 0 ? 0 : c > 2 ? 2 : c; }
     bool busy() const { return store_.inflight() > 0 || flowRunning_ || flowPreparing_ ||
-                               endpointResolving_[0] || endpointResolving_[1]; }
+                               endpointResolving_[0] || endpointResolving_[1] ||
+                               endpointResolving_[2] || endpointResolving_[3]; }
     const nlohmann::json& network() const { return network_; }
     const nlohmann::json& lastRoute() const { return route_; }
     const nlohmann::json& solveResult() const { return solve_; }
@@ -235,6 +260,14 @@ private:
     void drawNoResult(const char* icon, const char* title, const char* body);
     void drawNativeEditor(AppState& st);
     void drawRunPorts(AppState& st);
+    bool setCondition(AppState& st, const std::string& runId, int end, int kind, double value);
+    int nodeCondition(int run, int end, int from = 0) const;
+    bool sameNode(int runA, int endA, int runB, int endB) const;
+    std::string conditionIssue(int row) const;
+    void setFluidType(bool gas);
+    // Resolve a picked face through the engine: its centroid and outward normal.
+    bool resolveFace(AppState& st, int slot, Form form, const nlohmann::json& selector, uint32_t body,
+                     uint32_t topo, std::function<void(const double[3], const double[3], const nlohmann::json&)> done);
     bool acceptRunPort(AppState& st, std::string& runId, int& end);
     void invalidateSetup(AppState& st, Form form);
     nlohmann::json vesselDefinition() const;
@@ -356,8 +389,8 @@ private:
     std::string runName_;
     int armed_ = 0;                // 0 none, 1 start, 2 end
     nlohmann::json endpointFace_[2];
-    std::uint64_t endpointGeneration_[2] = {};
-    bool endpointResolving_[2] = {};
+    std::uint64_t endpointGeneration_[4] = {};   // route start, route end, CFD inlet, CFD outlet
+    bool endpointResolving_[4] = {};
     bool routePathOpen_ = false;   // "Path points" card disclosure
     // Footer: the status line that announced warnings (sayWarn), those warnings (listed under the
     // line behind an expandable "N warnings" chip) and whether the list is open.
@@ -375,6 +408,11 @@ private:
         nlohmann::json native = nullptr;
     };
     std::vector<Boundary> boundary_;
+    EndTool endTool_ = EndTool::None;
+    int endToolIndex_ = 0;         // condition kind, or the row being moved
+    double conditionValue_ = 0.0;  // what the active condition tool applies
+    std::string selectedEndRun_;   // the run end a click selected ("" = none)
+    int selectedEnd_ = 0;
     int fluidIdx_ = 0;
     double fluidTempC_ = 20.0;
     // Native fluid inputs are retained in networkParams_; this flags explicit rho/mu display.
@@ -441,6 +479,7 @@ private:
         nlohmann::json native = nullptr;
     };
     std::vector<DuctSeg> ductSegs_;
+    std::string ductMoving_;       // segment waiting for its new place ("" = none)
     double ductFriction_ = 1.0, ductVmax_ = 10.0, ductTempC_ = 20.0, ductRoughMm_ = 0.09;
     nlohmann::json ductParams_;    // inputs of the sizing that produced duct_
     nlohmann::json duct_;

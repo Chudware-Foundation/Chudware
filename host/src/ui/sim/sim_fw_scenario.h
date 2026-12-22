@@ -577,7 +577,10 @@ inline bool drawFwScenarioEditor(FwScenarioEditor& editor, nlohmann::json& canon
         if (file) { file << raw.data(); file.close(); }
         editor.error = file ? "" : "Cannot write scenario file.";
     }
-    kit::secondaryButton("Drop scenario JSON from Explorer here", true, nullptr, ImVec2(-1, 0));
+    if (kit::secondaryButton("Choose or drop a scenario JSON", true, nullptr, ImVec2(-1, 0))) {
+        const auto path = ui::openFileDialog("Scenario JSON (*.json)\0*.json\0All files\0*.*\0");
+        if (!path.empty()) changed |= loadFwScenarioFile(editor, canonical, path, externalRaw);
+    }
     if (editable && ImGui::BeginDragDropTarget()) {
         std::string path;
         if (fwScenarioPayloadText(ImGui::AcceptDragDropPayload(ui::kFileDragPayload), path))

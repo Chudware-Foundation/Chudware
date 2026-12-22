@@ -1863,6 +1863,7 @@ void ScenarioRunner::tick(AppState& st) {
     // ---------- piping / industrial scenario (CHUDWARE_SHOT=piping) ----------
     pipingShotTick(st);
     pipeDrawTick(st);
+    simClickTick(st);
     thicknessShotTick(st);
     ui::memSoakTick(st);
     ui::docStallTick(st);
@@ -2207,6 +2208,10 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     }
 
     // piping scenario: per-step captures; the final one is mirrored to --ui-screenshot.
+    bool simClickBreak = false;
+    if (simClickEndFrame(st, dw, dh, screenshotPath, simClickBreak))
+        return simClickBreak ? FrameAction::Break : FrameAction::Continue;
+
     bool pipeDrawBreak = false;
     if (pipeDrawEndFrame(st, dw, dh, screenshotPath, pipeDrawBreak))
         return pipeDrawBreak ? FrameAction::Break : FrameAction::Continue;

@@ -46,6 +46,8 @@
 // real plane-click input and verifies params.layout3d in the persisted study.
 // Both write scratch/<scenario>_shots/<scenario>_report.json and staged captures,
 // exit non-zero on failure, and mirror the final capture to --ui-screenshot.
+// CHUDWARE_SHOT=simclick sets up piping, internal CFD, ducts, hydraulics, EM, a circuit, firmware
+// checks and motion with real clicks (a tool, then what it applies to) and checks the stored setup.
 // CHUDWARE_SHOT=piping also checks routed-pipe pixels away from its solid obstacle.
 // CHUDWARE_SHOT=demoreview opens a COPY of $CHUDWARE_SHOT_DOC (File > Open pump) under the source
 // demo's folder as root, proves the copy leaves that root alone and Simulate > Piping's normal open

@@ -322,10 +322,50 @@ std::pair<float, float> HydraulicPanel::portScreenPosition(const std::string& co
     return screen;
 }
 
+json HydraulicPanel::placementPayload(AppState& st, int type) const {
+    const TypeDef& def = typeDefs()[type];
+    return {{"doc_id", store_.activeDocId(st)}, {"study_id", slot_.id},
+            {"circuit_name", jstr(circuit_, "name")}, {"circuit_generation", circuitGeneration_},
+            {"type", def.type}, {"name", addName_},
+            {"params", type == addParamsType_ ? addParams_ : defaultParams(def)}};
+}
+
+void HydraulicPanel::armPlacement(AppState& st, int type) {
+    canvas_.connectArmed = canvas_.stepArmed = false;
+    canvas_.placement = placementPayload(st, type);
+    canvas_.focused = true;
+    addType_ = type;
+    setCentralView(CentralView::Schematic);
+}
+
 void HydraulicPanel::selectFromCanvas(int component, int hose) {
+    const std::string id = component >= 0 ? jstr(jarr(circuit_, "components")[component], "id") : std::string();
+    const std::string type = component >= 0 ? jstr(jarr(circuit_, "components")[component], "type") : std::string();
+    const bool valve = type == "valve_directional";
+    if (canvas_.stepArmed) {  // only a directional valve takes a step; anything else keeps the tool on
+        if (!valve) return;
+        ScheduleRow step;
+        step.t = schedule_.empty() ? 0.0 : schedule_.back().t + 0.5;
+        step.valve = id;
+        step.pos = canvas_.stepPosition;
+        schedule_.push_back(step);
+        invalidateResults();
+    }
     selected_ = component;
     selectedHose_ = hose;
     if (component < 0 && hose < 0) return;
+    // Setting up a run or a sizing, the click picks what the open form is about.
+    if (form_ == Form::Simulate && (valve || type == "cylinder_linear" || type == "cylinder_rotary" ||
+                                    type == "motor_hydraulic")) {
+        focusSetup_ = true;
+        return;
+    }
+    if (form_ == Form::Design &&
+        type == (sizeKind_ == SizeKind::Cylinder ? "cylinder_linear"
+                 : sizeKind_ == SizeKind::Motor  ? "motor_hydraulic" : "pump")) {
+        sizePick_ = id;
+        return;
+    }
     // The side pane follows the canvas: the Circuit form's Components (symbol) or Hoses (hose)
     // page, scrolled to what was picked.
     setForm(Form::Circuit);
@@ -490,7 +530,7 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
     ImGui::SetNextItemAllowOverlap();
     const kit::Canvas cv =
         kit::canvasFrame("schematic", ImVec2(width, height),
-                         "Drag a tool to place · click two ports to connect", keyW);
+                         "Click or drag a tool to place · click two ports to connect", keyW);
     ImDrawList* dl = cv.dl;
     const auto& defs = typeDefs();
     const float toolGap = metrics::px(3.0f);
@@ -501,7 +541,7 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
     const float barWidth = 4.0f * barSize + 3.0f * toolGap;
     const ImVec2 c0(cv.inner.Min.x + railWidth + toolGap,
                     cv.inner.Min.y + barSize + kit::padY() +
-                        (canvas_.connectArmed || canvas_.placement.is_object()
+                        (canvas_.connectArmed || canvas_.stepArmed || canvas_.placement.is_object()
                              ? lineH + 2.0f * kit::padY() : 0.0f));
     const ImVec2 c1 = cv.inner.Max;
     const ImRect content(c0, c1);
@@ -517,21 +557,27 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
         canvas_.pressedComponent.clear();
         canvas_.pressedPort.clear();
         canvas_.connectArmed = false;
+        canvas_.stepArmed = false;
     };
+    if (form_ != Form::Simulate) canvas_.stepArmed = false;
     const auto& io = ImGui::GetIO();
-    const bool keys = (hovered || (canvas_.focused &&
-        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) && !io.WantTextInput &&
+    const bool keysFree = !io.WantTextInput &&
         (GImGui->ActiveId == 0 || GImGui->ActiveId == cv.id) &&
         !(st.propertyManager && st.propertyManager->active()) &&
         !(st.sketchMode && st.sketchMode->active()) &&
         !(st.sketch3dMode && st.sketch3dMode->active()) && !st.sketchPlanePickActive &&
         !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    const bool keys = keysFree && (hovered || (canvas_.focused &&
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)));
+    const bool armed = canvas_.connectArmed || canvas_.stepArmed || canvas_.placement.is_object();
     const auto pressed = [&](ImGuiKey key) {
         if (!ImGui::IsKeyPressed(key, ImGuiInputFlags_None, cv.id)) return false;
         ImGui::SetKeyOwner(key, cv.id, ImGuiInputFlags_LockThisFrame);
         return true;
     };
-    if (keys) {
+    // A tool can be turned on from the side form, so Esc ends it wherever the pointer is.
+    if (keysFree && armed && pressed(ImGuiKey_Escape)) cancelGesture();
+    else if (keys) {
         if (pressed(ImGuiKey_Escape)) cancelGesture();
         else if ((io.KeyCtrl || io.KeySuper) && pressed(ImGuiKey_Z)) {
             cancelGesture();
@@ -571,24 +617,17 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
                 const auto& def = defs[i];
                 // ### preserves the square button's stable identity without drawing a caption.
                 const std::string buttonId = std::string("###hyd_canvas_palette_") + def.type;
-                const bool picked = kit::secondaryButton(buttonId.c_str(), !busy(),
+                const bool chosen = jstr(canvas_.placement, "type") == def.type;
+                const bool picked = (chosen ? kit::primaryButton : kit::secondaryButton)(buttonId.c_str(), !busy(),
                     "Wait for the current request to finish.", ImVec2(toolSize, toolSize));
                 const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-                const bool chosen = jstr(canvas_.placement, "type") == def.type;
                 drawSymbol({ImGui::GetWindowDrawList(), ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f),
-                            toolSize * 0.24f, ui::Palette::toU32(busy() ? pal.textDisabled : chosen ? pal.accent : pal.text),
+                            toolSize * 0.24f, ui::Palette::toU32(busy() ? pal.textDisabled : pal.text),
                             metrics::stroke(1.2f)}, symbols[i]);
-                const auto payload = [&] {
-                    return json{{"doc_id", store_.activeDocId(st)}, {"study_id", slot_.id},
-                                {"circuit_name", jstr(circuit_, "name")}, {"circuit_generation", circuitGeneration_},
-                                {"type", def.type}, {"name", addName_},
-                                {"params", i == addParamsType_ ? addParams_ : symbols[i]["params"]}};
-                };
+                const auto payload = [&] { return placementPayload(st, i); };
                 if (picked) {
                     cancelGesture();
-                    canvas_.placement = payload();
-                    addType_ = i;
-                    canvas_.focused = true;
+                    if (!chosen) armPlacement(st, i);  // the same tile again puts the tool away
                 }
                 if (!busy() && ImGui::BeginDragDropSource()) {
                     canvas_.placement = json();
@@ -598,7 +637,7 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
                     ImGui::EndDragDropSource();
                 }
                 kit::itemTooltip((std::string(def.label) + "\n" + componentPurpose(def.type) +
-                                  "\nDrag onto the canvas, or click then click to place.").c_str());
+                                  "\nDrag onto the canvas, or click, then click the canvas for each one.").c_str());
             }
             ui::drawWindowPillScrollbarV(ui::adaptivePanel(ui::panelId("hyd_canvas_palette"), cv.inner, ui::GlassGroup::Hud));
         }
@@ -625,7 +664,8 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
             canvas_.connectArmed = arm;
         }
         const char* hint = canvas_.connectArmed ? "Click a port, then another port to connect · Esc to stop"
-            : canvas_.placement.is_object() ? "Click the canvas to place the component · Esc to cancel" : nullptr;
+            : canvas_.stepArmed ? "Click a directional valve to add its step · Esc to stop"
+            : canvas_.placement.is_object() ? "Click the canvas to place each component · Esc to stop" : nullptr;
         if (hint) {
             const std::string text = kit::elide(hint, content.GetWidth() - 2.0f * kit::padX());
             const float chipWidth = ImGui::CalcTextSize(text.c_str()).x + 2.0f * kit::padX();
@@ -688,8 +728,7 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
         ImGui::EndDragDropTarget();
     }
     const bool placing = canvas_.placement.is_object();
-    if (placing && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && place(canvas_.placement, io.MousePos))
-        canvas_.placement = json();
+    if (placing && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) place(canvas_.placement, io.MousePos);
     if (comps.empty()) {
         kit::Canvas empty = cv;
         empty.inner = content;
