@@ -54,6 +54,7 @@
 #include "../render/mesh_reference.h"
 #include "../renderer.h"   // C34: clearViewportForNewDoc resets meshes
 #include "engine_backend.h"
+#include "settings_model.h"
 
 // Safe, allocation-free JSON string accessor (the mirror owns the returned string).
 static inline const std::string& jfld(const nlohmann::json& o, const char* k) {
@@ -4177,7 +4178,7 @@ static void startAsyncOpen(AppState& st, const std::string& path, bool asSolid) 
         const auto warnings = r.result.find("warnings");
         if (warnings != r.result.end() && warnings->is_array())
             for (const auto& w : *warnings) {
-                const std::string text = w.is_string() ? w.get<std::string>() : w.dump();
+                const std::string text = ui::form::inlineText(w);
                 st.toast(ui::ToastLevel::Warn, pathBaseName(path) + ": " + text);
                 st.addLog("[warn] [open] " + pathBaseName(path) + ": " + text);
             }

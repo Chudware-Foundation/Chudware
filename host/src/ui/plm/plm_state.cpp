@@ -17,6 +17,7 @@
 
 #include "core/app_state.h"
 #include "core/async_rpc.h"
+#include "../settings_model.h"
 
 namespace ui {
 namespace {
@@ -31,7 +32,7 @@ std::string getStr(const nlohmann::json& j, const char* k) {
     auto it = j.find(k);
     if (it == j.end() || it->is_null()) return "";
     if (it->is_string()) return it->get<std::string>();
-    return it->dump();
+    return ui::form::inlineText(*it);
 }
 
 std::string getActor(const nlohmann::json& j, const char* k) {

@@ -1019,6 +1019,7 @@ add_test(NAME test_mcp_clients
 # agent.answer folding and the session-file round trip.
 add_executable(test_ask_answers
   src/ui/copilot/ask_answers.cpp
+  src/ui/settings_model.cpp
   tests/test_ask_answers.cpp)
 target_include_directories(test_ask_answers PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src)
