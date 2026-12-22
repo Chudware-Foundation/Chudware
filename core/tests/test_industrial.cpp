@@ -556,6 +556,24 @@ TEST_CASE("vessel: UG-28 worked examples") {
     }
 }
 
+TEST_CASE("vessel: UG-45 neck wall of a vacuum-only vessel") {
+    // tb2 = 0.1013 MPa * 4000 mm / (138 - 0.6 * 0.1013) = 2.94 mm, above the UG-16 minimum of 1.5 mm
+    // and below Table UG-45 (0.875 * 3.38 = 2.96 mm for DN 25). It does not depend on internal pressure.
+    for (const double p_kpa : {0.0, 10.0}) {
+        const ojson r = vessel_size({{"inner_diameter_mm", 8000}, {"tan_tan_length_mm", 8000},
+                                     {"design_pressure_kpa", p_kpa}, {"external_pressure_kpa", 101.3},
+                                     {"corrosion_allowance_mm", 0}, {"joint_efficiency", 1},
+                                     {"fluid_density_kgm3", 0},
+                                     {"nozzles", {{{"outside_diameter_mm", 33.4}, {"wall_mm", 2.2},
+                                                   {"location", "shell"}}}}});
+        REQUIRE(r["ok"] == true);
+        const ojson n = r["nozzles"][0];
+        CHECK(n["neck"]["t_required_ug45_mm"].get<double>() == doctest::Approx(2.938).epsilon(0.002));
+        CHECK(n["neck"]["ok"] == false);
+        CHECK(n["ok"] == false);
+    }
+}
+
 TEST_CASE("vessel: published nozzle examples, UG-45 table wall and vacuum reinforcement") {
     // High-pressure suction scrubber report (umeshg789.github.io), nozzle N1: tr 36.43, trn 5.92 mm,
     // A 8620.1 mm2, UG-45 neck 0.875·9.27 + 3.2 = 11.31 mm.

@@ -266,8 +266,8 @@ def _mock_solve_result():
 
 
 def _mock_cfd_result():
-    return {"ok": True, "drag_n": 28.4, "frontal_area_mm2": 2165.0,
-            "cd": 0.02, "velocity_ms": 1.23, "converged": True}
+    return {"ok": True, "total_loss_pa": 13118.0, "converged": True,
+            "accuracy": {"rating": "verified"}}
 
 
 def test_piping_handoff_envelope_conforms():

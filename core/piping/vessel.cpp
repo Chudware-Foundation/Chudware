@@ -529,29 +529,31 @@ ojson size_nozzle(const ojson& n, const NozzleCtx& c, size_t index, ojson& err) 
         return {};
     }
     const double d_corr = c.di + 2.0 * c.ca;
-    double tr = 0, t = 0;
+    double t = c.t_head;
     const char* tr_basis = "";
+    // Seamless wall at the opening for internal pressure q (MPa).
+    std::function<double(double q)> wall_for;
     if (location == "shell") {
-        tr = p * (d_corr / 2.0) / (c.s_v - 0.6 * p);
+        wall_for = [&](double q) { return q * (d_corr / 2.0) / (c.s_v - 0.6 * q); };
         t = c.t_shell;
         tr_basis = "UG-27(c)(1), E = 1";
     } else {
-        t = c.t_head;
         switch (c.head.type) {
             case HeadType::Ellipsoidal:
-                tr = p * 0.9 * d_corr / (2.0 * c.s_v - 0.2 * p);
+                wall_for = [&](double q) { return q * 0.9 * d_corr / (2.0 * c.s_v - 0.2 * q); };
                 tr_basis = "seamless sphere of radius K1·D, K1 = 0.9 (opening within 0.8D)";
                 break;
             case HeadType::Hemispherical:
-                tr = p * (d_corr / 2.0) / (2.0 * c.s_v - 0.2 * p);
+                wall_for = [&](double q) { return q * (d_corr / 2.0) / (2.0 * c.s_v - 0.2 * q); };
                 tr_basis = "UG-32(f), E = 1";
                 break;
             case HeadType::Torispherical:
-                tr = p * d_corr / (2.0 * c.s_v - 0.2 * p);
+                wall_for = [&](double q) { return q * d_corr / (2.0 * c.s_v - 0.2 * q); };
                 tr_basis = "Appendix 1-4(d) with M = 1 (opening in the spherical crown)";
                 break;
         }
     }
+    const double tr = wall_for(p);
     const double trn = p > 0 ? p * rn / (s_n - 0.6 * p) : 0.0;
     const double fr1 = std::min(s_n / c.s_v, 1.0);
     const double fr2 = fr1;
@@ -592,7 +594,7 @@ ojson size_nozzle(const ojson& n, const NozzleCtx& c, size_t index, ojson& err) 
     // UG-45: max(ta, tb), tb = min(tb3, max(tb1, tb2)). ta is the neck's own pressure
     // wall, tb1 / tb2 the seamless wall at the opening for the internal / external
     // pressure taken as internal (at least UG-16(b)), tb3 Table UG-45; each plus CA.
-    const double tr_e = c.pe > 0 && p > 0 ? tr * c.pe / p : 0.0;
+    const double tr_e = wall_for(c.pe);
     const double tb12 = std::max({tr, tr_e, kUg16MinMm});
     const double tb3 = ug45_table_wall(od);
     const double t_ug45 = std::max({trn, trn_ext, std::min(tb3, tb12)}) + c.ca;
