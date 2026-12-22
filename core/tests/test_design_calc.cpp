@@ -236,6 +236,21 @@ TEST_CASE("gears: Shigley Ex. 14-1") {
     CHECK(result(r, "tooth_force_n") == Approx(365 * kLbf).epsilon(1e-3));
     CHECK(step(r, "Tooth bending, pinion") == Approx(10 * kKsi).epsilon(0.01));
     CHECK(result(r, "ratio") == 3);
+    // Shigley Ex. 14-4: grade 1 steels of 240 and 200 HB, the softer gives Sc = 644 MPa.
+    json pair = {{"module_mm", 2.5}, {"pinion_teeth", 17}, {"gear_teeth", 52}, {"face_width_mm", 38.1}, {"speed_rpm", 1800},
+                 {"torque_nm", 744.67 * 42.5 / 2000}, {"pinion_material", {{"yield_mpa", 600}, {"ultimate_mpa", 240 * 3.4}}},
+                 {"gear_material", {{"yield_mpa", 500}, {"ultimate_mpa", 200 * 3.4}}}};
+    CHECK(capacity(run("gear_pair", pair), "wear") == Approx(644).epsilon(1e-3));
+    CHECK(run("gear_pair", pair)["verdict"] == "pass");
+    // Strong enough at the root at a safety factor of 3, but the surfaces will not last: no plain pass.
+    pair["torque_nm"] = 44;
+    const json worn = run("gear_pair", pair);
+    CHECK(factor(worn, "pinion_bending") > 3);
+    CHECK(factor(worn, "wear") < 1);
+    CHECK(worn["verdict"] == "marginal");
+    // A material with no surface strength to compare with says so in the answer itself.
+    pair["gear_material"] = {{"yield_mpa", 400}, {"ultimate_mpa", 500}, {"E_mpa", 100000}};
+    CHECK(run("gear_pair", pair)["headline"].get<std::string>().find("wear is not checked") != std::string::npos);
     CHECK(result(r, "output_speed_rpm") == 400);
 }
 

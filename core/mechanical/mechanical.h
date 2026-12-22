@@ -27,7 +27,7 @@ extern const char* const kDisclaimer;
 // Optional: Ko/Kv/Ks/Km/KB/Cf (default 1.0), Cp (default 191.0),
 // allowable_bending_stress / allowable_contact_stress (null/absent -> SF null).
 // Returns {"sigma_bending_MPa","sigma_contact_MPa","SF_bending","SF_contact",
-// "disclaimer"} — raw doubles, unrounded, exactly like GearCheckResult.to_dict().
+// "SF_contact_load" (its square, the margin on load),"notes","disclaimer"} — raw doubles, unrounded.
 // Throws MechError on non-positive geometry/factors/load.
 json gear_check(const json& params);
 

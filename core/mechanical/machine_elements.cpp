@@ -388,6 +388,10 @@ json run_gears(const CalcInputs& in) {
     const double I = std::cos(phi) * std::sin(phi) / 2 * ratio / (ratio + 1);
     const double Cp = std::sqrt(1 / (kPi * ((1 - a.nu * a.nu) / a.E + (1 - g.nu * g.nu) / g.E)));
     const double contact = Cp * std::sqrt(Kv * Wt / (d1 * b * I));
+    // Lowest contact strength of the pair for through-hardened grade 1 steel, 2.22 HB + 200 MPa (AGMA 2001
+    // as in Shigley Fig. 14-5), with HB = Sut / 3.4. Good for 10 million turns at 99 % reliability.
+    const bool steel = a.E > 150000 && g.E > 150000;
+    const double pitting = 2.22 * std::min(a.ultimate, g.ultimate) / 3.4 + 200;
     CalcReport r;
     r.result("ratio", "Speed ratio", ratio, ": 1", "");
     r.result("centre_distance_mm", "Centre distance", (d1 + d2) / 2, "mm", "length");
@@ -405,13 +409,19 @@ json run_gears(const CalcInputs& in) {
     r.step("Surface pressure", "σc = Cp √(Kv Wt / (d b I))", "Cp = " + fmt(Cp) + ", I = " + fmt(I), contact, "MPa", "Shigley Eq. 14-16");
     r.check("pinion_bending", "Pinion tooth breaking", s1, a.yield, "MPa", sf, "A tooth snapping off at its root.", "Use a larger module, a wider gear or a stronger material.");
     r.check("gear_bending", "Gear tooth breaking", s2, g.yield, "MPa", sf, "A tooth snapping off at its root.", "Use a larger module, a wider gear or a stronger material.");
+    if (steel)
+        r.check("wear", "Tooth surfaces pitting", contact, pitting, "MPa", 1.0, "Small craters that spread over the teeth after many turns.", "Harden the teeth, or use a larger module, a wider gear or a harder steel.", true);
+    else
+        r.warn("Surface wear is not checked for this material, and it often decides the life of a gear pair. Compare the surface pressure with the maker's limit.");
     if (z1 < 17) r.warn("Under 17 teeth, standard 20° teeth are undercut and weaker. Use 17 or more, or profile-shifted teeth.");
     if (b < 8 * m || b > 16 * m) r.warn("The face width is usually 8 to 16 modules (" + fmt(8 * m) + " to " + fmt(16 * m) + " mm here).");
     if (v > 10) r.warn("At " + fmt(v, 3) + " m/s these need precision-ground or helical gears.");
     if (z1 > 1 && z2 % z1 == 0) r.advise("The same teeth always meet. One tooth more or less on the gear spreads the wear.");
     r.assume("First-pass Lewis check with 20° full-depth teeth cut to ordinary accuracy, one tooth pair carrying the load.");
-    r.assume("Surface pressure is reported, not judged: its limit depends on tooth hardness. Unhardened steel wears above about 500-700 MPa. Follow up with gear_check (AGMA).");
-    return r.finish("gear_pair", in, outcome(r, "Centre distance " + fmt((d1 + d2) / 2) + " mm, output " + fmt(rpm / ratio, 3) + " rpm at " + fmt(T * ratio / 1000, 3) + " N·m."));
+    if (steel) r.assume("Pitting is judged for unhardened teeth, with hardness estimated from the steel's tensile strength. Case-hardened teeth carry about twice the surface pressure.");
+    r.assume("Uneven contact along the tooth, overload and tooth size effects are not included; they often raise the load by a third or more. Follow up with gear_check (AGMA).");
+    return r.finish("gear_pair", in, outcome(r, "Centre distance " + fmt((d1 + d2) / 2) + " mm, output " + fmt(rpm / ratio, 3) + " rpm at " + fmt(T * ratio / 1000, 3) + " N·m." +
+                                                (steel ? "" : " Surface wear is not checked.")));
 }
 
 // ---- spring -------------------------------------------------------------------------------------

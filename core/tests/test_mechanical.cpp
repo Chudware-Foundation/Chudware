@@ -25,6 +25,30 @@ TEST_CASE("gear_check: Shigley Ch. 14 worked example") {
     CHECK(r["disclaimer"].get<std::string>().find("Preliminary") != std::string::npos);
 }
 
+TEST_CASE("gear_check: Shigley Ex. 14-4 in SI") {
+    // 17 and 52 teeth, module 2.5, 38.1 mm face, 744.67 N, grade 1 steel of 240 and 200 HB.
+    json in = {{"Wt", 744.67}, {"module", 2.5}, {"face_width", 38.1}, {"pitch_diameter", 42.5}, {"J", 0.30}, {"I", 0.121},
+               {"Kv", 1.377}, {"Ks", 1.4708}, {"Km", 1.22},
+               {"allowable_bending_stress", 216.22 * 0.977 / 0.85}, {"allowable_contact_stress", 732.8 * 0.948 / 0.85}};
+    const json pinion = gear_check(in);
+    CHECK(pinion["sigma_bending_MPa"].get<double>() == doctest::Approx(64.44).epsilon(2e-3));
+    CHECK(pinion["sigma_contact_MPa"].get<double>() == doctest::Approx(585.3).epsilon(2e-3));
+    CHECK(pinion["SF_bending"].get<double>() == doctest::Approx(3.856).epsilon(2e-3));
+    CHECK(pinion["SF_contact"].get<double>() == doctest::Approx(1.397).epsilon(2e-3));
+    CHECK(pinion["SF_contact_load"].get<double>() == doctest::Approx(1.952).epsilon(3e-3));  // part (c) of the example
+    in["J"] = 0.40;
+    in["Ks"] = 1.4829;
+    in["allowable_bending_stress"] = 194.9 * 0.996 / 0.85;
+    in["allowable_contact_stress"] = 644 * 0.973 * 1.005 / 0.85;
+    const json gear = gear_check(in);
+    CHECK(gear["SF_bending"].get<double>() == doctest::Approx(4.688).epsilon(2e-3));
+    CHECK(gear["SF_contact"].get<double>() == doctest::Approx(1.261).epsilon(2e-3));
+    // What was left out is named, and a pre-1988 dynamic factor cannot lower the stress.
+    CHECK(gear["notes"][0].get<std::string>().find("Ko, KB, Cf") != std::string::npos);
+    in["Kv"] = 0.73;
+    CHECK_THROWS_WITH_AS(gear_check(in), doctest::Contains("reciprocal"), MechError);
+}
+
 TEST_CASE("gear_check: safety factors + validation") {
     const json r = gear_check(json::parse(R"({
         "Wt": 1000, "module": 4, "face_width": 50, "pitch_diameter": 100,

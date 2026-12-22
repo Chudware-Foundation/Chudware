@@ -84,6 +84,11 @@ json gear_check(const json& params) {
         throw MechError("Geometry factors J and I must be positive.");
     if (Wt <= 0)
         throw MechError("Tangential load Wt must be positive.");
+    for (const auto& [key, value] : {std::pair{"Ko", Ko}, {"Kv", Kv}, {"Km", Km}, {"KB", KB}})
+        if (!(value >= 1.0))
+            throw MechError(std::string(key) + " must be at least 1. Older AGMA tables give the dynamic factor as a "
+                            "number under 1; enter its reciprocal.");
+    if (!(Ks > 0) || !(Cf > 0) || !(Cp > 0)) throw MechError("Ks, Cf and Cp must be positive.");
 
     // AGMA bending stress (Shigley's Eq. 14-15, SI form).
     const double sigma_b = Wt * Ko * Kv * Ks * (Km * KB / J) / (face_width * module);
@@ -98,12 +103,28 @@ json gear_check(const json& params) {
     const json sf_c_j = opt_none_num(params, "allowable_contact_stress", sf_c)
                             ? json(sf_c / sigma_c)
                             : json();
+    json notes = json::array();
+    std::string left;
+    for (const char* key : {"Ko", "Kv", "Ks", "Km", "KB", "Cf"}) {
+        const auto it = params.find(key);
+        if (it == params.end() || it->is_null()) left += (left.empty() ? "" : ", ") + std::string(key);
+    }
+    if (!left.empty())
+        notes.push_back("Not given and taken as 1, the best case: " + left +
+                        ". Speed (Kv) and alignment (Km) alone often raise the load by a third or more.");
+    if (!sf_b_j.is_null() || !sf_c_j.is_null())
+        notes.push_back("The allowable stresses must already carry the life, reliability and temperature factors "
+                        "(Shigley Eq. 14-41, 14-42).");
+    notes.push_back("This is one member of the pair. Run it again for the other gear with its own J and allowable stresses.");
 
     return {
         {"sigma_bending_MPa", sigma_b},
         {"sigma_contact_MPa", sigma_c},
         {"SF_bending", sf_b_j},
         {"SF_contact", sf_c_j},
+        // Contact stress grows with the square root of the load: this one compares with SF_bending.
+        {"SF_contact_load", sf_c_j.is_null() ? json() : json(std::pow(sf_c / sigma_c, 2))},
+        {"notes", notes},
         {"disclaimer", kDisclaimer},
     };
 }

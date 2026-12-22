@@ -21,7 +21,12 @@
       "disclaimer": "Preliminary engineering estimate — not a certified analysis. Verify with a qualified mechanical engineer before use in safety-critical applications.",
       "ok": true,
       "sigma_bending_MPa": 47.5,
-      "sigma_contact_MPa": 482.9137033257734
+      "sigma_contact_MPa": 482.9137033257734,
+      "notes": [
+        "Not given and taken as 1, the best case: KB. Speed (Kv) and alignment (Km) alone often raise the load by a third or more.",
+        "This is one member of the pair. Run it again for the other gear with its own J and allowable stresses."
+      ],
+      "SF_contact_load": null
     }
   },
   {
@@ -50,7 +55,12 @@
       "disclaimer": "Preliminary engineering estimate — not a certified analysis. Verify with a qualified mechanical engineer before use in safety-critical applications.",
       "ok": true,
       "sigma_bending_MPa": 234.609375,
-      "sigma_contact_MPa": 955.4773806846503
+      "sigma_contact_MPa": 955.4773806846503,
+      "notes": [
+        "The allowable stresses must already carry the life, reliability and temperature factors (Shigley Eq. 14-41, 14-42).",
+        "This is one member of the pair. Run it again for the other gear with its own J and allowable stresses."
+      ],
+      "SF_contact_load": 1.577326760298718
     }
   },
   {
@@ -70,7 +80,12 @@
       "disclaimer": "Preliminary engineering estimate — not a certified analysis. Verify with a qualified mechanical engineer before use in safety-critical applications.",
       "ok": true,
       "sigma_bending_MPa": 20.0,
-      "sigma_contact_MPa": 318.33333333333337
+      "sigma_contact_MPa": 318.33333333333337,
+      "notes": [
+        "Not given and taken as 1, the best case: Ko, Kv, Ks, Km, KB, Cf. Speed (Kv) and alignment (Km) alone often raise the load by a third or more.",
+        "This is one member of the pair. Run it again for the other gear with its own J and allowable stresses."
+      ],
+      "SF_contact_load": null
     }
   },
   {

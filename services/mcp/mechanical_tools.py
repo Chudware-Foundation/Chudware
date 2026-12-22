@@ -130,12 +130,12 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
         pitch_diameter: float,
         J: float,
         I: float,
-        Ko: float = 1.0,
-        Kv: float = 1.0,
-        Ks: float = 1.0,
-        Km: float = 1.0,
-        KB: float = 1.0,
-        Cf: float = 1.0,
+        Ko: Optional[float] = None,
+        Kv: Optional[float] = None,
+        Ks: Optional[float] = None,
+        Km: Optional[float] = None,
+        KB: Optional[float] = None,
+        Cf: Optional[float] = None,
         Cp: float = 191.0,
         allowable_bending_stress: Optional[float] = None,
         allowable_contact_stress: Optional[float] = None,
@@ -152,18 +152,22 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
             pitch_diameter: Pitch diameter of the pinion, mm.
             J: Bending-strength geometry factor (AGMA 908; supply from charts or textbook).
             I: Contact-strength geometry factor (AGMA 908; supply from charts or textbook).
-            Ko: Overload factor (>=1.0; default 1.0 = smooth power source).
+            Ko, Kv, Ks, Km, KB, Cf: load factors. One left out counts as 1.0, the best case, and
+                is named in notes; give at least Kv and Km for a real pair.
+            Ko: Overload factor (>=1.0; 1.0 = smooth power source).
             Kv: Dynamic factor (>=1.0; accounts for pitch-line velocity error).
-            Ks: Size factor (default 1.0; enter from AGMA table for large gears).
-            Km: Load-distribution factor (>=1.0; default 1.0 for narrow, well-aligned).
-            KB: Rim-thickness factor (bending equation only; default 1.0 = solid gear).
-            Cf: Surface condition factor (contact equation only; default 1.0 normal finish).
+            Ks: Size factor (enter from AGMA table for large gears).
+            Km: Load-distribution factor (>=1.0; 1.0 only for narrow, well-aligned gears).
+            KB: Rim-thickness factor (>=1.0, bending equation only; 1.0 = solid gear).
+            Cf: Surface condition factor (contact equation only; 1.0 normal finish).
             Cp: Elastic coefficient, MPa^0.5 (default 191.0 = steel/steel, Shigley's Table 14-8).
             allowable_bending_stress: S_t (MPa) -- optional. Required for SF_bending.
             allowable_contact_stress: S_c (MPa) -- optional. Required for SF_contact.
 
-        Returns JSON {ok, sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact, disclaimer}.
-        SF values are null when allowable stresses are not supplied.
+        Returns JSON {ok, sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact,
+        SF_contact_load, notes, disclaimer}. SF values are null when allowable stresses are not
+        supplied. SF_contact compares stresses; SF_contact_load, its square, is the margin on load
+        and is the one to compare with SF_bending.
 
         Reference: Budynas & Nisbett, Shigley's Mechanical Engineering Design, 10th ed., Ch. 14.
         AGMA 2001-D04 (formulas are publicly described in open textbooks; this is a clean-room
