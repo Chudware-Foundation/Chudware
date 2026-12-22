@@ -223,6 +223,9 @@ results for engineering use.
 - [ ] The Start Menu has "Chudware" and "Uninstall Chudware" entries.
 - [ ] Uninstalling via "Apps & Features" runs `chudware-uninstall-helper.exe`, removes the
       manifest-owned files, and refuses (removing nothing) if the helper was modified.
+- [ ] Uninstalling also removes `%APPDATA%\Chudware\tools`, downloaded updates and update
+      backups (`updates` under `%APPDATA%\Chudware` and `%LOCALAPPDATA%\Chudware`) and
+      `%LOCALAPPDATA%\Chudware\cache`. Settings, chats and projects stay.
 - [ ] Developer path only: `install.ps1` from an unpacked payload provisions
       `%APPDATA%\Chudware\runtime\venv` and `python -m services.installer.provision --check`
       reports `"ready": true`.

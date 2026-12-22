@@ -317,6 +317,10 @@ end;
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\Chudware\tools"
+; Downloaded updates, and the updater's backup of the previous version.
+Type: filesandordirs; Name: "{userappdata}\Chudware\updates"
+Type: filesandordirs; Name: "{localappdata}\Chudware\updates"
+Type: filesandordirs; Name: "{localappdata}\Chudware\cache"
 
 [Icons]
 Name: "{group}\Chudware"; Filename: "{app}\chudware.exe"; Comment: "Parametric CAD"
