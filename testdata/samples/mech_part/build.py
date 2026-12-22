@@ -109,7 +109,7 @@ def build_bracket(cb) -> dict:
     r = cb.call("doc_apply_ops", {
         "doc_id": doc_id, "revision": rev, "background": False,
         "ops": [
-            {"op": "set_material", "key": "aluminium_6061"},
+            {"op": "set_material", "key": "alu_6061"},
         ],
     })
 

@@ -14,10 +14,10 @@
         "Box primitives with merge (fuse) to build compound bodies",
         "bolt_circle for repeating hole patterns",
         "Fillet on named face-side edges",
-        "Setting material (aluminium_6061) and reading eval_mass"
+        "Setting material (alu_6061) and reading eval_mass"
       ],
       "approx_volume_mm3": 88000,
-      "material": "aluminium_6061",
+      "material": "alu_6061",
       "tags": ["beginner", "milling", "aluminium"]
     },
     {
@@ -37,7 +37,7 @@
         "Reading cam simulation metrics (cycle_time, machined_fraction, gouges)"
       ],
       "approx_volume_mm3": 28600,
-      "material": "aluminium_6061",
+      "material": "alu_6061",
       "tags": ["cam", "milling", "grbl", "aluminium"]
     },
     {
