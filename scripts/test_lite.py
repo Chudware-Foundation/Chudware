@@ -545,23 +545,36 @@ def ninja_environment(env: dict[str, str]) -> dict[str, str]:
     return {**env, 'CCACHE_DIR': cache} if cache else env
 
 
+def available_cpus() -> int:
+    return len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1
+
+
 def parallel_jobs() -> int:
     """Job count for parallel test workers: CTEST_PARALLEL_LEVEL (testbox sets it), else nproc."""
     try:
         jobs = int(os.environ.get('CTEST_PARALLEL_LEVEL', ''))
     except ValueError:
         jobs = 0
-    if jobs < 1:
-        jobs = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1
-    return jobs
+    return jobs if jobs >= 1 else available_cpus()
+
+
+def worker_solver_threads() -> int:
+    """Threads for the solvers inside each pytest worker: its share of the CPUs, 4 at most.
+
+    One worker per CPU leaves one thread each. A runner limited to fewer workers (by
+    memory, as on Windows) would otherwise idle most of its CPUs while a single large
+    solve holds up the whole suite.
+    """
+    return max(1, min(4, available_cpus() // parallel_jobs()))
 
 
 def pytest_command(files: list[str], fail_fast: bool = False) -> list[str]:
     """One pytest process for `files`, spread over xdist workers when the runner has xdist.
 
     `--dist loadfile` keeps each file on a single worker, so a file's module-scoped
-    state is never split. Workers never exceed the file count (an idle worker only
-    pays collection), and a lone file runs in-process.
+    state is never split, except in the few slow files conftest.py hands out test by
+    test. Workers never exceed the file count (an idle worker only pays collection),
+    and a lone file runs in-process.
     """
     command = [sys.executable, '-X', 'utf8', '-m', 'pytest', '-q']
     workers = min(parallel_jobs(), len(files))
@@ -882,8 +895,9 @@ def main(argv: list[str] | None = None) -> int:
         # xdist already schedules a process per job. Letting each embedded
         # solver claim the machine again stalls the other workers.
         worker_env = env.copy()
-        worker_env.setdefault('CHUDWARE_SIM_THREADS', '1')
-        worker_env.setdefault('OMP_NUM_THREADS', '1')
+        solver_threads = str(worker_solver_threads())
+        worker_env.setdefault('CHUDWARE_SIM_THREADS', solver_threads)
+        worker_env.setdefault('OMP_NUM_THREADS', solver_threads)
         env.setdefault('OMP_NUM_THREADS', '4')
         build_env = ninja_environment(env) if any(cmd[0] == 'ninja' for _, cmd, _ in stages) else env
         for label, command, test in stages:

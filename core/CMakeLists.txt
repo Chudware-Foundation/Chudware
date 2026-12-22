@@ -101,6 +101,11 @@ if(CHUDWARE_LTO)
   if(_ipo_ok)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MsvcLtoPool.cmake")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      # Keep machine code beside the LTO code in every object, bundled libraries
+      # included, so the test programs can link without LTO (end of this file).
+      add_compile_options(-ffat-lto-objects)
+    endif()
     message(STATUS "CHUDWARE_LTO: interprocedural optimization ENABLED")
   else()
     message(WARNING "CHUDWARE_LTO requested but IPO unsupported by this toolchain: ${_ipo_msg}")
@@ -1567,11 +1572,18 @@ if(CHUDWARE_WITH_OCCT)
     if(CHUDWARE_WITH_CHOLMOD AND CHOLMOD_INCLUDE_DIR AND CHOLMOD_LIBRARY)
       target_compile_definitions(test_mesher_advanced PRIVATE CHUDWARE_WITH_CHOLMOD)
     endif()
-    add_test(NAME mesher_advanced COMMAND test_mesher_advanced)
+    # The longest test of the suite, so its cases run as three tests side by side.
+    # mesher_advanced takes every case the other two do not name: a new case always runs.
+    set(_mesher_contact "contact:*")
+    set(_mesher_thin "thin ring*,camera cradle*,prop guard*,a gap narrower*")
+    add_test(NAME mesher_advanced COMMAND test_mesher_advanced "-tce=${_mesher_contact},${_mesher_thin}")
+    add_test(NAME mesher_contact COMMAND test_mesher_advanced "-tc=${_mesher_contact}")
+    add_test(NAME mesher_thin_parts COMMAND test_mesher_advanced "-tc=${_mesher_thin}")
+    # PROCESSORS leaves room for the solver threads, since the cases limit their own wall time.
     # TIMEOUT overrides `ctest --timeout 900` in the release legs: the contact cases mesh and
     # solve 150k-420k element models, which the 2017 Intel iMac runner cannot finish in 900 s.
-    set_tests_properties(mesher_advanced PROPERTIES RUN_SERIAL TRUE TIMEOUT 3600
-      ENVIRONMENT_MODIFICATION "${_fea_envmod}")
+    set_tests_properties(mesher_advanced mesher_contact mesher_thin_parts PROPERTIES
+      PROCESSORS 2 TIMEOUT 3600 ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     # Thin-wall tet10: mid-edge projection folds elements when the element size
     # is comparable to the wall thickness, which used to refuse the whole study
@@ -3090,9 +3102,24 @@ chudware_apply_test_suites(core)
 # the daemon and the geometry worker. release.yml builds only this target, because in
 # an LTO build every test program is a link-time code generation link of its own
 # (about 45 minutes on the release runner) and the Windows gate runs those tests.
+set(_chudware_shipped_targets chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl)
 add_custom_target(chudware_release_programs)
-foreach(_chudware_shipped chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl)
+foreach(_chudware_shipped ${_chudware_shipped_targets})
   if(TARGET ${_chudware_shipped})
     add_dependencies(chudware_release_programs ${_chudware_shipped})
   endif()
 endforeach()
+
+# The Linux release also builds and runs the tests. Optimizing the engine again for each
+# of about 180 test programs took 20 minutes, so they link its ordinary machine code
+# (-ffat-lto-objects above). What ships is still linked with LTO.
+if(CMAKE_INTERPROCEDURAL_OPTIMIZATION AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  get_property(_chudware_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(_target IN LISTS _chudware_targets)
+    get_target_property(_type "${_target}" TYPE)
+    if(_type STREQUAL "EXECUTABLE" AND NOT _target IN_LIST _chudware_shipped_targets)
+      set_property(TARGET "${_target}" PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
+      target_link_options("${_target}" PRIVATE -fno-lto)
+    endif()
+  endforeach()
+endif()
