@@ -18,6 +18,32 @@ namespace ui {
 
 using form::Setting;
 
+void addHeatSchedule(const std::string &path, const nlohmann::json &schedule,
+                     const std::string &group, std::vector<Setting> &out) {
+  out.push_back(form::choice(path, "Pattern",
+                             {{nlohmann::json(), "Constant", "On for the whole study."},
+                              {{{"duty", 0.5}, {"period_s", 1.0}}, "On and off",
+                               "Switches on and off in a repeating cycle.", "duty"},
+                              {{{"points", {{0.0, 1.0}, {1.0, 0.0}}}}, "Steps",
+                               "Changes at the times you list.", "points"}})
+                    .in(group));
+  if (!schedule.is_object())
+    return;
+  if (schedule.contains("duty")) {
+    out.push_back(form::number(path + "/duty", "On for this share")
+                      .in(group).range(0.0, 1.0).required()
+                      .tip("Part of each cycle the heat is on: 0.25 is a quarter."));
+    out.push_back(form::number(path + "/period_s", "Cycle length", "s")
+                      .in(group).above(0.0).required());
+  } else if (schedule.contains("points")) {
+    out.push_back(form::table(path + "/points", "Steps", {"Time (s)", "Share of the heat"})
+                      .in(group).required()
+                      .tip("Each step starts at its time. The first one is at 0."));
+    out.push_back(form::number(path + "/period_s", "Repeat every", "s")
+                      .in(group).atLeast(0.0).empty("Does not repeat"));
+  }
+}
+
 namespace {
 
 using json = nlohmann::json;
@@ -125,31 +151,8 @@ void addThermal(const Study &s, const json &record, std::vector<Setting> &out) {
         (load.value("type", std::string()) != "flux" && load.value("thermal_kind", 0) == 1) ||
         load.value("type", std::string()) == "convection")
       continue;
-    const std::string group = "Heat flux " + std::to_string(i + 1) + " timing";
-    const std::string path = "/loads/" + std::to_string(i) + "/schedule";
-    out.push_back(form::choice(path, "Pattern",
-                               {{json(), "Constant", "On for the whole study."},
-                                {{{"duty", 0.5}, {"period_s", 1.0}}, "On and off",
-                                 "Switches on and off in a repeating cycle.", "duty"},
-                                {{{"points", {{0.0, 1.0}, {1.0, 0.0}}}}, "Steps",
-                                 "Changes at the times you list.", "points"}})
-                      .in(group));
-    const json schedule = load.value("schedule", json());
-    if (!schedule.is_object())
-      continue;
-    if (schedule.contains("duty")) {
-      out.push_back(form::number(path + "/duty", "On for this share")
-                        .in(group).range(0.0, 1.0).required()
-                        .tip("Part of each cycle the flux is on: 0.25 is a quarter."));
-      out.push_back(form::number(path + "/period_s", "Cycle length", "s")
-                        .in(group).above(0.0).required());
-    } else if (schedule.contains("points")) {
-      out.push_back(form::table(path + "/points", "Steps", {"Time (s)", "Share of the flux"})
-                        .in(group).required()
-                        .tip("Each step starts at its time. The first one is at 0."));
-      out.push_back(form::number(path + "/period_s", "Repeat every", "s")
-                        .in(group).atLeast(0.0).empty("Does not repeat"));
-    }
+    addHeatSchedule("/loads/" + std::to_string(i) + "/schedule", load.value("schedule", json()),
+                    "Heat flux " + std::to_string(i + 1) + " timing", out);
   }
 }
 
@@ -341,7 +344,7 @@ std::vector<Setting> otherTopologySettings(const json &record,
 }
 
 void useUnits(form::FormOptions &options, const SimManager::UnitSys &u) {
-  options.units = [u](std::string &unit, double &scale) {
+  options.units = [u](std::string &unit, double &scale, double &) {
     const auto to = [&](const char *text, double factor) { unit = text; scale = factor; };
     if (unit == "mm")
       to(u.len, u.lenFromMm);
@@ -387,7 +390,14 @@ std::vector<std::string> SimManager::studyCovered(const Study &s) {
     out.push_back(std::string("/loads/*/") + key);
   if (s.type == StudyType::Motion)
     for (const char *path : {"/motion/drivers/*/mate_id", "/motion/drivers/*/start", "/motion/drivers/*/stop",
-                             "/motion/mate_id", "/motion/start", "/motion/stop"})
+                             "/motion/mate_id", "/motion/start", "/motion/stop",
+                             // The Joint forces card.
+                             "/motion/dynamics/duration_s", "/motion/dynamics/gravity",
+                             "/motion/dynamics/default_density_g_cm3", "/motion/dynamics/masses",
+                             "/motion/dynamics/densities", "/motion/dynamics/damping/linear_ns_per_m",
+                             "/motion/dynamics/damping/angular_nms_per_rad",
+                             "/motion/dynamics/loads/*/component", "/motion/dynamics/loads/*/force_n",
+                             "/motion/dynamics/loads/*/torque_nm"})
       out.push_back(path);
   return out;
 }

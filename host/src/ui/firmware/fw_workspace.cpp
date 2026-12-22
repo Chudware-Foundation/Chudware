@@ -112,7 +112,6 @@ struct FwState {
     char assertBuf[256] = "";
     int simBackend = 0;
     double runSeconds = 0.0, hostTimeoutSeconds = 0.0;
-    std::vector<char> scenarioBuf = std::vector<char>(4096, '\0');
     ui::sim::FwScenarioEditor scenarioEditor;
     nlohmann::json scenario;
     std::string resultJson;
@@ -172,14 +171,13 @@ static void invalidateEmulationResult(FwState& s) {
 }
 
 nlohmann::json firmwareScenarioDefinition() { return S().scenario; }
-std::string firmwareScenarioRawText() { return S().scenarioBuf.data(); }
-bool firmwareScenarioDraftValid() { return S().scenarioEditor.rawValid; }
+bool firmwareScenarioDraftValid() { return S().scenarioEditor.valid; }
 bool configureFirmwareScenario(const nlohmann::json& definition, std::string& error) {
     if (!ui::sim::validateFwScenario(definition, error)) return false;
     auto& s = S();
     if (s.simPending) { error = "Wait for the active emulation."; return false; }
     s.scenario = definition;
-    ui::sim::syncFwScenarioEditor(s.scenarioEditor, s.scenario, &s.scenarioBuf);
+    ui::sim::syncFwScenarioEditor(s.scenarioEditor, s.scenario);
     invalidateEmulationResult(s);
     error.clear();
     return true;
@@ -740,7 +738,7 @@ static const char* kSimBackends[] = {"auto", "renode", "qemu", "simavr"};
 static void runEmulation(AppState& st) {
     FwState& s = S();
     if (s.selected < 0 || s.selected >= (int)s.projects.size() || s.simPending ||
-        !s.scenarioEditor.rawValid || (s.statusLoaded && !s.canEmulate) ||
+        !s.scenarioEditor.valid || (s.statusLoaded && !s.canEmulate) ||
         !std::isfinite(s.runSeconds) || s.runSeconds < 0 ||
         !std::isfinite(s.hostTimeoutSeconds) || s.hostTimeoutSeconds < 0) return;
     s.simPending = true;
@@ -751,7 +749,7 @@ static void runEmulation(AppState& st) {
     s.tracePath.clear(); s.simErr.clear();
     nlohmann::json p{{"project_id", s.projects[s.selected].id},
                      {"backend", kSimBackends[s.simBackend]}};
-    if (s.scenarioBuf[0]) p["scenario"] = std::string(s.scenarioBuf.data());
+    if (!s.scenario.is_null()) p["scenario"] = s.scenario;
     if (s.runSeconds > 0.0) p["run_s"] = s.runSeconds;
     if (s.hostTimeoutSeconds > 0.0) p["timeout_s"] = s.hostTimeoutSeconds;
     nlohmann::json asserts = parseAssertionBuf(s.assertBuf);
@@ -1394,43 +1392,32 @@ static void drawEmulationSection(AppState& st, float h) {
         "fw_sim_backend", "Backend", &s.simBackend, kSimBackends, 4,
         ui::kit::FieldOpts().withTip("Forced backends never silently fall back. "
                                      "Scenarios require Renode."));
-    if (ImGui::CollapsingHeader("Scenario JSON / file", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("Scenario", ImGuiTreeNodeFlags_DefaultOpen)) {
         setupChanged |= ui::sim::drawFwScenarioEditor(s.scenarioEditor, s.scenario,
-                                                     "firmware_scenario", &s.scenarioBuf);
-        ImGui::TextWrapped("Same aicad.fwscenario/1 as fw_sim_run. Empty means no scenario; "
-                           "fixture: references also run. Native timing and electrical fields "
-                           "are retained verbatim in the executable JSON.");
+                                                     "firmware_scenario");
+        ImGui::TextWrapped("Without tracks the firmware runs with no signals.");
         if (ImGui::CollapsingHeader("Engineering units and model limits")) {
-            ImGui::TextWrapped("Timed/electrical buses require a supported STM32F4 controller on "
-                               "Renode. Check fw_status capabilities and native run evidence; "
-                               "other target electrical modes are refused.");
-            ImGui::TextWrapped("Explicit SI parameters: controller_clock_hz; electrical signal "
-                               "model lumped_rc (series_r_ohm, wire_capacitance_f) or lossless_tline "
-                               "(segments: from, to, z0_ohm, propagation_s); endpoints specify "
-                               "input_capacitance_f, vil_v/vih_v (CAN: recessive_max_v/"
-                               "dominant_min_v), v_low_v/v_high_v, r_low_ohm/r_high_ohm, "
-                               "rise_s/fall_s, tx_delay_s/rx_delay_s. Rise/fall are 10-90%% "
-                               "exponential source transitions. Bias/termination locations "
-                               "and resistance_ohm must be declared, not guessed.");
-            ImGui::TextWrapped("Peer timing uses seconds (response_delay_s, clock_stretch_s, "
-                               "clock_to_output_s, setup_s, hold_s); baud_hz/bitrate_hz use Hz. "
-                               "UART electrical variant is TTL; CAN is differential only. "
-                               "Without declared electrical inputs, functional mode is not "
-                               "calibrated electrical evidence. Inspect resolved_links and limitations "
-                               "for exclusions, missing parameters and sample truncation.");
+            ImGui::TextWrapped("Electrical links need an STM32F4 board in Renode. The run's "
+                               "Engineering tab lists what was modeled and what was left out.");
+            ImGui::TextWrapped("A lumped signal has a series resistance and a wire capacitance. A "
+                               "transmission line has segments with an impedance and a delay. Each "
+                               "end has input capacitance, logic thresholds, output voltages and "
+                               "resistances, and rise and fall times (10-90%%). Give pull-ups and "
+                               "terminations their real place and resistance.");
+            ImGui::TextWrapped("UART links are TTL and CAN links are differential. Without a link a "
+                               "bus works logically, but its timing and voltages prove nothing "
+                               "about the board.");
         }
     }
-    if (ImGui::CollapsingHeader("Virtual duration / host timeout")) {
+    if (ImGui::CollapsingHeader("Run time and time limit")) {
         ImGui::SetNextItemWidth(-1.0f);
         setupChanged |= ImGui::InputDouble("##fw_run_seconds", &s.runSeconds, 0, 0, "%.6g");
-        ImGui::TextWrapped("Renode virtual run_s in seconds; 0 uses native default/scenario "
-                           "horizon. An explicit horizon must include every stimulus. "
-                           "simavr cannot guarantee virtual duration; QEMU has no virtual bus "
-                           "stimulus. Their native limitations remain visible in Engineering.");
+        ImGui::TextWrapped("Simulated seconds in Renode. 0 runs until the last signal, so a time "
+                           "you enter must include every signal. simavr cannot hold an exact time; "
+                           "QEMU takes no signals.");
         ImGui::SetNextItemWidth(-1.0f);
         setupChanged |= ImGui::InputDouble("##fw_host_timeout", &s.hostTimeoutSeconds, 0, 0, "%.6g");
-        ImGui::TextWrapped("Host timeout_s in seconds; 0 uses native default. "
-                           "Wall time is not virtual bus latency.");
+        ImGui::TextWrapped("Real seconds after which the run is stopped. 0 uses the default.");
     }
     ImGui::SetNextItemWidth(-1.0f);
     setupChanged |= ImGui::InputTextWithHint("##fw_asserts", "Assertions: uart:hello; gpio:PA5=1",
@@ -1440,10 +1427,10 @@ static void drawEmulationSection(AppState& st, float h) {
     const bool validTimes = std::isfinite(s.runSeconds) && s.runSeconds >= 0 &&
                             std::isfinite(s.hostTimeoutSeconds) && s.hostTimeoutSeconds >= 0;
     const bool canGo = haveProject && st.workerStarted && !s.simPending && validTimes &&
-                       s.scenarioEditor.rawValid && (!s.statusLoaded || s.canEmulate);
+                       s.scenarioEditor.valid && (!s.statusLoaded || s.canEmulate);
     const char* blocker = !haveProject ? "Select a project first" : !validTimes
-        ? "Times must be finite and non-negative" : !s.scenarioEditor.rawValid
-        ? "Repair the scenario JSON before running" : s.statusLoaded && !s.canEmulate
+        ? "Times must be finite and non-negative" : !s.scenarioEditor.valid
+        ? "Fix the scenario before running" : s.statusLoaded && !s.canEmulate
         ? "Emulator tooling unavailable. See Backend doctor." : "Worker unavailable or run active";
     if (ui::kit::primaryButton(s.simPending ? "Running..." : "Run emulation", canGo,
                                blocker, ImVec2(-1.0f, 0))) runEmulation(st);
@@ -1460,8 +1447,9 @@ static void drawEmulationSection(AppState& st, float h) {
     }
     if (!s.simErr.empty()) ui::kit::inlineStatus(s.simErr.c_str(), ui::kit::Tone::Err);
     if (!s.resultJson.empty() &&
-        ui::kit::secondaryButton("Copy native result JSON", true, nullptr, ImVec2(-1.0f, 0)))
-        ImGui::SetClipboardText(s.resultJson.c_str());
+        ui::kit::secondaryButton("Copy all values", true, nullptr, ImVec2(-1.0f, 0)))
+        ImGui::SetClipboardText(ui::form::readableText(
+            nlohmann::json::parse(s.resultJson, nullptr, false)).c_str());
 
     if (ImGui::BeginTabBar("##fw_sim_outputs")) {
         if (ImGui::BeginTabItem("UART")) {
@@ -1484,7 +1472,7 @@ static void drawEmulationSection(AppState& st, float h) {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Engineering")) {
-            if (!s.simEvidence.is_object()) ImGui::TextWrapped("Run a scenario to inspect native evidence.");
+            if (!s.simEvidence.is_object()) ImGui::TextWrapped("Run a scenario to see what was modeled.");
             else {
                 if (!s.simEvidence.contains("bus_summary"))
                     ui::kit::inlineStatus("No bus engineering summary reported by this backend.",
@@ -1499,8 +1487,8 @@ static void drawEmulationSection(AppState& st, float h) {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Bus events")) {
-            ImGui::TextWrapped("Native register/frame/sample evidence; t_ns is virtual time. "
-                               "Select an event for every recorded field.");
+            ImGui::TextWrapped("Every transfer on the buses, in simulated time. "
+                               "Select one for its details.");
             ImGui::BeginChild("##fw_bus_events", ImVec2(0, ImGui::GetFrameHeightWithSpacing() * 8),
                               ImGuiChildFlags_Border, ImGuiWindowFlags_NoScrollbar);
             if (s.busEventRows.empty()) ImGui::TextWrapped("No bus events recorded.");
@@ -1552,7 +1540,7 @@ static void drawTraceViewer(AppState& st) {
                       ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();
     if (s.gpio.empty()) {
-        ImGui::TextWrapped("No GPIO events recorded. Native trace events appear here as waveforms.");
+        ImGui::TextWrapped("No GPIO events recorded. Pin changes appear here as waveforms.");
         ui::drawWindowPillScrollbarV(surf);
         ImGui::EndChild();
         ui::popGlassChildStyle();
@@ -1870,7 +1858,7 @@ void seedFirmwareShotFixture() {
         })},
         {"sources", nlohmann::json::array({"Canned UI fixture; not emulator evidence"})}
     };
-    ui::sim::syncFwScenarioEditor(s.scenarioEditor, s.scenario, &s.scenarioBuf);
+    ui::sim::syncFwScenarioEditor(s.scenarioEditor, s.scenario);
     s.focusEmulateTabOnce = true;
 
     s.simDone = true; s.simPassed = true; s.simMs = 2210.0;

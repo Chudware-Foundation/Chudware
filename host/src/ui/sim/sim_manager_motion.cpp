@@ -1595,11 +1595,11 @@ void SimManager::drawMotionForm(AppState &st, Study &s) {
         const char *unit = sel >= 0 ? joints[sel].unit.c_str() : nullptr;
         if (kit::fieldNumber("start", "Start", &driver.start,
                              sim::fieldU(unit, unitSys(st).us).withTip(
-                                 "Exact joint value at the first sample.")))
+                                 "Joint value at the first sample.")))
           changed = save = true;
         if (kit::fieldNumber("stop", "Stop", &driver.stop,
                              sim::fieldU(unit, unitSys(st).us).withTip(
-                                 "Exact joint value at the last sample. Equal to Start holds this "
+                                 "Joint value at the last sample. Equal to Start holds this "
                                  "joint while the other drivers move.")))
           changed = save = true;
       }
@@ -1616,35 +1616,6 @@ void SimManager::drawMotionForm(AppState &st, Study &s) {
         }
       }
       kit::itemTooltip("Set both endpoints to the assembly's current mate value. This joint will hold.");
-      const bool rangeOpen = kit::popoverBegin("range_adjust", "Adjust range");
-      if (rangeOpen) {
-        // A popup is exclusive: one fixed window of slider bounds survives the whole gesture.
-        // These are editing bounds, not new kinematic limits; exact fields remain unrestricted.
-        static std::array<double, 2> bounds{};
-        if (ImGui::IsWindowAppearing()) {
-          const double current = sel >= 0 ? joints[sel].value : driver.start;
-          const double pad = sel >= 0 && joints[sel].type == "angle" ? 360.0 : 10.0;
-          bounds = {std::max(-1.0e300, std::min({driver.start, driver.stop, current}) - pad),
-                    std::min(1.0e300, std::max({driver.start, driver.stop, current}) + pad)};
-        }
-        kit::dimText("Adjust either endpoint interactively; use Start and Stop for exact values.");
-        if (std::isfinite(bounds[0]) && std::isfinite(bounds[1]) && bounds[0] < bounds[1]) {
-          kit::FieldGroup group("range_fields", "Start");
-          const auto options = sim::fieldU(
-              sel >= 0 ? joints[sel].unit.c_str() : nullptr, unitSys(st).us);
-          const double beforeStart = driver.start, beforeStop = driver.stop;
-          const bool startReleased =
-              kit::fieldSlider("adjust_start", "Start", &driver.start, bounds[0], bounds[1], options);
-          const bool stopReleased =
-              kit::fieldSlider("adjust_stop", "Stop", &driver.stop, bounds[0], bounds[1], options);
-          if (driver.start != beforeStart || driver.stop != beforeStop)
-            changed = true;
-          save |= startReleased || stopReleased;
-        } else {
-          kit::dimText("Use the exact entries for a range too large for the interactive controls.");
-        }
-        kit::popoverEnd();
-      }
     }
     kit::cardEnd();
     ImGui::PopID();
@@ -1693,21 +1664,11 @@ void SimManager::drawMotionForm(AppState &st, Study &s) {
     kit::FieldGroup group("fields", "Minimum clearance");
     if (kit::fieldInt("samples_exact", "Samples", &s.motionSteps,
                       kit::FieldOpts().withRange(2.0, 120.0).withTip(
-                          "Exact number of poses, including both endpoints.")
+                          "Number of poses, including both ends. Interference is checked at these poses "
+                          "only, not between them.")
                           .withIssue(motionDynamics(s) && s.motionSteps < 3
                                          ? "Joint forces need at least 3 samples." : nullptr)))
       changed = save = true;
-    double steps = s.motionSteps;
-    const bool released = kit::fieldSlider(
-        "samples", "Adjust samples", &steps, 2.0, 120.0,
-        kit::FieldOpts().withSigFigs(3).withTip(
-            "Interference is checked at sampled poses only, not continuously between them."));
-    const int n = std::clamp(static_cast<int>(std::lround(steps)), 2, 120);
-    if (n != s.motionSteps) {
-      s.motionSteps = n;
-      changed = true;
-    }
-    save |= released;
     if (kit::fieldCheckbox("interference", "Check interference", &s.motionCheckInterference,
                            kit::FieldOpts().withTip(
                                "Test every sampled pose for solid intersections and "
@@ -1929,7 +1890,7 @@ void SimManager::drawMotionResults(AppState &st, Study &s) {
     if (kit::cardBegin("dynamics_evidence", "Inverse dynamics", "results")) {
       const bool ok = simJsonBool(s.advResult, "ok", false);
       const bool resolved = simJsonBool(s.advResult, "force_path_resolved", false);
-      kit::keyValueRowId("outcome", "Native outcome", ok ? "Solved" : "Not solved",
+      kit::keyValueRowId("outcome", "Outcome", ok ? "Solved" : "Not solved",
                         ok ? kit::Tone::Ok : kit::Tone::Warn);
       kit::keyValueRowId("force_path", "Force path", resolved ? "Resolved" : "Unresolved",
                         resolved ? kit::Tone::Ok : kit::Tone::Warn);
@@ -1952,9 +1913,9 @@ void SimManager::drawMotionResults(AppState &st, Study &s) {
         for (const auto &warning : *warnings)
           if (warning.is_string())
             kit::inlineStatus(warning.get_ref<const std::string &>().c_str(), kit::Tone::Warn);
-      if (kit::secondaryButton("Copy native dynamics JSON###copy_dynamics"))
-        ImGui::SetClipboardText(s.advResult.dump(2).c_str());
-      kit::itemTooltip("Includes all native bodies, joints, per-frame reactions, residuals and warnings.");
+      if (kit::secondaryButton("Copy all values###copy_dynamics"))
+        ImGui::SetClipboardText(form::readableText(s.advResult).c_str());
+      kit::itemTooltip("Copies every body, joint and reaction of the sweep as text.");
     }
     kit::cardEnd();
     kit::gapRow();

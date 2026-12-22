@@ -898,7 +898,7 @@ bool drawAiSettingsSection(AppState& st, bool busy, AiSettingsSection section) {
                     .withHint("Auto")
                     .withRange(512, 200000)
                     .withTip("Output token cap per model call. Leave empty for automatic. Raise "
-                             "this if the agent reports \"budget exhausted\" or \"no JSON ops\" "
+                             "this if the agent reports \"budget exhausted\" or returns no changes "
                              "\xe2\x80\x94 a reasoning model spent its budget thinking before "
                              "emitting the build."))) {
             s.maxTokens = hasMt ? mt : 0;

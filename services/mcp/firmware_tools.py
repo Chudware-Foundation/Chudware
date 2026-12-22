@@ -472,10 +472,10 @@ def register_firmware_tools(mcp) -> None:
                    backend: str = "auto", scenario_path: str = "") -> str:
         """Run the canonical firmware simulation used by Firmware > Emulate.
 
-        Humans select a project in Emulate, edit/load/save the same scenario JSON,
+        Humans select a project in Emulate, edit the same scenario in labelled fields (or load and save it as a file),
         choose backend, duration/host timeout and assertions, then Run emulation.
-        The UI exposes Engineering evidence and Copy native result JSON; loaded files
-        become inline JSON. Agents can instead pass ``scenario_path``.
+        The UI shows Engineering evidence and copies the result as readable text.
+        Agents can instead pass ``scenario_path``.
         ``project_id`` is required; explicit ``elf_path`` wins over build discovery.
         Run ``fw_build`` first or supply an executable ELF for the selected architecture.
         ``backend`` is auto / renode / qemu / simavr. Forced choices refuse when

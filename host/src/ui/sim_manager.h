@@ -838,10 +838,8 @@ private:
         double epsR = 1.0;
         std::string exactMode;
         nlohmann::json nativeParameters[3] = {nlohmann::json::object(), nlohmann::json::object(), nlohmann::json::object()};
-        std::string parameterDraft[3], parameterError[3];
-        bool parameterEditorOpen = false;
+        form::Drafts settingDrafts[3];
         nlohmann::json rawResults[3];
-        bool parameterDraftLoaded[3] = {false, false, false};
         std::vector<std::string> backendNames[3];
         // Eigenmode inputs.
         int   nModes = 6;
@@ -884,7 +882,7 @@ private:
     nlohmann::json emWaveguideSpec() const; // {standard:...} or {waveguide:{...}} from em_
     nlohmann::json buildEmRequest() const;
     void invalidateEmResults();
-    void drawEmParameterEditor();
+    void drawEmParameterEditor(AppState& st);
 
     // ---- Multiphysics capability doctor + panels ------------------------------
     // sim_caps probe (worker multiphysics seam): CalculiX presence (contact), the
@@ -925,8 +923,9 @@ private:
         double reltol = 1e-3, vntol = 1e-6, gmin = 1e-12, tempC = 27, tranStartMs = 0;
         int maxiter = 100, acScale = 0;
         bool tranUic = false;
-        char simParamsJson[32768] = "{}";
-        std::string simParamsError;
+        nlohmann::json simParams = nlohmann::json::object(); // named values for schematic expressions
+        form::Drafts simParamDrafts;
+        std::string newSimParam;
         // Result (transient). ok<0 unrun, 0 error, 1 ok. resultDocId/resultDocTitle
         // bind the payload to the schematic that launched it even if tabs are reordered or
         // the user selects another schematic before the async callback drains.
@@ -995,8 +994,9 @@ private:
         bool heatsinkContextReady = false;
         bool customEnvironment = false, dryRun = false;
         double ambientC = 25, filmWm2K = 10, meshFineness = 0.35;
-        char transientJson[8192] = "";
-        std::string transientError;
+        nlohmann::json transient;     // null = steady; else {t_end_s, dt_s, schedules, ...}
+        form::Drafts timingDrafts;
+        std::string scheduleRef;      // component a power schedule is being added for
         double timThicknessMm = 0.1, timConductivityWmK = 3;
         bool heatsinkLibrary = true, heatsinkParametric = true;
         int maxCandidates = 8;
@@ -1006,6 +1006,7 @@ private:
     bool handoffPanelOpen_ = false;
     void openHandoffPanel(AppState& st, int pcbTab);
     void drawHandoffPanel(AppState& st);
+    bool drawHandoffTiming(AppState& st);
     void runEcadThermalHandoff(AppState& st);
     void runHeatsinkSelect(AppState& st);
     int resolveHandoffDocTab(const AppState& st) const;
