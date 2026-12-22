@@ -293,6 +293,25 @@ no minimum supported version, and the release workflow has no enforced upgrade
 floor. Current clients also ignore any `min_supported` field in historical
 manifests. Updates are not a license check or support deadline.
 
+### How an update reaches the user
+
+1. The app downloads in the background. A download that is cut off, or that the user closes
+   the app on, continues where it stopped, and an update that is already staged is not
+   downloaded again.
+2. The status bar shows **Restart to update**. Clicking it quits through the usual save
+   prompts, installs, and reopens the app with the document that was in front. Otherwise the
+   update installs the next time the app starts.
+3. On Windows `chudware-update-helper.exe` installs it. It shows one small "Updating Chudware"
+   window from the moment the app closes until it opens again, and runs `Setup.exe` with
+   `/VERYSILENT`, so the setup wizard never appears. It keeps the old version as hard links
+   and puts it back if the install or its verification fails. A launch during the install
+   exits; the helper opens the app. Linux replaces the AppImage and restarts in place.
+4. After a failed install the old version opens again and offers a retry. It does not repeat
+   the install at every start.
+
+The helper is the one from the **installed** version, so a change to it is first seen when
+updating from the release that ships it.
+
 ### Checking a published release
 
 ```bash

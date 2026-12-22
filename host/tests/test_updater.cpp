@@ -581,6 +581,16 @@ void windowsRollbackTests(const fs::path& root) {
             "Windows rollback must remove newly installed owned files");
     require(readFile(install / "unowned.txt") == "leave me",
             "Windows rollback must never alter unowned files");
+
+    // Snapshots are hard links. A file Setup never replaced is still the snapshot itself.
+    fs::create_hard_link(install / "owned.exe", rollback / "linked.exe");
+    fs::rename(install / "owned.exe", install / "linked.exe");
+    writeFile(state, R"({"files":[{"path":"linked.exe","existed":true}]})");
+    require(chudware::update::testing::restoreWindowsSnapshotForTest(
+                install, rollback, state, &error),
+            "Windows rollback must accept a file that is still its own snapshot");
+    require(readFile(install / "linked.exe") == "original",
+            "Windows rollback must keep the bytes of an untouched file");
 }
 
 #ifdef CHUDWARE_DEVELOPER_BUILD
@@ -872,6 +882,51 @@ void applyStagedOnceTest(const fs::path& root, const fs::path& installed) {
               << ", executable, relaunch " << name << '\n';
 }
 
+// Runs the production check on whatever `root` already holds until the update is staged.
+void stageOnceTest(const std::string& endpoint, const fs::path& root) {
+    setEnv("CHUDWARE_UPDATE_MANIFEST_URL", endpoint.c_str());
+    fs::create_directories(root);
+    writeFile(root / "running-app", "RUNNING APP MUST STAY UNTOUCHED\n");
+    Updater updater;
+    updater.configure("1.0.0", root / "data", root / "running-app");
+    updater.start();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (updater.snapshot().state != State::Staged) {
+        require(updater.snapshot().state != State::Error,
+                ("update did not stage: " + updater.snapshot().message).c_str());
+        require(std::chrono::steady_clock::now() < deadline, "update never staged");
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    // The stop below ends a check that is still running, so let one that would download
+    // again get that far.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    require(updater.snapshot().state == State::Staged, "a staged update must stay on offer");
+    updater.stop();
+}
+
+#if defined(__linux__)
+// An install that did not finish is not repeated at every launch, only when the user asks.
+// "Restart to update" then installs it and replaces this process with the new version.
+void failedThenRestartTest(const fs::path& root, const fs::path& document) {
+    using namespace chudware::update::testing;
+    const fs::path metadata = root / "data/updates/staged.json", app = root / "running-app";
+    setEnv("APPIMAGE", app.c_str());
+    require(transitionStagedTransaction(metadata, StagedTransactionState::Staged,
+                                        StagedTransactionState::Applying),
+            "no staged update to apply; run --stage-once first");
+    Updater updater;
+    updater.configure("1.0.0", root / "data", app);
+    require(updater.applyStagedBeforeWindow() == chudware::update::ApplyResult::NothingStaged,
+            "a failed install must not run again by itself");
+    require(stagedTransactionState(metadata) == StagedTransactionState::Staged,
+            "a failed install must keep the verified download");
+    require(readFile(app) == "RUNNING APP MUST STAY UNTOUCHED\n", "launch changed the app");
+    updater.requestRestart(document);
+    updater.applyStagedAndRestart();
+    require(false, "the restart must replace this process");
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -888,6 +943,12 @@ int main(int argc, char** argv) {
         manifestMetadataTest(argv[2], argv[3], argv[4]);
     } else if (argc == 5 && std::string(argv[1]) == "--live") {
         liveReleaseTest(argv[2], argv[3], argv[4]);
+    } else if (argc == 4 && std::string(argv[1]) == "--stage-once") {
+        stageOnceTest(argv[2], argv[3]);
+#if defined(__linux__)
+    } else if (argc == 4 && std::string(argv[1]) == "--failed-then-restart") {
+        failedThenRestartTest(argv[2], argv[3]);
+#endif
     } else if (argc == 4 && std::string(argv[1]) == "--apply-once") {
         applyStagedOnceTest(argv[2], argv[3]);
     } else {

@@ -483,6 +483,7 @@ else()
     ../core/agent/http.cpp
     src/update/updater.cpp
     src/update/windows_update_helper.cpp
+    src/update/windows_update_window.cpp
     src/update/apply_linux.cpp
     src/update/apply_windows.cpp
     src/update/apply_macos.cpp
@@ -524,6 +525,7 @@ if(NOT EMSCRIPTEN)
     add_executable(chudware-update-helper WIN32
       src/update/windows_update_helper_main.cpp
       src/update/windows_update_helper.cpp
+      src/update/windows_update_window.cpp
       ../core/security/integrity.cpp
       ../core/util/randombytes.cpp
       ../core/util/tweetnacl.c)
@@ -532,7 +534,7 @@ if(NOT EMSCRIPTEN)
       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
     target_compile_definitions(chudware-update-helper PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(chudware-update-helper PRIVATE
-      nlohmann_json::nlohmann_json shell32 ole32 bcrypt crypt32)
+      nlohmann_json::nlohmann_json shell32 ole32 bcrypt crypt32 gdi32 user32)
     # Runs from a copy in a temporary directory, away from the installed C++ runtime.
     set_target_properties(chudware-update-helper PROPERTIES
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
@@ -833,6 +835,7 @@ add_executable(test_updater
   src/update/apply_linux.cpp
   src/update/apply_windows.cpp
   src/update/windows_update_helper.cpp
+  src/update/windows_update_window.cpp
   src/update/apply_macos.cpp
   ../core/util/randombytes.cpp
   ../core/util/tweetnacl.c
@@ -842,7 +845,7 @@ target_include_directories(test_updater PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_link_libraries(test_updater PRIVATE nlohmann_json::nlohmann_json)
 if(WIN32)
-  target_link_libraries(test_updater PRIVATE winhttp bcrypt crypt32 ws2_32 shell32 ole32)
+  target_link_libraries(test_updater PRIVATE winhttp bcrypt crypt32 ws2_32 shell32 ole32 gdi32)
 else()
   target_link_libraries(test_updater PRIVATE CURL::libcurl)
   if(APPLE)

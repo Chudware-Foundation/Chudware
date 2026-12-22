@@ -304,22 +304,27 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
         else if (update.state == chudware::update::State::Staged)
             label = "Restart to update \xe2\x80\x94 " + update.version;
         else if (update.state == chudware::update::State::Downloading)
-            label = "Downloading update \xe2\x80\x94 " + update.version;
+            label = "Downloading update \xe2\x80\x94 " + update.version +
+                    (update.percent >= 0 ? " (" + std::to_string(update.percent) + "%)" : "");
         if (!label.empty()) {
             ImGui::SameLine();
             ImGui::PushStyleColor(
                 ImGuiCol_Text,
                 ImVec4(pal.statusWarn[0], pal.statusWarn[1], pal.statusWarn[2], 1));
             const bool clicked =
-                ImGui::SmallButton((label + "##desktop_update").c_str());
+                ImGui::SmallButton((label + "###desktop_update").c_str());
             ImGui::PopStyleColor();
-            if (clicked && !update.downloadUrl.empty())
+            const bool staged = update.state == chudware::update::State::Staged;
+            if (clicked && staged)
+                st.wantRestartToUpdate = true;
+            else if (clicked && !update.downloadUrl.empty())
                 ui::openExternalHttpUrl(update.downloadUrl);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(
                     "%s%s",
                     update.message.c_str(),
-                    update.downloadUrl.empty() ? "" : "\nClick to open the download page.");
+                    staged ? "\nClick to restart now."
+                    : update.downloadUrl.empty() ? "" : "\nClick to open the download page.");
             }
         }
     }
