@@ -37,13 +37,14 @@ POLICY_FILE = "/etc/chudware/policy.json"
 _RECHECK_S = 2.0
 
 _DEAD_PROXY = ("127.0.0.1", 9)
-_CHILD_ENV = {
+#: Keeps a program that honours proxy settings on this computer.
+LOCAL_ONLY_ENV = {
     **{name: "http://%s:%d" % _DEAD_PROXY for name in (
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")},
     "NO_PROXY": "localhost,127.0.0.1,::1",
     "no_proxy": "localhost,127.0.0.1,::1",
-    "GIT_ALLOW_PROTOCOL": "file",
 }
+_CHILD_ENV = {**LOCAL_ONLY_ENV, "GIT_ALLOW_PROTOCOL": "file"}
 _NETWORK_PROGRAMS = frozenset({
     "chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
     "msedge", "microsoft-edge", "firefox", "camoufox",

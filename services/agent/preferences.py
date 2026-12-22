@@ -71,6 +71,11 @@ def resolve_preferences(cfg: Mapping[str, Any] | None = None, *,
     return CopilotPreferences(**values)
 
 
+def local_model_only(cfg: Mapping[str, Any] | None = None) -> bool:
+    """Whether the Copilot may use only a model on this computer (Offline or redaction mode)."""
+    return resolve_preferences(cfg).local_only
+
+
 TASK_RULES = {
     "chat": {"thinking": "low", "delegation_depth": 0},
     "modelling": {"thinking": "medium", "delegation_depth": 0},

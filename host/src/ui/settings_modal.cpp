@@ -4684,7 +4684,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                 saveSettings(st.settings);
             }
             helpMarker("The Copilot cannot redact what it sends to a cloud model, so while this "
-                       "is on it runs on a local model only. To keep all of Chudware off the "
+                       "is on it runs on a local model only and cannot search the web. To keep all of Chudware off the "
                        "network, use Offline mode.");
         }
         if (adv) {
