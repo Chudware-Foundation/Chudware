@@ -252,6 +252,25 @@ TEST_CASE("modal: free-free rigid cluster survives even when n_modes < 6") {
 }
 
 
+// A long, thin leaf in fine elements: its first mode is about 1e-13 of the average K/M
+// diagonal ratio. A spectral shift scaled to that ratio sat far beyond every wanted mode,
+// and the solve ran on without converging.
+TEST_CASE("modal: a soft slender leaf converges to its beam frequency") {
+    const double L = 300.0, b = 1.0, t = 0.5, E = 2100.0, rho = 1.27;
+    const Mesh10 m = to_tet10(beam_mesh_rect(L, b, t, 300, 2, 2));
+    const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.38, rho,
+                                                  m.fixed, /*n_modes*/ 6, /*npe*/ 10);
+    REQUIRE(r.ok);
+    // Clamped-free Euler-Bernoulli bending; E in MPa and g/mm^3 give (rad/s)^2 / 1e6.
+    const auto beam_hz = [&](double beta, double h) {
+        return beta * beta / (2.0 * 3.14159265358979323846) *
+               std::sqrt(E * 1e6 * h * h / (12.0 * rho * 1e-3)) / (L * L);
+    };
+    CHECK(r.freqs_hz[0] == doctest::Approx(beam_hz(1.87510, t)).epsilon(0.02));
+    CHECK(r.freqs_hz[1] == doctest::Approx(beam_hz(1.87510, b)).epsilon(0.02));
+    CHECK(r.freqs_hz[2] == doctest::Approx(beam_hz(4.69409, t)).epsilon(0.02));
+}
+
 TEST_CASE("modal: degenerate elements are rejected before eigensolve") {
     const std::vector<double> points = {
         0, 0, 0,  1, 0, 0,  0, 1, 0,  1, 1, 0};

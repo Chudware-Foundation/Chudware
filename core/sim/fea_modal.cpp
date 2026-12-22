@@ -636,8 +636,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     // beam can hand an exactly-zero shift a non-positive LDLT pivot and fail). Any sigma < 0
     // still targets the smallest-positive eigenvalues (they remain the ones closest to it),
     // and Spectra returns the TRUE generalized eigenvalues, so frequencies are unbiased. We
-    // scale |sigma| to the spectrum via the average K/M diagonal ratio (~ the eigenvalue
-    // scale) with a tiny coefficient — enough to dominate roundoff, far below the 1st mode.
+    // scale |sigma| to the average K/M diagonal ratio, which follows the SMALLEST elements:
+    // a soft part's first mode can sit 1e-8 below it. The shift has to stay under that
+    // mode, or 1/(lambda - sigma) is nearly the same for every mode and Lanczos stalls.
     int k_req = std::min(n_modes, n_free - 2);
     if (k_req < 1) k_req = 1;
 
@@ -657,7 +658,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
     double kdiag = 0.0, mdiag = 0.0;
     for (int i = 0; i < n_free; ++i) { kdiag += Kff.coeff(i, i); mdiag += Mff.coeff(i, i); }
     const double evscale = (mdiag > 0.0) ? kdiag / mdiag : 1.0;
-    const double sigma = -1e-5 * evscale;
+    // A held body has no rigid modes, so its shift only has to clear roundoff. A free one
+    // keeps the wide shift that resolves the six-fold zero.
+    double sigma = (free_free ? -1e-5 : -1e-12) * evscale;
     if (!std::isfinite(kdiag) || !std::isfinite(mdiag) || !(kdiag > 0.0) ||
         !(mdiag > 0.0) || !std::isfinite(evscale) || !(evscale > 0.0)) {
         res.error = "fea_modal: assembled stiffness/mass is non-finite or degenerate";
@@ -676,7 +679,13 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             if (std::abs(evals(i)) <= rigid_eigenvalue_tol) ++n;
         return n;
     };
-    if (!eigensolve(k_solve)) {
+    bool solved = eigensolve(k_solve);
+    if (!solved && !free_free && !cancelled()) {  // fixtures that leave a rigid motion
+        sigma = -1e-5 * evscale;
+        solved = eigensolve(k_solve);
+    }
+    if (!solved) {
+        if (cancelled()) return cancel_result();
         res.error = "fea_modal: eigensolve did not converge";
         return res;
     }
