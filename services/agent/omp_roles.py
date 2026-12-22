@@ -190,10 +190,10 @@ def _settings_for_role(role: str, options: Mapping[str, Any]) -> dict[str, Any]:
     if not _text(settings.get("model")) and _text(cfg.get("model")):
         settings["model"] = _text(cfg.get("model"))
     from services.agent.preferences import resolve_preferences
-    from services.agent.role_models import _auto_local_provider
+    from services.agent.role_models import runtime_provider_is_local
 
-    if resolve_preferences(cfg).local_only and _text(settings.get("provider")) and not _auto_local_provider(settings["provider"], cfg):
-        raise LocalOnlyRoleModelError("This computer only requires a loopback model. Configure a local model in Accounts.")
+    if resolve_preferences(cfg).local_only and _text(settings.get("provider")) and not runtime_provider_is_local(settings["provider"], cfg):
+        raise LocalOnlyRoleModelError("Offline and redaction modes allow only a model on this computer. Configure a local model in Accounts.")
     if role in ("private", "redaction"):
         from services.agent.role_models import RoleModelError, assert_redaction_loopback
 

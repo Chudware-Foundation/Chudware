@@ -1570,7 +1570,9 @@ void import_sheet(SchImport& st, const json& tree, const std::string& sheet_id,
         if (st.texts && st.texts->count(key)) {
             text = st.texts->at(key);
         } else if (!st.root_dir.empty()) {
-            if (util::networkRefRefused(key, st.root_dir)) {
+            // Outside Windows, normalizing `key` turns a leading "//server" into "/server".
+            if (util::networkRefRefused(sheet.file, st.root_dir) ||
+                util::networkRefRefused(key, st.root_dir)) {
                 unread("kicad_network_sheet_refused");
                 continue;
             }

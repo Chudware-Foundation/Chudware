@@ -175,6 +175,12 @@ else()
   list(APPEND _CEF_PROCESS_SOURCES src/ui/widgets/cef/cef_platform_linux.cpp)
 endif()
 
+# cef_app.cpp asks this whether the network is locked down. A library of its own, because CEF
+# compiles the sources of its programs without exceptions.
+add_library(chudware_cef_egress STATIC ../core/agent/egress.cpp ../core/agent/paths.cpp)
+target_include_directories(chudware_cef_egress PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+target_link_libraries(chudware_cef_egress PRIVATE nlohmann_json::nlohmann_json)
+
 # A small program that is all CEF: the helper and the sandbox test.
 function(chudware_cef_target _target)
   if(WIN32)
@@ -200,7 +206,8 @@ function(chudware_cef_target _target)
   target_compile_definitions(${_target} PRIVATE CHUDWARE_ENABLE_CEF=1)
   target_include_directories(${_target} PRIVATE
     "${CEF_ROOT}" ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../core)
-  target_link_libraries(${_target} libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS})
+  target_link_libraries(${_target}
+    libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS} chudware_cef_egress)
   # These also include CEF headers (C++20 concepts).
   target_compile_options(${_target} PRIVATE "${_CEF_CXX20}")
   set_target_properties(${_target} PROPERTIES

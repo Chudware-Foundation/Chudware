@@ -160,7 +160,7 @@ public:
     int degrees_of_freedom(const Eigen::VectorXd& x, double tol = 1e-7);
 
     // DOF / redundancy / conflict analysis at configuration x. Rank via a
-    // column-pivoted QR of the dense Jacobian. dof = n_vars - rank. Redundant rows
+    // column-pivoted QR of the dense Jacobian, or RowSpace for a large sparse one. dof = n_vars - rank. Redundant rows
     // are linearly dependent on earlier-registered rows (chronological attribution
     // — blame the newly added relation). Conflicting = redundant AND not currently
     // satisfiable (residual stays high). Soft-target blocks are excluded.

@@ -4,6 +4,7 @@
 #include "sketch/sketch.h"
 
 #include "solver/nsolve.h"
+#include "solver/row_space.h"
 #include "util/expr.h"
 
 #include <algorithm>
@@ -3157,6 +3158,8 @@ json extract_entities(const VectorXd& x, const json& entities_list,
 // Exactly-zero columns are unconstrained coordinates. Keep their projection at one
 // without constructing a quadratic full-V basis for unused spline control points.
 VectorXd nullspace_projection(const MatrixXd& J) {
+    if (J.cols() >= solver::RowSpace::kLarge)
+        if (const auto rows = solver::RowSpace::of(J, 1e-7)) return rows->freedom();
     VectorXd projection = VectorXd::Ones(J.cols());
     std::vector<int> active;
     active.reserve(J.cols());

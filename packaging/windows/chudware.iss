@@ -204,9 +204,33 @@ Name: noupdatecheck; Description: "Do not check GitHub for new versions automati
 // sidecar's service modules load (and get their antivirus scan), and the copilot runtime
 // (omp) and every helper program the features use are installed from their official
 // downloads, with nothing to click (AGENTS.md, "Releases"). A silent install leaves the
-// helper programs to the app's background setup: the in-app updater runs this with /SILENT
-// and waits for it. Whatever this cannot finish (no network, say) the app finishes when it
+// helper programs to the app's background setup, and an update leaves all of it to the app:
+// someone is waiting for the app to come back. Whatever this cannot finish (no network, say) the app finishes when it
 // starts, so a failure is only logged. compiled_entry.py bounds the time it takes.
+var
+  Updating: Boolean;  // a silent install over an installed Chudware: the in-app updater
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Updating := WizardSilent and FileExists(ExpandConstant('{app}\chudware.exe'));
+  Result := '';
+end;
+
+// The updater in 0.3.9 and earlier runs this with /SILENT, which shows the Installing page.
+// Say what is happening instead of looking like Setup. Later versions use /VERYSILENT and
+// show their own window.
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if Updating and (CurPageID = wpInstalling) then
+  begin
+    WizardForm.Caption := 'Updating Chudware';
+    WizardForm.PageNameLabel.Caption := 'Updating Chudware';
+    WizardForm.PageDescriptionLabel.Caption := 'Chudware reopens when the update is done.';
+    WizardForm.FilenameLabel.Visible := False;
+    WizardForm.CancelButton.Visible := False;
+  end;
+end;
+
 procedure ShowSetupProgress(const S: String; const Error, FirstLine: Boolean);
 begin
   Log(S);
@@ -244,7 +268,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   DataDir: String;
 begin
-  if CurStep = ssPostInstall then
+  if (CurStep = ssPostInstall) and not Updating then
     PrepareFirstUse();
   // Chudware reads this marker; File > About Chudware > "Check for updates automatically" changes it.
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('noupdatecheck') then
@@ -297,6 +321,10 @@ end;
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\Chudware\tools"
+; Downloaded updates, and the updater's backup of the previous version.
+Type: filesandordirs; Name: "{userappdata}\Chudware\updates"
+Type: filesandordirs; Name: "{localappdata}\Chudware\updates"
+Type: filesandordirs; Name: "{localappdata}\Chudware\cache"
 
 [Icons]
 Name: "{group}\Chudware"; Filename: "{app}\chudware.exe"; Comment: "Parametric CAD"
