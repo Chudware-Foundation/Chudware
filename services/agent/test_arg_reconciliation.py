@@ -690,7 +690,7 @@ def test_mesh_fineness_really_is_dimensionless_not_a_length():
 
 def test_mesh_size_mm_is_refused_on_a_dial_only_tool_and_teaches_the_unit():
     kwargs, notes, err = _agent_reconcile(
-        "run_fea_modal", doc_id="d1", fixtures=["bottom"], mesh_size_mm=2.0)
+        "run_fea_fatigue", doc_id="d1", fixtures=["bottom"], mesh_size_mm=2.0)
     assert err is not None and err["status"] == "unknown_argument", (kwargs, notes)
     assert kwargs == {} and err["unknown_params"] == ["mesh_size_mm"], err
     # It must NOT have been quietly bound to the fineness knob.
@@ -719,7 +719,7 @@ def test_mesh_size_mm_binds_to_the_real_parameter_where_the_tool_has_one():
 
 
 def test_mesh_size_mm_teaches_the_same_thing_on_the_mcp_path():
-    payload = _server_call("run_fea_modal", {
+    payload = _server_call("run_fea_fatigue", {
         "fixtures": ["bottom"], "mesh_size_mm": 2.0})
     assert payload["status"] == "unknown_argument", payload
     assert "mesh_fineness" in payload["error"] and "0..1" in payload["error"], payload
@@ -840,11 +840,11 @@ def test_run_fea_modal_still_refuses_a_genuinely_unknown_argument():
     assert "n_modes (optional)" in err["accepted_params"], err
 
 
-def test_run_fea_modal_mesh_size_mm_is_still_a_refused_quantity_not_a_spelling():
+def test_frequency_response_mesh_size_mm_is_still_a_refused_quantity_not_a_spelling():
     """The boundary this batch must not blur: `num_modes` binds because it is the same
     COUNT, while `mesh_size_mm` stays refused because millimetres are not a 0..1 factor.
     Both rules live on the same tool now, so they are pinned together."""
-    kwargs, _notes, err = _agent_reconcile("run_fea_modal", fixtures=["bottom"],
+    kwargs, _notes, err = _agent_reconcile("run_fea_frequency_response", fixtures=["bottom"],
                                            num_modes=3, mesh_size_mm=2.0)
     assert err is not None and err["status"] == "unknown_argument", kwargs
     assert err["unknown_params"] == ["mesh_size_mm"], err

@@ -68,7 +68,57 @@
     },
     "result": {
       "ok": true,
-      "result": null
+      "result": {
+        "aliases": [
+          "aluminum",
+          "aluminium",
+          "al",
+          "6061",
+          "alu",
+          "6061-t6",
+          "alu_6061",
+          "6061-T6 sheet",
+          "6061 sheet",
+          "6061-T6 plate"
+        ],
+        "cam": {
+          "cut_feed_ref": 0.0,
+          "fz_ref": 0.06,
+          "fz_ref_dia": 6.0,
+          "hss_factor": 0.45,
+          "id": "aluminum",
+          "plunge_frac": 0.3,
+          "provenance": {
+            "license": "first-party compilation",
+            "source": "Chudware CuttingDB builtin — clean-room from public machining-handbook ranges (Machinery's Handbook / tool-maker speed & feed charts; dimensional facts)",
+            "source_type": "first_party",
+            "url": null
+          },
+          "sfm_drill": 300.0,
+          "sfm_mill": 900.0,
+          "sfm_turn": 800.0,
+          "stepdown_frac": 1.0,
+          "stepover_frac": 0.45
+        },
+        "category": "metal",
+        "condition": "T6",
+        "key": "aluminum_6061_t6",
+        "mechanical": {
+          "E_mpa": 69000,
+          "density_g_cm3": 2.7,
+          "endurance_mpa": 96,
+          "nu": 0.33,
+          "ultimate_mpa": 310,
+          "yield_mpa": 276
+        },
+        "name": "Aluminium 6061-T6",
+        "provenance": {
+          "license": "first-party compilation",
+          "source": "ASM Metals Reference / MMPDS nominal (first-party compilation)",
+          "source_type": "first_party",
+          "url": null
+        }
+      }
     }
   },
   {

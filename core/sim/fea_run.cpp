@@ -200,6 +200,9 @@ struct MeshQualityFacts {
     // Thinnest wall in element sizes (mesher.h MeshOut). 0 = unavailable.
     double thin_wall_ratio = 0.0;
     double min_wall_mm = 0.0;
+    // CAD area left inside the mesh by a gap the elements closed (mesher.h).
+    double buried_cad_area_mm2 = 0.0;
+    std::array<double, 3> buried_cad_point{};
     // The discretization the study ACTUALLY solved: the mesh's characteristic
     // element length in mm (mesher.h MeshOut::char_len_mm — for a multi-body
     // mesh the worst, i.e. smallest, of the parts). This is the DELIVERED size,
@@ -296,6 +299,9 @@ json mesh_quality_json(const MeshQualityFacts& quality, std::size_t n_nodes,
         quality.min_wall_mm > 0.0 && quality.char_len_mm > 2.0 * quality.min_wall_mm)
         out["underresolved_wall"] = {{"min_wall_mm", quality.min_wall_mm},
                                       {"elements_across", quality.thin_wall_ratio}};
+    if (quality.buried_cad_area_mm2 > 0.0)
+        out["closed_gap"] = {{"area_mm2", quality.buried_cad_area_mm2},
+                             {"near_mm", quality.buried_cad_point}};
     // Present only on a route that actually resolved fixtures; a modal or
     // mesh-level report must not imply it checked.
     if (quality.unfixed_components >= 0)
@@ -346,6 +352,24 @@ json mesh_quality_json(const MeshQualityFacts& quality, std::size_t n_nodes,
                  {"volume_mm3", quality.debris_volume_mm3}};
     if (!quality.note.empty()) out["note"] = quality.note;
     return out;
+}
+
+// A gap the mesh closed joins two faces the CAD keeps apart, so the model is
+// stiffer than the part. Said as a warning because nothing else in the result
+// looks wrong.
+void warn_closed_gap(json& out, const MeshQualityFacts& quality) {
+    if (!(quality.buried_cad_area_mm2 > 0.0)) return;
+    char text[416];
+    std::snprintf(text, sizeof(text),
+                  "closed_gap: the mesh filled a gap or small hole that the CAD leaves open "
+                  "(%.4g mm2 of CAD face is inside the mesh, for example near [%.4g, %.4g, %.4g] mm), "
+                  "so its two sides are joined and the result is too stiff there. Solve again with "
+                  "mesh_size_mm below the gap (delivered here: %.4g mm), or widen the gap in the "
+                  "analysis model.",
+                  quality.buried_cad_area_mm2, quality.buried_cad_point[0],
+                  quality.buried_cad_point[1], quality.buried_cad_point[2], quality.char_len_mm);
+    if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+    out["warnings"].push_back(text);
 }
 
 std::string utc_now_iso8601() {
@@ -1190,6 +1214,8 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
     quality.connected_components = mesh->connected_components;
     quality.thin_wall_ratio = mesh->thin_wall_ratio;
     quality.min_wall_mm = mesh->min_wall_mm;
+    quality.buried_cad_area_mm2 = mesh->buried_cad_area_mm2;
+    quality.buried_cad_point = mesh->buried_cad_point;
     // The size the mesher DELIVERED (after its own governor), which for a
     // contact study is the refined mesh's — `mesh` is reseated above.
     quality.char_len_mm = mesh->char_len_mm;
@@ -2705,6 +2731,13 @@ json validate_mechanical_fixture_list(const json& fixtures, const std::string& c
     return nullptr;
 }
 
+// A force load may act at a point away from its face ("at", mm) and carry a moment ("moment",
+// N*mm). Callers validate the vectors first.
+bool remote_force(const json& load) { return load.contains("at") || load.contains("moment"); }
+bool force_load_is_zero(const json& load) {
+    return !nonzero3(load["vector"]) && !(load.contains("moment") && nonzero3(load["moment"]));
+}
+
 json validate_mechanical_load_list(const json& loads, const std::string& ctx) {
     if (!loads.is_array() || loads.empty())
         return json{{"ok", false},
@@ -2742,7 +2775,12 @@ json validate_mechanical_load_list(const json& loads, const std::string& ctx) {
                 return json{{"ok", false},
                             {"error", ctx + ": force load " + std::to_string(i) +
                                           " requires a finite 3-vector"}};
-            have_nonzero_load = have_nonzero_load || nonzero3(load["vector"]);
+            for (const char* key : {"at", "moment"})
+                if (load.contains(key) && !finite3(load[key]))
+                    return json{{"ok", false},
+                                {"error", ctx + ": force load " + std::to_string(i) + " '" + key +
+                                              "' must be a finite 3-vector"}};
+            have_nonzero_load = have_nonzero_load || !force_load_is_zero(load);
         } else if (type == "pressure") {
             if (!load.contains("magnitude") || !load["magnitude"].is_number()) {
                 return json{{"ok", false},
@@ -2780,7 +2818,8 @@ json validate_mechanical_boundary_conditions(const json& study) {
 // Only plain Euclidean point selectors share the same exterior-node test.
 // Normals, trims and curved faces all have their own facet ownership rules.
 const json* force_point(const json& load) {
-    if (load["type"] != "force" || !nonzero3(load["vector"])) return nullptr;
+    if (load["type"] != "force" || !nonzero3(load["vector"]) || remote_force(load))
+        return nullptr;
     const auto& fs = load["faces"];
     if (fs.contains("facesets") || fs.contains("face_normal") ||
         fs.contains("plane_edges") || fs.contains("surface")) return nullptr;
@@ -2885,7 +2924,7 @@ json deposit_mechanical_load_list(
             // boundary_faceset_membership correctly resolves to nothing. Ordering the
             // refusal first killed the whole Lamé study over 32 numerically-zero
             // loads out of 1208.)
-            if ((type == "force" && !nonzero3(load["vector"])) ||
+            if ((type == "force" && force_load_is_zero(load)) ||
                 (type == "pressure" && load["magnitude"].get<double>() == 0.0))
                 continue;
             FacesetFacetGroups groups;
@@ -2948,7 +2987,35 @@ json deposit_mechanical_load_list(
                     const auto& v = load["vector"];
                     for (size_t c = 0; c < 3 && c < v.size(); ++c) fv[c] = v[c].get<double>();
                 }
-                if (w_sum > 1e-12) {
+                if (remote_force(load)) {
+                    // The point is tied to the face's area-weighted mean motion, so the
+                    // nodal forces sum to F and their moment is (at - centroid) x F + M.
+                    std::vector<double> weights(node_ids.size(), 0.0);
+                    for (size_t i = 0; i < node_ids.size() && !node_w.empty(); ++i)
+                        weights[i] = node_w[static_cast<size_t>(node_ids[i])];
+                    const auto rp = RemotePoint::build(points, node_ids, weights);
+                    if (!rp)
+                        return json{{"ok", false},
+                                    {"error", ctx + ": load " + std::to_string(load_ordinal) +
+                                                  " has 'at' or 'moment', which needs a face with "
+                                                  "area; the selection has none"}};
+                    const auto vec = [&](const char* key, const Eigen::Vector3d& absent) {
+                        return load.contains(key)
+                            ? Eigen::Vector3d(load[key][0].get<double>(), load[key][1].get<double>(),
+                                              load[key][2].get<double>())
+                            : absent;
+                    };
+                    const Eigen::Vector3d force(fv[0], fv[1], fv[2]);
+                    const Eigen::Vector3d moment =
+                        (vec("at", rp->centroid) - rp->centroid).cross(force) +
+                        vec("moment", Eigen::Vector3d::Zero());
+                    for (size_t i = 0; i < rp->nodes.size(); ++i) {
+                        const Eigen::Vector3d f = rp->nodal_force(points, i, force, moment);
+                        for (int c = 0; c < 3; ++c) nodal_forces[rp->nodes[i] * 3 + c] += f[c];
+                    }
+                    notes.push_back("Remote load coupled to " + std::to_string(rp->nodes.size()) +
+                                    " nodes of its face (the face stays free to deform)");
+                } else if (w_sum > 1e-12) {
                     // Each node carries the SHARE of the total force proportional to its
                     // boundary tributary w_i/Σw. Resultant == F exactly; on a tet10 face the
                     // corners get 0 and the mid-sides 1/3 each, which removes the bogus corner
@@ -3338,7 +3405,7 @@ json cad_contact_preflight(const json& study) {
             const auto selected = possible_bodies(possible_bodies, faces);
             if (auto out = span(selected_bodies(faces), selector_label(faces, "loads", i), "load"); !out.is_null())
                 return out;
-            if (selected.size() != 1 || load.value("type", "force") != "force" ||
+            if (selected.size() != 1 || load.value("type", "force") != "force" || remote_force(load) ||
                 !load.contains("vector") || !load["vector"].is_array() || load["vector"].size() != 3) {
                 // A pressure resultant or ambiguous body attribution needs the
                 // existing boundary quadrature. Never guess a force for the proof.
@@ -5526,6 +5593,7 @@ static nlohmann::json fea_run_static_impl(
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
+    detail::warn_closed_gap(out, mesh_quality);
     if (out["mesh_quality"].contains("underresolved_wall")) {
         out["summary"]["underresolved_wall"] = out["mesh_quality"]["underresolved_wall"];
         out["summary"]["resolution_caveat"] =
@@ -5611,8 +5679,10 @@ static nlohmann::json fea_run_static_impl(
                                              : json(nullptr)},
                  {"flag", implausible ? "implausible" : "ok"}};
         if (implausible) {
-            out["warnings"] = json::array(
-                {"displacement_implausible: max displacement " +
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            out["warnings"].push_back(
+                "displacement_implausible: max displacement " +
                  std::to_string(r.max_disp_mm) + " mm is " +
                  std::to_string(ratio) +
                  "x the model bounding-box diagonal (" +
@@ -5622,7 +5692,7 @@ static nlohmann::json fea_run_static_impl(
                  "usual cause is a mechanism in the mesh — a thin wall meshed one "
                  "element thick, or a region held by too few fixture nodes. Refine "
                  "(h <= wall thickness), check mesh_quality.thin_wall_ratio, and "
-                 "confirm the fixture faces resolved."});
+                 "confirm the fixture faces resolved.");
         }
     }
     if (!pressure_report.patches.empty()) {
@@ -5879,12 +5949,60 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     }
     std::sort(fixed_nodes.begin(), fixed_nodes.end());
 
+    // Attached masses: bought parts the mesh does not contain, each tied to its face.
+    std::vector<FeaAttachedMass> attached;
+    if (study.contains("masses") && !study["masses"].is_array())
+        return json{{"ok", false}, {"error", "fea_modal: masses must be a list"}};
+    for (const auto& entry : study.value("masses", json::array())) {
+        const std::string where = "fea_modal: mass " + std::to_string(attached.size());
+        if (!entry.is_object() || !entry.contains("faces") || !entry.contains("mass_g") ||
+            !entry["mass_g"].is_number() || !(entry["mass_g"].get<double>() > 0.0) ||
+            !std::isfinite(entry["mass_g"].get<double>()) ||
+            (entry.contains("at") && !finite_vec3_json(entry["at"])))
+            return json{{"ok", false},
+                        {"error", where + " needs faces, a positive mass_g and, if given, a "
+                                          "finite 3-vector 'at'"}};
+        const FacesetFacetGroups groups = compound_faceset_groups(entry["faces"], points);
+        const std::vector<int> ids =
+            boundary_faceset_membership(entry["faces"], points, tets, nodes_per_elem, groups);
+        std::unordered_set<int> on_face(ids.begin(), ids.end());
+        add_midside_face_nodes(tets, nodes_per_elem, on_face, groups);
+        std::vector<double> node_w(points.size() / 3, 0.0), node_nw(points.size(), 0.0);
+        std::string fold;
+        if (!std::isfinite(accumulate_face_weights(points, tets, nodes_per_elem, on_face, node_w,
+                                                   node_nw, fold, groups)))
+            return json{{"ok", false}, {"error", where + ": folded boundary face" + fold}};
+        std::vector<int> nodes(on_face.begin(), on_face.end());
+        std::sort(nodes.begin(), nodes.end());
+        nodes.erase(std::remove_if(nodes.begin(), nodes.end(),
+                                   [&](int id) { return !(node_w[id] > 0.0); }), nodes.end());
+        // The coupling is a dense block over these nodes. An even sample of a finely meshed
+        // face carries the same mean motion without filling the factorization.
+        constexpr std::size_t kMostNodes = 250;
+        if (nodes.size() > kMostNodes) {
+            std::vector<int> sample;
+            for (std::size_t i = 0; i < kMostNodes; ++i)
+                sample.push_back(nodes[i * nodes.size() / kMostNodes]);
+            nodes = std::move(sample);
+        }
+        std::vector<double> weights;
+        for (int id : nodes) weights.push_back(node_w[id]);
+        auto tie = RemotePoint::build(points, nodes, weights);
+        if (!tie)
+            return json{{"ok", false},
+                        {"error", where + " resolved to no face area on the mesh"}};
+        FeaAttachedMass mass{entry["mass_g"].get<double>(), tie->centroid, std::move(*tie)};
+        if (entry.contains("at"))
+            for (int c = 0; c < 3; ++c) mass.at[c] = entry["at"][c].get<double>();
+        attached.push_back(std::move(mass));
+    }
+
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
     FeaModalResult r = [&] {
         chudware::prof::phases::PhaseScope _p("solve");
         return fea_modal_solve(points, tets, E_mpa, nu, density_g_cm3,
-                               fixed_nodes, n_modes, nodes_per_elem, job.token());
+                               fixed_nodes, n_modes, nodes_per_elem, job.token(), attached);
     }();
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
 
@@ -5901,6 +6019,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, points.size() / 3,
         tets.size() / static_cast<std::size_t>(nodes_per_elem), nodes_per_elem);
+    detail::warn_closed_gap(out, mesh_quality);
     out["provenance"] = detail::provenance_json("chudware/fea_modal");
     {
         std::string vtu_path, vtu_error;
@@ -6021,6 +6140,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         const std::size_t n_elems = tets.size() / static_cast<std::size_t>(nodes_per_elem);
         out["mesh_quality"] =
             detail::mesh_quality_json(mesh_quality, n_nodes, n_elems, nodes_per_elem);
+        detail::warn_closed_gap(out, mesh_quality);
         out["mesh_type_used"] = mesh_type_used;
         out["n_elems"] = n_elems;
         if (mesh_advisor) out["advisor"] = detail::mesh_advisor_json(*mesh_advisor);
@@ -7106,6 +7226,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         out["mesh_quality"] = detail::mesh_quality_json(
             mesh_quality, static_cast<std::size_t>(r.n_nodes),
             static_cast<std::size_t>(r.n_elems), nodes_per_elem);
+        detail::warn_closed_gap(out, mesh_quality);
         attach_area_checks(out);
         out["provenance"] = detail::provenance_json("chudware/fea_thermal");
         {
@@ -7184,6 +7305,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
+    detail::warn_closed_gap(out, mesh_quality);
     attach_area_checks(out);
     out["provenance"] = detail::provenance_json("chudware/fea_thermal");
     out["provenance"]["solver"] = "engine";

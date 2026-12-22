@@ -1267,7 +1267,7 @@ def simulate_motion(mate_id: Optional[str] = None, start: Optional[float] = None
               `motion_study_error`, never dropped.
     detail  : "auto" (default) returns every frame's body poses while the trajectory is small
               (<= 40000 characters) and a DIGEST beyond that; "full" requests every
-              frame; "digest" requests the digest. Replies exceeding 250000 characters
+              frame; "digest" (or "summary") requests the digest. Replies exceeding 250000 characters
               are refused with motion_output_limit rather than silently truncating evidence.
               The digest
               (`trajectory_digest`, `trajectory_mode:"digest"`, no `trajectory`) holds one
@@ -1333,6 +1333,8 @@ def simulate_motion(mate_id: Optional[str] = None, start: Optional[float] = None
     watch it: its `view` path.
     """
     try:
+        if detail == "summary":  # what the other tools call their short reply
+            detail = "digest"
         if detail not in _MOTION_DETAIL_MODES:
             raise ValueError(f"simulate_motion: detail must be one of "
                              f"{', '.join(_MOTION_DETAIL_MODES)}; got {detail!r}.")

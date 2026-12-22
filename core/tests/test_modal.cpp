@@ -285,3 +285,47 @@ TEST_CASE("modal: a pre-cancelled token aborts before assembly") {
     CHECK_FALSE(result.ok);
     CHECK(result.error.find("cancelled") != std::string::npos);
 }
+
+// A carried part (camera, motor) as a point mass tied to the free end, against beam theory:
+// f = sqrt(k / (M + 33/140 m)) / 2pi with k = 3EI/L^3 at the tip, and k = 3EI/((L+e)^3 - e^3)
+// when the mass hangs a rigid distance e past it (the beam's own share is then small).
+TEST_CASE("modal: an attached mass lowers a cantilever's frequency as beam theory says") {
+    const double L = 100.0, a = 12.0, E = 210000.0, rho = 7.85, grams = 500.0;
+    Mesh10 m = to_tet10(beam_mesh(L, a, 16, 2, 2));
+    std::vector<int> tip;
+    std::vector<double> weights;
+    for (int n = 0; n < static_cast<int>(m.pts.size() / 3); ++n)
+        if (std::abs(m.pts[n * 3] - L) < 1e-9) {
+            tip.push_back(n);
+            weights.push_back(1.0);
+        }
+    const auto tie = chudware::sim::RemotePoint::build(m.pts, tip, weights);
+    REQUIRE(tie);
+    const double I = a * a * a * a / 12.0, beam_g = L * a * a * rho * 1e-3;
+    const double pi = std::acos(-1.0);
+    for (const double e : {0.0, 100.0}) {
+        CAPTURE(e);
+        const Eigen::Vector3d at = tie->centroid + Eigen::Vector3d(e, 0, 0);
+        const auto r = chudware::sim::fea_modal_solve(m.pts, m.tets, E, 0.30, rho, m.fixed, 2, 10,
+                                                   {}, {{grams, at, *tie}});
+        REQUIRE(r.ok);
+        const double k = 3.0 * E * I / (std::pow(L + e, 3) - std::pow(e, 3));  // N/mm
+        const double moving = grams + (e == 0.0 ? 33.0 / 140.0 * beam_g : 0.0);
+        CHECK(r.freqs_hz[0] ==
+              doctest::Approx(std::sqrt(k * 1e6 / moving) / (2.0 * pi)).epsilon(0.03));
+        // The base moving along y carries the heavy mass with it, and the first bending pair
+        // is nearly all of that motion, so those modes add up to about 1 at the mass.
+        double moved = 0.0;
+        for (int mode = 0; mode < 2; ++mode)
+            for (std::size_t i = 0; i < tie->nodes.size(); ++i) {
+                const std::size_t n = (static_cast<std::size_t>(mode) * r.n_nodes + tie->nodes[i]) * 3;
+                const Eigen::Vector3d u(r.mode_shapes[n], r.mode_shapes[n + 1], r.mode_shapes[n + 2]);
+                moved += r.participation[mode * 3 + 1] * tie->follow(m.pts, i, at).row(1).dot(u);
+            }
+        CHECK(moved == doctest::Approx(1.0).epsilon(0.06));
+    }
+}
+
+TEST_CASE("remote point: nodes on one line cannot carry a moment and are refused") {
+    CHECK_FALSE(chudware::sim::RemotePoint::build({0, 0, 0, 1, 0, 0, 2, 0, 0}, {0, 1, 2}, {1, 1, 1}));
+}

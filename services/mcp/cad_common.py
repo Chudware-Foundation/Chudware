@@ -3576,10 +3576,32 @@ def _start_job(kind: str, fn, progress: Optional[dict] = None, *,
 # the background so the call returns BEFORE the transport timeout can kill the server
 # (Bug R-1). Stay safely under a typical 60s transport timeout.
 _SYNC_SOLVE_BUDGET_S = float(os.environ.get("CHUDWARE_MCP_SYNC_BUDGET_S", "45") or 45)
+# The in-app agent's own code has no transport timeout, and its next line reads the result: a
+# job receipt there broke the script and turned one solve into dozens of get_job polls. A user
+# message still reaches the agent, because the runtime moves a long script to the background.
+_SCRIPT_SOLVE_BUDGET_S = 240.0
+_script_call: ContextVar[bool] = ContextVar("chudware_script_call", default=False)
+
+
+@contextlib.contextmanager
+def script_call_scope(active: bool):
+    """Mark a tool call as made from the agent's eval code, which waits for the result."""
+    token = _script_call.set(active)
+    try:
+        yield
+    finally:
+        _script_call.reset(token)
+
+
+def _inline_budget_s() -> float:
+    """Seconds a call may wait for its solve before replying with a job id."""
+    if _script_call.get():
+        return max(_SYNC_SOLVE_BUDGET_S, _SCRIPT_SOLVE_BUDGET_S)
+    return _SYNC_SOLVE_BUDGET_S
 
 
 def _solve_sync_or_handoff(kind: str, fn, progress: Optional[dict] = None,
-                           budget_s: float = _SYNC_SOLVE_BUDGET_S, *,
+                           budget_s: Optional[float] = None, *,
                            doc_id: Optional[str] = None) -> dict:
     """Run heavy work on a worker thread with a bounded inline reply wait.
 
@@ -3591,6 +3613,7 @@ def _solve_sync_or_handoff(kind: str, fn, progress: Optional[dict] = None,
     A cancelled call returns at once with cancelled:true; work already sent to the engine may
     still have been applied, so the document must be read before retrying.
     """
+    budget_s = _inline_budget_s() if budget_s is None else budget_s
     jid = _start_job(kind, fn, progress, doc_id=doc_id)
     lease = _capture_turn_lease()
     deadline = time.monotonic() + max(1.0, budget_s)
@@ -3841,7 +3864,7 @@ def durable_handoff(job_id: str, budget_s: float) -> dict:
 
 def solve_durable_or_handoff(kind: str, stage: str, payload: dict,
                              meta: Optional[dict] = None,
-                             budget_s: float = _SYNC_SOLVE_BUDGET_S) -> dict:
+                             budget_s: Optional[float] = None) -> dict:
     """Start a durable solve and wait for it, but never past the transport's patience.
 
     A fast solve returns its collected envelope inline — byte-identical to what the
@@ -3850,8 +3873,10 @@ def solve_durable_or_handoff(kind: str, stage: str, payload: dict,
     A failed or cancelled solve of a kind with a terminal hook returns that hook's
     (exactly-once, persisted) envelope.
     """
+    budget_s = _inline_budget_s() if budget_s is None else budget_s
     job = _simjobs.start(kind, stage, payload, meta)
     jid = job["job_id"]
+    lease = _capture_turn_lease()
     deadline = time.time() + max(1.0, budget_s)
     # Adaptive poll: fine at first so a small solve returns almost immediately, backing off
     # so a multi-minute run isn't hammering SQLite for its whole budget.
@@ -3867,6 +3892,8 @@ def solve_durable_or_handoff(kind: str, stage: str, payload: dict,
                 return terminal
             return {"ok": False, "job_id": jid, "state": state,
                     "error": st.get("error") or f"solve {state}"}
+        if _lease_cancelled(lease):
+            break  # the solve is durable: whoever asks next collects it
         time.sleep(interval)
         interval = min(0.4, interval * 1.5)
     return durable_handoff(jid, budget_s)
