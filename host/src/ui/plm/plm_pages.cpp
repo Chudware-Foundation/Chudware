@@ -1466,7 +1466,7 @@ void drawRemoteCard(AppState& st, const PlmRemoteRow& rm) {
             ui::kit::spinner("Joining live session");
         } else {
             dimText("Open a tracked document and pick \"Join live editing\" from "
-                    "its PLM chip \xe2\x80\x94 everyone in the session sees one "
+                    "the revision badge in its feature tree \xe2\x80\x94 everyone in the session sees one "
                     "design, ordered by this server.");
         }
         if (!L.err.empty() && L.remoteId == rm.id)
@@ -1508,7 +1508,7 @@ void drawTeamLocks(AppState& st) {
     }
     if (H.locks.empty()) {
         dimText("No one is holding an editing lock right now. Take one from the "
-                "PLM chip on an open document.");
+                "revision badge in an open document's feature tree.");
         return;
     }
     for (const auto& l : H.locks) {
@@ -1595,7 +1595,7 @@ void plmDrawTeamPage(AppState& st) {
         else kit::gapSection();
         plmPanelBegin("##team_locks", "Who's editing what", "team", colW);
         dimText("Editing locks are a courtesy signal — they warn, they never block. "
-                "Take or release one from the PLM chip on an open document.");
+                "Take or release one from the revision badge in an open document's feature tree.");
         ImGui::Dummy(ImVec2(0, 2 * S));
         drawTeamLocks(st);
         if (H.teamLoading && !H.remotes.empty()) plmSpinner("Refreshing");

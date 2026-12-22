@@ -20,7 +20,6 @@ namespace {
 struct QuickState {
     std::string proj;        // project folder this state was resolved for
     std::string docBase;     // active document file name (basename)
-    bool        loading = false;
     unsigned long long itemsRevision = 0;
     bool        haveItem = false;
     std::string itemId, partNumber, rev, workingRev, lifecycle;
@@ -70,11 +69,9 @@ void resolve(AppState& st) {
         q.haveItem = false; q.itemId.clear(); q.showRelease = false;
         q.itemsRevision = 0;
     }
-    q.loading = false;
     if (proj.empty() || docBase.empty() || !st.workerStarted) return;
     plmEnsureItems(st);
     const auto& H = g_plmHub;
-    q.loading = H.itemsLoading;
     if (H.itemsProjectDir != proj || H.itemsGen != H.generation ||
         !H.itemsErr.empty() || q.itemsRevision == H.itemsRevision) return;
     q.itemsRevision = H.itemsRevision;
@@ -221,91 +218,55 @@ void doLockAction(AppState& st, bool acquire, bool force) {
     });
 }
 
+// Who else is working on the active document's item.
+struct DocPresence {
+    bool liveJoined = false;                   // this item is joined live
+    const PlmRemoteRow* liveRemote = nullptr;
+    const PlmRemoteRow* lockRemote = nullptr;
+    const PlmLockRow* lock = nullptr;          // live advisory lock on this item
+    bool lockMine = false;
+};
+DocPresence docPresence() {
+    DocPresence p;
+    p.liveRemote = plmTeamLiveRemote();
+    // While THIS item is joined live, the session is the presence signal — every
+    // advisory-lock control for it hides.
+    p.liveJoined = q.haveItem && plmLiveJoinedItem(q.itemId);
+    p.lockRemote = plmTeamLockRemote();
+    if (p.lockRemote && q.haveItem && !p.liveJoined)
+        for (const auto& l : g_plmHub.locks)
+            if (l.itemId == q.itemId && plmLockLive(l)) { p.lock = &l; break; }
+    p.lockMine = p.lock && !p.lockRemote->identityUserId.empty() &&
+                 p.lock->userId == p.lockRemote->identityUserId;
+    return p;
+}
+
 }  // namespace
 
-void drawPlmQuickChip(AppState& st) {
+void drawPlmPresence(AppState& st) {
     if (!st.workerStarted || st.plmProjectPath().empty()) return;
     // The live co-editing session outlives any one workspace: poll + presence
     // pacing runs from the status bar every frame (bounded, async, never blocks).
     plmLiveTick(st);
     if (st.activeWorkspace == AppState::Workspace::PLM) return;  // hub already showing
     resolve(st);
+    if (!q.haveItem) return;
 
-    // Team presence: once the item resolves, keep the shared advisory-lock cache
-    // warm (g_plmHub team cache — refetches at most once a minute) and find a
-    // LIVE lock on this document. Advisory locks warn, they never block.
-    if (q.haveItem) plmEnsureTeam(st);
-    // Live co-editing (plm-server profile): while THIS item is joined, the
-    // session is the presence signal — every advisory-lock control for it hides.
-    const PlmRemoteRow* liveRemote = plmTeamLiveRemote();
-    const bool liveJoined = q.haveItem && plmLiveJoinedItem(q.itemId);
-    const PlmRemoteRow* lockRemote = plmTeamLockRemote();
-    const PlmLockRow* lock = nullptr;
-    if (lockRemote && q.haveItem && !liveJoined)
-        for (const auto& l : g_plmHub.locks)
-            if (l.itemId == q.itemId && plmLockLive(l)) { lock = &l; break; }
-    const bool lockMine = lock && !lockRemote->identityUserId.empty() &&
-                          lock->userId == lockRemote->identityUserId;
-
-    const auto& pal = ui::palette;
-    // Chip label + hover copy. A naked "PLM" reads as a stray button, so the label always
-    // carries context — the tracked item's revision/lifecycle when we have one, otherwise the
-    // open project's name — and the tooltip says what clicking it does.
-    std::string projPath = st.plmProjectPath();
-    while (!projPath.empty() && (projPath.back() == '/' || projPath.back() == '\\'))
-        projPath.pop_back();
-    const std::string projName = baseName(projPath);
-    std::string label = "PLM";
-    std::string tip;
-    if (q.haveItem) {
-        std::string r = !q.rev.empty() ? q.rev : q.workingRev;
-        label = "PLM " + (r.empty() ? "" : r + " \xc2\xb7 ") + q.lifecycle;
-        if (q.dirty) label += " *";
-        tip = "PLM \xe2\x80\x94 revision & lifecycle for this document.\n";
-        if (!q.partNumber.empty()) tip += q.partNumber + "   ";
-        tip += (r.empty() ? std::string("(no revision)") : r) + " \xc2\xb7 " + q.lifecycle + "\n";
-        if (q.dirty) tip += "* uncommitted changes since the last checkpoint\n";
-        if (!projName.empty()) tip += "Project: " + projName + "\n";
-        tip += "Click for checkpoint / release actions.";
-    } else {
-        label = projName.empty() ? "PLM project" : "PLM \xc2\xb7 " + projName;
-        if (q.loading) label += " \xe2\x80\xa6";
-        tip = "PLM project open \xe2\x80\x94 this document is not tracked yet.\n";
-        if (!projPath.empty()) tip += "Project: " + projPath + "\n";
-        tip += "Click for project actions (checkpoint, open the Project Hub).";
-    }
-
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Text,
-        ImVec4(pal.consoleDim[0], pal.consoleDim[1], pal.consoleDim[2], 1));
-    ImGui::TextUnformatted("|");
-    ImGui::PopStyleColor();
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-        ImVec4(pal.accent[0], pal.accent[1], pal.accent[2], 0.20f));
-    ImGui::PushStyleColor(ImGuiCol_Text,
-        q.dirty ? ImVec4(pal.statusWarn[0], pal.statusWarn[1], pal.statusWarn[2], 1)
-                : ImVec4(pal.accent[0], pal.accent[1], pal.accent[2], 1));
-    if (ImGui::SmallButton(label.c_str()))
-        ImGui::OpenPopup("##plm_quick");
-    ImGui::PopStyleColor(3);
-    // Tooltip after the pops so the hover copy uses normal text color, not the chip's accent.
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip("%s", tip.c_str());
-    }
+    // Keep the shared advisory-lock cache warm (g_plmHub team cache — refetches
+    // at most once a minute). Advisory locks warn, they never block.
+    plmEnsureTeam(st);
+    const DocPresence p = docPresence();
 
     // Presence chip: obvious, never blocking — a teammate holds the advisory
     // lock for THIS document (contract §6.2 "Sarah is editing this part").
-    if (lock && !lockMine) {
-        const std::string who = lock->display.empty() ? lock->userId : lock->display;
+    if (p.lock && !p.lockMine) {
+        const std::string who = p.lock->display.empty() ? p.lock->userId : p.lock->display;
         std::string chipLabel = who + " is editing";
         std::string chipTip = who + " holds the editing lock for this design.\n";
-        if (!lock->acquiredAt.empty())
-            chipTip += "Since " + plmNiceTime(lock->acquiredAt);
-        if (!lock->expiresAt.empty())
-            chipTip += "  \xc2\xb7  until " + plmNiceTime(lock->expiresAt);
+        if (!p.lock->acquiredAt.empty())
+            chipTip += "Since " + plmNiceTime(p.lock->acquiredAt);
+        if (!p.lock->expiresAt.empty())
+            chipTip += "  \xc2\xb7  until " + plmNiceTime(p.lock->expiresAt);
         chipTip += "\nYou can keep working — if you both edit, Sync keeps both versions.";
         ImGui::SameLine();
         kit::chip(chipLabel.c_str(), kit::Tone::Warn, /*dot=*/true, chipTip.c_str());
@@ -314,7 +275,7 @@ void drawPlmQuickChip(AppState& st) {
     // Live session chips: an unmissable LIVE state plus who else is in the
     // session, straight in the status bar. Reconnect state is honest — the chip
     // never claims LIVE while the transport is down.
-    if (liveJoined) {
+    if (p.liveJoined) {
         const auto& L = g_plmHub.live;
         ImGui::SameLine();
         if (L.connected) {
@@ -346,24 +307,46 @@ void drawPlmQuickChip(AppState& st) {
                       "More teammates are in this live session.");
         }
     }
+}
 
+bool plmActiveDocTracked(AppState& st) {
+    resolve(st);
+    return q.haveItem;
+}
+
+std::string plmDocBadgeText() {
+    const std::string& rev = !q.rev.empty() ? q.rev : q.workingRev;
+    return (rev.empty() ? std::string() : rev + " \xc2\xb7 ") + q.lifecycle +
+           (q.dirty ? " *" : "");
+}
+
+void drawPlmDocBadge(AppState& st) {
+    const auto& pal = ui::palette;
+    std::string tip = q.partNumber.empty() ? std::string() : q.partNumber + "\n";
+    if (q.dirty) tip += "* uncommitted changes since the last checkpoint\n";
+    tip += "Click for checkpoint, release and team editing.";
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text,
+        q.dirty ? ImVec4(pal.statusWarn[0], pal.statusWarn[1], pal.statusWarn[2], 1)
+                : kit::toneVec(q.lifecycle == "Released" ? kit::Tone::Ok : kit::Tone::Neutral));
+    if (ImGui::SmallButton((plmDocBadgeText() + "##plm_doc_badge").c_str()))
+        ImGui::OpenPopup("##plm_quick");
+    ImGui::PopStyleColor(2);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
+
+    const auto [liveJoined, liveRemote, lockRemote, lock, lockMine] = docPresence();
     if (ImGui::BeginPopup("##plm_quick")) {
         const float S = ui::uiScale;
-        if (q.haveItem) {
-            ImGui::PushStyleColor(ImGuiCol_Text,
-                ImVec4(pal.textDim[0], pal.textDim[1], pal.textDim[2], 1));
-            std::string rr = !q.rev.empty() ? q.rev : q.workingRev;
-            ImGui::Text("%s   %s \xc2\xb7 %s", q.partNumber.c_str(), rr.c_str(),
-                        q.lifecycle.c_str());
-            ImGui::PopStyleColor();
-            ImGui::Separator();
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Text,
-                ImVec4(pal.textDim[0], pal.textDim[1], pal.textDim[2], 1));
-            ImGui::TextUnformatted("This document is not tracked yet.");
-            ImGui::PopStyleColor();
-            ImGui::Separator();
-        }
+        ImGui::PushStyleColor(ImGuiCol_Text,
+            ImVec4(pal.textDim[0], pal.textDim[1], pal.textDim[2], 1));
+        std::string rr = !q.rev.empty() ? q.rev : q.workingRev;
+        ImGui::Text("%s   %s \xc2\xb7 %s", q.partNumber.c_str(), rr.c_str(),
+                    q.lifecycle.c_str());
+        ImGui::PopStyleColor();
+        ImGui::Separator();
 
         ImGui::TextUnformatted("Whole project");
         ImGui::SetNextItemWidth(220 * S);
@@ -373,7 +356,7 @@ void drawPlmQuickChip(AppState& st) {
         if ((kit::primaryButton("Save checkpoint", !q.busy) || enter) && !q.busy)
             doCheckpoint(st);
 
-        if (q.haveItem && q.lifecycle != "Released") {
+        if (q.lifecycle != "Released") {
             ImGui::Separator();
             if (kit::secondaryButton(q.showRelease ? "Cancel release" : "Release this file..."))
                 q.showRelease = !q.showRelease;
@@ -389,7 +372,7 @@ void drawPlmQuickChip(AppState& st) {
         // binds this open document to the one authoritative server order; while
         // joined the session IS the presence signal, so the advisory-lock
         // controls below hide for this item.
-        if (q.haveItem && (liveRemote || liveJoined)) {
+        if (liveRemote || liveJoined) {
             ImGui::Separator();
             auto& L = g_plmHub.live;
             if (liveJoined) {
@@ -441,7 +424,7 @@ void drawPlmQuickChip(AppState& st) {
         // lock-capable shared location is configured; this is the teammate
         // courtesy signal, not the local engine document hold. Hidden while the
         // item is joined live — the session already says who is here.
-        if (q.haveItem && lockRemote && !liveJoined) {
+        if (lockRemote && !liveJoined) {
             ImGui::Separator();
             if (lock && !lockMine) {
                 const std::string who =
@@ -530,16 +513,6 @@ void boxMirrorNotifySave(AppState& st, const std::string& savedAbsPath) {
     if (!st.workerStarted || !st.settings.boxEnabled || savedAbsPath.empty()) return;
     st.rpc.call("box_notify_save", nlohmann::json{{"path", savedAbsPath}},
                 [](const core::RpcResult&) {});
-}
-
-bool plmActiveDocPlmState(AppState& st, std::string& rev, std::string& lifecycle,
-                          bool& dirty) {
-    resolve(st);
-    if (!q.haveItem) return false;
-    rev = !q.rev.empty() ? q.rev : q.workingRev;
-    lifecycle = q.lifecycle;
-    dirty = q.dirty;
-    return true;
 }
 
 }  // namespace ui

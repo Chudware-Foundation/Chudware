@@ -1,4 +1,4 @@
-// Chudware status bar — state + live agent phase (left), provider/model summary (right).
+// Chudware status bar — state, version + live agent phase (left), document context (right).
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -13,14 +13,14 @@
 #include "model_registry.h"
 #include "status_bar.h"
 #include "anim.h"
-#include "copilot/copilot.h"  // chatModelSummary — the provider/model the next turn uses
 
 #include "../core/app_state.h"
 #include "../core/background_read.h"  // tool-setup status, read off this thread
+#include "../core/product_version.h"
 #include "sketch_mode.h"   // C18
 #include "feature_tree.h"  // long-open elapsed readout
 #include "sketch3d_mode.h" // 3D sketch status readout
-#include "plm/plm_quickbar.h"  // embedded per-doc PLM control
+#include "plm/plm_quickbar.h"  // team presence chips
 #include "parts/parts_internal.h"  // Parts Library download queue (Downloads: N token)
 #include "../core/sim_client.h"
 #include "sim_manager.h"
@@ -57,11 +57,6 @@ static std::string sbEllipsize(const std::string& s, float maxW) {
     }
     return out.empty() ? std::string(kEll) : out + kEll;
 }
-
-// Title-bar workspace names, indexed by AppState::Workspace.
-static const char* kWsName[] = {"Model", "Drawing", "Simulate", "Electronics",
-                                "Manufacture", "PLM", "Parts Library", "AI",
-                                "Reverse Eng", "Firmware"};
 
 #ifndef __EMSCRIPTEN__
 // What the background setup of the helper programs (services/installer/tool_setup.py) has left
@@ -158,7 +153,7 @@ static void drawToolSetupChip(AppState& st) {
 
 void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
                    ImGuiWindowFlags hostFlags) {
-    // ---------- status bar (state + live agent phase left, provider/model right) ----------
+    // ---------- status bar (state, version + live phase left, document context right) ----------
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x, vp->Pos.y + vp->Size.y - statusH));
     ImGui::SetNextWindowSize(ImVec2(vp->Size.x, statusH));
     ImGui::SetNextWindowViewport(vp->ID);
@@ -192,16 +187,11 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
     ImGui::TextColored(sc, "%s", statusText.c_str());
     if (statusText != st.status && ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", st.status.c_str());
-    // [workspace-tabs seam] Active workspace context right after the app state — the title-bar
-    // tabs write st.activeWorkspace; this keeps the bottom-left readout in sync with them.
-    {
-        int wsIdx = (int)st.activeWorkspace;
-        if (wsIdx >= 0 && wsIdx < (int)(sizeof(kWsName) / sizeof(kWsName[0]))) {
-            ImGui::SameLine();
-            ImGui::TextColored(ImVec4(pal.consoleDim[0], pal.consoleDim[1], pal.consoleDim[2], 1),
-                               "|  %s", kWsName[wsIdx]);
-        }
-    }
+    ImGui::SameLine();
+    ImGui::TextColored(ImVec4(pal.consoleDim[0], pal.consoleDim[1], pal.consoleDim[2], 1),
+                       "|  v%s", chudware::product::version);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Chudware %s", chudware::product::versionLine);
     // Opening already has its own elapsed-time status. Do not describe the same
     // in-flight operation as a rebuild, or infer progress from the previous build.
     const bool opening = st.status.rfind("Opening ", 0) == 0 ||
@@ -240,9 +230,8 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
 #ifndef __EMSCRIPTEN__
     drawToolSetupChip(st);
 #endif
-    // Embedded PLM control: current item's revision/lifecycle + a checkpoint/release popover,
-    // reachable from every workspace (no-op in the PLM workspace and without a project).
-    ui::drawPlmQuickChip(st);
+    // Teammates' editing locks and the live co-editing session, only while there is one.
+    ui::drawPlmPresence(st);
     // C18: while editing a sketch, show "Under/Fully/Over Defined + DOF" tinted by status.
     if (auto* sk = st.sketchMode) {
         if (sk->active()) {
@@ -450,10 +439,9 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
     // tracks it per-window, so hover tooltips cannot corrupt the reading).
     ImGui::SameLine();
     const float leftEndX = ImGui::GetCursorPosX();
-    // ---- right cluster (SolidWorks order): view-style | units | editing-mode | provider/model ----
+    // ---- right cluster (SolidWorks order): view-style | units | editing-mode ----
     // C24: SW shows the unit system ("MMGS"/"IPS") and "Editing Part"/"Editing Assembly" near the
-    // right edge of the status bar; we mirror that, with the provider/model summary furthest right
-    // (click anywhere on it to open Settings).
+    // right edge of the status bar; we mirror that. The composer names the model that runs.
     bool isAsm = false;
     {
         const auto& tr = st.docMirror.tree();
@@ -463,21 +451,6 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
                      it->get<std::string>() == "aicad.asm/1");
         }
     }
-    // Provider + model exactly as the composer's model chip resolves them (ui::chatModelSummary):
-    // when the composer follows the model assignments, the fixed chat assignment is what runs, so
-    // naming the picked model here would contradict the chip.
-    const ui::ChatModelSummary chatModel = ui::chatModelSummary(st);
-    // A plan indicator appears ONLY when planning actually constrains the agent: the composer is
-    // in Plan mode (read-only drafting, nothing changes) or Autonomy requires a plan before any
-    // action. Advisory preferences gate nothing and are not status.
-    std::string planTxt;
-    if (normalizeCopilotMode(st.aiInteraction) == (int)CopilotMode::Plan)
-        planTxt = "   \xc2\xb7  Plan mode";
-    else if (st.settings.planPreference == 3)
-        planTxt = "   \xc2\xb7  Plans before acting";
-    const std::string& provName = chatModel.provider;
-    const std::string& modelName = chatModel.model;
-    std::string ptxt = (provName.empty() ? modelName : provName + "  /  " + modelName) + planTxt;
     // C24: the unit-system cluster mirrors SolidWorks — it shows MMGS / IPS and clicking it
     // toggles the active document unit system, reformatting every dimension display app-wide.
     const char* unitsTxt = st.ips() ? "IPS" : "MMGS";
@@ -521,11 +494,11 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
     const float sepw = ImGui::CalcTextSize(sep.c_str()).x;
     // ---- collision-safe placement -------------------------------------------------------
     // The cluster's preferred X is flush right, but it is only honoured while it clears the
-    // left flow. When it does not, the cluster sheds its lowest-value tokens first — model id,
-    // then the whole provider link, the workspace token and the units — so that "Editing Part"
-    // and the display style are the last things standing, and elides those two only as a final
-    // resort. Nothing is ever drawn on top of the chips.
-    enum class RTokKind { Ws, Vs, Units, Edit, Prov };
+    // left flow. When it does not, the cluster sheds its lowest-value tokens first — the
+    // workspace token, then the units — so that "Editing Part" and the display style are the last
+    // things standing, and elides those two only as a final resort.
+    // Nothing is ever drawn on top of the chips.
+    enum class RTokKind { Ws, Vs, Units, Edit };
     struct RTok { RTokKind kind; std::string text; std::string full; };
     const float padR   = 16.0f * dpiS;
     const float gapL   = 12.0f * dpiS;   // minimum breathing room between the two flows
@@ -542,20 +515,15 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
         return w;
     };
     bool showWs = !wsTok.empty(), showVs = vsTxt[0] != 0, showUnits = true,
-         showEdit = !editStr.empty(), showProv = true, showModel = true;
-    // Provider without the model id: the shortest form that still names where completions go.
-    const std::string provShort = (provName.empty() ? modelName : provName) + planTxt;
+         showEdit = !editStr.empty();
     auto rebuild = [&]() {
         toks.clear();
         if (showWs)    toks.push_back({RTokKind::Ws,    wsTok,    wsTok});
         if (showVs)    toks.push_back({RTokKind::Vs,    vsTxt,    vsTxt});
         if (showUnits) toks.push_back({RTokKind::Units, unitsTxt, unitsTxt});
         if (showEdit)  toks.push_back({RTokKind::Edit,  editStr,  editStr});
-        if (showProv)  toks.push_back({RTokKind::Prov,  showModel ? ptxt : provShort, ptxt});
     };
     rebuild();
-    if (clusterW() > budget) { showModel = false; rebuild(); }
-    if (clusterW() > budget) { showProv  = false; rebuild(); }
     if (clusterW() > budget) { showWs    = false; rebuild(); }
     if (clusterW() > budget) { showUnits = false; rebuild(); }
     if (clusterW() > budget && showVs) {
@@ -596,7 +564,6 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
                     ImGui::TextUnformatted(t.text.c_str());
                 break;
             case RTokKind::Units:
-                // its own clickable item so it toggles independently of the provider link
                 ImGui::TextUnformatted(t.text.c_str());
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -611,18 +578,6 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
                     st.addLog(std::string("[units] switched to ") +
                               (st.ips() ? "IPS" : "MMGS"));
                 }
-                break;
-            case RTokKind::Prov:
-                // provider/model token: clicking opens Settings (unchanged behavior)
-                ImGui::TextUnformatted(t.text.c_str());
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    if (t.text != t.full)
-                        ImGui::SetTooltip("%s\nAI provider & agent settings", t.full.c_str());
-                    else
-                        ImGui::SetTooltip("AI provider & agent settings");
-                }
-                if (ImGui::IsItemClicked()) st.openSettings = true;
                 break;
             default:
                 // view-style / editing-mode: read-only labels, tooltipped when shortened
