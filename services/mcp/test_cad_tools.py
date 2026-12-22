@@ -421,6 +421,7 @@ def test_simple_primitive_part_reply_is_small_and_quiet(tmp_path, monkeypatch):
     assert not out["changes"]["summary"].startswith("ENGINE WARNING"), out["changes"]
     assert any("duplicate feature name" in w["warning"]
                for w in out["changes"]["new_warnings"]), out["changes"]
+    assert "warnings" not in out, out["warnings"]  # a reused name is no reason to stop
     assert not (out.get("model_history") or {}).get("findings"), out["model_history"]
 
 
@@ -2597,6 +2598,9 @@ def test_dogfood_truthful_mutation_feedback(tmp_path, monkeypatch):
                                         "end": "blind", "positions": [[10, 10]]},
                     {"face": {"of": "face", "side": "top"}})]})
         assert warning["ok"] and warning["changes"]["new_warnings"], warning
+        clamped = warning["changes"]["new_warnings"][0]
+        assert warning["warnings"] == [f"{clamped['id']}: {clamped['warning']}"], warning
+        assert "warnings" not in base, base
         bore_faces = cb.call("doc_query", {"doc_id": doc,
                                           "query": {"of": "face", "surf": "cylinder"}})["matches"]
         assert len(bore_faces) == 1, bore_faces

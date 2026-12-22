@@ -28,15 +28,16 @@ namespace sim {
 void exportReport(AppState& st, const nlohmann::json& study, const nlohmann::json& result,
                   const nlohmann::json& probes = nullptr, const nlohmann::json& plots = nullptr);
 
+// A study write advances the document revision without a new model. The engine tells only the
+// other clients, so call this with the revision a write returned; otherwise the next model edit
+// or face pick is refused as stale.
+void catchUpStudyRevision(AppState& st, const std::string& docId, int revision);
+
 // Study edits advance the document's revision without touching its geometry. After one of ours is
 // saved, move the mirror to it, or the next pick or model edit is refused as stale until the
 // document is synced again. Returns false (and leaves the mirror to that sync) unless the reply is
 // exactly the next revision: anything else means the model changed too.
 bool adoptStudyRevision(AppState& st, const std::string& docId, const nlohmann::json& reply);
-// For any other gap: a study write advances the document revision without a new model. The engine tells only the
-// other clients, so call this with the revision a write returned; otherwise the next model edit
-// or face pick is refused as stale.
-void catchUpStudyRevision(AppState& st, const std::string& docId, int revision);
 
 // ---- JSON accessors -----------------------------------------------------------------------------
 // All of them tolerate a non-object `o` (and a missing / wrong-typed member): they never throw.

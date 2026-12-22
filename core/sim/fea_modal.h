@@ -13,6 +13,7 @@
 
 #include <string>
 #include <vector>
+#include "sim/fea_static.h"
 #include "sim/remote_point.h"
 #include "sim/sim_cancel.h"
 
@@ -42,12 +43,15 @@ struct FeaAttachedMass {
 // Solve for the lowest n_modes free-vibration modes. BCs arrive resolved (fixed_nodes
 // pin all 3 DOFs). Empty fixed_nodes => free-free analysis. `nodes_per_elem` selects the
 // element type: 4 (tet4, the connectivity is 4 ints/elem) or 10 (tet10, 10 ints/elem).
-// Never throws.
+// `materials`, when not empty, gives every element its own E, nu and density in place of the
+// scalar ones. `ties` bond separate bodies node to node. Never throws.
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
                                int nodes_per_elem = 4,
                                const SimCancelToken& cancel_token = {},
-                               const std::vector<FeaAttachedMass>& attached = {});
+                               const std::vector<FeaAttachedMass>& attached = {},
+                               const FeaMaterials& materials = {},
+                               const std::vector<BondSpring>& ties = {});
 
 }  // namespace chudware::sim

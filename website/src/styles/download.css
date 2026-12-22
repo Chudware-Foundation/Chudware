@@ -16,6 +16,7 @@
   .dl-pick { display: grid; justify-items: start; gap: var(--s3); margin-top: var(--s6); max-width: var(--measure); }
   .dl-pick[hidden] { display: none; }
   .dl-button .icon { width: 1.25em; height: 1.25em; }
+  .dl-store { min-height: 3.5rem; }
   .dl-lead { color: var(--text); font-size: var(--step-1); font-weight: 650; }
   .dl-meta { color: var(--muted); font-size: var(--step--1); }
   .dl-help, .dl-others { color: var(--muted); font-size: var(--step--1); line-height: 1.55; }

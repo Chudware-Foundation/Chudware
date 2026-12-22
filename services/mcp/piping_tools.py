@@ -1413,9 +1413,9 @@ def register_piping_tools(mcp) -> None:
                           speed_rpm: Optional[float] = None,
                           standard: str = "IEC",
                           service_factor: float = 1.15,
-                          voltage_v: float = 400.0,
+                          voltage_v: Optional[float] = None,
                           phases: int = 3,
-                          frequency_hz: float = 50.0,
+                          frequency_hz: Optional[float] = None,
                           efficiency_class: str = "IE3",
                           flow_m3h: Optional[float] = None,
                           head_m: Optional[float] = None,
@@ -1427,7 +1427,7 @@ def register_piping_tools(mcp) -> None:
         run's ``flow_m3h`` and ``pump_head_m``, fluid density from the solve) and calls
         ``pump_drive_size(kind="centrifugal")``: hydraulic power ρ·g·Q·H, shaft power /
         ``pump_efficiency`` (default 0.7), × ``service_factor`` up the ``standard`` ladder
-        (IEC kW / NEMA hp), poles from ``speed_rpm`` (default 1500) at ``frequency_hz``,
+        (IEC kW / NEMA hp), poles from ``speed_rpm`` at ``frequency_hz`` (IEC 50 Hz / 400 V, NEMA 60 Hz / 460 V),
         ``efficiency_class`` motor efficiency, input power and full-load current at
         ``voltage_v`` / ``phases``. ``run_id`` picks the pump run when the network has
         several. ``flow_m3h`` + ``head_m`` override the solved point (e.g. a

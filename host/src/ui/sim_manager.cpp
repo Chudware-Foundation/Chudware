@@ -1190,9 +1190,8 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   }
   if (sim::adoptStudyRevision(st, st.docMirror.docId(), result) && lastRevision_ == st.docMirror.revision() - 1)
     lastRevision_ = st.docMirror.revision(); // the list already holds this edit
-  // A larger gap means someone else edited too; the material edit needs the live revision.
-  if (updatePartMaterial && st.docMirror.revision() < result.value("revision", 0))
-    st.docMirror.resync(st.worker);
+  // The save advanced the document; the material edit needs its new revision.
+  if (updatePartMaterial) st.docMirror.resync(st.worker);
   if (updatePartMaterial &&
       !applyPartMaterialNow(st, replacement, replacement.materialKey, error)) {
     // Validation is complete, but the shared part-material write was refused. Do not leave
@@ -1207,10 +1206,10 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
       st.addLog("[sim] " + error);
       markStudiesStale();
     }
+    (void)sim::adoptStudyRevision(st, st.docMirror.docId(), restored);
     const int revision = restored.is_object()
         ? restored.value("revision", result.value("revision", 0)) : result.value("revision", 0);
     st.markHumanEdit(st.docMirror.docId(), revision);
-    (void)sim::adoptStudyRevision(st, st.docMirror.docId(), restored);
     sim::catchUpStudyRevision(st, st.docMirror.docId(), revision);
     return false;
   }

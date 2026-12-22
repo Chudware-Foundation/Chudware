@@ -1,4 +1,5 @@
 #include "geom/geometry_analysis.h"
+#include "geom/optimal_box.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,7 +9,6 @@
 #include <vector>
 
 #include <Bnd_Box.hxx>
-#include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
@@ -76,8 +76,7 @@ struct FreeEnd {
 };
 
 json analyze_body(const TopoDS_Shape& shape, int body_id, const json& options) {
-    Bnd_Box box;
-    BRepBndLib::AddOptimal(shape, box, Standard_False, Standard_False);
+    Bnd_Box box = ::geom::optimal_box(shape, false);
     box.SetGap(0);
     Standard_Real x0, y0, z0, x1, y1, z1;
     box.Get(x0, y0, z0, x1, y1, z1);

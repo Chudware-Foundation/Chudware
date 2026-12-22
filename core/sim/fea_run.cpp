@@ -19,6 +19,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <set>
 #include <iterator>
 #include <limits>
@@ -3530,6 +3531,101 @@ int rigid_body_rank_points(const std::vector<double>& points,
     return rank;
 }
 
+bool valid_fea_material(const json& m) {
+    if (!m.is_object() || !m.contains("E_mpa") || !m["E_mpa"].is_number() ||
+        !m.contains("nu") || !m["nu"].is_number()) return false;
+    const double E = m["E_mpa"].get<double>(), nu = m["nu"].get<double>();
+    if (!std::isfinite(E) || E <= 0 || !std::isfinite(nu) || nu <= -1 || nu >= 0.5)
+        return false;
+    for (const char* key : {"yield_mpa", "density", "density_g_cm3"})
+        if (m.contains(key) && (!m[key].is_number() ||
+            !std::isfinite(m[key].get<double>()) || m[key].get<double>() <= 0))
+            return false;
+    return true;
+}
+
+double fea_density(const json& m) { return m.value("density_g_cm3", m.value("density", 0.0)); }
+
+// What is wrong with a material {per_body: {"1": {...}}, default?: {...}}, or "".
+std::string per_body_input_error(const json& input) {
+    const auto& entries = input["per_body"];
+    if (!entries.is_object() || (entries.empty() && !input.contains("default")))
+        return "material.per_body must be an ordinal map with assignments or a default";
+    for (auto it = entries.begin(); it != entries.end(); ++it)
+        if (it.key().empty() || it.key()[0] == '0' ||
+            it.key().find_first_not_of("0123456789") != std::string::npos ||
+            !valid_fea_material(it.value()))
+            return "invalid material for body ordinal '" + it.key() + "'";
+    return "";
+}
+
+// The mesh body a node belongs to; bodies.size() when it is in none.
+size_t body_index_of(const detail::MeshQualityFacts& mesh, int node) {
+    const auto& bodies = mesh.bodies;
+    auto it = std::upper_bound(bodies.begin(), bodies.end(), node,
+        [](int n, const chudware::sim::MeshOut::Body& b) { return n < b.node_begin; });
+    if (it == bodies.begin()) return bodies.size();
+    --it;
+    return node < it->node_end ? static_cast<size_t>(it - bodies.begin()) : bodies.size();
+}
+
+// Give every element and mesh body its own material from a per_body block that
+// per_body_input_error accepted. `packet` records what each ordinal got. Returns the
+// problem, or "".
+std::string assign_body_materials(const json& input, const detail::MeshQualityFacts& mesh,
+                                  const std::vector<int>& tets, int nodes_per_elem,
+                                  FeaMaterials& table, std::vector<uint16_t>& body_material,
+                                  json& packet) {
+    if (mesh.bodies.empty()) return "per_body material requires mesh body ordinal ranges";
+    const auto& entries = input["per_body"];
+    std::set<std::string> ordinals;
+    for (const auto& body : mesh.bodies)
+        for (int ordinal : body.source_ordinals) ordinals.insert(std::to_string(ordinal));
+    for (auto it = entries.begin(); it != entries.end(); ++it)
+        if (!ordinals.count(it.key()))
+            return "material body ordinal " + it.key() + " is not in the mesh";
+    packet["per_body"] = json::object();
+    auto register_material = [&](const json& m) -> uint16_t {
+        const FeaMaterial value{m["E_mpa"].get<double>(), m["nu"].get<double>(),
+                                m.value("yield_mpa", 250.0), fea_density(m)};
+        for (size_t i = 0; i < table.materials.size(); ++i) {
+            const auto& v = table.materials[i];
+            if (v.E_mpa == value.E_mpa && v.nu == value.nu && v.yield_mpa == value.yield_mpa &&
+                v.density_g_cm3 == value.density_g_cm3)
+                return static_cast<uint16_t>(i);
+        }
+        table.materials.push_back(value);
+        return static_cast<uint16_t>(table.materials.size() - 1);
+    };
+    for (const auto& body : mesh.bodies) {
+        int first_id = -1;
+        for (int ordinal : body.source_ordinals) {
+            const std::string key = std::to_string(ordinal);
+            if (!entries.contains(key) && !input.contains("default"))
+                return "no material or default for body ordinal " + key;
+            json m = entries.contains(key) ? entries[key] : input["default"];
+            if (table.materials.size() >= 65535) return "too many distinct body materials";
+            const uint16_t id = register_material(m);
+            if (first_id >= 0 && id != first_id)
+                return "fused mesh group mixes materials for ordinals " +
+                       json(body.source_ordinals).dump();
+            first_id = id;
+            m["yield_mpa"] = m.value("yield_mpa", 250.0);
+            m["material_id"] = id;
+            packet["per_body"][key] = std::move(m);
+        }
+        if (first_id < 0) return "meshed body has no source ordinal";
+        body_material.push_back(static_cast<uint16_t>(first_id));
+    }
+    table.elem_material.reserve(tets.size() / nodes_per_elem);
+    for (size_t e = 0; e < tets.size(); e += nodes_per_elem) {
+        const size_t body = body_index_of(mesh, tets[e]);
+        if (body == mesh.bodies.size()) return "element first node has no material body range";
+        table.elem_material.push_back(body_material[body]);
+    }
+    return "";
+}
+
 }  // namespace
 
 static nlohmann::json fea_run_static_impl(
@@ -3564,32 +3660,14 @@ static nlohmann::json fea_run_static_impl(
 
     const json material_input = study.value("material", json::object());
     const bool per_body_material = material_input.is_object() && material_input.contains("per_body");
-    auto valid_material = [](const json& m) {
-        if (!m.is_object() || !m.contains("E_mpa") || !m["E_mpa"].is_number() ||
-            !m.contains("nu") || !m["nu"].is_number()) return false;
-        const double E = m["E_mpa"].get<double>(), nu = m["nu"].get<double>();
-        if (!std::isfinite(E) || E <= 0 || !std::isfinite(nu) || nu <= -1 || nu >= 0.5)
-            return false;
-        for (const char* key : {"yield_mpa", "density", "density_g_cm3"})
-            if (m.contains(key) && (!m[key].is_number() ||
-                !std::isfinite(m[key].get<double>()) || m[key].get<double>() <= 0))
-                return false;
-        return true;
-    };
     json scalar_material = material_input;
     if (per_body_material) {
+        if (const std::string bad = per_body_input_error(material_input); !bad.empty())
+            return json{{"ok", false}, {"error", "fea_static: " + bad}};
         const auto& entries = material_input["per_body"];
-        if (!entries.is_object() || (entries.empty() && !material_input.contains("default")))
-            return json{{"ok", false}, {"error", "fea_static: material.per_body must be an ordinal map with assignments or a default"}};
-        for (auto it = entries.begin(); it != entries.end(); ++it) {
-            if (it.key().empty() || it.key()[0] == '0' ||
-                it.key().find_first_not_of("0123456789") != std::string::npos ||
-                !valid_material(it.value()))
-                return json{{"ok", false}, {"error", "fea_static: invalid material for body ordinal '" + it.key() + "'"}};
-        }
         scalar_material = material_input.contains("default") ? material_input["default"] : entries.begin().value();
     }
-    if (!valid_material(scalar_material))
+    if (!valid_fea_material(scalar_material))
         return json{{"ok", false}, {"error", "fea_static: material requires finite E_mpa>0, -1<nu<0.5 and positive yield_mpa/density"}};
     const double yield_input = scalar_material.value("yield_mpa", 250.0);
     double E_input = scalar_material["E_mpa"].get<double>();
@@ -3753,72 +3831,17 @@ static nlohmann::json fea_run_static_impl(
     chudware::sim::FeaMaterials element_materials;
     std::vector<uint16_t> body_material;
     json material_packet = material_input;
-    auto node_body_index = [&](int node) -> size_t {
-        const auto& bodies = mesh_quality.bodies;
-        auto it = std::upper_bound(bodies.begin(), bodies.end(), node,
-            [](int n, const chudware::sim::MeshOut::Body& b) { return n < b.node_begin; });
-        if (it == bodies.begin()) return bodies.size();
-        --it;
-        return node < it->node_end ? static_cast<size_t>(it - bodies.begin()) : bodies.size();
-    };
+    auto node_body_index = [&](int node) { return body_index_of(mesh_quality, node); };
     auto node_material_id = [&](int node) -> uint16_t {
         const size_t b = node_body_index(node);
         return b < body_material.size() ? body_material[b] : 0;
     };
-    if (per_body_material) {
-        if (mesh_quality.bodies.empty())
-            return json{{"ok", false}, {"error", "fea_static: per_body material requires mesh body ordinal ranges"}};
-        std::set<std::string> ordinals;
-        for (const auto& body : mesh_quality.bodies)
-            for (int ordinal : body.source_ordinals) ordinals.insert(std::to_string(ordinal));
-        for (auto it = material_input["per_body"].begin(); it != material_input["per_body"].end(); ++it)
-            if (!ordinals.count(it.key()))
-                return json{{"ok", false}, {"error", "fea_static: material body ordinal " + it.key() + " is not in the mesh"}};
-        material_packet["per_body"] = json::object();
-        auto register_material = [&](const json& m) -> uint16_t {
-            const chudware::sim::FeaMaterial value{m["E_mpa"].get<double>(), m["nu"].get<double>(), m.value("yield_mpa", 250.0)};
-            for (size_t i = 0; i < element_materials.materials.size(); ++i) {
-                const auto& v = element_materials.materials[i];
-                if (v.E_mpa == value.E_mpa && v.nu == value.nu && v.yield_mpa == value.yield_mpa)
-                    return static_cast<uint16_t>(i);
-            }
-            element_materials.materials.push_back(value);
-            return static_cast<uint16_t>(element_materials.materials.size() - 1);
-        };
-        for (const auto& body : mesh_quality.bodies) {
-            int first_id = -1;
-            json first_physics;
-            for (int ordinal : body.source_ordinals) {
-                const std::string key = std::to_string(ordinal);
-                const auto& entries = material_input["per_body"];
-                if (!entries.contains(key) && !material_input.contains("default"))
-                    return json{{"ok", false}, {"error", "fea_static: no material or default for body ordinal " + key}};
-                json m = entries.contains(key) ? entries[key] : material_input["default"];
-                if (element_materials.materials.size() >= 65535)
-                    return json{{"ok", false}, {"error", "fea_static: too many distinct body materials"}};
-                const uint16_t id = register_material(m);
-                const json physics = {m["E_mpa"], m["nu"], m.value("yield_mpa", 250.0), m.value("density_g_cm3", m.value("density", 0.0))};
-                if (first_id >= 0 && physics != first_physics)
-                    return json{{"ok", false}, {"error", "fea_static: fused mesh group mixes materials for ordinals " + json(body.source_ordinals).dump()}};
-                first_id = id;
-                first_physics = physics;
-                m["yield_mpa"] = m.value("yield_mpa", 250.0);
-                m["material_id"] = id;
-                material_packet["per_body"][key] = std::move(m);
-            }
-            if (first_id < 0)
-                return json{{"ok", false}, {"error", "fea_static: meshed body has no source ordinal"}};
-            body_material.push_back(static_cast<uint16_t>(first_id));
-        }
-        element_materials.elem_material.reserve(tets.size() / nodes_per_elem);
-        for (size_t e = 0; e < tets.size(); e += nodes_per_elem) {
-            const int node = tets[e];
-            const size_t body = node_body_index(node);
-            if (body == mesh_quality.bodies.size())
-                return json{{"ok", false}, {"error", "fea_static: element first node has no material body range"}};
-            element_materials.elem_material.push_back(body_material[body]);
-        }
-    }
+    if (per_body_material)
+        if (const std::string bad = assign_body_materials(
+                material_input, mesh_quality, tets, nodes_per_elem, element_materials,
+                body_material, material_packet);
+            !bad.empty())
+            return json{{"ok", false}, {"error", "fea_static: " + bad}};
     auto pair_modulus = [&](int a, int b) {
         return per_body_material
             ? std::min(element_materials.materials[node_material_id(a)].E_mpa,
@@ -4071,6 +4094,7 @@ static nlohmann::json fea_run_static_impl(
     ContactCandidateSet contact_set;
     std::vector<int> held_by_contact_only;
     std::vector<BondSpring> bond_springs;
+    std::size_t bond_ties = 0;  // each is one or more bond_springs
     {
         const int n_nodes_i = static_cast<int>(points.size() / 3);
         std::vector<int> comp(static_cast<size_t>(n_nodes_i));
@@ -4221,8 +4245,8 @@ static nlohmann::json fea_run_static_impl(
             };
             describe_interfaces("bonded", contact_set.bonded, contact_opts.bonded_pairs);
             describe_interfaces("contact", contact_set.springs, contact_opts.contact_pairs);
-            for (const auto& s : contact_set.bonded)
-                bond_springs.push_back(BondSpring{s.a, s.b, s.k});
+            bond_ties = contact_set.bonded.size();
+            bond_springs = contact_set.bond_springs;
             if (contact_set.springs.empty() && !interfaces_enabled)
                 return json{
                     {"ok", false},
@@ -4430,6 +4454,7 @@ static nlohmann::json fea_run_static_impl(
                                   points[i * 3 + 2])]
                         .push_back(i);
                 std::set<std::pair<int, int>> tied;
+                const BondTies ties(points, tets, nodes_per_elem);
                 for (int i = 0; i < n_nodes_i; ++i) {
                     const int ci = find(i);
                     const double xi = points[i * 3], yi = points[i * 3 + 1],
@@ -4459,14 +4484,14 @@ static nlohmann::json fea_run_static_impl(
                     for (const auto& kv : best_per_root) {
                         const int best = kv.second.second;
                         if (tied.emplace(std::min(i, best), std::max(i, best)).second)
-                            bond_springs.push_back(
-                                BondSpring{i, best, pair_modulus(i, best) * char_len});
+                            ties.add(i, best, pair_modulus(i, best) * char_len, bond_springs);
                     }
                 }
+                bond_ties = tied.size();
                 notes.push_back(
                     "assembly mesh has " + std::to_string(roots.size()) +
                     " disconnected component(s): " +
-                    std::to_string(bond_springs.size()) +
+                    std::to_string(bond_ties) +
                     " explicit bonded gap tie(s) added (gap <= " +
                     std::to_string(gap_mm) + " mm)");
             } else {
@@ -4640,7 +4665,7 @@ static nlohmann::json fea_run_static_impl(
                 "(max_gap_mm above the gap) or `bond_gap_mm`, fixture the island, "
                 "or re-isolate the study without it";
             if (!bond_springs.empty())
-                message += ". " + std::to_string(bond_springs.size()) +
+                message += ". " + std::to_string(bond_ties) +
                            " explicit bonded gap tie(s) were added and still did not "
                            "reach a fixtured component; raise bond_gap_mm only when that "
                            "contact is physically intended";
@@ -5240,7 +5265,7 @@ static nlohmann::json fea_run_static_impl(
         if (iterative_fallback) msg += fallback_failure_advice;
         if (!bond_springs.empty() && msg.find("singular") != std::string::npos)
             msg += " — the assembly mesh has disconnected part clusters and " +
-                   std::to_string(bond_springs.size()) +
+                   std::to_string(bond_ties) +
                    " explicit bonded gap ties were added, but a loaded part may still not "
                    "reach any fixtured part. Increase bond_gap_mm only when the larger "
                    "bonded-contact region is physically intended.";
@@ -5605,7 +5630,20 @@ static nlohmann::json fea_run_static_impl(
                             {"applied_moment_nmm", r.applied_moment_nmm},
                             {"reaction_moment_nmm", r.reaction_moment_nmm},
                             {"equilibrium_error_pct",
-                             round_nd(r.equilibrium_error_pct, 6)}};
+                             round_nd(r.equilibrium_error_pct, 6)},
+                            {"moment_error_pct", round_nd(r.moment_error_pct, 6)}};
+    if (r.moment_error_pct > 5.0) {
+        char text[320];
+        std::snprintf(text, sizeof text,
+                      "reactions.moment_error_pct is %.1f: the supports do not carry the "
+                      "applied moment, although the forces balance. A joint between bodies "
+                      "is losing it, so stress and deflection from bending or twisting are "
+                      "wrong here. Refine the mesh at the contacting faces and solve again.",
+                      r.moment_error_pct);
+        if (!out.contains("warnings") || !out["warnings"].is_array())
+            out["warnings"] = json::array();
+        out["warnings"].push_back(text);
+    }
     {
         // provenance.solver names the route AND the factorization that produced it.
         const std::string solver_route =
@@ -5811,23 +5849,33 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
         return json{{"ok", false},
                     {"error", "fea_modal: n_modes must be positive"}};
     const json material_input = study.value("material", json::object());
-    if (!material_input.is_object() || !material_input.contains("E_mpa") ||
-        !material_input["E_mpa"].is_number() || !material_input.contains("nu") ||
-        !material_input["nu"].is_number() ||
-        !material_input.contains("density_g_cm3") ||
-        !material_input["density_g_cm3"].is_number())
+    const bool per_body_material = material_input.is_object() && material_input.contains("per_body");
+    if (per_body_material)
+        if (const std::string bad = per_body_input_error(material_input); !bad.empty())
+            return json{{"ok", false}, {"error", "fea_modal: " + bad}};
+    const json material = !per_body_material ? material_input
+        : material_input.contains("default") ? material_input["default"]
+                                             : material_input["per_body"].begin().value();
+    auto modal_material = [](const json& m) {
+        return valid_fea_material(m) && fea_density(m) > 0.0;
+    };
+    bool materials_ok = modal_material(material);
+    if (per_body_material)
+        for (const auto& m : material_input["per_body"]) materials_ok = materials_ok && modal_material(m);
+    if (!materials_ok)
         return json{{"ok", false},
                     {"error", "fea_modal: material requires numeric E_mpa, nu, and "
-                              "density_g_cm3"}};
-    const double E_input = material_input["E_mpa"].get<double>();
-    const double nu_input = material_input["nu"].get<double>();
-    const double rho_input = material_input["density_g_cm3"].get<double>();
-    if (!std::isfinite(E_input) || !(E_input > 0.0) ||
-        !std::isfinite(nu_input) || !(nu_input > -1.0 && nu_input < 0.5) ||
-        !std::isfinite(rho_input) || !(rho_input > 0.0))
+                              "density_g_cm3, finite and physically valid"}};
+    ContactCandidateOptions tie_opts;
+    tie_opts.default_interface = InterfaceKind::Free;
+    if (std::string bad; !contact_interface_policy(study, false, tie_opts, bad))
         return json{{"ok", false},
-                    {"error", "fea_modal: material values must be finite and physically "
-                              "valid"}};
+                    {"error", "fea_modal" + bad.substr(std::strlen("fea_static"))}};
+    if (tie_opts.default_interface == InterfaceKind::Contact || !tie_opts.contact_pairs.empty())
+        return json{{"ok", false},
+                    {"error", "fea_modal: interfaces can only be bonded or free. A contact that "
+                              "opens and closes has no natural frequency; bond the pairs that "
+                              "stay pressed together."}};
     if (study.contains("fixtures") && !study["fixtures"].is_array())
         return json{{"ok", false},
                     {"error", "fea_modal: fixtures must be an array"}};
@@ -5926,10 +5974,18 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             return json{{"ok", false}, {"error", why}};
     }
 
-    const json material = study.value("material", json::object());
-    const double E_mpa = material.value("E_mpa", 0.0);
-    const double nu = material.value("nu", 0.0);
-    const double density_g_cm3 = material.value("density_g_cm3", 0.0);
+    const double E_mpa = material["E_mpa"].get<double>();
+    const double nu = material["nu"].get<double>();
+    const double density_g_cm3 = fea_density(material);
+    FeaMaterials element_materials;
+    std::vector<uint16_t> body_material;
+    json material_packet = material_input;
+    if (per_body_material)
+        if (const std::string bad = assign_body_materials(
+                material_input, mesh_quality, tets, nodes_per_elem, element_materials,
+                body_material, material_packet);
+            !bad.empty())
+            return json{{"ok", false}, {"error", "fea_modal: " + bad}};
 
     // Fixtures -> fixed nodes (union, sorted unique). Modal ignores loads.
     std::vector<int> fixed_nodes;
@@ -5999,10 +6055,80 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
 
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
+    std::vector<BondSpring> ties;
+    json bonded = json::array();
+    if (study.contains("interfaces") && !study["interfaces"].is_null()) {
+        auto ordinal_of = [&](int node) {
+            const size_t body = body_index_of(mesh_quality, node);
+            return body < mesh_quality.bodies.size() &&
+                           !mesh_quality.bodies[body].source_ordinals.empty()
+                       ? mesh_quality.bodies[body].source_ordinals.front() : 0;
+        };
+        if (!mesh_quality.bodies.empty()) tie_opts.node_body_ordinal = ordinal_of;
+        if (per_body_material)
+            tie_opts.pair_modulus = [&](int a, int b) {
+                auto modulus = [&](int node) {
+                    const size_t body = body_index_of(mesh_quality, node);
+                    return element_materials.materials[
+                        body < body_material.size() ? body_material[body] : 0].E_mpa;
+                };
+                return std::min(modulus(a), modulus(b));
+            };
+        const ContactCandidateSet found =
+            fea_contact_candidates(points, tets, nodes_per_elem, E_mpa, tie_opts);
+        if (!found.error.empty())
+            return json{{"ok", false}, {"error", "fea_modal: " + found.error}};
+        std::map<std::array<int, 2>, int> pairs;
+        std::vector<int> group(static_cast<size_t>(found.n_components));
+        std::iota(group.begin(), group.end(), 0);
+        auto root = [&](int c) {
+            while (group[static_cast<size_t>(c)] != c) c = group[static_cast<size_t>(c)];
+            return c;
+        };
+        auto name = [&](int node) {
+            return mesh_quality.bodies.empty() ? found.component[static_cast<size_t>(node)] + 1
+                                               : ordinal_of(node);
+        };
+        for (const ContactSpring& tie : found.bonded) {
+            ties.push_back({tie.a, tie.b, tie.k});
+            const int a = name(tie.a), b = name(tie.b);
+            ++pairs[{std::min(a, b), std::max(a, b)}];
+            group[static_cast<size_t>(root(found.component[static_cast<size_t>(tie.a)]))] =
+                root(found.component[static_cast<size_t>(tie.b)]);
+        }
+        for (const auto& [pair, count] : pairs)
+            bonded.push_back({{"a", pair[0]}, {"b", pair[1]}, {"pairs", count}});
+        // A body joined to nothing held swings freely, and its 0 Hz modes would push the
+        // real ones off the list.
+        if (!fixed_nodes.empty()) {
+            std::set<int> held, loose;
+            for (int node : fixed_nodes)
+                if (const int c = found.component[static_cast<size_t>(node)]; c >= 0)
+                    held.insert(root(c));
+            for (size_t node = 0; node < found.component.size(); ++node)
+                if (const int c = found.component[node]; c >= 0 && !held.count(root(c)))
+                    loose.insert(name(static_cast<int>(node)));
+            if (!loose.empty())
+                return json{{"ok", false},
+                            {"error", "fea_modal: body ordinals " + json(loose).dump() +
+                                          " are not joined to anything that is held. Bodies "
+                                          "bond where their faces are within " +
+                                          std::to_string(tie_opts.max_gap_mm) +
+                                          " mm; close the gap or hold them too."},
+                            {"unjoined_bodies", loose},
+                            {"interfaces", {{"bonded", bonded}}}};
+        }
+        notes.push_back("bonded joints: " + std::to_string(bonded.size()) + " body pair(s), " +
+                        std::to_string(ties.size()) + " tie(s)");
+    }
+
+    if (job.cancelled())
+        return json{{"ok", false}, {"error", "fea_modal: cancelled"}};
     FeaModalResult r = [&] {
         chudware::prof::phases::PhaseScope _p("solve");
         return fea_modal_solve(points, tets, E_mpa, nu, density_g_cm3,
-                               fixed_nodes, n_modes, nodes_per_elem, job.token(), attached);
+                               fixed_nodes, n_modes, nodes_per_elem, job.token(), attached,
+                               element_materials, ties);
     }();
     if (!r.ok) return json{{"ok", false}, {"error", r.error}};
 
@@ -6015,6 +6141,9 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 {"n_dof", r.n_dof},
                 {"mesh_type_used", mesh_type_used},
                 {"solver_notes", notes}};
+    if (per_body_material) out["material"] = material_packet;
+    if (study.contains("interfaces") && !study["interfaces"].is_null())
+        out["interfaces"] = {{"bonded", bonded}};
     if (mesh_advisor) out["advisor"] = detail::mesh_advisor_json(*mesh_advisor);
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, points.size() / 3,

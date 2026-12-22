@@ -52,6 +52,11 @@
 #include <gp_Pnt.hxx>
 
 #include "doc/picks.h"
+#include "util/thread_pool.h"
+
+#ifdef _WIN32
+#include <excpt.h>
+#endif
 
 using nlohmann::json;
 
@@ -207,11 +212,20 @@ bool edge_arc(const TopoDS_Edge& edge, double scale, std::array<double, 2> posit
     return true;
 }
 
+}  // namespace
+
 // One edge an HLR extraction pass drew, with the HLRBRep_Data edge index it was drawn from.
 struct HlrPiece {
     TopoDS_Edge edge;
     int ie = 0;
 };
+
+struct ViewLines {
+    std::vector<HlrPiece> sharp, outline, smooth, hidden_sharp, hidden_outline;
+    std::vector<json> src;  // [HlrPiece::ie] -> provenance record
+};
+
+namespace {
 
 // Port of HLRBRep_HLRToShape::InternalCompound(typ, visible, <whole data structure>, 2D)
 // with DrawFace/DrawEdge inlined (OCCT 7.9 HLRBRep_HLRToShape.cxx). HLRToShape builds the
@@ -312,6 +326,13 @@ void fill_trace(BodyTrace& tr, const TopoDS_Shape& source, int body) {
     TopExp::MapShapes(source, TopAbs_FACE, tr.faces);
 }
 
+std::vector<BodyTrace> traces_of(const std::vector<TopoDS_Shape>& shapes) {
+    std::vector<BodyTrace> traces(shapes.size());
+    for (std::size_t i = 0; i < shapes.size(); ++i)
+        fill_trace(traces[i], shapes[i], static_cast<int>(i) + 1);
+    return traces;
+}
+
 int traced_id(const TopoDS_Shape& s, const TopTools_IndexedMapOfShape& ids, const BodyTrace& tr) {
     int id = ids.FindIndex(s);
     if (id == 0 && tr.origin.IsBound(s)) id = ids.FindIndex(tr.origin.Find(s));
@@ -379,24 +400,48 @@ struct HlrLayers {
     json arcs = json::array();
 };
 
-// Exact HLR of `shapes` (traces[i] routes shape i back to its source body) into sheet-mm
-// polylines + analytic arcs, each carrying its source. Draws the sets project_view has always
-// drawn: visible = sharp + outline + smooth-G1, hidden = sharp + outline; arcs from the sharp
-// and outline sets of both layers.
-void hlr_project(const std::vector<TopoDS_Shape>& shapes, const std::vector<BodyTrace>& traces,
-                 const std::vector<SourceTopology>* topology, const gp_Ax2& ax, double scale,
-                 std::array<double, 2> position, double lin_defl, double ang_defl,
-                 bool show_hidden, HlrLayers& out) {
-    HLRAlgo_Projector projector(ax);
+// The exact HLR of `shapes` seen along `ax`, ready for Hide(). Call it on one thread at a time:
+// the contour search under Update() keeps the bounds of the face it samples in plain globals
+// (Contap_HContTool).
+Handle(HLRBRep_Algo) load_hlr(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
     Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
     for (const auto& sh : shapes) algo->Add(sh);
-    algo->Projector(projector);
+    algo->Projector(HLRAlgo_Projector(ax));
     algo->Update();
-    algo->Hide();
-    Handle(HLRBRep_Data) ds = algo->DataStructure();
-    if (ds.IsNull()) return;
+    return algo;
+}
 
-    std::vector<json> src_of(static_cast<std::size_t>(ds->NbEdges()) + 1, json(nullptr));
+// Hide() on a worker thread; false when it failed. On Windows chudware_call recovers from a
+// hardware fault only on its own thread, so one here is caught here.
+bool try_hide(HLRBRep_Algo* algo) {
+    try {
+        algo->Hide();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+#ifdef _WIN32
+bool try_hide_guarded(HLRBRep_Algo* algo) {
+    __try {
+        return try_hide(algo);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+#else
+bool try_hide_guarded(HLRBRep_Algo* algo) { return try_hide(algo); }
+#endif
+
+// The lines a finished HLR left, each with its source (traces[i] routes shape i back to its
+// source body).
+ViewLines collect_lines(const Handle(HLRBRep_Algo)& algo, const std::vector<BodyTrace>& traces,
+                        const std::vector<SourceTopology>* topology) {
+    ViewLines out;
+    Handle(HLRBRep_Data) ds = algo->DataStructure();
+    if (ds.IsNull()) return out;
+
+    out.src.assign(static_cast<std::size_t>(ds->NbEdges()) + 1, json(nullptr));
     const int nshapes = std::min(algo->NbShapes(), static_cast<int>(traces.size()));
     for (int i = 1; i <= nshapes; ++i) {
         int v1, v2, e1, e2, f1, f2;
@@ -410,18 +455,29 @@ void hlr_project(const std::vector<TopoDS_Shape>& shapes, const std::vector<Body
         const SourceTopology* topo =
             topology && i <= static_cast<int>(topology->size()) ? &(*topology)[i - 1] : nullptr;
         for (int k = 1; k <= local.Extent() && e1 + k - 1 <= e2; ++k)
-            src_of[static_cast<std::size_t>(e1 + k - 1)] =
+            out.src[static_cast<std::size_t>(e1 + k - 1)] =
                 trace_edge(local(k), outliner->DataStructure(), traces[i - 1], topo);
     }
 
+    hlr_pieces(ds, 5, true, out.sharp);
+    hlr_pieces(ds, 2, true, out.outline);
+    hlr_pieces(ds, 3, true, out.smooth);
+    hlr_pieces(ds, 5, false, out.hidden_sharp);
+    hlr_pieces(ds, 2, false, out.hidden_outline);
+    return out;
+}
+
+// `lines` as sheet-mm polylines + analytic arcs, each carrying its source. Draws the sets
+// project_view has always drawn: visible = sharp + outline + smooth-G1, hidden = sharp +
+// outline; arcs from the sharp and outline sets of both layers.
+void draw_lines(const ViewLines& lines, double scale, std::array<double, 2> position,
+                double lin_defl, double ang_defl, bool show_hidden, HlrLayers& out) {
     const double s = scale > 1e-6 ? scale : 1e-6;
-    auto emit = [&](int typ, bool visible, bool with_arcs) {
-        std::vector<HlrPiece> pieces;
-        hlr_pieces(ds, typ, visible, pieces);
+    auto emit = [&](const std::vector<HlrPiece>& pieces, bool visible, bool with_arcs) {
         auto& pls = visible ? out.visible : out.hidden;
         json& srcs = visible ? out.visible_src : out.hidden_src;
         for (const HlrPiece& p : pieces) {
-            const json& src = src_of[static_cast<std::size_t>(p.ie)];
+            const json& src = lines.src[static_cast<std::size_t>(p.ie)];
             auto raw = edge_to_polyline(p.edge, lin_defl / s, ang_defl);
             if (raw.size() >= 2) {
                 std::vector<std::array<double, 2>> pl;
@@ -438,12 +494,12 @@ void hlr_project(const std::vector<TopoDS_Shape>& shapes, const std::vector<Body
             }
         }
     };
-    emit(5, true, true);
-    emit(2, true, true);
-    emit(3, true, false);
+    emit(lines.sharp, true, true);
+    emit(lines.outline, true, true);
+    emit(lines.smooth, true, false);
     if (show_hidden) {
-        emit(5, false, true);
-        emit(2, false, true);
+        emit(lines.hidden_sharp, false, true);
+        emit(lines.hidden_outline, false, true);
     }
 }
 
@@ -621,7 +677,8 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
                   const std::string& orientation, double scale,
                   std::array<double, 2> position, bool show_hidden,
                   const std::string& view_id,
-                  const std::vector<SourceTopology>* topology) {
+                  const std::vector<SourceTopology>* topology,
+                  const ViewLines* lines) {
     json base = {{"view_id", view_id}, {"scale", scale},
                  {"orientation", orientation}, {"visible", json::array()},
                  {"hidden", json::array()}, {"visible_src", json::array()},
@@ -639,14 +696,16 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         }
         const gp_Ax2 ax = hlr_frame(view_dir, screen_x);
 
-        std::vector<BodyTrace> traces(shapes.size());
-        for (std::size_t i = 0; i < shapes.size(); ++i)
-            fill_trace(traces[i], shapes[i], static_cast<int>(i) + 1);
-
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        hlr_project(shapes, traces, topology, ax, scale, position, lin_defl, ang_defl,
-                    show_hidden, layers);
+        ViewLines own;
+        if (!lines) {
+            const Handle(HLRBRep_Algo) hlr = load_hlr(shapes, ax);
+            hlr->Hide();
+            own = collect_lines(hlr, traces_of(shapes), topology);
+            lines = &own;
+        }
+        draw_lines(*lines, scale, position, lin_defl, ang_defl, show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
         std::vector<std::vector<std::array<double, 2>>>& hidden = layers.hidden;
 
@@ -677,6 +736,31 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         base["error"] = "unknown HLR exception";
     }
     return base;
+}
+
+std::vector<std::shared_ptr<const ViewLines>> hide_lines(
+    const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
+    const std::vector<SourceTopology>* topology) {
+    std::vector<Handle(HLRBRep_Algo)> hlr(orientations.size());
+    for (std::size_t i = 0; i < hlr.size(); ++i) {
+        Vec3 view_dir, screen_x;
+        if (!orient_axes(orientations[i], view_dir, screen_x)) continue;
+        try {
+            hlr[i] = load_hlr(shapes, hlr_frame(view_dir, screen_x));
+        } catch (...) { /* left out; project_view reports it */ }
+    }
+    chudware::pool::shared().parallel_for(static_cast<int>(hlr.size()), [&](int i) {
+        if (!hlr[i].IsNull() && !try_hide_guarded(hlr[i].get())) hlr[i].Nullify();
+    });
+    const std::vector<BodyTrace> traces = traces_of(shapes);
+    std::vector<std::shared_ptr<const ViewLines>> out(hlr.size());
+    for (std::size_t i = 0; i < hlr.size(); ++i) {
+        if (hlr[i].IsNull()) continue;
+        try {
+            out[i] = std::make_shared<const ViewLines>(collect_lines(hlr[i], traces, topology));
+        } catch (...) { /* left out; project_view reports it */ }
+    }
+    return out;
 }
 
 namespace {
@@ -991,8 +1075,10 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         const gp_Ax2 ax = hlr_frame(view_dir, sx);
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        hlr_project(cut_shapes, traces, topology, ax, scale, position, lin_defl, ang_defl,
-                    show_hidden, layers);
+        const Handle(HLRBRep_Algo) hlr = load_hlr(cut_shapes, ax);
+        hlr->Hide();
+        draw_lines(collect_lines(hlr, traces, topology), scale, position, lin_defl, ang_defl,
+                   show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
         std::vector<std::vector<std::array<double, 2>>>& hidden = layers.hidden;
 

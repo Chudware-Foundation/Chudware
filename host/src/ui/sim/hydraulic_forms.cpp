@@ -48,7 +48,8 @@ std::string simVerdict(const json& summary, double relief, bool us, kit::Tone& t
     // green "pass" sitting next to a warning chip.
     tone = kit::Tone::Info;
     return "The peak is " + over + " above the " + rs +
-           " relief setting: normal while the relief valve opens (up to 15 %).";
+           " relief setting: a relief valve needs some excess to pass its flow. "
+           "Rate the hoses for the peak, not the setting.";
 }
 
 // Values the engine reads that few components need; the common ones are on the component's card.

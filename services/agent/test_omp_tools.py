@@ -1556,6 +1556,18 @@ class SubagentHostToolDispatchTests(unittest.TestCase):
             "part-1",
         )
 
+    def test_board_tools_do_not_get_the_open_part_as_their_document(self):
+        from services.agent.omp_tools import _document_args
+
+        def ecad_place_symbol(libid: str = "", doc_id: str = ""):
+            return doc_id
+
+        self.assertEqual(_document_args(ecad_place_symbol, {}, {"doc_id": "doc-cpp00000003"}), {})
+        self.assertEqual(
+            _document_args(ecad_place_symbol, {}, {"doc_id": "ecadcpp00000001"}),
+            {"doc_id": "ecadcpp00000001"},
+        )
+
     def test_agent_context_restores_after_tool_exception(self):
         from services.mcp import cad_common
 
