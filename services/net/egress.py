@@ -57,6 +57,8 @@ _NETWORK_PROGRAMS = frozenset({
     "curl", "wget", "ssh", "scp", "sftp", "rsync", "gh",
 })
 _NETWORK_MARKERS = ("playwright", "patchright", "--cef-daemon")
+#: The app shows the same words (host/src/ui/web_panel.cpp).
+BROWSER_OFF = "Offline mode is on, so the in-app browser is off."
 
 _lock = threading.RLock()
 _installed = False
