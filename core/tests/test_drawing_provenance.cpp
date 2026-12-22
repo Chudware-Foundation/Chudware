@@ -24,7 +24,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+
 #include "doc/annot_draw.h"
+#include "doc/drawing.h"
 #include "doc/drawing_session.h"
 #include "doc/export2d.h"
 #include "doc/session.h"
@@ -137,6 +142,30 @@ TEST_CASE("drawing_get carries body + TopExp edge id + doc_query sid on every pr
 
     CHECK(doc::drawing_close(did));
     CHECK(doc::doc_close(src));
+}
+
+TEST_CASE("views projected together equal the same views projected one by one") {
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(40.0, 30.0, 20.0).Shape();
+    const TopoDS_Shape ball = BRepPrimAPI_MakeSphere(gp_Pnt(30.0, 10.0, 20.0), 9.0).Shape();
+    const std::vector<TopoDS_Shape> bodies = {BRepAlgoAPI_Cut(block, ball).Shape(), ball};
+    const auto topology = doc::index_source_topology(bodies);
+    std::vector<doc::ViewRequest> views;
+    for (const char* name : {"front", "top", "right", "iso", "back", "nowhere"})
+        for (const bool hidden : {true, false}) views.push_back({name, 0.5, hidden});
+    for (int round = 0; round < 10; ++round) {
+        const std::vector<json> together = doc::project_views(bodies, views, &topology);
+        REQUIRE(together.size() == views.size());
+        for (std::size_t i = 0; i < views.size(); ++i) {
+            if (views[i].orientation == "nowhere") {
+                CHECK(together[i].is_null());
+                continue;
+            }
+            const json alone = doc::project_view(bodies, views[i].orientation, views[i].scale,
+                                                 {0.0, 0.0}, views[i].show_hidden, "", &topology);
+            CHECK_FALSE(alone["visible"].empty());
+            CHECK(together[i] == alone);
+        }
+    }
 }
 
 TEST_CASE("drawing diameter follows its model edge and reports deletion as stale") {

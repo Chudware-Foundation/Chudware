@@ -67,6 +67,19 @@ nlohmann::json project_view(const std::vector<TopoDS_Shape>& shapes,
                             const std::string& view_id,
                             const std::vector<SourceTopology>* topology = nullptr);
 
+struct ViewRequest {
+    std::string orientation;
+    double scale;
+    bool show_hidden;
+};
+
+// project_view at the sheet origin, with an empty view id, for several views of the same
+// shapes. The hidden-line removal of the views runs in parallel. A view that could not be
+// prepared or hidden comes back null: project_view it to get its geometry or its error.
+std::vector<nlohmann::json> project_views(const std::vector<TopoDS_Shape>& shapes,
+                                          const std::vector<ViewRequest>& views,
+                                          const std::vector<SourceTopology>* topology);
+
 // HLR-project the CUT model for a section view + the hatched section-face polygons.
 // `plane` is {normal:[x,y,z], point:[x,y,z]} (explicit world plane). Returns the
 // project_section JSON (visible/hidden/visible_src/hidden_src/arcs/section_faces/bbox/ms/

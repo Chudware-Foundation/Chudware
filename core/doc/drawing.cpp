@@ -52,6 +52,11 @@
 #include <gp_Pnt.hxx>
 
 #include "doc/picks.h"
+#include "util/thread_pool.h"
+
+#ifdef _WIN32
+#include <excpt.h>
+#endif
 
 using nlohmann::json;
 
@@ -379,20 +384,47 @@ struct HlrLayers {
     json arcs = json::array();
 };
 
-// Exact HLR of `shapes` (traces[i] routes shape i back to its source body) into sheet-mm
+// The exact HLR of `shapes` seen along `ax`, ready for Hide(). Call it on one thread at a time:
+// the contour search under Update() keeps the bounds of the face it samples in plain globals
+// (Contap_HContTool).
+Handle(HLRBRep_Algo) load_hlr(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax) {
+    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+    for (const auto& sh : shapes) algo->Add(sh);
+    algo->Projector(HLRAlgo_Projector(ax));
+    algo->Update();
+    return algo;
+}
+
+// Hide() on a worker thread; false when it failed. On Windows chudware_call recovers from a
+// hardware fault only on its own thread, so one here is caught here.
+bool try_hide(HLRBRep_Algo* algo) {
+    try {
+        algo->Hide();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+#ifdef _WIN32
+bool try_hide_guarded(HLRBRep_Algo* algo) {
+    __try {
+        return try_hide(algo);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+#else
+bool try_hide_guarded(HLRBRep_Algo* algo) { return try_hide(algo); }
+#endif
+
+// The finished HLR of `shapes` (traces[i] routes shape i back to its source body) as sheet-mm
 // polylines + analytic arcs, each carrying its source. Draws the sets project_view has always
 // drawn: visible = sharp + outline + smooth-G1, hidden = sharp + outline; arcs from the sharp
 // and outline sets of both layers.
-void hlr_project(const std::vector<TopoDS_Shape>& shapes, const std::vector<BodyTrace>& traces,
-                 const std::vector<SourceTopology>* topology, const gp_Ax2& ax, double scale,
+void hlr_project(const Handle(HLRBRep_Algo)& algo, const std::vector<BodyTrace>& traces,
+                 const std::vector<SourceTopology>* topology, double scale,
                  std::array<double, 2> position, double lin_defl, double ang_defl,
                  bool show_hidden, HlrLayers& out) {
-    HLRAlgo_Projector projector(ax);
-    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
-    for (const auto& sh : shapes) algo->Add(sh);
-    algo->Projector(projector);
-    algo->Update();
-    algo->Hide();
     Handle(HLRBRep_Data) ds = algo->DataStructure();
     if (ds.IsNull()) return;
 
@@ -617,7 +649,9 @@ std::vector<SourceTopology> index_source_topology(const std::vector<TopoDS_Shape
     return out;
 }
 
-json project_view(const std::vector<TopoDS_Shape>& shapes,
+namespace {
+// project_view, from its finished HLR when there is one already.
+json project_with(Handle(HLRBRep_Algo) hlr, const std::vector<TopoDS_Shape>& shapes,
                   const std::string& orientation, double scale,
                   std::array<double, 2> position, bool show_hidden,
                   const std::string& view_id,
@@ -645,8 +679,12 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
 
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        hlr_project(shapes, traces, topology, ax, scale, position, lin_defl, ang_defl,
-                    show_hidden, layers);
+        if (hlr.IsNull()) {
+            hlr = load_hlr(shapes, ax);
+            hlr->Hide();
+        }
+        hlr_project(hlr, traces, topology, scale, position, lin_defl, ang_defl, show_hidden,
+                    layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
         std::vector<std::vector<std::array<double, 2>>>& hidden = layers.hidden;
 
@@ -677,6 +715,37 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         base["error"] = "unknown HLR exception";
     }
     return base;
+}
+}  // namespace
+
+json project_view(const std::vector<TopoDS_Shape>& shapes,
+                  const std::string& orientation, double scale,
+                  std::array<double, 2> position, bool show_hidden,
+                  const std::string& view_id,
+                  const std::vector<SourceTopology>* topology) {
+    return project_with({}, shapes, orientation, scale, position, show_hidden, view_id, topology);
+}
+
+std::vector<json> project_views(const std::vector<TopoDS_Shape>& shapes,
+                                const std::vector<ViewRequest>& views,
+                                const std::vector<SourceTopology>* topology) {
+    std::vector<Handle(HLRBRep_Algo)> hlr(views.size());
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        Vec3 view_dir, screen_x;
+        if (!orient_axes(views[i].orientation, view_dir, screen_x)) continue;
+        try {
+            hlr[i] = load_hlr(shapes, hlr_frame(view_dir, screen_x));
+        } catch (...) { /* left out; project_view reports it */ }
+    }
+    chudware::pool::shared().parallel_for(static_cast<int>(views.size()), [&](int i) {
+        if (!hlr[i].IsNull() && !try_hide_guarded(hlr[i].get())) hlr[i].Nullify();
+    });
+    std::vector<json> out(views.size());
+    for (std::size_t i = 0; i < views.size(); ++i)
+        if (!hlr[i].IsNull())
+            out[i] = project_with(hlr[i], shapes, views[i].orientation, views[i].scale,
+                                  {0.0, 0.0}, views[i].show_hidden, std::string(), topology);
+    return out;
 }
 
 namespace {
@@ -991,8 +1060,10 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         const gp_Ax2 ax = hlr_frame(view_dir, sx);
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        hlr_project(cut_shapes, traces, topology, ax, scale, position, lin_defl, ang_defl,
-                    show_hidden, layers);
+        const Handle(HLRBRep_Algo) hlr = load_hlr(cut_shapes, ax);
+        hlr->Hide();
+        hlr_project(hlr, traces, topology, scale, position, lin_defl, ang_defl, show_hidden,
+                    layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
         std::vector<std::vector<std::array<double, 2>>>& hidden = layers.hidden;
 

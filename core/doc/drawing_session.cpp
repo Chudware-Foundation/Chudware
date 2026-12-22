@@ -174,6 +174,8 @@ struct DrawingSession {
     // title-block edit re-uses them, so only a source edit pays for them again.
     mutable std::string shapes_key;
     mutable std::vector<TopoDS_Shape> shapes_cache;
+    mutable std::string topology_key;  // the shapes_key topology_cache was indexed for
+    mutable std::vector<SourceTopology> topology_cache;
     mutable json source_owners;  // owner map for the cached compiled source topology
 };
 
@@ -436,6 +438,16 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
     s.shapes_key = key;
     s.shapes_cache = out;
     return out;
+}
+
+// Model identity of every edge and face of the bodies source_shapes last returned, indexed
+// once per source state.
+const std::vector<SourceTopology>& source_topology(const DrawingSession& s) {
+    if (s.topology_key != s.shapes_key) {
+        s.topology_cache = index_source_topology(s.shapes_cache);
+        s.topology_key = s.shapes_key;
+    }
+    return s.topology_cache;
 }
 
 // ----------------------------------------------------------------- view helpers
@@ -735,16 +747,66 @@ json resolve_section_plane(const json& view, const json& parent_view) {
     return attach_mode(plane);
 }
 
+// ----------------------------------------------------------------- projection cache
+std::string projection_key(const DrawingSession& s, const ViewRequest& v) {
+    char view_key[160];
+    std::snprintf(view_key, sizeof(view_key), "|%s|%.12g|%d", v.orientation.c_str(), v.scale,
+                  v.show_hidden ? 1 : 0);
+    return s.shapes_key + view_key;
+}
+
+bool cached_projection(const std::string& key, json& proj) {
+    std::lock_guard<std::mutex> lock(g_projection_mtx);
+    auto hit = g_projection_cache.find(key);
+    if (hit == g_projection_cache.end()) return false;
+    proj = hit->second;
+    return true;
+}
+
+void cache_projection(const std::string& key, const json& proj) {
+    const json err = proj.value("error", json());
+    if (!err.is_null() && !(err.is_string() && err.get<std::string>().empty())) return;
+    std::lock_guard<std::mutex> lock(g_projection_mtx);
+    if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
+    g_projection_cache[key] = proj;
+}
+
+// Project the views project_one would otherwise work out one after another, together. A view
+// that fails is left for project_one to report.
+void project_ahead(const DrawingSession& s, const std::vector<ViewRequest>& views,
+                   const std::vector<TopoDS_Shape>& src_shapes) {
+    std::vector<ViewRequest> missing;
+    std::set<std::string> keys;
+    {
+        std::lock_guard<std::mutex> lock(g_projection_mtx);
+        for (const ViewRequest& v : views) {
+            const std::string key = projection_key(s, v);
+            if (!g_projection_cache.count(key) && keys.insert(key).second) missing.push_back(v);
+        }
+    }
+    if (missing.size() < 2) return;
+    const std::vector<json> done = project_views(src_shapes, missing, &source_topology(s));
+    for (std::size_t i = 0; i < done.size(); ++i)
+        if (!done[i].is_null()) cache_projection(projection_key(s, missing[i]), done[i]);
+}
+
+// The stored views (not sections or details) as projection requests.
+void add_requests(const json& views, std::vector<ViewRequest>& out) {
+    for (const json& v : views) {
+        const std::string type = v.value("type", std::string());
+        if (type != "section" && type != "detail")
+            out.push_back({v.value("orientation", std::string("front")), v.value("scale", 1.0),
+                           v.value("show_hidden", true)});
+    }
+}
+
 // ----------------------------------------------------------------- _project_one
 // Project a single view. Dispatches on the view "type": section cuts + projects;
 // detail clips the parent's projected geometry; ortho/iso go through project_view.
-// (drawing.py::_project_one. The per-(rev,orient,scale,hidden) cache is omitted —
-// the C++ core recomputes; the OUTPUT is identical, only timing differs.) `topology`
-// (index_source_topology of src_shapes) adds model sids to every line's provenance; the
-// internal pick resolvers that only read geometry pass none.
+// (drawing.py::_project_one.) `src_shapes` is what source_shapes(s) returned; every line's
+// provenance carries the model sids of source_topology(s).
 json project_one(DrawingSession& s, const json& view,
-                 const std::vector<TopoDS_Shape>& src_shapes,
-                 const std::vector<SourceTopology>* topology = nullptr) {
+                 const std::vector<TopoDS_Shape>& src_shapes) {
     std::string vtype = view.value("type", std::string());
     double scale = view.value("scale", 1.0);
     bool show_hidden = view.value("show_hidden", true);
@@ -772,7 +834,8 @@ json project_one(DrawingSession& s, const json& view,
                                  : nullptr;
         try {
             json plane = resolve_section_plane(view, parent ? *parent : json::object());
-            proj = project_section(src_shapes, plane, scale, pos, show_hidden, vid, topology);
+            proj = project_section(src_shapes, plane, scale, pos, show_hidden, vid,
+                                   &source_topology(s));
         } catch (const OpError& e) {
             proj = derived_error("section", e.what());
         } catch (const std::exception& e) {
@@ -792,7 +855,7 @@ json project_one(DrawingSession& s, const json& view,
                     {"error", "detail view has no resolvable parent"}};
         } else {
             try {
-                json parent_geom = project_one(s, *parent, src_shapes, topology);
+                json parent_geom = project_one(s, *parent, src_shapes);
                 proj = project_detail(parent_geom, center, radius, scale, pos, vid);
             } catch (const OpError& e) {
                 proj = derived_error("detail", e.what());
@@ -803,27 +866,11 @@ json project_one(DrawingSession& s, const json& view,
     } else {
         std::string orient = view.value("orientation", std::string("front"));
         // Project at origin then translate (mirrors the cache+_shift_to_position path).
-        char view_key[160];
-        std::snprintf(view_key, sizeof(view_key), "|%s|%.12g|%d|%d", orient.c_str(), scale,
-                      show_hidden ? 1 : 0, topology ? 1 : 0);
-        const std::string key = s.shapes_key + view_key;
-        bool cached = false;
-        {
-            std::lock_guard<std::mutex> lock(g_projection_mtx);
-            auto hit = g_projection_cache.find(key);
-            if (hit != g_projection_cache.end()) {
-                proj = hit->second;
-                cached = true;
-            }
-        }
-        if (!cached) {
-            proj = project_view(src_shapes, orient, scale, {0.0, 0.0}, show_hidden, vid, topology);
-            const json err = proj.value("error", json());
-            if (err.is_null() || (err.is_string() && err.get<std::string>().empty())) {
-                std::lock_guard<std::mutex> lock(g_projection_mtx);
-                if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
-                g_projection_cache[key] = proj;
-            }
+        const std::string key = projection_key(s, {orient, scale, show_hidden});
+        if (!cached_projection(key, proj)) {
+            proj = project_view(src_shapes, orient, scale, {0.0, 0.0}, show_hidden, vid,
+                                &source_topology(s));
+            cache_projection(key, proj);
         }
         proj = shift_to_position(proj, pos);
     }
@@ -1674,8 +1721,7 @@ void attach_drawing_anchors(DrawingSession& s, const json& view, json& ann,
     if (!linear && !angular && !radial && !leader) return;
     if (leader && !is_xy(ann.value("a", json()))) return;
     const auto shapes = source_shapes(s);
-    const auto topology = index_source_topology(shapes);
-    const json geom = project_one(s, view, shapes, &topology);
+    const json geom = project_one(s, view, shapes);
     if (leader) {
         json anchor = drawing_leader_anchor(s, shapes, geom, ann["a"]);
         if (!anchor.is_null()) ann["model_anchors"] = json{{"leader", std::move(anchor)}};
@@ -2290,8 +2336,10 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
         return frozen;
     }
     auto shapes = source_shapes(s, components);
-    // Model identity for every projected line/arc, computed once for all views.
-    const auto topology = index_source_topology(shapes);
+    std::vector<ViewRequest> requests;
+    for (const json& sh : s.doc.value("sheets", json::array()))
+        if (sh.contains("views") && sh["views"].is_array()) add_requests(sh["views"], requests);
+    project_ahead(s, requests, shapes);
     json sheets_out = json::array();
     double total_ms = 0.0;
     const int sheet_count =
@@ -2303,7 +2351,7 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
             json views_out = json::array();
             if (sh.contains("views") && sh["views"].is_array())
                 for (const json& v : sh["views"]) {
-                    json geom = project_one(s, v, shapes, &topology);
+                    json geom = project_one(s, v, shapes);
                     total_ms += geom.value("ms", 0.0);
                     views_out.push_back(geom);
                 }
@@ -2533,8 +2581,7 @@ json drawing_add_view(const std::string& doc_id, const std::string& type,
     auto shapes = source_shapes(s);
     sheet["views"].push_back(view);
     s.revision += 1;
-    const auto topology = index_source_topology(shapes);
-    json geom = project_one(s, view, shapes, &topology);
+    json geom = project_one(s, view, shapes);
     return json{{"view_id", view["id"]}, {"revision", s.revision}, {"view", geom}};
 }
 
@@ -2633,8 +2680,7 @@ json drawing_add_section(const std::string& doc_id, const std::string& parent_vi
     auto shapes = source_shapes(s);
     sheet["views"].push_back(view);
     s.revision += 1;
-    const auto topology = index_source_topology(shapes);
-    json geom = project_one(s, view, shapes, &topology);
+    json geom = project_one(s, view, shapes);
     return json{{"view_id", view["id"]}, {"revision", s.revision}, {"view", geom}};
 }
 
@@ -2677,8 +2723,7 @@ json drawing_add_detail(const std::string& doc_id, const std::string& parent_vie
     auto shapes = source_shapes(s);
     sheet["views"].push_back(view);
     s.revision += 1;
-    const auto topology = index_source_topology(shapes);
-    json geom = project_one(s, view, shapes, &topology);
+    json geom = project_one(s, view, shapes);
     return json{{"view_id", view["id"]}, {"revision", s.revision}, {"view", geom}};
 }
 
@@ -2840,8 +2885,7 @@ json drawing_set_view(const std::string& doc_id, const std::string& view_id, con
     auto shapes = source_shapes(s);
     apply_view_transform(s, view_id, view, scale, position, orientation, show_hidden);
     s.revision += 1;
-    const auto topology = index_source_topology(shapes);
-    json geom = project_one(s, *view, shapes, &topology);
+    json geom = project_one(s, *view, shapes);
     if (geom.contains("annotations") && geom["annotations"].is_array())
         for (json& ann : geom["annotations"])
             if (ann.is_object()) {
@@ -3033,8 +3077,7 @@ json drawing_add_chamfer_dimension(const std::string& doc_id,
                 {"a", json::array({a[0].get<double>(), a[1].get<double>()})},
                 {"pos", json::array({pos[0].get<double>(), pos[1].get<double>()})}};
     const auto shapes = source_shapes(s);
-    const auto topology = index_source_topology(shapes);
-    const json geom = project_one(s, *view, shapes, &topology);
+    const json geom = project_one(s, *view, shapes);
     json anchor = drawing_point_anchor(s, shapes, geom, a,
                                        spec.value("edge_sid", std::string()));
     if (anchor.is_null())
@@ -5141,6 +5184,15 @@ json drawing_make(const std::string& source_doc_id, const json& spec) {
     // hidden lines, and neither do the views of a many-body general arrangement (thousands
     // of dashes of other bodies' edges hide the information instead of adding it).
     static const std::set<std::string> kOrtho = {"front", "top", "right", "bottom", "left", "back"};
+    {
+        DrawingLock lk;
+        DrawingSession& ds = require_session(doc_id);
+        std::vector<ViewRequest> requests;
+        for (const std::string& vn : views)
+            if (vn == "iso" || kOrtho.count(vn))
+                requests.push_back({vn, provisional, vn != "iso" && !general_arrangement});
+        project_ahead(ds, requests, source_shapes(ds));
+    }
     bool used_base = false;
     for (const std::string& vn : views) {
         const bool iso = vn == "iso";
