@@ -598,81 +598,42 @@ def check_envelope(
 # tap_drill — public API
 # ---------------------------------------------------------------------------
 
-_METRIC_RE  = re.compile(r"^m\s*([0-9]+(?:\.[0-9]+)?)\s*(?:[x×]\s*([0-9]+(?:\.[0-9]+)?))?$", re.I)
-_INCH_RE    = re.compile(r"^(#?\d+(?:/\d+)?)\s*[-]\s*(\d+)\s*(unc|unf)?$", re.I)
-
-
 def _tap_drill_table() -> dict:
     db = _load_db()
     return db.get("tap_drill", {})
 
 
+def _thread_size(designation: str) -> Optional[tuple]:
+    """``(major_mm, pitch_mm)`` of a thread designation, or None when it cannot be read."""
+    from .thread_spec import thread_spec  # noqa: PLC0415
+
+    spec = thread_spec(designation).get("spec")
+    if not spec:
+        return None
+    return spec["major_mm"], spec.get("pitch_mm") or 25.4 / spec["tpi"]
+
+
 def _lookup_tap_drill(designation: str) -> Optional[dict]:
-    """Look up the tap drill table for a thread designation.
+    """Tap drill for a thread designation: ``tap_drill_mm``, ``pct_thread``, ``series``, or None.
 
-    Returns a dict with at minimum ``tap_drill_mm`` and ``source`` keys, or None.
-    """
-    td = _tap_drill_table()
-    des_stripped = designation.strip()
-
-    # Canonicalise input for table lookup: try exact match across all sub-tables.
+    Matched on the size and pitch, so every way of writing a thread finds the same row."""
+    size = _thread_size(designation)
+    if size is None:
+        return None
+    major, pitch = size
+    row = None
     for sub in ("metric_coarse", "metric_fine", "unified_unc", "unified_unf"):
-        sub_table = td.get(sub, {})
-        if des_stripped in sub_table:
-            row = sub_table[des_stripped].copy()
-            row["series"] = sub
-            return row
-        # Try case-insensitive.
-        for key, val in sub_table.items():
-            if key.lower() == des_stripped.lower():
-                row = val.copy()
-                row["series"] = sub
-                return row
-
-    # Try to construct a canonical key from parsed components.
-    m = _METRIC_RE.match(des_stripped)
-    if m:
-        nom_str = m.group(1)
-        pitch_str = m.group(2)
-        nom = float(nom_str)
-        if pitch_str:
-            pitch = float(pitch_str)
-            canonical = f"M{int(nom) if nom == int(nom) else nom}x{pitch}"
-        else:
-            canonical = f"M{int(nom) if nom == int(nom) else nom}"
-        # Try coarse then fine.
-        for sub in ("metric_coarse", "metric_fine"):
-            sub_table = td.get(sub, {})
-            for key, val in sub_table.items():
-                if key.lower() == canonical.lower():
-                    row = val.copy()
-                    row["series"] = sub
-                    return row
-        # Compute fallback: tap drill ≈ major - pitch (ISO 2306 rule, 75% thread).
-        try:
-            from ..research import thread_spec as _ts  # noqa: PLC0415
-            ts = _ts.thread_spec(designation)
-            if ts.get("ok"):
-                minor_int = ts["answer"].get("minor_diameter_internal_mm") or ts["answer"].get("minor_diameter_mm")
-                if minor_int:
-                    return {
-                        "tap_drill_mm": round(float(minor_int), 3),
-                        "pct_thread": 75,
-                        "series": "metric_computed",
-                        "_note": "Computed from ISO 724 minor diameter (not from table; verify against ISO 2306).",
-                    }
-        except Exception:  # noqa: BLE001
-            pass
-        if pitch_str:
-            fallback_mm = nom - float(pitch_str)
-            return {
-                "tap_drill_mm": round(fallback_mm, 3),
-                "pct_thread": 75,
-                "series": "metric_computed",
-                "_note": "Computed as major - pitch (ISO 2306 rule); verify against table.",
-            }
-
-    return None
+        for key, val in _tap_drill_table().get(sub, {}).items():
+            if key[0].isdigit() or key[0] in "#M":
+                entry = _thread_size(key)
+                if entry and abs(entry[0] - major) < 0.01 and abs(entry[1] - pitch) < 1e-3:
+                    row = {**val, "series": sub}
+    if row is None:
+        row = {"tap_drill_mm": round(major - pitch, 2), "series": "computed",
+               "_note": "Not in the drill table: major diameter - pitch. Take the nearest stock drill."}
+    # Height of a cut thread as a share of the full 60 degree profile, 1.299 pitch on diameter.
+    row["pct_thread"] = round(100 * (major - row["tap_drill_mm"]) / (1.299 * pitch))
+    return row
 
 
 def tap_drill(thread: str) -> dict:
@@ -683,7 +644,7 @@ def tap_drill(thread: str) -> dict:
 
     Returns an ``aicad.calc/1`` envelope. ``answer.tap_drill_mm`` is the recommended
     drill diameter in mm (for both metric and inch threads). ``answer.pct_thread``
-    is the approximate thread percentage (typically 75%).
+    is the thread height that drill leaves, worked out from its diameter.
     """
     td = _tap_drill_table()
     source_citation = td.get("_source", "Machinery's Handbook 31st ed. §Tap Drill Sizes; ISO 2306; ASME B94.9")
@@ -694,21 +655,21 @@ def tap_drill(thread: str) -> dict:
             "schema": _SCHEMA_CALC,
             "calc": "tap_drill",
             "ok": False,
-            "error": f"Thread designation '{thread}' not found in tap_drill table",
+            "error": f"Cannot read the thread designation '{thread}'",
             "hint": (
                 "Accepted forms: metric 'M6x1.0', 'M8' (coarse pitch inferred); "
-                "unified '#10-24', '1/4-20 UNC', '3/8-16 UNF'. "
+                "unified '#10-24', '1/4-20 UNC', '3/8-24 UNF'. "
                 "Use research_thread_spec() for full thread geometry."
             ),
         }
 
-    notes = []
+    notes = ["For a tap that cuts. A forming tap needs a larger hole: use its maker's chart."]
     if "_note" in result:
         notes.append(result.pop("_note"))
 
     answer = {
         "tap_drill_mm": result["tap_drill_mm"],
-        "pct_thread": result.get("pct_thread", 75),
+        "pct_thread": result["pct_thread"],
         "series": result.get("series", ""),
     }
     if "tap_drill_in" in result:
@@ -718,7 +679,7 @@ def tap_drill(thread: str) -> dict:
         "tap_drill",
         answer,
         units="mm",
-        equation="tap_drill_mm = major_diameter_mm - pitch_mm (ISO 2306, 75% thread engagement)",
+        equation="pct_thread = 100 (major - drill) / (1.299 pitch); drill = major - pitch when not in the table",
         inputs={"thread": thread, "prefilled": {}},
         source_kind="table",
         citation=source_citation,

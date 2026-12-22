@@ -1472,7 +1472,7 @@ def register_cam_tools(mcp: FastMCP) -> None:
 
         Accepts metric coarse (``M6x1.0``, ``M8``), metric fine, UNC
         (``1/4-20``, ``#10-24``) and UNF designations. Returns
-        ``answer.tap_drill_mm`` (mm) and ``answer.pct_thread`` (typically 75%).
+        ``answer.tap_drill_mm`` (mm) and ``answer.pct_thread`` (thread height left by that drill, usually 68 to 80%).
         Use ``research_thread_spec`` for full thread geometry (minor/pitch diameter,
         tensile stress area, etc.).
         """
