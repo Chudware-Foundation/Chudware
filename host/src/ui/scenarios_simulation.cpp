@@ -2549,7 +2549,7 @@ void simInteractiveTick(AppState& st) {
         auto geometry = cad["tree"];
         geometry.erase("studies");
         I.report["hydraulic_keyboard_cad_baseline"] = {
-            {"scope", "CAD geometry/mirror history must remain unchanged; each native hydraulic study save intentionally advances the document revision once."},
+            {"scope", "CAD geometry/features must remain unchanged; each native hydraulic study save advances the document revision and the mirror follows it."},
             {"doc_id", I.doc}, {"native_revision", cad["revision"]},
             {"mirror_revision", st.docMirror.revision()}, {"geometry", std::move(geometry)},
             {"mirror_features", st.docMirror.tree().value("features", nlohmann::json::array())}};
@@ -3513,14 +3513,13 @@ bool simInteractiveEndFrame(AppState& st, int dw, int dh, const char* screenshot
     auto& I = g_si;
     if (!I.want) return false;
     ++st.frame;
+    // The report grows with every solver result, so writing it each frame would stall the steps.
     const bool writeReport = I.done || !I.capture.empty();
     if (!I.capture.empty()) {
         writeBackbufferPng(I.capture.c_str(), dw, dh, I.done ? screenshotPath : nullptr);
         I.report["captures"].push_back(I.capture);
         I.capture.clear();
     }
-    // The report grows past 100 MB. Writing it every frame made late frames take seconds, so
-    // steps ran out of time.
     if (writeReport) {
         std::ofstream out(I.dir + "/report.json", std::ios::trunc);
         out << I.report.dump(2) << '\n';

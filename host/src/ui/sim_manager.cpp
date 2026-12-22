@@ -1307,6 +1307,9 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   }
   if (sim::adoptStudyRevision(st, st.docMirror.docId(), result) && lastRevision_ == st.docMirror.revision() - 1)
     lastRevision_ = st.docMirror.revision(); // the list already holds this edit
+  // A larger gap means someone else edited too; the material edit needs the live revision.
+  if (updatePartMaterial && st.docMirror.revision() < result.value("revision", 0))
+    st.docMirror.resync(st.worker);
   if (updatePartMaterial &&
       !applyPartMaterialNow(st, replacement, replacement.materialKey, error)) {
     // Validation is complete, but the shared part-material write was refused. Do not leave
@@ -1321,10 +1324,11 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
       st.addLog("[sim] " + error);
       markStudiesStale();
     }
+    const int revision = restored.is_object()
+        ? restored.value("revision", result.value("revision", 0)) : result.value("revision", 0);
+    st.markHumanEdit(st.docMirror.docId(), revision);
     (void)sim::adoptStudyRevision(st, st.docMirror.docId(), restored);
-    st.markHumanEdit(st.docMirror.docId(),
-                     restored.is_object() ? restored.value("revision", result.value("revision", 0))
-                                          : result.value("revision", 0));
+    sim::catchUpStudyRevision(st, st.docMirror.docId(), revision);
     return false;
   }
   if (!changed) {
@@ -1349,6 +1353,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
   }
   ++parameterSourceGeneration_;
   st.markHumanEdit(st.docMirror.docId(), result.value("revision", 0));
+  sim::catchUpStudyRevision(st, st.docMirror.docId(), result.value("revision", 0));
   return true;
 }
 
@@ -1755,7 +1760,7 @@ void SimManager::persist(AppState &st, const std::string &docId, Study &s) {
     if (edit != unsavedStudyEdits_.end() && edit->second == generation)
       unsavedStudyEdits_.erase(edit);
     if (pendingStudyEdits_.empty())
-      catchUpStudyRevision(st, docId, r.result.value("revision", 0));
+      sim::catchUpStudyRevision(st, docId, r.result.value("revision", 0));
   }, docId + "|" + studyId,
      type == StudyType::Motion || type == StudyType::Topology ? 120000 : 15000, 150);
 }
@@ -1878,7 +1883,7 @@ void SimManager::requestNewStudy(AppState &st, StudyType t) {
       return;
     }
     st.markHumanEdit(docId, res.value("revision", 0));
-    catchUpStudyRevision(st, docId, res.value("revision", 0));
+    sim::catchUpStudyRevision(st, docId, res.value("revision", 0));
     const auto id = res.find("study_id");
     const auto records = res.find("studies");
     if (id == res.end() || !id->is_string() || id->get_ref<const std::string &>().empty() ||
@@ -1970,6 +1975,7 @@ void SimManager::deleteStudy(AppState &st, int i) {
       st.markHumanEdit(docId, r.result.value("revision", 0));
       if (sim::adoptStudyRevision(st, docId, r.result) && lastRevision_ == st.docMirror.revision() - 1)
         lastRevision_ = st.docMirror.revision(); // the list already holds this edit
+      sim::catchUpStudyRevision(st, docId, r.result.value("revision", 0));
     });
     return;
   }
@@ -1994,6 +2000,7 @@ void SimManager::deleteStudy(AppState &st, int i) {
   unsavedStudyEdits_.erase({st.docMirror.docId(), id});
   st.markHumanEdit(st.docMirror.docId(), res.value("revision", 0));
   (void)sim::adoptStudyRevision(st, st.docMirror.docId(), res);
+  sim::catchUpStudyRevision(st, st.docMirror.docId(), res.value("revision", 0));
   if (resultShown_) restoreModelMesh(st);
   else clearResultOverlay(st);
   armedWell_ = -1;
