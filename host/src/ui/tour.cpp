@@ -57,7 +57,7 @@ const Step kSteps[] = {
      "Each tab is a workspace for one kind of work on the same document. Switching never closes "
      "anything; the ribbon below changes to that workspace's tools. Let's visit each one.",
      "title.workspaces", -1, -1,
-     {"Alt+1 to Alt+9 switch workspace, in the order of the tabs."}},
+     {}},
 
     {"Model: features",
      "Model is where parts and assemblies are built. The Features tab turns sketches into "

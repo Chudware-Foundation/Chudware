@@ -567,7 +567,7 @@ struct Browser::Impl : std::enable_shared_from_this<Impl> {
                 if (!self->events.key) return S_OK;
                 // The page also gets Esc, as it did with CEF; in full screen it only leaves that.
                 if (key == VK_ESCAPE && !page->fullscreen) self->events.key(Key::Escape, 0);
-                if (key >= '1' && key <= '9' && ctrl != alt && !shift) {
+                if (key >= '1' && key <= '9' && ctrl && !alt && !shift) {
                     self->events.key(Key::Digit, static_cast<int>(key - '0'));
                     return args->put_Handled(TRUE);
                 }

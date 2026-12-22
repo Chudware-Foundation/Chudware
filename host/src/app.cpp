@@ -8025,17 +8025,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           ImGui::IsKeyPressed(ImGuiKey_P, false))
         st.showCommandSearch = true;
 
-      // [workspace-tabs seam] Alt+1..Alt+9 switch the title-bar workspace
-      // (matches tab order). Ctrl+digit does too where no 3D view is showing;
-      // over a 3D view it belongs to the standard views (viewport_panel.cpp).
-      // The shortcut bar advertises the Alt keys. Guards: text
+      // [workspace-tabs seam] Ctrl+1..Ctrl+9 switch the title-bar workspace
+      // (matches tab order) where no 3D view is showing; over a 3D view they
+      // belong to the standard views (viewport_panel.cpp). Guards: text
       // input owns digits while typing. Deliberately NOT gated on ecadFocused:
       // the ECAD window is focused for the whole Electronics stay, and its
       // accelerator space has no Ctrl+digit bindings — gating here made the
       // workspace keys dead exactly where users need an exit.
-      const bool ctrlOrCmd = io.KeyCtrl || io.KeySuper;
-      if (!textFocus && !io.KeyShift && io.KeyAlt != ctrlOrCmd &&
-          (io.KeyAlt || !ui::modelViewShown(st))) {
+      if (!textFocus && (io.KeyCtrl || io.KeySuper) && !io.KeyShift &&
+          !io.KeyAlt && !ui::modelViewShown(st)) {
         using WS = AppState::Workspace;
         static constexpr struct {
           ImGuiKey key;
