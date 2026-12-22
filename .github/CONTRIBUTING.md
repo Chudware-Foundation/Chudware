@@ -97,6 +97,8 @@ Then use the smallest command that covers the change:
 | GUI only, with the CEF SDK provisioned | `./build.sh app` |
 | Engine and GUI | `./build.sh all` |
 | Document tests | `cmake --build core/build-occt-linux --target test_document` then `ctest --test-dir core/build-occt-linux -R '^document$' --no-tests=error --output-on-failure` |
+| On Windows: engine and hostd, or the GUI | `build.bat core`, or `build.bat host` |
+| On Windows: tests for changed files | `.venv-mcp\Scripts\python scripts\test_lite.py --files <changed files>` |
 | Uncommitted changes, including Python | `scripts/testbox.py --jobs 4` |
 | A merged batch | `scripts/testbox.py --jobs 4 --since <last-tested-commit>` |
 
