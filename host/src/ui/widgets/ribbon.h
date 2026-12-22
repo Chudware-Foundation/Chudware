@@ -45,6 +45,9 @@ void setRibbonSketch3DActive(bool active);
 void setRibbonWorkspace(int workspace);
 
 
+// Label of a ribbon tab (AppState::RibbonTab), as in RibbonCmd::tab. "" for an unknown index.
+const char* ribbonTabName(int tab);
+
 // --- Ribbon layout helpers --------------------------------------------------
 
 // Begin the ribbon bar: reserves a full-width child window of height ribbonH.

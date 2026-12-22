@@ -156,9 +156,9 @@ const Step kSteps[] = {
       "Show or hide it with File > View > AI Panel."}},
 
     {"Search",
-     "Find any command or setting by name and run it from the keyboard.",
+     "Find any command, view, file action or setting by name, including its SolidWorks name.",
      "title.search|title.more", -1, -1,
-     {"Shortcut: Ctrl+P."}},
+     {"Shortcut: Ctrl+P. Pick a result with the arrow keys and Enter."}},
 
     {"Settings",
      "Make Chudware yours.",

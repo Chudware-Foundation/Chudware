@@ -1873,6 +1873,10 @@ CommandAvailability ribbonCommandAvailability(const char* cmdId) {
     return commandAvailability(cmdId, s_commandContext);
 }
 
+const char* ribbonTabName(int tab) {
+    return tab >= 0 && tab < (int)(sizeof(kRibbonTabs) / sizeof(kRibbonTabs[0])) ? kRibbonTabs[tab] : "";
+}
+
 float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool showPcbTools,
                  float titleBarH, bool showDrawingTools) {
     if (!visible) return 0.0f;
