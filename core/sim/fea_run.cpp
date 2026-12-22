@@ -6074,10 +6074,11 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 };
                 return std::min(modulus(a), modulus(b));
             };
-        const ContactCandidateSet found =
+        ContactCandidateSet found =
             fea_contact_candidates(points, tets, nodes_per_elem, E_mpa, tie_opts);
         if (!found.error.empty())
             return json{{"ok", false}, {"error", "fea_modal: " + found.error}};
+        ties = std::move(found.bond_springs);
         std::map<std::array<int, 2>, int> pairs;
         std::vector<int> group(static_cast<size_t>(found.n_components));
         std::iota(group.begin(), group.end(), 0);
@@ -6090,7 +6091,6 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                                                : ordinal_of(node);
         };
         for (const ContactSpring& tie : found.bonded) {
-            ties.push_back({tie.a, tie.b, tie.k});
             const int a = name(tie.a), b = name(tie.b);
             ++pairs[{std::min(a, b), std::max(a, b)}];
             group[static_cast<size_t>(root(found.component[static_cast<size_t>(tie.a)]))] =
@@ -6119,7 +6119,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                             {"interfaces", {{"bonded", bonded}}}};
         }
         notes.push_back("bonded joints: " + std::to_string(bonded.size()) + " body pair(s), " +
-                        std::to_string(ties.size()) + " tie(s)");
+                        std::to_string(found.bonded.size()) + " tie(s)");
     }
 
     if (job.cancelled())
