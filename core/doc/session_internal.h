@@ -136,6 +136,9 @@ struct Measurements {
     std::optional<aicm::AicmBody> field_mesh;
     QueryCache queries;
     PickCache picks;
+    // (assembly body index, "face"|"edge") -> topo id -> the feature of the component's own
+    // part that made it, "" when it has none. Finding out compiles the component's part.
+    std::map<std::pair<std::size_t, std::string>, std::map<int, std::string>> component_owners;
     bool has_thickness = false;
 };
 

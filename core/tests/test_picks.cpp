@@ -41,6 +41,7 @@
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <TopExp.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
@@ -1714,4 +1715,29 @@ TEST_CASE("geom query: a written owner_feature outside doc_query is refused") {
     const QueryPicks qp = resolve_geom_query(box, json{{"of", "face"}, {"owner_feature", "f1"}});
     CHECK(qp.faces.empty());
     CHECK(qp.error.find("owner_feature") != std::string::npos);
+}
+
+TEST_CASE("query shapes match by placement value and body order") {
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    const TopoDS_Shape other = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    const auto placed = [](const TopoDS_Shape& shape, double x) {
+        gp_Trsf t;
+        t.SetTranslation(gp_Vec(x, 0.0, 0.0));
+        return shape.Moved(TopLoc_Location(t));
+    };
+    const auto both = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+        TopoDS_Compound c;
+        BRep_Builder builder;
+        builder.MakeCompound(c);
+        builder.Add(c, a);
+        builder.Add(c, b);
+        return c;
+    };
+    const TopoDS_Shape pair = both(placed(box, 1.0), placed(box, 30.0));
+    CHECK(chudware::doc::same_query_shape(pair, both(placed(box, 1.0), placed(box, 30.0))));
+    CHECK_FALSE(chudware::doc::same_query_shape(pair, both(placed(box, 30.0), placed(box, 1.0))));
+    CHECK_FALSE(chudware::doc::same_query_shape(pair, both(placed(box, 1.0), placed(box, 30.5))));
+    CHECK_FALSE(chudware::doc::same_query_shape(pair, both(placed(box, 1.0), placed(other, 30.0))));
+    CHECK_FALSE(chudware::doc::same_query_shape(
+        pair, both(placed(box, 1.0), placed(box, 30.0).Reversed())));
 }

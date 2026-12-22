@@ -117,6 +117,25 @@ const std::vector<Bnd_Box>& body_bounds_for_solve(
 
 }  // namespace session_detail
 
+// component_pick_owners of a body of the current solve, looked up once per element.
+static std::vector<std::string> owners_for_solve(Session& s, std::size_t body,
+                                                 const std::string& kind,
+                                                 const std::vector<int>& topo_ids) {
+    auto& known = measurements_for_solve(s).component_owners[{body, kind}];
+    std::vector<int> missing;
+    for (int id : topo_ids)
+        if (!known.count(id)) missing.push_back(id);
+    if (!missing.empty()) {
+        const auto found = component_pick_owners(s.doc, component_source_base(s),
+                                                 s.asm_result->bodies[body], kind, missing);
+        for (std::size_t i = 0; i < missing.size(); ++i) known.emplace(missing[i], found[i]);
+    }
+    std::vector<std::string> out;
+    out.reserve(topo_ids.size());
+    for (int id : topo_ids) out.push_back(known.at(id));
+    return out;
+}
+
 // Resolve against the exact AICM body identity and UNIQUE topology enumeration.
 // Assembly selectors stay local for mate/PM consumers; Measure world-places only
 // after binding the selector to this same body.
@@ -151,8 +170,8 @@ json resolve_pick_assembly(Session& s, int body_id, const std::string& kind, int
     // The feature inside the component's own part that owns the picked face/edge, so the
     // host can highlight it in the component's nested feature list. The selector stays
     // component-local and owner-free (mate/PM consumers resolve it as before).
-    const std::string base_dir = component_source_base(s);
-    const std::string owner = component_pick_owner(s.doc, base_dir, abody, kind, topo_id);
+    const auto index = static_cast<std::size_t>(body - ares->bodies.begin());
+    const std::string owner = owners_for_solve(s, index, kind, {topo_id}).front();
     if (!owner.empty()) reply["owner_feature"] = owner;
     return reply;
 }
@@ -631,7 +650,6 @@ json doc_query(const std::string& doc_id, const json& query_in) {
             (body_id >= 1 ? body_id <= static_cast<int>(bodies.size())
                           : whole_faces.Extent() == total_faces &&
                             whole_edges.Extent() == total_edges);
-        const std::string base_dir = component_source_base(s);
         // A roster can contain thousands of matches for one native part. Group
         // by placement and kind without changing selector order or query numbering.
         std::map<std::pair<std::size_t, std::string>, std::vector<json*>> groups;
@@ -660,8 +678,7 @@ json doc_query(const std::string& doc_id, const json& query_in) {
             std::vector<int> ids;
             ids.reserve(rows.size());
             for (const auto* row : rows) ids.push_back(row->at("topo").get<int>());
-            const auto owners = component_pick_owners(s.doc, base_dir, bodies[key.first],
-                                                       key.second, std::move(ids));
+            const auto owners = owners_for_solve(s, key.first, key.second, ids);
             for (std::size_t i = 0; i < rows.size(); ++i)
                 if (!owners[i].empty()) (*rows[i])["owner_feature"] = owners[i];
         }
