@@ -19,8 +19,8 @@ struct Fonts {
 };
 
 // Canonical theme identifiers.
-enum class Theme { Dark, Light, ScootPurple };
-inline constexpr Theme kThemes[] = {Theme::Light, Theme::Dark, Theme::ScootPurple};   // menu order
+enum class Theme { Dark, Light };
+inline constexpr Theme kThemes[] = {Theme::Light, Theme::Dark};   // menu order
 
 // config.json "theme" value and the name shown in Settings and the View menu. An unknown saved
 // name loads as Dark.
@@ -74,20 +74,20 @@ struct Palette {
 
     // ---- accent (PRIMARY: what an operation PRODUCED) ----
     // Each theme owns its pair; Dim/Soft/Mid are DERIVED from the base when the theme is filled.
-    // The literals below are the dark theme's (#F28216 orange / #0078D7 blue).
-    float accent[4]        = {0.949f,0.510f,0.086f, 1};   // orange #F28216
-    float accentDim[4]     = {0.664f,0.357f,0.060f, 1};
-    float accentSoft[4]    = {0.949f,0.510f,0.086f, 0.22f};
-    float accentMid[4]     = {0.949f,0.510f,0.086f, 0.40f};
+    // The literals below are the dark theme's (#A76FFF purple / #66B0FF sky).
+    float accent[4]        = {0.655f,0.435f,1.000f, 1};   // purple #A76FFF
+    float accentDim[4]     = {0.459f,0.305f,0.700f, 1};
+    float accentSoft[4]    = {0.655f,0.435f,1.000f, 0.22f};
+    float accentMid[4]     = {0.655f,0.435f,1.000f, 0.40f};
 
     // ---- accent2 (SECONDARY: direction / annotation cue) ----
     // The ribbon's 3D icon tiles bake direction arrows in this hue while the operation's result
     // is baked in the primary, so the chrome must carry BOTH roles or a retinted ribbon reads as
     // a different product than the panel it sits on. Same Dim/Soft/Mid contract as the accent.
-    float accent2[4]       = {0.000f,0.471f,0.843f, 1};   // blue #0078D7
+    float accent2[4]       = {0.400f,0.690f,1.000f, 1};   // blue #0078D7
     float accent2Dim[4]    = {0.000f,0.330f,0.590f, 1};
-    float accent2Soft[4]   = {0.000f,0.471f,0.843f, 0.22f};
-    float accent2Mid[4]    = {0.000f,0.471f,0.843f, 0.40f};
+    float accent2Soft[4]   = {0.400f,0.690f,1.000f, 0.22f};
+    float accent2Mid[4]    = {0.400f,0.690f,1.000f, 0.40f};
 
     // ---- interactive ----
     float button[4]        = {0.149f,0.176f,0.220f, 1};
@@ -100,8 +100,7 @@ struct Palette {
     float frameBgActive[4] = {0.192f,0.224f,0.271f, 1};
 
     // ---- viewport ----
-    // The 3D viewport follows the theme: a light studio in Light, dark in Dark, medium-dark grey in
-    // Scoot Purple. Ink drawn over it (viewportEdge, sketch*, dimension roles) contrasts with it;
+    // The 3D viewport follows the theme: a light studio in Light, dark in Dark. Ink drawn over it (viewportEdge, sketch*, dimension roles) contrasts with it;
     // modelEdge is drawn on shaded bodies, which are light in every theme.
     float viewportTop[4]   = {0.957f,0.965f,0.976f, 1};   // bg gradient top    (#F4F6F9)
     float viewportMid[4]   = {0.851f,0.867f,0.894f, 1};   // bg gradient mid    (#D9DDE4)
@@ -111,7 +110,7 @@ struct Palette {
     float partDefault[4]   = {0.776f,0.792f,0.847f, 1};   // default body color (#C6CAD8)
     float groundShadow[4]  = {0.200f,0.220f,0.260f, 0.35f}; // soft contact shadow (a = max)
     float overlayBg[4]     = {0.039f,0.055f,0.075f, 0.843f}; // pill overlays on 3D view
-    float overlayBorder[4] = {0.949f,0.510f,0.086f, 0.275f};   // accent-derived
+    float overlayBorder[4] = {0.655f,0.435f,1.000f, 0.275f};   // accent-derived
     float overlayText[4]   = {0.886f,0.906f,0.941f, 0.941f};
     // W4-K: SolidWorks-style datum planes — subtle light-blue translucent fill + thin blue
     // outline (alpha in [3] is the base; the renderer scales it per emphasis state).
@@ -122,8 +121,8 @@ struct Palette {
     // Selection is the persistent state and must read as more emphatic than the transient hover
     // wash, so its alpha sits above hoverHighlight's (previously inverted: 0.22 vs 0.40, which made
     // a selected-but-unhovered face look lighter/weaker than a merely-hovered one).
-    float selectionHighlight[4] = {0.949f,0.510f,0.086f, 0.50f};
-    float hoverHighlight[4]     = {0.949f,0.510f,0.086f, 0.40f};
+    float selectionHighlight[4] = {0.655f,0.435f,1.000f, 0.50f};
+    float hoverHighlight[4]     = {0.655f,0.435f,1.000f, 0.40f};
 
     // ---- C24: orientation-triad axis colors (X/Y/Z) ----
     float axisX[4]         = {0.910f,0.380f,0.380f, 1};   // red
@@ -164,7 +163,7 @@ struct Palette {
     // every canvas and never collides with the under-defined blue.
     float sketchInfer[4]     = {0.950f,0.650f,0.200f, 0.85f};
     // Associative Convert Entities — entities owned by an external ref render in a
-    // distinct violet (fully-defined ink would hide their provenance); a STALE ref (source no
+    // distinct hue (fully-defined ink would hide their provenance); a STALE ref (source no
     // longer resolves; last-good geometry kept) renders dashed in the warning amber.
     float sketchExternal[4]      = {0.500f,0.380f,0.820f, 1};   // live external-ref entities
     float sketchExternalStale[4] = {0.953f,0.610f,0.220f, 1};   // stale (dashed) entities
@@ -189,7 +188,7 @@ struct Palette {
     float consoleDim[4]    = {0.620f,0.660f,0.720f, 1};
 
     // ---- code / diff ----
-    float chipBg[4]        = {0.949f,0.510f,0.086f, 0.30f};   // accent-derived
+    float chipBg[4]        = {0.655f,0.435f,1.000f, 0.30f};   // accent-derived
     float codeBg[4]        = {0.055f,0.065f,0.085f, 1};
     // NOTE: proseBg is ≈ the Copilot pane's dark base (windowBg ~0.082) since the panes
     // went opaque-dark, so prose cards now read by their BORDER, not fill contrast. If chat
@@ -243,7 +242,7 @@ struct Palette {
     // ---- tree (feature-manager rows: hover wash + section header label) ----
     // treeHover:   accent-tinted row hover wash (low alpha so text stays legible).
     // treeSection: muted label color for collapsible section headers.
-    float treeHover[4]      = {0.949f, 0.510f, 0.086f, 0.10f};   // accent-derived
+    float treeHover[4]      = {0.655f,0.435f,1.000f, 0.10f};   // accent-derived
     float treeSection[4]    = {0.620f, 0.660f, 0.720f, 1.0f};
 
     // ---- copilot blocks (chat action cards) ----

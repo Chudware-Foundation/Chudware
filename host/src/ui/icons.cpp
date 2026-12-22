@@ -591,8 +591,7 @@ void recolorIconAtlas(const float primary[3], const float secondary[3]) {
     if (!gAtlas.loaded || !gAtlas.accentMeta) return;
     if (gAtlas.pristineDark.empty() && gAtlas.pristineLight.empty()) return;
 
-    // The dark theme uses the bake reference pair itself, so it only pays an upload when a previous
-    // retint is being undone.
+    // The bake reference pair itself needs no retint, only an upload when a previous one is undone.
     if (sameRgb(primary, gAtlas.refPrimary) && sameRgb(secondary, gAtlas.refSecondary)) {
         if (!gAtlas.accentApplied) return;
         refreshTexture(gAtlas.texDark, gAtlas.pristineDark);

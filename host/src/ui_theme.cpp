@@ -1,6 +1,5 @@
 // Chudware UI theme implementation.
-// Three named palettes: Light (SolidWorks-style), Dark (original dark brand chrome) and Scoot
-// Purple (neutral greys, white text, purple accent). Each owns its accent pair.
+// Two named palettes: Light (SolidWorks-style) and Dark. Each owns its accent pair.
 // applyTheme(Theme, scale) populates both ui::palette and ImGuiStyle from the chosen set.
 // Panels read ONLY ui::palette — never hardcode color literals.
 #include "ui_theme.h"
@@ -46,10 +45,10 @@ static void set4(float dst[4], float r, float g, float b, float a = 1.0f) {
 static ImVec4 fromRole(const float f[4]) { return ImVec4(f[0],f[1],f[2],f[3]); }
 
 const char* themeId(Theme t) {
-    return t == Theme::Light ? "light" : t == Theme::ScootPurple ? "scoot-purple" : "dark";
+    return t == Theme::Light ? "light" : "dark";
 }
 const char* themeLabel(Theme t) {
-    return t == Theme::Light ? "Light" : t == Theme::ScootPurple ? "Scoot Purple" : "Dark";
+    return t == Theme::Light ? "Light" : "Dark";
 }
 Theme themeFromId(const std::string& id) {
     for (Theme t : kThemes)
@@ -61,13 +60,11 @@ Theme themeFromId(const std::string& id) {
 // Accent roles (each theme's own pair: PRIMARY is what an operation produced, SECONDARY the
 // direction / annotation cue)
 // =========================================================================
-static constexpr float kDarkAccentPrimary[3]   = {0.949f, 0.510f, 0.086f};   // #F28216 orange
-static constexpr float kDarkAccentSecondary[3] = {0.000f, 0.471f, 0.843f};   // #0078D7 blue
-// The same orange, deep enough to read as text on white (4.5:1).
+static constexpr float kDarkAccentPrimary[3]   = {0.655f, 0.435f, 1.000f};   // #A76FFF purple
+static constexpr float kDarkAccentSecondary[3] = {0.400f, 0.690f, 1.000f};   // #66B0FF sky
+// The brand orange, deep enough to read as text on white (4.5:1).
 static constexpr float kLightAccentPrimary[3]   = {0.757f, 0.341f, 0.000f};  // #C15700
 static constexpr float kLightAccentSecondary[3] = {0.000f, 0.400f, 0.720f};  // #0066B8
-static constexpr float kPurpleAccentPrimary[3]   = {0.655f, 0.435f, 1.000f}; // #A76FFF purple
-static constexpr float kPurpleAccentSecondary[3] = {0.400f, 0.690f, 1.000f}; // #66B0FF sky
 
 // Hue-preserving darken for the *Dim members. 0.70 reproduces the hand-authored Dim literals both
 // palettes used to carry (teal 0.665x, SW blue 0.75x) to within one 8-bit step — and unlike those,
@@ -204,7 +201,7 @@ static void fillDark(Palette& p) {
     // C40: light sketch ink on the dark viewport.
     set4(p.sketchInk,     0.930f,0.945f,0.970f, 1);
     set4(p.sketchDimLine, 0.760f,0.800f,0.860f, 1);
-    set4(p.sketchExternal, 0.700f,0.600f,1.000f, 1);
+    set4(p.sketchExternal, 0.960f,0.560f,0.800f, 1);   // pink: violet is the selection accent
     // C41: relation-badge chips (dark green fill + lighter green border; glyph = sketchInk).
     set4(p.sketchRelBg,     0.140f,0.300f,0.170f, 0.92f);
     set4(p.sketchRelBorder, 0.380f,0.640f,0.400f, 1);
@@ -390,78 +387,10 @@ static void fillLight(Palette& p) {
     set4(p.controlBorder,  0.560f, 0.590f, 0.660f, 0.55f);  // soft grey-blue control edge
 }
 
-// =========================================================================
-// Scoot Purple palette: the dark palette's roles over neutral greys, white text, purple accent
-// =========================================================================
-static void fillScootPurple(Palette& p) {
-    fillDark(p);   // status, sim, CAM and diff hues are meanings, not chrome: shared with Dark
-    // chrome
-    set4(p.windowBg,      0.133f,0.133f,0.141f, 1);   // #222224
-    set4(p.panelBg,       0.153f,0.153f,0.165f, 1);   // #27272A
-    set4(p.headerBg,      0.180f,0.180f,0.192f, 1);   // #2E2E31
-    set4(p.popupBg,       0.173f,0.173f,0.184f, 1);
-    set4(p.border,        0.290f,0.290f,0.310f, 0.85f);
-    set4(p.statusBg,      0.114f,0.114f,0.122f, 1);
-    set4(p.ribbonBg,      0.180f,0.180f,0.192f, 1);
-    set4(p.ribbonTabActive,0.153f,0.153f,0.165f,1);
-    // text
-    set4(p.text,          1.000f,1.000f,1.000f, 1);
-    set4(p.textDim,       0.760f,0.760f,0.790f, 1);
-    set4(p.textDisabled,  0.560f,0.560f,0.590f, 1);
-    applyAccents(p, kPurpleAccentPrimary, kPurpleAccentSecondary, kDarkAccentAlphas);
-    // interactive + frame
-    set4(p.button,        0.235f,0.235f,0.251f, 1);
-    set4(p.buttonHovered, 0.290f,0.282f,0.318f, 1);
-    set4(p.buttonActive,  0.345f,0.325f,0.392f, 1);
-    set4(p.frameBg,       0.204f,0.204f,0.220f, 1);
-    set4(p.frameBgHovered,0.251f,0.247f,0.275f, 1);
-    set4(p.frameBgActive, 0.298f,0.286f,0.337f, 1);
-    // viewport: medium-dark grey studio
-    set4(p.viewportTop,   0.380f,0.380f,0.396f, 1);
-    set4(p.viewportMid,   0.290f,0.290f,0.304f, 1);
-    set4(p.viewportBottom,0.340f,0.340f,0.356f, 1);
-    set4(p.viewportEdge,  0.950f,0.950f,0.970f, 1);
-    set4(p.groundShadow,  0.000f,0.000f,0.000f, 0.35f);
-    set4(p.sketchInk,     1.000f,1.000f,1.000f, 1);
-    set4(p.sketchDimLine, 0.860f,0.860f,0.890f, 1);
-    set4(p.sketchUnder,   0.560f,0.790f,1.000f, 1);
-    set4(p.sketchGrid,    0.780f,0.780f,0.820f, 0.18f);
-    set4(p.sketchExternal,0.800f,0.710f,1.000f, 1);
-    set4(p.flowDomain,    0.660f,0.750f,0.880f, 0.55f);
-    set4(p.camStock,      0.720f,0.760f,0.840f, 0.50f);
-    set4(p.camCut,        0.520f,0.740f,1.000f, 1);
-    set4(p.camArc,        0.760f,0.690f,1.000f, 1);
-    set4(p.partDefault,   0.840f,0.840f,0.870f, 1);
-    set4(p.overlayBg,     0.133f,0.133f,0.141f, 0.880f);
-    set4(p.overlayText,   1.000f,1.000f,1.000f, 0.941f);
-    // console, code, chat
-    set4(p.consoleDefault,0.900f,0.900f,0.920f, 1);
-    set4(p.consoleDim,    0.760f,0.760f,0.790f, 1);
-    set4(p.codeBg,        0.106f,0.106f,0.114f, 1);
-    set4(p.proseBg,       0.165f,0.165f,0.176f, 1);
-    set4(p.proseText,     0.920f,0.920f,0.940f, 1);
-    set4(p.setupWarnBg,   0.227f,0.180f,0.129f, 1);
-    set4(p.diffDefault,   0.900f,0.900f,0.920f, 1);
-    set4(p.diffHdr,       0.720f,0.720f,0.750f, 1);
-    set4(p.fitDim,        0.760f,0.760f,0.790f, 1);
-    set4(p.assistantName, 1.000f,1.000f,1.000f, 1);
-    set4(p.planDims,      0.780f,0.760f,0.840f, 1);
-    set4(p.planFeature,   0.740f,0.740f,0.770f, 1);
-    set4(p.partsDim,      0.760f,0.760f,0.790f, 1);
-    p.captionFg = 1.0f;
-    // glass, tree, cards, controls
-    set4(p.glassBg,       0.184f,0.184f,0.196f, 0.90f);
-    set4(p.glassBorder,   0.376f,0.365f,0.424f, 0.80f);
-    set4(p.treeSection,   0.760f,0.760f,0.790f, 1);
-    set4(p.blockActionBg, 0.180f,0.180f,0.192f, 0.96f);
-    set4(p.controlBorder, 0.459f,0.451f,0.502f, 0.80f);
-}
-
 Palette themePalette(Theme t) {
     Palette p;
-    if (t == Theme::Light)            fillLight(p);
-    else if (t == Theme::ScootPurple) fillScootPurple(p);
-    else                              fillDark(p);
+    if (t == Theme::Light) fillLight(p);
+    else                   fillDark(p);
     return p;
 }
 
@@ -542,8 +471,7 @@ void applyTheme(Theme t, float scale) {
     // subwindow reads a crisp outline in BOTH themes. Not a new palette role (contract is
     // append-only); resolved inline from the theme.
     c[ImGuiCol_Border]              = (t == Theme::Light) ? rgba(0.55f, 0.58f, 0.64f, 1.0f)
-                                    : (t == Theme::ScootPurple) ? rgba(0.44f, 0.42f, 0.50f, 0.95f)
-                                                                : rgba(0.34f, 0.39f, 0.49f, 0.95f);
+                                                          : rgba(0.34f, 0.39f, 0.49f, 0.95f);
     c[ImGuiCol_BorderShadow]        = rgba(0,0,0,0);
     c[ImGuiCol_FrameBg]             = fromRole(p.frameBg);
     c[ImGuiCol_FrameBgHovered]      = fromRole(p.frameBgHovered);

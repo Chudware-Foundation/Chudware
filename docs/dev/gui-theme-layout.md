@@ -10,7 +10,7 @@ individual panels contain is covered in [gui-architecture.md](gui-architecture.m
 
 | File | Role |
 |---|---|
-| `host/src/ui_theme.cpp/.h` | Liquid Glass v2: palettes (light default, dark, Scoot Purple), glass helpers, elevation. **The only place colors are defined** |
+| `host/src/ui_theme.cpp/.h` | Liquid Glass v2: palettes (light default, dark), glass helpers, elevation. **The only place colors are defined** |
 | `host/src/ui/widgets/kit.h/.cpp` | `ui::kit`: the app-wide widget vocabulary, one implementation of every composite widget. Read its header comment before adding a painter |
 | `host/src/ui/anim.h/.cpp` | `ui::anim`: duration tokens, easings, per-id tweens, frame pump |
 | `host/src/ui/metrics.h` | DPI-aware fonts and spacing; every GUI dimension scales through it |
@@ -102,13 +102,13 @@ legitimate case can be suppressed with a trailing `// gui-lint: allow <reason>` 
 
 ## Theme system
 
-- Themes are `"light"` (default), `"dark"` and `"scoot-purple"` (`ui::kThemes`, `ui::themeId`).
+- Themes are `"light"` (default, orange accent) and `"dark"` (purple accent) (`ui::kThemes`, `ui::themeId`).
   Settings → Appearance and File → View both go through `ui::selectTheme()`, which saves at once.
 - Each theme owns its accent pair. There are no user color pickers; `applyTheme()` retints the
   baked icon atlas from the new palette's accents.
 - Panes, pinned columns and dialogs take their surface and ink from the theme in every theme. Only
   the HUD chips drawn on the viewport sample it.
-- The 3D viewport follows the theme: light, dark or medium-dark grey. Ink over the background uses
+- The 3D viewport follows the theme: light or dark. Ink over the background uses
   `viewportEdge` and the `sketch*` roles, which contrast with it; `modelEdge` draws edges on
   shaded bodies and stays dark. Drawing sheets are white paper in every theme (`sheet*` roles).
 - UI scale (`Settings::uiScale`, `ui_scale` in `config.json`, 0.75 to 2) multiplies the display's
