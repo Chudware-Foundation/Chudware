@@ -1,7 +1,7 @@
 """Structural analysis MCP tools — member forces, deflections, D/C ratios.
 
   struct_analyze(doc_path, load_combo)          -> member forces, deflections, reactions
-  struct_check(doc_path, load_combo)            -> strength + deflection utilization
+  struct_check(doc_path, load_combo)            -> member failures + what was not checked
   struct_estimate(doc_path, rates_path="")      -> completeness-aware cost estimate
 
 All three are dispatched to the C++ core (libchudware ``struct_*`` RPCs, ``core/structural/``)
@@ -73,28 +73,40 @@ def register_structural_tools(mcp: FastMCP) -> None:
         Returns JSON ``{ok, load_combo, units, results:[...], reactions:[...]}`` with
         legacy governing force/deflection channels plus additive local-axis components
         and support reactions. Forces are N, moments N·mm, and deflections mm.
+        First-order, elastic. Self weight is not added, and ``loads_not_included`` names
+        any load whose kind is in no requested combination.
         ``dc_ratio``/``pass`` stay null here.
         """
         return _struct_rpc("struct_analyze", {"doc_path": doc_path, "load_combo": load_combo})
 
     @mcp.tool()
     def struct_check(doc_path: str, load_combo: str = "DEAD_LIVE") -> str:
-        """Return preliminary strength and serviceability utilization by member.
+        """Screen structural members for failure; most members get "not checked", not a pass.
 
-        The C++ core evaluates AISC LRFD (steel) or NDS ASD (wood)
-        axial/biaxial-bending interaction and an explicitly reported total-load L/240
-        deflection check. Unsupported checks, such as a footing without soil and
-        reinforcement inputs, return ``status:"unavailable"`` and ``passed:false``.
+        Checked, steel (AISC 360-16 LRFD): yield under axial force and bending, column
+        buckling (E3, member length, pinned ends K=1), web shear of rolled W and S shapes.
+        Checked, wood: reference stresses and the Euler load, enough to fail a member but
+        never to pass one. Checked, both: total-load deflection against L/240.
+
+        Not checked: lateral-torsional and local buckling, so no beam in bending can pass;
+        frame sidesway and second-order effects; torsion; wood stability, shear and actual
+        grade values; connections; foundations; self weight (include it in a dead load).
+
+        Each row has ``status``: "evaluated" (``passed`` is a real verdict), "not_checked"
+        (``missing_checks`` and ``reason`` say what is missing; ``dc_ratio`` is null and
+        ``partial_dc_ratio`` covers only what was checked) or "unavailable". A load whose
+        kind is in no combination is named in ``loads_not_included`` and blocks a pass.
+        1.4D is always checked as well as ``load_combo``.
 
         Args:
             doc_path: Path to a JSON ``aicad.structure/1`` document.
             load_combo: ``DEAD_ONLY``, ``DEAD_LIVE`` (default), or
                 ``DEAD_LIVE_WIND``.
 
-        Returns JSON ``{ok, load_combo, units, complete, disclaimer, results:[...]}``.
-        ``complete`` is false, and therefore common ``ok`` is false, when any requested
-        capacity check is unavailable. Partial results and their reasons are retained.
-        Results are preliminary and retain the mandatory licensed-engineer disclaimer.
+        Returns JSON ``{ok, load_combo, load_combos_checked, units, complete, passed, reason,
+        loads_not_included, limitations, disclaimer, results:[...]}``. ``complete`` is
+        false, and therefore ``ok`` is false, when any member is not fully checked.
+        ``passed`` is true only when every member is fully checked and none fails.
         """
         return _struct_rpc("struct_check", {"doc_path": doc_path, "load_combo": load_combo})
 

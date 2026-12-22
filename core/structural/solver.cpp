@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <map>
 #include <set>
@@ -27,12 +26,6 @@ using Mat12 = std::array<std::array<double, 12>, 12>;
 double round10(double v) { return std::nearbyint(v * 1e10) / 1e10; }
 // Python's round(x, 3) — node-merge coincidence key (1e-3 mm).
 double round3(double v) { return std::nearbyint(v * 1e3) / 1e3; }
-
-std::string lower(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
-}
 
 // math.isclose with the Python defaults rel_tol=1e-9, abs_tol=0.0.
 bool py_isclose(double a, double b) {
@@ -103,6 +96,15 @@ void compute_transform(Member& m, const StructuralElement& el, const Node& ni, c
     y = normalized({y[0] - dot * x[0], y[1] - dot * x[1], y[2] - dot * x[2]});
     const Vec3 z = normalized(cross(x, y));
     m.dir_cos = {x, y, z};
+}
+
+// True when the node's supports stop every movement square to the member: a free
+// global direction is allowed only if it runs along the member.
+bool held_sideways(const Node& node, const Member& m) {
+    for (int k = 0; k < 3; ++k) {
+        if (!node.restrained[k] && std::abs(m.dir_cos[0][k]) < 1.0 - 1e-9) return false;
+    }
+    return true;
 }
 
 // Unreleased local 12x12 elastic stiffness. Requested member-end releases are
@@ -405,10 +407,7 @@ void apply_load_cases(Model& model, const std::vector<nlohmann::json>& load_case
                       const std::set<std::string>& footing_ids) {
     static const char* kAxes = "XYZ";
     for (const nlohmann::json& lc : load_cases) {
-        std::string kind = lower(lc.value("kind", std::string("dead")));
-        if (kind != "dead" && kind != "live" && kind != "wind" && kind != "snow") {
-            throw std::invalid_argument("unsupported load-case kind '" + kind + "'");
-        }
+        const std::string kind = load_case_kind(lc);
         Vec3 g = {0.0, 0.0, -1.0};
         if (lc.contains("gravity")) {
             if (!lc["gravity"].is_array() || lc["gravity"].size() != 3) {
@@ -768,9 +767,16 @@ double max_mag(std::initializer_list<double> vals) {
 // analysis._member_extract for one member under one combo.
 AnalysisRow member_extract(const Member& m, const SegmentedMember& sm, const std::string& combo) {
     const double L = m.L;
-    // axial: PyNite +compression at the member ends → negate for +tension.
-    const double axial = -max_mag({seg_eval(sm.segs_z, 0.0, L, [](const SegZ& s, double xs) { return s.axial(xs); }),
-                                   seg_eval(sm.segs_z, L, L, [](const SegZ& s, double xs) { return s.axial(xs); })});
+    // Segment axial force is +compression; report +tension. Loads are uniform or
+    // concentrated, so the extremes sit at segment ends.
+    double axial_max = -1e300, axial_min = 1e300;
+    for (const SegZ& s : sm.segs_z) {
+        for (double xs : {0.0, s.length()}) {
+            axial_max = std::max(axial_max, -s.axial(xs));
+            axial_min = std::min(axial_min, -s.axial(xs));
+        }
+    }
+    const double axial = max_mag({axial_max, axial_min});
 
     double shear_max_y = -1e300, shear_min_y = 1e300;
     double shear_max_z = -1e300, shear_min_z = 1e300;
@@ -820,6 +826,8 @@ AnalysisRow member_extract(const Member& m, const SegmentedMember& sm, const std
     row.element_id = m.name;
     row.combo = combo;
     row.axial_n = axial;
+    row.axial_max_n = std::max(axial_max, 0.0);
+    row.axial_min_n = std::min(axial_min, 0.0);
     row.shear_n = shear;
     row.moment_nmm = moment;
     row.shear_y_n = shear_y;
@@ -850,6 +858,9 @@ nlohmann::json AnalysisRow::to_dict() const {
             {"moment_z_nmm", moment_z_nmm},
             {"deflection_y_mm", deflection_y_mm},
             {"deflection_z_mm", deflection_z_mm},
+            {"axial_max_n", axial_max_n},
+            {"axial_min_n", axial_min_n},
+            {"torsion_nmm", torsion_nmm},
             {"dc_ratio", nullptr},
             {"pass", nullptr}};
 }
@@ -1041,10 +1052,14 @@ std::vector<AnalysisRow> analyze_doc(
             const SegmentedMember sm =
                 segment_member(m, f, fer_unc_locals[mi], d, factors);
             AnalysisRow row = member_extract(m, sm, combo.name);
+            row.torsion_nmm = f[9];  // no load applies torque along a member
+            row.ends_laterally_supported =
+                held_sideways(model.nodes[m.i_node], m) && held_sideways(model.nodes[m.j_node], m);
             const nlohmann::json serialized = row.to_dict();
             for (const char* key : {"axial_n", "shear_n", "moment_nmm", "deflection_mm",
                                     "shear_y_n", "shear_z_n", "moment_y_nmm",
-                                    "moment_z_nmm", "deflection_y_mm", "deflection_z_mm"}) {
+                                    "moment_z_nmm", "deflection_y_mm", "deflection_z_mm",
+                                    "torsion_nmm"}) {
                 if (!std::isfinite(serialized[key].get<double>())) {
                     throw std::runtime_error("non-finite structural result for member '" + m.name +
                                              "'");

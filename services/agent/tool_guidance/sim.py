@@ -659,16 +659,17 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "struct_analyze": {
         "prompt_note": (
-            "struct_check already runs this same analysis plus D/C ratios "
+            "struct_check already runs this same analysis plus the member screen "
             "— use struct_analyze only when you want raw member forces, "
             "no pass/fail."
         ),
     },
     "struct_check": {
         "prompt_note": (
-            "The go/no-go member check (AISC LRFD steel / NDS ASD wood); "
-            "dc_ratio<=1 passes. Input is an aicad.structure/1 JSON file "
-            "on disk."
+            "A screen that can fail a member, not a go/no-go check. Report a pass "
+            "only when passed is true; status not_checked is not a pass, and "
+            "missing_checks says why (every beam in bending and every wood member). "
+            "Self weight is not added. Input is an aicad.structure/1 JSON file on disk."
         ),
     },
     "struct_estimate": {

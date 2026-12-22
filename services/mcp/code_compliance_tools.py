@@ -39,18 +39,22 @@ def register_code_compliance_tools(mcp: FastMCP) -> None:
         post_load_kn: float = 0.0,
         connection_type: str = "",
     ) -> str:
-        """Run building-code compliance checks on a structural document.
+        """Screen a structural document against a few building-code rules; not a code approval.
 
-        Applies three deterministic rules drawn from public-domain formulas and encodes
-        limit values with clause citations (no copyrighted code text is reproduced):
+        Three deterministic rules. Each returns ``status``: "evaluated", or "not_checked"
+        when it could not decide, which is never a pass.
 
-        * **deflection_L360** — checks live-load deflection < L/360 (IBC 1604.3 /
-          AISC 360).  Requires ``doc_path`` to be an ``aicad.structure/1`` JSON document.
-        * **post_compression_NDS_ASD** — simplified NDS ASD compression check for lumber
-          posts (no Cp in v1).  Uses Douglas Fir-Larch No.2 Fc = 9.31 MPa with dressed
-          section areas from the structural lumber table.  Runs when ``post_size`` is given.
-        * **fastener_schedule** — looks up the connection type in the encoded fastener
-          schedule with IBC/NDS clause citations.
+        * **deflection_L360** — member deflection against L/360 (IBC 1604.3, live load on
+          floor members).  Requires ``doc_path`` to be an ``aicad.structure/1`` JSON document
+          with a live load; it uses the factored combination, not the live load alone.
+        * **post_compression_NDS_ASD** — fails a lumber post whose load is above its crushing
+          load.  Buckling is not checked (height, species and grade are not asked for), so
+          this rule never passes a post.
+        * **fastener_schedule** — names a typical fastener for the connection type.  The real
+          fasteners and loads are not checked, so this rule never passes a connection.
+
+        Strength, buckling and shear of members are in struct_check, not here.  Seismic,
+        fire, connections and foundations are not checked by either tool.
 
         Agentic RAG citations are retrieved from the user's local code corpus
         (``CHUDWARE_CODE_CORPUS_PATH`` env var or ``~/.local/share/Chudware/code_corpus/``).
@@ -69,17 +73,19 @@ def register_code_compliance_tools(mcp: FastMCP) -> None:
                 empty, no citations are fetched.
             post_size: Optional nominal lumber post size (e.g. ``"4x4"``, ``"6x6"``).
                 When non-empty, runs the post compression check with ``post_load_kn``.
-                Unknown sizes fall back to the smallest listed post (4x4, conservative).
             post_load_kn: Applied compressive post load in kN (used with ``post_size``).
             connection_type: Optional connection key for the fastener-schedule check
                 (e.g. ``"post_base"``, ``"ledger_to_band_joist"``).  When non-empty,
                 runs the fastener-schedule lookup.
 
         Returns:
-            JSON ``{ok, jurisdiction, rule_results: [...], citations: [...], disclaimer}``.
+            JSON ``{ok, complete, rules_passed, reason, jurisdiction, rule_results: [...],
+            citations: [...], disclaimer}``.
 
-            * ``rule_results`` — list of ``{rule_id, passed, value, limit, unit, citation,
-              detail, disclaimer}`` dicts; one per applied rule.
+            * ``complete`` is false, and so are ``ok`` and ``rules_passed``, when a rule is
+              "not_checked"; ``reason`` says why.  ``rules_passed`` is null when no rule ran.
+            * ``rule_results`` — list of ``{rule_id, status, passed, value, limit, unit,
+              citation, detail, disclaimer}`` dicts; one per applied rule.
             * ``citations`` — list of ``{text, source_url, section, confidence,
               agent_retrieved, caveat}`` dicts from the user corpus.  Empty when
               ``rag_query`` is omitted or no corpus is configured.
@@ -140,17 +146,35 @@ def register_code_compliance_tools(mcp: FastMCP) -> None:
                         # In-band soft failure from the core (bad schema, solver error).
                         raise RuntimeError(analysis_out["message"])
 
+                    # A load outside the combination makes the deflection too small, and
+                    # without a live load there is no live-load deflection to judge.
+                    left_out = sorted({load["kind"] for load in
+                                       analysis_out.get("loads_not_included", [])})
+                    has_live = any(
+                        str(case.get("kind", "dead")).lower() == "live"
+                        for case in structure.get("load_cases", []) if isinstance(case, dict))
+                    gap = ""
+                    if left_out:
+                        gap = (f"the {' and '.join(left_out)} load is not in load combination "
+                               f"{load_combo}")
+                    elif not has_live:
+                        gap = "the document has no live load"
+
                     for row in analysis_out.get("results", []):
                         defl = row.get("deflection_mm")
                         span = span_by_id.get(row.get("element_id", ""))
                         if span is not None and defl is not None:
-                            rule_results.append(
-                                check_deflection(span, abs(float(defl))).to_dict()
-                            )
+                            rule = check_deflection(span, abs(float(defl))).to_dict()
+                            rule["element_id"] = row["element_id"]
+                            if gap and rule["passed"]:
+                                rule.update(passed=False, status="not_checked",
+                                            detail=f"Not a pass: {gap}.")
+                            rule_results.append(rule)
                 except FileNotFoundError:
                     rule_results.append({
                         "rule_id": "deflection_L360",
                         "passed": False,
+                        "status": "not_checked",
                         "value": 0.0,
                         "limit": 0.0,
                         "unit": "mm",
@@ -166,6 +190,7 @@ def register_code_compliance_tools(mcp: FastMCP) -> None:
                         "rule_id": "deflection_L360",
                         "passed": False,
                         "skipped": True,
+                        "status": "not_checked",
                         "value": 0.0,
                         "limit": 0.0,
                         "unit": "mm",
@@ -181,6 +206,7 @@ def register_code_compliance_tools(mcp: FastMCP) -> None:
                     rule_results.append({
                         "rule_id": "deflection_L360",
                         "passed": False,
+                        "status": "not_checked",
                         "value": 0.0,
                         "limit": 0.0,
                         "unit": "mm",
@@ -210,8 +236,20 @@ def register_code_compliance_tools(mcp: FastMCP) -> None:
                     provider=UserCorpusProvider(),
                 )
 
+            open_rules = [r for r in rule_results if r["status"] == "not_checked"]
+            failed = [r for r in rule_results
+                      if r["status"] != "not_checked" and not r["passed"]]
+            verdict = {
+                "ok": not open_rules,
+                "complete": not open_rules,
+                "rules_passed": not open_rules and not failed if rule_results else None,
+            }
+            if failed or open_rules:
+                verdict["reason"] = " ".join(
+                    dict.fromkeys(r["detail"] for r in (failed + open_rules)[:3]))
+
             return _dumps({
-                "ok": True,
+                **verdict,
                 "jurisdiction": jurisdiction,
                 "jurisdiction_meta": meta,
                 "rule_results": rule_results,
