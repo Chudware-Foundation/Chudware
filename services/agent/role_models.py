@@ -1554,8 +1554,8 @@ def local_only_message(cfg) -> str:
     from services.agent.config import compliance_mode, local_only_enabled
 
     if compliance_mode(cfg) == "redact" and not local_only_enabled(cfg):
-        return ('"Redact sensitive data" is on, so the Copilot uses only a model on this computer and '
-                "nothing was sent. Choose a local model in Accounts, or turn the setting off in "
+        return ('"Sensitive data: local AI model only" is on, so the Copilot uses only a model on '
+                "this computer and nothing was sent. Choose a local model in Accounts, or turn the setting off in "
                 "Settings > AI > Behavior.")
     return ("Offline mode is on, so the Copilot uses only a model on this computer and nothing was "
             "sent. Choose a local model in Accounts.")

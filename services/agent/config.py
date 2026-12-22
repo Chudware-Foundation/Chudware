@@ -1410,8 +1410,8 @@ def offline_enabled(cfg: dict | None = None) -> bool:
 # --------------------------------------------------------------------------- compliance mode (WS3)
 # ITAR-class outbound redaction. config.json "compliance_mode":
 #   "off"        — no wrapping (default)
-#   "redact"     — wrap cloud providers: deterministic + optional local-LLM scrub,
-#                  rehydrate inbound; images blocked outbound
+#   "redact"     — AI requests go only to a model on this computer; the rest of the app
+#                  keeps its network access
 #   "local_only" — refuse ALL non-loopback providers (same enforcement as offline_mode)
 # offline_mode remains the legacy hard switch and still forces local-only refusal;
 # compliance_mode=local_only is the named equivalent. See docs/design/REDACTION_DESIGN.md.
@@ -1622,10 +1622,9 @@ def get_provider(
     routing.yaml's role->source assignment (contract §14) is consulted BEFORE falling back to
     config.json's flat ``provider`` field, so configured routing.yaml sources take effect.
 
-    When ``compliance_mode == "redact"``, the resolved provider is wrapped in
-    :class:`services.agent.redaction.RedactingProvider` so outbound text is scrubbed and
-    inbound replies rehydrated. ``local_only`` (and legacy ``offline_mode``) refuse every
-    non-loopback provider before the wrap.
+    When ``compliance_mode == "redact"``, a cloud provider is refused, and a local one is
+    wrapped in :class:`services.agent.redaction.RedactingProvider`. ``local_only`` (and legacy
+    ``offline_mode``) refuse every non-loopback provider before the wrap.
     """
     if in_cell():
         # Cells have no provider credential route; a vendor SDK here would read the
@@ -1643,9 +1642,13 @@ def get_provider(
     else:
         assert_offline_safe(provider, cfg)
 
-    # WS3 redact wrap — applied AFTER offline/local-only gates so we never wrap a
-    # provider that should have been refused.
+    # The scrub misses names, unitless numbers and coordinates, so in redact mode it does not
+    # make a cloud model acceptable: only a local one is, and it is wrapped as well.
     if compliance_mode(cfg) == "redact":
+        if not provider_offline_safe(provider):
+            from .role_models import local_only_message
+
+            raise OfflineModeError(local_only_message(cfg))
         from .redaction import wrap_provider
 
         provider = wrap_provider(provider, cfg=cfg)

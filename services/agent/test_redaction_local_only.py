@@ -46,7 +46,8 @@ def _proxied(client) -> bool:
 
 
 @pytest.mark.parametrize("cfg, words", [
-    (REDACT, ("Redact sensitive data", "nothing was sent", "Accounts", "turn the setting off")),
+    (REDACT, ("Sensitive data: local AI model only", "nothing was sent", "Accounts",
+              "turn the setting off")),
     ({"offline_mode": True}, ("Offline mode is on", "nothing was sent", "Accounts")),
 ])
 def test_a_user_without_a_local_model_is_refused_and_told_what_to_do(settings, cfg, words):

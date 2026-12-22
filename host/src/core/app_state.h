@@ -199,10 +199,8 @@ struct Settings {
     // Serialized as "disabled_providers".
     std::set<std::string> disabledProviders;
 
-    // ITAR/IP outbound redaction (WS3 compliance_mode). "off" | "redact" | "local_only".
-    // "redact" wraps cloud traffic: deterministic scrub (+ optional local-LLM residual pass) with
-    // inbound rehydrate, images blocked. "local_only" refuses non-loopback (== offlineMode).
-    // Enforced in the native C++ provider path (core/agent). Serialized top-level "compliance_mode".
+    // "off" | "redact" | "local_only", serialized top-level as "compliance_mode". "redact" sends AI
+    // requests only to a model on this computer; "local_only" is the same as offlineMode.
     char complianceMode[16] = "off";
 
     // ---- Experimental AI features (Settings → Experimental) -> config.json "experimental" ----

@@ -38,7 +38,7 @@ cryptographic attestation of the redaction path.
 | Mode | Behavior |
 |---|---|
 | `off` (default) | No wrap. Existing `offline_mode` still enforced if set. |
-| `redact` | Wrap resolved provider in `RedactingProvider`: scrub outbound, rehydrate inbound, `supports_vision=False`, drop image parts. Cloud providers allowed. |
+| `redact` | AI requests go only to a model on this computer; a cloud provider is refused. A local provider is still wrapped in `RedactingProvider`. Other network features are unaffected. |
 | `local_only` | Refuse every non-loopback provider (reuses offline-mode assert path). No cloud. |
 
 Legacy `offline_mode: true` remains the hard local-only switch and composes with

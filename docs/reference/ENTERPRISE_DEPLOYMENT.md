@@ -97,11 +97,11 @@ Loopback traffic must stay allowed. Chudware's own parts and a local model use i
 - A cloud AI provider receives prompts and project details in readable form. For controlled
   data, treat that as a release to the provider and everyone with access there.
 - **Offline mode** needs a model on the same computer, for example Ollama.
-- **Redaction mode** also allows only a local model. Replacing names and dimensions in text
-  cannot reliably remove technical data, so Chudware does not send redacted prompts to a
-  cloud model and redaction is not a compliance control. Without a local model the Copilot
-  refuses the request and says so. Its runtime is kept off the network, but the rest of
-  Chudware is not: use Offline mode for that.
+- **Sensitive data: local AI model only** also allows only a local model. Replacing names and
+  dimensions in text cannot reliably remove technical data, so Chudware sends no prompts to a
+  cloud model in this mode. Without a local model the Copilot refuses the request and says so.
+  The rest of Chudware keeps its network access, including the web and vendor lookups the
+  Copilot can ask for, so this is not a compliance control: use Offline mode for that.
 - Ask and Plan modes cannot change files or run programs. Agent mode, without the policies
   above, can run any program the user can, without asking.
 - A project's own `.omp` settings and `.env` file are not used by the Copilot. `AGENTS.md` and
