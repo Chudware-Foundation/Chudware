@@ -34,6 +34,8 @@ Gates:
                             reserved device names, no case-only collisions.
   - release_tools_audit   : every outside program the app looks up is installed by setup
                             (services/installer/tools.lock.json) or a listed gap (AGENTS.md "Releases").
+  - sbom_audit            : packaging/native_components.json, which the release's parts lists are
+                            made from, names everything the native build downloads.
   - ui_shared_audit       : frozen UI vocabulary, icons and font assets agree with their manifest.
   - pytest_suite_audit    : every Python test file belongs to a named suite.
   - build_audit           : nothing makes every build miss the compiler cache (date macros,
@@ -86,6 +88,7 @@ GATES = [
     ("tool_panel_sync (Settings → AI → Tools fallback tables)", ["tools/gen_tool_panel_tables.py", "--check"]),
     ("advertised_tool_audit (named tools are reachable)", ["scripts/advertised_tool_audit.py"]),
     ("release_tools_audit (releases install every program the app uses)", ["scripts/release_tools_audit.py"]),
+    ("sbom_audit (parts lists name every native download)", ["packaging/generate_sbom.py", "--check"]),
     ("portable_paths_audit (tracked paths check out on Windows/macOS)", ["scripts/portable_paths_audit.py"]),
     ("ui_shared_audit (shared UI manifest and assets)", ["scripts/verify-ui-shared.py"]),
     ("pytest_suite_audit (Python test ownership)", audit_test_suites),

@@ -210,9 +210,9 @@ edit the page: `gh release view <tag> --json body -q .body > notes.md`, edit, th
 
 | Job | Runner | Assets |
 |---|---|---|
-| `linux` | `hunter-pc` (self-hosted, `chudware-linux`), `fedora:44` container | `Chudware-<v>-linux-x86_64.AppImage`, `Chudware.amd64.deb`, `Chudware.x86_64.rpm` |
+| `linux` | `hunter-pc` (self-hosted, `chudware-linux`), `fedora:44` container | `Chudware-<v>-linux-x86_64.AppImage`, `Chudware.amd64.deb`, `Chudware.x86_64.rpm`, `Chudware-<v>-linux-x86_64.cdx.json` |
 | `linux-distros` | `ubuntu-24.04` | none: installs each Linux package on clean Arch, Ubuntu and Fedora containers and builds a part over MCP and in the app window (`packaging/linux/smoke_distros.sh`); `publish` waits for it |
-| `windows` | the owner's Windows machine (self-hosted, `chudware-windows`, or `WINDOWS_RUNNER_LABEL`), or `windows-2025` once [SignPath signing](SIGNING.md) is on | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
+| `windows` | the owner's Windows machine (self-hosted, `chudware-windows`, or `WINDOWS_RUNNER_LABEL`), or `windows-2025` once [SignPath signing](SIGNING.md) is on | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX), `Chudware-<v>-windows-x86_64.cdx.json` |
 | `windows-installers` | `windows-2025` | none: installs Setup.exe (clicked through, silent, and for a user name with a space) and the MSI on clean machines, checks that setup finished before the installer did, starts and uses the app, and uninstalls it (`packaging/windows/check_installer.ps1`, `installer-check.yml`); `publish` waits for it. Runs only when the installers changed since the last published release (`packaging/windows`, `services/installer`, the sidecar runtime pins, the check itself), or always/never with the repository variable `RELEASE_INSTALLER_CHECKS` (`auto` by default) |
 | `macos` (skipped unless the repository variable `CHUDWARE_RELEASE_MACOS` is `true`; the macOS build is untested) | `macos-15` (Apple silicon) | `Chudware-<v>-macos-arm64.zip` |
 | `publish` | `ubuntu-24.04`; waits for `linux-gate` and `windows-gate` on the commit | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json` (when the macOS job succeeded), `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS` |
@@ -247,6 +247,24 @@ window. Until that check has passed the GUI starts no worker of its own, loads n
 in-process engine, starts no bundled browser and applies no staged update; command-line
 modes still verify before they do anything. A failed check ends the process with exit
 code 78, on Windows after a dialog that says the installation is damaged.
+
+### Parts lists
+
+Each platform job also writes a CycloneDX 1.6 parts list (SBOM) with
+`packaging/generate_sbom.py`, from the finished payload: the Python packages in the bundled
+runtime, the runtime itself, the native libraries with the files that belong to them, and on
+Linux the Fedora source packages of the bundled system libraries. The helper programs setup
+downloads and the Copilot runtime are listed with scope `optional`, because they are not in the
+package. `SHA256SUMS` covers the lists like every other file.
+
+Versions and licences of native code are kept in `packaging/native_components.json`, tied to the
+commit or SHA-256 the build pins. A pin that changes without it fails `scripts/check.py`.
+
+To see the list for an installed copy:
+
+```bash
+python packaging/generate_sbom.py --payload <installation folder> --platform windows-x86_64 --version <v> --out sbom.json
+```
 
 ## Update manifests
 
