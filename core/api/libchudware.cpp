@@ -95,6 +95,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "ecad/symlib.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/library.h"
+#include "cam/auto_op.h"
 #include "cam/library.h"
 #include "cam/session.h"
 #include "cam/extract.h"
@@ -4210,6 +4211,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // (deterministic recipe; the in-app copilot's CAM fast-path calls the same fn).
             if (m == "cam_program")
                 return emit(cam_program_from_part(jstr(params, "doc_id"), params), out_json, 0);
+            // One operation by type: geometry, setup, machine and cutter chosen for it.
+            if (m == "cam_auto_operation") {
+                const std::string part_id = jstr(params, "part_doc_id");
+                return emit(chudware::cam::cam_auto_operation(params, [&](const json& p) {
+                    return cam_extract_from_doc(part_id, p);
+                }), out_json, 0);
+            }
             // Sheet metal: developed blank -> cutting setup + press-brake bend plan.
             if (m == "cam_sheet_metal_flat") return emit(cam_sheet_metal_flat(params), out_json, 0);
             if (m == "cam_sheet_setup")

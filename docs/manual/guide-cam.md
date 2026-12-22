@@ -52,6 +52,10 @@ TYPICAL LOOP
                    clamped to fit (a 2.2 mm hole with a 2 mm tool gets a 0.1 mm helix).
        bore2d      diameter (or geometry.holes [{x,y,dia}] from cam_extract kind="holes"):
                    helical descent, then full circles out to the diameter.
+       vcarve      engrave with a vbit (tip_angle set): extra={"vcarve": 1} carves the closed
+                   geometry.regions along their medial axis, deeper where they are wider;
+                   areas wider than the bit reaches stay at that depth (pocket2d their floors).
+     3D finishing ops touch the mesh exactly (no gouge); stock_to_leave offsets the cutter.
   6. cam_generate()    build the toolpaths (per setup / op).
   7. cam_simulate()    material-removal sim: removed/remaining volume, gouge + rapid-collision
                        checks, estimated cycle time.
@@ -141,6 +145,10 @@ MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
   plus the user's own library. A user entry with a starter id overrides it.
     cam_library_search(query="ball", diameter=6)      words + kind/type/diameter/material filters
     cam_library_search(kind="template", material="steel_mild")
+                                                       material= keeps entries with their own
+                                                       cutting data; most starter tools have none
+                                                       (feeds come from the cutting database), so
+                                                       search tools without it
     cam_library_get("insert_cnmg_120408")             full record (insert ISO fields, nose radius)
     cam_library_apply("endmill_flat_6")                copy into the job (holder + cutting data);
                                                        identical job tools are reused
@@ -152,6 +160,48 @@ MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
     cam_library_apply("er32_collet_chuck", kind="holder", number=5)
     cam_library_save({"name": "Shop 6mm 4FL", "tool": {"type": "endmill_flat", "diameter": 6,
                       "flutes": 4}, "cutting_data": {"aluminum": {"vc": 280, "fz": 0.05}}})
+  MACHINE PROFILES (kind="machine"): starter machines with real travel, rates and posts —
+  Shapeoko 3 Standard/XL/XXL (belt, Z-Plus, HDZ), Shapeoko Pro/4/5, Nomad 3, X-Carve, X-Carve
+  Pro, Onefinity, LongMill, Avid PRO4848, Genmitsu, Tormach PCNC, Haas VF-2 + HRT210 (4th A),
+  Haas UMC-500/750/1000 (table-table B/C, G234), a head-head gantry, Langmuir CrossFire. Every
+  one says verified=false: starting values, measure before trusting travel or rapids.
+    cam_library_search(kind="machine", query="shapeoko")
+    cam_library_get("shapeoko3_xl_hdz", kind="machine", head="plasma_torch")
+                                                       fitted machine, post_dialect, fit warnings
+    cam_add_setup(machine_profile="shapeoko3_xl_hdz", machine_head="vfd_80mm")
+                                                       setup machine + set_post (+ overrides)
+    cam_library_apply("haas_umc750", kind="machine")   same for an existing job setup
+  STOCKS (kind="stock"): reusable blanks, bars and allowances.
+    cam_library_save({"kind": "stock", "name": "6061 plate 120x80x25", "stock": {"type": "box",
+                      "min": [-60, -40, -25], "max": [60, 40, 0], "material": "aluminum"}})
+    cam_library_save({"kind": "stock", "name": "Router allowance", "stock": {"type": "box_offset",
+                      "off_xy": 5, "off_ztop": 0.5, "material": "wood_soft"}})
+    cam_library_apply("router_allowance", kind="stock", setup_id="s1")
+                                                       an allowance is sized around the setup's
+                                                       part (its current part + allowance stock)
+  Types: box, box_offset (allowance around the part), cylinder (bar: base, radius, height),
+  cylinder_offset. from_solid is per job and is not saved. Job tools and stocks are checked on
+  every add/update: diameter > 0, corner radius 0..d/2, tip angle 0..<180, no negative lengths,
+  flute/shoulder no longer than the tool (invalid_tool); a box needs max > min on every axis, a
+  cylinder radius and height > 0, allowances >= 0 (invalid_stock).
+  Toolheads: heads=[{id, label, type: spindle|router|laser|plasma|waterjet, ...fields it changes
+  (min_rpm, max_rpm, speed_dial, post, kerf, coolant, post_overrides)}], default_head. A laser/
+  plasma head turns the machine into that kind with its cut-head post (grbl_laser, grbl_plasma,
+  firecontrol, ...). A router head with speed_dial=[[dial, rpm], ...] makes the post round the
+  rpm to a dial setting and stop with "set the router speed dial to N" before the spindle starts.
+  Your own machine: cam_library_save({"kind": "machine", "name": "My Shapeoko",
+      "based_on": "shapeoko3_xl_hdz", "max_rpm": 24000, "heads": [{"id": "my_plasma",
+      "type": "plasma", "post": "grbl_plasma", "kerf": 1.5}],
+      "post_overrides": {"ihs": "G38.2 Z-60 F600\nG92 Z0"}})
+    based_on copies every field you leave out; the save stores the whole machine. post_overrides
+    sets any post setting (cam_post_dialects() lists them: max_line, dwell_seconds, first_line,
+    program_trailer, ihs, thc_on/thc_off, tool_change, coolant_mist, ...); unknown keys are
+    refused. The save is refused when the post cannot drive the machine (lathe/mill, cut head
+    vs spindle, laser post on a plasma) and warns when a 4/5-axis machine has no rotary output.
+  Router controllers: grbl (stock Grbl 1.1: no M6/G43/canned cycles/cutter comp, no M7, 80-char
+  lines), carbide_motion, grblhal, fluidnc, masso (G4 in ms), uccnc, centroid, linuxcnc.
+  Plasma: grbl_plasma (M3/M5 torch), firecontrol (FireControl: (v1.6-af) header, G38.2 IHS,
+  H1/H0 THC, (PS<feed>) trailer), qtplasmac, mach3_plasma.
   cutting_data keys: a cam_materials() id, its group (nonferrous, steel, stainless, cast_iron,
   titanium, plastic, wood, composite, hardened) or "default"; fields vc (m/min) | sfm, fz, fpr
   (mm/rev, drills/turning), stepover, stepdown, feed (mm/min, 2D heads). They win over the
@@ -169,6 +219,9 @@ SHEET METAL (laser / plasma / waterjet blank + press brake)
      inner radius, allowance, deduction, k-factor), and adds a cutting setup: sheet stock
      = blank bbox + margin, holes cut inside-compensated, then the outline outside-
      compensated, then an optional low-power bend-line etch. Then cam_generate -> cam_post.
+     A job it creates posts with the process's cut-head dialect (grbl_laser, mach3_plasma,
+     waterjet); cam_post(dialect=...) picks another controller. A milling dialect on a cut
+     head posts with a post_dialect_not_cut_head warning.
      The contours also feed any cut2d op or a nesting call.
   cam_bend_plan(die={"v_opening": 16}, press={"max_force_kn": 1000})
      Press-brake sequence: short flanges first, fewer flips, each step checked for flange
@@ -209,8 +262,9 @@ TURNING (machine="lathe"; post with linuxcnc_lathe | fanuc_lathe | haas_lathe)
                on LinuxCNC, G32 + M4 reversal on Fanuc/Haas).
 PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
 plasma, waterjet.
-POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach,
-  grbl_laser, qtplasmac, mach3_plasma, waterjet; lathes: linuxcnc_lathe, fanuc_lathe,
+POSTS: grbl, carbide_motion, grblhal, fluidnc, masso, uccnc, linuxcnc, fanuc, haas, mach3,
+  marlin (laser), siemens (840D), centroid/tormach, grbl_laser, grbl_plasma, firecontrol,
+  qtplasmac, mach3_plasma, waterjet; lathes: linuxcnc_lathe, fanuc_lathe,
   haas_lathe — fully data-driven (cam_post_dialects() lists them); per-controller canned
   cycles, arc IJK/R, work offsets, tool changes, coolant, laser power gating, torch/jet gating.
 REFERENCE: cam_post_dialects(), cam_materials() (cutting-data DB), cam_tool_types(), cam_op_types(),

@@ -26,6 +26,7 @@
 #include "imgui_internal.h"  // ImRect (ui::adaptivePanel rect argument)
 
 #include "feature_tree.h"
+#include "cam/cam_panel.h"
 #include "feature_tree_nested.h"  // recursive cached component document data
 #include "doc_tabs.h"
 #include "file_dialog.h"   // C41: native Win32 Save/Open dialogs
@@ -4506,8 +4507,13 @@ static void drawFeatureManagerTopStrip(AppState& st) {
         st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size() &&
         st.docTabs[st.activeTab].docId == st.docMirror.docId() &&
         !st.docTabs[st.activeTab].historyCleared;
-    if (toolBtn("fm_undo", "undo", "Undo", canHistory) && canHistory) st.docUndoAsync();
-    if (toolBtn("fm_redo", "redo", "Redo", canHistory) && canHistory) st.docRedoAsync();
+    const bool camJob = camOwnsUndo(st);
+    if (toolBtn("fm_undo", "undo", "Undo", canHistory) && canHistory) {
+        if (camJob) camUndoRedo(st, false); else st.docUndoAsync();
+    }
+    if (toolBtn("fm_redo", "redo", "Redo", canHistory) && canHistory) {
+        if (camJob) camUndoRedo(st, true); else st.docRedoAsync();
+    }
     ImGui::PopID();
     // Restore the layout cursor after absolute-positioned buttons (they leave it mid-row).
     ImGui::SetCursorScreenPos(ImVec2(toolRowMin.x, toolRowMin.y + bw));

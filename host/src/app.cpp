@@ -7998,12 +7998,16 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           !hydraulicsOwnsUndo &&
           !(st.propertyManager && st.propertyManager->active()) &&
           activeCad && (io.KeyCtrl || io.KeySuper)) {
-        if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        // An open CAM job owns undo in its workspace, not the part it machines.
+        const bool camJob = ui::camOwnsUndo(st);
+        const bool z = ImGui::IsKeyPressed(ImGuiKey_Z, false);
+        const bool redo = (z && io.KeyShift) || ImGui::IsKeyPressed(ImGuiKey_Y, false);
+        if (camJob && (z || redo)) {
+          ui::camUndoRedo(st, redo);
+        } else if (redo) {
           st.docRedoAsync();
-        } else if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        } else if (z) {
           st.docUndoAsync();
-        } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
-          st.docRedoAsync();
         }
       }
       // While the in-app browser overlay owns the screen it is the "text

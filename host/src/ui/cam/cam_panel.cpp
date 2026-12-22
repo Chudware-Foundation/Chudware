@@ -2,6 +2,7 @@
 #include "imgui.h"
 
 #include "cam_panel.h"
+#include "cam_internal.h"
 #include "cam_mirror.h"
 
 #include <algorithm>
@@ -10,23 +11,17 @@
 #include <limits>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <functional>
-#include <map>
 #include <string>
 #include <vector>
 #include <utility>
-
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
-#endif
 
 #include "../../app_commands.h"
 #include "../../core/app_state.h"
 #include "../../ui_theme.h"
 #include "../../mesh.h"
 #include "../feature_tree.h"
+#include "../file_dialog.h"
 #include "../metrics.h"
 
 namespace ui {
@@ -38,7 +33,6 @@ struct CamUI {
     std::string docId;
     std::string sourceDocId;           // pinned Part doc used by every later extraction
     std::string sourceModel;
-    nlohmann::json lastExtract;
     bool backplot = true;
     bool showStock = false;
     int selSetup = 0;
@@ -50,6 +44,7 @@ struct CamUI {
     bool dialectsInflight = false;
     double dialectsNextTry = 0.0;
     int postIdx = -1;
+    std::string postSetup;             // setup id the G-code covers, "" = the whole job
     bool flavorPopup = false;
     bool postPending = false;          // partial NC stays inaccessible until explicit approval
     bool postDialogOpen = false;
@@ -59,18 +54,19 @@ struct CamUI {
     int pendingGen = 0;
     int pendingRevision = -1;
     std::string pendingDocId;
-    bool pendingDownloadOnWeb = false;
     nlohmann::json exportedWarnings;
     bool exportedIncomplete = false;
 
     int rpcInflight = 0;
     int rpcGen = 0;                    // drops callbacks after a job switch
     int generatedRev = -1;
-    int genWarnings = 0;
+    nlohmann::json genWarnings = nlohmann::json::array();   // [{op, warning | error}] of the last generate
+    std::string shownSel;              // selected row the tree last scrolled to
     int pipeStage = 0;                 // 1/2/3 full pipeline; 4 sim-after-generate; 5 post-after
 
     std::string gcode;
-    std::string gcodePath;
+    std::string jobPath;               // .cam+ file, "" = never saved
+    int savedRevision = -1;            // job revision that file holds
     nlohmann::json sim;
     nlohmann::json audit;
     bool auditInflight = false;
@@ -91,14 +87,6 @@ struct CamUI {
     bool optRapid = true;
     bool optHolder = false;
     float optRes = 0.5f;
-
-    char opName[64] = "";
-    float fStepover = 0.0f, fStepdown = 0.0f, fStockLeave = 0.0f;
-    float fFeed = 0.0f, fRpm = 0.0f;
-    float hTop = 0.0f, hBottom = 0.0f, hClear = 0.0f, hRetract = 0.0f;
-    std::string loadedSetupId;
-    std::string loadedOpId;
-    int loadedOpRevision = -1;
 
     // Machine inspector (Job Setup / setup rows): library machine, toolhead, editable copy.
     struct MachineChoice {
@@ -151,7 +139,7 @@ struct CamUI {
     bool savedStocksInflight = false;
     bool savedStocksLoaded = false;
     int savedStockIdx = -1;
-    bool scrollToEditor = false;       // shot-only: bring the opened editor into view
+    float treeH = 0, footerH = 0;      // last frame's tree and footer heights, for the split
 };
 CamUI g;
 
@@ -164,12 +152,6 @@ void doPost(AppState& st);
 void selectToolNumber(int number);
 int nextToolNumber();
 
-void resetOpBuffers() {
-    g.loadedSetupId.clear();
-    g.loadedOpId.clear();
-    g.loadedOpRevision = -1;
-}
-
 void clearPendingPost() {
     g.postPending = false;
     g.postDialogOpen = false;
@@ -181,7 +163,6 @@ void clearPendingPost() {
 
 void clearSimulationAndOutput() {
     g.gcode.clear();
-    g.gcodePath.clear();
     clearPendingPost();
     g.exportedWarnings = nlohmann::json();
     g.exportedIncomplete = false;
@@ -199,7 +180,7 @@ void clearSimulationAndOutput() {
 
 void clearDownstreamArtifacts() {
     g.generatedRev = -1;
-    g.genWarnings = 0;
+    g.genWarnings = nlohmann::json::array();
     g.mirror.clearToolpaths();
     clearSimulationAndOutput();
 }
@@ -279,14 +260,15 @@ void loadTree(const nlohmann::json& r) {
     g.mirror.loadTree(r);
     const int setupCount = static_cast<int>(g.mirror.setups().size());
     g.selSetup = setupCount ? std::clamp(g.selSetup, 0, setupCount - 1) : 0;
+    if (std::none_of(g.mirror.setups().begin(), g.mirror.setups().end(),
+                     [](const CamSetupRow& s) { return s.id == g.postSetup; })) g.postSetup.clear();
     syncPostIndex();
-    resetOpBuffers();
 }
 
-bool ensureJob(AppState& st) {
+bool ensureJob(AppState& st, const char* post = "grbl") {
     if (!g.docId.empty()) return true;
     nlohmann::json r;
-    if (!camCall(st, "cam_new", {{"name", "CAM Job"}, {"post", "grbl"}}, r)) return false;
+    if (!camCall(st, "cam_new", {{"name", "CAM Job"}, {"post", post}}, r)) return false;
     g.docId = r.value("doc_id", std::string());
     loadTree(r);
     return !g.docId.empty();
@@ -348,6 +330,24 @@ void extractFromDoc(AppState& st, const std::string& kind, double zRel, ExtractD
     });
 }
 
+// Drop the open job and everything derived from it.
+void resetJob() {
+    ++g.rpcGen;
+    g.docId.clear();
+    g.sourceDocId.clear();
+    g.sourceModel.clear();
+    g.mirror.clear();
+    clearDownstreamArtifacts();
+    g.selSetup = 0;
+    g.selOp = -1;
+    g.selTool = -1;
+    g.selKind = 0;
+    g.pipeStage = 0;
+    g.postSetup.clear();
+    g.jobPath.clear();
+    g.savedRevision = -1;
+}
+
 const char* setupId() {
     if (g.selSetup >= 0 && g.selSetup < (int)g.mirror.setups().size())
         return g.mirror.setups()[g.selSetup].id.c_str();
@@ -359,23 +359,6 @@ std::string currentDialect() {
     if (!g.mirror.post().empty()) return g.mirror.post();
     return "grbl";
 }
-
-// Write g.gcode to a desktop temp .nc (no-op on web — use downloadGcode instead).
-void writeGcodeFile(const std::string& dialect) {
-#ifndef __EMSCRIPTEN__
-    std::filesystem::path p =
-        std::filesystem::temp_directory_path() / ("chudware_cam." + dialect + ".nc");
-    std::ofstream f(p);
-    if (f) {
-        f << g.gcode;
-        g.gcodePath = p.string();
-    }
-#else
-    (void)dialect;
-    g.gcodePath.clear();
-#endif
-}
-void downloadGcode();
 
 // Core keeps CAM warnings as strings ("operation <id>: <error>"); accept structured
 // warnings too so the operation and failure remain visible if an RPC provides them.
@@ -408,10 +391,9 @@ void drawCamWarning(const nlohmann::json& warning) {
 }
 
 void adoptPostResult(const nlohmann::json& result, const std::string& dialect,
-                     bool pipeline, bool downloadOnWeb, int gen, const std::string& docId) {
+                     bool pipeline, int gen, const std::string& docId) {
     g.pipeStage = 0;
     g.gcode.clear();
-    g.gcodePath.clear();
     g.audit = nlohmann::json();
     g.exportedWarnings = nlohmann::json();
     g.exportedIncomplete = false;
@@ -438,7 +420,6 @@ void adoptPostResult(const nlohmann::json& result, const std::string& dialect,
         g.pendingGen = gen;
         g.pendingRevision = g.mirror.revision();
         g.pendingDocId = docId;
-        g.pendingDownloadOnWeb = downloadOnWeb;
         g.status = "INCOMPLETE post — review dropped operations before export";
         return;
     }
@@ -447,204 +428,55 @@ void adoptPostResult(const nlohmann::json& result, const std::string& dialect,
         return;
     }
     g.gcode = code;
-    writeGcodeFile(dialect);
     g.status = pipeline ? "pipeline done: generated + simulated + posted " + dialect
                         : "posted " + dialect + " (" +
                           std::to_string(result.value("line_count", 0)) + " lines)";
-#ifdef __EMSCRIPTEN__
-    if (downloadOnWeb) downloadGcode();
-#endif
 }
 
-
-// Browser Blob download of in-memory gcode (web) / ensure temp file exists (desktop).
-void downloadGcode() {
+// Save the posted G-code where the user picks (a browser download on the web).
+void saveGcode() {
     if (g.postPending) {
-        g.status = "Review incomplete post before downloading";
+        g.status = "Review the incomplete post before saving it";
         return;
     }
     if (g.gcode.empty()) {
         g.status = "no G-code — Post first";
         return;
     }
-    const std::string dialect = currentDialect();
-    const std::string fname = "chudware_cam." + dialect + ".nc";
-#ifdef __EMSCRIPTEN__
-    EM_ASM({
-        var text = UTF8ToString($0);
-        var name = UTF8ToString($1);
-        var blob = new Blob([text], {type: 'text/plain'});
-        var url = URL.createObjectURL(blob);
-        var a = document.createElement('a');
-        a.href = url;
-        a.download = name;
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(function() {
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-        }, 0);
-    }, g.gcode.c_str(), fname.c_str());
-    g.status = "downloaded " + fname + (g.exportedIncomplete ? " (INCOMPLETE)" : "");
-#else
-    if (g.gcodePath.empty()) writeGcodeFile(dialect);
-    g.status = (g.gcodePath.empty() ? ("G-code ready (" + fname + ")")
-                                    : ("saved " + g.gcodePath)) +
+    std::string name = g.mirror.name().empty() ? "CAM Job" : g.mirror.name();
+    for (const auto& s : g.mirror.setups()) if (s.id == g.postSetup) name += " " + s.name;
+    std::string path;
+    if (!camui::saveTextAs("G-code (*.nc)\0*.nc\0G-code (*.gcode)\0*.gcode\0Tap file (*.tap)\0*.tap\0"
+                           "All files (*.*)\0*.*\0", "nc", name, g.gcode, &path)) return;
+    g.status = "saved " + (path.empty() ? name + ".nc" : path) +
                (g.exportedIncomplete ? " (INCOMPLETE)" : "");
-#endif
 }
 
-// Where each kind of operation starts and stops, in part Z. Facing removes the stock left above the
-// part; chamfers and engraving stay near its top; the rest cut through it unless told otherwise.
-nlohmann::json opHeights(const std::string& type, const nlohmann::json& bbox) {
-    const double zmin = bbox["min"][2].get<double>(), zmax = bbox["max"][2].get<double>();
-    double top = zmax, bottom = zmin;
-    if (type == "face") { top = zmax + 1.0; bottom = zmax; }
-    else if (type == "chamfer2d") bottom = zmax - 1.0;
-    else if (type == "engrave") bottom = zmax - 0.5;
-    return {{"top", top}, {"bottom", bottom}, {"clearance", zmax + 15.0}, {"retract", zmax + 5.0}};
+// Add an operation of `type`; the engine reads its geometry from the source part and picks a
+// setup and cutter that fit (contracts/cam.md §17). `extra` merges into the request.
+void addOperation(AppState& st, const std::string& type, const nlohmann::json& extra) {
+    std::string part, title;
+    if (!activePartDoc(st, part, title) || !ensureJob(st)) return;
+    g.sourceModel = title;
+    nlohmann::json p{{"doc_id", g.docId}, {"part_doc_id", part}, {"type", type}, {"setup_id", setupId()},
+                     {"tool_number", g.activeTool}, {"part", {{"doc_id", part}, {"name", title}}}};
+    p.update(extra);
+    camui::callAsync(st, "cam_auto_operation", std::move(p), "adding " + type + "...",
+                     [type](const nlohmann::json& r) {
+        loadTree(r);
+        const auto ids = r.value("op_ids", nlohmann::json::array());
+        if (!ids.empty()) camui::selectOp(ids.back());
+        g.status = "added " + type;
+        if (ids.size() > 1) g.status += " (" + std::to_string(ids.size()) + " operations)";
+        for (const auto& n : r.value("notes", nlohmann::json::array()))
+            if (n.is_string()) g.status += "; " + n.get<std::string>();
+    });
 }
 
-constexpr double kMaxDrillDia = 13.0;  // mm; a wider hole is bored with an end mill
-
-// The library tool that fits: a drill of exactly `dia`, or (drill=false) a mill narrower than the
-// `dia` hole. Adds one to `batch` when the library has none. `nextNumber` numbers added tools.
-int holeTool(bool drill, double dia, int preferred, int& nextNumber, nlohmann::json& batch,
-             std::map<double, int>& added) {
-    int fallback = 0;
-    for (const auto& t : g.mirror.tools()) {
-        const bool fits = drill ? t.type == "drill" && std::fabs(t.diameter - dia) < 0.05
-                                : t.type.rfind("endmill", 0) == 0 && t.diameter < dia * 0.8;
-        if (fits && t.number == preferred) return t.number;
-        if (fits && fallback == 0) fallback = t.number;
-    }
-    if (fallback) return fallback;
-    const double want = drill ? dia : 6.0;
-    int& n = added[drill ? want : -want];
-    if (n) return n;
-    n = nextNumber++;
-    char name[48];
-    std::snprintf(name, sizeof name, drill ? "%gmm drill" : "%gmm flat endmill", want);
-    batch.push_back({{"op", "add_tool"},
-                     {"tool", {{"number", n}, {"type", drill ? "drill" : "endmill_flat"},
-                               {"diameter", want}, {"flutes", drill ? 2 : 3}, {"name", name}}}});
-    return n;
-}
-
-// Add an operation of `type`, pulling geometry via server-side extract (async).
-void addOperation(AppState& st, const std::string& type, int toolNumber) {
-    if (!ensureJob(st)) return;
-    if (g.mirror.setups().empty()) { g.status = "add a setup first"; return; }
-    if (camBusy()) { g.status = "CAM busy"; return; }
-    const std::string sid = setupId();
-
-    const bool is3d = type.rfind("parallel", 0) == 0 || type.rfind("contour3", 0) == 0 ||
-                      type.rfind("scallop", 0) == 0 || type.rfind("pencil", 0) == 0 ||
-                      type.rfind("pocket3", 0) == 0 || type.rfind("adaptive_clear", 0) == 0 ||
-                      type.rfind("radial", 0) == 0 || type.rfind("spiral", 0) == 0;
-    const bool isTurn = type.rfind("turn", 0) == 0;
-    const bool isDrill = (type == "drill" || type == "thread_mill");
-    const bool isCut = (type == "cut2d");
-    const bool isFace = (type == "face");
-    const bool isPocket = (type == "pocket2d" || type == "adaptive2d");
-
-    // Geometry kind for this op. Face uses stock top automatically (no extract for geom).
-    std::string kind = "section";
-    double zRel = 0.5;  // the part's outline half way up
-    if (type == "chamfer2d" || type == "engrave") zRel = 0.999;  // edges at the top face
-    if (is3d) kind = "mesh";
-    else if (isTurn) kind = "profile";
-    else if (isDrill) kind = "holes";
-    else if (isPocket) kind = "pockets";
-    else if (isFace) kind = "stock";  // only need bbox for cut depth
-
-    AppState* stp = &st;
-    auto finish = [stp, type, toolNumber, sid, is3d, isTurn, isDrill, isCut, isFace, isPocket](
-                      const nlohmann::json& ex) {
-        if (!ex.empty()) g.lastExtract = ex;
-        if (!ex.contains("bbox")) return;  // extractFromDoc already said why
-
-        nlohmann::json geom = nlohmann::json::object();
-        const nlohmann::json heights = opHeights(type, ex["bbox"]);
-        // Each entry becomes one operation: pockets and holes stop at their own depths.
-        struct Part { nlohmann::json geom; double bottom; double holeDia = 0.0; };
-        std::vector<Part> parts;
-        int skippedHoles = 0;
-
-        if (is3d) {
-            if (ex.contains("mesh")) geom["mesh"] = ex["mesh"];
-        } else if (isTurn) {
-            if (ex.contains("profile")) geom["profile"] = ex["profile"];
-        } else if (isDrill) {
-            const auto mm3 = [](double v) { return std::round(v * 1e3) / 1e3; };
-            std::map<std::pair<double, double>, nlohmann::json> groups;  // (diameter, bottom) -> points
-            for (const auto& h : ex.value("holes", nlohmann::json::array())) {
-                if (!h.value("top_accessible", false)) { ++skippedHoles; continue; }
-                groups[{mm3(h["dia"].get<double>()),
-                        mm3(h["z"].get<double>() - h["depth"].get<double>())}]
-                    .push_back({h["x"], h["y"], h["z"]});
-            }
-            if (groups.empty()) { g.status = "no round holes accessible from +Z in this setup"; return; }
-            for (auto& [key, points] : groups)
-                parts.push_back({{{"points", points}}, key.second, key.first});
-        } else if (isPocket) {
-            for (const auto& p : ex.value("pockets", nlohmann::json::array()))
-                parts.push_back({{{"regions", nlohmann::json::array({p})}}, p["z"].get<double>()});
-            if (parts.empty()) { g.status = "no enclosed pocket with a flat floor in this part"; return; }
-        } else if (!isFace) {
-            if (ex.contains("regions")) {
-                if (isCut) {
-                    nlohmann::json contours = nlohmann::json::array();
-                    for (auto& reg : ex["regions"])
-                        if (reg.contains("outer")) contours.push_back(reg["outer"]);
-                    geom["contours"] = contours;
-                } else {
-                    geom["regions"] = ex["regions"];
-                    // The outline only: a wall inside it can stop at a pocket floor.
-                    if (type == "contour2d")
-                        for (auto& reg : geom["regions"]) reg["holes"] = nlohmann::json::array();
-                }
-            }
-        }
-        if (parts.empty()) parts.push_back({geom, heights["bottom"].get<double>()});
-
-        nlohmann::json batch = nlohmann::json::array();
-        int nextTool = 1;
-        for (const auto& t : g.mirror.tools()) nextTool = std::max(nextTool, t.number + 1);
-        std::map<double, int> addedTools;
-        for (auto& part : parts) {
-            nlohmann::json op = {{"type", type}, {"tool_number", toolNumber}, {"heights", heights}};
-            op["heights"]["bottom"] = part.bottom;
-            if (!part.geom.empty()) op["geometry"] = part.geom;
-            if (type == "drill") {
-                const bool drill = part.holeDia <= kMaxDrillDia;
-                op["tool_number"] = holeTool(drill, part.holeDia, toolNumber, nextTool, batch, addedTools);
-                if (drill) op["cycle"] = "peck";
-                else { op["type"] = "bore2d"; op["geometry"]["diameter"] = part.holeDia; }
-            }
-            batch.push_back({{"op", "add_operation"}, {"setup_id", sid}, {"operation", op}});
-        }
-        nlohmann::json r = applyOps(*stp, batch);
-        if (r.contains("revision")) {
-            g.status = "added " + type;
-            if (skippedHoles)
-                g.status += ", skipped " + std::to_string(skippedHoles) + " hole(s) inaccessible from +Z";
-            if (!g.mirror.setups().empty()) {
-                // selSetup may have shifted; clamp then select last op on that setup.
-                if (g.selSetup < 0 || g.selSetup >= (int)g.mirror.setups().size())
-                    g.selSetup = (int)g.mirror.setups().size() - 1;
-                g.selOp = (int)g.mirror.setups()[g.selSetup].ops.size() - 1;
-                resetOpBuffers();
-            }
-        }
-    };
-
-    // Reuse a prior full extract when the op only needs stock bbox (face) and we already have it.
-    if (isFace && g.lastExtract.contains("bbox")) {
-        finish(g.lastExtract);
-        return;
-    }
-    extractFromDoc(st, kind, zRel, finish);
+void adoptGenerated(const nlohmann::json& result) {
+    g.mirror.loadToolpaths(result);
+    g.generatedRev = g.mirror.revision();
+    g.genWarnings = result.value("warnings", nlohmann::json::array());
 }
 
 void doGenerate(AppState& st) {
@@ -666,15 +498,12 @@ void doGenerate(AppState& st) {
             return;
         }
         clearSimulationAndOutput();
-        g.mirror.loadToolpaths(r.result);
+        adoptGenerated(r.result);
         const int n = (r.result.contains("toolpaths") && r.result["toolpaths"].is_array())
                           ? (int)r.result["toolpaths"].size() : 0;
-        g.generatedRev = g.mirror.revision();
-        g.genWarnings = (r.result.contains("warnings") && r.result["warnings"].is_array())
-                            ? (int)r.result["warnings"].size() : 0;
         g.status = "generated " + std::to_string(n) + " toolpath(s)";
-        if (g.genWarnings > 0)
-            g.status += " (" + std::to_string(g.genWarnings) + " warning)";
+        if (!g.genWarnings.empty())
+            g.status += " (" + std::to_string(g.genWarnings.size()) + " warning)";
         if (g.pipeStage == 1) {
             g.pipeStage = 2;
             doSimulate(*stp);
@@ -767,14 +596,15 @@ void doPost(AppState& st) {
     const std::string dialect = currentDialect();
     // A prior posted artifact cannot be downloaded while a new result is awaiting review.
     g.gcode.clear();
-    g.gcodePath.clear();
     g.exportedWarnings = nlohmann::json();
     g.exportedIncomplete = false;
     camBeginRpc();
     g.status = "posting " + dialect + "...";
     const int gen = g.rpcGen;
     const std::string docId = g.docId;
-    st.rpc.call("cam_post", {{"doc_id", docId}, {"dialect", dialect}},
+    nlohmann::json params{{"doc_id", docId}, {"dialect", dialect}};
+    if (!g.postSetup.empty()) params["setup_id"] = g.postSetup;
+    st.rpc.call("cam_post", std::move(params),
                 [gen, docId, dialect](const core::RpcResult& r) {
         camEndRpc();
         if (gen != g.rpcGen || g.docId != docId) return;
@@ -784,53 +614,7 @@ void doPost(AppState& st) {
                        (r.err.empty() ? std::string("failed") : r.err);
             return;
         }
-        adoptPostResult(r.result, dialect, g.pipeStage == 3, true, gen, docId);
-    });
-}
-
-// Wave 4b: feeds autofill — CuttingDB lookup via the core cam_feeds RPC, filling the op
-// parameter form buffers. On error the buffers stay untouched and the status shows why.
-void doFeedsAutofill(AppState& st) {
-    if (g.docId.empty()) { g.status = "no job"; return; }
-    if (g.selSetup < 0 || g.selSetup >= (int)g.mirror.setups().size() ||
-        g.selOp < 0 || g.selOp >= (int)g.mirror.setups()[g.selSetup].ops.size()) {
-        g.status = "select an operation first";
-        return;
-    }
-    if (camBusy()) { g.status = "CAM busy"; return; }
-    const auto& setup = g.mirror.setups()[g.selSetup];
-    const auto& op = setup.ops[g.selOp];
-    const std::string setupIdentity = setup.id;
-    const std::string opIdentity = op.id;
-    const std::string material = setup.stock.value("material", std::string("aluminum"));
-    camBeginRpc();
-    const int gen = g.rpcGen;
-    const std::string docId = g.docId;
-    st.rpc.call("cam_feeds",
-                {{"doc_id", docId}, {"setup_id", setupIdentity},
-                 {"tool_number", op.tool_number}, {"material", material}},
-                [gen, docId, setupIdentity, opIdentity, material](const core::RpcResult& r) {
-        camEndRpc();
-        if (gen != g.rpcGen || g.docId != docId) return;
-        if (!r.ok) {
-            g.status = std::string("cam_feeds: ") +
-                       (r.err.empty() ? std::string("failed") : r.err);
-            return;
-        }
-        if (g.selSetup < 0 || g.selSetup >= (int)g.mirror.setups().size()) return;
-        const auto& selectedSetup = g.mirror.setups()[g.selSetup];
-        if (selectedSetup.id != setupIdentity || g.selOp < 0 ||
-            g.selOp >= (int)selectedSetup.ops.size() ||
-            selectedSetup.ops[g.selOp].id != opIdentity) return;
-        auto num = [&](const char* key, float& dst) {
-            if (r.result.contains(key) && r.result[key].is_number())
-                dst = r.result[key].get<float>();
-        };
-        num("rpm", g.fRpm);
-        num("feed", g.fFeed);
-        num("stepover", g.fStepover);
-        num("stepdown", g.fStepdown);
-        g.status = "feeds filled from tables (" + material + ")";
+        adoptPostResult(r.result, dialect, g.pipeStage == 3, gen, docId);
     });
 }
 
@@ -843,7 +627,9 @@ void doAudit(AppState& st) {
     const std::string docId = g.docId;
     const std::string dialect = currentDialect();
     g.status = "auditing...";
-    st.rpc.call("cam_audit", {{"doc_id", docId}, {"dialect", dialect}},
+    nlohmann::json params{{"doc_id", docId}, {"dialect", dialect}};
+    if (!g.postSetup.empty()) params["setup_id"] = g.postSetup;
+    st.rpc.call("cam_audit", std::move(params),
                 [gen, docId](const core::RpcResult& r) {
         g.auditInflight = false;
         if (gen != g.rpcGen || g.docId != docId) return;
@@ -900,7 +686,6 @@ void camPopulateCommandContext(const AppState& st, CommandContext& context) {
     context.camHasJob = !g.docId.empty();
     context.camHasSetup = context.camHasJob && !g.mirror.setups().empty();
     context.camBusy = camBusy();
-    context.camHasCachedExtract = !g.lastExtract.empty();
     if (!g.sourceDocId.empty()) {
         context.camHasSource = std::any_of(st.docTabs.begin(), st.docTabs.end(), [](const auto& tab) {
             return tab.kind == AppState::DocTab::TabKind::Part && tab.docId == g.sourceDocId;
@@ -921,6 +706,7 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
         }
     }
     refreshDialects(st);
+    if (camui::handleDialogCommand(st, cmd)) return;
     if (cmd == "cam_show3d") {          // ribbon Output toggle: viewport backplot overlay
         g.backplot = !g.backplot;
         g.status = g.backplot ? "toolpaths shown in 3D" : "toolpaths hidden";
@@ -944,7 +730,6 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
                     g.status = "stock extraction failed";
                 return;
             }
-            g.lastExtract = s;
             nlohmann::json box = s["stock"]["box"];
             box["type"] = "box_offset"; box["off_ztop"] = 1.0; box["material"] = "aluminum";
             if (box.contains("max") && box["max"].is_array() && box["max"].size() == 3)
@@ -956,19 +741,7 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
         return;
     }
     if (cmd == "cam_new_job") {
-        ++g.rpcGen;
-        g.docId.clear();
-        g.sourceDocId.clear();
-        g.sourceModel.clear();
-        g.lastExtract = nlohmann::json();
-        g.mirror.clear();
-        clearDownstreamArtifacts();
-        g.selTool = -1;
-        g.pipeStage = 0;
-        g.selSetup = 0;
-        g.selOp = -1;
-        g.selKind = 0;
-        resetOpBuffers();
+        resetJob();
         if (ensureJob(st)) g.status = "new CAM job";
         return;
     }
@@ -978,7 +751,6 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
         AppState* stp = &st;
         extractFromDoc(st, "all", 0.0, [stp](const nlohmann::json& ex) {
             if (ex.empty()) return;
-            g.lastExtract = ex;
             // seed a setup from the extracted stock if none exists
             if (g.mirror.setups().empty() && ex.contains("stock")) {
                 nlohmann::json box = ex["stock"]["box"];
@@ -1025,31 +797,29 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
     if (cmd == "cam_simulate") { doSimulate(st); return; }
     if (cmd == "cam_post")     { doPost(st); return; }
     // operation commands: cam_op_<type>
-    static const std::pair<const char*, const char*> kOps[] = {
-        {"cam_op_face", "face"}, {"cam_op_contour", "contour2d"}, {"cam_op_pocket", "pocket2d"},
-        {"cam_op_adaptive", "adaptive2d"}, {"cam_op_slot", "slot"}, {"cam_op_chamfer", "chamfer2d"},
-        {"cam_op_engrave", "engrave"}, {"cam_op_drill", "drill"}, {"cam_op_thread", "thread_mill"},
-        {"cam_op_parallel3d", "parallel3d"}, {"cam_op_waterline3d", "contour3d"},
-        {"cam_op_scallop3d", "scallop3d"}, {"cam_op_pocket3d", "pocket3d"},
-        {"cam_op_turn_rough", "turn_rough"}, {"cam_op_turn_finish", "turn_finish"},
-        {"cam_op_turn_face", "turn_face"}, {"cam_op_turn_part", "turn_part"},
-        {"cam_op_laser", "cut2d"}, {"cam_op_probe", "probe"},
+    struct OpCommand { const char* cmd; const char* type; nlohmann::json extra; };
+    static const OpCommand kOps[] = {
+        {"cam_op_face", "face", {}}, {"cam_op_contour", "contour2d", {}}, {"cam_op_pocket", "pocket2d", {}},
+        {"cam_op_adaptive", "adaptive2d", {}}, {"cam_op_slot", "slot", {}},
+        {"cam_op_chamfer", "chamfer2d", {}}, {"cam_op_engrave", "engrave", {}},
+        {"cam_op_vcarve", "engrave", {{"vcarve", true}}}, {"cam_op_trace", "trace", {}},
+        {"cam_op_drill", "drill", {}}, {"cam_op_bore", "bore2d", {}}, {"cam_op_thread", "thread_mill", {}},
+        {"cam_op_parallel3d", "parallel3d", {}}, {"cam_op_waterline3d", "contour3d", {}},
+        {"cam_op_scallop3d", "scallop3d", {}}, {"cam_op_pencil3d", "pencil3d", {}},
+        {"cam_op_radial3d", "radial3d", {}}, {"cam_op_spiral3d", "spiral_finish3d", {}},
+        {"cam_op_adaptive3d", "adaptive_clear3d", {}}, {"cam_op_pocket3d", "pocket3d", {}},
+        {"cam_op_rotary_wrap", "rotary_wrap", {}}, {"cam_op_rotary4", "rotary4", {}},
+        {"cam_op_swarf", "swarf", {}}, {"cam_op_multiaxis", "multiaxis_finish", {}},
+        {"cam_op_turn_rough", "turn_rough", {}}, {"cam_op_turn_finish", "turn_finish", {}},
+        {"cam_op_turn_face", "turn_face", {}}, {"cam_op_turn_groove", "turn_groove", {}},
+        {"cam_op_turn_thread", "turn_thread", {}}, {"cam_op_turn_drill", "turn_drill", {}},
+        {"cam_op_turn_part", "turn_part", {}},
+        {"cam_op_laser", "cut2d", {{"process", "laser"}}}, {"cam_op_plasma", "cut2d", {{"process", "plasma"}}},
+        {"cam_op_waterjet", "cut2d", {{"process", "waterjet"}}}, {"cam_op_probe", "probe", {}},
     };
-    for (auto& kv : kOps)
-        if (cmd == kv.first) {
-            // Drilling takes the library's first drill, milling its first other tool.
-            const bool drilling = std::strcmp(kv.second, "drill") == 0;
-            int tool = g.mirror.tools().empty() ? 1 : g.mirror.tools().front().number;
-            bool chosen = false;
-            for (const auto& t : g.mirror.tools())   // the cutter picked in the editor first
-                if (t.number == g.activeTool && (t.type == "drill") == drilling) {
-                    tool = t.number;
-                    chosen = true;
-                }
-            if (!chosen)
-                for (const auto& t : g.mirror.tools())
-                    if ((t.type == "drill") == drilling) { tool = t.number; break; }
-            addOperation(st, kv.second, tool);
+    for (const OpCommand& op : kOps)
+        if (cmd == op.cmd) {
+            addOperation(st, op.type, op.extra.is_null() ? nlohmann::json::object() : op.extra);
             return;
         }
 }
@@ -1093,10 +863,7 @@ void camAdoptSimResult(const nlohmann::json& result) {
 
 void camAdoptToolpaths(const nlohmann::json& result) {
     clearSimulationAndOutput();
-    g.mirror.loadToolpaths(result);
-    g.generatedRev = g.mirror.revision();
-    g.genWarnings = (result.contains("warnings") && result["warnings"].is_array())
-                        ? (int)result["warnings"].size() : 0;
+    adoptGenerated(result);
 }
 
 // ---- viewport playhead (wave 3) ----
@@ -1335,35 +1102,40 @@ void camDebugShowMachine(const std::string& id, const std::string& head) {
 }
 
 void camDebugShowEditor(const std::string& which) {
-    g.scrollToEditor = true;
     if (which == "tool" && !g.mirror.tools().empty()) {
         g.selKind = 6;
         g.selTool = 0;
     } else if (which == "stock") {
         g.selKind = 3;
+    } else if (which == "operation" && !g.mirror.setups().empty() && !g.mirror.setups()[0].ops.empty()) {
+        camui::selectOp(g.mirror.setups()[0].ops.front().id);
+    } else if (which == "setup") {
+        g.selKind = 4;
+        g.selOp = -1;
     }
 }
 
 // Adopt a core-created CAM job without retaining source or derived state from the old job.
+// Take the open part a job record refers to as the source of new operations.
+static void bindSource(const AppState& st, const nlohmann::json& job) {
+    const std::string partDoc = job.value("tree", nlohmann::json::object())
+        .value("part", nlohmann::json::object()).value("doc_id", std::string());
+    for (const auto& tab : st.docTabs)
+        if (!partDoc.empty() && tab.docId == partDoc) {
+            g.sourceDocId = partDoc;
+            g.sourceModel = tab.title.empty() ? partDoc : tab.title;
+        }
+}
+
 void camLoadJob(AppState& st, const std::string& docId) {
     if (docId.empty()) return;
-    ++g.rpcGen;
+    resetJob();
     g.docId = docId;
-    g.sourceDocId.clear();
-    g.sourceModel.clear();
-    g.lastExtract = nlohmann::json();
-    g.mirror.clear();
-    clearDownstreamArtifacts();
-    g.selSetup = 0;
-    g.selOp = -1;
-    g.selTool = -1;
-    g.selKind = 0;
-    g.pipeStage = 0;
-    resetOpBuffers();
 
     nlohmann::json tree;
     if (!camCall(st, "cam_tree", {{"doc_id", docId}}, tree)) return;
     loadTree(tree);
+    bindSource(st, tree);
     g.status = "loaded CAM job from copilot";
 
     AppState* stp = &st;
@@ -1378,11 +1150,7 @@ void camLoadJob(AppState& st, const std::string& docId) {
                        (generated.err.empty() ? std::string("failed") : generated.err);
             return;
         }
-        g.mirror.loadToolpaths(generated.result);
-        g.generatedRev = g.mirror.revision();
-        g.genWarnings =
-            (generated.result.contains("warnings") && generated.result["warnings"].is_array())
-                ? (int)generated.result["warnings"].size() : 0;
+        adoptGenerated(generated.result);
         const std::string dialect = currentDialect();
         camBeginRpc();
         stp->rpc.call("cam_post", {{"doc_id", docId}, {"dialect", dialect}},
@@ -1394,12 +1162,13 @@ void camLoadJob(AppState& st, const std::string& docId) {
                            (posted.err.empty() ? std::string("failed") : posted.err);
                 return;
             }
-            adoptPostResult(posted.result, dialect, false, false, gen, docId);
+            adoptPostResult(posted.result, dialect, false, gen, docId);
         });
     });
 }
 
-void camDrawPostConfirm(AppState& /*st*/) {
+void camDrawPostConfirm(AppState& st) {
+    camui::drawDialogs(st);
     if (g.postDialogOpen) {
         ImGui::OpenPopup("Incomplete CAM post##cam_export_confirm");
         g.postDialogOpen = false;
@@ -1442,18 +1211,11 @@ void camDrawPostConfirm(AppState& /*st*/) {
     if (!valid) ImGui::BeginDisabled();
     if (ImGui::Button("Export anyway", ImVec2(0.0f, ui::metrics::camBtnH())) && valid) {
         const std::string dialect = g.pendingDialect;
-        const bool downloadOnWeb = g.pendingDownloadOnWeb;
         g.gcode = std::move(g.pendingGcode);
         g.exportedWarnings = std::move(g.pendingWarnings);
         g.exportedIncomplete = true;
         clearPendingPost();
-        writeGcodeFile(dialect);
         g.status = "exported INCOMPLETE " + dialect + " — see dropped operations";
-#ifdef __EMSCRIPTEN__
-        if (downloadOnWeb) downloadGcode();
-#else
-        (void)downloadOnWeb;
-#endif
         ImGui::CloseCurrentPopup();
     }
     if (!valid) ImGui::EndDisabled();
@@ -1490,6 +1252,25 @@ void drawCamOutputBody(AppState& st) {
             ImGui::SetTooltip("%s", flavorAvailability.reason);
     }
 
+    if (g.mirror.setups().size() > 1) {
+        ImGui::TextDisabled("Setups in the program");
+        std::string shown = "Whole job";
+        for (const auto& s : g.mirror.setups()) if (s.id == g.postSetup) shown = s.name;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ui::beginCombo("##cam_output_setup", shown.c_str())) {
+            std::string pick = g.postSetup;
+            if (ImGui::Selectable("Whole job", g.postSetup.empty())) pick.clear();
+            for (const auto& s : g.mirror.setups())
+                if (ImGui::Selectable((s.name + "  (" + s.machine + ")").c_str(), s.id == g.postSetup)) pick = s.id;
+            if (pick != g.postSetup) {
+                g.postSetup = pick;
+                g.gcode.clear();        // the shown program covered other setups
+                g.audit = nlohmann::json();
+            }
+            ui::endCombo();
+        }
+    }
+
     const ImVec2 buttonSize(0.0f, ui::metrics::camBtnH());
     if (!postAvailability.enabled) ImGui::BeginDisabled();
     if (ImGui::Button("Post", buttonSize)) camHandleCommand(st, "cam_post");
@@ -1500,11 +1281,11 @@ void drawCamOutputBody(AppState& st) {
     }
     ImGui::SameLine(0.0f, ui::metrics::camBtnGap());
     if (g.gcode.empty()) ImGui::BeginDisabled();
-    if (ImGui::Button("Download", buttonSize)) downloadGcode();
+    if (ImGui::Button("Save G-code", buttonSize)) saveGcode();
     if (g.gcode.empty()) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Post the job before downloading G-code.");
+            ImGui::SetTooltip("Post the job before saving G-code.");
     }
     ImGui::SameLine(0.0f, ui::metrics::camBtnGap());
     if (busy || g.gcode.empty()) ImGui::BeginDisabled();
@@ -1592,6 +1373,16 @@ constexpr float kTreeIconDp = 16.0f;
 // A tree row's sub-caption — the job row's "extracted stock + 0 hole(s)" line. Dim and wrapped,
 // separated from the row by exactly one camCaptionGap (replacing, not stacking on, ItemSpacing.y)
 // and left-aligned to the row's LABEL text at `labelX`, never to the pill's left edge.
+std::string opIcon(const std::string& type) {
+    static const std::pair<const char*, const char*> kSame[] = {   // types drawn with a sibling's icon
+        {"bore2d", "drill"}, {"trace", "engrave"}, {"contour3d", "waterline3d"},
+        {"adaptive_clear3d", "pocket3d"}, {"pencil3d", "waterline3d"}, {"radial3d", "parallel3d"},
+        {"spiral_finish3d", "scallop3d"}, {"rotary_wrap", "engrave"}, {"rotary4", "parallel3d"},
+        {"swarf", "contour2d"}, {"multiaxis_finish", "scallop3d"}, {"turn_groove", "turn_part"},
+        {"turn_thread", "turn_finish"}, {"turn_drill", "drill"}};
+    for (const auto& [from, to] : kSame) if (type == from) return std::string("cam_") + to;
+    return "cam_" + type;
+}
 void camRowCaption(float labelX, const std::string& text, bool busy) {
     if (text.empty() && !busy) return;
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y +
@@ -1606,105 +1397,6 @@ void camRowCaption(float labelX, const std::string& text, bool busy) {
         ImGui::PopTextWrapPos();
     }
 }
-void loadSelectedOperationBuffers(const CamSetupRow& setup, const CamOpRow& op) {
-    if (g.loadedSetupId == setup.id && g.loadedOpId == op.id &&
-        g.loadedOpRevision == g.mirror.revision()) return;
-    std::snprintf(g.opName, sizeof(g.opName), "%s", op.name.c_str());
-    g.fStepover = (float)op.stepover;
-    g.fStepdown = (float)op.stepdown;
-    g.fStockLeave = (float)op.stock_leave;
-    g.fFeed = (float)op.feed;
-    g.fRpm = (float)op.rpm;
-    g.hTop = (float)op.top;
-    g.hBottom = (float)op.bottom;
-    g.hClear = (float)op.clearance;
-    g.hRetract = (float)op.retract;
-    g.loadedSetupId = setup.id;
-    g.loadedOpId = op.id;
-    g.loadedOpRevision = g.mirror.revision();
-}
-
-void drawSelectedOperationInspector(AppState& st) {
-    if (g.selKind != 5 || g.selSetup < 0 ||
-        g.selSetup >= (int)g.mirror.setups().size()) return;
-    const auto& setup = g.mirror.setups()[g.selSetup];
-    if (g.selOp < 0 || g.selOp >= (int)setup.ops.size()) return;
-    const auto& op = setup.ops[g.selOp];
-    loadSelectedOperationBuffers(setup, op);
-    const std::string setupIdentity = setup.id;
-    const std::string opIdentity = op.id;
-
-    fmSectionDivider("Operation inspector");
-    ImGui::Text("%s  [T%d]", op.name.empty() ? op.type.c_str() : op.name.c_str(),
-                op.tool_number);
-    ImGui::TextDisabled("setup %s  |  op %s", setupIdentity.c_str(), opIdentity.c_str());
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputText("##cam_op_name", g.opName, sizeof(g.opName));
-
-    if (ImGui::BeginTable("##cam_op_fields", 2, ImGuiTableFlags_SizingStretchProp)) {
-        auto field = [](const char* label, const char* id, float& value, const char* format) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("%s", label);
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputFloat(id, &value, 0.0f, 0.0f, format);
-        };
-        field("Feed", "##feed", g.fFeed, "%.0f");
-        field("RPM", "##rpm", g.fRpm, "%.0f");
-        field("Stepover", "##stepover", g.fStepover, "%.3f");
-        field("Stepdown", "##stepdown", g.fStepdown, "%.3f");
-        field("Stock leave", "##stock_leave", g.fStockLeave, "%.3f");
-        field("Top", "##top", g.hTop, "%.3f");
-        field("Bottom", "##bottom", g.hBottom, "%.3f");
-        field("Clearance", "##clearance", g.hClear, "%.3f");
-        field("Retract", "##retract", g.hRetract, "%.3f");
-        ImGui::EndTable();
-    }
-
-    const float gap = ui::metrics::camBtnGap();
-    const float buttonWidth = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
-    const bool busy = camBusy();
-    if (busy) ImGui::BeginDisabled();
-    if (ImGui::Button("Autofill", ImVec2(buttonWidth, ui::metrics::camBtnH())))
-        doFeedsAutofill(st);
-    if (busy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Wait for the current CAM operation to finish.");
-    ImGui::SameLine(0.0f, gap);
-    if (ImGui::Button("Apply", ImVec2(buttonWidth, ui::metrics::camBtnH()))) {
-        const nlohmann::json update = {
-            {"name", std::string(g.opName)},
-            {"feed", g.fFeed},
-            {"rpm", g.fRpm},
-            {"stepover", g.fStepover},
-            {"stepdown", g.fStepdown},
-            {"stock_to_leave", g.fStockLeave},
-            {"heights", {{"top", g.hTop}, {"bottom", g.hBottom},
-                         {"clearance", g.hClear}, {"retract", g.hRetract}}}};
-        const nlohmann::json result = applyOps(
-            st, nlohmann::json::array({nlohmann::json{
-                    {"op", "update_operation"}, {"op_id", opIdentity},
-                    {"operation", update}}}));
-        if (result.contains("revision")) {
-            for (int si = 0; si < (int)g.mirror.setups().size(); ++si) {
-                if (g.mirror.setups()[si].id != setupIdentity) continue;
-                g.selSetup = si;
-                for (int oi = 0; oi < (int)g.mirror.setups()[si].ops.size(); ++oi)
-                    if (g.mirror.setups()[si].ops[oi].id == opIdentity) {
-                        g.selOp = oi;
-                        break;
-                    }
-                break;
-            }
-            g.status = "operation updated — regenerate required";
-        }
-    }
-    if (busy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Wait for the current CAM operation to finish.");
-    if (busy) ImGui::EndDisabled();
-}
-
 // Async and cooldown-guarded like refreshDialects; `force` reloads after a save.
 void refreshMachines(AppState& st, bool force = false, const std::string& select = {}) {
     if (!force && (!g.machines.empty() || ImGui::GetTime() < g.machinesNextTry)) return;
@@ -1876,7 +1568,7 @@ void drawMachineInspector(AppState& st) {
         } else {
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::InputText("##cam_machine_name", g.mName, sizeof(g.mName));
-            if (ImGui::BeginTable("##cam_machine_fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+            if (camui::beginFieldTable("##cam_machine_fields")) {
                 auto label = [](const char* text) {
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
@@ -2048,7 +1740,6 @@ void drawToolEditor(AppState& st) {
     loadToolBuffers(tool);
 
     fmSectionDivider("Cutter");
-    if (g.scrollToEditor) { ImGui::SetScrollHereY(0.0f); g.scrollToEditor = false; }
     ImGui::Text("T%d  %s", tool.number, tool.name.c_str());
     if (g.activeTool == tool.number) {
         ImGui::SameLine();
@@ -2066,7 +1757,7 @@ void drawToolEditor(AppState& st) {
     ImGui::SameLine();
     if (ImGui::RadioButton("inch", g.toolInches)) g.toolInches = true;
 
-    if (ImGui::BeginTable("##cam_tool_fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+    if (camui::beginFieldTable("##cam_tool_fields")) {
         lengthRow("Diameter", "##dia", g.tDia);
         lengthRow("Corner radius", "##corner", g.tCorner);
         ImGui::TableNextRow();
@@ -2170,10 +1861,36 @@ void drawToolEditor(AppState& st) {
                                                 ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine(0.0f, gap);
     if (ImGui::Button("Search", ImVec2(-FLT_MIN, 0)) || enter) searchToolLibrary(st);
+    if (ImGui::Button("Import tools…", btn)) {
+        const std::string path = camui::pickOpen(
+            "Tool libraries (*.tools;*.json;*.tbl;*.fctl;*.fctb)\0*.tools;*.json;*.tbl;*.fctl;*.fctb\0"
+            "All files (*.*)\0*.*\0");
+        nlohmann::json r;
+        if (!path.empty() && camCall(st, "cam_library_import", {{"path", path}}, r)) {
+            const auto warnings = r.value("warnings", nlohmann::json::array());
+            g.status = "imported " + std::to_string(r.value("imported", nlohmann::json::array()).size()) +
+                       " library entries";
+            if (!warnings.empty() && warnings[0].is_string())
+                g.status += "; " + std::to_string(warnings.size()) + " note(s): " + warnings[0].get<std::string>();
+            searchToolLibrary(st);
+        }
+    }
+    ImGui::SameLine(0.0f, gap);
+    if (ImGui::Button("Export library…", btn)) {
+        const std::string path = camui::pickSave(
+            "Chudware library (*.json)\0*.json\0Fusion 360 (*.tools)\0*.tools\0LinuxCNC (*.tbl)\0*.tbl\0"
+            "FreeCAD (*.fctl)\0*.fctl\0", "json", "cutting tools");
+        nlohmann::json r;
+        if (!path.empty() && camCall(st, "cam_library_export", {{"path", path}}, r)) {
+            ui::afterFileWritten(path);
+            g.status = "exported " + std::to_string(r.value("count", 0)) + " tools to " + path;
+        }
+    }
     if (g.libInflight) ImGui::TextDisabled("searching…");
     if (!g.libResults.empty() &&
         ImGui::BeginTable("##cam_lib_results", 2, ImGuiTableFlags_SizingStretchProp |
                                                       ImGuiTableFlags_RowBg)) {
+        std::string remove;
         for (const auto& e : g.libResults) {
             const std::string id = e.value("id", std::string());
             ImGui::TableNextRow();
@@ -2192,9 +1909,19 @@ void drawToolEditor(AppState& st) {
                     g.status = "added " + e.value("name", id) + " as T" + std::to_string(n);
                 }
             }
+            if (e.value("origin", std::string()) == "user") {
+                ImGui::SameLine(0.0f, gap);
+                if (ImGui::SmallButton("Remove")) remove = id;
+            }
             ImGui::PopID();
         }
         ImGui::EndTable();
+        nlohmann::json r;
+        if (!remove.empty() &&
+            camCall(st, "cam_library_delete", {{"kind", "tool"}, {"id", remove}}, r)) {
+            g.status = "removed " + remove + " from your library";
+            searchToolLibrary(st);
+        }
     }
     if (busy) ImGui::EndDisabled();
 }
@@ -2330,7 +2057,6 @@ void applyStock(AppState& st, const CamSetupRow& s) {
     AppState* stp = &st;
     extractFromDoc(st, "stock", 0.0, [sid, stp](const nlohmann::json& ex) {
         if (!ex.contains("stock")) return;
-        g.lastExtract = ex;
         const nlohmann::json& box = ex["stock"]["box"];
         float plo[3], phi[3];
         if (!vec3Of(box, "min", plo) || !vec3Of(box, "max", phi)) return;
@@ -2364,7 +2090,6 @@ void drawStockEditor(AppState& st) {
     g.showStock = true;   // the stock box draws against the part while it is being edited
 
     fmSectionDivider("Stock");
-    if (g.scrollToEditor) { ImGui::SetScrollHereY(0.0f); g.scrollToEditor = false; }
     ImGui::TextDisabled("%s  |  mm, part coordinates", s.name.c_str());
     const char* kinds[] = {"Part + allowance", "Fixed box (blank)", "Cylinder (bar)"};
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -2372,7 +2097,7 @@ void drawStockEditor(AppState& st) {
 
     float plo[3] = {0, 0, 0}, phi[3] = {0, 0, 0};
     const bool havePart = partBoxFromStock(s.stock, plo, phi);
-    if (ImGui::BeginTable("##cam_stock_fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+    if (camui::beginFieldTable("##cam_stock_fields")) {
         if (g.sKind == 0) {
             floatRow("Around (X/Y)", "##off_xy", &g.sOffXY, 1);
             floatRow("Above the top", "##off_top", &g.sOffTop, 1);
@@ -2451,6 +2176,26 @@ void drawStockEditor(AppState& st) {
     if (ImGui::Button("Apply stock", ImVec2(-FLT_MIN, ui::metrics::camBtnH()))) applyStock(st, s);
     if (blocking) ImGui::EndDisabled();
 
+    // A later setup can start from what an earlier one leaves behind.
+    const int at = std::clamp(g.selSetup, 0, (int)setups.size() - 1);
+    if (at > 0) {
+        const std::string before = setups[at - 1].id;
+        const bool simulated = simResultForSetup(before) != nullptr;
+        if (!simulated) ImGui::BeginDisabled();
+        const std::string label = "Start from what " + setups[at - 1].name + " leaves";
+        if (ImGui::Button(label.c_str(), ImVec2(-FLT_MIN, ui::metrics::camBtnH()))) {
+            const nlohmann::json r = applyOps(st, nlohmann::json::array({nlohmann::json{
+                {"op", "set_stock"}, {"setup_id", s.id},
+                {"stock", {{"type", "from_sim"}, {"setup_id", before}}}}}));
+            if (r.contains("revision")) g.status = "stock taken from the simulated part — regenerate required";
+        }
+        if (!simulated) {
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Simulate the job first.");
+        }
+    }
+
     fmSectionDivider("Reuse");
     const float gap = ui::metrics::camBtnGap();
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.65f);
@@ -2497,6 +2242,16 @@ void drawStockEditor(AppState& st) {
         if (!picked) ImGui::EndDisabled();
     }
     if (busy) ImGui::EndDisabled();
+}
+
+// Copy an operation, geometry included, right after itself.
+void duplicateOperation(AppState& st, const std::string& opId) {
+    const nlohmann::json r = applyOps(st, nlohmann::json::array({nlohmann::json{
+        {"op", "duplicate_operation"}, {"op_id", opId}, {"ref", "copy"}}}));
+    if (r.contains("id_map")) {
+        camui::selectOp(r["id_map"].value("copy", std::string()));
+        g.status = "operation duplicated";
+    }
 }
 
 void drawSimulationOptions() {
@@ -2588,6 +2343,13 @@ void drawCamTreeBody(AppState& st) {
     // Deferred mutations: context-menu actions apply ops AFTER the tree walk (applyOps reloads
     // the mirror, which would invalidate the rows we're iterating).
     nlohmann::json pendingOps = nlohmann::json::array();
+    std::string duplicateOp;
+    const auto moveOp = [](const CamSetupRow& s, int from, int to) {
+        nlohmann::json order = nlohmann::json::array();
+        for (const auto& o : s.ops) order.push_back(o.id);
+        std::swap(order[from], order[to]);
+        return nlohmann::json{{"op", "reorder_operations"}, {"setup_id", s.id}, {"order", order}};
+    };
 
     // Draw one leaf row's selectable+label against the same frame-height rect as the pill/icon.
     // Draw one leaf row's selectable+label against the SAME frame-height rect the pill/icon use.
@@ -2628,6 +2390,21 @@ void drawCamTreeBody(AppState& st) {
         ImGui::PopTextWrapPos();
     };
 
+    // The tree keeps the top of the panel and the selected row's editor scrolls below it, so
+    // picking a row never hides its editor; the call to action and status stay at the bottom.
+    const float bodyH = std::max(ImGui::GetContentRegionAvail().y - g.footerH, ui::metrics::px(240.0f));
+    const float gapY = ImGui::GetStyle().ItemSpacing.y;
+    const bool editing = g.selKind >= 2 && g.selKind <= 6;
+    const float treeH = std::clamp(g.treeH, ui::metrics::px(60.0f), bodyH * (editing ? 0.45f : 0.7f));
+    ImGui::BeginChild("##cam_tree", ImVec2(0.0f, treeH));
+
+    // Bring a newly selected row into view, once: it may have been added below the fold.
+    const auto reveal = [](const std::string& id) {
+        if (g.shownSel == id) return;
+        g.shownSel = id;
+        if (!ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);
+    };
+
     // ---- Job root ----
     // ImGuiTreeNodeFlags_FramePadding is REQUIRED inside an fmRowPill: without it a TreeNodeEx is
     // TEXT height drawn at the row TOP, so the label sat ~4dp above the vertically-centered icon
@@ -2653,6 +2430,8 @@ void drawCamTreeBody(AppState& st) {
         if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) g.selKind = 1;
         fmRowPillEnd(rr, jobSel);
         if (!jobOpen) {
+            g.treeH = ImGui::GetCursorPosY();
+            ImGui::EndChild();
             camRowCaption(jobLabelX, g.status, camBusy());
             return;
         }
@@ -2729,13 +2508,13 @@ void drawCamTreeBody(AppState& st) {
         ImGui::SameLine(0, kIconGap);
         std::string lbl = s.name + "  —  " + (s.machine.empty() ? "mill" : s.machine);
         const bool open = ImGui::TreeNodeEx("##cam_setup",
-            (si == g.selSetup ? ImGuiTreeNodeFlags_DefaultOpen : 0) |
-            ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanFullWidth |
+            ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanFullWidth |
             ImGuiTreeNodeFlags_FramePadding,
             "%s", lbl.c_str());
         if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
             g.selKind = 4; g.selSetup = si; g.selOp = -1;
         }
+        if (setupSel) reveal(s.id);
         fmRowPillEnd(rr, setupSel);
         if (open) {
             for (int oi = 0; oi < (int)s.ops.size(); ++oi) {
@@ -2743,9 +2522,18 @@ void drawCamTreeBody(AppState& st) {
                 const bool opSel = (g.selKind == 5 && g.selSetup == si && g.selOp == oi);
                 std::string ol = (o.name.empty() ? o.type : o.name)
                                  + "  [T" + std::to_string(o.tool_number) + "]";
+                std::string why;          // what the last generate said about this operation
+                bool failed = false;
+                if (generated)
+                    for (const auto& w : g.genWarnings) {
+                        if (!w.is_object() || w.value("op", std::string()) != o.id) continue;
+                        failed = failed || w.contains("error");
+                        if (!why.empty()) why += "\n";
+                        why += w.value("error", w.value("warning", std::string()));
+                    }
                 if (o.suppressed)      ol += "  — off";
-                else if (generated)    ol += (g.genWarnings > 0) ? "  — generated (!)"
-                                                                 : "  — generated";
+                else if (failed)       ol += "  — no toolpath";
+                else if (generated)    ol += "  — generated";
                 else                   ol += "  — needs generate";
                 // Wave 4c: status badge — stale when the tree moved past the last generate,
                 // warn count from that generate, clean after a 0-gouge/0-rapid sim.
@@ -2754,10 +2542,10 @@ void drawCamTreeBody(AppState& st) {
                 if (!o.suppressed) {
                     if (g.generatedRev >= 0 && g.generatedRev != g.mirror.revision()) {
                         badge = "stale"; badgeCol = ui::palette.statusWarn;
-                    } else if (g.genWarnings > 0 && generated) {
-                        static thread_local char warnBuf[24];
-                        std::snprintf(warnBuf, sizeof(warnBuf), "warn %d", g.genWarnings);
-                        badge = warnBuf; badgeCol = ui::palette.statusWarn;
+                    } else if (failed) {
+                        badge = "failed"; badgeCol = ui::palette.statusErr;
+                    } else if (!why.empty()) {
+                        badge = "warning"; badgeCol = ui::palette.statusWarn;
                     } else if (const nlohmann::json* sr = simResultForSetup(s.id)) {
                         if (sr->value("gouges", 0) == 0 &&
                             sr->value("rapid_collisions", 0) == 0 &&
@@ -2768,12 +2556,14 @@ void drawCamTreeBody(AppState& st) {
                 }
                 ImGui::PushID(oi);
                 FmRowRect orr = fmRowPill(opSel);
-                fmTreeIcon(o.type == "bore2d" ? "cam_drill" : ("cam_" + o.type).c_str(), "o", kTreeIconDp,
+                fmTreeIcon(opIcon(o.type).c_str(), "o", kTreeIconDp,
                            o.suppressed ? 0.45f : 1.0f);
                 ImGui::SameLine(0, kIconGap);
                 if (leafSelectable(ol)) {
-                    g.selKind = 5; g.selSetup = si; g.selOp = oi; resetOpBuffers();
+                    g.selKind = 5; g.selSetup = si; g.selOp = oi;
                 }
+                if (!why.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", why.c_str());
+                if (opSel) reveal(o.id);
                 if (badge) {
                     // Selectable leaves the line's text baseline at 0 — without this the badge
                     // rides the top of the pill while the label is centered.
@@ -2791,6 +2581,11 @@ void drawCamTreeBody(AppState& st) {
                             {"operation", {{"suppressed", !o.suppressed}}}});
                     if (!canMutate && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                         ImGui::SetTooltip("Wait for the current CAM operation to finish.");
+                    if (ImGui::MenuItem("Duplicate", nullptr, false, canMutate)) duplicateOp = o.id;
+                    if (ImGui::MenuItem("Move up", nullptr, false, canMutate && oi > 0))
+                        pendingOps.push_back(moveOp(s, oi, oi - 1));
+                    if (ImGui::MenuItem("Move down", nullptr, false, canMutate && oi + 1 < (int)s.ops.size()))
+                        pendingOps.push_back(moveOp(s, oi, oi + 1));
                     if (ImGui::MenuItem("Delete", nullptr, false, canMutate))
                         pendingOps.push_back(nlohmann::json{
                             {"op", "remove_operation"}, {"op_id", o.id}});
@@ -2833,16 +2628,25 @@ void drawCamTreeBody(AppState& st) {
         emptyNote("(none — Extract Part pulls the active part)");
     }
 
-    if (jobOpen) ImGui::TreePop();   // balance the ##cam_job TreeNodeEx (the footer sits outside)
-    drawSelectedOperationInspector(st);
+    ImGui::TreePop();   // ##cam_job
+    g.treeH = ImGui::GetCursorPosY();
+    ImGui::EndChild();
+
+    // A child per selection, so each editor opens at its top.
+    const std::string editor = "##cam_editor_" + std::to_string(g.selKind) + "_" +
+        std::to_string(g.selKind == 6 ? g.selTool : g.selSetup * 1000 + (g.selKind == 5 ? g.selOp : 0));
+    ImGui::BeginChild(editor.c_str(), ImVec2(0.0f, bodyH - treeH - 2.0f * gapY));
+    camui::drawOperationInspector(st);
+    camui::drawSetupInspector(st);
     drawToolEditor(st);
     drawStockEditor(st);
     drawMachineInspector(st);
     drawSimulationOptions();
+    ImGui::EndChild();
 
     // ---- footer: one full-width call to action, then the status line ----
+    const float footerTop = ImGui::GetCursorPosY();
     if (!g.docId.empty() && !g.mirror.setups().empty()) {
-        ImGui::Dummy(ImVec2(0.0f, ui::metrics::camSectionGap()));
         const CommandAvailability generate = commandAvailability("cam_generate", commandContext(st));
         if (!generate.enabled) ImGui::BeginDisabled();
         if (ImGui::Button("Generate G-code", ImVec2(-FLT_MIN, ui::metrics::camBtnH()))) {
@@ -2857,8 +2661,131 @@ void drawCamTreeBody(AppState& st) {
                 : (generate.reason ? generate.reason : "Command unavailable."));
     }
     camRowCaption(ImGui::GetCursorPosX(), g.status, camBusy());
+    g.footerH = ImGui::GetCursorPosY() - footerTop;
 
-    if (!pendingOps.empty()) applyOps(st, pendingOps);   // after the walk — mirror reload safe
+    // After the walk: these reload the mirror.
+    if (!pendingOps.empty()) {
+        const std::string selected = camui::selectedOp() ? camui::selectedOp()->id : std::string();
+        applyOps(st, pendingOps);
+        if (!selected.empty()) camui::selectOp(selected);
+    }
+    if (!duplicateOp.empty()) duplicateOperation(st, duplicateOp);
 }
+
+void camOpenJob(AppState& st, std::string path) {   // by value: opening clears the job path
+    nlohmann::json r;
+    if (!camCall(st, "cam_open", {{"path", path}}, r)) return;
+    camui::adoptJob(st, r.value("doc_id", std::string()), r, path);
+    const nlohmann::json part = r["tree"].value("part", nlohmann::json::object());
+    bindSource(st, r);
+    g.status = "opened " + (g.mirror.name().empty() ? path : g.mirror.name());
+    if (g.sourceDocId.empty())
+        g.status += "; open its part" +
+                    (part.contains("path") ? " (" + part["path"].get<std::string>() + ")" : std::string()) +
+                    " to add operations";
+}
+
+void camUndoRedo(AppState& st, bool redo) { camui::undo(st, redo); }
+bool camOwnsUndo(const AppState& st) {
+    return st.activeWorkspace == AppState::Workspace::Manufacture && !g.docId.empty();
+}
+
+// ---- the job as cam_inspector / cam_dialogs see it (cam_internal.h) ----
+namespace camui {
+
+const CamMirror& mirror() { return g.mirror; }
+const std::string& docId() { return g.docId; }
+bool busy() { return camBusy(); }
+const std::string& status() { return g.status; }
+void setStatus(const std::string& text) { g.status = text; }
+std::string currentDialect() { return ui::currentDialect(); }
+const std::string& sourceModel() { return g.sourceModel; }
+const std::vector<std::string>& postDialects() { return g.dialects; }
+
+const CamSetupRow* selectedSetup() {
+    if ((g.selKind != 4 && g.selKind != 5) || g.selSetup < 0 ||
+        g.selSetup >= (int)g.mirror.setups().size()) return nullptr;
+    return &g.mirror.setups()[g.selSetup];
+}
+const CamOpRow* selectedOp() {
+    const CamSetupRow* s = selectedSetup();
+    if (!s || g.selKind != 5 || g.selOp < 0 || g.selOp >= (int)s->ops.size()) return nullptr;
+    return &s->ops[g.selOp];
+}
+void selectSetup(const std::string& id) {
+    for (int i = 0; i < (int)g.mirror.setups().size(); ++i)
+        if (g.mirror.setups()[i].id == id) { g.selKind = 4; g.selSetup = i; g.selOp = -1; }
+}
+void selectOp(const std::string& id) {
+    for (int i = 0; i < (int)g.mirror.setups().size(); ++i)
+        for (int k = 0; k < (int)g.mirror.setups()[i].ops.size(); ++k)
+            if (g.mirror.setups()[i].ops[k].id == id) { g.selKind = 5; g.selSetup = i; g.selOp = k; }
+}
+
+bool call(AppState& st, const char* method, const nlohmann::json& params, nlohmann::json& out) {
+    return camCall(st, method, params, out);
+}
+void callAsync(AppState& st, const char* method, nlohmann::json params, const std::string& status,
+               std::function<void(const nlohmann::json&)> done) {
+    if (camBusy()) { g.status = "CAM busy"; return; }
+    camBeginRpc();
+    g.status = status;
+    const int gen = g.rpcGen;
+    st.rpc.call(method, std::move(params),
+                [gen, done = std::move(done)](const core::RpcResult& r) {
+        camEndRpc();
+        if (gen != g.rpcGen) return;
+        if (!r.ok) {
+            g.status = r.err.empty() ? std::string("the CAM engine gave no reason") : r.err;
+            return;
+        }
+        done(r.result);
+    });
+}
+bool applyOps(AppState& st, const nlohmann::json& ops) {
+    return ui::applyOps(st, ops).contains("revision");
+}
+void reload(AppState& st) {
+    nlohmann::json tree;
+    if (camCall(st, "cam_tree", {{"doc_id", g.docId}}, tree)) loadTree(tree);
+}
+void adoptJob(AppState&, const std::string& docId, const nlohmann::json& tree, const std::string& path) {
+    resetJob();
+    g.docId = docId;
+    loadTree(tree);
+    if (!path.empty()) markSaved(path);
+}
+bool ensureJob(AppState& st, const char* post) { return ui::ensureJob(st, post); }
+bool unsaved() {
+    return !g.docId.empty() && g.mirror.revision() != g.savedRevision &&
+           std::any_of(g.mirror.setups().begin(), g.mirror.setups().end(),
+                       [](const CamSetupRow& s) { return !s.ops.empty(); });
+}
+const std::string& jobPath() { return g.jobPath; }
+void markSaved(const std::string& path) {
+    g.jobPath = path;
+    g.savedRevision = g.mirror.revision();
+}
+bool sourcePart(AppState& st, std::string& docId, std::string& title) {
+    return activePartDoc(st, docId, title);
+}
+bool openPart(AppState& st, std::string& docId, std::string& title) {
+    if (st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size()) {
+        const auto& tab = st.docTabs[st.activeTab];
+        if (tab.kind == AppState::DocTab::TabKind::Part && !tab.docId.empty()) {
+            docId = tab.docId;
+            title = tab.title.empty() ? tab.docId : tab.title;
+            return true;
+        }
+    }
+    g.status = "open the part first";
+    return false;
+}
+const std::vector<std::pair<std::string, std::string>>& materials(AppState& st) {
+    refreshMaterials(st);
+    return g.materials;
+}
+
+}  // namespace camui
 
 }  // namespace ui

@@ -500,17 +500,22 @@ static const RibbonCmd kCmds[] = {
     // =========================================================================
     // --- Group: Job ---
     { "cam_new_job",       "New Job",     "new_doc",         "Manufacture", "Job",       true,  nullptr, false },
+    { "cam_open_job",        "Open Job",    "open",             "Manufacture", "Job",       false, "cam_new_job", false },
+    { "cam_save_job",        "Save Job",    "save",             "Manufacture", "Job",       false, "cam_new_job", false },
+    { "cam_save_job_as",     "Save Job As", "save",             "Manufacture", "Job",       false, "cam_new_job", false },
     { "cam_extract",       "From Part",   "hole_wizard",     "Manufacture", "Job",       true,  nullptr, false },
+    { "cam_auto_program",    "Auto Program", "ai_panel",         "Manufacture", "Job",       false, "cam_extract", false },
     { "cam_add_setup",     "Setup",       "ref_csys",        "Manufacture", "Job",       false, nullptr, false },
     { "cam_set_stock",     "Stock",       "stock",           "Manufacture", "Job",       false, nullptr, false },
     { "cam_add_tool",      "Tool",        "curve_helix",     "Manufacture", "Job",       false, nullptr, false },
+    { "cam_undo",            "Undo",        "undo",             "Manufacture", "Job",       false, nullptr, false },
+    { "cam_redo",            "Redo",        "redo",             "Manufacture", "Job",       false, nullptr, false },
     // --- Group: 2.5D Milling ---
     // CAM overhaul: operation FAMILIES fold into split buttons (same pattern as Features▸3D Body,
     // where extrude_cut sits under extrude_boss). The parent stays big=true and keeps its own
     // action on a plain click; each variant keeps big=false and points sub_of at the parent, so it
     // is reached through the parent's flyout instead of eating another slot in the band. This is
     // what stops the Manufacture tab overflowing (and degrading Output) at uiScale >= 1.25.
-    // No cmd_id was renamed, added or removed — cam_panel.cpp's camHandleCommand switch is intact.
     { "cam_op_face",       "Face",        "cam_face",        "Manufacture", "2.5D",      true,  nullptr, false },
     { "cam_op_contour",    "Contour",     "cam_contour2d",   "Manufacture", "2.5D",      true,  nullptr, false },
     { "cam_op_pocket",     "Pocket",      "cam_pocket2d",    "Manufacture", "2.5D",      true,  nullptr, false },
@@ -518,26 +523,48 @@ static const RibbonCmd kCmds[] = {
     { "cam_op_slot",       "Slot",        "cam_slot",        "Manufacture", "2.5D",      false, "cam_op_pocket",       false },
     { "cam_op_chamfer",    "Chamfer",     "cam_chamfer2d",   "Manufacture", "2.5D",      false, "cam_op_contour",      false },
     { "cam_op_engrave",    "Engrave",     "cam_engrave",     "Manufacture", "2.5D",      false, "cam_op_contour",      false },
+    { "cam_op_vcarve",       "V-Carve",     "cam_engrave",      "Manufacture", "2.5D",      false, "cam_op_contour", false },
+    { "cam_op_trace",        "Trace",       "cam_engrave",      "Manufacture", "2.5D",      false, "cam_op_contour", false },
     // --- Group: Holes ---
     { "cam_op_drill",      "Drill",       "cam_drill",       "Manufacture", "Holes",     true,  nullptr, false },
+    { "cam_op_bore",         "Bore",        "cam_drill",        "Manufacture", "Holes",     false, "cam_op_drill", false },
     { "cam_op_thread",     "Thread Mill", "cam_thread_mill", "Manufacture", "Holes",     false, "cam_op_drill",        false },
     // --- Group: 3D Milling ---
     { "cam_op_parallel3d", "Parallel",    "cam_parallel3d",  "Manufacture", "3D",        true,  nullptr, false },
     { "cam_op_waterline3d","Waterline",   "cam_waterline3d", "Manufacture", "3D",        false, "cam_op_parallel3d",   false },
     { "cam_op_scallop3d",  "Scallop",     "cam_scallop3d",   "Manufacture", "3D",        false, "cam_op_parallel3d",   false },
     { "cam_op_pocket3d",   "3D Pocket",   "cam_pocket3d",    "Manufacture", "3D",        false, "cam_op_parallel3d",   false },
+    { "cam_op_adaptive3d",   "3D Adaptive", "cam_pocket3d",     "Manufacture", "3D",        false, "cam_op_parallel3d", false },
+    { "cam_op_pencil3d",     "Pencil",      "cam_waterline3d",  "Manufacture", "3D",        false, "cam_op_parallel3d", false },
+    { "cam_op_radial3d",     "Radial",      "cam_parallel3d",   "Manufacture", "3D",        false, "cam_op_parallel3d", false },
+    { "cam_op_spiral3d",     "Spiral",      "cam_scallop3d",    "Manufacture", "3D",        false, "cam_op_parallel3d", false },
+    // --- Group: Multi-axis ---
+    { "cam_op_rotary4",      "Rotary",      "cam_parallel3d",   "Manufacture", "Multi-axis", true,  nullptr, false },
+    { "cam_op_rotary_wrap",  "Wrap",        "cam_engrave",      "Manufacture", "Multi-axis", false, "cam_op_rotary4", false },
+    { "cam_op_swarf",        "Swarf",       "cam_contour2d",    "Manufacture", "Multi-axis", false, "cam_op_rotary4", false },
+    { "cam_op_multiaxis",    "5-Axis Finish", "cam_scallop3d",    "Manufacture", "Multi-axis", false, "cam_op_rotary4", false },
     // --- Group: Turning ---
     { "cam_op_turn_rough", "Rough",       "cam_turn_rough",  "Manufacture", "Turning",   true,  nullptr, false },
     { "cam_op_turn_finish","Finish",      "cam_turn_finish", "Manufacture", "Turning",   false, "cam_op_turn_rough",   false },
     { "cam_op_turn_face",  "Face",        "cam_turn_face",   "Manufacture", "Turning",   false, "cam_op_turn_rough",   false },
     { "cam_op_turn_part",  "Part Off",    "cam_turn_part",   "Manufacture", "Turning",   false, "cam_op_turn_rough",   false },
+    { "cam_op_turn_groove",  "Groove",      "cam_turn_part",    "Manufacture", "Turning",   false, "cam_op_turn_rough", false },
+    { "cam_op_turn_thread",  "Thread",      "cam_turn_finish",  "Manufacture", "Turning",   false, "cam_op_turn_rough", false },
+    { "cam_op_turn_drill",   "Drill",       "cam_drill",        "Manufacture", "Turning",   false, "cam_op_turn_rough", false },
     // --- Group: Cutting ---
-    { "cam_op_laser",      "Laser/Plasma","cam_cut2d",       "Manufacture", "Cutting",   true,  nullptr, false },
+    { "cam_op_laser",      "Laser",       "cam_cut2d",       "Manufacture", "Cutting",   true,  nullptr, false },
     { "cam_op_probe",      "Probe",       "cam_probe",       "Manufacture", "Cutting",   false, "cam_op_laser",        false },
+    { "cam_op_plasma",       "Plasma",      "cam_cut2d",        "Manufacture", "Cutting",   false, "cam_op_laser", false },
+    { "cam_op_waterjet",     "Waterjet",    "cam_cut2d",        "Manufacture", "Cutting",   false, "cam_op_laser", false },
+    // --- Group: Sheet ---
+    { "cam_sheet_cut",       "Flat Blank",  "sm_flat_pattern",  "Manufacture", "Sheet",     true,  nullptr, false },
+    { "cam_nest",            "Nest",        "linear_pattern",   "Manufacture", "Sheet",     false, nullptr, false },
+    { "cam_bend_plan",       "Bend Plan",   "sm_edge_flange",   "Manufacture", "Sheet",     false, nullptr, false },
     // --- Group: Output ---
     { "cam_generate",      "Generate",    "ok_check",        "Manufacture", "Output",    true,  nullptr, false },
     { "cam_simulate",      "Simulate",    "study_static",    "Manufacture", "Output",    true,  nullptr, false },
     { "cam_post",          "Post G-code", "ai_panel",        "Manufacture", "Output",    true,  nullptr, false },
+    { "cam_setup_sheet",     "Setup Sheet", "bom",              "Manufacture", "Output",    false, nullptr, false },
 
     // =========================================================================
     // cam-workspace overhaul (append-only): the Manufacture ribbon carries the full CAM
@@ -1334,17 +1361,21 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
         return disabled("The KiCad application for this action was not found.");
 
     const bool camOperation = startsWith(id, "cam_op_");
-    const bool camOutput = cmdIs(cmdId, {"cam_generate", "cam_simulate", "cam_post"});
+    const bool camOutput = cmdIs(cmdId, {"cam_generate", "cam_simulate", "cam_post", "cam_setup_sheet",
+                                         "cam_save_job", "cam_save_job_as", "cam_undo", "cam_redo"});
+    // These read the part in the active tab, with or without a job.
+    const bool camFromPart = cmdIs(cmdId, {"cam_auto_program", "cam_sheet_cut", "cam_bend_plan"});
     const bool camStock = id == "cam_set_stock";
     const bool camExtract = id == "cam_extract";
     const bool camFlavor = id == "cam_flavor";
     const bool camMutation = camOperation || camOutput || camStock || camExtract || camFlavor ||
+                             camFromPart || id == "cam_open_job" || id == "cam_nest" ||
                              id == "cam_new_job" || id == "cam_add_setup" || id == "cam_add_tool";
     if (camMutation && c.camBusy) return disabled("Wait for the current CAM operation to finish.");
-    if ((camOutput || camFlavor) && !c.camHasJob) return disabled("Create a CAM job first.");
-    if ((camOperation || camStock) && !c.camHasSetup) return disabled("Add a setup first.");
-    if ((camExtract || camStock || camOperation) && !c.camHasSource &&
-        !(id == "cam_op_face" && c.camHasCachedExtract))
+    if (camFromPart && !part) return disabled("Open a part first.");
+    if ((camOutput || camFlavor || camOperation) && !c.camHasJob) return disabled("Create a CAM job first.");
+    if (camStock && !c.camHasSetup) return disabled("Add a setup first.");
+    if ((camExtract || camStock || camOperation) && !c.camHasSource)
         return disabled("Open the CAM source part first.");
 
     if (id == "sm_flat_pattern" && part && c.modelRebuilding)
