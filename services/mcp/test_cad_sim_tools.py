@@ -599,7 +599,7 @@ def test_material_requirements_are_analysis_specific():
 
 def test_default_frequency_sweep_includes_only_finite_in_band_modes():
     base = [10.0, 100.0, 2000.0]
-    merged = sim_tools._merge_default_frequency_sweep(
+    merged = sim_tools._merge_modes_into_sweep(
         base, [9.0, 55.0, 2001.0, float("nan"), float("inf"), "250"])
     assert merged == [10.0, 55.0, 100.0, 250.0, 2000.0]
 

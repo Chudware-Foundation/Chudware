@@ -95,6 +95,19 @@ def test_a_pin_force_is_flagged_on_a_whole_hole_even_when_it_is_two_half_faces()
     assert sim_setup._bearing(both[:1], [1000.0, 0.0, 0.0]) is None  # the touching half
 
 
+def test_a_load_placed_off_the_face_passes_without_pin_figures(monkeypatch):
+    monkeypatch.setattr(sim_setup.cb, "call", lambda *a, **k: {"matches": []})
+    hole = {"selector": "hole", "facesets": [_half_wall(1), _half_wall(-1)]}
+    force = {"faces": hole, "type": "force", "vector": [1000.0, 0.0, 0.0]}
+    assert sim_setup.setup_check("d", [], [force])["warnings"]
+    moment = {"faces": hole, "type": "force", "vector": [0.0, 0.0, 0.0], "moment": [0, 0, 50.0]}
+    check = sim_setup.setup_check("d", [], [{**force, "at": [0, 40, 60]}, moment])
+    assert check["warnings"] == []
+    assert check["loads"][0]["at"] == [0, 40, 60] and check["loads"][1]["moment"] == [0, 0, 50.0]
+    assert sim_setup.balance_note(sim_setup.setup_check("d", [], [moment]), {
+        "applied_force_n": [0, 0, 0], "reaction_force_n": [0, 0, 0]}) is None
+
+
 def test_the_sweep_includes_every_mode_inside_the_band():
     assert sim._merge_modes_into_sweep([20.0, 2000.0], [5.0, 204.4, 1266.0, 2434.0]) == [
         20.0, 204.4, 1266.0, 2000.0]

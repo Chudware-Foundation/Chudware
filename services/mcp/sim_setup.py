@@ -331,7 +331,10 @@ def setup_check(doc_id: str, fixture_sets: list, load_specs: list) -> dict:
             force = list(spec.get("vector") or [0.0, 0.0, 0.0])
             row["force_n"] = force
             scale += math.sqrt(_dot(force, force))
-            bearing = _bearing(leaves, force)
+            # A load placed off the face is not spread evenly, so the pin figures do not apply.
+            remote = {k: spec[k] for k in ("at", "moment") if spec.get(k)}
+            row.update(remote)
+            bearing = None if remote else _bearing(leaves, force)
             if bearing:
                 row["bearing"] = {k: round(v, 4) for k, v in bearing.items()}
                 warnings.append(
