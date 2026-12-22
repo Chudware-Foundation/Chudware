@@ -608,8 +608,11 @@ void DocumentCompiler::build_primitive(const json& feat, const std::string& id, 
             return sane;
         };
         // The primitive is outward by construction; the volume tells for the body.
-        const bool outward =
-            target.ShapeType() == TopAbs_SOLID && volumes.mass_or_zero(target) > 0.0;
+        // Earlier features can leave it as a compound, so ask each of its solids.
+        TopExp_Explorer part(target, TopAbs_SOLID);
+        bool outward = part.More();
+        for (; outward && part.More(); part.Next())
+            outward = volumes.mass_or_zero(part.Current()) > 0.0;
         TopoDS_Shape out = (pmode == "cut") ? ::geom::cut_unify(target, solid, accept, outward)
                                             : ::geom::fuse_unify(target, solid, accept, outward);
         if (out.IsNull())
