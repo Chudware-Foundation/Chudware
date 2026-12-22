@@ -7050,7 +7050,6 @@ const SettingsEntry kSettingsEntries[] = {
     { "Theme",                    "Appearance",   0 },
     { "Light theme",              "Appearance",   0 },
     { "Dark theme",               "Appearance",   0 },
-    { "Scoot Purple theme",       "Appearance",   0 },
     { "UI scale",                 "Appearance",   0 },
     { "Text size",                "Appearance",   0 },
     { "Brand mark",               "Appearance",   SettingsAppearance },

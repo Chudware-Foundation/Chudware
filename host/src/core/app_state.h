@@ -156,7 +156,7 @@ struct Settings {
                                  // default: cloud large, local 8192). Input + output are fitted to
                                  // this so a small LOCAL model never overruns it and breaks the chain.
     std::string systemPrompt;    // system prompt override; empty = built-in
-    std::string theme = "light";  // ui::themeId: "light" | "dark" | "scoot-purple"
+    std::string theme = "light";  // ui::themeId: "light" | "dark"
     // User zoom on top of the display's own scaling. Serialized "ui_scale".
     float uiScale = 1.0f;
     Units units = Units::MMGS;   // document display/input unit system — persisted to config.json

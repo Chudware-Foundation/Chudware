@@ -8140,7 +8140,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     auto statusCol = [&](const SketchEntity& e) -> ImU32 {
         if (e.status == "over") return col(pal.statusErr);
         // External-ref (Convert Entities) provenance beats the solved-ink color —
-        // violet when live, warning amber when the source no longer resolves (stale).
+        // pink or violet when live, warning amber when the source no longer resolves (stale).
         if (e.externalStale) return col(pal.sketchExternalStale);
         if (e.external) return col(pal.sketchExternal);
         if (e.status == "full") return col(pal.sketchInk);
