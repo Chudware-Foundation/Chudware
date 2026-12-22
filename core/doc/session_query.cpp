@@ -761,6 +761,42 @@ json doc_query(const std::string& doc_id, const json& query_in) {
             }
         }
     }
+    // A pasted record names its element by sid, or by centroid when it has no sid; without
+    // this it matched every face of the document. Beside a written condition both are only
+    // readback, as they are for a feature's refs.
+    const auto written = [&] {
+        for (const char* key : {"side", "parallel", "perpendicular", "pick", "near", "index", "count"})
+            if (query.contains(key)) return true;
+        return false;
+    };
+    if (query.is_object() && qp.selectors.is_array() && !written()) {
+        const json sid = query.value("sid", json());
+        const json at = query.value("centroid", json());
+        const auto keep = [&](const auto& named) {
+            json kept = json::array();
+            for (const json& m : qp.selectors)
+                if (named(m)) kept.push_back(m);
+            return kept;
+        };
+        if (sid.is_string()) {
+            qp.selectors = keep([&](const json& m) { return m.value("sid", json()) == sid; });
+            // Touching parts can share a sid; a record's body tells them apart.
+            if (query.contains("body")) {
+                json same = keep([&](const json& m) { return m.value("body", json()) == query["body"]; });
+                if (!same.empty()) qp.selectors = std::move(same);
+            }
+        } else if (at.is_array() && at.size() == 3 && at[0].is_number() && at[1].is_number() &&
+                   at[2].is_number()) {
+            constexpr double kSamePointMm = 0.01;  // records round their coordinates
+            qp.selectors = keep([&](const json& m) {
+                const json c = m.value("centroid", json());
+                return c.is_array() && c.size() == 3 &&
+                       std::hypot(c[0].get<double>() - at[0].get<double>(),
+                                  c[1].get<double>() - at[1].get<double>(),
+                                  c[2].get<double>() - at[2].get<double>()) <= kSamePointMm;
+            });
+        }
+    }
     int count = qp.selectors.is_array() ? static_cast<int>(qp.selectors.size()) : 0;
     json reply{{"count", count}};
     reply["matches"] = std::move(qp.selectors);

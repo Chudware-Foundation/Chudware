@@ -72,11 +72,12 @@ int main(int argc, char** argv) {
 
     nlohmann::json summary = {{"max_von_mises_mpa", res.max_von_mises_mpa},
                               {"max_disp_mm", res.max_disp_mm}, {"min_fos", res.min_fos}};
+    std::string why;
     const std::string aicm = chudware::sim::static_overlay(
         /*step_path=*/"", m.points, m.tets, /*nodes_per_elem=*/4,
         res.von_mises, res.disp_magnitude, res.displacement,
-        res.principal1, res.principal3, res.max_shear, 250.0, summary);
-    if (aicm.empty()) { std::printf("static_overlay returned EMPTY (cap hit or write failure)\n"); return 2; }
+        res.principal1, res.principal3, res.max_shear, 250.0, summary, why);
+    if (aicm.empty()) { std::printf("static_overlay: %s\n", why.c_str()); return 2; }
 
     std::FILE* in = std::fopen(aicm.c_str(), "rb");
     std::FILE* out = std::fopen(outPath.c_str(), "wb");

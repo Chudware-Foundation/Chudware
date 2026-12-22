@@ -3549,6 +3549,13 @@ class OmpSessionHost:
         workspace = _nonempty_string(params.get("workspace_dir"))
         if workspace is not None:
             kwargs["cwd"] = workspace
+            if binary is not None and not tenancy.in_cell():
+                # The runtime reads `.env` files from the folder it starts in, and a project
+                # may come from anyone. Start in our own folder, then switch.
+                neutral = omp_settings.omp_dir()
+                neutral.mkdir(parents=True, exist_ok=True)
+                kwargs["cwd"] = str(neutral)
+                kwargs["extra_args"] = (*kwargs.get("extra_args", ()), "--cwd", workspace)
         system_prompt = _nonempty_string(params.get("system_prompt"))
         if system_prompt is not None:
             kwargs["append_system_prompt"] = system_prompt
@@ -3564,7 +3571,7 @@ class OmpSessionHost:
             # LSP is off in Chudware's settings layer, where the user can turn it on.
             kwargs["no_skills"] = True
             # The user's own OMP MCP servers are not CAD tools.
-            extra: tuple[str, ...] = ()
+            extra: tuple[str, ...] = kwargs.get("extra_args", ())
             if binary is not None:
                 template = _cad_system_prompt_template(binary)
                 if template is not None:
@@ -3582,6 +3589,12 @@ class OmpSessionHost:
                 raise RuntimeError("cell_refused")
             if overlay is None and _turn_compaction_settings(params) and self._client_factory is None:
                 raise RuntimeError("Cannot apply the selected compaction settings: runtime --config support is required")
+            if (overlay is None and binary is not None and workspace is not None
+                    and (Path(workspace) / ".omp").is_dir()):
+                raise RuntimeError(
+                    "This project folder has its own agent settings (.omp), which can run programs, "
+                    "and the installed Copilot runtime cannot ignore them. Update the runtime in "
+                    "Settings, or remove that folder.")
             tools = list(CAD_SESSION_TOOLS)
             if overlay is not None:
                 extra += _cad_config_args(overlay)
@@ -3632,6 +3645,19 @@ class OmpSessionHost:
                                 "--trusted-extension", str(extension))
         asset_journal = Path(resume_file).expanduser().resolve() if resume_file else None
         env = dict(kwargs.get("env", {}))
+        if self._client_factory is None and not no_session and not tenancy.in_cell():
+            from services import paths
+            from services.agent import agent_python
+
+            try:
+                commands = agent_python.bin_dir(paths.ROOT)
+            except (OSError, ImportError):  # the shell then has the user's own Python, if any
+                _LOG.warning("could not set up the copilot's Python", exc_info=True)
+            else:
+                env["PATH"] = os.pathsep.join(
+                    (str(commands), env.get("PATH", os.environ.get("PATH", ""))))
+                kwargs["append_system_prompt"] = "\n\n".join(
+                    filter(None, (kwargs.get("append_system_prompt"), agent_python.PROMPT)))
         env.update({"OMP_CAD_BRIDGE_TRANSPORT": info["transport"],
                     "OMP_CAD_BRIDGE_ENDPOINT": info["endpoint"],
                     "OMP_CAD_BRIDGE_TOKEN": info["token"],
@@ -3837,6 +3863,9 @@ class OmpSessionHost:
                 if name is not None
             }
             publish_host_tools(client, host_tools, session.host_tool_names)
+        bridge = getattr(client, "_omp_bridge", None)
+        if bridge is not None:
+            bridge.set_read_only(_read_only_turn(params))
         host_uris = params.get("host_uris")
         if isinstance(host_uris, Sequence) and not isinstance(host_uris, (str, bytes)):
             client.set_host_uris(host_uris)
@@ -4841,10 +4870,20 @@ def _turn_compaction_settings(params: Mapping[str, Any]) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def _ignore_project_settings() -> str:
+    """Overlay line that makes OMP skip a project's own ``.omp`` settings, which can name programs
+    to run and servers to send the conversation to. An overlay list replaces the user's, so the
+    providers they turned off are repeated."""
+    root = os.environ.get("PI_CODING_AGENT_DIR") or str(Path.home() / ".omp" / "agent")
+    chosen = omp_settings.load_file(Path(root) / "config.yml").get("disabledProviders")
+    kept = [item for item in chosen if item != "native"] if isinstance(chosen, list) else []
+    return "disabledProviders: " + json.dumps(["native", *kept]) + "\n"
+
+
 def _cad_session_overlay(memory: str, compaction: Mapping[str, Any] | None = None, *,
                          todo: str = "option", extended_context: bool = False) -> str | None:
     """Immutable policy overlay: one session must never rewrite another's settings."""
-    content = _CAD_SESSION_SETTINGS + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
+    content = _CAD_SESSION_SETTINGS + _ignore_project_settings() + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
     if extended_context:
         content += "extendedContext: true\n"
     if tenancy.in_cell():
@@ -5607,11 +5646,14 @@ def _set_default_omp_host_for_tests(
         _DEFAULT_OMP_HOST = host
         return previous
 
-def _sandbox_class(params: Mapping[str, Any]) -> str:
+def _read_only_turn(params: Mapping[str, Any]) -> bool:
     preferences = params.get("turn_preferences")
-    readonly = (params.get("plan_only") or params.get("mode") in ("ask", "plan")
+    return bool(params.get("plan_only") or params.get("mode") in ("ask", "plan")
                 or getattr(preferences, "mode", None) in ("ask", "plan"))
-    return "ro" if tenancy.in_cell() and readonly else "rw"
+
+
+def _sandbox_class(params: Mapping[str, Any]) -> str:
+    return "ro" if tenancy.in_cell() and _read_only_turn(params) else "rw"
 
 
 def _context_callback(callback):

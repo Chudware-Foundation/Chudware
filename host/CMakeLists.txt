@@ -496,8 +496,11 @@ else()
     src/core/payload_gate.cpp   # startup payload verification off the first-frame path
     ../core/security/mldsa65.cpp
     ../core/agent/http.cpp
+    ../core/agent/egress.cpp    # network lockdown: every native request asks it
+    ../core/agent/paths.cpp
     src/update/updater.cpp
     src/update/windows_update_helper.cpp
+    src/update/windows_update_window.cpp
     src/update/apply_linux.cpp
     src/update/apply_windows.cpp
     src/update/apply_macos.cpp
@@ -539,6 +542,7 @@ if(NOT EMSCRIPTEN)
     add_executable(chudware-update-helper WIN32
       src/update/windows_update_helper_main.cpp
       src/update/windows_update_helper.cpp
+      src/update/windows_update_window.cpp
       ../core/security/integrity.cpp
       ../core/util/randombytes.cpp
       ../core/util/tweetnacl.c)
@@ -547,7 +551,7 @@ if(NOT EMSCRIPTEN)
       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
     target_compile_definitions(chudware-update-helper PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(chudware-update-helper PRIVATE
-      nlohmann_json::nlohmann_json shell32 ole32 bcrypt crypt32)
+      nlohmann_json::nlohmann_json shell32 ole32 bcrypt crypt32 gdi32 user32)
     # Runs from a copy in a temporary directory, away from the installed C++ runtime.
     set_target_properties(chudware-update-helper PROPERTIES
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
@@ -859,16 +863,19 @@ add_executable(test_updater
   src/update/apply_linux.cpp
   src/update/apply_windows.cpp
   src/update/windows_update_helper.cpp
+  src/update/windows_update_window.cpp
   src/update/apply_macos.cpp
   ../core/util/randombytes.cpp
   ../core/util/tweetnacl.c
-  ../core/agent/http.cpp)
+  ../core/agent/http.cpp
+  ../core/agent/egress.cpp
+  ../core/agent/paths.cpp)
 target_include_directories(test_updater PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_link_libraries(test_updater PRIVATE nlohmann_json::nlohmann_json)
 if(WIN32)
-  target_link_libraries(test_updater PRIVATE winhttp bcrypt crypt32 ws2_32 shell32 ole32)
+  target_link_libraries(test_updater PRIVATE winhttp bcrypt crypt32 ws2_32 shell32 ole32 gdi32)
 else()
   target_link_libraries(test_updater PRIVATE CURL::libcurl)
   if(APPLE)
@@ -1033,6 +1040,16 @@ set_target_properties(test_mcp_clients PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_mcp_clients
   COMMAND test_mcp_clients
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# --- Where the GUI finds the data files a package ships (src/core/runtime_data.h).
+add_executable(test_runtime_data tests/test_runtime_data.cpp)
+target_include_directories(test_runtime_data PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_runtime_data PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_runtime_data
+  COMMAND test_runtime_data
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # --- ask_user question card: links the REAL ask_answers.cpp (GL-free). Covers suggested-default
@@ -1310,9 +1327,11 @@ add_test(NAME test_cef_spool_reaper
 
 # --- WebView2 backend against real pages on 127.0.0.1 (skips without the runtime) ---
 if(CHUDWARE_ENABLE_WEBVIEW2)
-  add_executable(test_webview2_browser tests/test_webview2_browser.cpp)
-  target_include_directories(test_webview2_browser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(test_webview2_browser PRIVATE chudware_webview2 ws2_32)
+  add_executable(test_webview2_browser tests/test_webview2_browser.cpp
+    ../core/agent/egress.cpp ../core/agent/paths.cpp)
+  target_include_directories(test_webview2_browser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+  target_link_libraries(test_webview2_browser PRIVATE chudware_webview2 ws2_32 nlohmann_json::nlohmann_json)
   set_target_properties(test_webview2_browser PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME test_webview2_browser COMMAND test_webview2_browser)

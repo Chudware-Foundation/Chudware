@@ -521,6 +521,14 @@ def test_fs_write_and_edit_safety():
 
 # --------------------------------------------------------------------------- shell
 
+def test_run_shell_is_refused_while_the_shell_is_off(monkeypatch):
+    from services.net import egress
+
+    monkeypatch.setattr(egress, "agent_shell_allowed", lambda: False)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("a shell was started"))
+    assert _tools()["run_shell"]("echo hi")["reason"] == "shell_disabled"
+
+
 def test_run_shell_captures_output_and_exit_code():
     t = _tools()
     r = t["run_shell"]("echo out && echo err 1>&2")

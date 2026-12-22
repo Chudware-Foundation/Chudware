@@ -1,6 +1,6 @@
 /**
  * Logs every Functions-routed request to chudware.com so scanner and bot traffic is
- * visible: path, query, all headers, Cloudflare's client metadata (IP, ASN, TLS,
+ * visible: path, query, headers without credentials, Cloudflare's client metadata (IP, ASN, TLS,
  * geography), a body excerpt for non-GET requests, and the response status.
  *
  * Two sinks:
@@ -22,6 +22,8 @@ const CF_BYTES = 2048;
 const FIELD_BYTES = 512;
 const PATH_BYTES = 1024;
 const INDEX_BYTES = 96;
+// Whoever can read the log could sign in with these.
+const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'cf-access-jwt-assertion', 'cf-access-client-secret'];
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: false });
@@ -106,6 +108,9 @@ export async function onRequest(context) {
     body.then((bodyExcerpt) => {
       const url = new URL(request.url);
       const headers = Object.fromEntries(request.headers);
+      for (const name of CREDENTIAL_HEADERS) {
+        if (name in headers) headers[name] = '<not logged>';
+      }
       const record = {
         kind: 'http',
         ts: new Date(started).toISOString(),

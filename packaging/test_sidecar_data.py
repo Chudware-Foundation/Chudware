@@ -1,6 +1,7 @@
 """The release sidecars carry every data file the services open at run time."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from fnmatch import fnmatch
@@ -45,3 +46,12 @@ def test_copilot_contract_is_staged_where_the_compiled_module_looks(tmp_path):
     relative = copilot_mode_tools._contract_path().relative_to(REPO)
     flags.stage_data(tmp_path)
     assert (tmp_path / relative).read_bytes() == (REPO / relative).read_bytes()
+
+
+def test_files_the_app_reads_are_shipped_and_checked_in_each_package():
+    read = {name for path in (REPO / "host" / "src").rglob("*.cpp")
+            for name in re.findall(r'runtimeDataFile\("([^"]+)"\)', path.read_text(encoding="utf-8"))}
+    assert read and read <= set(flags.data_files())
+    for script in ("linux/build_appimage.sh", "windows/build_sidecars.ps1"):
+        text = (REPO / "packaging" / script).read_text(encoding="utf-8")
+        assert {name for name in read if name not in text} == set(), script

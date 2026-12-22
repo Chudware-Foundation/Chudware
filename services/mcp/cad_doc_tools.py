@@ -92,6 +92,7 @@ from .cad_common import (
     user_doc_open_at,
 )
 
+from .model_card import read_member
 from .cad_guide import (
     cad_guide_text,
 )
@@ -7798,7 +7799,7 @@ def _native_read_file(path: str, sections: Optional[list[str]],
         path = _native_file_path(path, "path", native=True)
         with file_lock.open_shared(path) as stream, zipfile.ZipFile(stream) as archive:
             try:
-                document = json.loads(archive.read("document.json"))
+                document = json.loads(read_member(archive, "document.json"))
             except KeyError:
                 return _dumps({"ok": False, "code": "missing_document",
                                "error": "Native file is missing document.json"})

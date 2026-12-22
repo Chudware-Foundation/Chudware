@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "agent/egress.h"
 #include "agent/paths.h"
 #include "agent/auth.h"  // in-process subscription token refresh
 #include "util/config_secrets.h"
@@ -228,6 +229,7 @@ json redaction_role_from(const json& cfg) {
 }  // namespace
 
 bool offline_enabled(const json& cfg) {
+    if (machine_network_locked()) return true;  // the administrator's policy, for every user
     if (!cfg.is_object() || !cfg.contains(kOfflineSetting)) return false;
     const json& v = cfg[kOfflineSetting];
     if (v.is_boolean()) return v.get<bool>();

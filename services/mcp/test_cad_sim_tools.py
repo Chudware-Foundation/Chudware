@@ -599,7 +599,7 @@ def test_material_requirements_are_analysis_specific():
 
 def test_default_frequency_sweep_includes_only_finite_in_band_modes():
     base = [10.0, 100.0, 2000.0]
-    merged = sim_tools._merge_default_frequency_sweep(
+    merged = sim_tools._merge_modes_into_sweep(
         base, [9.0, 55.0, 2001.0, float("nan"), float("inf"), "250"])
     assert merged == [10.0, 55.0, 100.0, 250.0, 2000.0]
 
@@ -2591,3 +2591,29 @@ def test_modal_takes_a_material_per_body_and_bonds_what_touches(two_faces, monke
         sim_tools._build_modal_study(
             ["a"], {"per_body": {"1": {"E_mpa": 2100, "nu": 0.37}, "2": light}},
             sim_tools._DEFAULT_FINENESS, False, 0, "d", [])
+
+
+def test_joints_from_faces_use_the_picked_part_and_refuse_vague_records(monkeypatch):
+    """Clamped plates touch, so both can carry a face with the same sid."""
+    asked = []
+
+    def call(method, params):
+        if method == "doc_query":
+            return {"matches": [{"kind": "face", "sid": "Fabc123", "body": b} for b in (0, 1)]}
+        assert method == "doc_joint_at"
+        asked.append(params["selector"])
+        return {"ok": True, "hole_diameter_mm": 9.0,
+                "bolts": [{"head": [0, 0, 20], "nut": [0, 0, 0], "tapped": False, "size": "M8"}],
+                "welds": [{"path": [[0, 0, 0], [9, 0, 0]], "type": "butt", "depth_mm": 6}]}
+
+    monkeypatch.setattr(sim_tools.cb, "call", call)
+    given = {"head": [1, 1, 1], "nut": [1, 1, 0], "size": "M6"}
+    bolts = sim_tools._joints_from_faces(
+        "d", "bolt", [given, {"face": {"sid": "Fabc123", "body": 1}, "grade": "10.9"}], 0.5)
+    assert asked == [{"kind": "face", "sid": "Fabc123", "body": 1}]
+    assert bolts[0] == given and bolts[1]["size"] == "M8" and bolts[1]["grade"] == "10.9"
+    welds = sim_tools._joints_from_faces("d", "weld", [{"face": {"sid": "Fabc123", "body": 0}, "leg_mm": 5}], 0.5)
+    assert welds == [{"path": [[0, 0, 0], [9, 0, 0]], "type": "fillet", "leg_mm": 5}]
+    for bad in ({"face": {"area_or_len": 12}}, {"face": "top", "head": [0, 0, 0]}):
+        with pytest.raises(ValueError):
+            sim_tools._joints_from_faces("d", "bolt", [bad], 0.5)

@@ -3747,6 +3747,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         }
         double reaction[3] = {0.0, 0.0, 0.0}, applied[3] = {0.0, 0.0, 0.0};
         double m_reaction[3] = {0.0, 0.0, 0.0}, m_applied[3] = {0.0, 0.0, 0.0};
+        double load_scale = 0.0;
         auto add_moment = [](double* into, const double* r, const double* f) {
             into[0] += r[1] * f[2] - r[2] * f[1];
             into[1] += r[2] * f[0] - r[0] * f[2];
@@ -3764,8 +3765,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             add_moment(m_reaction, r, node_reaction);
             add_moment(m_applied, r, node_applied);
+            load_scale += std::hypot(node_applied[0], node_applied[1], node_applied[2]);
         }
-        double imbalance2 = 0.0, applied2 = 0.0;
+        double imbalance2 = 0.0;
         for (int k = 0; k < 3; ++k) {
             res.reaction_force_n[static_cast<std::size_t>(k)] = reaction[k];
             res.applied_force_n[static_cast<std::size_t>(k)] = applied[k];
@@ -3773,12 +3775,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             res.applied_moment_nmm[static_cast<std::size_t>(k)] = m_applied[k];
             const double sum = reaction[k] + applied[k];
             imbalance2 += sum * sum;
-            applied2 += applied[k] * applied[k];
         }
         // A joint that is only tightened has no applied resultant to compare with.
-        for (const FeaBolt& b : bolts) applied2 = std::max(applied2, b.force_n * b.force_n);
+        for (const FeaBolt& b : bolts) load_scale = std::max(load_scale, std::abs(b.force_n));
         res.equilibrium_error_pct =
-            std::sqrt(imbalance2) / std::max(std::sqrt(applied2), 1e-9) * 100.0;
+            std::sqrt(imbalance2) / std::max(load_scale, 1e-9) * 100.0;
         Eigen::Vector3d support = Eigen::Vector3d::Zero(), low, high;
         int supports = 0;
         for (int i = 0; i < n_nodes; ++i) {

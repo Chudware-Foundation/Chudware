@@ -1,7 +1,8 @@
-"""ITAR-grade outbound redaction pipeline (WS3 / compliance_mode).
+"""Outbound redaction pipeline (WS3 / compliance_mode).
 
-When ``compliance_mode`` is ``"redact"``, cloud-bound provider traffic is wrapped
-so that controlled technical data never leaves the machine in cleartext:
+Best effort, and not a compliance control: names, unitless numbers and sketch coordinates get
+through. Online agent turns therefore allow only a local model in ``redact`` mode. Provider
+calls that still go through :class:`RedactingProvider` are scrubbed as follows:
 
 1. **Deterministic pass** — GSL-aware scrub of dimensions/units, ISO fits,
    tolerances, material specs, part/drawing numbers, and project identifiers

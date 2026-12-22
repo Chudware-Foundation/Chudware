@@ -217,6 +217,17 @@ void prepareDerivedMesh(DocMesh& doc) {
 
 }  // namespace
 
+// Bytes the placed copies of prototype meshes may take together: an INST record is far smaller
+// than the mesh it repeats, so the file's own size bounds nothing.
+constexpr uint64_t kMaxInstancedBytes = uint64_t(4) << 30;
+
+static uint64_t meshBytes(const BodyMesh& b) {
+    return (uint64_t(b.pos.size()) + b.nrm.size() + b.edge_pts.size()) * sizeof(float) +
+           uint64_t(b.idx.size()) * sizeof(uint32_t) + uint64_t(b.faces.size()) * sizeof(FaceRange) +
+           uint64_t(b.edges.size()) * sizeof(EdgeSegment) +
+           uint64_t(b.brep_verts.size()) * sizeof(BrepVertex);
+}
+
 static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err,
                        bool thumbnail) try {
     out = DocMesh{};
@@ -250,6 +261,10 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
     int prototype_chunks = 0;
     const uint8_t* prototype_end = nullptr;
     uint64_t chunks_left = chunk_count;
+    // INST bodies are filled in after the last chunk, once their total size is known.
+    struct Placement { size_t body; const BodyMesh* source; double m[12]; };
+    std::vector<Placement> placements;
+    uint64_t instanced_bytes = 0;
 
     while (chunks_left--) {
         char fourcc[4];
@@ -296,9 +311,9 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
             head.metallic = c.f32();
             head.roughness = c.f32();
             const auto source = prototypes.find(c.u32());
-            double m[12];
+            Placement place{};
             bool finite = true;
-            for (double& value : m) {
+            for (double& value : place.m) {
                 value = c.f64();
                 finite = finite && std::isfinite(value);
             }
@@ -310,14 +325,15 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
                 err = "INST references unknown PROT";
                 return false;
             }
-            BodyMesh body = source->second;
-            body.body_id = head.body_id;
-            body.name = std::move(head.name);
-            std::copy(head.color, head.color + 3, body.color);
-            body.metallic = head.metallic;
-            body.roughness = head.roughness;
-            placeBody(body, m);
-            mesh.bodies.push_back(std::move(body));
+            instanced_bytes += meshBytes(source->second);
+            if (instanced_bytes > kMaxInstancedBytes) {
+                err = "instances exceed the mesh size limit";
+                return false;
+            }
+            place.body = mesh.bodies.size();
+            place.source = &source->second;  // map nodes do not move
+            placements.push_back(place);
+            mesh.bodies.push_back(std::move(head));
             current = nullptr;
         } else if (fcc("BODY")) {
             BodyMesh body;
@@ -559,6 +575,18 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
             prototype = nullptr;
             current = nullptr;
         }
+    }
+
+    for (const Placement& place : placements) {
+        BodyMesh& head = mesh.bodies[place.body];
+        BodyMesh body = *place.source;
+        body.body_id = head.body_id;
+        body.name = std::move(head.name);
+        std::copy(head.color, head.color + 3, body.color);
+        body.metallic = head.metallic;
+        body.roughness = head.roughness;
+        placeBody(body, place.m);
+        head = std::move(body);
     }
 
     std::unordered_map<uint32_t, BodyMesh*> appearance_bodies;
