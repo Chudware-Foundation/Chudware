@@ -462,6 +462,7 @@ else()
     src/ui/scenarios_ux_recovery.cpp
     src/ui/scenarios_ux_sketch.cpp
     src/ui/scenarios_piping.cpp
+    src/ui/scenarios_simclick.cpp
     src/ui/scenarios_simulation.cpp
     src/ui/scenarios_modeling.cpp
     src/ui/scenarios_copilot.cpp

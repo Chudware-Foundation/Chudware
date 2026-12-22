@@ -219,9 +219,14 @@ shared work. Version map, File links and Source control hold the less common too
 - **Piping/hydraulics.** Atomic edits and loss coefficients live in `core/piping/`
   (`contracts/piping_schema.md`); MCP tools in `services/mcp/piping_tools.py` and
   `hydraulic_tools.py`. `hydraulic_panel.cpp` owns circuit mutations and bounded undo/redo.
+- **Click to apply.** A setup tool is a toggle button: `kit::primaryButton` while it is on, with
+  its value editable under it. It applies to every target clicked in the list or the view until
+  Esc or a second click; with a target already selected it applies there first. Dragging the
+  same item onto the same target keeps working.
 - **Gates.** `CHUDWARE_SHOT=simaudit` must complete every registered state with zero ID
   conflicts and zero overflows; `siminteractive` exercises real mouse/keyboard input, atomic
-  Apply/Revert and stale/busy fences. `pipedraw`, `hydraulics3d` and `piping` are real-input or
+  Apply/Revert and stale/busy fences. `simclick` sets up piping, CFD ports, ducts, hydraulics,
+  EM, a circuit and motion with real clicks. `pipedraw`, `hydraulics3d` and `piping` are real-input or
   pixel-checking scenarios. `demoreview` with `CHUDWARE_SHOT_DOC=<file.step+>` opens a copy of a
   saved part and captures every saved study, proving the file reopens intact.
 
