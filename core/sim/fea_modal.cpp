@@ -424,7 +424,8 @@ bool fea_shift_invert(const Eigen::SparseMatrix<double>& K,
 FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
-                               int nodes_per_elem, const SimCancelToken& cancel_token) {
+                               int nodes_per_elem, const SimCancelToken& cancel_token,
+                               const std::vector<FeaAttachedMass>& attached) {
     FeaModalResult res;
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
@@ -617,6 +618,22 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 }
             if ((e & 255) == 0 && cancelled()) return cancel_result();
         }
+    }
+    // Attached mass m at a point that follows the nodes as u_p = sum(T_i u_i) adds m T_i^T T_j.
+    for (const FeaAttachedMass& mass : attached) {
+        std::vector<Eigen::Matrix3d> follow;
+        for (std::size_t i = 0; i < mass.tie.nodes.size(); ++i)
+            follow.push_back(mass.tie.follow(points, i, mass.at));
+        for (std::size_t i = 0; i < follow.size(); ++i)
+            for (std::size_t j = 0; j < follow.size(); ++j) {
+                const Eigen::Matrix3d block = mass.mass_g * follow[i].transpose() * follow[j];
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) {
+                        const int ra = reduced[mass.tie.nodes[i] * 3 + a];
+                        const int rb = reduced[mass.tie.nodes[j] * 3 + b];
+                        if (ra >= 0 && rb >= 0) mtrips.emplace_back(ra, rb, block(a, b));
+                    }
+            }
     }
     Eigen::SparseMatrix<double> Kff(n_free, n_free);
     Kff.setFromTriplets(trips.begin(), trips.end());

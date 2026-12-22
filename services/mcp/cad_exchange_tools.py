@@ -658,7 +658,10 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                 # geometry census name the missing component and source path.
                 cb.call("export_tess_estimate", {"doc_id": d})
                 return _dumps({"ok": False, "reason": "no_bodies_empty_document",
-                               "doc_id": d, "content": "Export refused: document has 0 bodies."})
+                               "doc_id": d,
+                               "content": "Export refused: document has 0 bodies. If an add_features "
+                                          "batch was just rejected, nothing from it was kept: fix the "
+                                          "failed feature and resend the whole batch, then export."})
             # The native editable container is written by doc_save, not the interchange writer.
             if native_fmt:
                 # Resolve against the selected workspace, not either process's cwd,

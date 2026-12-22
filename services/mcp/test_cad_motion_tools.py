@@ -1207,6 +1207,9 @@ def test_multi_driver_sweep_keys_values_and_digest_lists_every_colliding_frame(f
     digest = _call("simulate_motion", {"doc_id": doc, "drivers": drivers, "steps": 6,
                                        "detail": "digest"})
     assert digest["ok"] and digest["trajectory_mode"] == "digest", digest
+    # "summary" is the word models reach for; it means the digest.
+    assert _call("simulate_motion", {"doc_id": doc, "drivers": drivers, "steps": 2,
+                                     "detail": "summary"})["trajectory_mode"] == "digest"
     dig = digest["trajectory_digest"]
     assert dig["component_names"] == {v: k for k, v in ids.items()}
     by_i = {f["i"]: f for f in full["trajectory"]}

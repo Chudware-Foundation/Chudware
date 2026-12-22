@@ -1307,9 +1307,12 @@ bool DocRegistry::releaseForDiscard(const std::string& docId, int requester) {
     if (it == docs_.end()) return false;
     DocState& d = it->second;
     if (d.internal || d.originKind.empty() || d.originKind == "gui" || d.humanDirty) return false;
-    if (d.hold.active && d.hold.clientId != requester) return false;
+    // One agent turn calls through several sockets (one per concurrent tool), so a sibling
+    // socket of the requester is the requester. Another turn of the same process is still
+    // told apart by its run scope below.
+    if (d.hold.active && !sameWriterLocked(d.hold.clientId, requester)) return false;
     for (const auto& [client, attachment] : d.attach)
-        if (client != requester && attachment.mode != "ro") return false;
+        if (attachment.mode != "ro" && !sameWriterLocked(client, requester)) return false;
     std::set<std::string> own;
     if (const auto runs = clientAgentRuns_.find(requester); runs != clientAgentRuns_.end())
         own.insert(runs->second.begin(), runs->second.end());

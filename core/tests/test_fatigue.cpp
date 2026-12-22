@@ -150,6 +150,40 @@ double crit_sa(const json& res) {
     return res["summary"]["crit_sigma_a"].get<double>();
 }
 
+// The weight of something bolted on, acting past the face it is bolted to: the end moves by
+// F L^3/3EI + (F e + M) L^2/2EI. The same couple given as "moment" must add the same share.
+TEST_CASE("fea_run_static: a force at a point off the face carries its lever arm") {
+    const double L = 100.0, b = 10.0, E = 200000.0, force = -50.0, arm = 80.0;
+    const Tet10Box mesh = make_tet10_box(20, 2, 2, L, b, b);
+    json fixed = json::array(), end = json::array();
+    for (int n = 0; n < mesh.n_corner; ++n) {
+        const json p = {mesh.points[n * 3], mesh.points[n * 3 + 1], mesh.points[n * 3 + 2]};
+        if (std::abs(mesh.points[n * 3]) < 1e-9) fixed.push_back(p);
+        if (std::abs(mesh.points[n * 3] - L) < 1e-9) end.push_back(p);
+    }
+    const auto deflection = [&](const json& extra) {
+        json load = {{"type", "force"}, {"vector", {0.0, 0.0, force}},
+                     {"faces", {{"points", end}, {"tol_mm", 0.5}}}};
+        load.update(extra);
+        const json out = fea_run_static(
+            {{"points", mesh.points}, {"tets", mesh.tets}, {"nodes_per_elem", 10},
+             {"material", {{"E_mpa", E}, {"nu", 0.3}, {"yield_mpa", 250.0}}},
+             {"fixtures", {{{"points", fixed}, {"tol_mm", 0.5}}}},
+             {"loads", {load}}});
+        REQUIRE_MESSAGE(out.value("ok", false), out.dump().substr(0, 400));
+        return out["summary"]["max_disp_mm"].get<double>();
+    };
+    const double EI = E * b * b * b * b / 12.0;
+    const double bend = -force * L * L * L / (3.0 * EI);
+    const double couple = -force * arm * L * L / (2.0 * EI);
+    const json centre = {L, b / 2, b / 2}, past = {L + arm, b / 2, b / 2};
+    CHECK(deflection({{"at", centre}}) == doctest::Approx(bend).epsilon(0.03));
+    CHECK(deflection({{"at", past}}) == doctest::Approx(bend + couple).epsilon(0.03));
+    // r x F = (arm,0,0) x (0,0,force) = (0, -arm*force, 0)
+    CHECK(deflection({{"moment", {0.0, -arm * force, 0.0}}}) ==
+          doctest::Approx(bend + couple).epsilon(0.03));
+}
+
 // Regression for the production tet10 load glue. The load faceset intentionally
 // samples only corner nodes; fea_run_static must complete the pick with mid-side
 // nodes before depositing tri6 work-equivalent weights.

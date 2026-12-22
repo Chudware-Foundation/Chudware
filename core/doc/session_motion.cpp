@@ -2602,9 +2602,13 @@ json doc_simulate_motion(const std::string& doc_id,
                     {"first_collision_value", nullptr}, {"detail", json::array()}}},
                 {"summary", error}};
     };
-    if (!initial.converged || !initial.complete)
-        return unresolved("driver_initial_pose_unresolved",
-                          "assembly must solve completely before driving");
+    if (!initial.converged || !initial.complete) {
+        std::string why = "assembly must solve completely before driving";
+        for (const auto& mate : initial.mate_status)
+            if (mate.status != "ok" && !mate.reason.empty())
+                why += "; mate '" + mate.id + "' is " + mate.status + ": " + mate.reason;
+        return unresolved("driver_initial_pose_unresolved", why);
+    }
     warm = initial.warm;
     std::map<std::string, Eigen::Matrix4d> seed_poses;
     for (const auto& [id, transform] : initial.transforms) {
