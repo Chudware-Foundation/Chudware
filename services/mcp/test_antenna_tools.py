@@ -94,9 +94,9 @@ class TestAntennaMcpTools(unittest.TestCase):
         self.assertTrue(preview["ok"], preview)
         self.assertEqual(preview["geometry"]["feed_nets"], ["RF1", "RF2", "RF3", "RF4"])
         self.assertNotIn("placement", preview)
-        result = _call(self.tools, "ecad_antenna_analyze", **request)
+        result = _call(self.tools, "ecad_antenna_analyze", **request, want_fullwave=False)
         self.assertEqual(result["array"], preview["array"])
-        self.assertTrue(result["fullwave"]["skipped"])
+        self.assertNotIn("fullwave", result)
         self.assertIsNone(result["s11_min_db"])
         self.assertFalse(_call(self.tools, "ecad_antenna_design", **request, spacing_mm=1)["ok"])
 
@@ -193,3 +193,10 @@ def test_a_long_run_goes_on_as_a_job(simulated, monkeypatch):
                         lambda kind, fn: {"ok": True, "status": "running", "job_id": "job-1"})
     r = _call(_load(), "ecad_antenna_analyze", kind="patch")
     assert r["source"] == "analytic" and r["fullwave"]["job_id"] == "job-1" and "wait_job" in r["hint"]
+
+
+def test_a_thick_laminate_is_called_out():
+    tools = _load()
+    thick, thin = (" ".join(_call(tools, "ecad_antenna_design", kind="patch", freq_hz=4.27e9, substrate_er=2.33,
+                                  substrate_h_mm=h)["warnings"]) for h in (3.175, 0.8))
+    assert "wavelengths thick" in thick and "wavelengths thick" not in thin

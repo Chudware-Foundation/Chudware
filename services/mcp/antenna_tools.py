@@ -79,13 +79,20 @@ def _warnings(design, array):
     if design["kind"] == "patch":
         warnings.append("A patch is narrow-band: 1 % of error in the real er moves it 0.5 %. "
                         "Leave copper to trim.")
+        d = design["dimensions"]
+        thick = d["substrate_h_mm"] * d["freq_hz"] / antenna_mod.C0_MM_S
+        if thick > antenna_mod.PATCH_THICKNESS_LIMIT:
+            warnings.append(f"The laminate is {thick:.3f} wavelengths thick. Past {antenna_mod.PATCH_THICKNESS_LIMIT} the feed "
+                            "adds reactance that this design ignores: simulated designs matched 1 to 8 % above the target, "
+                            "one with only -2.4 dB there. Use a thinner laminate, or simulate and retune.")
     else:
-        warnings.append("Join the antenna's ground to the board's. The length assumes a ground about "
-                        "a third of a wavelength on a side and can be "
+        warnings.append("Join the antenna's ground to the board's. The length assumes a ground a "
+                        "fifth to a half of a wavelength on a side and can be "
                         f"{antenna_mod.RESONANCE_TOLERANCE_PCT[design['kind']]:g} % off: leave room "
                         "for a matching network and trim against a measurement.")
     if array:
-        warnings.append("Drive each feed separately. The ideal array factor excludes element coupling.")
+        warnings.append("Drive each feed separately. array.pattern_db is the ideal array factor, which excludes "
+                        "element coupling; only the full-wave result includes it.")
         if array["grating_lobes_deg"]:
             warnings.append(f"Visible grating lobes at {array['grating_lobes_deg']} degrees.")
     return warnings
@@ -209,7 +216,8 @@ def register_antenna_tools(mcp) -> None:
         Sizes are a starting point for trimming, not a finished design: read the warnings.
 
         ``kind``: 'patch' | 'monopole' | 'ifa' | 'pifa'.
-        ``velocity_factor``: monopole or ifa path over a free-space quarter wave (0 = fitted value).
+        ``velocity_factor``: monopole or ifa path over a free-space quarter wave, for a patch over a half
+        wave (0 = the design rule's value).
         After measuring, retune by multiplying it by measured / wanted frequency; for an ifa or
         pifa by the square root of that, because they shift about twice as fast as they lengthen.
         ``inset_frac``: patch feed depth over its length (omit to match ``feed_z0``).
@@ -299,7 +307,8 @@ def register_antenna_tools(mcp) -> None:
         ``fullwave`` simulates the design's own copper on its laminate with openEMS: best match and band,
         S11 and impedance at the target, directivity, gain and radiation efficiency, and ``retune``, the
         argument that moves the match onto the target. Arrays are driven with all feeds at their listed
-        phases, so ``active_s11_at_target_db`` and the beam include coupling. A run takes from half a minute
+        phases, so ``active_s11_at_target_db`` and the beam include coupling; that part is unchecked. ``note``
+        says what the model was compared with. A run takes from half a minute
         to several; one that outlasts the call goes on as a job: wait_job(fullwave.job_id).
         ``ground_w_mm`` (across the antenna) and ``ground_l_mm`` are the board's ground, which sets where a
         monopole or inverted F resonates; 0 assumes a third of a wavelength square. ``refine=1.5`` repeats

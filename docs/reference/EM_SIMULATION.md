@@ -21,41 +21,40 @@ the shared engine running for live board checks and edits.
   Enter the physical dielectric thickness, relative permittivity, copper
   thickness and feed impedance. Set **Elements** above one for a linear array.
   Pitch zero uses half a free-space wavelength. Steering is in degrees off
-  broadside. The array factor assumes ideal elements and excludes mutual
+  broadside. The plotted array factor assumes ideal elements and excludes mutual
   coupling. Confirm the copper bounds, feed placement and ground clearance
   before **Place and save antenna**, then fill zones and run DRC.
   **Analyze antenna** repeats the design equations, so its resonance agrees with the
-  target by construction. It is not a check of the design. For a single element, request
-  a full-wave sweep to see S11 if the solver succeeds. A skipped simulation
-  provides no S11 measurement.
+  target by construction. Tick **Request full-wave S11** to have openEMS simulate the copper:
+  that result is the check.
 
 
-Eigenmode/modal analysis of waveguide cross-sections, frequency-domain driven S-parameters,
-and broadband time-domain response are available
-behind a pluggable solver adapter layer with openEMS (FDTD) as the primary full-wave engine.
+
+Eigenmode analysis of waveguide cross-sections, S-parameters and pulse response of waveguide
+sections, and full-wave simulation of PCB antennas, behind a pluggable solver layer. openEMS (FDTD)
+is the full-wave engine and runs as a separate program.
 
 - Code: `services/sim/em/`
 - RPCs: `em_status`, `em_eigenmode`, `em_driven`, `em_timedomain` — registered by
   `services/worker_main.py` (`_register("em", "services.sim.em.worker_rpc", ...)`) and
   exposed to agents as the same-named tools
-- Tests: `services/sim/em/test_em.py`
-- License containment: `contracts/license_debt.md` row 9
+- Tests: `services/sim/em/`, `services/mcp/test_em_tools.py`, `services/mcp/test_antenna_tools.py`
+- Evidence: `benchmarks/electromagnetics/openems_checks.py` and `openems_designs.py`
 
 ## Solver matrix (capability x solver)
 
 | Solver | Method | Eigenmode | Driven (S-params) | Time-domain | Linkage | License | Availability |
 |--------|--------|-----------|-------------------|-------------|---------|---------|--------------|
-| **openems** | 3-D FDTD | — (delegated to FDFD) | yes | yes | python-module (lazy, sim-worker only) | GPLv3 | Installed separately |
+| **openems** | 3-D FDTD | — | rectangular guide, with or without a metal body (STL) | the same | separate program: XML case in, field files out | GPL-3.0-or-later | Set up with Chudware on Windows; see below for Linux |
 | **builtin-fdfd** | 2-D FDFD scalar Helmholtz (numpy/scipy) | yes (rectangular + circular hollow guides) | — | — | builtin | in-repo | Built in |
 | **analytic-uniform** | closed-form hollow-guide model | yes (cutoff tables) | uniform straight sections only (refuses geometry) | uniform sections via dispersive IFFT | builtin | in-repo | Built in |
 | gmsh-getdp | FEM | — | — | — | external-process | GPL-2+ | Detection and install hint only |
 | meep | 3-D FDTD | — | — | — | python-module | GPL-2+ | Detection only |
 | elmer | FEM | — | — | — | external-process | GPL-2+ (LGPL lib) | Detection only |
 
-Auto-selection (`solver: "auto"` or omitted): registry preference order is
-openems → builtin-fdfd → analytic-uniform → scaffolds; the first *installed* adapter
-offering the requested analysis wins. `em_status` reports the live matrix + per-analysis
-defaults; the GUI's EM tab uses the probe to enable or grey its commands.
+Auto-selection (`solver: "auto"` or omitted): a straight guide goes to its exact answer
+(analytic-uniform); a guide with a body in it goes to openEMS, and is refused without it. `em_status`
+reports the live matrix and the defaults; the GUI's EM tab uses it to enable or grey its commands.
 
 ## Architecture
 
@@ -68,20 +67,23 @@ GUI SimManager ── st.rpc / WorkerClient ──> chudware-hostd ── Worker
                                                         │ select_adapter(analysis, solver)
                                                         v
                     adapters.py registry ── EmAdapter subclasses
-                    ├─ openems_adapter.py   build_plan() [pure] → _execute() [GPL seam] → shape
+                    ├─ openems_adapter.py   build_plan() [pure] → case → openems.py → shape
                     ├─ BuiltinFdfdAdapter   fdfd.py (scipy.sparse eigsh, cell-centred FD)
                     ├─ AnalyticAdapter      analytic.py (Pozar closed forms, IFFT TD)
                     └─ Getdp/Meep/Elmer     detection-only scaffolds
+
+ecad_antenna_* tools ──> antenna_bridge.py ──> antenna_model.py ──> openems.py ──> openEMS process
 ```
 
 Key seams:
 
 - `OpenEmsAdapter.build_plan(spec)` is pure (spec → mesh lines / modal ports / boundaries /
   Gaussian excitation plan); plan-builder unit tests run without the solver.
-- The openEMS/CSXCAD lazy imports occur in `OpenEmsAdapter.available()` and
-  `OpenEmsAdapter._execute()`, and in `antenna_bridge.openems_available()` and
-  `antenna_bridge._openems_run_antenna()`. A subprocess cutover must address the
-  availability probes and antenna bridge as well as execution.
+- `openems.py` is the only way to the solver. `Case` writes openEMS's XML, starts the program, reads its
+  probe and field files, and computes the far field. No openEMS or CSXCAD module enters a Chudware process.
+  The program is found through `CHUDWARE_OPENEMS`, the set-up helper programs, `~/opt/openEMS`, then `PATH`.
+- `antenna_model.py` turns the copper of `services/ecad/antenna.py` into a case, so the simulated shape is
+  the one that is placed on the board.
 - Results are shaped like the existing sim results (`{"ok": ..., "solver": ..., summary
   arrays}`): S-params as `freq_ghz` + `s11_db`/`s21_db` + complex `[re, im]` pairs; mode
   tables as `{type, name, fc_ghz, kc_per_m, analytic_err_pct, field?}`; time domain as
@@ -115,35 +117,59 @@ em_timedomain { standard|waveguide, length_mm?, mode?, f0_ghz?, bw_ghz?, solver?
        t_ns[], ports{port1_v[], port2_v[]}, spectrum?{...em_driven payload} }
 ```
 
-Geometry intake v1: `geometry.stl_path` feeds openEMS as a PEC polyhedron
-(CSXCAD `AddPolyhedronReader`) — export the doc body with `export_part` first.
+Geometry intake v1: `geometry.stl_path` feeds openEMS as a PEC polyhedron — export the doc body with `export_part` first. The mesh gets lines on both sides of every
+face that lies along an axis; sloped and curved faces are stair-stepped, and the reply says so.
 The adapter does not directly accept document solids or material assignments.
 
 ## How far to trust it
 
 [SOLVER_VERIFICATION.md](../simulation/SOLVER_VERIFICATION.md#electromagnetics) states what each
 electromagnetic solver assumes, what it was compared with, the largest error found and how to run the
-comparison again. In short: trace impedance, loss, crosstalk, DC power networks and waveguide modes were
-checked against exact or separate solutions. Antenna sizes are a starting point for a prototype. The
-driven and time-domain waveguide results describe an ideal straight guide, so S11 is zero by assumption.
-The openEMS route has not been checked, and no full-wave solver ships with Chudware.
+comparison again.
 
-A live openEMS WR-90 run (`test_live_openems_if_installed`) asserts ~0 dB S21 in the
-propagating band and runs automatically wherever openEMS is present.
+**openEMS as Chudware sets it up**, against exact theory and separate methods
+(`benchmarks/electromagnetics/openems_checks.py`):
 
+| Case | Reference | Difference |
+|---|---|---|
+| Straight WR-90 guide, 100 mm, TE10 | Exact | Transmission within 0.05 dB, phase within 0.4° of 639°, reflection below −45 dB |
+| The same filled with εr 2.2 | Exact | Phase within 0.4° of 636° |
+| Metal iris in WR-90 | Mode matching | S11 and S21 within 0.012 at 20 cells per wavelength (two irises), 0.005 at 40 (one) |
+| Half-wave dipole of finite thickness, 61 cells | Moment method | Resonant length 0.1 %, resistance 72.2 against 72.2 Ω, 2.21 dBi against 2.15 for a thin wire |
+| Its power, radiated over accepted | 1, as nothing is lost | 0.998 to 1.001 |
+| Three microstrip lines, εr 2.2 to 9.8 | Hammerstad and Jensen | Impedance within 1.2 %, effective permittivity 0.6 %, laminate loss 1.5 % |
+
+**Antennas, against measurement.** Three rectangular patches fed by a pin (Chang, Long and Richards, and Biswas
+and Sen, Progress In Electromagnetics Research B 79, 2017): simulated resonance +1.8, +0.7 and −0.8 % from measured,
+where the design equations give +6.5, +7.2 and +2.0 %. The feed resistance of the third was 99 Ω against 73 measured,
+unexplained. No monopole, inverted F, gain or efficiency has been compared with a measured board.
+
+**The designs, simulated.** Best match against the target, on bare boards with a loss tangent of 0.02:
+
+| Design | Cases | Best match | S11 at the target |
+|---|---|---|---|
+| Patch, laminate up to 0.02 wavelengths thick | 6 | −1.4 to +0.8 % | −9 to −32 dB |
+| Patch, 0.025 to 0.045 wavelengths | 4 | +1.0 to +8.4 % | −14 to −2 dB; the tool warns |
+| Monopole, ground a quarter to a third of a wavelength, not used to set the rule | 3 | −8.8 to +11.6 % | −12 to −17 dB |
+| Inverted F, 0 to 3 folds, ground a fifth to a half | 13 | −0.2 to +8.4 % | −9 to −24 dB |
+
+One inverted F was repeated on a 1.5 times finer mesh and moved 0.2 %; the others were run on one mesh. The
+second solver, `antennas.py`, puts monopoles up to 19 % and inverted Fs up to 10 % lower; its monopole moves towards openEMS as its own
+grid is refined.
+
+**Not checked:** arrays (coupling, active S11, beam), bandwidth against measurement, the `retune` advice carried through
+to a second design, sloped or curved metal in a guide, and the Windows build of openEMS.
 ## Install recipes
 
-openEMS has **no PyPI wheel** (`pip install openEMS` fails by design) — it is a C++ build
-with Python bindings:
+openEMS has no wheel, and its project publishes binaries for Windows only. Chudware's setup downloads
+those on Windows. On Linux build the pinned source for your user, without administrator rights:
 
 ```bash
-# Fedora build deps
-sudo dnf install cmake gcc-c++ git tinyxml-devel hdf5-devel vtk-devel \
-    boost-devel CGAL-devel fparser-devel python3-devel cython
-git clone --recursive https://github.com/thliebig/openEMS-Project.git
-cd openEMS-Project && ./update_openEMS.sh ~/opt/openEMS --python
-# then make sure the venv the sim worker uses can import openEMS + CSXCAD
+python tools/provision_em.py            # says which development packages are missing, then builds ~/opt/openEMS
 ```
+
+`CHUDWARE_OPENEMS` names another installation (its folder or the program itself).
+`CHUDWARE_OPENEMS_THREADS` limits the cores of a run.
 
 Secondary solvers:
 
@@ -203,13 +229,18 @@ and floored at −80 dB. Check `grating_lobes_deg` for other coherent directions
 See Analog Devices on [array factor](https://www.analog.com/en/resources/analog-dialogue/articles/phased-array-antenna-patterns-part1.html)
 and [grating lobes](https://www.analog.com/en/resources/analog-dialogue/articles/phased-array-antenna-patterns-part2.html).
 
-Monopole and inverted-F lengths are fitted to wave simulations of a board whose ground is about a
-third of a wavelength on a side. Join the antenna's ground to the board's, leave room for a matching
+Monopole and inverted-F lengths are fitted to wave simulations of boards whose ground is a fifth to a
+half of a wavelength on a side. Join the antenna's ground to the board's, leave room for a matching
 network, and trim: after a measurement, set `velocity_factor` to its old value times measured over
 wanted frequency. For an inverted-F use the square root of that ratio, because it shifts about twice as
 fast as its length changes.
 
-Resonance is an isolated-element estimate that repeats the design equations. The optional openEMS model
-approximates a single radiator and has not been verified. A null `s11_min_db` means there is no simulated match result.
-The array factor excludes individual radiation patterns, mutual coupling, feed
+`ecad_antenna_analyze`, or `verify=True` on the design, simulates that copper with openEMS: best match and
+band, S11 and impedance at the target, directivity, gain, radiation efficiency and, when the match is off,
+the argument that brings it back (`retune`). Give the board's own ground as `ground_w_mm` and `ground_l_mm`:
+it decides where a monopole or an inverted F resonates. `note` says what the model was compared with. All feeds of an array are driven at their phases,
+so its active S11 and beam include coupling. Repeat with `refine=1.5` and trust the figures that stay put.
+A null `s11_min_db` means nothing was simulated.
+
+The plotted array factor excludes individual radiation patterns, mutual coupling, feed
 network losses and the rest of the board. Validate the assembled system separately.

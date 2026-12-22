@@ -2843,7 +2843,7 @@ def cad_guide_text(topic: str = "") -> str:
             "Use actual substrate_er, substrate_h_mm and copper_t_mm. Check geometry.bbox_mm "
             "against free board space. For independent feeds along +X, spacing_mm=0 means "
             "half a free-space wavelength. Sizes are a starting point: monopole and ifa lengths are "
-            "fitted to wave simulations of a board with ground about a third of a wavelength on a "
+            "fitted to wave simulations of boards with ground a fifth to a half of a wavelength on a "
             "side, so join the grounds, leave room for a matching network, measure, then set "
             "velocity_factor to the old value times measured / wanted frequency (ifa and pifa: times "
             "its square root, they shift about twice as fast as they lengthen). Drive net1..netN (default ANT1..ANTN) with the "
@@ -2858,7 +2858,8 @@ def cad_guide_text(topic: str = "") -> str:
             "again with the argument in fullwave.retune and simulate again; repeat with refine=1.5 and trust "
             "the figures that stay put. A run over the call's budget goes on as a job: wait_job(fullwave.job_id). "
             "Arrays are driven with all feeds at their phases, so active_s11_at_target_db and the beam "
-            "include coupling; array.pattern_db is the ideal array factor and does not. Enclosure, parts, "
+            "include coupling (array runs are not yet checked against a reference); array.pattern_db is the ideal array "
+            "factor and does not. fullwave.note says what the model was compared with. Enclosure, parts, "
             "solder mask and batteries are not in the model. analytic repeats the design equations, so it agrees "
             "by construction and checks nothing. Null S11 means nothing was simulated."
         )

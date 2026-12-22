@@ -64,7 +64,7 @@ def analytic_resonance(spec: Union[dict, Any]) -> dict:
         l_m = float(d["length_mm"]) * 1e-3
         dl_m = float(d.get("delta_l_mm") or 0.0) * 1e-3
         # Balanis 14-7 inverted: f = c / (2 (L+2ΔL) √εeff)
-        denom = 2.0 * (l_m + 2.0 * dl_m) * math.sqrt(max(eeff, 1.0))
+        denom = 2.0 * (l_m + 2.0 * dl_m) / float(d.get("velocity_factor") or 1.0 / math.sqrt(max(eeff, 1.0)))
         if denom > 0:
             f_est = C0 / denom
             method = "patch-Balanis-14.2"
@@ -102,10 +102,19 @@ def analytic_resonance(spec: Union[dict, Any]) -> dict:
 def _retune(dims: dict, f_res: float) -> dict:
     """The argument that moves the best match onto the target when the design is repeated."""
     ratio = f_res / dims["freq_hz"]
-    if dims["kind"] == "patch":
-        return {"freq_hz": round(dims["freq_hz"] / ratio)}
-    power = 1.0 if dims["kind"] == "monopole" else 0.5  # an inverted F shifts twice as fast as it lengthens
+    power = 0.5 if dims["kind"] in ("ifa", "pifa") else 1.0  # an inverted F shifts twice as fast as it lengthens
     return {"velocity_factor": round(dims["velocity_factor"] * ratio ** power, 4)}
+
+
+#: What the model has been compared with, for the reader of a result.
+_CHECKED = {
+    "patch": ("On three published patches fed by a pin, simulated resonance was within 2 % of measurement. Feed resistance "
+              "was 99 ohm against 73 measured on the one that gave it; gain and efficiency have not been compared."),
+    "monopole": ("Not compared with a measured board. The resistance of a thin monopole over a large ground agrees with "
+                 "theory. A separate solver on coarser grids gave resonances up to 19 % lower, rising towards these as its grid was refined."),
+    "ifa": ("Not compared with a measured board of known size. A separate solver gave resonances up to 10 % lower."),
+}
+_CHECKED["pifa"] = _CHECKED["ifa"]
 
 
 def fullwave(design: dict, array: Optional[dict] = None, *, ground_mm: Optional[Sequence[float]] = None,
@@ -156,12 +165,14 @@ def fullwave(design: dict, array: Optional[dict] = None, *, ground_mm: Optional[
     if array:
         out["active_s11_at_target_db"] = [round(match(port)[1], 2) for port in run["ports"].values()]
         out["note"] = ("every feed is driven with its listed phase; active S11 is what one feed reflects while "
-                       "the others run, coupling included")
+                       "the others run, coupling included. Array runs have not been checked against a reference: use "
+                       "them to look for trouble, not as proof")
         return out
     db, at_target = match(run["ports"]["port1"])
     found = model.band(hz, db, f0)
     _, _, u, i = run["ports"]["port1"]
     z = np.interp(f0, hz, (u / i).real), np.interp(f0, hz, (u / i).imag)
+    out["note"] = _CHECKED[dims["kind"]]
     out.update({
         "f_res_hz": found["f_res_hz"], "f_res_ghz": round(found["f_res_hz"] / 1e9, 5),
         "off_target_pct": round(100 * (found["f_res_hz"] / f0 - 1), 2),

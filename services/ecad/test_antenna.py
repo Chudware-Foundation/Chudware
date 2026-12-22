@@ -131,9 +131,10 @@ class TestMonopoleTextbook(unittest.TestCase):
         self.assertAlmostEqual(d["length_mm"], l_free, delta=0.05)
         self.assertLess(abs(d["length_mm"] - l_free) / l_free, 0.01)
 
-        for er in (2.2, 4.4, 10.2):  # the fitted factor, not the feed line's permittivity
+        # A denser laminate shortens it; the simulations went no further than the last value.
+        for er, factor in ((1.0, 0.83), (2.2, 0.7923), (4.4, 0.7233), (10.2, 0.59)):
             fitted = ant.design_monopole(f, substrate_er=er)["dimensions"]
-            self.assertAlmostEqual(fitted["length_mm"], 0.70 * l_free, delta=0.001)
+            self.assertAlmostEqual(fitted["length_mm"], factor * l_free, delta=0.005)
 
 
 class TestIFA(unittest.TestCase):
