@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
 TEST_CASE("known processes + the section-5 profile numbers") {
     const auto kp = known_processes();
     CHECK(kp == std::vector<std::string>{"fdm", "cnc_mill", "lathe", "sheet_metal",
-                                         "laser", "injection", "cast", "sla", "sls", "mjf"});
+                                         "laser", "injection", "cast", "sla", "sls", "mjf", "dmls"});
 
     const json fdm = get_profile("fdm");
     CHECK(fdm["process"] == "fdm");
@@ -45,7 +45,7 @@ TEST_CASE("known processes + the section-5 profile numbers") {
 
     CHECK_THROWS_WITH_AS(get_profile("lost_wax"),
                          "Unknown process 'lost_wax'. Known processes: "
-                         "['fdm', 'cnc_mill', 'lathe', 'sheet_metal', 'laser', 'injection', 'cast', 'sla', 'sls', 'mjf'].",
+                         "['fdm', 'cnc_mill', 'lathe', 'sheet_metal', 'laser', 'injection', 'cast', 'sla', 'sls', 'mjf', 'dmls'].",
                          DfmError);
 }
 
@@ -78,10 +78,47 @@ TEST_CASE("new process profiles expose sourced rules without fabricated fit data
     CHECK(get_profile("sla", &overrides)["params"]["tolerance_band_mm"].is_null());
 }
 
+TEST_CASE("dmls limits follow the supplier and the alloy") {
+    // Nothing chosen: a part that passes is acceptable to every listed supplier.
+    const json any = get_profile("dmls")["params"];
+    CHECK(any["min_wall_mm"] == 1.5);
+    CHECK(any["rules"]["min_hole_mm"] == 2.0);
+    CHECK(any["rules"]["max_unsupported_hole_mm"] == 6.0);
+    CHECK(any["rules"]["max_wall_aspect_ratio"] == 8.0);
+    CHECK(any["rules"]["envelope_mm"] == json({245.0, 245.0, 250.0}));
+    CHECK(any["overhang"]["max_deg"] == 35.0);  // 316L needs 55 degrees from the plate
+    CHECK_FALSE(any["rules"].contains("tolerance_bands_mm"));
+    CHECK(any["supplier"].is_null());
+    CHECK(any["suppliers"].size() == 5);
+    for (const auto& supplier : any["suppliers"])
+        for (auto it = supplier["rules"].begin(); it != supplier["rules"].end(); ++it)
+            CHECK(supplier["rule_sources"][it.key()].get<std::string>().find("https://") !=
+                  std::string::npos);
+
+    json pick = {{"supplier", "Protolabs"}, {"material", "Ti-6Al-4V"}};
+    const json ti = get_profile("dmls", &pick)["params"];
+    CHECK(ti["alloy"] == "ti6al4v");
+    CHECK(ti["min_wall_mm"] == 0.381);
+    CHECK(ti["overhang"]["max_deg"] == 45.0);
+    CHECK(ti["rules"]["max_wall_aspect_ratio"] == 40.0);
+    CHECK(ti["rules"]["min_escape_hole_mm"] == 3.0);  // not published: strictest elsewhere
+    CHECK(ti["rules"].contains("tolerance_bands_mm"));
+    CHECK_FALSE(ti.contains("_extra_overrides"));
+
+    pick["material"] = "AlSi10Mg";
+    CHECK(get_profile("dmls", &pick)["params"]["min_wall_mm"] == 0.762);
+    pick["material"] = "Stainless 316L";
+    CHECK(get_profile("dmls", &pick)["params"]["overhang"]["max_deg"] == 35.0);
+    pick["supplier"] = "acme";
+    CHECK_THROWS_AS(get_profile("dmls", &pick), DfmError);
+}
+
 TEST_CASE("specific process cues win over generic printing and molding cues") {
     CHECK(resolve_process(json("SLA 3d print a bracket"))["chosen"] == "sla");
     CHECK(resolve_process(json("SLS printed enclosure"))["chosen"] == "sls");
     CHECK(resolve_process(json("MJF printed enclosure"))["chosen"] == "mjf");
+    CHECK(resolve_process(json("DMLS titanium bracket"))["chosen"] == "dmls");
+    CHECK(resolve_process(json("metal 3D printed bracket"))["chosen"] == "dmls");
     CHECK(resolve_process(json("sand cast a bracket"))["chosen"] == "cast");
     CHECK_THROWS_AS(resolve_process(json("waterjet cut a bracket")), DfmError);
 }
@@ -160,7 +197,7 @@ TEST_CASE("dispatch: ownership + envelope") {
     CHECK_FALSE(call("not_ours", json::object(), result, err));
     CHECK(call("dfm_known_processes", json::object(), result, err));
     CHECK(result["ok"] == true);
-    CHECK(result["result"].size() == 10);
+    CHECK(result["result"].size() == 11);
     CHECK(call("dfm_fit_clearance", json::parse(R"({"process":"fdm","fit_class":"snug"})"),
                result, err));
     CHECK(result["ok"] == false);

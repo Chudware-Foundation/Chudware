@@ -449,6 +449,7 @@
       "services/mcp/test_cam_tools.py",
       "services/mcp/test_dfm_reinforce.py",
       "services/mcp/test_dfm_rows_additive.py",
+      "services/mcp/test_dfm_rows_dmls.py",
       "services/mcp/test_dfm_rows_machining.py",
       "services/mcp/test_dfm_rows_molding.py",
       "services/mcp/test_dfm_rows_sheetmetal.py",

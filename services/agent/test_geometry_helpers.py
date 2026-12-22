@@ -307,14 +307,14 @@ def test_canonical_process_strict_passes_unknowns_through():
 def test_canonical_ids_are_idempotent():
     from services.agent.geometry_helpers import canonical_process_strict as c
     for pid in ("fdm", "cnc_mill", "lathe", "sheet_metal", "laser", "injection",
-                "cast", "sla", "sls", "mjf"):
+                "cast", "sla", "sls", "mjf", "dmls"):
         assert c(pid) == pid, pid
 
 
 def test_additive_and_cast_aliases_are_distinct():
     for alias, process in (("SLA", "sla"), ("stereolithography", "sla"),
                            ("sls", "sls"), ("multi jet fusion", "mjf"),
-                           ("sand casting", "cast")):
+                           ("SLM", "dmls"), ("sand casting", "cast")):
         assert gh.canonical_process(alias) == process
         assert gh.canonical_process_strict(alias) == process
 
@@ -328,6 +328,7 @@ def test_offline_profile_and_unknown_process_errors(monkeypatch):
     monkeypatch.setattr(core_bridge, "call", unavailable)
     assert gh.resolve_wall(process="sla").numbers["min_wall_mm"] == 0.2
     assert gh.resolve_wall(process="sls").numbers["min_wall_mm"] == 0.6
+    assert gh.resolve_wall(process="dmls").numbers["min_wall_mm"] == 1.5
     assert gh.resolve_draft(process="cast").numbers["process_min_draft_deg"] == 1.0
     with unittest.TestCase().assertRaises(ValueError):
         gh.resolve_wall(process="waterjet")

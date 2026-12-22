@@ -26,7 +26,7 @@ advice. Triggering guidance is not execution of a check.
 `dfm_check` in `services/mcp/intake_tools.py` combines the process profile and general
 checks with geometry-derived rows dispatched by `services/mcp/dfm_rows.py`.
 `dfm_common.py` supplies the context and row conventions. Producers are
-`dfm_rows_additive.py` (FDM/SLA/SLS/MJF), `dfm_rows_machining.py` (mill/lathe),
+`dfm_rows_additive.py` (FDM/SLA/SLS/MJF), `dfm_rows_dmls.py` (metal printing), `dfm_rows_machining.py` (mill/lathe),
 `dfm_rows_sheetmetal.py`, and `dfm_rows_molding.py` (molding/casting). Depending on
 the row, evidence is sampled geometry, process-table limits or a labelled heuristic;
 read the row basis instead of interpreting every row as an exact measurement. For
@@ -47,6 +47,18 @@ this does not establish fit, assembly clearance or strength. `dfm_check` default
 `verify_fixes=True`; `False` preserves findings but skips clone verification and omits
 proposed operations, including reinforcement. Review side effects before applying any
 candidate and repeat the checks afterward.
+
+DMLS (`process="dmls"`) checks a part against what online suppliers publish. The supplier
+table, with the page each number came from, is `dmls_limits()` in
+`core/dfm/process_profiles.cpp`; `dfm_get_profile` takes `supplier` and `material`
+overrides and returns that supplier's limits in `params.rules`, falling back to the
+strictest published limit where the supplier publishes none. With no supplier every limit
+is the strictest, so a pass holds for all of them. `services/dfam/metal.py` adds the
+thin-wall, gap and powder-escape geometry. Tolerances are compared per supplier from
+`critical_dims`; leaving it out is `not_evaluated`, because the check cannot know which
+sizes must fit. The numbers are typical values from web pages, not a quote: re-read the
+pages when a supplier changes its rules. The Xometry wall, pin, hole, gap and overhang
+limits come from its European design tips page, which blocks automated re-checks.
 
 To add a row, put its stable name in the applicable producer's `CHECKS` and process in
 `PROCESSES`, implement `rows(ctx, names)` using `dfm_common` row conventions and
