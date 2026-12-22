@@ -838,12 +838,14 @@ void glassRowAtCursor(float rounding, bool stripe, bool selected, float rowPadV)
 static_assert(glyphs::maxCodepoint() <= IM_UNICODE_CODEPOINT_MAX,
               "glyph_ranges.h requests a codepoint ImWchar cannot hold");
 static constexpr auto kUiGlyphRanges = glyphs::fontRanges<ImWchar>(glyphs::kBody);
+static constexpr auto kMonoGlyphRanges = glyphs::fontRanges<ImWchar>(glyphs::kMono);
 static constexpr auto kCadSymbolRanges = glyphs::fontRanges<ImWchar>(glyphs::kCadSymbols);
 
 static ImFont* addFont(ImGuiIO& io,
                        const std::string& path, float px, ImFont* fallback,
-                       const std::string& cadSymPath /*may be empty*/) {
-    ImFont* f = io.Fonts->AddFontFromFileTTF(path.c_str(), px, nullptr, kUiGlyphRanges.v);
+                       const std::string& cadSymPath /*may be empty*/,
+                       const ImWchar* ranges = kUiGlyphRanges.v) {
+    ImFont* f = io.Fonts->AddFontFromFileTTF(path.c_str(), px, nullptr, ranges);
     if (!f) return fallback;
     if (!cadSymPath.empty()) {
         ImFontConfig merge; merge.MergeMode = true; merge.PixelSnapH = true;
@@ -863,7 +865,7 @@ Fonts loadFonts(const std::string& assetsDir, float pxScale) {
     f.medium = addFont(io, fd + "Rubik-Medium.ttf",        17.5f * pxScale, f.body, cad);
     f.h1     = addFont(io, fd + "Rubik-Bold.ttf",          30.0f * pxScale, f.body, cad);
     f.h2     = addFont(io, fd + "Rubik-SemiBold.ttf",      19.0f * pxScale, f.body, cad);
-    f.mono   = addFont(io, fd + "JetBrainsMono-Regular.ttf",15.5f * pxScale, f.body, cad);
+    f.mono   = addFont(io, fd + "JetBrainsMono-Regular.ttf",15.5f * pxScale, f.body, cad, kMonoGlyphRanges.v);
     io.Fonts->Build();
     io.FontDefault = f.body;
     return f;

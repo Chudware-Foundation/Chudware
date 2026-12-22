@@ -307,6 +307,7 @@ set(CHUDWARE_CORE_SOURCES
   # --- end C20b ---
   # --- Equations / Global Variables editor ---
   src/ui/equations_dialog.cpp
+  src/ui/design_calc_panel.cpp   # bolts, welds, shafts, gears and other machine elements
   src/ui/scad_editor.cpp
   src/ui/profiler_window.cpp   # in-app sampling-profiler window (text report + flamegraph)
   src/ui/command_search.cpp    # unified settings + modeling-tools search popup
@@ -478,6 +479,7 @@ else()
     src/ui/scenarios_selection.cpp
     src/ui/scenarios_ribbon.cpp
     src/ui/scenarios_left_column.cpp
+    src/ui/scenarios_design_calc.cpp
     src/ui/scenarios_workspace.cpp)
   set(CHUDWARE_NATIVE_SOURCES
     ${CHUDWARE_SCENARIO_SOURCES}
