@@ -382,8 +382,56 @@ def _canonical_thermal_material_keys(material: dict) -> dict:
     return out
 
 
-def _material_for_doc(material, doc_id: str, notes: list):
-    """Use the applied document material when no explicit material was supplied."""
+def _applied_materials_per_body(doc_id: str, bodies: list, chosen: dict) -> Optional[dict]:
+    """{STEP solid ordinal: material} from what is applied to each body, `chosen` first.
+
+    None when nothing is chosen and one material covers every body.
+    """
+    mass = cb.call("eval_mass", {"doc_id": doc_id})
+    if not chosen and not (mass.get("material") or {}).get("mixed"):
+        return None
+    applied = {row["body_id"]: row for row in mass.get("bodies") or []}
+    per_body: dict = dict(chosen)
+    unset: list = []
+    for body in bodies:
+        material = (applied.get(body.get("body_id")) or {}).get("material") or {}
+        ordinals = body.get("source_ordinals")
+        if not ordinals:
+            return None
+        ordinals = [str(ordinal) for ordinal in ordinals if str(ordinal) not in chosen]
+        if not ordinals:
+            continue
+        if not material.get("key") or material.get("source") == "default":
+            unset.append(str(body.get("name") or body.get("body_id")))
+        for ordinal in ordinals:
+            per_body[ordinal] = material.get("key")
+    if unset:
+        raise ValueError(
+            f"no material is set on {', '.join(unset)}; set_material(...) on each, or pass "
+            'material={"per_body": {"1": ...}, "default": ...}')
+    return per_body
+
+
+def _material_for_doc(material, doc_id: str, notes: list, bodies: Optional[list] = None):
+    """Use the applied document material when no explicit material was supplied.
+
+    A study that can hold one material per body passes `bodies` and gets each body's own,
+    also for the bodies an explicit per_body without a default leaves out.
+    """
+    raw = coerce_json_or_repr(material)
+    chosen = raw.get("per_body") if isinstance(raw, dict) and set(raw) == {"per_body"} else None
+    if material is not None and not (chosen and isinstance(chosen, dict)):
+        return material
+    chosen = {str(ordinal): value for ordinal, value in (chosen or {}).items()}
+    if bodies and len(bodies) > 1:
+        per_body = _applied_materials_per_body(doc_id, bodies, chosen)
+        if per_body is not None:
+            applied = [f"{ordinal} {key!r}" for ordinal, key in per_body.items()
+                       if ordinal not in chosen]
+            if applied:
+                notes.append("material: used the material applied to each body: "
+                             + ", ".join(applied))
+            return {"per_body": per_body}
     if material is not None:
         return material
     from services.verify.battery import _applied_material_key
@@ -457,7 +505,13 @@ def _resolve_study_material(
                         f"material.per_body[{key}] must be a material name or property object, "
                         "not another per_body assignment."
                     )
-                resolved[key] = _resolve_study_material(leaf, analysis)
+                try:
+                    resolved[key] = _resolve_study_material(leaf, analysis)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"body {key}: {exc} For this body alone: "
+                        f'material={{"per_body": {{"{key}": {{...}}}}}}; bodies left out keep '
+                        "their applied material.") from exc
             out = {"per_body": resolved}
             if "default" in raw:
                 leaf = coerce_json_or_repr(raw["default"])
@@ -1711,7 +1765,8 @@ def _build_static_study(
     min_size_mm = _norm_min_size_mm(min_size_mm, target_size_mm)
     vtu_path = _norm_vtu_path(vtu_path)
     export_system_path = _norm_abs_out_path(export_system_path, "export_system_path")
-    material = _material_for_doc(material, d, notes)
+    material = _material_for_doc(material, d, notes,
+                                 bodies if material_analysis == "static" else None)
     mat = _resolve_study_material(material, material_analysis)
     plasticity = _norm_plasticity(plasticity, mat)
     if plasticity is not None:
@@ -2102,7 +2157,7 @@ def _build_modal_study(
     mesh_fineness = _norm_fineness(mesh_fineness)
     mesh_size_mm = _norm_mesh_size_mm(mesh_size_mm, mesh_fineness)
     vtu_path = _norm_vtu_path(vtu_path)
-    material = _material_for_doc(material, d, notes)
+    material = _material_for_doc(material, d, notes, bodies)
     mat = _resolve_study_material(material, "modal")
     if interfaces is None and "per_body" in mat:
         # Bodies of different materials stay separate meshes, so something must join them.
@@ -4614,8 +4669,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    SID from describe_part / query_geometry ("F58db6d") — a FEATURE id is not a face.
         material : a name ("steel","aluminum","titanium","stainless","brass","abs","pla") or an
                    explicit dict {E_mpa, nu, density_g_cm3, yield_mpa, ...}.
-                   Omitted uses the applied document material; no assigned material or
-                   mixed unresolved materials requires an explicit material.
+                   Omitted uses the material applied to each body, and so do the bodies that
+                   per_body without a default leaves out.
                    Or {per_body: {"1": name_or_dict, ...}, default: name_or_dict} for
                    heterogeneous bodies; ordinals are one-based STEP solid ordinals.
                    default is optional when every body has an explicit assignment.
@@ -5189,7 +5244,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    rigid-body modes near 0 Hz, so fix it like it is mounted. A query is
                    query_geometry vocabulary, a face SID from describe_part ("F58db6d"), or a
                    wrapper {"face": q} / {"faces": [q1, q2]}.
-        material : name or explicit dict (density drives the mode frequencies), or, for an
+        material : omitted uses the material applied to each body. Else a name or explicit
+                   dict (density drives the mode frequencies), or, for an
                    assembly or a part whose bodies differ, {"per_body": {"1": "petg",
                    "2": "6061-T6", "3": {"E_mpa":..., "nu":..., "density_g_cm3":...}},
                    "default": name}. Keys are one-based STEP solid ordinals, as in

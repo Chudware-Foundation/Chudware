@@ -120,9 +120,11 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
 run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequencies (Hz) of the held part.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
-  An assembly or mixed part: material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"}
-  (one-based STEP solid ordinals). Touching bodies are bonded; read interfaces.bonded to check
-  every joint was found, or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
+  An assembly or mixed part: omit material and each body uses the one applied to it (name one
+  body in per_body, without a default, to change only that body), or pass
+  material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid
+  ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
+  or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
