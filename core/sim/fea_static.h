@@ -15,6 +15,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 #include "sim/sim_cancel.h"
 
@@ -306,6 +307,12 @@ struct FeaBolt {
 //
 //   gap(u) = gap0_mm + normal · (u_b - u_a)      (>0 separated, <0 penetrating)
 //
+// Where the two meshes do not match, a and b sit a lateral distance apart, and a normal
+// force on each is a couple that no support sees. `opening` then replaces u_b - u_a by
+// the sum of weight·u(node) over one node and the point of the other body it presses on
+// (see BondTies in fea_contact.h); the weights sum to zero. That one node is the last entry:
+// the pair's force acts at its position (fea_bolts.cpp relies on this).
+//
 // While the pair is ACTIVE the penalty energy is 0.5·k·gap², whose stiffness is
 // k·(n nᵀ) on the (a,b) block and whose constant part k·gap0 enters the right-hand
 // side. The active-set loop releases tensile pairs and re-seats penetrating pairs
@@ -332,7 +339,11 @@ struct ContactSpring {
     double area_b_mm2 = 0.0;                // the same for node b
     double h_mm = 0.0;                      // element size of the coarser side here, mm
     int group = 0;                          // body-pair id for aggregate reporting
+    std::vector<std::pair<int, double>> opening;  // empty: u_b - u_a
 };
+
+// Appends every pair of nodes the spring couples.
+void append_couplings(const ContactSpring& spring, std::vector<std::array<int, 2>>& out);
 
 // Per-body-pair contact aggregate. force_n is the resultant body A pushes onto body B
 // (compression only, so it always opposes penetration); contact_force_n is its
