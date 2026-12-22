@@ -76,6 +76,10 @@ bool active();
 //  frames, seconds, items_seen, windows_seen, windows:[root window names], truncated}
 const nlohmann::json& lastResult();
 
+// Label an item of the current window that was submitted this frame, for the snapshot below.
+// Does nothing outside an audit.
+void nameItem(std::uint32_t id, const char* label);
+
 // Last completed frame's labeled items, including disabled and submitted offscreen items:
 // [{id, label, native_label, window, visible, enabled, rect:[x1,y1,x2,y2],
 //   full_rect, clip, openable, opened, text_only}]. A visible rect is intersected with

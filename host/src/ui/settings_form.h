@@ -19,15 +19,28 @@ namespace form {
 struct FormOptions {
     bool enabled = true;
     const char* disabledReason = nullptr;
-    // Shows a stored unit in the person's unit system: sets the unit text and the factor from the
-    // stored to the displayed value. Null keeps stored units.
-    std::function<void(std::string& unit, double& scale)> units;
+    // Shows a stored unit in the person's unit system: sets the unit text and how the displayed
+    // value follows from the stored one (stored * scale + offset). Null keeps stored units.
+    std::function<void(std::string& unit, double& scale, double& offset)> units;
 };
 
 // Draws `settings` under their group titles. Returns true when an edit was saved; `record` is
 // out of date from then on, so read it again before the next frame.
 bool draw(const char* id, const json& record, const std::vector<Setting>& settings, Drafts& drafts,
           const Save& save, const FormOptions& options = FormOptions());
+
+// The same settings in a card that starts closed, for the ones most setups leave alone. Draws
+// nothing when there are none. `icon` may be null.
+bool drawCard(const char* id, const char* title, const char* icon, const json& record,
+              const std::vector<Setting>& settings, Drafts& drafts, const Save& save,
+              const FormOptions& options = FormOptions());
+
+// Values the person names themselves (tool arguments, circuit parameters): one field per value,
+// buttons that add a number, a text or, with `toggles`, a yes/no, and one that removes each.
+// `newName` keeps the name being typed. Returns true when `values` changed.
+bool drawNamedValues(const char* id, json& values, Drafts& drafts, std::string& newName,
+                     const char* nameLabel, const char* nameHint, bool toggles,
+                     const FormOptions& options = FormOptions());
 
 }  // namespace form
 }  // namespace ui

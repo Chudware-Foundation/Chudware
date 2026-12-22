@@ -15,6 +15,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "../settings_form.h"
 #include "../widgets/kit.h"
 
 struct AppState;
@@ -351,6 +352,19 @@ inline std::string qtyU(const nlohmann::json& o, const char* k, const char* siUn
 inline kit::FieldOpts fieldU(const char* siUnit, bool us, const char* usUnit = nullptr) {
     const Disp d = disp(siUnit, us, usUnit);
     return kit::FieldOpts().withUnit(d.unit).withScale(d.scale, d.offset);
+}
+// The same conversion for a settings form, plus the reason its fields are locked (null: they are not).
+inline form::FormOptions formU(bool us, const char* lockedReason = nullptr) {
+    form::FormOptions options;
+    options.enabled = !lockedReason;
+    options.disabledReason = lockedReason;
+    options.units = [us](std::string& unit, double& scale, double& offset) {
+        const Disp d = disp(unit.c_str(), us);
+        unit = d.unit;
+        scale = d.scale;
+        offset = d.offset;
+    };
+    return options;
 }
 // Power stays in kW (the motor catalogs' unit); US customary adds hp: "12.3 kW (16.5 hp)".
 inline std::string fmtPower(double kw, bool us, int sigFigs = 4) {

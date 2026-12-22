@@ -8820,14 +8820,8 @@ static void drawToolsSections(AppState& st, float sc) {
                         s_argDrafts.clear();
                         s_newArg.clear();
                     }
-                    const nlohmann::json stored = s_toolDefaults.count(tn)
+                    nlohmann::json stored = s_toolDefaults.count(tn)
                         ? s_toolDefaults[tn] : nlohmann::json::object();
-                    const auto put = [&](const nlohmann::json& args, std::string&) {
-                        if (args.empty()) s_toolDefaults.erase(tn);
-                        else s_toolDefaults[tn] = args;
-                        s_toolOptDirty = true;
-                        return true;
-                    };
                     if (stored.empty()) {
                         std::string shown = "None. The tool uses its own defaults.";
                         if (curated.contains("param_defaults") &&
@@ -8840,32 +8834,12 @@ static void drawToolsSections(AppState& st, float sc) {
                                          it.key() + " = " + ui::form::valueText(it.value());
                         }
                         ui::kit::dimText(shown.c_str());
-                    } else {
-                        ui::form::draw("tool_args", stored,
-                                       ui::form::otherSettings(stored, {}, {}), s_argDrafts, put);
                     }
-                    // Argument names are the tool's own, so they are typed as they are.
-                    ui::kit::fieldText("new_arg", "Argument name", &s_newArg,
-                                       ui::kit::FieldOpts().withHint("such as max_results"));
-                    const bool known = stored.contains(s_newArg);
-                    nlohmann::json args = stored;
-                    const char* why = known ? "This argument is already listed."
-                                            : "Enter the name of a tool argument first.";
-                    const bool canAdd = !s_newArg.empty() && !known;
-                    if (ui::kit::secondaryButton("Add number", canAdd, why)) args[s_newArg] = 0;
-                    ImGui::SameLine();
-                    if (ui::kit::secondaryButton("Add text", canAdd, why)) args[s_newArg] = "";
-                    ImGui::SameLine();
-                    if (ui::kit::secondaryButton("Add yes or no", canAdd, why)) args[s_newArg] = true;
-                    for (auto it = stored.begin(); it != stored.end(); ++it) {
-                        const std::string remove = "Remove " + ui::form::labelFromKey(it.key()) +
-                                                   "###remove_" + it.key();
-                        if (ui::kit::secondaryButton(remove.c_str())) args.erase(it.key());
-                    }
-                    if (args != stored) {
-                        std::string ignored;
-                        put(args, ignored);
-                        s_newArg.clear();
+                    if (ui::form::drawNamedValues("tool_args", stored, s_argDrafts, s_newArg,
+                                                  "Argument name", "such as max_results", true)) {
+                        if (stored.empty()) s_toolDefaults.erase(tn);
+                        else s_toolDefaults[tn] = stored;
+                        s_toolOptDirty = true;
                     }
                 }
 

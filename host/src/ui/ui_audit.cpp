@@ -679,6 +679,10 @@ bool active() { return R.active; }
 
 const nlohmann::json& lastResult() { return gLast; }
 
+void nameItem(std::uint32_t id, const char* label) {
+    if (F.recording) onItemInfo(ImGui::GetCurrentContext(), id, label, 0);
+}
+
 const nlohmann::json& observedItems() {
     ImGuiContext* ctx = ImGui::GetCurrentContext();
     const char* shot = std::getenv("CHUDWARE_SHOT");

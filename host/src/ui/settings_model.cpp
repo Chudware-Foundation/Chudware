@@ -314,6 +314,42 @@ std::string valueText(const json& value) {
     return out;
 }
 
+namespace {
+
+void readable(const json& value, const std::string& label, const std::string& unit, int depth,
+              std::string& out) {
+    const std::string indent(static_cast<std::size_t>(depth) * 2, ' ');
+    const bool rows = value.is_array() && !value.empty() &&
+                      std::any_of(value.begin(), value.end(),
+                                  [](const json& v) { return v.is_structured() && !v.empty(); });
+    if (rows) {
+        // Rows of plain numbers stay on one line each; anything else gets its own block.
+        for (std::size_t i = 0; i < value.size(); ++i)
+            readable(value[i], label + " " + std::to_string(i + 1), unit, depth, out);
+    } else if (value.is_object() && !value.empty()) {
+        out += indent + label + ":\n";
+        for (auto it = value.begin(); it != value.end(); ++it)
+            readable(it.value(), labelFromKey(it.key()), unitFromKey(it.key()), depth + 1, out);
+    } else {
+        const bool numbers = value.is_number() || (value.is_array() && !value.empty());
+        out += indent + label + ": " + valueText(value) +
+               (numbers && !unit.empty() ? " " + unit : "") + "\n";
+    }
+}
+
+}  // namespace
+
+std::string readableText(const json& record) {
+    std::string out;
+    if (!record.is_object()) {
+        readable(record, "Value", "", 0, out);
+        return out;
+    }
+    for (auto it = record.begin(); it != record.end(); ++it)
+        readable(it.value(), labelFromKey(it.key()), unitFromKey(it.key()), 0, out);
+    return out;
+}
+
 std::string plainMessage(const std::string& message, const std::vector<Setting>& settings) {
     std::string out;
     std::size_t i = 0;

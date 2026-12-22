@@ -4,8 +4,8 @@
 #include <cstring>
 
 #include <imgui.h>
-#include <imgui_internal.h>
 
+#include "ui_audit.h"
 #include "widgets/kit.h"
 
 namespace ui {
@@ -18,19 +18,17 @@ struct Edit {
     bool undo = false;
 };
 
-std::string hintFor(const Setting& s, double scale) {
+std::string hintFor(const Setting& s, double scale, double offset) {
     if (!s.hint.empty()) return s.hint;
     if (s.fallback.is_number())
-        return kit::fmtValue(s.fallback.get<double>() * scale);
+        return kit::fmtValue(s.fallback.get<double>() * scale + offset);
     return s.fallback.is_null() ? std::string() : valueText(s.fallback) + " (default)";
 }
 
-// Names the input of field "v" after its setting for the shot/audit item snapshot (a no-op
-// outside test-engine builds).
-void nameInput([[maybe_unused]] const char* cell, [[maybe_unused]] const std::string& path) {
-    [[maybe_unused]] ImGuiContext& g = *GImGui;
+// Names the input of field "v" after its setting in the shot/audit item snapshot.
+void nameInput(const char* cell, const std::string& path) {
     ImGui::PushID("v");
-    IMGUI_TEST_ENGINE_ITEM_INFO(ImGui::GetID(cell), path.c_str(), 0);
+    ui::audit::nameItem(ImGui::GetID(cell), path.c_str());
     ImGui::PopID();
 }
 
@@ -115,10 +113,10 @@ bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, 
 bool drawSetting(const Setting& s, const json& value, const std::string& problem, json& out,
                  const FormOptions& options) {
     std::string unit = s.unit;
-    double scale = 1.0;
-    if (options.units && !unit.empty()) options.units(unit, scale);
+    double scale = 1.0, offset = 0.0;
+    if (options.units && !unit.empty()) options.units(unit, scale, offset);
     unit = kit::unitText(unit.c_str());
-    const std::string hint = hintFor(s, scale);
+    const std::string hint = hintFor(s, scale, offset);
     std::string help = s.help;
     if (s.kind == Kind::Vector && s.fallback.is_array())
         help += " The default is " + valueText(s.fallback) + ".";
@@ -129,7 +127,7 @@ bool drawSetting(const Setting& s, const json& value, const std::string& problem
     kit::FieldOpts o;
     o.withTip(help.c_str())
         .withUnit(unit.c_str())
-        .withScale(scale)
+        .withScale(scale, offset)
         .withSigFigs(6)
         .withHint(hint.c_str())
         .withIssue(problem.empty() ? nullptr : problem.c_str());
@@ -288,6 +286,70 @@ bool draw(const char* id, const json& record, const std::vector<Setting>& settin
         return saved;
     }
     return false;
+}
+
+bool drawCard(const char* id, const char* title, const char* icon, const json& record,
+              const std::vector<Setting>& settings, Drafts& drafts, const Save& save,
+              const FormOptions& options) {
+    if (settings.empty()) return false;
+    bool saved = false;
+    ImGuiStorage* state = ImGui::GetStateStorage();
+    bool* open = state->GetBoolRef(ImGui::GetID(id), false);
+    // These cards come last on their page: once opened, keep the top in view until it has unfolded.
+    const ImGuiID revealId = ImGui::GetID((std::string(id) + "_reveal").c_str());
+    const float now = static_cast<float>(ImGui::GetTime());
+    if (now < state->GetFloat(revealId, 0.0f)) ImGui::SetScrollHereY(0.0f);
+    const bool wasOpen = *open;
+    if (kit::cardBegin(id, title, icon, open)) {
+        kit::dimText("Extra settings. Most setups need none of them; empty fields use the default. "
+                     "Changes are saved as you make them.");
+        saved = draw("settings", record, settings, drafts, save, options);
+    }
+    kit::cardEnd();
+    if (*open && !wasOpen) ImGui::GetStateStorage()->SetFloat(revealId, now + 0.6f);
+    return saved;
+}
+
+bool drawNamedValues(const char* id, json& values, Drafts& drafts, std::string& newName,
+                     const char* nameLabel, const char* nameHint, bool toggles,
+                     const FormOptions& options) {
+    const json stored = values.is_object() ? values : json::object();
+    json next = stored;
+    ImGui::PushID(id);
+    if (!stored.empty()) {
+        std::vector<Setting> settings = otherSettings(stored, {}, {});
+        for (Setting& s : settings)  // a name typed by a person reads as it was typed
+            if (s.path.find('/', 1) == std::string::npos) s.label = s.path.substr(1);
+        draw("values", stored, settings, drafts,
+             [&](const json& candidate, std::string&) { next = candidate; return true; }, options);
+    }
+    ImGui::BeginDisabled(!options.enabled);
+    kit::fieldText("new_name", nameLabel, &newName, kit::FieldOpts().withHint(nameHint));
+    const bool known = stored.contains(newName);
+    const bool canAdd = !newName.empty() && !known;
+    const char* why = known ? "This name is already listed." : "Enter a name first.";
+    const auto add = [&](const char* label, json value) {
+        if (!kit::secondaryButton(label, canAdd, why)) return;
+        next[newName] = std::move(value);
+        newName.clear();
+    };
+    add("Add number", 0);
+    ImGui::SameLine();
+    add("Add text", "");
+    if (toggles) {
+        ImGui::SameLine();
+        add("Add yes or no", true);
+    }
+    for (auto it = stored.begin(); it != stored.end(); ++it)
+        if (kit::secondaryButton(("Remove " + it.key() + "###remove_" + it.key()).c_str())) {
+            next.erase(it.key());
+            drafts.clear();
+        }
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    if (next == stored) return false;
+    values = std::move(next);
+    return true;
 }
 
 }  // namespace form

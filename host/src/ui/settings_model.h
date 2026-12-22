@@ -88,6 +88,8 @@ std::string labelFromKey(const std::string& key);
 std::string unitFromKey(const std::string& key);
 // A stored value as words: "On", "1, 2, 3", "Not set". Never braces or quotes.
 std::string valueText(const json& value);
+// A whole record as an indented list of "Label: value unit" lines, to read or paste somewhere.
+std::string readableText(const json& record);
 // An engine or validation message with every "/contact/max_gap_mm" replaced by the field's label.
 std::string plainMessage(const std::string& message, const std::vector<Setting>& settings);
 

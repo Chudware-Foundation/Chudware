@@ -58,6 +58,21 @@ void words() {
     CHECK(valueText(json::object()) == "None");
 }
 
+void readableRecords() {
+    const json result = {
+        {"ok", true},
+        {"peak_mpa", 12.5},
+        {"joints", json::array({{{"name", "hinge"}, {"force_n", {1.0, 2.0, 3.0}}}})},
+        {"points", {{0.0, 1.0}, {2.0, 3.0}}},
+        {"summary", {{"end_time_s", 2}}},
+        {"warnings", json::array()},
+    };
+    CHECK(readableText(result) ==
+          "Joints 1:\n  Force: 1, 2, 3 N\n  Name: hinge\nOk: On\nPeak: 12.5 MPa\n"
+          "Points 1: 0, 1\nPoints 2: 2, 3\nSummary:\n  End time: 2 s\nWarnings: None\n");
+    CHECK(readableText(json::object()).empty());
+}
+
 void messages() {
     const std::vector<Setting> known{number("/contact/max_gap_mm", "Largest gap", "mm")};
     CHECK(plainMessage("/contact/max_gap_mm must be positive.", known) == "Largest gap must be positive.");
@@ -285,6 +300,7 @@ void bodyMaterials() {
 
 int main() {
     words();
+    readableRecords();
     messages();
     unknownKeys();
     nothingIsLost();
