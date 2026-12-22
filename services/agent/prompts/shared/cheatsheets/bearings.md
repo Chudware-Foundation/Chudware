@@ -30,8 +30,9 @@ adjusted without a press.
 | Stationary shaft, rotating housing (idler pulley on a fixed pin) | **h6/g6** (slip, shaft stays still) | **K7/M7** (light interference, housing race must not spin) |
 | Light/uncertain load, want easy service | **h6** shaft, **H7** housing (both slip) | shoulder + retaining ring/clip to prevent axial walk |
 
-- Shaft Ø = bearing bore exactly, machined/toleranced to k6 for the rotating case (see `fits.md`
-  H7/k6 row for the numeric deviation range at your bore size).
+- Shaft Ø = bearing bore exactly, machined/toleranced to k6 for the rotating case
+  (`fit_calc(d, "k6")` gives the shaft limits). A bearing's bore tolerance runs from zero downward, so
+  the fit is tighter than the H7/k6 row in `fits.md`.
 - Housing bore Ø = bearing OD exactly, H7 for the stationary case.
 - Always add a shoulder (or retaining ring / snap-ring groove) on the axial side that takes thrust
   — a fit alone does not locate the bearing axially.

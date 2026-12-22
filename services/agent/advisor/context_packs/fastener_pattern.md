@@ -7,9 +7,9 @@
 - M4:  clearance 4.5 mm
 - M5:  clearance 5.5 mm
 - M6:  clearance 6.6 mm
-- M8:  clearance 8.5 mm (pilot 6.8 mm if tapping; feeds_speeds.json metric_coarse)
-- M10: clearance 10.5 mm (pilot 8.5 mm)
-- M12: clearance 13.0 mm (pilot 10.2 mm)
+- M8:  clearance 9 mm (pilot 6.8 mm if tapping; feeds_speeds.json metric_coarse)
+- M10: clearance 11 mm (pilot 8.5 mm)
+- M12: clearance 13.5 mm (pilot 10.2 mm)
 
 ## Edge distance and spacing (Shigley's §8 bolted joints)
 - Edge distance ≥ 1.5 × clearance_hole_diameter from nearest edge
