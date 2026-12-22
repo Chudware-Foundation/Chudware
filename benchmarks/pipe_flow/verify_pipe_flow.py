@@ -10,8 +10,8 @@ hours and needs OpenFOAM.  Each line prints the computed value, the reference an
 References.  Round duct 64/Re, square 56.91/Re, 2:1 rectangle 62.19/Re, annulus (ri/ro 0.5)
 95.25/Re: exact series solutions (White, Viscous Fluid Flow).  Curved pipe, laminar: White 1929
 as quoted there.  Developing laminar flow: Shah 1978.  Straight turbulent pipe: Colebrook 1939.
-Turbulent 90-degree bend: Spedding, Benard & McNally, Proc. IMechE E 217 (2003), eqs 2, 4 and 5,
-stated there as within +3/-2 % of measurements to Re 3e5.  Sudden expansion: Borda-Carnot.
+Turbulent 90-degree bend: Ito 1960, as printed in Crawford, Cunningham & Spence, Proc. IMechE E
+221 (2007), eqs 7 and 8; bend friction included, valid for R/r 2 to 14.6.  Sudden expansion: Borda-Carnot.
 Sudden contraction: 0.5 (1 - A2/A1)^0.75 (Idelchik).
 """
 import math
@@ -187,11 +187,8 @@ def fittings():
     """name, triangles, outlet plane, inlet diameter, K(Re) on the inlet head, straight legs."""
     def bend90(ratio):
         def k(re):
-            curved = 2 * ratio
-            x = re / curved ** 2
-            phi = (0.003625 + 0.038 * x ** -0.25) / math.sqrt(curved)
-            return 0.3164 * re ** -0.25 * (19.8333 * phi * re ** 0.25 * curved
-                                           + 22.2126 * x ** 0.7888 * re ** -0.71438)
+            r = 2 * ratio
+            return 0.00241 * (0.95 + 17.2 * r ** -1.96) * 90 * re ** -0.17 * r ** 0.84
         return k
 
     for ratio in (1.5, 3.0):

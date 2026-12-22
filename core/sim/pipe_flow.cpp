@@ -1255,8 +1255,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         if (S.stop == Stop::Diverged)
             return refuse("solver_diverged",
                           "the solution blew up at step " + std::to_string(S.iterations) +
-                              "; change voxel_mm or cells_across, or use run_cfd_accurate "
-                              "(OpenFOAM) for this case");
+                              "; change voxel_mm or cells_across");
         const bool converged = S.stop == Stop::Converged;
         write_progress_file(progress_path, cfg.max_iterations, cfg.max_iterations);
         if (progress_enabled()) {

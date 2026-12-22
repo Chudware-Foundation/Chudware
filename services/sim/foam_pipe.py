@@ -478,6 +478,7 @@ def read_station(case_dir: str, name: str) -> np.ndarray:
 STRAIGHT_ERROR_PCT = 5.0       # smooth pipe against Colebrook, Re 1e4 to 1e6
 ROUGH_ERROR_PCT = 8.0          # rough pipe against Colebrook
 FITTING_ERROR_PCT = 15.0       # bends and area changes against published loss coefficients
+FITTING_BIAS_PCT = (-12.0, 0.0)  # 90 degree bends against Ito: the loss reads low
 SETTLED = 0.005                # the loss may move this much over a quarter of the iterations
 ITERATIONS = 600
 MAX_ROUNDS = 5
@@ -671,6 +672,12 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
     mesh_pct = 100.0 * abs(total - total_check) / max(abs(total), 1e-12)
     converged = max(best["drift"], check["drift"]) <= SETTLED
     warnings, caveats = [], []
+    if not straight:
+        warnings.append("fitting_loss_reads_low")
+        caveats.append(
+            f"The loss of a 90 degree bend reads up to {-FITTING_BIAS_PCT[0]:.0f} % LOW against "
+            "Ito's measurements (the unsafe side when sizing a pump): add at least that to the "
+            "fitting's share, or use the higher of this and the handbook value.")
     if not converged:
         warnings.append("not_converged")
         caveats.append("The loss was still moving by "
@@ -700,6 +707,7 @@ def run_openfoam_pipe(stl_path: str, inlet: dict, outlet: dict, density_kgm3: fl
                        "verified" if straight else "approximate"),
             "dp_error_pct": round(math.hypot(model_pct, mesh_pct), 1),
             "mesh_difference_pct": round(mesh_pct, 1), "model_error_pct": model_pct,
+            **({} if straight else {"fitting_loss_error_pct": list(FITTING_BIAS_PCT)}),
             "basis": ("straight-pipe friction against Colebrook" if straight else
                       "published loss coefficients of bends and area changes")},
         "warnings": warnings, "caveats": caveats,
