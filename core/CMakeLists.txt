@@ -1441,6 +1441,7 @@ if(CHUDWARE_WITH_OCCT)
   # chudware_geom (SketchPlane/Eigen) and nlohmann_json.
   add_library(chudware_geom_occt STATIC
     geom/tessellate.cpp
+    geom/optimal_box.cpp
     geom/geometry_analysis.cpp
     geom/assembly_clearance.cpp
     geom/edge_analysis.cpp

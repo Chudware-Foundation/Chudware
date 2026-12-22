@@ -7,6 +7,7 @@
 #include "doc/motion_dynamics.h"
 #include "geom/airfoil.h"
 #include "geom/assembly_clearance.h"
+#include "geom/optimal_box.h"
 #include "mate/mate.h"
 #include "materials/materials.h"
 #include "util/thread_pool.h"
@@ -175,8 +176,7 @@ json eval_overlap_mesh(const TopoDS_Shape& common_shape) {
 // Build world-space overlap bounds independently of prior mesh deflection.
 json eval_overlap_bbox(const TopoDS_Shape& common_shape) {
     try {
-        Bnd_Box box;
-        BRepBndLib::AddOptimal(common_shape, box, Standard_False, Standard_False);
+        const Bnd_Box box = ::geom::optimal_box(common_shape, false);
         if (box.IsVoid()) return json::array();
         double xmn, ymn, zmn, xmx, ymx, zmx;
         box.Get(xmn, ymn, zmn, xmx, ymx, zmx);
@@ -231,7 +231,7 @@ InterferenceSolid interference_solid(const TopoDS_Shape& shape) {
     InterferenceSolid solid{shape, {}};
     // Bounds must include subshape tolerances: a gap may skip a Boolean only
     // when even these conservative boxes do not intersect.
-    BRepBndLib::AddOptimal(shape, solid.box, Standard_False, Standard_True);
+    solid.box = ::geom::optimal_box(shape, true);
     if (solid.box.IsVoid() || solid.box.IsOpen())
         throw std::runtime_error("constituent solid has empty or unbounded bounds");
     double x0, y0, z0, x1, y1, z1;
@@ -512,7 +512,7 @@ InterferenceClip interference_clipped_common(
     Bnd_Box bounds[2];
     try {
         for (int i = 0; i < 2; ++i) {
-            BRepBndLib::AddOptimal(*operands[i], bounds[i], Standard_False, Standard_False);
+            bounds[i] = ::geom::optimal_box(*operands[i], false);
             if (bounds[i].IsVoid() || bounds[i].IsOpen()) return InterferenceClip::failed;
         }
     } catch (const Standard_Failure&) {
@@ -927,8 +927,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 else if (known)
                     boxes[i] = known->box;
                 else
-                    BRepBndLib::AddOptimal(shape, boxes[i], Standard_False,
-                                          classify_threshold ? Standard_True : Standard_False);
+                    boxes[i] = ::geom::optimal_box(shape, classify_threshold);
                 if (!std::isfinite(volume) || volume <= 0.0)
                     failure = "invalid_geometry_volume";
                 else if (boxes[i].IsVoid() || boxes[i].IsOpen())
