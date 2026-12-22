@@ -3,8 +3,8 @@
 
 The release private key must be an age-encrypted file.  It is decrypted directly to
 this process over stdout and is never written to disk or accepted through an
-environment variable.  Requests are exact preimages emitted by trusted builders or
-evidence generators; the signer only signs recognized, domain-separated requests.
+environment variable.  Requests are exact preimages emitted by trusted
+builders; the signer only signs recognized, domain-separated requests.
 """
 from __future__ import annotations
 
@@ -19,10 +19,6 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from packaging.release_json import canonical_json_bytes, parse_canonical_json_bytes
-except ImportError:  # direct execution from packaging/
-    from release_json import canonical_json_bytes, parse_canonical_json_bytes
-try:
     from packaging.platform_publishers import (
         POLICY_DOMAIN, PublisherPolicyError, require_owner_signing_key, validate_policy_document,
     )
@@ -34,9 +30,6 @@ except ImportError:
 DOMAINS = {
     "payload": b"chudware-payload-v1\0",
     "artifact": b"chudware-artifact-v1\0",
-    "sbom": b"chudware-sbom-v1\0",
-    "provenance": b"chudware-provenance-v1\0",
-    "platform-test": b"chudware-platform-test-v1\0",
     "platform-publishers": POLICY_DOMAIN,
 }
 
@@ -113,14 +106,6 @@ def validate_request(kind: str, request: bytes) -> None:
             validate_policy_document(request[len(domain):])
         except PublisherPolicyError as exc:
             raise SigningError(str(exc)) from exc
-    elif kind in {"sbom", "provenance", "platform-test"}:
-        body = request[len(domain):]
-        try:
-            parsed = parse_canonical_json_bytes(body, f"{kind} request body")
-        except ValueError as exc:
-            raise SigningError(str(exc)) from exc
-        if body != canonical_json_bytes(parsed):
-            raise SigningError(f"{kind} request body is not canonical JSON")
 
 
 def sign_request_with_key(kind: str, request: bytes, key: Any) -> str:
