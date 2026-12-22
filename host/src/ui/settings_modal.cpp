@@ -22,6 +22,7 @@
 #include "imgui_internal.h"  // FindWindowByName: clamp the saved dialog position before Begin
 
 #include "settings_modal.h"
+#include "settings_form.h"
 #include "tool_panel_catalog.h"
 #include "config_panel.h"
 #include "layout.h"  // drawConfigurationsBody fallback
@@ -8226,7 +8227,7 @@ static void drawToolsSections(AppState& st, float sc) {
     static std::map<std::string, bool> s_toolEnabled;
     static std::map<std::string, int> s_toolTimeout;
     static std::map<std::string, int> s_toolMaxCalls;
-    static std::map<std::string, std::string> s_toolDefaults;
+    static std::map<std::string, nlohmann::json> s_toolDefaults;
     static std::map<std::string, std::string> s_toolNote;
     // Included tool context (description_override) + per-tool schema_trim
     // ( -1 inherit tier, 0 full paragraph, 1 first-sentence trim ).
@@ -8448,7 +8449,7 @@ static void drawToolsSections(AppState& st, float sc) {
                         e["max_calls_per_turn"].is_number_integer())
                         s_toolMaxCalls[tn] = e["max_calls_per_turn"].get<int>();
                     if (e.contains("param_defaults"))
-                        s_toolDefaults[tn] = e["param_defaults"].dump(2);
+                        s_toolDefaults[tn] = e["param_defaults"];
                     if (e.contains("prompt_note") && e["prompt_note"].is_string())
                         s_toolNote[tn] = e["prompt_note"].get<std::string>();
                     if (e.contains("description_override") &&
@@ -8744,14 +8745,10 @@ static void drawToolsSections(AppState& st, float sc) {
                 }
 
                 static char descBuf[2048];
-                static char defBuf[2048];
                 static char noteBuf[1024];
                 std::snprintf(descBuf, sizeof(descBuf), "%s",
                     s_toolDescOverride.count(tn)
                         ? s_toolDescOverride[tn].c_str() : "");
-                std::snprintf(defBuf, sizeof(defBuf), "%s",
-                    s_toolDefaults.count(tn)
-                        ? s_toolDefaults[tn].c_str() : "{}");
                 std::snprintf(noteBuf, sizeof(noteBuf), "%s",
                     s_toolNote.count(tn) ? s_toolNote[tn].c_str() : "");
 
@@ -8809,38 +8806,67 @@ static void drawToolsSections(AppState& st, float sc) {
                     s_toolOptDirty = true;
                 }
 
-                ImGui::TextUnformatted("Default arguments (JSON)");
+                ImGui::TextUnformatted("Default arguments");
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(
-                        "param_defaults — kwargs merged under the model's "
-                        "call (model-supplied values win).");
-                if (defBuf[0] == '\0' || !std::strcmp(defBuf, "{}")) {
-                    if (curated.contains("param_defaults") &&
-                        curated["param_defaults"].is_object() &&
-                        !curated["param_defaults"].empty()) {
-                        ImGui::PushStyleColor(ImGuiCol_Text,
-                            ui::Palette::toU32(ui::palette.textDim));
-                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + boxW);
-                        ImGui::TextWrapped("(default): %s",
-                            curated["param_defaults"].dump().c_str());
-                        ImGui::PopTextWrapPos();
-                        ImGui::PopStyleColor();
-                    } else {
-                        ImGui::PushStyleColor(ImGuiCol_Text,
-                            ui::Palette::toU32(ui::palette.textDim));
-                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + boxW);
-                        ImGui::TextWrapped(
-                            "(none — the tool's own signature defaults "
-                            "apply; see \"Model receives\" below)");
-                        ImGui::PopTextWrapPos();
-                        ImGui::PopStyleColor();
+                        "Values passed to the tool when the model does not "
+                        "give its own.");
+                {
+                    static std::string s_newArg;
+                    static ui::form::Drafts s_argDrafts;
+                    static std::string s_argDraftsFor;
+                    if (s_argDraftsFor != tn) {
+                        s_argDraftsFor = tn;
+                        s_argDrafts.clear();
+                        s_newArg.clear();
                     }
-                }
-                if (ImGui::InputTextMultiline("##param_defaults",
-                        defBuf, sizeof(defBuf),
-                        ImVec2(boxW, 60 * sc))) {
-                    s_toolDefaults[tn] = defBuf;
-                    s_toolOptDirty = true;
+                    const nlohmann::json stored = s_toolDefaults.count(tn)
+                        ? s_toolDefaults[tn] : nlohmann::json::object();
+                    const auto put = [&](const nlohmann::json& args, std::string&) {
+                        if (args.empty()) s_toolDefaults.erase(tn);
+                        else s_toolDefaults[tn] = args;
+                        s_toolOptDirty = true;
+                        return true;
+                    };
+                    if (stored.empty()) {
+                        std::string shown = "None. The tool uses its own defaults.";
+                        if (curated.contains("param_defaults") &&
+                            curated["param_defaults"].is_object() &&
+                            !curated["param_defaults"].empty()) {
+                            shown = "Built in: ";
+                            for (auto it = curated["param_defaults"].begin();
+                                 it != curated["param_defaults"].end(); ++it)
+                                shown += (it == curated["param_defaults"].begin() ? "" : ", ") +
+                                         it.key() + " = " + ui::form::valueText(it.value());
+                        }
+                        ui::kit::dimText(shown.c_str());
+                    } else {
+                        ui::form::draw("tool_args", stored,
+                                       ui::form::otherSettings(stored, {}, {}), s_argDrafts, put);
+                    }
+                    // Argument names are the tool's own, so they are typed as they are.
+                    ui::kit::fieldText("new_arg", "Argument name", &s_newArg,
+                                       ui::kit::FieldOpts().withHint("such as max_results"));
+                    const bool known = stored.contains(s_newArg);
+                    nlohmann::json args = stored;
+                    const char* why = known ? "This argument is already listed."
+                                            : "Enter the name of a tool argument first.";
+                    const bool canAdd = !s_newArg.empty() && !known;
+                    if (ui::kit::secondaryButton("Add number", canAdd, why)) args[s_newArg] = 0;
+                    ImGui::SameLine();
+                    if (ui::kit::secondaryButton("Add text", canAdd, why)) args[s_newArg] = "";
+                    ImGui::SameLine();
+                    if (ui::kit::secondaryButton("Add yes or no", canAdd, why)) args[s_newArg] = true;
+                    for (auto it = stored.begin(); it != stored.end(); ++it) {
+                        const std::string remove = "Remove " + ui::form::labelFromKey(it.key()) +
+                                                   "###remove_" + it.key();
+                        if (ui::kit::secondaryButton(remove.c_str())) args.erase(it.key());
+                    }
+                    if (args != stored) {
+                        std::string ignored;
+                        put(args, ignored);
+                        s_newArg.clear();
+                    }
                 }
 
                 // ---- Model receives: real assembled tools-slot entry ----
@@ -9015,17 +9041,9 @@ static void drawToolsSections(AppState& st, float sc) {
                 if (tmo > 0) e["timeout_s"] = tmo;
                 int mc = s_toolMaxCalls.count(tn) ? s_toolMaxCalls[tn] : 0;
                 if (mc > 0) e["max_calls_per_turn"] = mc;
-                if (s_toolDefaults.count(tn) && !s_toolDefaults[tn].empty()) {
-                    try {
-                        auto parsed = nlohmann::json::parse(s_toolDefaults[tn]);
-                        if (parsed.is_object() && !parsed.empty())
-                            e["param_defaults"] = parsed;
-                    } catch (...) {
-                        s_toolOptErr = "Invalid JSON in param_defaults for " + tn +
-                                       " \xe2\x80\x94 tool options are not saved until it is fixed.";
-                        break;
-                    }
-                }
+                if (s_toolDefaults.count(tn) && s_toolDefaults[tn].is_object() &&
+                    !s_toolDefaults[tn].empty())
+                    e["param_defaults"] = s_toolDefaults[tn];
                 if (s_toolNote.count(tn) && !s_toolNote[tn].empty())
                     e["prompt_note"] = s_toolNote[tn];
                 if (s_toolDescOverride.count(tn) &&
@@ -9036,9 +9054,6 @@ static void drawToolsSections(AppState& st, float sc) {
                     e["schema_trim"] = (s_toolSchemaTrim[tn] != 0);
                 if (!e.empty()) to[tn] = e;
             }
-            // Half-typed JSON must not wipe the stored options: they wait
-            // (still dirty) until it parses; the role half saves regardless.
-            if (!s_toolOptErr.empty()) saveOpts = false;
         }
         if (saveRoles || saveOpts) {
             const bool ok = updateConfigJson([&](nlohmann::json& j) {
