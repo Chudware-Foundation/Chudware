@@ -172,7 +172,7 @@ def _ccx_absent_result(kind: str, extra: Optional[dict] = None) -> dict:
     return out
 
 
-def run_ccx(inp_text: str, job: str = "job", timeout: float = 300.0,
+def run_ccx(inp_text: str, job: str = "job", timeout: Optional[float] = None,
             keep_dir: bool = False) -> dict:
     """Run a CalculiX job on a clean-room ``.inp`` string in an isolated temp dir.
 
@@ -185,9 +185,9 @@ def run_ccx(inp_text: str, job: str = "job", timeout: float = 300.0,
     the directory is then removed. Errors are cleaned before return.
     ``keep_dir=True`` is the only mode that retains and reports the workdir.
 
-    ``timeout`` stays 300 s for DIRECT callers (benchmarks, scripts/vv_benchmark.py,
-    the GUI worker seam in services/sim/multiphysics_rpc.py) — none of them run
-    under an outer harness deadline. Agent-harness call sites must instead pass
+    A DIRECT caller (benchmarks, the GUI worker seam in services/sim/multiphysics_rpc.py)
+    runs under no outer deadline, so by default the solve is left to finish.
+    Agent-harness call sites must instead pass
     ``timeout=HARNESS_CCX_TIMEOUT_S`` so the inner clock stays strictly inside
     ``HARNESS_FEA_TIMEOUT_S`` and the "timed out" branch below is reachable; see
     the layered-timeout block above.
@@ -197,9 +197,10 @@ def run_ccx(inp_text: str, job: str = "job", timeout: float = 300.0,
     if not isinstance(job, str) or not job or any(
             not (c.isalnum() or c in "_-") for c in job):
         raise ValueError("job may contain only letters, digits, '_' and '-'")
-    timeout = _finite(timeout, "timeout")
-    if timeout <= 0.0:
-        raise ValueError("timeout must be > 0 seconds")
+    if timeout is not None:
+        timeout = _finite(timeout, "timeout")
+        if timeout <= 0.0:
+            raise ValueError("timeout must be > 0 seconds")
     if not isinstance(keep_dir, bool):
         raise ValueError("keep_dir must be a boolean")
     ccx = ccx_path()

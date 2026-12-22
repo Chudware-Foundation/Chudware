@@ -3,7 +3,7 @@ name: design-for-manufacturability
 description: Process-specific manufacturing and 3D-print workflow, including validated slicing and safe printer-media delivery.
 inject: auto
 triggers:
-  keywords: [design for manufacturability, manufacturability, DFM review, manufacturing review, injection molding, CNC machining, FDM printing, SLA printing, 3D printing, slice, printer media, flashdrive]
+  keywords: [design for manufacturability, manufacturability, DFM review, manufacturing review, injection molding, CNC machining, FDM printing, SLA printing, 3D printing, metal 3D printing, DMLS, SLM, slice, printer media, flashdrive]
   tools: [set_process, resolve_process, dfm_check, dfm_reinforce, wall_thickness, slice_part, verify_gcode, print_media_inventory, publish_print_media]
   phases: []
 ---
@@ -27,6 +27,10 @@ triggers:
   load paths and tangent or lofted transitions over abrupt steps. Orient principal
   loads along layers; evaluate `run_topology_optimization` for load-bearing parts.
   Radius is a starting heuristic, not a strength guarantee.
+- Metal printing (DMLS/SLM): bind `set_process(process="dmls", supplier=, material=)`
+  and run `dfm_check` with every size that must fit in `critical_dims`. As-printed
+  tolerance is about ±0.1–0.3 mm, so bearing bores, press fits, threads and sealing
+  faces are machined after printing: leave stock and say so on the order.
 - Subtractive: internal corners need at least the cutter radius; aim for 10–20%
   extra clearance when practical. Avoid deep narrow pockets; use organic surfaces
   only when their machining time is justified and the chosen setup can access them.

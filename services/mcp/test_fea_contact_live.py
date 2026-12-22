@@ -218,7 +218,10 @@ def test_steel_pin_in_bronze_bore_uses_each_bodys_yield(tools, tmp_path):
         max_gap_mm=0.4,
         max_iterations=100,
         mesh_size_mm=4.0,
-        interface_size_mm=0.5,
+        # Coarse on purpose: this checks which yield each body is measured against. At
+        # 0.5 mm it meshed half a million elements and took 20 minutes without CHOLMOD.
+        # The mesher_contact ctest covers a sub-millimetre bore.
+        interface_size_mm=1.5,
         min_size_mm=0.5,
         doc_id=doc,
         vtu_path=str(tmp_path / "steel_pin_bronze_bore.vtu"),

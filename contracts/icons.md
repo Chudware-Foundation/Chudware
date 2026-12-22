@@ -362,14 +362,15 @@ tinted. `scripts/icon_pipeline.py --render` therefore records what it baked:
 `accent_tinted` is derived from the recipe steps, not a hand-kept list: a tile is in
 it iff its recipe calls `accent()`/`accent2()`, so one that stops using them drops
 out on the next render. `accent_ref` is the hue pair those tiles were baked WITH.
-Everything not listed keeps the color it is *depicting* — a brass appearance swatch
-or a CAM toolpath tile must never rotate.
-`host/src/ui/icons.cpp::recolorIconAtlas()` maps those reference hues to the user's
-colors across those cells only, always recomputing from a pristine copy of the
-decoded atlas so repeated recolors never compound. `ui::setAccentColors()`
-(`host/src/ui_theme.cpp`) is the single entry point: it writes the accent/accent2
-palette families and calls the retint, and the chosen pair persists as
-`appearance.accent.primary` / `appearance.accent.secondary`.
+A `raster_only` tile that is not listed keeps the color it is *depicting* — a brass appearance
+swatch or a CAM toolpath tile must never rotate. Line-art glyphs need no listing: the
+loader rotates only texels within a few degrees of the primary reference in them, so
+their red, amber and green status colors stay.
+`host/src/ui/icons.cpp::recolorIconAtlas()` maps those reference hues to the theme's
+accents across those cells only, always recomputing from a pristine copy of the
+decoded atlas so repeated recolors never compound. `ui::applyTheme()`
+(`host/src/ui_theme.cpp`) is the single entry point: it installs the theme's
+accent/accent2 palette families and calls the retint.
 
 **Both keys are pipeline-owned and load-bearing.** `assets/make_icons.py` rewrites
 `atlas.json` wholesale, so it carries them forward explicitly via

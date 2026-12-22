@@ -273,6 +273,12 @@ private:
         std::vector<std::string> ids;
         TopoDS_Shape shape;
     };
+    // Coplanar flat faces of one body, picked as an extrude profile.
+    struct PlanarProfile {
+        std::string body;
+        std::vector<TopoDS_Face> faces;
+        Eigen::Vector3d normal;  // away from the body
+    };
     using SeedTool = std::pair<TopoDS_Shape, std::string>;
 
     void record_tool(const std::string& fid, const char* role, const TopoDS_Shape& shp);
@@ -299,6 +305,8 @@ private:
     static bool is_datum_ref(const json& ref);
     const TopoDS_Shape& last_body_shape(const char* what);
     TopoDS_Face resolve_face_sel(const json& sel, const char* slot);
+    std::string face_body_id(const json& sel, const std::string& slot);
+    PlanarProfile resolve_planar_profile(const json& profile);
     TopoDS_Edge resolve_edge_on(const TopoDS_Shape& body, const json& sel, const char* slot,
                                 bool require_single);
     TopoDS_Edge resolve_edge_sel(const json& sel, const char* slot);
@@ -409,6 +417,7 @@ std::optional<std::pair<Eigen::Vector3d, Eigen::Vector3d>> axis_from_explicit(co
 std::optional<std::pair<Eigen::Vector3d, Eigen::Vector3d>> plane_pt_normal_from_datum( const json& ref);
 std::string selector_owner_id(const json& sel);
 std::string profile_sketch_id(const json& profile);
+bool picks_model_face(const json& ref);
 std::vector<TopoDS_Face> resolve_profile_faces(const FeatureResultMap& results, const json& feat);
 
 void require_cut_removed_material(const std::string& what, double before_mm3, double after_mm3);

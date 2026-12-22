@@ -2329,6 +2329,13 @@ def _dispatch_host_tool(
         if binding.name == "cad_skill":
             result = _mount_skill_tools(binding, supplied, result)
         safe_result = _json_safe(result)
+        notices = _ctx(binding.context, "job_notices", None)
+        if notices is not None and not parent_agent_id:  # a sub-agent waits for its own jobs
+            reply = safe_result
+            if isinstance(reply, str):
+                parsed = _json_text_value(reply)
+                reply = parsed[0] if parsed is not None else None
+            notices.observe(binding.name, call_args, reply)
         records = _ctx(binding.context, "tool_calls", _ctx(binding.context, "calls", None))
         if records is None:
             records = binding.metadata.get("tool_calls")

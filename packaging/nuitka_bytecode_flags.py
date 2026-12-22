@@ -48,6 +48,7 @@ _LAZY_SUBMODULES = ("langchain_core",)
 _LAZY_FIRST_PARTY = (
     "--include-package=services.agent.tool_guidance",
     "--include-module=services.mcp.dfm_rows_additive",
+    "--include-module=services.mcp.dfm_rows_dmls",
     "--include-module=services.mcp.dfm_rows_machining",
     "--include-module=services.mcp.dfm_rows_sheetmetal",
     "--include-module=services.mcp.dfm_rows_molding",

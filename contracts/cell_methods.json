@@ -319,6 +319,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "cam_auto_operation": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
   "cam_bend_plan": {
     "cell": "allow",
     "right": "read",

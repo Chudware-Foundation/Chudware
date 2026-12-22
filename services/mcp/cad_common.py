@@ -3811,6 +3811,21 @@ def collect_durable_terminal(job_id: str, st: dict) -> Optional[dict]:
     return _simjobs.collected(job_id)
 
 
+def job_finished(job_id: str) -> Optional[str]:
+    """"done", "failed" or "cancelled" once a background job has ended, else None.
+
+    Reads the state only: collecting the result stays with get_job."""
+    with _JOB_LOCK:
+        job = _JOBS.get(job_id)
+        if job is not None:
+            return {"running": None, "error": "failed"}.get(job["status"], job["status"])
+    try:
+        state = _simjobs.status(job_id).get("state")
+    except Exception:  # noqa: BLE001 — a registry read that fails is retried on the next look
+        return None
+    return state if state in (_simjobs.DONE, _simjobs.FAILED, _simjobs.CANCELLED) else None
+
+
 def durable_job_snapshot(job_id: str) -> Optional[dict]:
     """Render a durable job in the THREAD table's record shape, or return None.
 

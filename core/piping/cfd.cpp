@@ -183,14 +183,15 @@ ojson verify_pressure_drop(const ojson& solve_result, const ojson& cfd_result,
             return jerr("run_id " + py_repr(run_id) + " not found in solve links",
                         "available: " + py_repr(ids));
         }
-        dp_1d_kpa = num(target.value("dp_kpa", ojson(0.0)));
+        // dp_kpa carries the sign of the flow (to -> from is negative); the loss is its size.
+        dp_1d_kpa = std::abs(num(target.value("dp_kpa", ojson(0.0))));
     } else {
         // Total network drop: sum all link dp_kpa (conservative: worst-case path)
         dp_1d_kpa = 0.0;
         for (const auto& lk : links) dp_1d_kpa += std::abs(num(lk.value("dp_kpa", ojson(0.0))));
     }
     if (dp_1d_kpa <= 0.0) {
-        warnings.push_back("1D pressure drop is zero or negative — result may be trivial");
+        warnings.push_back("1D pressure drop is zero — result may be trivial");
     }
 
     // ── 3D CFD pressure drop (dP = F_drag / A_bore, or Cd x ½ρV² fallback) ───

@@ -164,12 +164,17 @@ class _Progress:
             parts.append(f"{phase}: starting")
         elif probe.get("sub_phase"):
             sub = probe["sub_phase"]
-            parts.append(f"{phase}: " + ("fill done, finishing" if sub == "complete" else sub))
+            if sub == "complete":
+                sub = "fill done, finishing"
+            elif probe.get("cells_total"):
+                sub += f" ({probe.get('cells_done') or 0} of {probe['cells_total']} in this pass)"
+            parts.append(f"{phase}: {sub}")
         if self.latest.get("elements") is not None and not self.awaiting_fill:
             parts.append(f"{self.latest['elements']} elements in this fill")
-        return ("; ".join(parts) + ". Pass counters and element counts restart with each "
-                "fill (probe sizes, recovery retries, separate solids); the job is finished "
-                "only when its state leaves running.")
+        return ("; ".join(parts) + ". cells_done restarts with each pass, and element counts "
+                "with each fill (probe sizes, recovery retries, separate solids), so neither is "
+                "the share of the job done; the job is finished only when its state leaves "
+                "running.")
 
     def _counters(self) -> tuple:
         # Publication time, elapsed time and notes are not work. Native fill

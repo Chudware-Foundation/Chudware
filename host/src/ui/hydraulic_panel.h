@@ -250,6 +250,9 @@ private:
     void drawSchematic(AppState& st, float width, float height);
     void drawPlots(AppState& st, float width, float height);
     void selectFromCanvas(int component, int hose);
+    // Arms click-to-place on the schematic for a component type (typeDefs() index).
+    void armPlacement(AppState& st, int type);
+    nlohmann::json placementPayload(AppState& st, int type) const;
     void drawComponentEditor(AppState& st);
     void drawAddComponent(AppState& st);
     void drawHoses(AppState& st, int onlyIndex = -1);
@@ -385,6 +388,8 @@ private:
     float viewH_ = 0.0f;
     bool focusEditor_ = false;     // scroll the selected component's editor into view once
     bool focusHose_ = false;       // scroll the selected hose's card into view once
+    bool focusSetup_ = false;      // scroll the selected component's schedule step or load into view once
+    std::string sizePick_;         // component clicked while sizing: the open form links to it once
     float viewMidX_ = 0.0f, viewMidY_ = 0.0f;
     std::string endpointComponent_, endpointPort_; // pending click/drag connection source
 

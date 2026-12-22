@@ -125,6 +125,16 @@ def test_invalid_upload_lengths_refused_before_body_read(length):
     assert body.tell() == 0
 
 
+def test_refusals_reach_a_client_that_is_still_sending(session):
+    # More than the socket buffers hold, so the body is still on its way at the refusal.
+    headers = {"Content-Type": "multipart/form-data; boundary=fixture"}
+    too_long = bytes(capture._MAX_UPLOAD_BYTES + 1)
+    assert request(session, "POST", too_long, headers, token="wrong") == (401, b"401 Unauthorized")
+    status, body = request(session, "POST", too_long, headers)
+    assert status == 400 and b"upload limit" in body
+    assert not session.received
+
+
 def test_upload_count_and_byte_limits_refuse_without_writing(session, monkeypatch):
     headers = {"Content-Type": "multipart/form-data; boundary=fixture"}
     monkeypatch.setattr(capture, "_MAX_UPLOAD_COUNT", 0)

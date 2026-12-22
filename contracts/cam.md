@@ -755,3 +755,37 @@ Job tools and stocks are validated by the core whenever an op writes them.
   `off_radial`, height = Z span + 2 x `off_axial`).
 - The MCP `cam_set_stock`/`cam_new_job` part allowance now stays `type: "box_offset"` with its
   resolved `min`/`max` (it was written as `box`, which dropped the allowances on read).
+
+## 17. Operations from the part (additive)
+
+- `cam_auto_operation {doc_id, part_doc_id, type | template, setup_id?, tool_number?, operation?,
+  vcarve?, process?, part?}` → `{revision, tree, setup_id, setup_created, op_ids, tool_number,
+  notes[]}` adds an operation from the part document `part_doc_id`: it extracts the geometry the
+  type needs, uses `setup_id` when its machine can run the type (else another setup that can, else
+  a new one), picks or adds a cutter of the right kind and fills in heights.
+  - `tool_number` is a preference; a cutter of the wrong kind is not used. `operation` fields are
+    written over the planned ones. `process` is `laser`, `plasma` or `waterjet` for `cut2d`.
+  - `template` is a library template id: its recipe, cutter and cutting data go on this part's
+    geometry. Holes the template's cutter does not fit are skipped with a note.
+  - `drill` and `bore2d` split holes by diameter and may add several operations.
+  - A setup whose `box_offset` stock was never measured takes this part's size.
+  - `face`, and 3D roughing in a setup without a `face` operation, start at the top of the stock;
+    other milling starts at the top of the part. Clearance and retract are above the stock.
+  - One call is one undo step (one per operation with a `template`). A refusal, `no_geometry` when
+    the part has nothing for the type, leaves the job as it was.
+- `cam_tree` operation rows carry `detail`: the operation record with its geometry reduced to
+  counts. Setup rows carry `workholding`.
+- `cam_redo` advances the job revision, as `cam_undo` does.
+- `cam_extract` gains the kinds `walls` (`{rails:[{bottom, top}..]}`, slanted ruled walls for
+  `swarf`) and `wrap` (`{radius, contours, depth}`, outlines on the largest cylinder about X,
+  unrolled for `rotary_wrap`). Neither is part of `all`.
+- `pocket3d` and `adaptive_clear3d` rough a part: at every depth they clear the setup's stock
+  outline (grown by the cutter diameter; the mesh's box when the stock has no size) less the part
+  seen from above. A mesh wound around air (a bare cavity surface) is still cleared inside its
+  slices. Before, the inside of every slice was cleared, which for a solid is the part.
+  They also stop at the part's upward flat faces, skip a depth where no stock is left outside the
+  part, and fail with "nothing to clear" when no depth has any.
+- Simulated rapids of ball, bull-nose and V cutters use the tool's profile, not its full diameter.
+- `incomplete` on simulate and post results means an operation was left out. `warnings` alone do not.
+- Clearing rings of `pocket2d` and `adaptive2d` link at depth only where the cutter stays inside
+  the region; otherwise they retract over the island between.

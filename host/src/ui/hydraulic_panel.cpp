@@ -427,7 +427,7 @@ void HydraulicPanel::adopt(const nlohmann::json& rec) {
     startVisible_ = jarr(circuit_, "components").empty();
     addOpen_ = hosesOpen_ = connectOpen_ = false;
     confirmDelete_ = false;
-    canvas_.connectArmed = false;
+    canvas_.connectArmed = canvas_.stepArmed = false;
     resetHistory();
 }
 
@@ -887,7 +887,14 @@ void HydraulicPanel::onAdd(AppState& st, bool ok, const nlohmann::json& r, const
     selectedHose_ = -1;
     startVisible_ = false;
     focusEditor_ = true;
+    // The placement tool stays on: its payload follows the circuit it just changed.
+    const bool placing = canvas_.placement.is_object() &&
+                         canvas_.placement.value("circuit_generation", json()) == circuitGeneration_;
     circuitChanged(st);
+    if (placing) {
+        canvas_.placement["circuit_generation"] = circuitGeneration_;
+        canvas_.placement["name"] = "";
+    }
     setStatus("Added " + componentName(id) + ".", 1);
 }
 
@@ -1492,7 +1499,7 @@ bool HydraulicPanel::runSimulate(AppState& st) {
         setStatus(why, 3);
         return false;
     }
-    canvas_.connectArmed = false;
+    canvas_.connectArmed = canvas_.stepArmed = false;
     endpointComponent_.clear();
     endpointPort_.clear();
     setStatus("Simulating " + kit::fmtQuantity(durationS_, kit::unitText(kit::Unit::s)) + " of circuit time\xe2\x80\xa6", 0);

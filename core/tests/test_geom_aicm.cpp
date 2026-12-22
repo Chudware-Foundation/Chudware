@@ -17,13 +17,29 @@
 
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <GProp_GProps.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <GeomAPI_PointsToBSpline.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
+#include <TColgp_Array1OfPnt.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
@@ -31,12 +47,14 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
 #include "geom/aicm.h"
 #include "geom/features.h"
+#include "geom/curves.h"
 #include "geom/tessellate.h"
 #include "util/thread_pool.h"
 #include "aicm_loader.h"  // host loader (host/src/render on the include path)
@@ -389,4 +407,145 @@ TEST_CASE("a perforated plate meshes like BRepMesh, and an edit re-meshes only w
     REQUIRE(ld.doc.bodies.size() == 1);
     check_common(ld.doc.bodies[0]);
     CHECK(ld.doc.bodies[0].faces.size() == 6 + 64 + 26);
+}
+
+// The wall of an extruded spline profile is a surface of extrusion, not a B-spline surface.
+// OCCT's Delabella mesher left such a wall without triangles, so the part showed a hole.
+TEST_CASE("the walls of an extruded spline profile are meshed") {
+    Handle(TColgp_HArray1OfPnt) through = new TColgp_HArray1OfPnt(1, 5);
+    through->SetValue(1, gp_Pnt(40, 0, 0));
+    through->SetValue(2, gp_Pnt(30, 14, 0));
+    through->SetValue(3, gp_Pnt(18, 9, 0));
+    through->SetValue(4, gp_Pnt(6, 16, 0));
+    through->SetValue(5, gp_Pnt(0, 0, 0));
+    GeomAPI_Interpolate spline(through, Standard_False, 1e-7);
+    spline.Perform();
+    REQUIRE(spline.IsDone());
+    BRepBuilderAPI_MakeWire wire(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(40, 0, 0)).Edge(),
+                                 BRepBuilderAPI_MakeEdge(spline.Curve()).Edge());
+    const TopoDS_Shape prism =
+        BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(), gp_Vec(0, 0, 30));
+
+    const geom::DisplayDeflections d = geom::display_deflections(geom::DisplayQuality::Fine, prism);
+    geom::mesh_body(prism, d.lin, d.ang);
+
+    const MeshCounts got = mesh_counts(prism);
+    CHECK(got.faces == 4);
+    CHECK(got.unmeshed == 0);
+    GProp_GProps exact;
+    BRepGProp::SurfaceProperties(prism, exact);
+    CHECK(got.area == doctest::Approx(exact.Mass()).epsilon(1e-3));
+    int broken = 0;
+    CHECK(shared_edge_gap(prism, broken) < 1e-9);
+    CHECK(broken == 0);
+}
+
+// A wing bends tightly around its nose and not at all along its span. Scaling both directions
+// alike cut the span as finely as the nose: about a hundred times the triangles needed.
+TEST_CASE("a lofted wing gets few triangles and stays within the display tolerance") {
+    auto profile = [](double chord, double y) {
+        TColgp_Array1OfPnt points(1, 41);
+        for (int i = 1; i <= 41; ++i) {
+            const double t = (i - 21) / 20.0, x = t * t;  // tail, nose, tail
+            const double half = 0.6 * (0.2969 * std::sqrt(x) - 0.1260 * x - 0.3516 * x * x +
+                                       0.2843 * x * x * x - 0.1015 * x * x * x * x);
+            points.SetValue(i, gp_Pnt(chord * x, y, chord * (t < 0 ? -half : half)));
+        }
+        const TopoDS_Edge skin =
+            BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(points, 3, 8, GeomAbs_C2, 1e-5).Curve());
+        const TopoDS_Edge tail = BRepBuilderAPI_MakeEdge(points.Last(), points.First());
+        return BRepBuilderAPI_MakeWire(skin, tail).Wire();
+    };
+    BRepOffsetAPI_ThruSections loft(Standard_True, Standard_True);
+    loft.AddWire(profile(26.0, 0.0));
+    loft.AddWire(profile(20.0, 220.0));
+    loft.Build();
+    REQUIRE(loft.IsDone());
+    const TopoDS_Shape wing = loft.Shape();
+    const geom::DisplayDeflections d = geom::display_deflections(geom::DisplayQuality::Fine, wing);
+    geom::mesh_body(wing, d.lin, d.ang);
+
+    const MeshCounts got = mesh_counts(wing);
+    CHECK(got.unmeshed == 0);
+    CHECK(got.tris < 20000);
+    double worst = 0.0;
+    for (TopExp_Explorer ex(wing, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        const BRepAdaptor_Surface surface(face);
+        TopLoc_Location loc;
+        const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+        REQUIRE(!tri.IsNull());
+        REQUIRE(tri->HasUVNodes());
+        for (int i = 1; i <= tri->NbTriangles(); ++i) {
+            int n[3];
+            tri->Triangle(i).Get(n[0], n[1], n[2]);
+            gp_XYZ centre(0, 0, 0);
+            gp_XY uv(0, 0);
+            for (const int k : n) {
+                centre += tri->Node(k).Transformed(loc).XYZ() / 3.0;
+                uv += tri->UVNode(k).XY() / 3.0;
+            }
+            worst = std::max(worst, surface.Value(uv.X(), uv.Y()).Distance(gp_Pnt(centre)));
+        }
+    }
+    CHECK(worst < 1.5 * d.lin);
+    int broken = 0;
+    CHECK(shared_edge_gap(wing, broken) < 1e-9);
+    CHECK(broken == 0);
+    MESSAGE("wing: " << got.tris << " triangles, worst " << worst / d.lin << " of tolerance");
+}
+
+// The reported volume is measured on this mesh, so a swept tube must not come out much thinner
+// than a cylinder, which loses 0.04 %. It used to lose 0.28 %.
+TEST_CASE("a swept tube keeps its volume with few triangles") {
+    TColgp_Array1OfPnt points(1, 4);
+    points.SetValue(1, gp_Pnt(0, 0, 0));
+    points.SetValue(2, gp_Pnt(0, 10, 120));
+    points.SetValue(3, gp_Pnt(0, 40, 240));
+    points.SetValue(4, gp_Pnt(0, 60, 380));
+    const Handle(Geom_BSplineCurve) path = GeomAPI_PointsToBSpline(points, 3, 8, GeomAbs_C2, 1e-5).Curve();
+    gp_Pnt start;
+    gp_Vec along;
+    path->D1(path->FirstParameter(), start, along);
+    const TopoDS_Wire spine = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(path).Edge()).Wire();
+    const TopoDS_Wire ring = BRepBuilderAPI_MakeWire(
+        BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(start, gp_Dir(along)), 8.0)).Edge()).Wire();
+    const TopoDS_Shape tube = BRepOffsetAPI_MakePipe(spine, BRepBuilderAPI_MakeFace(ring).Face()).Shape();
+    const geom::DisplayDeflections d = geom::display_deflections(geom::DisplayQuality::Fine, tube);
+    geom::mesh_body(tube, d.lin, d.ang);
+
+    const MeshCounts got = mesh_counts(tube);
+    CHECK(got.unmeshed == 0);
+    CHECK(got.tris < 35000);
+    GProp_GProps meshed, exact;
+    BRepGProp::VolumeProperties(tube, meshed, Standard_False, Standard_False, Standard_True);
+    BRepGProp::VolumeProperties(tube, exact, 1e-7);
+    const double off = meshed.Mass() / exact.Mass() - 1.0;
+    CHECK(std::abs(off) < 1.5e-3);
+    MESSAGE("tube: " << got.tris << " triangles, volume off by " << off);
+}
+
+// A coil bends the wire a little and the wire's own round a lot. Following the edges inside such
+// a face saves few triangles one way and costs many the other: the spring of a shock came to twice as many.
+TEST_CASE("a coil spring gets no more triangles than from BRepMesh") {
+    const TopoDS_Wire spine = geom::make_helix(12.0, 60.0, 20.0, 0.0, 0.0, false);
+    gp_Pnt start;
+    gp_Vec along;
+    BRepAdaptor_CompCurve(spine).D1(0.0, start, along);
+    const TopoDS_Wire ring = BRepBuilderAPI_MakeWire(
+        BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(start, gp_Dir(along)), 3.0)).Edge()).Wire();
+    const TopoDS_Shape coil = BRepOffsetAPI_MakePipe(spine, BRepBuilderAPI_MakeFace(ring).Face()).Shape();
+    const geom::DisplayDeflections d = geom::display_deflections(geom::DisplayQuality::Fine, coil);
+    IMeshTools_Parameters params;
+    params.Deflection = d.lin;
+    params.Angle = d.ang;
+    BRepMesh_IncrementalMesh plain(coil, params);
+    const MeshCounts before = mesh_counts(coil);
+    BRepTools::Clean(coil);
+    geom::mesh_body(coil, d.lin, d.ang);
+
+    const MeshCounts got = mesh_counts(coil);
+    CHECK(got.unmeshed == 0);
+    CHECK(got.tris <= before.tris);
+    MESSAGE("coil: " << got.tris << " triangles, BRepMesh " << before.tris);
 }

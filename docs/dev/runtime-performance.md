@@ -162,6 +162,29 @@ workload went from 529 to 500 ms, with process CPU time increasing from 711 to
 changed sign across individual runs. Recheck on an idle machine before using
 these numbers as a release threshold.
 
+### Meshing spline surfaces
+
+The display mesher scales the two directions of a spline or extruded surface by how far
+each one can go before the surface bends too much. Before, both used the same scale, so a
+wing skin was cut as finely along its span as around its nose. Rescaled faces also use a
+smaller angle inside the face, because the reported volume is measured on this mesh. It
+shrinks with the square root of the rescaling, down to the edge angle, so it never costs
+more triangles than the rescaling saves.
+
+1,260 bodies from real documents were meshed with both versions, one body per process with
+five in parallel. 122 of them changed, and the figures below cover those:
+
+| | Before | After |
+|---|---|---|
+| Meshing time | 74.7 s | 29.9 s |
+| Triangles | 6.50 M | 6.06 M |
+| Faces without any triangle | 1,795 | 22 |
+| Bodies whose volume is off by more than 0.1% | 29 | 24 |
+
+The triangle count includes the 1,773 faces that had none. An aileron that opened in 9.5 s
+now takes 0.3 s. `test_geom_aicm` holds a lofted wing, a swept tube and a coil spring to a triangle budget,
+and the wing and tube to the display tolerance and the volume.
+
 ### Wall thickness and printability
 
 A separate `--cycles 1 --reads 3 --thickness-mm 0` run measured automatic wall
@@ -258,6 +281,11 @@ the full archive. The Windows publisher can map its own large temporary
 files read-only. This reduces private memory even when the mapped pages
 still count toward the working set.
 
+A part that fails to rebuild is remembered like one that loads, until its file changes
+or an assembly is opened or explicitly rebuilt. Those try again, because a feature can
+also fail on a time limit. In a robot arm of 27 components, one failing fillet had made
+every mate solve take 22 s; a solve now takes 15 ms.
+
 The archive still contained a redundant copy of the display. In one further
 paired run (`84f97e3fb45` and `518429cac396`), moving the archive entry and
 publishing directly from its bytes cut the sampled private increase on save
@@ -276,6 +304,17 @@ can still have more than one publication. All revisions remained readable
 until close, which released the mappings and files. Private memory in the
 color workload remained near 531 MiB. Shared payload bytes and private
 commit measure different resources.
+
+### Large sketches and mate solves
+
+Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots
+column k on row k and does not move rows, so the damping rows come first, in the column order
+chosen for the Jacobian. A closed chain of 284 arcs then factors in 0.7 ms instead of 450 ms,
+and the factor holds 10,000 entries instead of 650,000. Whether each entity is fully defined
+comes from a pivoted QR; singular values are only computed when a pivot is near the threshold.
+
+That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
+and the test corpus gave the same diagnostics, and coordinates within 3e-14.
 
 ### Undo and electronics edits
 

@@ -234,6 +234,8 @@ GenResult gen_pocket2d(const Operation& opIn, const OpContext& ctx) {
             res.warnings.push_back("pocket: helix diameter " + std::to_string(op.ramp.diameter) +
                                    " mm does not fit the region; reduced to " +
                                    std::to_string(2 * helix_r) + " mm");
+        // Where the cutter's centre may go, with a little slack for the offsets' own tolerance.
+        const auto open = geo::machinable_region(reg, r, op.stock_to_leave - 0.02);
         for (double z : levels) {
             if (op.ramp.type == RampType::Helix && helix_r > 1e-3)
                 pb.helix_entry(entry, helix_r, op.heights.top, z, op.ramp_feed,
@@ -248,12 +250,14 @@ GenResult gen_pocket2d(const Operation& opIn, const OpContext& ctx) {
                 pb.plunge_to(z);
             }
             // cut concentric loops inner->outer (climb-friendly) at this Z
+            Vec2 at = entry;
             for (auto it = pocket_levels.rbegin(); it != pocket_levels.rend(); ++it) {
                 for (Path2& loop : *it) {
                     if (loop.size() < 3) continue;
                     Path2 oriented = orient(loop, op.direction);
-                    // approach: feed to the loop start at depth
-                    pb.feed_to(oriented.front(), z);
+                    // approach: feed to the loop start at depth, or over an island in the way
+                    link_or_lift(pb, at, oriented.front(), z, open);
+                    at = oriented.front();
                     for (size_t i = 1; i <= oriented.size(); ++i)
                         pb.feed_to(oriented[i % oriented.size()], z);
                 }

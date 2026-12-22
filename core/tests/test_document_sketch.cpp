@@ -1598,7 +1598,7 @@ TEST_CASE("the ops reply flags a BRepCheck-invalid body in exact.invalid_bodies"
     const TopoDS_Shape folded = BRepPrimAPI_MakePrism(
         BRepBuilderAPI_MakeFace(bowtie.Wire()).Face(), gp_Vec(0.0, 0.0, 10.0)).Shape();
     REQUIRE_FALSE(folded.IsNull());
-    REQUIRE_FALSE(BRepCheck_Analyzer(folded, Standard_True, Standard_True).IsValid());
+    REQUIRE_FALSE(BRepCheck_Analyzer(folded).IsValid());
     const fs::path brep_path = fs::temp_directory_path() / "chudware_exact_invalid_body.brep";
     REQUIRE(BRepTools::Write(folded, brep_path.string().c_str()));
 

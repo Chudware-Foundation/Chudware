@@ -841,7 +841,8 @@ def test_modal_num_modes_returns_that_many_ascending_positive_frequencies(bc_doc
     assert freqs == sorted(freqs), freqs               # ascending, lowest first
     canon = _await(json.loads(_dispatch()("run_fea_modal")(
         fixtures=["bottom"], n_modes=3, mesh_fineness="coarse", doc_id=bc_doc)))
-    assert canon["freqs_hz"] == freqs, (canon["freqs_hz"], freqs)
+    # A solve on several threads may differ in the last digit.
+    assert canon["freqs_hz"] == pytest.approx(freqs, rel=1e-9), (canon["freqs_hz"], freqs)
 
 
 # ----------------------------------------------------------- unit-level item-key normalizer

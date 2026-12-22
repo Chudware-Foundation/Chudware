@@ -118,7 +118,11 @@ def elbow_test_section(fitting: dict, schedule: str) -> tuple[dict, dict, dict, 
         kind = params.get("radius", "LR")
         if kind not in ("LR", "SR"):
             raise ValueError("params.radius must be LR or SR; use radius_mm for an explicit radius")
-        radius = spec.outer_dia * (1 if kind == "SR" else 1.5)
+        # B16.9 radii follow the nominal size, not the OD: LR = centre-to-end, SR = 2/3 of it.
+        dims = catalog.fitting_dims("elbow", spec.nps)
+        radius = dims.get("center_to_end") or 1.5 * spec.nps * 25.4
+        if kind == "SR":
+            radius *= 2 / 3
     radius = _positive(radius, "bend radius")
     if radius <= spec.inner_dia / 2:
         raise ValueError("bend radius must exceed half the bore diameter")
@@ -186,6 +190,7 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
             if geometry is None:
                 doc, inlet, outlet, diameter = elbow_test_section(fitting, schedule)
                 step = os.path.join(directory, "bore.step")
+                progress(1, "Building the fluid volume")
                 volume = cfd_handoff.internal_volume(doc, step, run_id="k-test-run")
                 if not volume.get("ok"):
                     return volume
@@ -202,6 +207,7 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                     params["stl_path"] = os.path.abspath(os.path.expanduser(geometry["stl_path"]))
                 else:
                     step = os.path.join(directory, "bore.step")
+                    progress(1, "Building the fluid volume")
                     exported = rpc("doc_export_step", {"doc_id": geometry["doc_id"], "path": step})
                     if exported.get("ok") is False:
                         return exported
@@ -209,6 +215,8 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                     if geometry.get("body"):
                         params["body"] = geometry["body"]
             params.update({"inlet": inlet, "outlet": outlet})
+            done = 2.0
+            progress(done, "Starting the solver")
             for index, re in enumerate(res):
                 if cancel_event.is_set():
                     raise Cancelled()
@@ -222,7 +230,8 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                         raise Cancelled()
                     status = jobs.status(active_job)
                     pct = min(100, max(0, float((status.get("progress") or {}).get("pct", 0))))
-                    progress((index + pct / 100) * 100 / len(res), f"Re {re:g}: solving point {index + 1}/{len(res)}")
+                    done = max(done, (index + pct / 100) * 100 / len(res))
+                    progress(done, f"Re {re:g}: solving point {index + 1}/{len(res)}")
                     if status["state"] in jobs.TERMINAL:
                         break
                     cancel_event.wait(0.2)
@@ -256,6 +265,9 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
             provenance["fit_method"] = "nonnegative_least_squares_hooper_2k"
             model = make_k_model(points, diameter, provenance)
             out = {"ok": True, "k_model": model, "points": points, "warnings": warnings}
+            # How far the solver is known to read high on a bend at this resolution.
+            if raw.get("bend_loss_band"):
+                out["bend_loss_band"] = raw["bend_loss_band"]
             reference = copy.deepcopy(fitting)
             reference.setdefault("params", {}).pop("k_model", None)
             try:

@@ -538,6 +538,7 @@ def _dfm_thread_strategy(features: list[dict], process: str, profile_thread: dic
         "sheet_metal": {"clinch_nut", "weld_nut"},
         "laser": set(),
         "injection": {"molded"},
+        "dmls": {"tapped", "thread_mill"},
     }.get(process, {_dfm_strategy_word(profile_thread.get("strategy"))})
     allowed.discard(None)
     incompatible = [row for row in threads if row["observed_strategy"] not in allowed]
@@ -583,6 +584,23 @@ def _dfm_build_direction(value: Optional[list[float]]) -> list[float]:
 # native inscribed-sphere measurement at area-stratified, face-attributed samples.
 _DFAM_ROWS = ("min_wall", "overhang", "bridges", "support", "small_holes", "internal_voids",
               "bed_adhesion", "build_volume")
+_DFAM_METAL_ROWS = ("thin_wall_risk", "min_gap", "powder_escape")
+
+
+def _dmls_overrides(doc_id: str, supplier: Optional[str], material: Optional[str]) -> dict:
+    """Supplier and alloy for a DMLS profile: the caller's, then the ones bound to the
+    part by set_process, then the part's own material."""
+    bound = _get(doc_id, _K_PROCESS)
+    bound = bound if isinstance(bound, dict) and bound.get("process") == "dmls" else {}
+    if not material:
+        material = (bound.get("material") or {}).get("default")
+    if not material:
+        tree = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("tree") or {}
+        own = tree.get("material") or {}
+        # A part nobody gave a material carries a placeholder.
+        material = None if own.get("default") else own.get("key") or own.get("name")
+    supplier = supplier or (bound.get("params") or {}).get("supplier")
+    return {key: value for key, value in (("supplier", supplier), ("material", material)) if value}
 
 
 def _dfam_overhang_legacy(row: dict, build_dir: list[float], limit) -> dict:
@@ -614,7 +632,8 @@ def _dfm_additive(doc_id: str, params: dict, build_dir: list[float], *,
 
     A geometry failure turns every requested DFAM row into not_evaluated carrying the
     original error — never a silent pass."""
-    names = [name for name in _DFAM_ROWS if wanted is None or name in wanted]
+    available = _DFAM_ROWS + (_DFAM_METAL_ROWS if process == "dmls" else ())
+    names = [name for name in available if wanted is None or name in wanted]
     extras: dict = {}
     if not names and not suggest_orientation:
         return [], extras
@@ -633,6 +652,11 @@ def _dfm_additive(doc_id: str, params: dict, build_dir: list[float], *,
             resolved = catalog.resolve(best["name"])
             extras["printer"] = best["name"]
         mesh, _label, _source = pt.load_doc(doc_id)
+        by_size = (params.get("rules") or {}).get("min_wall_by_part_size") or []
+        longest = float((mesh.vertices.max(axis=0) - mesh.vertices.min(axis=0)).max()) if by_size else 0.0
+        for step in by_size:  # a supplier's minimum wall may grow with the part
+            if longest > step["over_mm"]:
+                params = {**params, "min_wall_mm": step["wall_mm"]}
         print_params = pt.print_params(process=process, resolved=resolved, dfm=params)
         analysis = analyze_printability(mesh, print_params, build_dir,
                                         checks=names or None, detail=detail)
@@ -725,10 +749,14 @@ def register_intake_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def set_process(process: str = "fdm", material: Optional[str] = None,
                    printer_overrides: Optional[dict] = None, doc_id: Optional[str] = None,
-                   build_dir: Optional[list] = None, pull_dir: Optional[list] = None) -> str:
+                   build_dir: Optional[list] = None, pull_dir: Optional[list] = None,
+                   supplier: Optional[str] = None) -> str:
         """Bind the manufacturing ProcessProfile to the part (persisted in the .step+).
 
-        `process`: fdm|sla|sls|mjf|cnc_mill|sheet_metal|injection|cast|lathe|laser.
+        `process`: fdm|sla|sls|mjf|dmls|cnc_mill|sheet_metal|injection|cast|lathe|laser.
+        For dmls (metal 3D printing), `supplier` (protolabs|xometry|materialise|jlc3dp|pcbway)
+        and `material` (the alloy) select that supplier's published limits; without a supplier
+        the strictest published limit applies.
         {xy_comp, hole_comp} for FDM calibration. Returns the resolved profile (fit-clearance table,
         min wall, thread strategy, hole compensation) — the numbers every later fit-budgeted
         dimension uses. Call this once the process is known (or accept the FDM default).
@@ -738,6 +766,10 @@ def register_intake_tools(mcp: FastMCP) -> None:
         try:
             d = _doc(doc_id)
             process = _canon_process(process)
+            if supplier and process != "dmls":
+                raise ValueError("supplier applies to process 'dmls' only")
+            if process == "dmls":
+                printer_overrides = {**(printer_overrides or {}), **_dmls_overrides(d, supplier, material)}
             prof = _dfm("dfm_get_profile", {"process": process,
                                             "overrides": printer_overrides})
             if material:
@@ -759,7 +791,9 @@ def register_intake_tools(mcp: FastMCP) -> None:
                   checks: Optional[list] = None, detail: bool = False,
                   tool_diameter_mm: Optional[float] = None,
                   target_wall_mm: Optional[float] = None,
-                  verify_fixes: bool = True) -> str:
+                  verify_fixes: bool = True, supplier: Optional[str] = None,
+                  material: Optional[str] = None,
+                  critical_dims: Optional[list] = None) -> str:
         """Evaluate DfM as pass, fail, or not_evaluated against the ProcessProfile.
 
         Every process: wall thickness, declared minimum feature size, machining blind-hole
@@ -784,6 +818,22 @@ def register_intake_tools(mcp: FastMCP) -> None:
         model-frame centroid and concrete fixes. ``estimate`` gives a deterministic material /
         time / support-share model to compare design revisions (slice_part gives slicer truth).
 
+        DMLS metal printing (``process="dmls"``) checks the part against the published limits of
+        ``supplier`` (protolabs|xometry|materialise|jlc3dp|pcbway) for the alloy ``material``;
+        without a supplier a pass means every listed supplier. It runs min_wall, overhang
+        (warns: supports are normal but cost money and leave rough faces), support, small_holes,
+        internal_voids and build_volume with those limits, and adds:
+          thin_wall_risk          walls that may warp: thin, or tall for their thickness
+          min_gap                 slots and clearances that would fuse shut
+          powder_escape           chambers whose openings are too small to empty of powder
+          min_pin, internal_corner_radius, material_availability
+          tolerance_feasibility   each entry of ``critical_dims`` against the as-printed tolerance.
+                                  Entry: {name, nominal_mm, tol_mm (+/-) or fit ("H7"),
+                                  feature: "hole"|"shaft", direction: "xy" when it lies in the
+                                  print layers, ra_um, machined: true when that face is
+                                  machined after printing}. Pass [] when nothing must fit;
+                                  leaving it out is not_evaluated.
+
         ``build_dir`` is the print-up vector (default [0,0,1]); ``suggest_orientation`` adds
         the top-3 measured orientations (optimize_print_orientation has the full ranking).
         ``checks`` limits the rows (names above plus min_feature, hole_depth_diameter,
@@ -803,6 +853,14 @@ def register_intake_tools(mcp: FastMCP) -> None:
             bound = _get(d, _K_PROCESS)
             prof = (bound if isinstance(bound, dict) and bound.get("process") == proc
                     else _dfm("dfm_get_profile", {"process": proc}))
+            if (supplier or critical_dims is not None) and proc != "dmls":
+                raise ValueError("supplier and critical_dims apply to process 'dmls' only")
+            if proc == "dmls":
+                chosen = _dmls_overrides(d, supplier, material)
+                material = chosen.get("material")
+                kept = {k: v for k, v in (prof.get("params") or {}).items() if k in ("build_dir", "pull_dir")}
+                prof = _dfm("dfm_get_profile", {"process": proc, "overrides": chosen})
+                prof["params"].update(kept)
             params = prof.get("params", {})
             stored_dir = params.get("pull_dir") if proc in ("injection", "cast") else params.get("build_dir")
             supplied_dir = pull_dir if pull_dir is not None else build_dir
@@ -815,7 +873,7 @@ def register_intake_tools(mcp: FastMCP) -> None:
             extras: dict = {}
 
             minwall = _dfm_number(params.get("min_wall_mm"))
-            if proc in ("fdm", "sla", "sls", "mjf"):
+            if proc in ("fdm", "sla", "sls", "mjf", "dmls"):
                 rows, extras = _dfm_additive(
                     d, params, direction, process=proc, suggest_orientation=suggest_orientation,
                     printer=printer, detail=detail, wanted=wanted)
@@ -860,6 +918,8 @@ def register_intake_tools(mcp: FastMCP) -> None:
                             "error": tree_error,
                         })
                     elif check_name == "min_feature":
+                        if proc == "dmls":  # a small edge break prints soft; it does not fail
+                            features = [f for f in features if f.get("type") not in ("fillet", "chamfer")]
                         rows.append(_dfm_min_feature(features, params.get("min_feature_mm")))
                     else:
                         rows.append(_dfm_thread_strategy(
@@ -872,7 +932,8 @@ def register_intake_tools(mcp: FastMCP) -> None:
             from services.mcp.dfm_rows import collect
             ctx = DfmContext(d, proc, prof, direction, direction_source, detail, wanted,
                              {"printer": printer, "tool_diameter_mm": tool_diameter_mm,
-                              "target_wall_mm": target_wall_mm, "verify_fixes": verify_fixes})
+                              "target_wall_mm": target_wall_mm, "verify_fixes": verify_fixes,
+                              "material": material, "critical_dims": critical_dims})
             rows.extend(collect(ctx))
             if proc == "fdm" and verify_fixes:
                 wall = next((row for row in rows if row.get("check") == "min_wall"), None)
@@ -900,6 +961,7 @@ def register_intake_tools(mcp: FastMCP) -> None:
             warnings = [row["check"] for row in rows if row.get("status") == "warn"]
             return _dumps({
                 "ok": True, "process": proc, "status": status,
+                **({"supplier": params.get("supplier"), "alloy": params.get("alloy")} if proc == "dmls" else {}),
                 "dfm_pass": dfm_pass, "build_dir": direction, "checks": rows,
                 **({"warnings": warnings} if warnings else {}),
                 **{key: value for key, value in extras.items() if value is not None},

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "cam/feeds.h"
@@ -63,6 +64,30 @@ inline Operation resolved_op(const Operation& op, const OpContext& ctx) {
         r.rpm > 0)
         r.feed = op.feed * r.rpm;
     return r;
+}
+
+// Stock bounds in part coordinates (false when the stock is not resolved).
+inline bool stock_bounds(const Stock& s, Vec3& lo, Vec3& hi) {
+    if (s.type == StockType::Cylinder || s.type == StockType::CylinderOffset) {
+        if (s.radius <= 0 || s.height <= 0) return false;
+        lo = {s.base.x - s.radius, s.base.y - s.radius, s.base.z};
+        hi = {s.base.x + s.radius, s.base.y + s.radius, s.base.z + s.height};
+        return true;
+    }
+    if (s.type == StockType::FromSolid && !s.solid.verts.empty()) {
+        const double inf = std::numeric_limits<double>::infinity();
+        lo = {inf, inf, inf};
+        hi = {-inf, -inf, -inf};
+        for (const Vec3& v : s.solid.verts) {
+            lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)};
+            hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)};
+        }
+        return true;
+    }
+    if (s.max.x <= s.min.x || s.max.y <= s.min.y || s.max.z <= s.min.z) return false;
+    lo = s.min;
+    hi = s.max;
+    return true;
 }
 
 // ── centroid of a region (a point guaranteed inside is not trivial; this is the
@@ -173,6 +198,39 @@ inline double link_ring(PathBuilder& pb, const Vec2& from, const Vec2& to, doubl
     bool ccw = (dxc * vy - dyc * vx) > 0;  // bulge the semicircle toward `toward`
     pb.arc_to(to, mid, ccw, z);
     return dist;
+}
+
+// Whether the line, or link_ring's arc, between two points stays inside `open` (where the
+// cutter's centre may go).
+inline bool link_open(const Vec2& from, const Vec2& to, const std::vector<Region>& open,
+                      const Vec2* arc_toward = nullptr) {
+    const double vx = to.x - from.x, vy = to.y - from.y, dist = std::hypot(vx, vy);
+    const Vec2 mid{(from.x + to.x) * 0.5, (from.y + to.y) * 0.5};
+    const double sweep = !arc_toward ? 0
+        : (arc_toward->x - mid.x) * vy - (arc_toward->y - mid.y) * vx > 0 ? M_PI : -M_PI;
+    const int n = std::max(2, (int)std::ceil(dist / 0.2));
+    for (int i = 1; i < n; ++i) {
+        const double t = (double)i / n, c = std::cos(sweep * t), s = std::sin(sweep * t);
+        const double ax = from.x - mid.x, ay = from.y - mid.y;
+        const Vec2 p = arc_toward ? Vec2{mid.x + ax * c - ay * s, mid.y + ax * s + ay * c}
+                                  : Vec2{from.x + vx * t, from.y + vy * t};
+        if (std::none_of(open.begin(), open.end(),
+                         [&](const Region& r) { return geo::point_in_region(p, r); })) return false;
+    }
+    return true;
+}
+
+// Go to `to` at depth `z`: straight there when nothing stands in the way, else up and over.
+// Returns whether the cutter stayed down.
+inline bool link_or_lift(PathBuilder& pb, const Vec2& from, const Vec2& to, double z,
+                         const std::vector<Region>& open) {
+    if (link_open(from, to, open)) {
+        pb.feed_to(to, z);
+        return true;
+    }
+    pb.rapid_xy(to);
+    pb.plunge_to(z);
+    return false;
 }
 
 }  // namespace cam

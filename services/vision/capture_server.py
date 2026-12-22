@@ -278,6 +278,17 @@ def _make_handler(session: CaptureSession):
                 self._deadline.start()
             return authorized
 
+        def _discard_body(self):
+            """Read off what a refused client is still sending. Closing with it unread resets
+            the connection, and the client can lose the refusal. The running deadline and the
+            connection limit still bound this."""
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                while self._body_stream.read1(65536):
+                    pass
+            except (OSError, ValueError):
+                pass  # the client is gone, or the deadline closed the connection
+
         def do_GET(self):
             parsed = urlparse(self.path)
             if parsed.path not in ("/", "/upload"):
@@ -317,11 +328,13 @@ def _make_handler(session: CaptureSession):
             if parsed.path != "/upload":
                 self.send_response(404)
                 self.end_headers()
+                self._discard_body()
                 return
             if not self._check_token():
                 self.send_response(401)
                 self.end_headers()
                 self.wfile.write(b"401 Unauthorized")
+                self._discard_body()
                 return
             # Parse multipart form data with the stdlib email parser (the cgi module was
             # REMOVED in Python 3.13 — do not reintroduce it).
@@ -358,6 +371,7 @@ def _make_handler(session: CaptureSession):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                self._discard_body()
 
     return Handler
 

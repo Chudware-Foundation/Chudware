@@ -1162,7 +1162,10 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
             const bool unverified = lc->build_state.is_object() &&
                 lc->build_state.value("cache_trust", std::string()) == "unverified";
             bool stamp_bound = false;
-            const bool cacheable = lc->error.empty() &&
+            // A part's failed features are kept too, see retry_failed_components.
+            const bool failed_part = !live && lc->source_document &&
+                lc->source_document->value("schema", std::string()) == "aicad.part/1";
+            const bool cacheable = (lc->error.empty() || failed_part) &&
                                    component_cache_key(abspath, current, &stamp_bound) == key &&
                                    (!unverified || stamp_bound);
             // The source moved on during the load: these bodies have no settled identity.
@@ -1176,10 +1179,17 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
             }
             trim_load_cache(abspath);
         } catch (...) {
+            // See retry_failed_components.
+            bool failed_part = false;
+            try { throw; }
+            catch (const OpError& failure) {
+                failed_part = !live && failure.detail.is_object() &&
+                    failure.detail.value("reason", std::string()) == "feature_failed";
+            } catch (...) {}
             mine->set_exception(std::current_exception());
             std::lock_guard<std::mutex> lk(g_cache_mtx);
             auto it = g_load_cache.find(key);
-            if (it != g_load_cache.end() && it->second.inserted_at == mine_age)
+            if (!failed_part && it != g_load_cache.end() && it->second.inserted_at == mine_age)
                 g_load_cache.erase(it);
             trim_load_cache(abspath);
         }
@@ -1193,6 +1203,19 @@ void trim_component_caches() {
     std::lock_guard<std::mutex> lock(g_cache_mtx);
     trim_idle_loads();
     trim_component_documents();
+}
+
+void retry_failed_components() {
+    std::lock_guard<std::mutex> lock(g_cache_mtx);
+    for (auto it = g_load_cache.begin(); it != g_load_cache.end();) {
+        const auto& body = it->second.body;
+        bool failed = false;
+        if (body.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try { failed = !body.get()->error.empty(); }
+            catch (...) { failed = true; }
+        }
+        it = failed ? g_load_cache.erase(it) : std::next(it);
+    }
 }
 
 namespace {

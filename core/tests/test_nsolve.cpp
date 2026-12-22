@@ -215,6 +215,37 @@ TEST_CASE("large sparse solve retains weak coordinates in mixed-scale constraint
     if (variables > 128) CHECK(result.x(128) == 17.0);
 }
 
+// A closed outline, each link joined to the next one. The factor of its matrix is almost as
+// sparse as the matrix when the rows are ordered well and nearly full when they are not, which
+// at this size is the difference between milliseconds and many seconds.
+TEST_CASE("a long closed chain solves within the time of a sparse factorization") {
+    constexpr int links = 1200;
+    System s;
+    std::vector<double> initial;
+    for (int i = 0; i < links; ++i)
+        for (const int end : {i, i + 1}) {
+            const double a = 2.0 * M_PI * end / links;
+            initial.push_back(100.0 * std::cos(a) + 0.01 * (end == i));
+            initial.push_back(100.0 * std::sin(a));
+        }
+    const auto ids = s.add_vars(4 * links, initial);
+    for (int i = 0; i < links; ++i) {
+        const int end = 4 * i + 2, next = 4 * ((i + 1) % links);
+        s.add_residual([](const Eigen::VectorXd& x) { return Eigen::VectorXd(x.head(2) - x.tail(2)); },
+                       {ids[end], ids[end + 1], ids[next], ids[next + 1]},
+                       [](const Eigen::VectorXd&) {
+                           Eigen::MatrixXd j(2, 4);
+                           j << 1, 0, -1, 0, 0, 1, 0, -1;
+                           return j;
+                       }, "joint");
+    }
+    const auto result = s.solve(std::nullopt, 1e-10, 50, 5000.0);
+    CHECK(result.converged);
+    CHECK_FALSE(result.budget_exceeded);
+    // Each joint closes halfway from both sides.
+    CHECK(std::abs(result.x(4) - (initial[4] - 0.005)) < 1e-6);
+}
+
 TEST_CASE("high initial damping does not stop a progressing solve") {
     System s;
     const auto ids = s.add_vars(1);

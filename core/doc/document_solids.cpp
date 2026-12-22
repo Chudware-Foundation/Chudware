@@ -289,15 +289,9 @@ void DocumentCompiler::build_loft(const json& feat, const std::string& id, Featu
     for (const json& s : *sit) {
         const std::string slot = "loft section " + std::to_string(sections.size() + 1);
         const std::string kind = s.is_object() ? s.value("kind", std::string()) : "";
-        if (kind == "face" || chudware::doc::is_geom_query(s)) {
-            std::string owner = selector_owner_id(s);
-            if (consumed.count(owner)) {
-                owner = live_owner_of(owner).second;
-                if (owner.empty())
-                    throw std::runtime_error(slot + ": face no longer has a live body");
-            }
-            const TopoDS_Shape& body = owner.empty() ? last_body_shape(slot.c_str())
-                : require_solid(results, owner, slot.c_str());
+        if (picks_model_face(s)) {
+            const TopoDS_Shape& body =
+                require_solid(results, face_body_id(s, slot), slot.c_str());
             const auto picks = chudware::doc::resolve_face_picks(body, s, slot);
             if (!picks.dangling.empty()) throw std::runtime_error(picks.dangling.front());
             if (picks.faces.size() != 1 ||
@@ -1235,13 +1229,22 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
                                      const json& features, std::size_t _fi) {
     // Profile faces honor region selectors (index/centroid) via the shared
     // resolver; a bare sketch id still means whole-sketch (all material faces).
+    // Flat faces of the model extrude like a sketch drawn on that face.
     auto pit = feat.find("profile");
     if (pit == feat.end())
         throw std::runtime_error("missing string ref 'profile'");
-    const std::string prof = profile_sketch_id(*pit);
-    if (prof.empty())
-        throw std::runtime_error("missing string ref 'profile'");
-    const SketchResult& src = require_sketch(results, prof, prof.c_str());
+    std::optional<PlanarProfile> model_faces;
+    std::string prof;  // the profile sketch; empty for model faces
+    Eigen::Vector3d profile_normal;
+    if (picks_model_face(*pit)) {
+        model_faces = resolve_planar_profile(*pit);
+        profile_normal = model_faces->normal;
+    } else {
+        prof = profile_sketch_id(*pit);
+        if (prof.empty())
+            throw std::runtime_error("missing string ref 'profile'");
+        profile_normal = require_sketch(results, prof, prof.c_str()).plane.normal;
+    }
     const std::string mode = solid_mode(feat, "new");
     const bool is_cut = (mode == "cut");
     // Canonical end condition: "blind" (depth), "through_all" (penetrate
@@ -1251,21 +1254,30 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
     bool mid_plane = feat.value("mid_plane", false) || end == "mid_plane";
     std::optional<Eigen::Vector3d> explicit_dir = opt_vec3(feat, "dir");
     const bool dir_was_explicit = explicit_dir.has_value();
-    Eigen::Vector3d dir = explicit_dir.value_or(src.plane.normal);
+    // A model face's normal points out of its body, so a cut from a face starts inward.
+    Eigen::Vector3d dir = explicit_dir.value_or(
+        model_faces && is_cut ? Eigen::Vector3d(-profile_normal) : profile_normal);
     // Reverse direction checkbox: negate the resolved dir after plane normal /
     // explicit dir so drag and PM share one truth. Must run before start-shift
     // and depth so offsets follow the flipped side.
     const bool flip = feat.value("flip", false);
     if (flip) dir = -dir;
 
-    // For a cut / through_all we size against the current body.
-    const std::string tgt_id = is_cut ? cut_target(feat) : std::string();
+    // For a cut / through_all we size against the current body, or the body whose
+    // face was picked.
+    const std::string tgt_id = !is_cut ? std::string()
+        : model_faces && !feat.contains("body") ? model_faces->body : cut_target(feat);
 
     // --- thin feature: replace each filled profile face with its thin-wall
     // ring (port of extrude.py::_thin_profile_face). thin_side: one (inside,
     // default) | two/mid (1/2 each side) | outside.
-    std::vector<TopoDS_Face> faces = resolve_profile_faces(results, feat);
-    warn_crossing_profile(st, faces, prof);
+    std::vector<TopoDS_Face> faces;
+    if (model_faces) {
+        faces = model_faces->faces;
+    } else {
+        faces = resolve_profile_faces(results, feat);
+        warn_crossing_profile(st, faces, prof);
+    }
     const bool thin = feat.value("thin", false);
     if (thin) {
         const double thin_thk = feat.contains("thin_thickness")
@@ -1590,7 +1602,7 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
                 // FIRST earlier feature that consumed this same sketch as its
                 // profile — the one that placed the material already there.
                 std::string prior;
-                for (std::size_t k = 0; k < _fi && prior.empty(); ++k) {
+                for (std::size_t k = 0; !prof.empty() && k < _fi && prior.empty(); ++k) {
                     const json pf = normalize_feature(features[k]);
                     if (features[k].value("suppressed", false) ||
                         pf.value("suppressed", false)) continue;
