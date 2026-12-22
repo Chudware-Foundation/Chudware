@@ -169,7 +169,9 @@ def _fake_sim(n: int = 2001, peak_bar: float = 140.0) -> dict:
                     "cylinders": {"c4": {"stroke_time_s": 2.0, "max_velocity_mms": 150.0,
                                          "end_reached": True}}},
         "solver": {"method": "rosenbrock", "steps": 900, "rejected_steps": 3},
-        "warnings": [], "hint": "x", "next_actions": ["y"],
+        "ratings": {"checked": [], "exceeded": [{"item": "h1 (P)"}], "exceeded_with_surge": []},
+        "warnings": ["h1 (P): peak 140.0 bar exceeds its 120.0 bar rating"],
+        "hint": "x", "next_actions": ["y"],
     }
 
 
@@ -205,35 +207,6 @@ def test_compaction_keeps_aligned_endpoints_and_at_most_400_points():
     assert out["summary"] == raw["summary"]
     small = ht.compact_simulation(_fake_sim(n=50))
     assert small["downsampled"]["full_resolution"] is True and len(small["time_s"]) == 50
-
-
-def test_rating_check_flags_components_and_hoses_over_their_rating():
-    res = ht.rating_check(_circuit(), _fake_sim(peak_bar=140.0))
-    by_item = {r["item"].split(" ")[0]: r for r in res["checked"]}
-    # pump on n1 (peak 140) rated 250 → pass; hose h1 on n1 rated 120 → exceeded;
-    # cylinder on n2 (peak 70) rated 100 → pass
-    assert by_item["c1"]["pass"] is True and by_item["c1"]["peak_bar"] == pytest.approx(140.0)
-    assert by_item["h1"]["pass"] is False and by_item["h1"]["utilization"] == pytest.approx(
-        140.0 / 120.0, rel=1e-3)
-    assert by_item["c4"]["peak_bar"] == pytest.approx(70.0)
-    assert [r["item"].split(" ")[0] for r in res["exceeded"]] == ["h1"]
-    unrated = ht.rating_check({"components": [], "hoses": []}, _fake_sim())
-    assert unrated["checked"] == [] and unrated["note"]
-
-
-def test_rating_check_uses_the_solver_peak_the_hose_rating_and_the_surge_bound():
-    # A spike between samples (series max 90), a hose rated by the templates' own key, and a
-    # part that holds only without water hammer.
-    circuit = {"components": [{"id": "c1", "type": "pump", "params": {"max_pressure_bar": 200}}],
-               "hoses": [{"id": "h1", "net_name": "P", "rating_bar": 160,
-                          "connections": [{"component_id": "c1", "port": "P"},
-                                          {"component_id": "c2", "port": "P"}]}]}
-    res = {"nodes": {"h1": {"members": ["c1.P", "c2.P"], "pressure_bar": [0.0, 90.0],
-                            "peak_pressure_bar": 180.0, "peak_with_surge_bar": 230.0}}}
-    out = ht.rating_check(circuit, res)
-    assert [(r["item"][:2], r["peak_bar"]) for r in out["exceeded"]] == [("h1", 180.0)]
-    assert [(r["item"][:2], r["peak_with_surge_bar"])
-            for r in out["exceeded_with_surge"]] == [("c1", 230.0)]
 
 
 def test_sizing_results_merge_per_kind_and_key():
@@ -382,19 +355,22 @@ def test_simulate_persists_compact_run_and_writes_full_series(store, tmp_path, m
     assert sent["doc"] == circuit and sent["valve_schedule"] == sched
     assert sent["loads"] == loads and sent["duration_s"] == 2.0
     assert len(res["time_s"]) <= 400
+    # the engine's rating check and warnings reach the reply, the study and the series file
     assert res["ratings"]["exceeded"][0]["item"].startswith("h1")
-    assert any("h1" in w for w in res["warnings"])
+    assert res["warnings"] == ["h1 (P): peak 140.0 bar exceeds its 120.0 bar rating"]
     # the full-resolution run is on disk, inside the project's .chudware dir
     path = res["series_path"]
     assert path.startswith(str(tmp_path / ".chudware" / "hydraulic"))
     with open(path, encoding="utf-8") as fh:
         full = json.load(fh)
     assert len(full["time_s"]) == 2001
+    assert full["warnings"] == res["warnings"] and full["ratings"] == res["ratings"]
     st = store.study("hydraulic_circuit", "Press")
     assert st["engine"] == "cpp-hydraulic" and st["params"]["circuit"] == circuit
     assert st["params"]["valve_schedule"] == sched and st["params"]["loads"] == loads
     sim = st["results"]["simulate"]
     assert sim["summary"]["peak_pressure_bar"] == 140.0
+    assert sim["warnings"] == res["warnings"] and sim["ratings"] == res["ratings"]
     assert len(sim["time_s"]) <= 400 and "hint" not in sim and "next_actions" not in sim
     # the study names the series relative to the project, so a moved project keeps its run
     assert not os.path.isabs(sim["series_path"])
@@ -678,6 +654,81 @@ def test_cylinder_circuit_steady_velocity_matches_q_over_a():
     assert len(res["components"]["c4"]["series"]["velocity_mms"]) == len(res["time_s"])
     # past the end stop the pump deadheads into the relief: peak ≥ cracking pressure
     assert res["summary"]["peak_pressure_bar"] >= 160.0
+
+
+@live
+def test_a_misspelled_parameter_is_named_when_added_and_refused_when_run():
+    tools = _tools()
+    _build_press(tools)
+    added = _j(tools["hydraulic_add_component"](
+        type="valve_relief", params={"set_pressure_bar": 160.0, "respons_ms": 25.0}))
+    assert added["ok"] and "respons_ms" in added["warnings"][0]
+    assert "response_ms" in added["warnings"][0]
+    _build_press(tools)
+    circuit = copy.deepcopy(ht._HYD["doc"])
+    circuit["components"][1]["params"]["respons_ms"] = 25.0
+    res = _j(tools["hydraulic_simulate"](doc=circuit, valve_schedule=_SCHEDULE))
+    assert res["ok"] is False and res["reason"] == "unknown_param"
+    assert res["unknown"] == [{"owner": "c2", "key": "respons_ms", "nearest": "response_ms"}]
+    res = _j(tools["hydraulic_simulate"](valve_schedule=_SCHEDULE,
+                                         loads={"c4": {"force_N": 1000.0}}))
+    assert res["ok"] is False and "force_n" in res["hint"]
+
+
+@live
+def test_tool_and_engine_share_the_sampling_defaults(monkeypatch):
+    """What the tool sends when nothing is said is what the engine does when nothing is sent."""
+    tools = _tools()
+    circuit = _build_press(tools)
+    sent = {}
+    real = ht.cb.call
+    monkeypatch.setattr(ht.cb, "call", lambda m, p=None: (sent.update(p or {}), real(m, p))[1])
+    res = _j(tools["hydraulic_simulate"](valve_schedule=_SCHEDULE))
+    direct = real("hydraulic_simulate", {"doc": circuit, "valve_schedule": _SCHEDULE})
+    assert sent["duration_s"] == 5.0 and sent["output_dt_s"] == 0.01 and "max_step_s" not in sent
+    with open(res["series_path"], encoding="utf-8") as fh:
+        full = json.load(fh)
+    assert full["time_s"] == direct["time_s"] and len(full["time_s"]) == 501
+    assert full["nodes"] == direct["nodes"]
+    assert direct["warnings"] and res["warnings"] == direct["warnings"] == full["warnings"]
+
+
+@live
+def test_handoffs_take_the_simulated_peak_not_the_last_sample():
+    """A 3 t load started and stopped by a 5 ms valve: 169 bar at the cap, 100 bar at the end."""
+    tools = _tools()
+    _build_press(tools)
+    circuit = copy.deepcopy(ht._HYD["doc"])
+    circuit["components"][2]["params"].update(center_condition="closed", response_ms=5.0)
+    run = {"doc": circuit, "duration_s": 1.2, "loads": {"c4": {"force_n": 10000.0,
+                                                               "mass_kg": 3000.0}},
+           "valve_schedule": [{"t_s": 0.05, "component_id": "c3", "position": "a"},
+                              {"t_s": 0.6, "component_id": "c3", "position": "center"}]}
+    early = _j(tools["hydraulic_fea_handoff"](component_id="c4", doc=circuit))
+    assert early["ok"] is False and "hydraulic_simulate" in early["hint"]
+    sim = _j(tools["hydraulic_simulate"](**run))
+    assert sim["ok"], sim
+    side = {m.split(".")[1]: n for n in sim["nodes"].values()
+            for m in n["members"] if m.startswith("c4.")}
+    peak = {p: n["peak_pressure_bar"] for p, n in side.items()}
+    final = side["A"]["pressure_bar"][-1]
+    assert peak["A"] > 1.5 * final and peak["B"] > 10.0
+
+    got = _j(tools["hydraulic_fea_handoff"](component_id="c4", axis="x", doc=circuit))
+    # 50/28 mm: 1963.495 mm2 bore, 1347.743 mm2 annulus; 1 bar = 0.1 N/mm2
+    force = {c: a["loads"][0]["force"] for c, a in got["fea_args"].items()}
+    assert force["extend_max_pressure"] == pytest.approx([-196.3495 * peak["A"], 0, 0], rel=1e-5)
+    assert force["retract_max_pressure"] == pytest.approx([134.7743 * peak["B"], 0, 0], rel=1e-5)
+    assert not got["warnings"]
+
+    low = _j(tools["hydraulic_fea_handoff"](bore_mm=50.0, rod_mm=28.0, doc=circuit,
+                                            max_pressure_bar=final))  # the last sample
+    assert len(low["warnings"]) == 1 and low["warnings"][0].startswith("c4.A peaks at")
+    pipes = _j(tools["hydraulic_piping_handoff"](supply_pressure_bar=20.0, flow_lpm=5.0,
+                                                 doc=circuit))
+    assert pipes["ok"], pipes
+    assert any("design pressure" in w for w in pipes["warnings"])
+    assert any(w.startswith("h1: solved for 5.0 L/min") for w in pipes["warnings"])
 
 
 @live

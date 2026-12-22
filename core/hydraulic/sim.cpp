@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "hydraulic/handoff.h"
+#include "hydraulic/keys.h"
 #include "hydraulic/nitrogen.h"
 #include "hydraulic/schema.h"
 
@@ -272,7 +273,7 @@ struct Comp {
     // efficiencies
     double eta_v = 1.0, eta_m = 1.0;
     // pump
-    double q_th = 0.0, comp_p = -1.0, comp_band = 0.0, max_p = 0.0;
+    double q_th = 0.0, comp_p = -1.0, comp_band = 0.0;
     // linear / rotary actuators and motors (mass ≡ inertia for rotary kinds)
     double area_a = 0.0, area_b = 0.0, stroke = 0.0, mass = 0.0;
     double f_load = 0.0, f_fric = 0.0, c_visc = 0.0;
@@ -880,6 +881,20 @@ struct Built {
     std::vector<std::string> warnings;
 };
 
+[[noreturn]] void refuse_unknown(const std::string& reason, const keys::Report& rep) {
+    std::string all;
+    for (const auto& s : rep.refused) all += (all.empty() ? "" : " | ") + s;
+    refuse(reason, all, ojson::object({{"errors", rep.refused}, {"unknown", rep.unknown}}));
+}
+
+// A request object of the run (settings, fluid, one load, one initial state, one event).
+void only_keys(const ojson& obj, const std::string& owner, const keys::Names& accepted,
+               const char* reason) {
+    keys::Report rep;
+    keys::check_request(obj, owner, accepted, rep);
+    if (!rep.refused.empty()) refuse_unknown(reason, rep);
+}
+
 Built build(const ojson& params, const Settings& st) {
     Built B;
     Model& m = B.m;
@@ -888,6 +903,8 @@ Built build(const ojson& params, const Settings& st) {
     // fluid
     const ojson fluid = params.value("fluid", ojson::object());
     if (!fluid.is_null() && !fluid.is_object()) refuse("invalid_settings", "fluid must be an object");
+    only_keys(fluid, "fluid", {"density_kgm3", "bulk_modulus_bar", "viscosity_cst", "air_fraction"},
+              "invalid_settings");
     {
         Parser fp;
         m.fl.rho = fp.opt(fluid, "density_kgm3", "fluid", 870.0);
@@ -909,6 +926,22 @@ Built build(const ojson& params, const Settings& st) {
     const ojson& doc = params["doc"];
     const ojson jcomps = doc.value("components", ojson::array());
     const ojson hoses = doc.value("hoses", ojson::array());
+    {
+        keys::Report rep;
+        for (const auto& c : jcomps) keys::check_component(c, rep);
+        for (const auto& h : hoses) keys::check_hose(h, h.value("id", std::string("hose")), rep);
+        if (!rep.refused.empty()) refuse_unknown("unknown_param", rep);
+        ps.warnings = rep.warned;
+        const auto ratings_valid = [&](const ojson& o, const std::string& id) {
+            for (const auto& k : keys::ratings()) ps.nonneg(ps.opt(o, k.c_str(), id, 0.0), id + "." + k);
+        };
+        for (const auto* list : {&jcomps, &hoses})
+            for (const auto& o : *list) {
+                const std::string id = o.value("id", std::string());
+                ratings_valid(o, id);
+                ratings_valid(o.value("params", ojson(nullptr)), id);
+            }
+    }
 
     std::map<std::string, int> comp_index;
     for (size_t i = 0; i < jcomps.size(); ++i) {
@@ -1097,7 +1130,6 @@ Built build(const ojson& params, const Settings& st) {
             c.tau = ps.opt(prm, "compensator_response_ms", c.id, 0.0) * 1e-3 / 3.0;
             ps.nonneg(c.tau, c.id + ".compensator_response_ms");
         }
-        c.max_p = ps.opt(prm, "max_pressure_bar", c.id, 0.0) * kBar;
         c.series = {"flow_lpm", "pressure_bar", "power_kw", "shaft_power_kw"};
         if (std::isfinite(c.q_th) && std::isfinite(c.eta_v)) total_pump_q += c.q_th * c.eta_v;
     }
@@ -1123,7 +1155,11 @@ Built build(const ojson& params, const Settings& st) {
                     ps.warnings.push_back(id + ": no rod_mm; the rod side is computed with the "
                                           "full bore area, which overstates its pull force and "
                                           "misses the pressure intensification of a real rod");
-                c.single_acting = prm.value("actuator_type", std::string()) == "single_acting";
+                const std::string acting = prm.value("actuator_type", std::string("double_acting"));
+                c.single_acting = acting == "single_acting";
+                if (!c.single_acting && acting != "double_acting")
+                    ps.invalid.push_back(id + ".actuator_type must be double_acting or "
+                                              "single_acting, not " + acting);
                 c.area_a = M_PI / 4.0 * std::pow(bore * 1e-3, 2);
                 c.area_b = M_PI / 4.0 * (std::pow(bore * 1e-3, 2) - std::pow(rod * 1e-3, 2));
                 c.stroke = stroke * 1e-3;
@@ -1180,7 +1216,6 @@ Built build(const ojson& params, const Settings& st) {
                 c.f_fric = ps.opt(prm, "friction_nm", id, 0.0);
                 ps.nonneg(c.f_fric, id + ".friction_nm");
                 c.max_w = ps.opt(prm, "max_speed_rpm", id, 0.0) * 2.0 * M_PI / 60.0;
-                c.max_p = ps.opt(prm, "max_pressure_bar", id, 0.0) * kBar;
                 c.series = {"speed_rpm", "torque_nm", "flow_lpm", "pressure_bar", "power_kw"};
                 break;
             }
@@ -1397,17 +1432,13 @@ Built build(const ojson& params, const Settings& st) {
                                        "(force_n, mass_kg, friction_n, viscous_ns_m) or "
                                        "motor_hydraulic / cylinder_rotary (torque_nm, "
                                        "inertia_kgm2, friction_nm, viscous_nms)");
-            const std::set<std::string> allowed =
-                linear ? std::set<std::string>{"force_n", "mass_kg", "friction_n", "viscous_ns_m"}
-                       : std::set<std::string>{"torque_nm", "inertia_kgm2", "friction_nm",
-                                               "viscous_nms"};
-            for (auto k = L.begin(); k != L.end(); ++k) {
-                if (!allowed.count(k.key()))
-                    refuse("invalid_load", "loads." + c.id + "." + k.key() +
-                                               " is not a load key for " + c.type);
-            }
             Parser lp;
             const std::string own = "loads." + c.id;
+            only_keys(L, own,
+                      linear ? keys::Names{"force_n", "mass_kg", "friction_n", "viscous_ns_m"}
+                             : keys::Names{"torque_nm", "inertia_kgm2", "friction_nm",
+                                           "viscous_nms"},
+                      "invalid_load");
             if (linear) {
                 c.f_load = lp.opt(L, "force_n", own, 0.0);
                 const double mk = lp.opt(L, "mass_kg", own, 0.0);
@@ -1453,6 +1484,14 @@ Built build(const ojson& params, const Settings& st) {
                        "initial references unknown component or hose " + it.key(),
                        ojson::object({{"component_id", it.key()}}));
             if (!I.is_object()) refuse("invalid_initial", own + " must be an object");
+            if (ci == comp_index.end() || m.comps[ci->second].kind == Kind::Accumulator)
+                only_keys(I, own, {"pressure_bar"}, "invalid_initial");
+            else if (m.comps[ci->second].kind == Kind::Cylinder)
+                only_keys(I, own, {"position_mm"}, "invalid_initial");
+            else if (m.comps[ci->second].kind == Kind::Rotary)
+                only_keys(I, own, {"angle_deg"}, "invalid_initial");
+            else if (m.comps[ci->second].kind == Kind::Motor)
+                only_keys(I, own, {"speed_rpm"}, "invalid_initial");
             if (ci == comp_index.end()) {
                 auto pb = ip.num(I, "pressure_bar", own);
                 if (!pb) refuse("invalid_initial", own + ".pressure_bar (finite number) required");
@@ -1503,6 +1542,7 @@ Built build(const ojson& params, const Settings& st) {
             const ojson& e = sched[k];
             const std::string loc = "valve_schedule[" + std::to_string(k) + "]";
             if (!e.is_object()) refuse("invalid_schedule", loc + " must be an object");
+            only_keys(e, loc, {"t_s", "component_id", "position"}, "invalid_schedule");
             const ojson cid = e.value("component_id", ojson(nullptr));
             if (!cid.is_string() || !comp_index.count(cid.get<std::string>()))
                 refuse("unknown_component", loc + ".component_id " + py_repr(cid) +
@@ -1754,6 +1794,15 @@ ojson run(const ojson& params) {
         refuse("invalid_circuit", "fix the circuit's schema errors (see errors)",
                ojson::object({{"errors", e}}));
     }
+    {
+        // What a stored study keeps beside the run's own settings is not a request.
+        ojson request = params;
+        for (const char* k : {"circuit", "layout3d", "piping_handoff", "doc_id"}) request.erase(k);
+        only_keys(request, "settings",
+                  {"doc", "duration_s", "output_dt_s", "max_step_s", "valve_schedule", "loads",
+                   "fluid", "initial"},
+                  "invalid_settings");
+    }
     Settings st;
     st.duration = setting(params, "duration_s", 5.0);
     st.output_dt = setting(params, "output_dt_s", 0.01);
@@ -1857,7 +1906,7 @@ ojson run(const ojson& params) {
     std::vector<NodeTrack> nt(nn);
     std::vector<CylTrack> cyl(nc);
     std::vector<double> pump_p_int(nc, 0.0), pump_e(nc, 0.0), pump_pmax(nc, 0.0);
-    std::vector<double> motor_wmax(nc, 0.0), motor_pmax(nc, 0.0);
+    std::vector<double> motor_wmax(nc, 0.0);
     std::vector<double> crack_rate(nc, 0.0);   // fastest dp/dt as a lag-free relief/compensator acts
     std::vector<char> acted(nc, 0);
     std::vector<LineTrack> lt(B.lines.size());
@@ -1897,7 +1946,6 @@ ojson run(const ojson& params) {
                 case Kind::Pump: pump_pmax[ci] = std::max(pump_pmax[ci], obs[ci][1] * kBar); break;
                 case Kind::Motor:
                     motor_wmax[ci] = std::max(motor_wmax[ci], std::abs(yy[c.si]));
-                    motor_pmax[ci] = std::max(motor_pmax[ci], std::abs(obs[ci][3]) * kBar);
                     break;
                 case Kind::Cylinder:
                 case Kind::Rotary: {
@@ -2232,19 +2280,11 @@ ojson run(const ojson& params) {
                 warnings.push_back(c.id + ": speed " +
                                    pyutil::fmt_f(motor_wmax[ci] * 60.0 / (2.0 * M_PI), 0) +
                                    " rpm exceeds max_speed_rpm");
-            if (c.max_p > 0.0 && motor_pmax[ci] > c.max_p)
-                warnings.push_back(c.id + ": differential pressure " +
-                                   pyutil::fmt_f(motor_pmax[ci] / kBar, 1) +
-                                   " bar exceeds max_pressure_bar");
         } else if (c.kind == Kind::Pump) {
             pumps[c.id] = ojson::object(
                 {{"mean_pressure_bar", pyround(pump_p_int[ci] / st.duration, 4)},
                  {"mean_power_kw", pyround(pump_e[ci] / st.duration, 4)},
                  {"peak_pressure_bar", pyround(pump_pmax[ci] / kBar, 4)}});
-            if (c.max_p > 0.0 && pump_pmax[ci] > c.max_p)
-                warnings.push_back(c.id + ": outlet pressure " +
-                                   pyutil::fmt_f(pump_pmax[ci] / kBar, 1) +
-                                   " bar exceeds max_pressure_bar");
         }
     }
     if (min_p < -0.5 * kBar)
@@ -2319,6 +2359,52 @@ ojson run(const ojson& params) {
          {"newton_failures", newton_fail},
          {"states", N},
          {"rtol", kRtol}});
+
+    // Every rated part and hose against the peak of the nodes it touches.
+    ojson checked = ojson::array(), exceeded = ojson::array(), with_surge = ojson::array();
+    const auto check_rating = [&](const std::string& id, const std::string& label, double rated,
+                                  const std::vector<int>& at) {
+        double peak = -1e300, surge = -1e300;
+        for (const int i : at) {
+            if (i < 0) continue;
+            peak = std::max(peak, nt[i].pmax / kBar);
+            surge = std::max(surge, nt[i].pmax / kBar + node_surge[i]);
+        }
+        if (!(rated > 0.0) || peak < -1e299) return;
+        const ojson row = ojson::object({{"item", id + " (" + label + ")"},
+                                         {"rating_bar", rated},
+                                         {"peak_bar", pyround(peak, 3)},
+                                         {"peak_with_surge_bar", pyround(surge, 3)},
+                                         {"utilization", pyround(peak / rated, 4)},
+                                         {"pass", peak <= rated}});
+        checked.push_back(row);
+        const std::string who = row["item"].get<std::string>();
+        if (peak > rated) {
+            exceeded.push_back(row);
+            warnings.push_back(who + ": peak " + pyutil::fmt_f(peak, 1) + " bar exceeds its " +
+                               pyutil::fmt_f(rated, 1) + " bar rating");
+        } else if (surge > rated) {
+            with_surge.push_back(row);
+            warnings.push_back(who + ": water hammer can take its " + pyutil::fmt_f(peak, 1) +
+                               " bar peak to " + pyutil::fmt_f(surge, 1) + " bar, above its " +
+                               pyutil::fmt_f(rated, 1) + " bar rating");
+        }
+    };
+    const ojson& doc = params["doc"];
+    for (size_t ci = 0; ci < nc; ++ci)
+        check_rating(m.comps[ci].id, m.comps[ci].type, keys::rating(doc["components"][ci]),
+                     std::vector<int>(std::begin(m.comps[ci].nd), std::end(m.comps[ci].nd)));
+    for (size_t i = 0; i < B.lines.size(); ++i) {
+        const ojson net = doc["hoses"][i].value("net_name", ojson(nullptr));
+        check_rating(B.lines[i].id, net.is_string() ? net.get<std::string>() : "hose",
+                     keys::rating(doc["hoses"][i]), {B.lines[i].node});
+    }
+    out["ratings"] = ojson::object(
+        {{"checked", checked}, {"exceeded", exceeded}, {"exceeded_with_surge", with_surge}});
+    if (checked.empty())
+        out["ratings"]["note"] = "no component or hose carries a pressure rating (params "
+                                 "max_pressure_bar, hose rating_bar): nothing to check against";
+
     out["warnings"] = warnings;
     out["hint"] = "Time series are sampled every output_dt_s; peaks and energies follow every "
                   "solver step, so they catch events between samples.";

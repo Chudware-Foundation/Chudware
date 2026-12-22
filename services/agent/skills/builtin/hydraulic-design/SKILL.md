@@ -33,7 +33,8 @@ Missing inputs go to the user in **one** ask_user call with defaults. Do not inv
    a standard bore, then `hydraulic_size_cylinder(bore_mm, pressure_bar, stroke_mm,
    rod_mm, velocity_mm_s, buckling_length_mm=<extended pin to pin>, component_id=...,
    doc_id=...)`. Check retract force on the annulus, `buckling.safety_factor` (3.5 or more)
-   and `cap_return_flow_lpm` for the return line (hydraulic_fea_handoff for the mounts).
+   and `cap_return_flow_lpm` for the return line (mount loads: `hydraulic_fea_handoff(component_id=...)` after
+   the simulation, so they use the peak pressure of each side).
 2. Motors: `hydraulic_size_motor(torque_nm, speed_rpm, pressure_bar=<differential>,
    type=...)`. Use `standard_displacement_cc_rev`; recompute speed with the catalog
    displacement.

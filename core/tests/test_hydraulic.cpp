@@ -18,6 +18,7 @@
 
 #include "hydraulic/bom.h"
 #include "hydraulic/handoff.h"
+#include "hydraulic/keys.h"
 #include "hydraulic/hydraulic.h"
 #include "hydraulic/schema.h"
 #include "hydraulic/sim.h"
@@ -786,6 +787,149 @@ TEST_CASE("simulate: refusals name the unconnected port, unknown ids, missing pa
     CHECK(r["reason"] == "invalid_settings");
 }
 
+TEST_CASE("simulate: a key that is not read is refused or named, never dropped") {
+    struct Case {
+        const char* path;  // JSON pointer of the added key
+        ojson value;
+        const char* reason;
+        const char* nearest;
+    };
+    const auto request = [] {
+        ojson doc = cylinder_circuit();
+        for (auto& h : doc["hoses"]) h["id_mm"] = 12.7, h["length_mm"] = 1000;
+        return ojson::object(
+            {{"doc", doc},
+             {"duration_s", 0.1},
+             {"fluid", {{"density_kgm3", 870}}},
+             {"loads", {{"c4", {{"force_n", 1000}}}}},
+             {"initial", {{"c4", {{"position_mm", 10}}}, {"h1", {{"pressure_bar", 5}}}}},
+             {"valve_schedule",
+              ojson::array({{{"t_s", 0.0}, {"component_id", "c3"}, {"position", "a"}}})}});
+    };
+    for (const Case& c : std::vector<Case>{
+             {"/doc/components/1/params/respons_ms", 25, "unknown_param", "response_ms"},
+             {"/doc/components/1/params/Response_ms", 25, "unknown_param", "response_ms"},
+             {"/doc/components/1/params/max_presure_bar", 250, "unknown_param", "max_pressure_bar"},
+             {"/doc/components/2/params/response_s", 0.02, "unknown_param", "response_ms"},
+             {"/doc/components/2/params/Kvs", 2, "unknown_param", "Kv"},
+             {"/doc/components/3/params/deadvolume_ml", 20, "unknown_param", "dead_volume_ml"},
+             {"/doc/components/3/params/max_pressure_psi", 3000, "unknown_param", "max_pressure_bar"},
+             {"/doc/components/3/dead_volume_ml", 20, "unknown_param", "dead_volume_ml"},
+             {"/doc/hoses/0/ratng_bar", 280, "unknown_param", "rating_bar"},
+             {"/doc/hoses/0/wall_bulk_modulus", 5000, "unknown_param", "wall_bulk_modulus_bar"},
+             {"/duration", 3, "invalid_settings", "duration_s"},
+             {"/output_dt_ms", 1, "invalid_settings", "output_dt_s"},
+             {"/schedule", ojson::array(), "invalid_settings", "valve_schedule"},
+             {"/fluid/rho", 870, "invalid_settings", ""},
+             {"/fluid/viscosity_cSt", 46, "invalid_settings", "viscosity_cst"},
+             {"/loads/c4/mass", 500, "invalid_load", "mass_kg"},
+             {"/initial/c4/position", 20, "invalid_initial", "position_mm"},
+             {"/initial/h1/presure_bar", 20, "invalid_initial", "pressure_bar"},
+             {"/valve_schedule/0/time_s", 1, "invalid_schedule", ""},
+             {"/valve_schedule/0/positon", "b", "invalid_schedule", "position"}}) {
+        INFO(c.path);
+        ojson p = request();
+        p[ojson::json_pointer(c.path)] = c.value;
+        const ojson r = simulate(p);
+        REQUIRE(r["ok"] == false);
+        CHECK(r["reason"] == c.reason);
+        const std::string full = c.path, key = full.substr(full.rfind('/') + 1);
+        CHECK(r["hint"].get<std::string>().find(key) != std::string::npos);
+        CHECK(r["unknown"][0]["key"] == key);
+        if (*c.nearest) {
+            CHECK(r["unknown"][0]["nearest"] == c.nearest);
+            CHECK(r["hint"].get<std::string>().find(c.nearest) != std::string::npos);
+        }
+    }
+    // Moved to the wrong place, or not a number: the value would be lost all the same.
+    ojson p = request();
+    p["doc"]["hoses"][0].erase("id_mm");
+    p["doc"]["hoses"][0]["params"] = {{"id_mm", 19}};
+    CHECK(simulate(p)["reason"] == "unknown_param");
+    p = request();
+    p["doc"]["hoses"][0]["rating_bar"] = "280 bar";
+    CHECK(simulate(p)["reason"] == "invalid_param");
+    p = request();
+    p["doc"]["components"][3]["params"]["actuator_type"] = "single-acting";
+    CHECK(simulate(p)["reason"] == "invalid_param");
+
+    // Not close to anything that is read: the run goes on and the warning names key and part.
+    p = request();
+    p["doc"]["components"][2]["params"]["leakage_ml_min"] = 20;
+    p["doc"]["components"][4]["params"]["response_ms"] = 20;
+    const ojson r = simulate(p);
+    REQUIRE(r["ok"] == true);
+    for (const char* text : {"c3.leakage_ml_min", "c5.response_ms"})
+        CHECK(std::any_of(r["warnings"].begin(), r["warnings"].end(), [&](const ojson& w) {
+            return w.get<std::string>().rfind(text, 0) == 0;
+        }));
+}
+
+TEST_CASE("simulate: descriptive keys and every key the GUI writes are accepted") {
+    // The parameter keys of host/src/ui/hydraulic_panel.cpp typeDefs(), plus catalogue notes.
+    const std::map<std::string, std::vector<std::string>> gui = {
+        {"pump", {"pump_type", "displacement_cc_rev", "speed_rpm", "vol_efficiency",
+                  "mech_efficiency", "max_pressure_bar", "compensator_bar", "compensator_band_bar"}},
+        {"motor_hydraulic", {"displacement_cc_rev", "vol_efficiency", "mech_efficiency",
+                             "inertia_kgm2", "friction_nm", "max_speed_rpm", "max_pressure_bar"}},
+        {"cylinder_linear", {"actuator_type", "bore_mm", "rod_mm", "stroke_mm", "piston_mass_kg",
+                             "friction_n", "viscous_ns_m"}},
+        {"cylinder_rotary", {"actuator_type", "displacement_cc_rev", "max_angle_deg"}},
+        {"valve_directional", {"ways", "positions", "center_condition", "actuator", "Kv",
+                               "rated_flow_lpm", "rated_dp_bar", "response_ms"}},
+        {"valve_relief", {"set_pressure_bar", "override_bar", "rated_flow_lpm", "response_ms"}},
+        {"valve_check", {"cracking_pressure_bar", "Kv"}},
+        {"valve_flow_control", {"set_flow_lpm", "compensator_dp_bar", "Kv"}},
+        {"accumulator", {"style", "volume_l", "pre_charge_bar", "polytropic_n"}},
+        {"reservoir", {"volume_l", "pressure_bar"}},
+        {"filter", {"rated_flow_lpm", "rated_dp_bar"}},
+        {"heat_exchanger", {"rated_flow_lpm", "rated_dp_bar"}}};
+    CHECK(gui.size() == hyd_component_types_sorted().size());
+    for (const auto& [type, names] : gui) {
+        ojson params = {{"notes", "x"}, {"manufacturer", "y"}, {"min_pressure_bar", 1},
+                        {"unset_optional", nullptr}};
+        for (const auto& n : names) params[n] = 1;
+        ojson comp = new_component("c1", type, "", 0, 0, params);
+        comp["notes"] = "spare";
+        keys::Report rep;
+        keys::check_component(comp, rep);
+        INFO(type);
+        CHECK(rep.refused.empty());
+        CHECK(rep.warned.empty());
+    }
+    ojson p = ojson::object({{"doc", cylinder_circuit()}, {"duration_s", 0.1},
+                             {"fluid", {{"name", "ISO VG 32"}}},
+                             {"layout3d", ojson::object()}, {"notes", "n"}});
+    p["doc"]["hoses"][0]["notes"] = "steel";
+    p["doc"]["hoses"][0]["od_mm"] = 16;
+    CHECK(simulate(p)["ok"] == true);
+}
+
+TEST_CASE("simulate: peak pressure against every component and hose rating") {
+    ojson doc = cylinder_circuit();
+    for (auto& h : doc["hoses"]) h["id_mm"] = 12.7, h["length_mm"] = 1000;
+    doc["components"][0]["params"]["max_pressure_bar"] = 250;
+    doc["components"][3]["max_pressure_bar"] = 100;  // beside params, as part_place writes it
+    doc["hoses"][0]["rating_bar"] = 205;
+    doc["hoses"][3]["params"] = {{"rated_pressure_bar", 40}};
+    // Dead-heading into the relief: 200 bar + 10 bar override at the pump's full 14.25 L/min.
+    const ojson r = simulate(ojson::object({{"doc", doc}, {"duration_s", 0.5}}));
+    REQUIRE(r["ok"] == true);
+    std::map<std::string, ojson> row;
+    for (const auto& c : r["ratings"]["checked"]) row[c["item"].get<std::string>().substr(0, 2)] = c;
+    REQUIRE(row.size() == 4);
+    CHECK(row["c1"]["peak_bar"].get<double>() == doctest::Approx(210.0).epsilon(0.005));
+    CHECK(row["c1"]["pass"] == true);
+    CHECK(row["h1"]["pass"] == false);
+    CHECK(row["c4"]["pass"] == true);  // both cylinder sides are shut off
+    CHECK(row["h4"]["pass"] == true);
+    REQUIRE(r["ratings"]["exceeded"].size() == 1);
+    CHECK(std::any_of(r["warnings"].begin(), r["warnings"].end(), [](const ojson& w) {
+        return w.get<std::string>().rfind("h1", 0) == 0 &&
+               w.get<std::string>().find("205.0 bar rating") != std::string::npos;
+    }));
+}
+
 TEST_CASE("dispatch: hydraulic_simulate routes; the retired FMU stub is gone") {
     ojson result;
     REQUIRE(call("hydraulic_simulate",
@@ -1166,6 +1310,23 @@ TEST_CASE("dispatch: hydraulic→FEA handoff + verify envelopes") {
     CHECK(env["coupling"] == "hydraulic_to_fea");
     CHECK(chudware::piping::simhandoff::validate_envelope(env).empty());
     CHECK(env["conditions"].size() == 3);  // extend + retract + fixture
+
+    // By hand, 50/28 mm: 1963.495 mm2 and 1347.743 mm2. 160 bar = 16 MPa on the bore pushes the
+    // mount along -x with 31 415.9 N; 233 bar on the annulus pulls it along +x with 31 402.4 N.
+    ojson sides;
+    REQUIRE(call("hydraulic_fea_handoff",
+                 ojson::parse(R"({"bore_mm":50,"rod_mm":28,"max_pressure_bar":160,
+                                  "rod_pressure_bar":233,"axis":[2,0,0]})"),
+                 sides));
+    const auto force = [&](const char* c) {
+        return sides["fea_args"][c]["loads"][0]["force"][0].get<double>();
+    };
+    CHECK(force("extend_max_pressure") == doctest::Approx(-31415.9).epsilon(1e-5));
+    CHECK(force("retract_max_pressure") == doctest::Approx(31402.4).epsilon(1e-5));
+    CHECK(verify_fea_envelope(sides["simhandoff"], 0.5)["pass"] == true);
+    ojson reversed = sides["simhandoff"];
+    reversed["conditions"][0]["value"][0] = 31415.9;  // right size, wrong way
+    CHECK(verify_fea_envelope(reversed, 0.5)["pass"] == false);
 
     // verify: the envelope's own conditions match the independent recompute
     ojson v;

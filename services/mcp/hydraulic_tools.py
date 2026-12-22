@@ -42,6 +42,7 @@ Successful results carry a validated envelope under the reserved ``simhandoff`` 
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -466,7 +467,7 @@ def write_series(res: dict, name: str) -> "tuple[Optional[str], Optional[str]]":
     """Write the full-resolution run to a JSON file; ``(path, None)`` or ``(None, reason)``."""
     stem = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name.strip()) or "circuit"
     payload = {k: res.get(k) for k in ("time_s", "nodes", "components", "lines", "summary",
-                                       "solver", "warnings")}
+                                       "ratings", "solver", "warnings")}
     try:
         fd, path = tempfile.mkstemp(prefix=f"{stem}-", suffix=".json", dir=_series_dir())
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -476,93 +477,28 @@ def write_series(res: dict, name: str) -> "tuple[Optional[str], Optional[str]]":
     return path, None
 
 
-#: Pressure-rating keys read from a component's params or a hose (object or its params).
-_RATING_KEYS = ("max_pressure_bar", "pressure_rating_bar", "working_pressure_bar",
-                "rated_pressure_bar", "rating_bar")
+def _remember_run(circuit: Any, res: Any) -> None:
+    """Keep the peaks of the last run of ``circuit`` for the handoffs that need them."""
+    if not isinstance(res, dict) or not isinstance(res.get("nodes"), dict):
+        return
+    _HYD["run"] = {
+        "circuit": copy.deepcopy(circuit),
+        "nodes": [n for n in res["nodes"].values()
+                  if isinstance(n, dict) and isinstance(n.get("peak_pressure_bar"), (int, float))],
+        "lines": res.get("lines") or {}}
 
 
-def _rating(obj: Any) -> Optional[float]:
-    if not isinstance(obj, dict):
-        return None
-    for src in (obj, obj.get("params")):
-        if isinstance(src, dict):
-            for k in _RATING_KEYS:
-                try:
-                    v = float(src[k])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if v > 0:
-                    return v
-    return None
+def _run_of(circuit: Any) -> Optional[dict]:
+    """The remembered run, when it is a run of exactly this circuit."""
+    run = _HYD.get("run")
+    return run if run and circuit is not None and run["circuit"] == circuit else None
 
 
-def rating_check(circuit: dict, res: dict) -> dict:
-    """Peak simulated pressure at every rated component / hose vs its pressure rating.
-
-    A node's peak is the solver's own ``peak_pressure_bar``, tracked at every internal step
-    (the sampled series can miss a spike between samples); a component's peak is the max over
-    the nodes its ports sit on (node ``members`` are ``"<component_id>.<port>"``), a hose's
-    the node its connections join. ``peak_with_surge_bar`` adds the water-hammer bound.
-    """
-    peak_by_member: dict = {}
-    surge_by_member: dict = {}
-    for node in (res.get("nodes") or {}).values():
-        if not isinstance(node, dict):
-            continue
-        series = [v for v in (node.get("pressure_bar") or []) if isinstance(v, (int, float))]
-        if isinstance(node.get("peak_pressure_bar"), (int, float)):
-            series.append(node["peak_pressure_bar"])
-        if not series:
-            continue
-        peak = max(series)
-        surge = node.get("peak_with_surge_bar")
-        surge = max(peak, surge) if isinstance(surge, (int, float)) else peak
-        for m in node.get("members") or []:
-            key = str(m).lower()
-            peak_by_member[key] = max(peak, peak_by_member.get(key, peak))
-            surge_by_member[key] = max(surge, surge_by_member.get(key, surge))
-
-    def _peak_of(cid: str, ports: Optional[list] = None,
-                 table: dict = peak_by_member) -> Optional[float]:
-        cid = str(cid).lower()
-        vals = [v for k, v in table.items()
-                if k.split(".", 1)[0] == cid
-                and (ports is None or k.split(".", 1)[-1] in ports)]
-        return max(vals) if vals else None
-
-    checked: list = []
-    for comp in circuit.get("components") or []:
-        rating = _rating(comp)
-        peak = _peak_of(comp.get("id", "")) if rating else None
-        if rating and peak is not None:
-            checked.append({"item": f"{comp.get('id')} ({comp.get('type')})",
-                            "rating_bar": rating, "peak_bar": round(peak, 3),
-                            "peak_with_surge_bar": round(
-                                _peak_of(comp.get("id", ""), table=surge_by_member), 3)})
-    for hose in circuit.get("hoses") or []:
-        rating = _rating(hose)
-        if not rating:
-            continue
-        peaks, surges = ([p for p in (_peak_of(c.get("component_id", ""),
-                                               [str(c.get("port", "")).lower()], table)
-                                      for c in hose.get("connections") or []
-                                      if isinstance(c, dict))
-                          if p is not None]
-                         for table in (peak_by_member, surge_by_member))
-        if peaks:
-            checked.append({"item": f"{hose.get('id')} ({hose.get('net_name')})",
-                            "rating_bar": rating, "peak_bar": round(max(peaks), 3),
-                            "peak_with_surge_bar": round(max(surges), 3)})
-    for row in checked:
-        row["utilization"] = round(row["peak_bar"] / row["rating_bar"], 4)
-        row["pass"] = row["peak_bar"] <= row["rating_bar"]
-    out = {"checked": checked, "exceeded": [r for r in checked if not r["pass"]],
-           "exceeded_with_surge": [r for r in checked if r["pass"]
-                                   and r["peak_with_surge_bar"] > r["rating_bar"]]}
-    if not checked:
-        out["note"] = ("no component or hose carries a pressure rating (params "
-                       "max_pressure_bar / pressure_rating_bar, hose rating_bar) — nothing to check against")
-    return out
+def _port_peak(run: dict, component_id: str, port: str) -> Optional[float]:
+    """Highest simulated pressure at one port: the peak, not the last sample."""
+    member = f"{component_id}.{port}".lower()
+    return max((n["peak_pressure_bar"] for n in run["nodes"]
+                if member in [str(m).lower() for m in n.get("members") or []]), default=None)
 
 
 # ── hydraulic → piping / FEA handoff helpers (module-level: engine-less testable) ──
@@ -765,20 +701,24 @@ def _unit3(axis) -> list:
 
 
 def _cylinder_mount_forces(*, bore_mm: float, rod_mm: float, max_pressure_bar: float,
-                           efficiency: float = 1.0) -> dict:
-    """Mount reaction magnitudes (N) at max pressure — full bore extend, annulus retract."""
+                           efficiency: float = 1.0,
+                           rod_pressure_bar: Optional[float] = None) -> dict:
+    """Mount reaction magnitudes (N) at max pressure — full bore extend, annulus retract
+    (at ``rod_pressure_bar`` when the rod side stands higher than the cap side)."""
     a_bore = math.pi / 4.0 * (bore_mm * 1e-3) ** 2
     a_ann = math.pi / 4.0 * ((bore_mm * 1e-3) ** 2 - (rod_mm * 1e-3) ** 2)
     p_pa = max_pressure_bar * 1e5
     return {"extend_n": a_bore * p_pa * efficiency,
-            "retract_n": a_ann * p_pa * efficiency}
+            "retract_n": a_ann * (p_pa if rod_pressure_bar is None else rod_pressure_bar * 1e5)
+            * efficiency}
 
 
 def _fea_handoff_envelope(*, bore_mm: float, rod_mm: float, max_pressure_bar: float,
                           axis: list, efficiency: float,
                           load_face: str, fixture_face: str,
                           doc_id: Optional[str] = None,
-                          target_doc_id: Optional[str] = None) -> dict:
+                          target_doc_id: Optional[str] = None,
+                          rod_pressure_bar: Optional[float] = None) -> dict:
     """aicad.simhandoff/1 handoff envelope for the hydraulic→FEA coupling.
 
     Mirrors the ``motion_to_fea`` pattern (contract §1 table): one force condition per
@@ -787,20 +727,22 @@ def _fea_handoff_envelope(*, bore_mm: float, rod_mm: float, max_pressure_bar: fl
     (+axis). Geometry may be empty (doc-to-doc) — the mounting geometry lives in the
     target FEA document when ``target_doc_id`` is given.
     """
+    p_rod = max_pressure_bar if rod_pressure_bar is None else rod_pressure_bar
     f = _cylinder_mount_forces(bore_mm=bore_mm, rod_mm=rod_mm,
                                max_pressure_bar=max_pressure_bar,
-                               efficiency=efficiency)
+                               efficiency=efficiency, rod_pressure_bar=p_rod)
     ax = _unit3(axis)
     ext_vec = [round(-c * f["extend_n"], 3) for c in ax]
     ret_vec = [round(c * f["retract_n"], 3) for c in ax]
-    prov = (f"hydraulic cylinder bore {bore_mm} mm rod {rod_mm} mm at max pressure "
-            f"{max_pressure_bar} bar (area x pressure x efficiency {efficiency})")
+    prov, prov_rod = (f"hydraulic cylinder bore {bore_mm} mm rod {rod_mm} mm at max pressure "
+                      f"{bar} bar (area x pressure x efficiency {efficiency})"
+                      for bar in (max_pressure_bar, p_rod))
     conditions = [
         sh.condition("mount_force_extend", "force", ext_vec, "N",
                      prov + " - extend, full-bore area, reaction into mount (-axis)",
                      applied_to=load_face, case="extend_max_pressure"),
         sh.condition("mount_force_retract", "force", ret_vec, "N",
-                     prov + " - retract, annulus area, reaction toward load (+axis)",
+                     prov_rod + " - retract, annulus area, reaction toward load (+axis)",
                      applied_to=load_face, case="retract_max_pressure"),
         sh.condition("mount_fixture", "fixture", {"type": "fixed"}, "1",
                      "mounting structure support (held fixed in every load case)",
@@ -817,6 +759,7 @@ def _fea_handoff_envelope(*, bore_mm: float, rod_mm: float, max_pressure_bar: fl
         sh.study_ref("hydraulic", "hydraulic_fea_handoff", doc_id=doc_id,
                      result_digest={"bore_mm": bore_mm, "rod_mm": rod_mm,
                                     "max_pressure_bar": max_pressure_bar,
+                                    "rod_pressure_bar": p_rod,
                                     "efficiency": efficiency,
                                     "extend_force_n": round(f["extend_n"], 3),
                                     "retract_force_n": round(f["retract_n"], 3)}),
@@ -827,7 +770,8 @@ def _fea_handoff_envelope(*, bore_mm: float, rod_mm: float, max_pressure_bar: fl
         conditions=conditions,
         expectations=expectations,
         meta={"axis": ax, "bore_mm": bore_mm, "rod_mm": rod_mm,
-              "max_pressure_bar": max_pressure_bar, "efficiency": efficiency})
+              "max_pressure_bar": max_pressure_bar, "rod_pressure_bar": p_rod,
+              "efficiency": efficiency})
 
 
 def _verify_fea_envelope(handoff: dict, tolerance_pct: float,
@@ -841,10 +785,11 @@ def _verify_fea_envelope(handoff: dict, tolerance_pct: float,
         bore = float(meta["bore_mm"])
         rod = float(meta.get("rod_mm", 0.0))
         pressure = float(meta["max_pressure_bar"])
+        rod_pressure = float(meta.get("rod_pressure_bar", pressure))
         efficiency = float(meta.get("efficiency", 1.0))
         if (not all(math.isfinite(v) for v in
-                    (bore, rod, pressure, efficiency)) or
-                bore <= 0 or rod < 0 or rod >= bore or pressure <= 0 or
+                    (bore, rod, pressure, rod_pressure, efficiency)) or
+                bore <= 0 or rod < 0 or rod >= bore or pressure <= 0 or rod_pressure <= 0 or
                 not 0 < efficiency <= 1):
             raise ValueError
     except (KeyError, TypeError, ValueError):
@@ -858,7 +803,7 @@ def _verify_fea_envelope(handoff: dict, tolerance_pct: float,
     else:
         f = _cylinder_mount_forces(
             bore_mm=bore, rod_mm=rod, max_pressure_bar=pressure,
-            efficiency=efficiency)
+            efficiency=efficiency, rod_pressure_bar=rod_pressure)
         want = {"extend_max_pressure": f["extend_n"],
                 "retract_max_pressure": f["retract_n"]}
         try:
@@ -894,15 +839,18 @@ def _verify_fea_envelope(handoff: dict, tolerance_pct: float,
                                    1.0, 0.0, 100.0, 0.0, False))
             continue
         mag = math.sqrt(sum(c * c for c in numbers))
+        if axis is not None:
+            # Extending pushes the mount along -axis, retracting pulls it along +axis: the
+            # component in that direction is compared, so a reversed load fails.
+            dot = sum(a * c for a, c in zip(axis, numbers))
+            if mag > 0 and abs(dot) / mag < 0.999:
+                warnings.append(f"{case}: force vector not colinear with cylinder "
+                                f"axis (|cos| = {abs(dot) / mag:.4f})")
+            mag = -dot if case == "extend_max_pressure" else dot
         stored_dev = round(abs(mag - expect) / max(expect, 1e-9) * 100.0, 3)
         checks.append(sh.check(f"mount_force:{case}", "N", round(expect, 3),
                                round(mag, 3), stored_dev, tolerance_pct,
                                stored_dev <= tolerance_pct))
-        if axis is not None and mag > 0:
-            cosang = abs(sum(a * c for a, c in zip(axis, numbers))) / mag
-            if cosang < 0.999:
-                warnings.append(f"{case}: force vector not colinear with cylinder "
-                                f"axis (|cos| = {cosang:.4f})")
     ok = bool(checks) and all(c["pass"] for c in checks)
     verdict = (f"PASS: all {len(checks)} mount-load case force magnitudes match "
                f"the independent area x pressure recompute within {tolerance_pct}%"
@@ -1345,16 +1293,10 @@ def register_hydraulic_tools(mcp) -> None:
         if not res.get("ok"):
             return _dumps(res)
         name = _circuit_name(circuit)
-        ratings = rating_check(circuit, res)
+        _remember_run(circuit, res)
         path, why = write_series(res, name)
         out = compact_simulation(res, max_points)
-        out["ratings"] = ratings
-        out["warnings"] = list(out.get("warnings") or []) + [
-            f"{e['item']}: peak {e['peak_bar']} bar exceeds its {e['rating_bar']} bar rating"
-            for e in ratings["exceeded"]] + [
-            f"{e['item']}: water hammer can take its {e['peak_bar']} bar peak to "
-            f"{e['peak_with_surge_bar']} bar, above its {e['rating_bar']} bar rating"
-            for e in ratings["exceeded_with_surge"]]
+        out["warnings"] = list(out.get("warnings") or [])
         if path:
             out["series_path"] = path
         else:
@@ -1510,6 +1452,7 @@ def register_hydraulic_tools(mcp) -> None:
                 circuits=names))
         circuit = _restore_circuit(st)
         params = st.get("params") or {}
+        _remember_run(circuit, (st.get("results") or {}).get("simulate"))
         results = dict(st.get("results") or {})
         if isinstance(results.get("simulate"), dict) and results["simulate"].get("series_path"):
             results["simulate"] = {**results["simulate"], "series_path":
@@ -1552,7 +1495,8 @@ def register_hydraulic_tools(mcp) -> None:
         Each hose in the active ``aicad.hydraulic/1`` circuit becomes a straight pipe
         run with its exact bore (``bore_mm``, since SAE hose sizes aren't NPS catalog
         pipes). ``supply_pressure_bar`` is the circuit operating pressure (fixed at
-        every run start); ``flow_lpm`` the default line flow. Per-hose overrides go in
+        every run start; it does not change the losses — take the PEAK of
+        ``hydraulic_simulate`` for wall thickness); ``flow_lpm`` the default line flow. Per-hose overrides go in
         ``lines`` = ``{hose_id: {"id_mm":.., "length_mm":.., "flow_lpm":..}}`` (the
         same keys are also read from fields stored on the hose object itself).
         ``fluid`` overrides the default ISO VG32 oil ``{"rho":870,"mu":0.0278}``.
@@ -1560,8 +1504,9 @@ def register_hydraulic_tools(mcp) -> None:
         The piping solve ALWAYS runs live in the C++ core (it IS the solver — the old
         fluids-absent ``solve_pending`` stage does not exist on the core path): the
         result includes per-line dP + the updated pump margin
-        (``margin.pump_margin_solved_bar`` = supply − load − real line losses, needs
-        ``load_pressure_bar``) plus the estimate-vs-solve verify verdict. The generated
+        (``margin.per_line.<run>.pump_margin_solved_bar`` = supply − load − that line's loss,
+        needs ``load_pressure_bar``; each hose is solved on its own, so add the losses of
+        hoses in series yourself) plus the estimate-vs-solve verify verdict. The generated
         network can always be re-solved with ``piping_solve(source_handoff=<simhandoff>)``.
 
         Conforms to ``aicad.simhandoff/1`` (coupling ``hydraulic_to_piping``): the
@@ -1585,6 +1530,22 @@ def register_hydraulic_tools(mcp) -> None:
                 "tolerance_pct": tolerance_pct})
         except Exception as exc:  # noqa: BLE001
             return _dumps(_err(f"core engine unavailable: {exc}"))
+        run = _run_of(d)
+        if r.get("ok") and run:
+            peak = max((n["peak_pressure_bar"] for n in run["nodes"]), default=0.0)
+            notes = r["warnings"] = list(r.get("warnings") or [])
+            if peak > float(supply_pressure_bar):
+                notes.append(
+                    f"the last hydraulic_simulate run peaks at {peak:.1f} bar, above "
+                    f"supply_pressure_bar {float(supply_pressure_bar):.1f}: line losses do not "
+                    "depend on it, but wall thickness and pressure class do, so use the peak "
+                    "as the design pressure (piping_spec_check)")
+            for row in r.get("lines") or []:
+                flow = (run["lines"].get(row.get("hose_id")) or {}).get("peak_flow_lpm")
+                if isinstance(flow, (int, float)) and flow > 1.05 * float(row["flow_lpm"]):
+                    notes.append(f"{row['hose_id']}: solved for {row['flow_lpm']:.1f} L/min, but "
+                                 f"the last run carries up to {flow:.1f} L/min there; pass "
+                                 f"lines={{'{row['hose_id']}': {{'flow_lpm': {flow:.1f}}}}}")
         if r.get("ok") and r.get("stage") == "solved":
             # Session state stays MCP-side: remember the live handoff+solve pair
             # so hydraulic_verify_piping can be called with no arguments.
@@ -1637,21 +1598,27 @@ def register_hydraulic_tools(mcp) -> None:
         return _dumps(r)
 
     @mcp.tool()
-    def hydraulic_fea_handoff(bore_mm: float,
-                              max_pressure_bar: float,
-                              rod_mm: float = 0.0,
+    def hydraulic_fea_handoff(bore_mm: Optional[float] = None,
+                              max_pressure_bar: Optional[float] = None,
+                              rod_mm: Optional[float] = None,
                               axis: Union[str, list, None] = None,
                               load_face: str = "the cylinder mount face",
                               fixture_face: str = "the base",
                               efficiency: float = 1.0,
                               target_doc_id: Optional[str] = None,
-                              doc: Union[str, dict, None] = None) -> str:
+                              doc: Union[str, dict, None] = None,
+                              rod_pressure_bar: Optional[float] = None,
+                              component_id: Optional[str] = None) -> str:
         """Turn cylinder/actuator mount loads at max pressure into static-FEA load
         cases on the mounting geometry (companion of the motion→FEA pattern).
 
         Computes the mount reaction at ``max_pressure_bar``: extend thrust =
         π/4·bore² · P (full bore, reacts INTO the mount along −axis) and retract pull
-        = π/4·(bore²−rod²) · P (annulus, +axis). ``axis`` is the cylinder axis in the
+        = π/4·(bore²−rod²) · ``rod_pressure_bar`` (annulus, +axis; default
+        ``max_pressure_bar``). ``component_id`` names a cylinder of the active circuit: its
+        bore and rod, and the PEAK pressure of each side in the last ``hydraulic_simulate``
+        run, fill whatever is left out. A throttled or suddenly stopped rod side can stand
+        far above the supply, so prefer that over the relief setting. ``axis`` is the cylinder axis in the
         mount document's world frame (default [0,0,1]) as a 3-vector or a signed-axis
         word (``"z"``/``"+z"``/``"-x"``/``"up"``/``"down"``); ``load_face`` /
         ``fixture_face`` are plain-word face queries on the mounting part;
@@ -1673,14 +1640,58 @@ def register_hydraulic_tools(mcp) -> None:
                                hint='axis must be a non-zero [x,y,z] vector or a signed-axis '
                                     'word like "z" / "-x" / "up"'))
 
+        circuit = d if isinstance(d, dict) else {}
+        cylinders = [c for c in circuit.get("components") or []
+                     if isinstance(c, dict) and c.get("type") == "cylinder_linear"]
+        run = _run_of(d)
+        if component_id is not None:
+            cyl = next((c for c in cylinders if c.get("id") == component_id), None)
+            if cyl is None:
+                return _dumps(_err(f"{component_id!r} is not a cylinder_linear of the circuit",
+                                   hint=f"cylinders: {[c.get('id') for c in cylinders]}"))
+            own = cyl.get("params") or {}
+            bore_mm = own.get("bore_mm") if bore_mm is None else bore_mm
+            rod_mm = own.get("rod_mm") if rod_mm is None else rod_mm
+            if max_pressure_bar is None:
+                if run is None:
+                    return _dumps(_err(
+                        "no simulated pressure for this circuit",
+                        hint="run hydraulic_simulate first, or pass max_pressure_bar"))
+                max_pressure_bar = _port_peak(run, component_id, "A")
+                if rod_pressure_bar is None:
+                    rod_pressure_bar = _port_peak(run, component_id, "B")
+                    if not rod_pressure_bar or rod_pressure_bar <= 0:
+                        rod_pressure_bar = max_pressure_bar  # vented single-acting rod side
+        if bore_mm is None or max_pressure_bar is None:
+            return _dumps(_err("bore_mm and max_pressure_bar are required",
+                               hint="or pass component_id=<cylinder> after hydraulic_simulate"))
+        rod_mm = 0.0 if rod_mm is None else rod_mm
+
         try:
             r = cb.call("hydraulic_fea_handoff", {
                 "bore_mm": float(bore_mm), "max_pressure_bar": float(max_pressure_bar),
-                "rod_mm": float(rod_mm), "axis": ax, "load_face": load_face,
+                "rod_mm": float(rod_mm), "axis": ax,
+                "rod_pressure_bar": None if rod_pressure_bar is None else float(rod_pressure_bar),
+                "load_face": load_face,
                 "fixture_face": fixture_face, "efficiency": float(efficiency),
                 "target_doc_id": target_doc_id, "doc": d})
         except Exception as exc:  # noqa: BLE001
             return _dumps(_err(f"core engine unavailable: {exc}"))
+        if r.get("ok") and run:
+            p_rod = max_pressure_bar if rod_pressure_bar is None else rod_pressure_bar
+            for c in cylinders:
+                own = c.get("params") or {}
+                if component_id not in (None, c.get("id")) or (
+                        own.get("bore_mm"), own.get("rod_mm") or 0.0) != (bore_mm, rod_mm):
+                    continue
+                for port, used, arg in (("A", max_pressure_bar, "max_pressure_bar"),
+                                        ("B", p_rod, "rod_pressure_bar")):
+                    peak = _port_peak(run, c["id"], port)
+                    if peak is not None and peak > 1.001 * float(used):
+                        r["warnings"] = list(r.get("warnings") or []) + [
+                            f"{c['id']}.{port} peaks at {peak:.1f} bar in the last "
+                            f"hydraulic_simulate run, above the {float(used):.1f} bar used here; "
+                            f"pass {arg}={peak:.1f}"]
         if r.get("ok") and isinstance(r.get("simhandoff"), dict):
             _HYD["fea_handoff"] = r["simhandoff"]  # session state stays MCP-side
         return _dumps(r)

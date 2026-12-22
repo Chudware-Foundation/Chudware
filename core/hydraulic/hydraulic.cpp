@@ -7,6 +7,7 @@
 
 #include "hydraulic/bom.h"
 #include "hydraulic/handoff.h"
+#include "hydraulic/keys.h"
 #include "hydraulic/motor.h"
 #include "hydraulic/schema.h"
 #include "hydraulic/sim.h"
@@ -179,7 +180,10 @@ ojson m_add_component(const ojson& params) {
     out["component"] = comp;
     out["doc_component_count"] = static_cast<int>(doc["components"].size());
     out["doc"] = doc;  // additive: the MCP layer stores it as the active doc
-    out["warnings"] = errs_to_json(errs);
+    keys::Report unread;  // the run refuses or ignores these; say so while the part is added
+    keys::check_component(comp, unread);
+    out["warnings"] = errs_to_json(unread.refused);
+    for (const auto& w : unread.warned) out["warnings"].push_back(w);
     out["hint"] = errs.empty() ? ojson(nullptr) : ojson("fix validation errors before proceeding");
     out["next_actions"] = ojson::array(
         {"call hydraulic_add_hose to connect component ports",
@@ -475,13 +479,15 @@ ojson m_fea_handoff(const ojson& params) {
     const double bore_mm = num(get(params, "bore_mm"), 0.0);
     const double max_pressure_bar = num(get(params, "max_pressure_bar"), 0.0);
     const double rod_mm = num(get(params, "rod_mm"), 0.0);
+    const double rod_pressure_bar = num(get(params, "rod_pressure_bar"), max_pressure_bar);
     const double efficiency = num(get(params, "efficiency"), 1.0);
     if (!std::isfinite(bore_mm) || !std::isfinite(max_pressure_bar) ||
-        !std::isfinite(rod_mm) || !std::isfinite(efficiency)) {
+        !std::isfinite(rod_mm) || !std::isfinite(rod_pressure_bar) ||
+        !std::isfinite(efficiency)) {
         return jerr("cylinder geometry, pressure, and efficiency must be finite");
     }
-    if (bore_mm <= 0 || max_pressure_bar <= 0) {
-        return jerr("bore_mm and max_pressure_bar must be > 0");
+    if (bore_mm <= 0 || max_pressure_bar <= 0 || rod_pressure_bar <= 0) {
+        return jerr("bore_mm, max_pressure_bar and rod_pressure_bar must be > 0");
     }
     if (rod_mm < 0 || rod_mm >= bore_mm) return jerr("rod_mm must be in [0, bore_mm)");
     if (!(0.0 < efficiency && efficiency <= 1.0)) return jerr("efficiency must be in (0, 1]");
@@ -503,7 +509,8 @@ ojson m_fea_handoff(const ojson& params) {
     if (load_face.empty() || fixture_face.empty() || load_face == fixture_face) {
         return jerr("load_face and fixture_face must be non-empty distinct face queries");
     }
-    const ojson forces = cylinder_mount_forces(bore_mm, rod_mm, max_pressure_bar, efficiency);
+    const ojson forces = cylinder_mount_forces(bore_mm, rod_mm, max_pressure_bar, efficiency,
+                                               rod_pressure_bar);
     if (!forces.value("extend_n", ojson(nullptr)).is_number() ||
         !forces.value("retract_n", ojson(nullptr)).is_number() ||
         !std::isfinite(forces["extend_n"].get<double>()) ||
@@ -520,7 +527,7 @@ ojson m_fea_handoff(const ojson& params) {
     }
     const ojson env = fea_handoff_envelope(bore_mm, rod_mm, max_pressure_bar, ax,
                                            efficiency, load_face, fixture_face, doc_id,
-                                           target_doc_id);
+                                           target_doc_id, rod_pressure_bar);
 
     ojson fea_args = ojson::object();
     for (const auto& cond : env["conditions"]) {

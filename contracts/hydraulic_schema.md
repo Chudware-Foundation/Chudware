@@ -501,3 +501,34 @@ Pump and motor efficiencies are constants; there is no leakage at standstill, so
 held motor does not creep. Pumps start at full speed. The bulk modulus rises with pressure only
 through entrained air. Accumulators exchange no heat during
 a run, so a dwell of minutes recovers less pressure than a real one.
+
+### 10.6 Keys that are not read
+
+`hydraulic_simulate` no longer drops a key it does not know.
+
+- Settings, `fluid`, `loads.<id>`, `initial.<id>` and `valve_schedule[]` entries: any unknown key is
+  refused (`invalid_settings`, `invalid_load`, `invalid_initial`, `invalid_schedule`). The study
+  fields `circuit`, `layout3d`, `piping_handoff` and `doc_id` may ride along.
+- Component `params` and hoses: a key that looks like an accepted one (a few letters off, words in
+  another order, the same quantity in another unit) is refused as `unknown_param` unless the
+  accepted key is also present. A parameter beside `params` instead of inside it is refused too.
+  Any other unread key gives a warning. Both name the key, its owner and the nearest accepted key;
+  refusals list them in `unknown: [{owner, key, nearest}]`.
+- Descriptive keys pass silently: `name`, `label`, `notes`, `description`, `sourcing`, `mpn`,
+  `manufacturer`, `model`, `material`, `weight_kg`, `od_mm`, `min_pressure_bar` and similar, the §3.2
+  keys no calculation uses (`pump_type`, `actuator`, `style`, ...), keys that start with `_`, and
+  keys whose value is null.
+- `actuator_type` must be `double_acting` or `single_acting`; ratings must be numbers.
+- `hydraulic_add_component` warns about the same keys when the part is added.
+
+### 10.7 Ratings and handoffs
+
+- Result `ratings`: `checked`, `exceeded`, `exceeded_with_surge`, rows `{item, rating_bar, peak_bar,
+  peak_with_surge_bar, utilization, pass}`, now computed by the engine for every caller. A rating is
+  the first of `max_pressure_bar`, `pressure_rating_bar`, `working_pressure_bar`,
+  `rated_pressure_bar`, `rating_bar` on a component's params (or the component) or a hose.
+- `hydraulic_fea_handoff`: optional `rod_pressure_bar` for the annulus (default `max_pressure_bar`).
+  The MCP tool also takes `component_id` and fills bore, rod and the peak pressure of each side from
+  the last run. `hydraulic_verify_fea` compares the force component in the expected direction, so
+  a reversed load fails.
+- `hydraulic_piping_handoff`: an unknown hose id or key in `lines` is refused.
