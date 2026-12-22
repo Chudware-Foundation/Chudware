@@ -9,6 +9,7 @@
 #include "geom/assembly_clearance.h"
 #include "mate/mate.h"
 #include "materials/materials.h"
+#include "util/thread_pool.h"
 
 #include <BOPAlgo_Alerts.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -60,6 +61,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -726,6 +728,8 @@ bool interference_boolean_with_fallback(
     return false;
 }
 
+enum class InterferenceKind { none, interference, clearance, contact };  // none: failed
+
 // Private to one immutable motion snapshot; never shared between studies or Evaluate
 // calls. Retained shapes pin topology identities (including multi-solid compounds).
 // Failed evaluations are not cached. Only scalar pair results can be transported:
@@ -737,7 +741,7 @@ struct InterferenceSweepCache {
         double volume = 0.0;
         bool valid = false;
     };
-    enum class Kind { none, interference, clearance, contact };
+    using Kind = InterferenceKind;
     struct Pair {
         TopoDS_Shape a, b;
         gp_Trsf relative;
@@ -772,6 +776,75 @@ struct InterferenceSweepCache {
 
 }  // namespace
 
+// The classified pairs of a document's last few interference reports. A check is usually
+// repeated after moving or editing one part, which leaves every other pair as it was. A pair
+// is found again only by the identity (TShape, orientation) and bit-exact world placement of
+// both members under the same request, so its row, including the overlap's world location,
+// is the one computing it again would give. Failed pairs are never kept.
+struct session_detail::InterferenceMemo {
+    struct Member {
+        TopoDS_Shape shape;  // pins the TShapes its identity names
+        Bnd_Box box;
+        double volume = 0.0;
+        std::uint64_t used = 0;
+    };
+    struct Pair {
+        TopoDS_Shape a, b;  // as above
+        TopoDS_Shape overlap;
+        json row;
+        int kind = 0;  // InterferenceKind
+        std::uint64_t used = 0;
+    };
+    // Reports an unused entry survives, so checking a few members between two whole
+    // checks keeps the other pairs.
+    static constexpr std::uint64_t kKeptReports = 4;
+
+    std::string request;
+    std::map<std::string, Member> members;
+    std::map<std::pair<std::string, std::string>, Pair> pairs;
+    std::uint64_t report = 0;
+
+    void begin(std::string requested) {
+        if (request != requested) {
+            members.clear();
+            pairs.clear();
+            request = std::move(requested);
+        }
+        ++report;
+    }
+
+    void end() {
+        const auto drop_unused = [this](auto& entries) {
+            for (auto it = entries.begin(); it != entries.end();)
+                it = it->second.used + kKeptReports <= report ? entries.erase(it) : std::next(it);
+        };
+        drop_unused(members);
+        drop_unused(pairs);
+    }
+
+    static std::string identity(const TopoDS_Shape& shape) {
+        std::string key;
+        const auto add = [&key](const TopoDS_Shape& part) {
+            const void* topology = part.TShape().get();
+            key.append(reinterpret_cast<const char*>(&topology), sizeof topology);
+            key.push_back(static_cast<char>(part.Orientation()));
+            const gp_Trsf& placement = part.Location().Transformation();
+            for (int row = 1; row <= 3; ++row)
+                for (int column = 1; column <= 4; ++column) {
+                    const double value = placement.Value(row, column);
+                    key.append(reinterpret_cast<const char*>(&value), sizeof value);
+                }
+        };
+        // Every report regroups a multi-solid member into a new compound
+        // (eval_interference_member_shape): name it by its solids.
+        if (shape.ShapeType() == TopAbs_COMPOUND)
+            for (TopoDS_Iterator it(shape); it.More(); it.Next()) add(it.Value());
+        else
+            add(shape);
+        return key;
+    }
+};
+
 // Pairwise interference report over a list of named (name, shape) members — the shared core
 // of engine/doc/evaluate.py::interference (kernel.py::_fit_report). Pairwise overlap
 // (BRepAlgoAPI_Common volume) + clearance (BRepExtrema min distance), per-part bbox.
@@ -792,7 +865,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                          bool include_overlap_mesh = true, bool classify_threshold = false,
                          InterferenceSweepCache* sweep_cache = nullptr,
                          const InterferenceBooleanOverrides* overrides = nullptr,
-                         std::vector<TopoDS_Shape>* overlap_shapes = nullptr) {
+                         std::vector<TopoDS_Shape>* overlap_shapes = nullptr,
+                         InterferenceMemo* memo = nullptr) {
     const std::size_t n = members.size();
     // The cache is deliberately confined to motion's fixed, scalar threshold request.
     if (!classify_threshold || include_overlap_mesh || sweep_cache == nullptr ||
@@ -805,6 +879,9 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
     json geometry_failures = json::array();
     std::vector<Bnd_Box> boxes(n);
     std::vector<bool> usable(n, false);
+    std::vector<std::string> identities(memo ? n : 0);
+    if (memo)
+        memo->begin(json{include_coincident, min_clearance_mm, quick, classify_threshold}.dump());
     auto component_id = [&](std::size_t i) -> std::string {
         return i < component_ids.size() ? component_ids[i] : members[i].first;
     };
@@ -814,20 +891,29 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         const bool geometry_reused = cached && cached->valid &&
             interference_rigid_shape(shape) &&
             interference_same_topology(cached->evaluated, shape);
+        InterferenceMemo::Member* known = nullptr;
+        if (memo && !shape.IsNull()) {
+            identities[i] = InterferenceMemo::identity(shape);
+            const auto found = memo->members.find(identities[i]);
+            if (found != memo->members.end()) known = &found->second;
+        }
+        const bool checked = geometry_reused || known;
         json part = {{"name", members[i].first}, {"component", component_id(i)},
                      {"volume", nullptr}, {"bbox", nullptr}};
         std::string failure;
         try {
             if (shape.IsNull())
                 failure = "missing_geometry";
-            else if (!geometry_reused && !TopExp_Explorer(shape, TopAbs_SOLID).More())
+            else if (!checked && !TopExp_Explorer(shape, TopAbs_SOLID).More())
                 failure = "geometry_has_no_solids";
-            else if (!geometry_reused && classify_threshold && !BRepCheck_Analyzer(shape).IsValid())
+            else if (!checked && classify_threshold && !BRepCheck_Analyzer(shape).IsValid())
                 failure = "invalid_geometry";
             else {
                 double volume;
                 if (geometry_reused)
                     volume = cached->volume;
+                else if (known)
+                    volume = known->volume;
                 else {
                     GProp_GProps props;
                     BRepGProp::VolumeProperties(shape, props);
@@ -838,6 +924,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 if (geometry_reused && interference_same_transform(
                         cached->evaluated.Location().Transformation(), shape.Location().Transformation()))
                     boxes[i] = cached->box;
+                else if (known)
+                    boxes[i] = known->box;
                 else
                     BRepBndLib::AddOptimal(shape, boxes[i], Standard_False,
                                           classify_threshold ? Standard_True : Standard_False);
@@ -863,6 +951,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                             cached->box = boxes[i];
                             cached->valid = interference_rigid_shape(shape);
                         }
+                        if (memo)
+                            memo->members[identities[i]] = {shape, boxes[i], volume, memo->report};
                     }
                 }
             }
@@ -889,315 +979,357 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
     json pair_failures = json::array();
     std::size_t pairs_checked = 0;
     std::size_t pairs_reused = 0;
-    std::size_t pair_index = 0;
     // Lazy, per-report boundaries for Evaluate; motion retains local boundaries
     // alongside its pinned immutable member topology, not alongside a world pose.
     std::vector<TopoDS_Shape> boundaries(classify_threshold && !sweep_cache ? n : 0);
+    std::vector<std::once_flag> boundary_once(n);
     auto boundary_at = [&](std::size_t i) {
         TopoDS_Shape& local = sweep_cache ? sweep_cache->members[i].boundary : boundaries[i];
         const TopoDS_Shape& shape = members[i].second;
-        if (local.IsNull()) local = interference_local_boundary(shape);
+        std::call_once(boundary_once[i], [&] {
+            if (local.IsNull()) local = interference_local_boundary(shape);
+        });
         return local.Moved(shape.Location());
     };
     // Each placed member's conservative solid bounds are shared by all its
     // candidate pairs, but only computed if its aggregate box overlaps another.
     std::vector<std::vector<InterferenceSolid>> solid_cache(n);
-    std::vector<bool> solids_ready(n, false);
+    std::vector<std::once_flag> solids_once(n);
     auto solids_at = [&](std::size_t i) -> const std::vector<InterferenceSolid>& {
-        if (!solids_ready[i]) {
-            solid_cache[i] = interference_solids(members[i].second);
-            solids_ready[i] = true;
-        }
+        std::call_once(solids_once[i],
+                       [&] { solid_cache[i] = interference_solids(members[i].second); });
         return solid_cache[i];
     };
-    for (std::size_t i = 0; i < n; ++i) {
-        for (std::size_t j = i + 1; j < n; ++j) {
-            json pair = {{"a", members[i].first}, {"b", members[j].first},
-                         {"component_a", component_id(i)}, {"component_b", component_id(j)}};
-            auto* cached = sweep_cache ? &sweep_cache->pairs[pair_index] : nullptr;
-            ++pair_index;
-            auto fail = [&](const char* reason, const std::string& detail = std::string()) {
-                if (cached) cached->kind = InterferenceSweepCache::Kind::none;
-                json failure = pair;
-                failure["reason"] = reason;
-                if (!detail.empty()) failure["detail"] = detail;
-                pair_failures.push_back(std::move(failure));
-            };
-            if (!usable[i] || !usable[j]) {
-                fail("member_geometry_unavailable");
-                continue;
+    struct PairCandidate {
+        std::size_t i, j, index;
+    };
+    struct PairOutcome {
+        InterferenceKind kind = InterferenceKind::none;
+        json row;  // the failure when kind is none
+        TopoDS_Shape overlap;
+        bool reused = false;
+    };
+    const auto check_pair = [&](const PairCandidate& candidate) -> PairOutcome {
+        const std::size_t i = candidate.i, j = candidate.j;
+        json pair = {{"a", members[i].first}, {"b", members[j].first},
+                     {"component_a", component_id(i)}, {"component_b", component_id(j)}};
+        auto* cached = sweep_cache ? &sweep_cache->pairs[candidate.index] : nullptr;
+        auto classified = [&](InterferenceKind kind, TopoDS_Shape overlap_shape = {}) {
+            return PairOutcome{kind, std::move(pair), std::move(overlap_shape)};
+        };
+        auto fail = [&](const char* reason, const std::string& detail = std::string()) {
+            if (cached) cached->kind = InterferenceKind::none;
+            json failure = pair;
+            failure["reason"] = reason;
+            if (!detail.empty()) failure["detail"] = detail;
+            return PairOutcome{InterferenceKind::none, std::move(failure)};
+        };
+        if (!usable[i] || !usable[j]) return fail("member_geometry_unavailable");
+        if (memo) {
+            const auto found = memo->pairs.find({identities[i], identities[j]});
+            if (found != memo->pairs.end()) {
+                const InterferenceMemo::Pair& known = found->second;
+                json row = known.row;
+                row.update(pair);  // a member may have been renamed since
+                if (include_overlap_mesh && static_cast<InterferenceKind>(known.kind) == InterferenceKind::interference)
+                    row["overlap_mesh"] = eval_overlap_mesh(known.overlap);
+                return PairOutcome{static_cast<InterferenceKind>(known.kind), std::move(row),
+                                   known.overlap, true};
             }
-            const bool cacheable = cached &&
-                interference_rigid_shape(members[i].second) &&
-                interference_rigid_shape(members[j].second);
-            gp_Trsf relative;
-            if (cacheable) {
-                relative = members[i].second.Location().Transformation().Inverted() *
-                           members[j].second.Location().Transformation();
-                if (cached->kind != InterferenceSweepCache::Kind::none &&
-                    interference_same_topology(cached->a, members[i].second) &&
-                    interference_same_topology(cached->b, members[j].second) &&
-                    interference_same_transform(cached->relative, relative)) {
-                    json reused = cached->result;
-                    reused.update(pair);
-                    reused["reused"] = true;
-                    if (cached->kind == InterferenceSweepCache::Kind::interference) {
-                        interferences.push_back(std::move(reused));
-                        if (overlap_shapes) overlap_shapes->emplace_back();
-                    }
-                    else if (cached->kind == InterferenceSweepCache::Kind::contact)
-                        contacts.push_back(std::move(reused));
-                    else
-                        clearances.push_back(std::move(reused));
-                    ++pairs_checked;
-                    ++pairs_reused;
-                    continue;
-                }
+        }
+        const bool cacheable = cached &&
+            interference_rigid_shape(members[i].second) &&
+            interference_rigid_shape(members[j].second);
+        gp_Trsf relative;
+        if (cacheable) {
+            relative = members[i].second.Location().Transformation().Inverted() *
+                       members[j].second.Location().Transformation();
+            if (cached->kind != InterferenceKind::none &&
+                interference_same_topology(cached->a, members[i].second) &&
+                interference_same_topology(cached->b, members[j].second) &&
+                interference_same_transform(cached->relative, relative)) {
+                json reused = cached->result;
+                reused.update(pair);
+                reused["reused"] = true;
+                return PairOutcome{cached->kind, std::move(reused), {}, true};
             }
-            auto remember = [&](InterferenceSweepCache::Kind kind) {
-                if (!cacheable) return;
-                cached->a = members[i].second;
-                cached->b = members[j].second;
-                cached->relative = relative;
-                cached->result = pair;
-                cached->kind = kind;
-            };
-            const double gap_lb = boxes[i].Distance(boxes[j]);
-            // Threshold members were validated above and their bounds include
-            // geometric tolerances. Positive separation therefore excludes both
-            // intersection and containment without another solid classifier.
-            bool boundary_distance_safe = classify_threshold && gap_lb > 0.0;
-            double overlap = 0.0;
-            TopoDS_Shape common_shape;
-            gp_XYZ overlap_moment(0.0, 0.0, 0.0);  // volume-weighted centroid sum
-            if (gap_lb <= 0.0) {
-                InterferenceFallbackBudget fallback;
-                if (overrides) fallback.seconds_left = overrides->retry_seconds;
-                std::string phase = "member a constituent bounds";
-                try {
-                    const auto& solids_a = solids_at(i);
-                    phase = "member b constituent bounds";
-                    const auto& solids_b = solids_at(j);
-                    std::vector<InterferenceSolid> occupied;
-                    std::string reason, detail;
-                    bool warnings = false, found_solid = false;
-                    for (std::size_t a = 0; a < solids_a.size() && reason.empty(); ++a) {
-                        for (std::size_t b = 0; b < solids_b.size() && reason.empty(); ++b) {
-                            if (solids_a[a].box.IsOut(solids_b[b].box)) continue;
-                            const std::string constituents =
-                                "constituent solids a=" + std::to_string(a + 1) + " (" +
-                                members[i].first + "), b=" + std::to_string(b + 1) + " (" +
-                                members[j].first + ")";
-                            phase = constituents + "; first operand = a, second operand = b";
-                            TopoDS_Shape common;
-                            if (!interference_boolean_with_fallback<BRepAlgoAPI_Common>(
-                                    "Common", solids_a[a].shape, solids_b[b].shape,
-                                    common, warnings, reason, detail, fallback, true,
-                                    overrides ? overrides->common : nullptr,
-                                    overrides ? overrides->retry : nullptr))
-                                break;
-                            TopTools_IndexedMapOfShape common_solids;
-                            TopExp::MapShapes(common, TopAbs_SOLID, common_solids);
-                            found_solid = found_solid || common_solids.Extent() > 0;
-                            for (int k = 1; k <= common_solids.Extent() && reason.empty(); ++k) {
-                                std::vector<InterferenceSolid> pending;
-                                pending.push_back(interference_solid(common_solids.FindKey(k)));
-                                // Successive pairwise intersections may cover the same
-                                // material when either member contains overlapping solids.
-                                // Subtract the already-counted, disjoint pieces before
-                                // appending, never Boolean an overlapping compound as a whole.
-                                for (const InterferenceSolid& prior : occupied) {
-                                    if (pending.empty() || !reason.empty()) break;
-                                    std::vector<InterferenceSolid> remaining;
-                                    remaining.reserve(pending.size());
-                                    for (InterferenceSolid& candidate : pending) {
-                                        if (candidate.box.IsOut(prior.box)) {
-                                            remaining.push_back(std::move(candidate));
-                                            continue;
-                                        }
-                                        phase = constituents + "; deduplicating overlap, first "
-                                                "operand = new overlap piece, second operand = "
-                                                "earlier overlap piece";
-                                        TopoDS_Shape residue;
-                                        if (!interference_boolean_with_fallback<BRepAlgoAPI_Cut>(
-                                                "Overlap deduplication Cut", candidate.shape,
-                                                prior.shape, residue, warnings, reason, detail,
-                                                fallback, false, overrides ? overrides->cut : nullptr,
-                                                overrides ? overrides->retry : nullptr))
-                                            break;
-                                        TopTools_IndexedMapOfShape residual_solids;
-                                        TopExp::MapShapes(residue, TopAbs_SOLID, residual_solids);
-                                        for (int r = 1; r <= residual_solids.Extent(); ++r)
-                                            remaining.push_back(interference_solid(
-                                                residual_solids.FindKey(r)));
+        }
+        auto remember = [&](InterferenceKind kind) {
+            if (!cacheable) return;
+            cached->a = members[i].second;
+            cached->b = members[j].second;
+            cached->relative = relative;
+            cached->result = pair;
+            cached->kind = kind;
+        };
+        const double gap_lb = boxes[i].Distance(boxes[j]);
+        // Threshold members were validated above and their bounds include
+        // geometric tolerances. Positive separation therefore excludes both
+        // intersection and containment without another solid classifier.
+        bool boundary_distance_safe = classify_threshold && gap_lb > 0.0;
+        double overlap = 0.0;
+        TopoDS_Shape common_shape;
+        gp_XYZ overlap_moment(0.0, 0.0, 0.0);  // volume-weighted centroid sum
+        if (gap_lb <= 0.0) {
+            InterferenceFallbackBudget fallback;
+            if (overrides) fallback.seconds_left = overrides->retry_seconds;
+            std::string phase = "member a constituent bounds";
+            try {
+                const auto& solids_a = solids_at(i);
+                phase = "member b constituent bounds";
+                const auto& solids_b = solids_at(j);
+                std::vector<InterferenceSolid> occupied;
+                std::string reason, detail;
+                bool warnings = false, found_solid = false;
+                for (std::size_t a = 0; a < solids_a.size() && reason.empty(); ++a) {
+                    for (std::size_t b = 0; b < solids_b.size() && reason.empty(); ++b) {
+                        if (solids_a[a].box.IsOut(solids_b[b].box)) continue;
+                        const std::string constituents =
+                            "constituent solids a=" + std::to_string(a + 1) + " (" +
+                            members[i].first + "), b=" + std::to_string(b + 1) + " (" +
+                            members[j].first + ")";
+                        phase = constituents + "; first operand = a, second operand = b";
+                        TopoDS_Shape common;
+                        if (!interference_boolean_with_fallback<BRepAlgoAPI_Common>(
+                                "Common", solids_a[a].shape, solids_b[b].shape,
+                                common, warnings, reason, detail, fallback, true,
+                                overrides ? overrides->common : nullptr,
+                                overrides ? overrides->retry : nullptr))
+                            break;
+                        TopTools_IndexedMapOfShape common_solids;
+                        TopExp::MapShapes(common, TopAbs_SOLID, common_solids);
+                        found_solid = found_solid || common_solids.Extent() > 0;
+                        for (int k = 1; k <= common_solids.Extent() && reason.empty(); ++k) {
+                            std::vector<InterferenceSolid> pending;
+                            pending.push_back(interference_solid(common_solids.FindKey(k)));
+                            // Successive pairwise intersections may cover the same
+                            // material when either member contains overlapping solids.
+                            // Subtract the already-counted, disjoint pieces before
+                            // appending, never Boolean an overlapping compound as a whole.
+                            for (const InterferenceSolid& prior : occupied) {
+                                if (pending.empty() || !reason.empty()) break;
+                                std::vector<InterferenceSolid> remaining;
+                                remaining.reserve(pending.size());
+                                for (InterferenceSolid& candidate : pending) {
+                                    if (candidate.box.IsOut(prior.box)) {
+                                        remaining.push_back(std::move(candidate));
+                                        continue;
                                     }
-                                    pending = std::move(remaining);
+                                    phase = constituents + "; deduplicating overlap, first "
+                                            "operand = new overlap piece, second operand = "
+                                            "earlier overlap piece";
+                                    TopoDS_Shape residue;
+                                    if (!interference_boolean_with_fallback<BRepAlgoAPI_Cut>(
+                                            "Overlap deduplication Cut", candidate.shape,
+                                            prior.shape, residue, warnings, reason, detail,
+                                            fallback, false, overrides ? overrides->cut : nullptr,
+                                            overrides ? overrides->retry : nullptr))
+                                        break;
+                                    TopTools_IndexedMapOfShape residual_solids;
+                                    TopExp::MapShapes(residue, TopAbs_SOLID, residual_solids);
+                                    for (int r = 1; r <= residual_solids.Extent(); ++r)
+                                        remaining.push_back(interference_solid(
+                                            residual_solids.FindKey(r)));
                                 }
-                                if (reason.empty())
-                                    occupied.insert(occupied.end(),
-                                        std::make_move_iterator(pending.begin()),
-                                        std::make_move_iterator(pending.end()));
+                                pending = std::move(remaining);
                             }
+                            if (reason.empty())
+                                occupied.insert(occupied.end(),
+                                    std::make_move_iterator(pending.begin()),
+                                    std::make_move_iterator(pending.end()));
                         }
                     }
-                    if (!reason.empty()) {
-                        fail(reason.c_str(), phase + ": " + detail);
-                        continue;
-                    }
-                    phase = "overlap volume";
-                    for (const InterferenceSolid& piece : occupied) {
-                        GProp_GProps props;
-                        BRepGProp::VolumeProperties(piece.shape, props);
-                        const double mass = std::abs(props.Mass());
-                        overlap += mass;
-                        overlap_moment += props.CentreOfMass().XYZ() * mass;
-                    }
-                    if (!std::isfinite(overlap)) {
-                        fail("overlap_volume_nonfinite", phase);
-                        continue;
-                    }
-                    if (fallback.common || fallback.cut) {
-                        pair["method"] = fallback.common && fallback.cut
-                            ? "fallback_fuzzy_common_and_cut"
-                            : fallback.common ? "fallback_fuzzy_common" : "fallback_fuzzy_cut";
-                        pair["approximate"] = true;
-                        pair["volume_approximate"] = true;
-                        pair["fuzzy_tolerance_mm"] = fallback.tolerance;
-                    }
-                    if (fallback.extrema) {
-                        if (!pair.contains("method"))
-                            pair["method"] = "fallback_extrema_disjoint";
-                        pair["fallback_extrema_disjoint"] = true;
-                    }
-                    if (fallback.clipped) {
-                        if (!pair.contains("method")) pair["method"] = "clipped_common";
-                        pair["clipped_common"] = true;
-                    }
-                    if (overlap > INTERFERENCE_EPS) {
-                        if (occupied.size() == 1) {
-                            common_shape = occupied.front().shape;
-                        } else {
-                            BRep_Builder builder;
-                            TopoDS_Compound combined;
-                            builder.MakeCompound(combined);
-                            for (const InterferenceSolid& piece : occupied)
-                                builder.Add(combined, piece.shape);
-                            common_shape = combined;
-                        }
-                    }
-                    // A tiny contained solid still has zero set distance. Only a
-                    // warning-free result with no solid from any constituent
-                    // Common proves boundary-only distance is safe.
-                    boundary_distance_safe = classify_threshold && overlap == 0.0 &&
-                                             !warnings && !found_solid &&
-                                             !fallback.common && !fallback.cut;
-                } catch (const Standard_Failure& e) {
-                    fail("boolean_or_volume_failed", phase + ": " +
-                         (e.GetMessageString() ? e.GetMessageString() : "OCCT exception"));
-                    continue;
-                } catch (const std::exception& e) {
-                    fail("boolean_or_volume_failed", phase + ": " + e.what());
-                    continue;
                 }
-            }
-            if (overlap > INTERFERENCE_EPS) {
-                pair["volume"] = overlap;
-                pair["overlap_volume_mm3"] = overlap;
-                // Remembered without the overlap's world location: motion reuses a pair at
-                // another pose of the same relative placement, where the location moves.
-                remember(InterferenceSweepCache::Kind::interference);
-                // Where the overlap is, so a clash list says which rods or bosses to move
-                // without the caller rebuilding both recipes (the hand assembly's 0.13 mm3
-                // ring/little metacarpal clash had only a volume).
-                if (!common_shape.IsNull()) {
-                    json bbox = eval_overlap_bbox(common_shape);
-                    if (bbox.size() == 2) pair["overlap_bbox"] = std::move(bbox);
+                if (!reason.empty()) {
+                    return fail(reason.c_str(), phase + ": " + detail);
                 }
-                const gp_XYZ centre = overlap_moment / overlap;
-                if (std::isfinite(centre.X()) && std::isfinite(centre.Y()) && std::isfinite(centre.Z()))
-                    pair["overlap_centroid"] = json::array({centre.X(), centre.Y(), centre.Z()});
-                if (include_overlap_mesh) pair["overlap_mesh"] = eval_overlap_mesh(common_shape);
-                interferences.push_back(std::move(pair));
-                if (overlap_shapes) overlap_shapes->push_back(common_shape);
-            } else if (classify_threshold &&
-                       (min_clearance_mm <= 0.0 || gap_lb > min_clearance_mm + kClearanceTol) &&
-                       (!include_coincident || gap_lb > kCoincidentTol)) {
-                // An overlapping AABB reaches here only after a completed Common
-                // proved no interfering volume. With no clearance/contact request,
-                // that classification is complete even for nearly touching faces.
-                // Overlapping boxes bound the gap by 0 mm, which says nothing: name the
-                // pair as overlap-free with its gap not measured rather than "0 mm".
-                if (gap_lb > 0.0) {
-                    pair["distance_lower_bound_mm"] = gap_lb;
-                    pair["distance_status"] = "lower_bound";
-                } else {
-                    pair["distance_status"] = "not_measured";
+                phase = "overlap volume";
+                for (const InterferenceSolid& piece : occupied) {
+                    GProp_GProps props;
+                    BRepGProp::VolumeProperties(piece.shape, props);
+                    const double mass = std::abs(props.Mass());
+                    overlap += mass;
+                    overlap_moment += props.CentreOfMass().XYZ() * mass;
                 }
-                if (min_clearance_mm > 0.0) {
-                    pair["clearance_tolerance_mm"] = kClearanceTol;
-                    pair["clearance_status"] = "above";
+                if (!std::isfinite(overlap)) {
+                    return fail("overlap_volume_nonfinite", phase);
                 }
-                remember(InterferenceSweepCache::Kind::clearance);
-                clearances.push_back(std::move(pair));
-            } else if (!classify_threshold && quick && gap_lb > quick_window_mm) {
-                pair["distance"] = gap_lb;
-                pair["approx"] = true;
-                if (min_clearance_mm > 0.0) {
-                    pair["clearance_tolerance_mm"] = kClearanceTol;
-                    pair["clearance_status"] = "above";
+                if (fallback.common || fallback.cut) {
+                    pair["method"] = fallback.common && fallback.cut
+                        ? "fallback_fuzzy_common_and_cut"
+                        : fallback.common ? "fallback_fuzzy_common" : "fallback_fuzzy_cut";
+                    pair["approximate"] = true;
+                    pair["volume_approximate"] = true;
+                    pair["fuzzy_tolerance_mm"] = fallback.tolerance;
                 }
-                remember(InterferenceSweepCache::Kind::clearance);
-                clearances.push_back(std::move(pair));
-            } else {
-                try {
-                    // For proven-disjoint solids the minimum set distance is on
-                    // their boundaries (also for hollow/multi-solid members).
-                    // Keep the identical OCCT extrema algorithm and precision;
-                    // only its redundant SolidTreatment pass is omitted.
-                    BRepExtrema_DistShapeShape distance(
-                        boundary_distance_safe ? boundary_at(i) : members[i].second,
-                        boundary_distance_safe ? boundary_at(j) : members[j].second);
-                    if (!distance.IsDone()) {
-                        fail("distance_failed");
-                        continue;
-                    }
-                    const double value = distance.Value();
-                    if (!std::isfinite(value) || value < 0.0) {
-                        fail("distance_invalid");
-                        continue;
-                    }
-                    pair["distance"] = value;
-                    if (classify_threshold) pair["distance_status"] = "exact";
-                    if (min_clearance_mm > 0.0) {
-                        pair["clearance_tolerance_mm"] = kClearanceTol;
-                        if (value < min_clearance_mm - kClearanceTol) {
-                            pair["clearance_status"] = "below";
-                            pair["warning"] = "below min clearance";
-                        } else if (value <= min_clearance_mm + kClearanceTol) {
-                            pair["clearance_status"] = "within_tolerance";
-                            pair["warning"] = "within min clearance tolerance";
-                        } else {
-                            pair["clearance_status"] = "above";
-                        }
-                    }
-                    if (include_coincident && value <= kCoincidentTol) {
-                        remember(InterferenceSweepCache::Kind::contact);
-                        contacts.push_back(std::move(pair));
+                if (fallback.extrema) {
+                    if (!pair.contains("method"))
+                        pair["method"] = "fallback_extrema_disjoint";
+                    pair["fallback_extrema_disjoint"] = true;
+                }
+                if (fallback.clipped) {
+                    if (!pair.contains("method")) pair["method"] = "clipped_common";
+                    pair["clipped_common"] = true;
+                }
+                if (overlap > INTERFERENCE_EPS) {
+                    if (occupied.size() == 1) {
+                        common_shape = occupied.front().shape;
                     } else {
-                        remember(InterferenceSweepCache::Kind::clearance);
-                        clearances.push_back(std::move(pair));
+                        BRep_Builder builder;
+                        TopoDS_Compound combined;
+                        builder.MakeCompound(combined);
+                        for (const InterferenceSolid& piece : occupied)
+                            builder.Add(combined, piece.shape);
+                        common_shape = combined;
                     }
-                } catch (const Standard_Failure&) {
-                    fail("distance_failed");
-                    continue;
-                } catch (const std::exception&) {
-                    fail("distance_failed");
-                    continue;
                 }
+                // A tiny contained solid still has zero set distance. Only a
+                // warning-free result with no solid from any constituent
+                // Common proves boundary-only distance is safe.
+                boundary_distance_safe = classify_threshold && overlap == 0.0 &&
+                                         !warnings && !found_solid &&
+                                         !fallback.common && !fallback.cut;
+            } catch (const Standard_Failure& e) {
+                return fail("boolean_or_volume_failed", phase + ": " +
+                     (e.GetMessageString() ? e.GetMessageString() : "OCCT exception"));
+            } catch (const std::exception& e) {
+                return fail("boolean_or_volume_failed", phase + ": " + e.what());
             }
-            ++pairs_checked;
+        }
+        if (overlap > INTERFERENCE_EPS) {
+            pair["volume"] = overlap;
+            pair["overlap_volume_mm3"] = overlap;
+            // Remembered without the overlap's world location: motion reuses a pair at
+            // another pose of the same relative placement, where the location moves.
+            remember(InterferenceKind::interference);
+            // Where the overlap is, so a clash list says which rods or bosses to move
+            // without the caller rebuilding both recipes (the hand assembly's 0.13 mm3
+            // ring/little metacarpal clash had only a volume).
+            if (!common_shape.IsNull()) {
+                json bbox = eval_overlap_bbox(common_shape);
+                if (bbox.size() == 2) pair["overlap_bbox"] = std::move(bbox);
+            }
+            const gp_XYZ centre = overlap_moment / overlap;
+            if (std::isfinite(centre.X()) && std::isfinite(centre.Y()) && std::isfinite(centre.Z()))
+                pair["overlap_centroid"] = json::array({centre.X(), centre.Y(), centre.Z()});
+            if (include_overlap_mesh) pair["overlap_mesh"] = eval_overlap_mesh(common_shape);
+            return classified(InterferenceKind::interference, common_shape);
+        } else if (classify_threshold &&
+                   (min_clearance_mm <= 0.0 || gap_lb > min_clearance_mm + kClearanceTol) &&
+                   (!include_coincident || gap_lb > kCoincidentTol)) {
+            // An overlapping AABB reaches here only after a completed Common
+            // proved no interfering volume. With no clearance/contact request,
+            // that classification is complete even for nearly touching faces.
+            // Overlapping boxes bound the gap by 0 mm, which says nothing: name the
+            // pair as overlap-free with its gap not measured rather than "0 mm".
+            if (gap_lb > 0.0) {
+                pair["distance_lower_bound_mm"] = gap_lb;
+                pair["distance_status"] = "lower_bound";
+            } else {
+                pair["distance_status"] = "not_measured";
+            }
+            if (min_clearance_mm > 0.0) {
+                pair["clearance_tolerance_mm"] = kClearanceTol;
+                pair["clearance_status"] = "above";
+            }
+            remember(InterferenceKind::clearance);
+            return classified(InterferenceKind::clearance);
+        } else if (!classify_threshold && quick && gap_lb > quick_window_mm) {
+            pair["distance"] = gap_lb;
+            pair["approx"] = true;
+            if (min_clearance_mm > 0.0) {
+                pair["clearance_tolerance_mm"] = kClearanceTol;
+                pair["clearance_status"] = "above";
+            }
+            remember(InterferenceKind::clearance);
+            return classified(InterferenceKind::clearance);
+        } else {
+            try {
+                // For proven-disjoint solids the minimum set distance is on
+                // their boundaries (also for hollow/multi-solid members).
+                // Keep the identical OCCT extrema algorithm and precision;
+                // only its redundant SolidTreatment pass is omitted.
+                BRepExtrema_DistShapeShape distance(
+                    boundary_distance_safe ? boundary_at(i) : members[i].second,
+                    boundary_distance_safe ? boundary_at(j) : members[j].second);
+                if (!distance.IsDone()) {
+                    return fail("distance_failed");
+                }
+                const double value = distance.Value();
+                if (!std::isfinite(value) || value < 0.0) {
+                    return fail("distance_invalid");
+                }
+                pair["distance"] = value;
+                if (classify_threshold) pair["distance_status"] = "exact";
+                if (min_clearance_mm > 0.0) {
+                    pair["clearance_tolerance_mm"] = kClearanceTol;
+                    if (value < min_clearance_mm - kClearanceTol) {
+                        pair["clearance_status"] = "below";
+                        pair["warning"] = "below min clearance";
+                    } else if (value <= min_clearance_mm + kClearanceTol) {
+                        pair["clearance_status"] = "within_tolerance";
+                        pair["warning"] = "within min clearance tolerance";
+                    } else {
+                        pair["clearance_status"] = "above";
+                    }
+                }
+                if (include_coincident && value <= kCoincidentTol) {
+                    remember(InterferenceKind::contact);
+                    return classified(InterferenceKind::contact);
+                } else {
+                    remember(InterferenceKind::clearance);
+                    return classified(InterferenceKind::clearance);
+                }
+            } catch (const Standard_Failure&) {
+                return fail("distance_failed");
+            } catch (const std::exception&) {
+                return fail("distance_failed");
+            }
+        }
+    };
+    std::vector<PairCandidate> candidates;
+    candidates.reserve(n < 2 ? 0 : n * (n - 1) / 2);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = i + 1; j < n; ++j) candidates.push_back({i, j, candidates.size()});
+    // The pairs are independent and only read the members (every Boolean is non-destructive),
+    // so they run on the pool; the report keeps the pair order.
+    std::vector<PairOutcome> outcomes(candidates.size());
+    chudware::pool::shared().parallel_for(static_cast<int>(candidates.size()), [&](int k) {
+        outcomes[k] = check_pair(candidates[k]);
+    });
+    for (std::size_t k = 0; k < candidates.size(); ++k) {
+        PairOutcome& outcome = outcomes[k];
+        // The retry budget is wall time: a pair that ran out of it beside others gets the
+        // whole machine before it is reported as unresolved.
+        if (outcome.kind == InterferenceKind::none && candidates.size() > 1 &&
+            outcome.row.value("reason", std::string()) == "pair_timeout")
+            outcome = check_pair(candidates[k]);
+        if (outcome.kind == InterferenceKind::none) {
+            pair_failures.push_back(std::move(outcome.row));
+            continue;
+        }
+        ++pairs_checked;
+        pairs_reused += outcome.reused;
+        if (memo) {
+            const std::size_t i = candidates[k].i, j = candidates[k].j;
+            InterferenceMemo::Pair& kept = memo->pairs[{identities[i], identities[j]}];
+            if (!outcome.reused) {
+                kept = {members[i].second, members[j].second, outcome.overlap, outcome.row,
+                        static_cast<int>(outcome.kind)};
+                kept.row.erase("overlap_mesh");
+            }
+            kept.used = memo->report;
+        }
+        if (outcome.kind == InterferenceKind::interference) {
+            interferences.push_back(std::move(outcome.row));
+            if (overlap_shapes) overlap_shapes->push_back(outcome.overlap);
+        } else if (outcome.kind == InterferenceKind::contact) {
+            contacts.push_back(std::move(outcome.row));
+        } else {
+            clearances.push_back(std::move(outcome.row));
         }
     }
+    if (memo) memo->end();
 
     const bool complete = n > 0 && geometry_failures.empty() && pair_failures.empty();
     std::string summary;
@@ -1642,10 +1774,11 @@ json doc_eval_interference(const std::string& doc_id, const json& params) {
                                       !params["include_overlap_mesh"].is_boolean() ||
                                       params["include_overlap_mesh"].get<bool>();
     std::vector<TopoDS_Shape> overlap_shapes;
+    if (!s.interference_memo) s.interference_memo = std::make_shared<InterferenceMemo>();
     json report = interference_report(members, include_coincident, min_clearance_mm, quick,
                                       component_ids, include_overlap_mesh,
                                       clearance_mode == "threshold", nullptr, nullptr,
-                                      &overlap_shapes);
+                                      &overlap_shapes, s.interference_memo.get());
     // The features on each side whose faces bound each overlap, so a clash names the two
     // bosses to move. Interfering pairs only; a member without owners (an imported body,
     // a non-native component) has no list.

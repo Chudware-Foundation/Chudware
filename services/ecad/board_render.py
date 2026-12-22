@@ -308,7 +308,7 @@ def _fit_frame(bounds, size, mirror: bool, margin_px: tuple[int, int, int, int])
 
 
 @functools.lru_cache(maxsize=64)
-def _font(size: int):
+def _font(size: int, weight="Regular"):
     paths = ["/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
              "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
              "/usr/share/fonts/dejavu/DejaVuSans.ttf",
@@ -316,6 +316,8 @@ def _font(size: int):
              "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"]
     if os.name == "nt":
         paths.insert(0, str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "arial.ttf"))
+    # Prefer the same type used in the desktop application, also in headless previews.
+    paths.insert(0, str(Path(__file__).resolve().parents[2] / "assets" / "fonts" / f"Rubik-{weight}.ttf"))
     for p in paths:
         try:
             return ImageFont.truetype(p, size)
@@ -418,12 +420,10 @@ def _graphics_on(board: dict, layer: str):
             yield [_fp_world(fp, p) for p in pts], closed, g, fp
 
 
-def _paint_silk(img: Image.Image, board: dict, fr: _Frame, side: str,
-                refs: bool = True) -> None:
+def _paint_silk(img: Image.Image, board: dict, fr: _Frame, side: str) -> None:
     draw = ImageDraw.Draw(img)
     layer = f"{side}.SilkS"
     s = fr.scale
-    labelled: set[str] = set()
     for pts, closed, g, fp in _graphics_on(board, layer):
         if (g.get("type") or g.get("kind")) == "text":
             continue
@@ -433,45 +433,239 @@ def _paint_silk(img: Image.Image, board: dict, fr: _Frame, side: str,
         if closed and g.get("fill") in (True, "solid", "yes"):
             draw.polygon(fr.pts(pts), fill=_SILK)
         _stroke(draw, fr.pts(pts + ([pts[0]] if closed else [])), w, _SILK)
-    if not refs:
-        return
-    # Reference designators: at the footprint's own silk text when it has one, else just
-    # above the part's courtyard so the label never hides its pads.
+
+
+def _box(points):
+    xs, ys = zip(*points)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _on_side(board, side):
     for fp in board.get("footprints") or []:
-        if (fp.get("side") or "top") != ("bottom" if side == "B" else "top"):
-            continue
         ref = str(fp.get("ref") or "")
-        if not ref or ref in labelled or ref.startswith("#"):
+        if ref and not ref.startswith("#") and (fp.get("side") or "top") == side:
+            yield fp
+
+
+def _repeat_groups(board, side):
+    """Identical numbered pad patterns in the same orientation, irrespective of nets."""
+    groups = {}
+    for fp in _on_side(board, side):
+        pads = fp.get("pads") or []
+        if not pads or not all(_xy(p.get("pos")) for p in pads):
             continue
-        pos = None
-        size_mm = 1.0
-        for g in fp.get("graphics") or []:
-            if (g.get("type") or g.get("kind")) == "text" and g.get("layer") == layer and \
-                    str(g.get("text")) in ("REF**", "${REFERENCE}", "%R", ref):
-                pos = _fp_world(fp, _xy(g.get("pos")) or (0, 0))
-                size_mm = _f(g.get("size"), 1.0) or 1.0
+        signature = tuple((str(p.get("number")), tuple(p["pos"]), tuple(p.get("size") or []),
+                           p.get("shape"), _f(p.get("angle")), p.get("roundrect_ratio"),
+                           str(p.get("drill")), tuple(p.get("layers") or [])) for p in pads)
+        key = (fp.get("fpid"), str(fp["ref"]).rstrip("0123456789"), _f(fp.get("angle")) % 360,
+               signature)
+        groups.setdefault(key, []).append(fp)
+    # Rank by the number of repeated pads, capping the weight of large packages.
+    return sorted((g for g in groups.values() if len(g) >= 3),
+                  key=lambda g: (-len(g) * min(16, len(g[0]["pads"])), str(g[0]["ref"])))
+
+
+def _board_frame(board, view, canvas, ss):
+    """Reserve only unused letterbox space. Keep the overview's full scale."""
+    w, h = canvas
+    fr = _fit_frame(board_bounds(board), canvas, view == "bottom",
+                    (12 * ss, 34 * ss, 12 * ss, 30 * ss))
+    if view not in ("top", "bottom") or w < 900 * ss or h < 600 * ss:
+        return fr, []
+    below = int(2 * (fr.oy - 34 * ss)) - 54 * ss
+    right = int(2 * (fr.ox - 12 * ss)) - 54 * ss
+    if below < 180 * ss and right < 300 * ss:
+        return fr, []
+    groups = _repeat_groups(board, view)[:3]
+    if not groups:
+        return fr, []
+    cards = []
+    if below >= 180 * ss:
+        height = min(300 * ss, below)
+        fr.oy -= height / 2
+        width = (w - 24 * ss) // len(groups)
+        for i, group in enumerate(groups):
+            cards.append((group, (12 * ss + i * width, h - 40 * ss - height, width - 8 * ss, height)))
+    else:
+        width = min(400 * ss, right)
+        fr.ox -= width / 2
+        height = (h - 80 * ss) // len(groups)
+        for i, group in enumerate(groups):
+            cards.append((group, (w - 12 * ss - width, 36 * ss + i * height, width, height - 8 * ss)))
+    return fr, cards
+
+
+def _place_label(ink, owner, font, text, gap, *, outward=False):
+    """Reserve measured ink and a short straight leader, or defer until a closer view."""
+    x0, y0, x1, y1 = owner
+    if x0 < 0 or y0 < 0 or x1 >= ink.width or y1 >= ink.height:
+        return None
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    l, t, r, b = font.getbbox(text)
+    w, h = r - l + 8 * SS, b - t + 6 * SS
+    positions = [(cx - w/2, y0 - gap - h, cx, y0), (cx - w/2, y1 + gap, cx, y1),
+                 (x1 + gap, cy - h/2, x1, cy), (x0 - gap - w, cy - h/2, x0, cy)]
+    if outward:
+        # Point away from the package centre along the pad's long axis.
+        vertical = positions[:2] if cy < ink.height/2 else positions[1::-1]
+        horizontal = positions[2:] if cx > ink.width/2 else positions[3:1:-1]
+        positions = vertical + horizontal if y1-y0 >= x1-x0 else horizontal + vertical
+    for x, y, ax, ay in positions:
+        x, y = round(x), round(y)
+        if x < SS or y < SS or x + w >= ink.width - SS or y + h >= ink.height - SS:
+            continue
+        box = (x, y, x + w, y + h)
+        if ink.crop((x - SS, y - SS, x + w + SS, y + h + SS)).getbbox():
+            continue
+        end = (min(max(ax, x), x + w), min(max(ay, y), y + h))
+        if any(ink.getpixel((round(ax + (end[0]-ax)*f), round(ay + (end[1]-ay)*f)))
+               for f in (0.5, 0.8)):
+            continue
+        mask = ImageDraw.Draw(ink)
+        mask.rectangle(box, fill=255)
+        mask.line([(ax, ay), end], fill=255, width=2 * SS)
+        return box, [(ax, ay), end], (x + 4 * SS - l, y + 3 * SS - t)
+    return None
+
+
+_ACCENT = (103, 227, 236)
+_DETAIL_COLORS = (_ACCENT, (255, 166, 123), (200, 176, 255))
+_MUTED = (172, 186, 199)
+_PANEL = (36, 43, 47)
+
+
+def _paint_references(img, board, fr, side, cards, *, focus=None, accent=_ACCENT):
+    draw = ImageDraw.Draw(img)
+    ink = Image.new("L", img.size)
+    mask = ImageDraw.Draw(ink)
+    examples = {}
+    if focus:
+        examples[id(focus)] = accent
+    else:
+        mask.rectangle((0, 0, 8 * SS, fr.height), fill=255)
+        mask.rectangle((fr.width - 8 * SS, 0, fr.width, fr.height), fill=255)
+        mask.rectangle((0, 0, fr.width, 40 * SS), fill=255)
+        mask.rectangle((0, fr.height - 36 * SS, fr.width, fr.height), fill=255)
+    for i, (group, (x, y, w, h)) in enumerate(cards):
+        examples[id(group[0])] = _DETAIL_COLORS[i]
+        mask.rectangle((x, y, x+w, y+h), fill=255)
+    # Use the actual visible copper, including arcs and vias. Pours form the
+    # background and must not suppress every label on a filled board.
+    cu = copper_ids(board)
+    _paint_copper(mask, board, fr, cu[-1] if fr.mirror else cu[0], cu, zones=False)
+    _paint_holes(mask, board, fr, 255)
+    owners = []
+    for fp in _on_side(board, side):
+        env = component_envelope(fp)
+        if not env:
+            continue
+        box = _box(fr.pts(env))
+        mask.rectangle(box, fill=255)
+        x0, y0, x1, y1 = box
+        owners.append((id(fp) in examples, max(x1-x0, y1-y0), box, str(fp["ref"]),
+                       examples.get(id(fp), _SILK)))
+    font = _font((15 if fr.width >= 900 * SS else 13) * SS, "Medium")
+    seen = set()
+    for example, span, box, ref, color in sorted(owners, reverse=True):
+        if example:
+            draw.rectangle(box, outline=color, width=2 * SS)
+        if ref in seen or (span < 10 * SS and not example):
+            continue
+        result = _place_label(ink, box, font, ref, 5 * SS)
+        if result:
+            label, leader, origin = result
+            draw.line(leader, fill=color, width=SS)
+            draw.rounded_rectangle(label, 3 * SS, fill=color if example else (10, 40, 30))
+            draw.text(origin, ref, font=font, fill=_HOLE if example else color)
+            seen.add(ref)
+
+
+def _pad_map(fp, size, *, nets=False):
+    """Isolated footprint at board orientation. Use the very same pad and drill painters."""
+    board = {"footprints": [fp]}
+    bottom = fp.get("side") == "bottom"
+    margin = (95, 52) if nets else (38, 30)
+    fr = _fit_frame(board_bounds(board), size, bottom, tuple(v*SS for v in margin*2))
+    img = Image.new("RGB", size, _PANEL)
+    draw = ImageDraw.Draw(img)
+    ink = Image.new("L", size)
+    mask = ImageDraw.Draw(ink)
+    pads = []
+    for pad in fp["pads"]:
+        if not _xy(pad.get("pos")):
+            continue
+        poly = fr.pts(_pad_polygon(fp, pad))
+        if pad.get("type") != "np_tht":
+            draw.polygon(poly, fill=_PAD)
+        mask.polygon(poly, fill=255)
+        pads.append((str(pad.get("number") or ""), _box(poly), pad))
+    _paint_holes(draw, board, fr, _HOLE)
+    font = _font((19 if nets else 15) * SS, "Medium")
+    for number, box, pad in pads:
+        if not number:
+            continue
+        net = str(pad.get("net") or "")
+        labels = [number]
+        if nets and net:
+            labels.insert(0, f"{number}  {net}")
+        for text in labels:
+            result = _place_label(ink, box, font, text, 6*SS, outward=True)
+            if result:
+                _, leader, origin = result
+                draw.line(leader, fill=_MUTED, width=SS)
+                draw.text(origin, text, font=font, fill=_TEXT)
                 break
-        px_size = int(max(size_mm * s * 0.9, 10 * SS))
-        if px_size > 0.06 * fr.height:
-            px_size = int(0.06 * fr.height)
-        font = _font(px_size)
-        anchor = "mm"
-        if pos is None:
-            env = component_envelope(fp)
-            if env:
-                ex = [fr.px(p) for p in env]
-                x = sum(p[0] for p in ex) / len(ex)
-                y = min(p[1] for p in ex) - 0.25 * s
-                anchor = "ms"
-            elif _xy(fp.get("pos")):
-                x, y = fr.px(_xy(fp.get("pos")))
-            else:
-                continue
         else:
-            x, y = fr.px(pos)
-        draw.text((x, y), ref, fill=_SILK, font=font, anchor=anchor,
-                  stroke_width=max(1, px_size // 10), stroke_fill=(20, 40, 25))
-        labelled.add(ref)
+            # Inner pads of a grid can be surrounded. In an isolated map only,
+            # permit a number inside a sufficiently large solid pad. Never hide a hole.
+            x0, y0, x1, y1 = box
+            if (not pad.get("drill") and _f(pad.get("angle")) % 90 == 0 and
+                    _f(fp.get("angle")) % 90 == 0 and
+                    x1-x0 > font.getlength(number) + 5*SS and y1-y0 > font.size + 4*SS):
+                draw.text(((x0+x1)/2, (y0+y1)/2), number, font=font, anchor="mm", fill=_HOLE)
+    return img, fr
+
+
+def _neighbourhood(board, fp, size, cu):
+    """Render nearby board geometry at a new scale, never enlarge the overview raster."""
+    env = component_envelope(fp)
+    x0, y0, x1, y1 = _box(env)
+    cx, cy = (x0+x1)/2, (y0+y1)/2
+    span = max(x1-x0, y1-y0, 1.0)
+    scale = min(size[0] / (span*4.4), size[1] / (span*2.5))
+    left, top = cx - size[0]/(2*scale), cy + size[1]/(2*scale)
+    bottom = fp.get("side") == "bottom"
+    fr = _Frame(left, top, scale, bottom, *size, xspan=size[0]/scale)
+    img = _paint_side_view(board, fr, "B" if bottom else "F", cu)
+    return img, fr
+
+
+def _paint_cards(img, board, cards, scale, cu):
+    draw = ImageDraw.Draw(img)
+    font = _font(15*SS, "Medium")
+    for i, (group, (x, y, w, h)) in enumerate(cards):
+        fp, color = group[0], _DETAIL_COLORS[i]
+        size = (w, h - 46*SS)
+        if len(fp["pads"]) <= 2 and component_envelope(fp):
+            detail, fr = _neighbourhood(board, fp, size, cu)
+            _paint_references(detail, board, fr, fp.get("side") or "top", [], focus=fp, accent=color)
+            kind = "Area"
+        else:
+            detail, fr = _pad_map(fp, size)
+            kind = "Pads"
+        img.paste(detail, (x, y + 46*SS))
+        draw.rectangle((x, y, x+w-1, y+46*SS-1), fill=_PANEL)
+        draw.rectangle((x, y, x+w-1, y+2*SS), fill=color)
+        title = f"{fp['ref']}   /   {kind}   {fr.scale/scale:.1f}x"
+        count = f"{len(group)} matching layouts"
+        mid = y+24*SS
+        if font.getlength(title + count) > w - 42*SS:
+            title = str(fp["ref"])
+        if font.getlength(title + count) > w - 42*SS:
+            count = f"x{len(group)}"
+        if font.getlength(title + count) <= w - 42*SS:
+            draw.text((x+12*SS, mid), title, font=font, anchor="lm", fill=color)
+            draw.text((x+w-12*SS, mid), count, font=font, anchor="rm", fill=_TEXT)
 
 
 def _board_mask(board: dict, fr: _Frame) -> Image.Image:
@@ -534,7 +728,7 @@ def _paint_side_view(board: dict, fr: _Frame, side: str, cu: list[str],
                                                            pads_only=True)))
     holes = _mask(fr, lambda d: _paint_holes(d, board, fr, 255))
     img.paste(_HOLE, mask=holes)
-    _paint_silk(img, board, fr, side, refs=not transparent_outside)
+    _paint_silk(img, board, fr, side)
     draw = ImageDraw.Draw(img)
     for loop in _outline_loops(board):
         draw.line(fr.pts(loop + [loop[0]]), fill=_EDGE, width=max(1, SS))
@@ -852,13 +1046,21 @@ def _render_canvas(board: dict, view: str, canvas: tuple[int, int], ss: int,
     if view == "iso":
         img = _paint_iso(board, canvas, cu)
     else:
-        margins = (12 * ss, 34 * ss, 12 * ss, 30 * ss)
-        fr = _fit_frame(board_bounds(board), canvas, view == "bottom", margins)
+        fr, cards = _board_frame(board, view, canvas, ss)
         if view == "copper":
             img = _paint_copper_view(board, fr, cu)
         else:
             img = _paint_side_view(board, fr, "B" if view == "bottom" else "F", cu)
+            _paint_references(img, board, fr, view, cards)
+            _paint_cards(img, board, cards, fr.scale, cu)
     _annotate(img, VIEW_TITLES[view], letter, fr)
+    if view in ("top", "bottom") and fr.width >= 900*SS:
+        draw = ImageDraw.Draw(img)
+        summary = board_summary(board)
+        w, h = summary["size_mm"]
+        line = (f"{w:g} x {h:g} mm     /     {summary['copper_layers']} layers     /     "
+                f"{summary['footprints']} components")
+        draw.text((fr.width-14*SS, 20*SS), line, fill=_MUTED, font=_font(15*SS), anchor="rm")
     return img
 
 
@@ -879,8 +1081,85 @@ def board_summary(board: dict) -> dict:
     }
 
 
-def render_board(board: dict, view: str | None = None) -> tuple[Image.Image, str]:
+def _component_view(board, view, target):
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("Board target must be one exact footprint reference, e.g. U1.")
+    matches = [fp for fp in board.get("footprints") or [] if fp.get("ref") == target]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one board footprint for {target!r}, found {len(matches)}.")
+    fp = matches[0]
+    side = fp.get("side") or "top"
+    if view and view != side:
+        raise ValueError(f"{target} is on the {side}. Omit view or request view={side!r}.")
+    pads = fp.get("pads") or []
+    if not pads or not all(_xy(p.get("pos")) for p in pads):
+        raise ValueError(f"{target} has no complete pad geometry.")
+    # The same side transform as the overview, with a separate whole-board locator.
+    with _RENDER_LOCK:
+        img = Image.new("RGB", (1280*SS, 960*SS), _BG)
+        detail, fr = _pad_map(fp, (864*SS, 846*SS), nets=True)
+        img.paste(detail, (16*SS, 60*SS))
+        draw = ImageDraw.Draw(img)
+        loc = _fit_frame(board_bounds(board), (356*SS, 248*SS), side == "bottom", (8*SS,)*4)
+        thumb = _paint_side_view(board, loc, "B" if loc.mirror else "F", copper_ids(board))
+        img.paste(thumb, (904*SS, 60*SS))
+        env = component_envelope(fp)
+        x, y = loc.px(_xy(fp.get("pos")) or schema.pad_world(fp, pads[0]))
+        x += 904*SS
+        y += 60*SS
+        draw.ellipse((x-10*SS, y-10*SS, x+10*SS, y+10*SS), outline=_BG, width=4*SS)
+        draw.ellipse((x-9*SS, y-9*SS, x+9*SS, y+9*SS), outline=_ACCENT, width=2*SS)
+        font = _font(17*SS)
+        title = f"{target}    /    {side} pad map    /    {len(pads)} pads"
+        title_font = _font(22*SS, "Medium")
+        heading = title
+        if title_font.getlength(title) > 850*SS:
+            heading = f"{target[:24]}...    /    {side} pad map"
+        draw.text((18*SS, 15*SS), heading, font=title_font, fill=_ACCENT)
+        draw.text((904*SS, 18*SS), "Location on board", font=font, fill=_TEXT)
+        y = 324
+        if len(pads) <= 10 and env:
+            draw.text((904*SS, y*SS), "Nearby components", font=font, fill=_TEXT)
+            area, area_fr = _neighbourhood(board, fp, (356*SS, 212*SS), copper_ids(board))
+            _paint_references(area, board, area_fr, side, [], focus=fp)
+            img.paste(area, (904*SS, (y+32)*SS))
+            y += 264
+        draw.rectangle((904*SS, y*SS, 1260*SS, (y+31)*SS), fill=(33, 62, 67))
+        draw.text((916*SS, (y+5)*SS), "Pad", font=font, fill=_ACCENT)
+        draw.text((998*SS, (y+5)*SS), "Net", font=font, fill=_ACCENT)
+        y += 32
+        for i, pad in enumerate(pads[:20]):
+            if i % 2 == 0:
+                draw.rectangle((904*SS, y*SS, 1260*SS, (y+26)*SS), fill=_PANEL)
+            for x, width, text in ((916, 76, str(pad.get("number") or "-")),
+                                   (998, 256, str(pad.get("net") or "(no net)"))):
+                if font.getlength(text) > width*SS:
+                    text = text[:24]
+                    while text and font.getlength(text + "...") > width*SS:
+                        text = text[:-1]
+                    text += "..."
+                draw.text((x*SS, (y+3)*SS), text, font=font, fill=_TEXT)
+            y += 27
+        if len(pads) > 20:
+            draw.text((904*SS, 910*SS), f"+ {len(pads)-20} more pads", font=font, fill=_TEXT)
+        footer = f"{fp.get('value') or ''}    /    {fp.get('fpid') or 'Isolated footprint'}"
+        if font.getlength(footer) <= 630*SS:
+            draw.text((18*SS, 919*SS), footer, font=font, fill=_MUTED)
+        draw.text((880*SS, 919*SS), f"{fr.scale/SS:.2f} px per mm", anchor="rt",
+                  font=font, fill=_MUTED)
+        img = img.reduce(SS)
+    nets = ", ".join(f"{p.get('number') or '-'}={p.get('net') or '(no net)'}" for p in pads[:128])
+    if len(pads) > 128:
+        nets += f", {len(pads)-128} more pads omitted"
+    facing = "seen from below" if side == "bottom" else "seen from above"
+    return img, (f"{title}, {facing}. {fp.get('value') or ''} {fp.get('fpid') or ''}. "
+                 f"Pad nets for {target}: {nets}.")
+
+
+def render_board(board: dict, view: str | None = None, *, target: str | None = None) -> tuple[Image.Image, str]:
     """(image, caption). No view: 2x2 grid A top / B bottom / C iso / D copper."""
+    if target is not None:
+        return _component_view(board, view, target)
     if view is None:
         tiles = [("A", "top"), ("B", "bottom"), ("C", "iso"), ("D", "copper")]
         grid = Image.new("RGB", (TILE[0] * 2, TILE[1] * 2), _BG)
@@ -895,7 +1174,20 @@ def render_board(board: dict, view: str | None = None) -> tuple[Image.Image, str
     else:
         img = render_view(board, view, (TILE[0] * 2, TILE[1] * 2))
         shown = VIEW_TITLES[view]
-    return img, caption(board, shown)
+    note = caption(board, shown)
+    if view in (None, "top", "bottom"):
+        note += (" Crowded references are omitted. Use render_part with target set to an exact "
+                 "reference for an isolated pad map and net list.")
+    if view in ("top", "bottom"):
+        _, cards = _board_frame(board, view, img.size, 1)
+        if cards:
+            note += " Colored outlines locate examples. Matching pad layouts do not imply equal nets."
+            for group, _ in cards:
+                refs = ", ".join(str(fp["ref"]) for fp in group[:24])
+                if len(group) > 24:
+                    refs += f", +{len(group)-24} more"
+                note += f" {len(group)} matching layouts ({refs})."
+    return img, note
 
 
 def caption(board: dict, shown: str) -> str:
@@ -920,7 +1212,6 @@ def board_to_pixel(board: dict, view: str, size: tuple[int, int], point) -> tupl
     if view not in ("top", "bottom", "copper"):
         raise ValueError("board_to_pixel maps the 2D views only")
     cw, ch, ss = _canvas_size(size)
-    margins = (12 * ss, 34 * ss, 12 * ss, 30 * ss)
-    fr = _fit_frame(board_bounds(board), (cw, ch), view == "bottom", margins)
+    fr, _ = _board_frame(board, view, (cw, ch), ss)
     x, y = fr.px(point)
     return (x / ss, y / ss)

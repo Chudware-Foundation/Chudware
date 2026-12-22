@@ -694,6 +694,73 @@ TEST_CASE("eval_interference: members filter shrinks the pairwise set") {
     CHECK_THROWS(doc_eval_interference(b.id, json{{"members", n0}}));
 }
 
+TEST_CASE("eval_interference: a repeated check recomputes only the pairs that changed") {
+    // Touching, overlapping and distant pairs, one member with two solids.
+    IntegrityFixtureFile block{std::filesystem::temp_directory_path() / "repeat_check_block.brep"};
+    IntegrityFixtureFile twin{std::filesystem::temp_directory_path() / "repeat_check_twin.brep"};
+    REQUIRE(BRepTools::Write(BRepPrimAPI_MakeBox(10, 10, 10).Shape(), block.path.string().c_str()));
+    REQUIRE(BRepTools::Write(interference_compound({
+        BRepPrimAPI_MakeBox(4, 4, 4).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(6, 6, 0), gp_Dir(0, 0, 1)), 2, 12).Shape()}),
+        twin.path.string().c_str()));
+    const auto at = [](double x) { return json::array({1,0,0,x, 0,1,0,0, 0,0,1,0, 0,0,0,1}); };
+    const auto assembly = [&](const std::vector<double>& xs) {
+        json ops = json::array();
+        for (std::size_t i = 0; i < xs.size(); ++i)
+            ops.push_back({{"op", "asm_insert_component"}, {"fixed", true},
+                {"name", "M" + std::to_string(i)}, {"transform", at(xs[i])},
+                {"source", {{"path", (i == 2 ? twin : block).path.string()}}}});
+        const std::string id = doc_new("assembly", "RepeatCheck").at("doc_id");
+        return std::make_pair(id, doc_apply_ops(id, -1, ops, false).at("id_map"));
+    };
+    json params = {{"include_coincident", true}};
+    SUBCASE("exact") {}
+    SUBCASE("threshold without meshes") {
+        params["clearance_mode"] = "threshold";
+        params["include_overlap_mesh"] = false;
+        params["min_clearance_mm"] = 3.0;
+    }
+    const auto check = [&](const std::string& id) {
+        json report = doc_eval_interference(id, params);
+        const int reused = report.at("pairs_reused");
+        report.erase("pairs_reused");
+        return std::make_pair(report, reused);
+    };
+    const auto [id, ids] = assembly({0, 10, 15, 60});
+    const auto [first, first_reused] = check(id);
+    REQUIRE_MESSAGE(first.at("complete") == true, first.dump());
+    REQUIRE(first.at("interferences").size() == 1);
+    REQUIRE(first.at("contacts").size() == 1);
+    CHECK(first_reused == 0);
+    const auto [again, again_reused] = check(id);
+    CHECK(again == first);
+    CHECK(again_reused == 6);
+
+    // Moving one of four members leaves three pairs; the report is the one a new document
+    // in the final arrangement gives.
+    doc_apply_ops(id, -1, json::array({{{"op", "asm_edit_component"}, {"id", ids.at("$1")},
+                                        {"transform", at(56)}}}), false);
+    const auto [moved, moved_reused] = check(id);
+    const auto [fresh_id, fresh_ids] = assembly({0, 56, 15, 60});
+    const auto [fresh, fresh_reused] = check(fresh_id);
+    CHECK(moved_reused == 3);
+    CHECK(fresh_reused == 0);
+    REQUIRE(fresh_ids == ids);
+    CHECK(moved == fresh);
+    CHECK(moved.at("interferences") != first.at("interferences"));
+
+    // Another request is another question.
+    params["min_clearance_mm"] = 7.0;
+    CHECK(check(id).second == 0);
+    // A scoped check reads the same pairs and does not forget the others.
+    params["members"] = json::array({"M0", "M1"});
+    CHECK(check(id).second == 1);
+    params.erase("members");
+    CHECK(check(id).second == 6);
+    chudware::doc::doc_close(id);
+    chudware::doc::doc_close(fresh_id);
+}
+
 // (2) box + boss + engulfing cut -> doc_eval_feature_overlap must report a boss_swallowed
 // pair (ok:false) and list the boss as a dead feature (the cut removes 100% of its tool
 // volume). Base [0,40]x[0,40]x[0,20]; Boss [15,25]x[15,25]x[15,25] merged in (adds the
@@ -970,7 +1037,10 @@ TEST_CASE("eval_interference: threshold classifies every pair without inventing 
         CHECK(pair.at("distance").is_number());
         CHECK_FALSE(pair.contains("distance_lower_bound_mm"));
     }
-    CHECK(doc_eval_interference(b.id, {{"clearance_mode", "exact"}}) == exact);
+    json repeated = doc_eval_interference(b.id, {{"clearance_mode", "exact"}});
+    CHECK(repeated.at("pairs_reused") == 3);
+    repeated["pairs_reused"] = exact.at("pairs_reused");
+    CHECK(repeated == exact);
     CHECK_THROWS(doc_eval_interference(b.id, {{"clearance_mode", "approximate"}}));
     CHECK_THROWS(doc_eval_interference(b.id, {{"clearance_mode", false}}));
 }

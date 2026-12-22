@@ -35,8 +35,8 @@ std::string which(const std::string& name);
 // On timeout: the process group/tree is killed, returncode -1, timed_out=true.
 // On excess output: the group/tree is killed, returncode -1,
 // output_limit_exceeded=true; stderr includes a marker within the same budget.
-// minimal_env passes only PATH (and Windows SystemRoot), HOME and TMPDIR;
-// HOME/TMPDIR are the absolute cwd. Credentials/operator environment are absent.
+// minimal_env passes only PATH, HOME and TMPDIR, plus SystemRoot, TEMP and TMP on
+// Windows; HOME and the temp folders are the absolute cwd. Credentials/operator environment are absent.
 RunResult run_capture(const std::vector<std::string>& argv, const std::string& cwd,
                       double timeout_s, bool minimal_env = false,
                       std::size_t output_limit = 1024 * 1024);

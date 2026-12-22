@@ -9,6 +9,7 @@ Run:  python -m pytest services/ecad/test_board_render.py -q
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import io
 import json
 import time
@@ -183,3 +184,133 @@ def test_render_board_does_not_mutate_the_document():
     before = json.dumps(board, sort_keys=True)
     br.render_board(board)
     assert json.dumps(board, sort_keys=True) == before
+
+def dense_board():
+    """Three rows of repeated packages and a field of closely spaced passives."""
+    b = schema.new_board("Channel bank")
+    b["outline"] = {"closed": True, "shapes": [
+        {"type": "rect", "p1": [0, 0], "p2": [150, 60]}]}
+    header, ic = make_board()["footprints"][-2:]
+    names = ("VCC", "SCLK", "DIN", "GND", "CS", "DOUT", "EN", "SIG")
+    b["nets"] = [{"name": name, "class": "default"} for name in names]
+    b["footprints"] = []
+    for i in range(12):
+        for part, prefix, y in ((header, "J", 52), (ic, "U", 37), (ic, "U", 14)):
+            fp = deepcopy(part)
+            fp.update(pos=[8 + 12*i, y], angle=90, ref=prefix + str(i + (13 if y == 14 else 1)))
+            fp["id"] = f"fp{1000 + len(b['footprints'])}"
+            for k, pad in enumerate(fp["pads"]):
+                pad["id"] = fp["ref"] + "_" + pad["number"]
+                if prefix == "U":
+                    pad["net"] = names[k]
+            b["footprints"].append(fp)
+        for j in range(12):
+            n = i*12 + j + 1
+            b["footprints"].append(_smd_pair(n, f"R{n}", 4 + 12*i + 4*(j%3), 22 + 2*(j//3)))
+    return b
+
+
+def test_dense_board_repeats_and_alignment():
+    board = dense_board()
+    assert schema.validate_board(board) == []
+    before = json.dumps(board, sort_keys=True)
+    img, caption = br.render_board(board, "top")
+    assert "24 matching layouts (U1, U13" in caption
+    assert "12 matching layouts (J1" in caption
+    assert "144 matching layouts (R1" in caption
+    assert "target" in caption
+    assert json.dumps(board, sort_keys=True) == before
+    fr, cards = br._board_frame(board, "top", img.size, 1)
+    assert len(cards) == 3
+    for group, (x, y, w, h) in cards:
+        assert y > fr.px((0, 0))[1] and x + w < img.width and y + h < img.height
+        assert _pixel(img, (x + 5, y + 5)) == br._PANEL
+    for fp in board["footprints"]:
+        pad = fp["pads"][0]
+        pos = schema.pad_world(fp, pad)
+        color = _pixel(img, br.board_to_pixel(board, "top", img.size, pos))
+        assert max(color) < 50 if pad.get("drill") else color[0] > 165
+
+
+def test_repeats_keep_orientation_numbering_and_side_separate():
+    board = dense_board()
+    j1, u1, u13 = board["footprints"][:3]
+    j1["side"] = "bottom"
+    u1["pads"][0]["number"] = "99"
+    u13["angle"] = 180
+    board["footprints"][4]["pads"][0]["net"] = "VCC"
+    groups = br._repeat_groups(board, "top")
+    assert sorted(map(len, groups)) == [11, 22, 144]
+    assert not br._repeat_groups(board, "bottom")
+
+
+def test_label_placement_respects_edges_and_occupied_pixels():
+    ink = Image.new("L", (250, 140))
+    font = br._font(28)
+    assert br._place_label(ink, (100, 1, 140, 30), font, "U1", 10)[0][1] == 40
+    ink.paste(255, (0, 0, *ink.size))
+    assert br._place_label(ink, (100, 60, 140, 90), font, "U1", 10) is None
+
+
+def test_target_is_exact_and_uses_mounting_side():
+    board = make_board()
+    img, note = br.render_board(board, target="C1")
+    assert img.size == (1280, 960) and "seen from below" in note
+    assert "1=SIG, 2=GND" in note
+    with pytest.raises(ValueError, match="is on the bottom"):
+        br.render_board(board, "top", target="C1")
+    with pytest.raises(ValueError, match="found 0"):
+        br.render_board(board, target="C")
+    board["footprints"].append(deepcopy(board["footprints"][0]))
+    with pytest.raises(ValueError, match="found 2"):
+        br.render_board(board, target="R1")
+
+def test_portrait_board_places_details_in_side_margin():
+    board = dense_board()
+    board["outline"]["shapes"][0]["p2"] = [150, 230]
+    fr, cards = br._board_frame(board, "top", (1280, 960), 1)
+    assert len(cards) == 3
+    assert all(x > fr.px((150, 0))[0] and y+h < fr.height for _, (x, y, w, h) in cards)
+    assert not br._board_frame(board, "top", br.TILE, 1)[1]
+    assert not br._board_frame(board, "bottom", (1280, 960), 1)[1]
+    assert not br._board_frame(board, "copper", (1280, 960), 1)[1]
+
+
+def test_large_target_keeps_pad_counts_and_bounds_caption():
+    board = make_board()
+    fp = board["footprints"][-1]
+    fp["pads"] = [dict(fp["pads"][0], number=str(i+1), pos=[(i%16)*3, (i//16)*3])
+                  for i in range(144)]
+    img, note = br.render_board(board, target=fp["ref"])
+    assert img.size == (1280, 960)
+    assert "144 pads" in note and "16 more pads omitted" in note
+    assert "128=SIG" in note and "129=SIG" not in note
+
+def test_overview_keeps_reference_ink_off_visible_routes_and_vias():
+    b = make_board()
+    fp = _smd_pair(30, "R30", 15, 10)
+    b.update(footprints=[fp], tracks=[], vias=[], zones=[])
+    # The two routes and via obstruct the preferred three label slots.
+    fr = br._fit_frame((0, 0, 30, 20), (1280, 960), False, (0, 0, 0, 0))
+    for y in (8.6, 11.4):
+        b["tracks"].append({"layer": "F.Cu", "kind": "segment", "width": 0.5,
+                            "p1": [10, y], "p2": [20, y]})
+    b["vias"] = [{"at": [17, 10], "diameter": 0.6, "drill": 0.3,
+                  "layers": ["F.Cu", "B.Cu"], "type": "through"}]
+    img = Image.new("RGB", (1280, 960))
+    br._paint_references(img, b, fr, "top", [])
+    assert img.getbbox() and img.getbbox()[2] <= fr.px((13.5, 10))[0] + 2
+    # A fourth obstruction defers the label. No unrelated fifth position is tried.
+    b["vias"].append(dict(b["vias"][0], at=[13, 10]))
+    img = Image.new("RGB", (1280, 960))
+    br._paint_references(img, b, fr, "top", [])
+    assert not img.getbbox()
+
+
+def test_roomy_pad_map_labels_leave_the_copper_clear():
+    fp = make_board()["footprints"][-1]
+    img, fr = br._pad_map(fp, (1728, 1692), nets=True)
+    for pad in fp["pads"]:
+        x0, y0, x1, y1 = br._box(fr.pts(br._pad_polygon(fp, pad)))
+        inside = img.crop((x0+3, y0+3, x1-3, y1-3))
+        assert inside.getcolors() == [(inside.width * inside.height, br._PAD)]

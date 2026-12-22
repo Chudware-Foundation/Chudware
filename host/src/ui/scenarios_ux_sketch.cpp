@@ -1276,12 +1276,157 @@ void UxQualityFrame::sketchAndStudies() {
             std::abs(arc.at("ry").get<double>() - 4) < 1e-6 &&
             std::abs(arc.at("a0").get<double>()) < 1e-6 &&
             std::abs(arc.at("a1").get<double>() - 135) < 5;
+        // The commit reaches the document a moment after the release, later on a busy machine.
+        if (!moved && pipingNow() - s.stepStart < 20.0) return;
         if (!uxCheck("fitted_end_drag_keeps_shape", moved, {{"arc", arc}})) return;
         shoot("sketch_fitted_end_drag");
         uxNext(4378, 1); return;
     }
     case 4378:
         uxRegressionDone("sketch_fitted", 0); return;
+    case 4380: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("picking_new_part", st.docMirror.newPart(st.worker, error), {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        // A center rectangle with a circle tangent to the horizontal axis, plus a short line and
+        // an open arc: badges crowd the corners and the origin, and small targets sit near big ones.
+        const auto entities = nlohmann::json::array({
+            {{"id","e1"}, {"type","line"}, {"p1",{-40,-28}}, {"p2",{40,-28}}},
+            {{"id","e2"}, {"type","line"}, {"p1",{40,-28}}, {"p2",{40,28}}},
+            {{"id","e3"}, {"type","line"}, {"p1",{40,28}}, {"p2",{-40,28}}},
+            {{"id","e4"}, {"type","line"}, {"p1",{-40,28}}, {"p2",{-40,-28}}},
+            {{"id","e5"}, {"type","line"}, {"p1",{-40,-28}}, {"p2",{40,28}}, {"construction",true}},
+            {{"id","e6"}, {"type","circle"}, {"center",{-12,9}}, {"radius",9}},
+            {{"id","e7"}, {"type","line"}, {"p1",{20,-12}}, {"p2",{21.2,-12}}},
+            {{"id","e8"}, {"type","arc"}, {"center",{12,-14}}, {"radius",5}, {"start",0}, {"end",90}, {"ccw",true}}
+        });
+        auto con = [](const char* id, const char* type, std::vector<std::string> refs) {
+            return nlohmann::json{{"id", id}, {"type", type}, {"refs", std::move(refs)}};
+        };
+        const auto constraints = nlohmann::json::array({
+            con("c1", "coincident", {"e1.p2", "e2.p1"}), con("c2", "coincident", {"e2.p2", "e3.p1"}),
+            con("c3", "coincident", {"e3.p2", "e4.p1"}), con("c4", "coincident", {"e4.p2", "e1.p1"}),
+            con("c5", "coincident", {"e5.p1", "e1.p1"}), con("c6", "coincident", {"e5.p2", "e3.p1"}),
+            con("c7", "horizontal", {"e1"}), con("c8", "vertical", {"e2"}),
+            con("c9", "horizontal", {"e3"}), con("c10", "vertical", {"e4"}),
+            con("c11", "midpoint", {"origin", "e5"}), con("c12", "tangent", {"e6", "axis.h"})
+        });
+        const auto made = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Picking"},
+                {"params", {{"entities", entities}, {"constraints", constraints}}},
+                {"refs", {{"plane", "plane.top"}}}}}}
+        }));
+        s.feature = made.id_map.is_object() ? made.id_map.value("$0", std::string()) : "";
+        if (!made.aicm_path.empty()) st.loadDocMesh(made.aicm_path, error);
+        if (!uxCheck("picking_open_sketch", made.ok && !s.feature.empty() &&
+                     st.sketchMode->enterForFeature(st, s.feature), {{"error", made.error_message}})) return;
+        s.baseline = {{"pick", 0}, {"misses", nlohmann::json::array()}};
+        ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        uxNext(4381, 12); return;
+    }
+    case 4381:
+        if (ui::cameraAnimating() || st.rpc.interactionBusy() || st.rebuildsInFlight) return;
+        shoot("sketch_picking");
+        uxNext(4382, 1); return;
+    case 4382: {
+        // No badge may cover a sketch curve, a datum axis or another badge.
+        const float lines[][4] = {{-40,-28,40,-28}, {40,-28,40,28}, {40,28,-40,28}, {-40,28,-40,-28},
+                                  {-40,-28,40,28}, {-40,0,40,0}, {0,-28,0,28}};
+        std::vector<ImVec2> samples;
+        auto sample = [&](float x, float y) {
+            const float p[3] = {x, y, 0};
+            ImVec2 q;
+            if (sceneShotPoint(st, p, q)) samples.push_back(q);
+        };
+        for (const auto& l : lines)
+            for (int i = 0; i <= 400; ++i)
+                sample(l[0] + (l[2] - l[0]) * i / 400.0f, l[1] + (l[3] - l[1]) * i / 400.0f);
+        for (int i = 0; i < 360; ++i)
+            sample(-12 + 9 * std::cos(i * 0.0174533f), 9 + 9 * std::sin(i * 0.0174533f));
+        const auto& badges = st.sketchMode->relationBadgeRects();
+        nlohmann::json bad = nlohmann::json::array();
+        for (size_t i = 0; i < badges.size(); ++i) {
+            const auto& b = badges[i];
+            for (const auto& q : samples)
+                if (q.x > b.lo.x && q.x < b.hi.x && q.y > b.lo.y && q.y < b.hi.y) {
+                    bad.push_back({{"badge", b.cid}, {"over_line_at", {q.x, q.y}}});
+                    break;
+                }
+            for (size_t j = i + 1; j < badges.size(); ++j)
+                if (b.lo.x < badges[j].hi.x && badges[j].lo.x < b.hi.x &&
+                    b.lo.y < badges[j].hi.y && badges[j].lo.y < b.hi.y)
+                    bad.push_back({{"badge", b.cid}, {"over_badge", badges[j].cid}});
+        }
+        s.baseline["badges"] = {{"count", badges.size()}, {"samples", samples.size()}, {"overlaps", bad}};
+        uxNext(4383, 1); return;
+    }
+    case 4383: {
+        // Offsets are logical pixels from the projected point, i.e. realistic near misses.
+        struct Pick { const char* name; float x, y, dx, dy; const char* want; };
+        static const Pick picks[] = {
+            {"line_near_miss", 25, 28, 0, -9, "e3"},
+            {"corner_point", 40, -28, 6, 6, "e1.p2"},
+            {"circle_edge", -18.364f, 15.364f, 5, 5, "e6"},
+            {"circle_center", -12, 9, 6, -6, "e6.center"},
+            {"diagonal", 28, 19.6f, 0, 5, "e5"},
+            {"short_line_body", 20.6f, -12, 0, 1, "e7"},
+            {"arc_body", 15.536f, -10.464f, 3, -3, "e8"},
+            {"axis_inside_profile", 0, -20, 3, 0, "axis.y"},
+            {"arc_has_no_hidden_part", 12, -19, 0, 0, "e1,e2,e3,e4"},
+            {"origin", 0, 0, 4, 4, "origin"},
+        };
+        const int i = s.baseline["pick"].get<int>();
+        if (i == int(std::size(picks))) {
+            const auto& badges = s.baseline["badges"];
+            if (!uxCheck("picking_targets_and_badges", s.baseline["misses"].empty() &&
+                         badges["overlaps"].empty() && badges["count"].get<int>() >= 6 &&
+                         badges["samples"].get<int>() > 2500,
+                         {{"misses", s.baseline["misses"]}, {"badges", badges}})) return;
+            shoot("sketch_picking_selected");
+            uxNext(4384, 1); return;
+        }
+        const auto& p = picks[i];
+        const float world[3] = {p.x, p.y, 0};
+        ImVec2 q;
+        if (!sceneShotPoint(st, world, q)) {
+            uxCheck("picking_in_view", false, {{"pick", p.name}}); return;
+        }
+        q.x += p.dx * ui::uiScale; q.y += p.dy * ui::uiScale;
+        if (s.input.phase == 0) st.sketchMode->clearEntitySelection();
+        if (!s.input.click(q)) return;
+        auto got = st.sketchMode->selectedEntities();
+        std::sort(got.begin(), got.end());
+        std::string joined;
+        for (const auto& id : got) joined += (joined.empty() ? "" : ",") + id;
+        const auto& rel = st.sketchMode->selectedRelations();
+        if (joined != p.want || !rel.empty())
+            s.baseline["misses"].push_back({{"pick", p.name}, {"want", p.want}, {"got", joined},
+                                            {"relations", rel}, {"at", {q.x, q.y}}});
+        s.baseline["pick"] = i + 1;
+        s.settle = 2; return;
+    }
+    case 4384: {
+        // Clicking a badge selects its relation, even beside the line it belongs to.
+        const auto& badges = st.sketchMode->relationBadgeRects();
+        const auto it = std::find_if(badges.begin(), badges.end(),
+                                     [](const auto& b) { return b.cid == "c9"; });
+        if (s.input.phase == 0) {
+            if (!uxCheck("picking_badge_present", it != badges.end(), {})) return;
+            st.sketchMode->clearEntitySelection();
+        }
+        const ImVec2 at = it != badges.end()
+            ? ImVec2((it->lo.x + it->hi.x) * 0.5f, (it->lo.y + it->hi.y) * 0.5f) : s.input.point;
+        if (!s.input.click(at)) return;
+        const auto& rel = st.sketchMode->selectedRelations();
+        if (!uxCheck("picking_badge_selects_relation", rel.size() == 1 && rel[0] == "c9" &&
+                     st.sketchMode->selectedEntities().empty(), {{"relations", rel}})) return;
+        shoot("sketch_picking_badge");
+        uxNext(4385, 1); return;
+    }
+    case 4385:
+        uxRegressionDone("sketch_picking", 0); return;
     default:
         featureRecovery();
     }

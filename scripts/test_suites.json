@@ -231,6 +231,7 @@
   },
   "host": {
     "sketch": [
+      "test_sketch_badge_layout",
       "test_sketch_consumers",
       "test_sketch_model_snap"
     ],
@@ -246,6 +247,7 @@
       "test_re_points",
       "test_ref_datum_geom",
       "test_splat_renderer",
+      "test_label_layout",
       "test_scalar_probe",
       "test_tess_catchup"
     ],
@@ -515,6 +517,7 @@
       "services/mcp/test_cad_render_tools_bc.py",
       "services/mcp/test_closeup_camera.py",
       "services/mcp/test_inspect_tools.py",
+      "services/mcp/test_measure_view.py",
       "services/mcp/test_render_artifacts.py",
       "services/mcp/test_shot_planner.py",
       "services/mcp/test_render_resources.py",

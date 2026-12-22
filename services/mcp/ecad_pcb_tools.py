@@ -3087,16 +3087,17 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def ecad_optimize_traces(targets: Optional[Union[dict, str]] = None,
-                             doc_id: str = "") -> str:
-        """Post-route polish on the active board (E2): round ~90° corners to arcs, add
-        teardrops at pad/via junctions, and retune track widths toward impedance targets.
+                             doc_id: str = "", organic: bool = False) -> str:
+        """Round routed bends and tune single-ended widths. Set organic=True for tangent arcs including 45-degree bends.
 
-        ``targets`` is an optional ``{net_name: z0_ohm}`` map (or a JSON object string).
-        DRC-guarded: each change that introduces a clearance error is reverted. Residual
-        violations after the pass are listed honestly. Safe to re-run (idempotent).
+        Default polish rounds near-right angles and adds teardrops. Organic mode
+        skips teardrops, known pairs and matched nets. Pass targets={"RF": 50}
+        to limit organic edits to named nets and tune their widths in ohms. Omit
+        targets for the whole board and declared impedance targets. Organic edits
+        that add native DRC errors or airwires are rejected before saving.
 
-        Check connectivity changes and layout findings before the next board edit.
-        Use describe_board for details and ecad_run_drc before sign-off.
+        Bends shorten routes. Check lengths, refill zones and run ecad_run_drc and
+        ecad_check_impedance. Cross-section estimates do not simulate reflections.
         """
         from services.mcp import board_flow as _bf
 
@@ -3107,7 +3108,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                         next_actions=["ecad_new_pcb('myboard')",
                                       "board_from_schematic()"])
 
-        opt_opts: dict = {}
+        opt_opts: dict = {"organic": organic}
         if targets is not None:
             if isinstance(targets, str):
                 if targets.strip():
@@ -3135,6 +3136,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
         try:
             result = _bf.optimize_board_traces(session, opt_opts)
+        except ValueError as e:
+            return _err(str(e), hint="Use an exact routed net and a positive single-ended target in ohms.")
         except OpError as e:
             return _err(f"ecad_optimize_traces failed: {e.message}", hint=e.message,
                         next_actions=["ecad_status()"], code=e.code, detail=e.detail)
@@ -3181,5 +3184,14 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                     + " Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
+        if organic:
+            report = result["report"]
+            for key in ("organic", "z0", "shortened_mm", "reverted", "skipped"):
+                payload["report"][key] = report[key]
+            payload["next_actions"] = ["ecad_fill_zones()", "ecad_run_drc()", "ecad_run_sicheck()"]
+            if report["z0"]:
+                net = next(iter(report["z0"]))
+                payload["next_actions"].append(f"ecad_check_impedance(net_or_ref={net!r}, target={report['z0'][net]['target']})")
+            payload["hint"] = head + " Recheck path lengths and impedance after refill."
         _attach_board_ascii_readback(payload, doc_id=session.doc_id)
         return _dumps(payload)

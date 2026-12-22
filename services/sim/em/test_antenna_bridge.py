@@ -190,3 +190,12 @@ class TestFullwaveRealOrMock(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_bandwidth_excludes_disconnected_matched_band():
+    raw = {"freq_hz": [1e9, 2e9, 3e9, 4e9, 5e9], "s11": [0.2, 0.1, 0.8, 0.2, 0.2]}
+    shaped = bridge._shape_s11_result(raw, {"kind": "patch"}, {})
+    assert shaped["bandwidth_hz_s11_m10db"] == 1e9
+    for invalid in ([0] * 5, [0.2, 0.1], [float("nan")] * 5):
+        raw["s11"] = invalid
+        assert not bridge._shape_s11_result(raw, {"kind": "patch"}, {})["ok"]

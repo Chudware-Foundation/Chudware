@@ -2068,7 +2068,8 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         SKETCH MUTATIONS. Check `sketch_readbacks[]` for the summary, dof and findings
         before editing again. A batch reports up to four sketches and names any omitted ids.
         Use render_sketch(sketch) to see the profile in its own plane. Check the caption
-        for omitted entities or a rejected solve. Auto-definition results arrive in `sketch_definitions[]`
+        for omitted entities or a rejected solve. Use sketch_preview_text for crowded IDs.
+        Auto-definition results arrive in `sketch_definitions[]`
         (notes, dof_before/dof_after, rounded) and parametric/delete ops in `op_reports[]`.
         Relations first, then only critical dimensions (never `fix` your own profile);
         sketch_probe a driving dimension before adding it; compare authored_dimensions with
@@ -2654,6 +2655,14 @@ def cad_guide_text(topic: str = "") -> str:
             describe_scene and measurements and state what remains unseen.
 
             Choose one follow-up for the specific uncertainty.
+            * render_part(view="measure") labels an isometric wireframe, including
+              back edges. Each value gives the full 3D length in mm. Short or crowded
+              edges can use a nearby pointer. Curves show arc length, so a
+              complete circle gives circumference. Counts are edges (a through hole
+              has two rims). Teal dimensions show selected coplanar center distances
+              and tangent gaps on the 0.05 mm grid. Use save_path to keep a PNG. For dense
+              models repeat with measure_page=2 and up as the caption indicates, using
+              a separate filename per sheet. Use measure_between for critical checks.
             * render_part(view="top") adds visible edges for counting holes or checking a
               pattern. Choose front or right if it faces the feature more directly.
               Set annotate=False for a clean axis view. Fine outlines on the lower
@@ -2784,6 +2793,22 @@ def cad_guide_text(topic: str = "") -> str:
             "formboard as required. Formboard drawing-sheet integration is unsupported. "
             "Use cad_skill('harness') for the workflow."
         )
+    if topic in ("antenna", "phased_array", "ecad_antenna_design", "ecad_antenna_analyze"):
+        return (
+            "PCB ANTENNAS AND LINEAR ARRAYS\n"
+            "Preview ecad_antenna_design(kind='patch', freq_hz=2.45e9, array_count=4, "
+            "steer_deg=30, origin_x=40, origin_y=40). Also supports monopole, ifa and pifa. "
+            "Use actual substrate_er, substrate_h_mm and copper_t_mm. Check geometry.bbox_mm "
+            "against free board space. For independent feeds along +X, spacing_mm=0 means "
+            "half a free-space wavelength. Drive net1..netN (default ANT1..ANTN) with the "
+            "listed phases_deg. Inspect grating_lobes_deg. Repeat the design with place=True, "
+            "doc_id and base_revision to add copper. No feed network is synthesized. "
+            "Fill zones, run ecad_run_drc and ecad_run_sicheck, check each feed using "
+            "ecad_check_impedance at freq_ghz. Review intentional IFA shorts. "
+            "ecad_antenna_analyze takes the same design parameters without placement fields. "
+            "Arrays show an ideal normalized pattern and isolated resonance. Only simplified "
+            "single elements can run openEMS here. Null S11 means no simulated match result."
+        )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
                  "autoroute", "ecad_autoroute", "routing", "freerouting", "dsn",
@@ -2791,6 +2816,7 @@ def cad_guide_text(topic: str = "") -> str:
                  "ecad_set_board_specs", "ecad_set_net_class", "impedance", "stackup"):
         return (
             "ECAD / KICAD WORKFLOW\n"
+            "For RF feeds, PCB antennas and linear arrays see cad_guide('antenna').\n"
             "KiCad project, schematic and board files are the documents of record. "
             "Humans edit them in KiCad; agent ecad_* operations save accepted edits "
             "to their bound KiCad files. Open an existing project or file with "
@@ -2805,7 +2831,10 @@ def cad_guide_text(topic: str = "") -> str:
             "board_readback and schematic_readback for findings. "
             "render_part(doc_id=<board id or .kicad_pcb path>) draws the board (top, "
             "bottom, 3D iso and all copper; view='top'|'bottom'|'iso'|'copper' for one "
-            "view; unfilled pours hatched) without KiCad; ecad_plot plots a schematic.\n"
+            "view; unfilled pours hatched) without KiCad. Top and bottom can show "
+            "enlarged examples of repeated pad layouts. Crowded labels are omitted. "
+            "Use render_part(doc_id=<board>, target='U1') for an exact reference's pad "
+            "map, location and nets. Verify each instance separately. ecad_plot plots a schematic.\n"
             "board_from_schematic and ecad_make_board create the sibling KiCad "
             "board by default; if it exists, open it with ecad_open and use "
             "ecad_update_from_sch. pcb_name or pcb_path selects a separate "
@@ -2884,6 +2913,12 @@ def cad_guide_text(topic: str = "") -> str:
             "parallel variants of one board; poll get_job(job_id) instead. "
             "If status is 'running', poll get_job(job_id) until completion before "
             "editing the board or starting the operation again.\n"
+            "After routing, ecad_optimize_traces(organic=True, targets={'RF':50}) uses "
+            "tangent arcs and retunes single-ended widths on RF only. Omit targets to "
+            "smooth the board using declared impedance targets. Organic mode skips known "
+            "pairs and matched groups. Check report.shortened_mm and report.z0, refill "
+            "zones and rerun DRC and impedance checks. A section estimate cannot prove "
+            "return loss at a bend.\n"
             "FREEROUTING: ecad_autoroute(engine='freerouting') hands the board to Freerouting "
             "(set up with Chudware), which finishes dense multi-layer boards the grid router "
             "does not. Plane layers (as above) go to it as power layers it keeps signals off; "
