@@ -69,15 +69,15 @@ function Start-Package([string] $trace) {
   }
   return $null
 }
-# Seconds from the window until a worker of this start answers requests, or $null. hostd starts
-# a new worker-stderr.log at every start.
+# Seconds from the window until the three workers of this start answer requests, or $null. hostd
+# starts a new worker-stderr.log at every start, and each worker writes one line to it.
 function Wait-Worker([datetime] $since) {
   $log = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\LocalCache\Roaming\Chudware\logs\worker-stderr.log"
   $clock = [Diagnostics.Stopwatch]::StartNew()
   while ($clock.Elapsed.TotalSeconds -lt 180) {
     $file = Get-Item -LiteralPath $log -ErrorAction SilentlyContinue
     if ($file -and $file.LastWriteTime -gt $since -and
-        (Select-String -LiteralPath $log -Pattern 'worker ready' -SimpleMatch -Quiet -ErrorAction SilentlyContinue)) {
+        @(Select-String -LiteralPath $log -Pattern 'worker ready' -SimpleMatch -ErrorAction SilentlyContinue).Count -ge 3) {
       return [math]::Round($clock.Elapsed.TotalSeconds, 2)
     }
     Start-Sleep -Milliseconds 100
@@ -203,7 +203,7 @@ while ($hostdClock.Elapsed.TotalSeconds -lt 120) {
 }
 if ($null -eq $measure.later_start_hostd_s) { $failures += 'A later start ran no daemon within two minutes' }
 $measure.later_start_worker_ready_s = Wait-Worker $startedAt
-if ($null -eq $measure.later_start_worker_ready_s) { $failures += 'No worker was ready within three minutes of a later start' }
+if ($null -eq $measure.later_start_worker_ready_s) { $failures += 'The workers were not all ready within three minutes of a later start' }
 # Long enough for the worker and the starter part (both came at +134 s and +202 s on store.2).
 Start-Sleep -Seconds 180
 Save-Logs 'logs-later-start'
