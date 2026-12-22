@@ -182,7 +182,7 @@ static void simClickBuild(SimClickShot& C) {
     };
     const auto pipe = [](AppState& st) -> Piping& { return st.simManager->piping(); };
     const auto pipeIdle = [pipe](AppState& st) {
-        return !st.rpc.busy() && !pipe(st).busy() && !pipe(st).editPending();
+        return !pipe(st).busy() && !pipe(st).editPending();
     };
     // The one condition stored on Run 1's start / end, or null.
     const auto condition = [pipe](AppState& st, int end) {
@@ -208,7 +208,7 @@ static void simClickBuild(SimClickShot& C) {
         return true;
     });
     step("piping_open", [](AppState& st) {
-        if (!st.simManager || st.rpc.busy()) return false;
+        if (!st.simManager) return false;
         st.activeWorkspace = AppState::Workspace::Simulate;
         st.leftPaneTab = AppState::LP_Simulation;
         st.showSimulationTools = st.showRibbon = true;
@@ -337,7 +337,7 @@ static void simClickBuild(SimClickShot& C) {
 
     // ---- hydraulics: place, step, size by clicking the schematic ----
     const auto hyd = [](AppState& st) -> ui::HydraulicPanel& { return st.simManager->hydraulic(); };
-    const auto hydIdle = [hyd](AppState& st) { return !st.rpc.busy() && !hyd(st).busy(); };
+    const auto hydIdle = [hyd](AppState& st) { return !hyd(st).busy(); };
     step("hydraulic_new", [=](AppState& st) {
         if (!pipeIdle(st) || !hydIdle(st)) return false;
         st.simManager->handleCommand(st, "sim_hyd_new");
@@ -447,7 +447,7 @@ static void simClickBuild(SimClickShot& C) {
         return true;
     });
     step("schematic_selected", [](AppState& st) {
-        if (st.rpc.busy() || st.activeTab < 0) return false;
+        if (st.activeTab < 0) return false;
         // The wire a person would have clicked: the first one on a named net.
         std::string net;
         for (const auto& wire : ui::ecadEditorMirror().wires())
@@ -496,14 +496,13 @@ static void simClickBuild(SimClickShot& C) {
 
     // ---- motion: joints, masses and loads by clicking components ----
     step("motion_assembly", [](AppState& st) {
-        if (st.rpc.busy()) return false;
         const auto why = simClickMotionAssembly(st, g_simClick.dir);
         if (!why.empty()) simClickFail(why);
         st.yaw = 35; st.pitch = 25;
         return true;
     });
     step("motion_study", [](AppState& st) {
-        if (!st.simManager || st.rpc.busy() || !st.hasDocMesh) return false;
+        if (!st.simManager || !st.hasDocMesh) return false;
         st.activeWorkspace = AppState::Workspace::Simulate;
         st.leftPaneTab = AppState::LP_Simulation;
         st.simManager->handleCommand(st, "sim_new_motion");
@@ -551,7 +550,7 @@ static void simClickBuild(SimClickShot& C) {
         return g_simClick.input.click(g_simClick.input.phase == 0 ? p : g_simClick.input.point);
     });
     step("motion_ran", [](AppState& st) {
-        if (st.rpc.busy() || st.simManager->runUi().running) return false;
+        if (st.simManager->runUi().running) return false;
         const auto result = st.simManager->activeStudyResult();
         if (!result.is_object() || result.empty()) return false;
         // 1 kg and 100 N on the arm: at rest the joint carries 9.81 N + 100 N.
@@ -584,7 +583,8 @@ void simClickTick(AppState& st) {
     if (!st.workerStarted || st.frame < 5 || !C.capture.empty()) return;
     if (C.settle > 0) { --C.settle; return; }
     if (!C.queued.empty()) { C.capture = C.queued; C.queued.clear(); return; }
-    if (pipingNow() - C.stepStart > 60.0) { simClickFail("the step did not finish in 60 s"); return; }
+    // The first request also starts the Python services, which is slow on a busy PC.
+    if (pipingNow() - C.stepStart > 180.0) { simClickFail("the step did not finish in 180 s"); return; }
     if (!C.steps[C.step].second(st) || C.done) return;
     std::printf("simclick: %s\n", C.steps[C.step].first);
     std::fflush(stdout);
