@@ -835,7 +835,6 @@ def register_piping_tools(mcp) -> None:
                            fluid: Union[str, dict, None] = None,
                            pumps: Union[str, list, None] = None,
                            run_id: Optional[str] = None,
-                           quality: str = "standard",
                            background: bool = False) -> str:
         """One-click 3D CFD handoff for the flow inside one pipe run.
 
@@ -845,7 +844,7 @@ def register_piping_tools(mcp) -> None:
            ``piping_internal_volume``) — the watertight void the fluid occupies.
         3. Derives the inlet velocity and end pressures of the run from the 1D result.
         4. Solves the flow inside the bore as ``run_pipe_flow`` does (same solvers, accuracy
-           rating and ``quality``), at the 1D solve's fluid and velocity.
+           rating), at the 1D solve's fluid and velocity.
 
         ``run_id`` picks the run; it may be omitted only for a network with one run.
         ``background=True`` returns the CFD job id under ``cfd`` (poll ``get_job``).
@@ -952,7 +951,7 @@ def register_piping_tools(mcp) -> None:
         if velocity > 0.0:                       # the 1-D loss model walks the run forwards
             params.update({"piping": d, "run_id": run_id})
         payload = {"method": "sim_run_pipe_flow", "params": params, "solver": "auto",
-                   "quality": quality, "open_step": step_path,
+                   "open_step": step_path,
                    "progress_file": simjobs.PROGRESS_TOKEN}
         meta = {"analysis": _PIPE_FLOW_KIND, "doc": None, "name": f"Pipe flow ({run_id})",
                 "source": {"run_id": run_id}, "params": {"mean_velocity_ms": abs(velocity)}}
@@ -1115,11 +1114,12 @@ def register_piping_tools(mcp) -> None:
         """Compute a fitting's CFD loss curve K(Re), optionally apply it to the saved network.
 
         fitting is a spec, or fitting_id selects a network fitting and its run's NPS/
-        schedule. quick = two Re points on a coarse and a medium mesh; standard = three on a
-        medium and a fine mesh. Turbulent points need OpenFOAM and are refused without it
+        schedule. quick solves Re 3e4 and 1e5, standard 1e6 as well; ``reynolds`` lists others
+        (OpenFOAM: 30000 or more). Turbulent points need OpenFOAM and are refused without it
         (reason openfoam_required): the built-in solver reads turbulent fitting losses low.
         K is the total-pressure loss minus straight-pipe friction, on the inlet velocity;
-        each point carries ``error_pct``, the estimated error of its loss.
+        each point carries ``K_range``, where the true K lies by the solver's measured error, and
+        ``rating``. Fittings are rated approximate, never verified: quote K with its range.
         Elbows have generated bore geometry. Other types require geometry={stl_path
         OR doc_id, body?, inlet:{point,normal}, outlet:{point,normal}, inner_dia_mm};
         the geometry must be the closed FLUID volume, not the fitting metal.
@@ -1683,7 +1683,6 @@ def register_piping_tools(mcp) -> None:
                       max_steps: Optional[int] = None,
                       roughness_mm: Optional[float] = None,
                       solver: str = "auto",
-                      quality: str = "standard",
                       probe_points: Union[str, list, None] = None,
                       name: Optional[str] = None,
                       background: bool = False) -> str:
@@ -1697,10 +1696,12 @@ def register_piping_tools(mcp) -> None:
         normal pointing into the fluid); from a pipe run they default to the run's ends.
 
         Read ``accuracy`` before using ``dp_pa``: ``{rating, dp_error_pct, basis}``. Laminar flow
-        and turbulent straight ducts run on the built-in solver. It reads turbulent bend and
-        area-change losses 5 to 45% low, so ``solver="auto"`` sends those to OpenFOAM (two meshes,
-        ``quality`` quick or standard, several minutes; end planes must be flat end caps); without
-        OpenFOAM the result is rated ``fitting_loss_unreliable`` and must not be used for sizing.
+        and turbulent straight ducts run on the built-in solver. ``solver="auto"`` sends turbulent
+        bends and area changes to OpenFOAM (two meshes, several
+        minutes; end planes must be flat end caps; Re 30000 or more). Those losses are rated
+        ``approximate``: published bend measurements themselves disagree by 20 to 42%. Without
+        OpenFOAM, and for turbulent orifices, valves, tees and chambers, the call is refused
+        (``openfoam_required``): use the handbook K of piping_solve or piping_fitting_k.
         ``solver="openfoam"`` refuses rather than fall back; ``"builtin"`` never leaves the engine.
         Re 2300 to 4000 is rated ``transitional``: no steady solver predicts it.
 
@@ -1852,7 +1853,6 @@ def register_piping_tools(mcp) -> None:
             "roughness_mm": roughness_mm, "progress_path": simjobs.PROGRESS_TOKEN,
             "probe_points": probes, "piping": d if one_d_src else None, "run_id": run_id if one_d_src else None})
         payload: dict = {"method": "sim_run_pipe_flow", "params": params, "solver": solver,
-                         "quality": quality,
                          "progress_file": simjobs.PROGRESS_TOKEN}
         if step:
             payload["open_step"] = step

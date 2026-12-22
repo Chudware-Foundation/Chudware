@@ -1,5 +1,6 @@
 """Internal turbulent flow through OpenFOAM: geometry, case setup, routing and one real solve."""
 import math
+import re
 import struct
 
 import numpy as np
@@ -81,6 +82,16 @@ def test_a_plane_off_the_end_cap_is_refused(tmp_path):
         fp.find_end(mesh, [5, 0, 0], [1, 0, 0], "inlet")
 
 
+def test_zero_area_triangles_do_not_count_as_holes(tmp_path):
+    x = (1.0, 0.0, 0.0)
+    path = _save(tmp_path / "s.stl", _tube([((c, 0, 0), x, 5.0) for c in (0, 10, 10, 20)]))
+    assert fp.load_bore(path).volume == pytest.approx(20 * _ring_area(5.0), rel=1e-5)
+
+
+def _ring_area(radius, n=48):
+    return n / 2 * radius ** 2 * math.sin(2 * math.pi / n)
+
+
 def test_lengthened_bore_is_closed_and_adds_exactly_the_legs(tmp_path):
     import trimesh
 
@@ -94,14 +105,67 @@ def test_lengthened_bore_is_closed_and_adds_exactly_the_legs(tmp_path):
     assert whole.volume == pytest.approx(mesh.volume + 210.0 * ends[0].area, rel=1e-5)
 
 
+def test_each_side_of_an_area_change_gets_layers_for_its_own_flow(tmp_path):
+    # One thickness for both ends of a 1:2 step filled the narrow pipe, and its layers fell away.
+    mesh = fp.load_bore(_straight(tmp_path / "s.stl", r2=10.0))
+    ends = _ends(mesh, {"point": [20, 0, 0], "normal": [-1, 0, 0]})
+    parts = fp.extended_surfaces(mesh, ends, (60.0, 120.0))
+    radius = {k: np.linalg.norm(parts[k].mean(axis=1)[:, 1:], axis=1) for k in ("wall", "wallOut")}
+    assert radius["wall"].max() < 5.01 and radius["wallOut"].min() > 5.01
+    assert set(fp.extended_surfaces(mesh, (ends[0], ends[0]), (1, 1))) == {"inlet", "outlet", "wall"}
+
+    info = fp.build_case(str(tmp_path / "c"), mesh, ends, 1e5, 20)
+    text = (tmp_path / "c" / "system" / "snappyHexMeshDict").read_text()
+    grown = re.findall(r"(wall\w*) \{ nSurfaceLayers (\d+); firstLayerThickness (\S+);", text)
+    assert [g[0] for g in grown] == ["wall", "wallOut"]
+    for (_, n, first), u, d in zip(grown, (1.0, 0.25), (1.0, 2.0)):
+        y_plus = float(first) / 2 * u * math.sqrt(fp.colebrook(1e5 * u * d) / 8) * 1e5
+        assert 40.0 <= y_plus <= 60.0
+        assert float(first) * sum(1.25 ** k for k in range(int(n))) < 0.3 * d
+    assert info.y_plus > 50.0
+
+
 def test_first_cell_stays_out_of_the_buffer_layer():
     # Friction reads 4 to 16 % high with the first cell at y+ 5 to 15.
-    for re_ in (4e3, 1e4, 2.9e4, 3e4, 1e5, 1e6, 1e7):
-        wall_functions, y_plus, first, layers = fp.wall_layers(re_, 0.05, 0.0)
-        assert y_plus <= 1.0 or y_plus >= 30.0
-        assert wall_functions == (y_plus >= 30.0)
-        u_tau = math.sqrt(fp.colebrook(re_) / 8)
-        assert first / 2 * u_tau * re_ == pytest.approx(y_plus)
+    for re_, rough in ((3e4, 0.0), (1e5, 0.0), (9e5, 0.0), (1e7, 0.0), (1e5, 1e-3), (1e6, 1e-3)):
+        y_plus, first, _ = fp.wall_layers(re_, 0.05, rough)
+        assert first / 2 * math.sqrt(fp.colebrook(re_, rough) / 8) * re_ == pytest.approx(y_plus)
+        assert 40.0 <= y_plus <= 60.0
+
+
+def test_a_wall_too_rough_for_any_wall_treatment_is_refused():
+    with pytest.raises(ValueError, match="too rough"):
+        fp.wall_layers(1e6, 0.05, 0.2)
+    with pytest.raises(ValueError, match="Re too low"):
+        fp.wall_layers(1e4, 0.05, 0.0)
+
+
+def test_wall_faces_off_the_regime_are_counted_over_all_processes(tmp_path):
+    for i, values in enumerate(("2\n(\n0.5\n9\n)\n", "2(40 50)")):
+        d = tmp_path / f"processor{i}" / "600"
+        d.mkdir(parents=True)
+        (d / "yPlus").write_text(
+            "boundaryField\n{\n    outlet\n    {\n        type calculated;\n        value uniform 0;\n"
+            "    }\n    wall\n    {\n        type            calculated;\n        value           "
+            f"nonuniform List<scalar> \n{values};\n    }}\n}}\n".replace("wall", "wallOut" * i or "wall"))
+    y = fp.read_y_plus(str(tmp_path))
+    assert sorted(y) == [0.5, 9.0, 40.0, 50.0]
+    shear = 0.5 ** 2 + 9 ** 2
+    assert fp.off_regime_pct(y) == pytest.approx(100 * shear / (shear + 40 ** 2 + 50 ** 2))
+    assert fp.off_regime_pct(np.zeros(0)) == 100.0     # unknown is not fine
+
+
+def test_a_mesh_with_inverted_cells_is_refused_before_the_solve():
+    class Runner:
+        def __init__(self, line):
+            self.line = line
+
+        def run(self, case, app, on_line):
+            on_line(self.line)
+
+    fp.refuse_broken_mesh(Runner("    Mesh OK."), "")
+    with pytest.raises(fp.FoamError, match="negative cell volume"):
+        fp.refuse_broken_mesh(Runner(" ***Zero or negative cell volume detected.  Minimum"), "")
 
 
 def test_roughness_shifts_the_log_law_as_colebrook_does():
@@ -113,9 +177,9 @@ def test_roughness_shifts_the_log_law_as_colebrook_does():
 
 def test_loss_keeps_the_kinetic_change_and_removes_the_legs():
     # Synthetic pressures of a 1:2 expansion with loss 0.3 (units rho U^2) between the ends.
-    info = fp.PipeCase(1e5, 10.0, 20, True, 43.0, 5, (6.0, 30.0), 4.0, 2.0,
+    info = fp.PipeCase(1e5, 10.0, 20, 43.0, (6.0, 30.0), 4.0, 2.0,
                        {**{f"in{i}": float(i) for i in range(1, 6)},
-                        **{f"out{i}": 30.0 * i / 8 for i in range(1, 8)}})
+                        **{f"out{i}": 30.0 * s for i, s in enumerate(fp.OUT_STATIONS, 1)}})
     g1 = fp.colebrook(1e5) / 2
     g2 = fp.colebrook(5e4) / 2 / 16 / 2
     p = {n: (g2 * 30 + 0.3 + g1 * (6 - s)) if n.startswith("in") else g2 * s
@@ -125,20 +189,40 @@ def test_loss_keeps_the_kinetic_change_and_removes_the_legs():
     assert out["outlet_recovery_left"] == pytest.approx(0.0, abs=1e-9)
 
 
+def test_recovery_still_under_way_at_the_end_of_the_leg_is_reported():
+    info = fp.PipeCase(1e5, 10.0, 20, 43.0, (6.0, 15.0), 1.0, 1.0,
+                       {**{f"in{i}": float(i) for i in range(1, 6)},
+                        **{f"out{i}": 15.0 * s for i, s in enumerate(fp.OUT_STATIONS, 1)}})
+    g = fp.colebrook(1e5) / 2
+    p = {n: (1.17 * g * 15 + 0.1 + g * (6 - s)) if n.startswith("in") else 1.17 * g * s
+         for n, s in info.stations.items()}
+    out = fp.loss_from_stations(info, p.__getitem__)
+    # Friction above the developed level belongs to the fitting, and more of it lies beyond.
+    assert out["dp"] == pytest.approx(0.1 + 0.17 * g * 15, rel=1e-6)
+    assert out["outlet_recovery_left"] == pytest.approx(1.7 * g, rel=1e-6)
+
+
 def test_laminar_and_transitional_flow_is_refused(tmp_path):
     with pytest.raises(ValueError, match="not fully turbulent"):
         fp.run_openfoam_pipe(_straight(tmp_path / "s.stl"), IN, {"point": [20, 0, 0],
                              "normal": [1, 0, 0]}, 1000.0, 1e-3, mean_velocity_ms=0.3)
+    with pytest.raises(ValueError, match="outside the tested range"):
+        fp.run_openfoam_pipe(_straight(tmp_path / "s.stl"), IN, {"point": [20, 0, 0],
+                             "normal": [1, 0, 0]}, 1000.0, 1e-3, mean_velocity_ms=1.0)
 
 
 def _native(calls, **over):
     def native(params):
         calls.append(params)
+        if not params.get("survey") and over.get("reynolds", 1e5) > 2300 and \
+                over.get("bends_detected", True):
+            return {"ok": False, "reason": "openfoam_required", "hint": "use the handbook K"}
         return {"ok": True, "dp_pa": 1.0, "total_loss_pa": 1.0, "reynolds": 1e5,
                 "bends_detected": True, "mean_velocity_ms": 10.0, "caveats": [], "warnings": [],
                 "fluid": {"density_kgm3": 1000.0, "viscosity_pas": 1e-3},
-                "accuracy": {"rating": "fitting_loss_unreliable"}, "path_length_mm": 43.6,
-                "pressure_profile": [1], "one_d_estimate_pa": 50.0, **over}
+                "accuracy": {"rating": "not_converged"}, "path_length_mm": 43.6,
+                "pressure_profile": [1], "one_d_estimate_pa": 50.0, "inlet_area_mm2": 78.0,
+                "outlet_area_mm2": 20.0, "section_area_mm2": {"min": 20.0, "max": 79.0}, **over}
     return native
 
 
@@ -148,11 +232,11 @@ def test_turbulent_fitting_goes_to_openfoam_and_keeps_the_one_d_comparison(monke
         "dp_pa": 60.0, "total_loss_pa": 55.0, "accuracy": {"rating": "verified"}})
     calls = []
     out = fp.solve_bore(_native(calls), {"inlet": IN, "outlet": BEND_OUT}, lambda e: None,
-                        required=False, quality="quick")
+                        required=False)
     assert out["dp_pa"] == 60.0 and out["accuracy"]["rating"] == "verified"
     assert out["cfd_over_one_d"] == pytest.approx(1.1) and out["path_length_mm"] == 43.6
     assert "pressure_profile" not in out      # it belonged to the unsolved survey
-    assert len(calls) == 1 and calls[0]["max_steps"] == 1
+    assert len(calls) == 1 and calls[0]["survey"]
 
 
 @pytest.mark.parametrize("over", [{"bends_detected": False}, {"reynolds": 900.0}])
@@ -161,42 +245,65 @@ def test_flows_the_built_in_solver_is_right_for_stay_there(monkeypatch, over):
                         lambda: pytest.fail("OpenFOAM is not needed"))
     calls = []
     out = fp.solve_bore(_native(calls, **over), {"inlet": IN, "outlet": BEND_OUT},
-                        lambda e: None, required=False, quality="quick")
-    assert out["dp_pa"] == 1.0 and "max_steps" not in calls[-1]
+                        lambda e: None, required=False)
+    assert out["dp_pa"] == 1.0 and "survey" not in calls[-1]
 
 
-def test_without_openfoam_the_label_stays_and_required_refuses(monkeypatch):
+@pytest.mark.parametrize("section", [{"min": 9.0, "max": 79.0}, {"min": 20.0, "max": 120.0}])
+def test_an_orifice_or_chamber_is_not_offered_as_a_checked_loss(monkeypatch, section):
+    monkeypatch.setattr("services.sim.foam_runner.get_runner", lambda: object())
+    monkeypatch.setattr(fp, "run_openfoam_pipe", lambda *a, **k: pytest.fail("not checked"))
+    args = (_native([], section_area_mm2=section), {"inlet": IN, "outlet": BEND_OUT}, lambda e: None)
+    out = fp.solve_bore(*args, required=False)
+    assert not out["ok"] and "no such loss has been checked" in out["hint"]
+    assert out["one_d_estimate_pa"] == 50.0 and "dp_pa" not in out
+    assert not fp.solve_bore(*args, required=True)["ok"]
+
+
+def test_without_openfoam_a_turbulent_fitting_gets_no_loss(monkeypatch):
     monkeypatch.setattr("services.sim.foam_runner.get_runner", lambda: None)
     args = ({"inlet": IN, "outlet": BEND_OUT}, lambda e: None)
-    out = fp.solve_bore(_native([]), *args, required=False, quality="quick")
-    assert out["accuracy"]["rating"] == "fitting_loss_unreliable"
+    out = fp.solve_bore(_native([]), *args, required=False)
+    assert out["reason"] == "openfoam_required" and "handbook" in out["hint"]
 
     def missing(*a, **k):
         raise RuntimeError("OpenFOAM is not available")
     monkeypatch.setattr(fp, "run_openfoam_pipe", missing)
-    out = fp.solve_bore(_native([]), *args, required=True, quality="quick")
+    out = fp.solve_bore(_native([]), *args, required=True)
     assert not out["ok"] and "not available" in out["hint"]
 
 
 @pytest.mark.skipif(get_runner() is None, reason="OpenFOAM is not installed")
 def test_meshed_bend_keeps_every_boundary_and_its_wall_layers(tmp_path):
-    import re
-
     mesh = fp.load_bore(_bend(tmp_path / "b.stl"))
     case = str(tmp_path / "case")
-    info = fp.build_case(case, mesh, _ends(mesh, BEND_OUT), 1e5, fp.CELLS["coarse"], inlet_leg=5.0, outlet_leg=2.0)
+    info = fp.build_case(case, mesh, _ends(mesh, BEND_OUT), 1e5, fp.CELLS["coarse"], inlet_leg=5.0,
+                         outlet_leg=60.0, outlet_meshed=2.0)
     log = []
     runner = get_runner()
     for app, args in (("blockMesh", []), ("surfaceFeatureExtract", []),
                       ("snappyHexMesh", ["-overwrite"])):
         runner.run(case, app, args, on_line=log.append)
-    assert fp.recycle_inlet(case) > 5000
+    short = fp.recycle_inlet(case)
+    runner.run(case, "extrudeMesh")
+    assert fp.recycle_inlet(case) > short > 5000
+    boundary = (tmp_path / "case" / "constant" / "polyMesh" / "boundary").read_text()
+    assert set(re.findall(r"^\s{4}(\w+)\s*$", boundary, re.M)) == {"inlet", "outlet", "wall"}
+    # The swept leg keeps the pipe's section to its end.
+    runner.run(case, "checkMesh", on_line=log.append)
+    volume = next(float(m.group(1)) for m in (re.search(r"Total volume = ([\d.eE+-]+)\.", ln)
+                                              for ln in log) if m)
+    d = info.scale_mm
+    expected = mesh.volume / d ** 3 + 65.0 * _ends(mesh, BEND_OUT)[0].area / d ** 2
+    assert volume == pytest.approx(expected, rel=0.015)
     rows = [m for m in (re.match(r"wall\s+\d+\s+(\d+)\s+(\S+)\s", ln) for ln in log) if m]
     assert float(rows[-1].group(2)) > 0.95 * info.layers
 
 
-@pytest.mark.parametrize("kind", ["bend", "expansion", "straight"])
-def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("kind,off_pct", [("bend", 2.0), ("expansion", 2.0), ("straight", 2.0),
+                                          ("straight", 40.0)])
+def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monkeypatch, kind,
+                                                                 off_pct):
     class Runner:
         def require_sound(self):
             pass
@@ -207,18 +314,22 @@ def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monke
     monkeypatch.setattr("services.sim.openfoam._require_runner", Runner)
     monkeypatch.setattr(fp, "solve_case", lambda *a: {
         "dp": 0.1, "cells": 1, "iterations": 1, "drift": 0.0, "developed_friction_ratio": 1.0,
-        "outlet_recovery_left": 0.0, "y_plus": 40.0, "layer_pct": 99.0,
-        "info": fp.PipeCase(1e5, 10.0, 14, True, 43.0, 5, (6.0, 15.0), 1.0, 1.0)})
+        "outlet_recovery_left": 0.0, "y_plus": 40.0, "layer_pct": 99.0, "y_plus_off_pct": off_pct,
+        "info": fp.PipeCase(1e5, 10.0, 14, 43.0, (6.0, 15.0), 1.0, 1.0)})
     path = (_bend(tmp_path / "b.stl") if kind == "bend" else
             _straight(tmp_path / "s.stl", r2=10.0 if kind == "expansion" else 5.0))
-    out = fp.run_openfoam_pipe(path, IN, BEND_OUT if kind == "bend" else {"point": [20, 0, 0],
-                               "normal": [1, 0, 0]}, 1000.0, 1e-3, mean_velocity_ms=10.0)
-    assert ("fitting_loss_reads_low" in out["warnings"]) == (kind == "bend")
+    args = (path, IN, BEND_OUT if kind == "bend" else {"point": [20, 0, 0], "normal": [1, 0, 0]},
+            1000.0, 1e-3, 10.0)
+    if off_pct > 10.0:
+        with pytest.raises(ValueError, match="outside y"):
+            fp.run_openfoam_pipe(*args)
+        return
+    out = fp.run_openfoam_pipe(*args)
+    assert ("fitting_loss_approximate" in out["warnings"]) == (kind != "straight")
     if kind == "straight":
         assert "fitting_loss_error_pct" not in out["accuracy"]
         assert out["accuracy"]["rating"] == "verified"
         return
     low, high = out["accuracy"]["fitting_loss_error_pct"]
-    assert out["accuracy"]["rating"] == "approximate" and low < 0.0
-    assert (high == 0.0 and "LOW" in out["caveats"][0]) if kind == "bend" else (
-        high > 0.0 and "HIGH" in out["caveats"][0])
+    assert out["accuracy"]["rating"] == "approximate" and low < 0.0 <= high
+    assert f"{-low:.0f} % low and {high:.0f} % high" in out["caveats"][0]

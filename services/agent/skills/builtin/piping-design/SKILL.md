@@ -71,7 +71,8 @@ values.
   quality="quick", background=True, apply=True)`. Poll this same tool with
   `job_id=...`; `cancel=True` stops the actual solver child. Quick uses two Reynolds
   points, standard three, each on two meshes. Turbulent points need OpenFOAM
-  (`openfoam_required`: keep the `piping_fitting_k` value). Both return table K(Re),
+  (`openfoam_required`: keep the `piping_fitting_k` value). `accuracy.rating` is
+  `approximate` for fittings: quote K with its `K_range` and size from the high end. Both return table K(Re),
   2-K least-squares fit, convergence, resolution, steps, timestamps and comparison
   to deterministic K. Never treat coarse-resolution CFD as a certification.
 - Elbows of arbitrary angle/radius use the existing bore sweep and native pipe-flow

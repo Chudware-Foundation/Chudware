@@ -389,6 +389,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Shared GUI/agent CFD K pipeline: quick=2 Re points on two meshes each. "
             "Turbulent points need OpenFOAM: openfoam_required means use piping_fitting_k. "
+            "Fitting K is rated approximate: always quote it with its K_range. "
             "Use background=True; poll this tool with job_id, cancel=True to stop. "
             "apply=True + fitting_id writes params.k_model; doc_id saves the network. "
             "Only elbows generate bores; other fittings require a closed fluid-volume geometry."
@@ -495,10 +496,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "run_pipe_flow": {
         "prompt_note": (
             "Flow inside a fluid-volume solid (pipe bore, e.g. piping + run_id derives it). "
-            "Quote dp_pa only with accuracy.rating 'verified', together with "
-            "accuracy.dp_error_pct. 'fitting_loss_unreliable' (turbulent bend or area change "
-            "without OpenFOAM) reads 5-45% low: use piping_fitting_k instead. OpenFOAM solves "
-            "take several minutes. "
+            "Always quote dp_pa with accuracy.rating and accuracy.dp_error_pct. Turbulent bends "
+            "and area changes need OpenFOAM (several minutes, rated approximate); "
+            "openfoam_required means use piping_solve or piping_fitting_k instead. "
             "background=True returns job_id for get_job."
         ),
         "timeout_s": 300,

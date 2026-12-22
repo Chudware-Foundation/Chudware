@@ -95,6 +95,19 @@ def fit_two_k(points: list[dict], inner_dia_mm: float) -> dict:
     return {"K1": slope * scale, "Kinf": intercept / (1 + 1 / diameter_in)}
 
 
+def k_range(raw: dict, k: float, dynamic: float) -> list[float]:
+    """[low, high] the true K lies in, from the solve's measured error."""
+    accuracy = raw["accuracy"]
+    band = accuracy.get("fitting_loss_error_pct")
+    if band is None:                     # an error of the whole loss, friction included
+        half = float(accuracy["dp_error_pct"]) / 100 * float(raw["total_loss_pa"]) / dynamic
+        return [max(0.0, k - half), k + half]
+    mesh = float(accuracy.get("mesh_difference_pct") or 0.0)
+    # K = true K x (1 + error), with the errors found between band[0] and band[1].
+    low, high = (float(band[0]) - mesh) / 100, (float(band[1]) + mesh) / 100
+    return [k / (1 + high), k / (1 + low)]
+
+
 def make_k_model(points: list[dict], inner_dia_mm: float, provenance: dict) -> dict:
     table = [{"re": float(p["re"]), "K": float(p["K"])}
              for p in sorted(points, key=lambda p: p["re"])]
@@ -181,10 +194,9 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
             if not props.get("ok"):
                 return props
             rho, mu = _positive(props["rho"], "density"), _positive(props["mu"], "viscosity")
-        res = sorted(float(x) for x in (reynolds or ([1e4, 1e5] if quality == "quick" else [1e4, 1e5, 1e6])))
+        res = sorted(float(x) for x in (reynolds or ([3e4, 1e5] if quality == "quick" else [3e4, 1e5, 1e6])))
         with tempfile.TemporaryDirectory(prefix="fitting_k_") as directory:
-            payload = {"method": "sim_run_pipe_flow", "progress_file": jobs.PROGRESS_TOKEN,
-                       "quality": quality}
+            payload = {"method": "sim_run_pipe_flow", "progress_file": jobs.PROGRESS_TOKEN}
             params = {"density_kgm3": rho, "viscosity_pas": mu,
                       "roughness_mm": 0.0, "progress_path": jobs.PROGRESS_TOKEN}
             if geometry is None:
@@ -244,13 +256,7 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                 if not raw.get("converged"):
                     return _err("cfd_not_converged", f"Re {re:g} did not converge; no K model was applied")
                 accuracy = raw.get("accuracy") or {}
-                if accuracy.get("rating") != "verified":
-                    if accuracy.get("rating") == "fitting_loss_unreliable":
-                        reason = next((c for c in raw.get("caveats") or []
-                                       if c.startswith("OpenFOAM did not solve")), None)
-                        return _err("openfoam_required", (reason or "OpenFOAM is not installed") +
-                                    ". The built-in solver reads turbulent fitting losses 5 to 45% "
-                                    "low, so no K was derived; use piping_fitting_k's correlation")
+                if accuracy.get("rating") not in ("verified", "approximate"):
                     return _err("cfd_not_verified", f"Re {re:g}: the flow solve is rated "
                                 f"{accuracy.get('rating')}; no K model was derived")
                 breakdown = raw.get("one_d_breakdown") or {}
@@ -263,7 +269,8 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                 k = (float(raw["total_loss_pa"]) - float(friction)) / dynamic
                 if not math.isfinite(k) or k < 0:
                     return _err("invalid_cfd_k", f"Re {re:g}: CFD pressure loss minus friction gives K={k}; refine the geometry/resolution")
-                points.append({"re": re, "K": k, "dp_pa": raw["dp_pa"],
+                points.append({"re": re, "K": k, "K_range": k_range(raw, k, dynamic),
+                               "rating": accuracy["rating"], "dp_pa": raw["dp_pa"],
                                "total_loss_pa": raw["total_loss_pa"], "velocity_ms": velocity,
                                "error_pct": accuracy.get("dp_error_pct"),
                                "converged": True, "steps": raw.get("steps"),
@@ -276,9 +283,19 @@ def compute(fitting: dict, *, schedule: str = "40", fluid=None, reynolds: list |
                           "wall_time_s": time.monotonic() - start_clock,
                           "inner_dia_mm": diameter, "fluid": {"rho": rho, "mu": mu},
                           "point_provenance": [p["provenance"] for p in points]}
+            approximate = any(p["rating"] != "verified" for p in points)
+            provenance["accuracy"] = {
+                "rating": "approximate" if approximate else "verified",
+                "K_range": [{"re": p["re"], "low": p["K_range"][0], "high": p["K_range"][1]}
+                            for p in points]}
+            if approximate:
+                warnings.append({"code": "k_approximate", "hint": (
+                    "This K is approximate, not verified: the true value lies in each point's "
+                    "K_range. Size a pump from the high end, or use piping_fitting_k.")})
             provenance["fit_method"] = "nonnegative_least_squares_hooper_2k"
             model = make_k_model(points, diameter, provenance)
-            out = {"ok": True, "k_model": model, "points": points, "warnings": warnings}
+            out = {"ok": True, "k_model": model, "points": points, "warnings": warnings,
+                   "accuracy": provenance["accuracy"]}
             reference = copy.deepcopy(fitting)
             reference.setdefault("params", {}).pop("k_model", None)
             try:

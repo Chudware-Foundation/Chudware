@@ -466,8 +466,7 @@ def _stage_core_rpc(payload: dict, emit) -> dict:
     if method in _PIPE_FLOW_METHODS and payload.get("solver", "builtin") != "builtin":
         from services.sim.foam_pipe import solve_bore  # noqa: PLC0415
         return solve_bore(lambda p: _core_call(str(method), p, emit), params, emit,
-                          required=payload["solver"] == "openfoam",
-                          quality=payload.get("quality", "standard"))
+                          required=payload["solver"] == "openfoam")
     emit({"stage": method, "note": "engine RPC in flight"})
     return _core_call(str(method), params, emit)
 
@@ -770,8 +769,6 @@ def _validate_pipe_flow_payload(payload: dict, params: dict) -> None:
         raise ValueError(f"sim_run_pipe_flow params do not accept {extra}")
     if payload.get("solver", "builtin") not in PIPE_FLOW_SOLVERS:
         raise ValueError(f"sim_run_pipe_flow solver must be one of {list(PIPE_FLOW_SOLVERS)}")
-    if payload.get("quality", "standard") not in ("quick", "standard"):
-        raise ValueError("sim_run_pipe_flow quality must be quick or standard")
     step = payload.get("open_step")
     stl = params.get("stl_path")
     if (step is None) == (stl is None):

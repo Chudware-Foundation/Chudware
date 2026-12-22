@@ -310,7 +310,7 @@ def test_verify_refuses_a_wind_tunnel_result():
 
 
 def test_verify_never_passes_on_an_unreliable_cfd_loss():
-    cr = _mock_cfd_result(rating="fitting_loss_unreliable")
+    cr = _mock_cfd_result(rating="not_converged")
     res = ch.verify_pressure_drop(_mock_solve_result(), cr)
     assert res["ok"] and not res["pass"] and res["verdict"].startswith("INCONCLUSIVE")
 

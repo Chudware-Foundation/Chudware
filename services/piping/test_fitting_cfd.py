@@ -93,11 +93,28 @@ def test_custom_pipeline_subtracts_darcy_and_uses_durable_jobs(monkeypatch, tmp_
     assert len(payloads) == 2
     assert all(p["method"] == "sim_run_pipe_flow" and p["solver"] == "auto" for p in payloads)
     assert result["k_model"]["provenance"]["converged"] is True
-    # A loss the solver itself calls unreliable never becomes a K model.
-    rating = "fitting_loss_unreliable"
+    assert result["accuracy"]["rating"] == "verified"
+    # An approximate loss gives a K with its range, and says so everywhere it is stored.
+    rating = "approximate"
     result = fc.compute({"type": "custom"}, geometry=geometry, fluid={"rho": 1000, "mu": 0.001},
                         rpc=rpc)
-    assert not result["ok"] and result["reason"] == "openfoam_required"
+    assert result["ok"] and result["accuracy"]["rating"] == "approximate"
+    assert result["k_model"]["provenance"]["accuracy"]["rating"] == "approximate"
+    assert any(isinstance(w, dict) and w["code"] == "k_approximate" for w in result["warnings"])
+    low, high = result["points"][0]["K_range"]
+    assert low < 0.3 < high
+    # A loss no steady model predicts never becomes a K model.
+    rating = "transitional"
+    result = fc.compute({"type": "custom"}, geometry=geometry, fluid={"rho": 1000, "mu": 0.001},
+                        rpc=rpc)
+    assert not result["ok"] and result["reason"] == "cfd_not_verified"
+
+
+def test_the_k_range_follows_the_measured_bias():
+    # A loss known to read 12 % low to exact, meshes 3 % apart.
+    raw = {"total_loss_pa": 999.0, "accuracy": {"fitting_loss_error_pct": [-12.0, 0.0],
+                                               "mesh_difference_pct": 3.0, "dp_error_pct": 15.0}}
+    assert fc.k_range(raw, 0.2, 1000.0) == pytest.approx([0.2 / 1.03, 0.2 / 0.85])
 
 
 def test_worker_status_cancel_never_wait_for_solver(monkeypatch):
@@ -187,7 +204,7 @@ def test_progress_names_each_stage_and_never_goes_back(monkeypatch):
                                                         "progress": {"pct": next(readings)}})
     monkeypatch.setattr(fc.jobs, "raw_result", lambda job: {
         "ok": True, "converged": True, "dp_pa": 1000.0, "total_loss_pa": 1000.0,
-        "darcy_estimate_pa": 10.0, "accuracy": {"rating": "verified"}})
+        "darcy_estimate_pa": 10.0, "accuracy": {"rating": "verified", "dp_error_pct": 5.0}})
     monkeypatch.setattr(fc.jobs, "refusal_result", lambda job: None)
     seen = []
     out = fc.compute({"type": "custom", "params": {}},

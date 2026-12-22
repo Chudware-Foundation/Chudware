@@ -2,17 +2,28 @@
 """Accuracy of run_pipe_flow against exact solutions and published measurements.
 
     CHUDWARE_LIBCHUDWARE=<libchudware> CHUDWARE_ENGINE_DAEMON=0 \
-        python benchmarks/pipe_flow/verify_pipe_flow.py [laminar|turbulent|openfoam ...]
+        python benchmarks/pipe_flow/verify_pipe_flow.py [laminar|turbulent|openfoam[:case] ...]
 
-``laminar`` and ``turbulent`` (built-in solver) take a few minutes together; ``openfoam`` takes
-hours and needs OpenFOAM.  Each line prints the computed value, the reference and their ratio.
+``laminar`` and ``turbulent`` use the built-in solver; ``openfoam`` needs OpenFOAM and an hour or
+two (``"openfoam:bend r/D 3"`` runs the cases with that text in their name).  Each line prints the
+computed value, the reference and their ratio.
 
 References.  Round duct 64/Re, square 56.91/Re, 2:1 rectangle 62.19/Re, annulus (ri/ro 0.5)
-95.25/Re: exact series solutions (White, Viscous Fluid Flow).  Curved pipe, laminar: White 1929
-as quoted there.  Developing laminar flow: Shah 1978.  Straight turbulent pipe: Colebrook 1939.
+95.25/Re: exact series solutions (White, Viscous Fluid Flow).  Curved pipe, laminar: Ito 1959,
+f = 64/Re 21.5 De / (1.56 + log10 De)^5.73, as printed in Ciofalo, Di Liberto & Di Piazza (UIT 2012),
+eq 5a, for curvature ratios 0.0005 to 0.2.  Laminar 1:2.6 sudden expansion: grid-extrapolated loss
+of Miranda, Pinho & Oliveira (COBEM 2003, paper 0423), table 2.  Developing laminar flow: Shah
+1978.  Straight turbulent pipe: Colebrook 1939.
 Turbulent 90-degree bend: Ito 1960, as printed in Crawford, Cunningham & Spence, Proc. IMechE E
-221 (2007), eqs 7 and 8; bend friction included, valid for R/r 2 to 14.6.  Sudden expansion: Borda-Carnot.
-Sudden contraction: 0.5 (1 - A2/A1)^0.75 (Idelchik).
+221 (2007), eqs 7 and 8; bend friction included, valid for R/r 2 to 14.6.  Measured elbows: Coffield et
+al., "Piping elbow irrecoverable pressure loss coefficients for moderately high Reynolds numbers"
+(1995, OSTI 78568), table 1, Re 1e5 to 2.5e6.  Its K leaves out the friction of the bend's own
+length: K = dp/q - f L/D over the whole distance between the taps (stated in the same laboratory's
+WAPD-T-3190, OSTI 650318, page 16), so that friction is added here before comparing.  For r/D 1.5
+Coffield is then 42 % above Ito at Re 1e5 and 20 % at 1e6, so both are printed.  Sudden expansion:
+Borda-Carnot.  Sudden
+contraction: 0.5 (1 - A2/A1)^0.75, Re over 1e4 (Idelchik, diagram 4-9, as printed in the Modelica
+Standard Library's dp_suddenChange).
 """
 import math
 import os
@@ -89,6 +100,13 @@ def annulus(length, ro, ri):
     return tris
 
 
+def answer(tris, outlet, re, d_mm):
+    try:
+        return note(solve(tris, outlet, re, d_mm)[0])
+    except SystemExit as refused:
+        return refused
+
+
 def solve(tris, outlet, re, d_mm=D, **params):
     from services.mcp import core_bridge as cb
 
@@ -140,7 +158,7 @@ def laminar():
             out, q = solve(tube(straight, circle(D / 2)), end, re, cells_across=c)
             show(f"round duct Re {re}, {c} cells across: f Re", out["dp_pa"] / q * D / length * re,
                  64, note(out))
-    r = np.array([0, 2, 4])
+    r = (0, 2, 4)
     out, q = solve(tube(straight, circle(D / 2)), end, 100, probe_points=[[40, x, 0] for x in r])
     for x, probe in zip(r, out["probes"]):
         show(f"round duct velocity at r/R {x / 5:.1f}, u/U",
@@ -166,7 +184,14 @@ def laminar():
         dean = re / math.sqrt(10)
         show(f"curved pipe R/r 10, Re {re}, {c} cells: f/f straight",
              -np.polyfit(*s.T, 1)[0] * D / q / (64 / re),
-             1 / (1 - (1 - (11.6 / dean) ** 0.45) ** 2.2), note(out))
+             21.5 * dean / (1.56 + math.log10(dean)) ** 5.73, note(out))
+    area = (1 / 2.6) ** 2
+    for re, k in ((4, 4.305), (60, 1.311)):
+        out, q = solve(stepped(10, 20, 26, 78), [98, 0, 0, -1, 0, 0], re)
+        # The paper's loss is on the parabolic profiles' kinetic energy (alpha 2).
+        friction = 64 / re * 2 + 64 / (re / 2.6) * 3 * area ** 2
+        show(f"laminar expansion 1:2.6, Re {re}: K", out["dp_pa"] / q + 2 * (1 - area ** 2) - friction,
+             k, note(out))
 
 
 def turbulent():
@@ -177,10 +202,8 @@ def turbulent():
                            roughness_mm=rough * D)
             show(f"straight pipe Re {re:g}, ks/D {rough:g}: dp/q", out["dp_pa"] / q,
                  8 * colebrook(re, rough), note(out))
-    for name, tris, outlet, d, k, legs in fittings():
-        for re in (1e5,):
-            out, q = solve(tris, outlet, re, d_mm=d, cells_across=12)
-            show(f"{name}, Re {re:g}: K", fitting_k(out, q, re, legs), k(re), note(out))
+    for name, tris, outlet, d, *_ in fittings():
+        print(f"{name}: built-in solver answers {answer(tris, outlet, 1e5, d)}")
 
 
 def fittings():
@@ -214,29 +237,77 @@ def fitting_k(out, q, re, legs):
     return k
 
 
-def openfoam():
-    from services.sim.foam_pipe import run_openfoam_pipe
+def measured_elbow(re, factor, power, arc):
+    """Coffield's fit, with the friction of the bend's own length added as in Ito's K."""
+    return factor * re ** power + colebrook(re) * arc
 
-    cases = [("straight pipe", tube(bend_path(10, 0, 10, 0, 1), circle(D / 2)),
-              [20, 0, 0, -1, 0, 0], D, lambda re: 2 * colebrook(re), [])]
-    for name, tris, outlet, d, k, legs in cases + list(fittings()):
-        for re in ((1e4, 1e5) if name == "straight pipe" else (1e5,)):
+
+def openfoam_cases():
+    """name, triangles, outlet plane, inlet diameter, Re, ks/D, straight legs, references, meshes"""
+    pipe = tube(bend_path(10, 0, 10, 0, 1), circle(D / 2))
+    for re, rough, meshes in ((3e4, 0, (14, 20)), (1e5, 0, (14, 20)), (1e6, 0, (14, 20)),
+                              (1e5, 1e-3, (14, 20)), (1e6, 1e-3, (14, 20))):
+        wall = f"ks/D {rough:g}" if rough else "smooth"
+        yield (f"straight Re {re:g} {wall}", pipe, [20, 0, 0, -1, 0, 0], D, re, rough, [],
+               [("Colebrook", 2 * colebrook(re, rough))], meshes)
+    for name, tris, outlet, d, k, legs in fittings():
+        for re in (3e4, 1e5, 1e6) if "1.5" in name else (1e5,):
+            bend = "bend" in name
+            references = [("Ito" if bend else "Borda-Carnot" if "exp" in name else "Idelchik", k(re))]
+            if "1.5" in name and re >= 1e5:
+                references.append(("Coffield", measured_elbow(re, 5.10, -0.252, 0.75 * math.pi)))
+            yield (f"{name} Re {re:g}", tris, outlet, d, re, 0.0, legs, references,
+                   (14, 20))
+
+
+def openfoam(only=""):
+    from services.sim import foam_pipe as fp
+    from services.sim.openfoam import _require_runner
+
+    for name, tris, outlet, d, re, rough, legs, references, meshes in openfoam_cases():
+        if only not in name:
+            continue
+        ks = []
+        for across in meshes:
             with tempfile.TemporaryDirectory() as folder:
                 path = os.path.join(folder, "bore.stl")
                 save(path, tris)
-                u = re * MU / (RHO * d * 1e-3)
-                out = run_openfoam_pipe(
-                    path, {"point": [0, 0, 0], "normal": [1, 0, 0]},
-                    {"point": outlet[:3], "normal": outlet[3:]}, RHO, MU, mean_velocity_ms=u)
-            q, p = 0.5 * RHO * u * u, out["provenance"]
-            kinetic = out["total_loss_pa"] - out["dp_pa"]
-            for dp, cells in zip(p["dp_pa_by_mesh"], p["cells"]):
-                show(f"{name}, Re {re:g}: K",
-                     fitting_k({**out, "total_loss_pa": dp + kinetic}, q, re, legs), k(re),
-                     f"{cells} cells")
+                mesh = fp.load_bore(path)
+                ends = (fp.find_end(mesh, [0, 0, 0], [1, 0, 0], "inlet"),
+                        fp.find_end(mesh, outlet[:3], outlet[3:], "outlet"))
+                out = fp.solve_case(_require_runner(), os.path.join(folder, "case"), mesh, ends,
+                                    re, across, rough, lambda *a: None)
+            kinetic = 1 - (ends[0].area / ends[1].area) ** 2
+            total = 2 * out["dp"] + kinetic
+            ks.append(fitting_k({"hydraulic_diameter_mm": d, "total_loss_pa": total}, 1.0, re, legs))
+            for source, k in references:
+                show(f"{name}, {across} across ({source})", ks[-1], k,
+                     f"{out['cells']} cells, y+ {out['y_plus']:.0f}, "
+                     f"{out['y_plus_off_pct']:.1f} % off, friction {out['developed_friction_ratio']:.3f}, drift "
+                     f"{100 * out['drift']:.2f} %, left {2 * out['outlet_recovery_left']:.4f}, "
+                     f"layers {out['layer_pct']:.0f} %")
+            if name.startswith("straight"):
+                own = ks[-1] - 2 * out["developed_friction_ratio"] * colebrook(re, rough)
+                print(f"  loss beyond the pipe's own friction, K {own:+.5f}", flush=True)
+        if len(ks) == 3:
+            convergence(*ks, 1.4)
+
+
+def convergence(coarse, medium, fine, refinement):
+    change = (coarse - medium) / (medium - fine) if medium != fine else math.inf
+    if change <= 1.0:
+        print(f"  K {coarse:.4f} {medium:.4f} {fine:.4f}: not in monotone convergence, "
+              f"spread {100 * (max(coarse, medium, fine) / min(coarse, medium, fine) - 1):.1f} %")
+        return
+    order = min(2.0, math.log(change) / math.log(refinement))
+    limit = fine + (fine - medium) / (refinement ** order - 1)
+    print(f"  observed order {order:.2f}, extrapolated K {limit:.4f}, fine mesh "
+          f"{100 * (fine / limit - 1):+.1f} % from it, grid convergence index "
+          f"{125 * abs(limit / fine - 1):.1f} %")
 
 
 if __name__ == "__main__":
     print(f"{'case':58s} {'computed':>10s} {'reference':>10s} {'ratio':>7s}")
     for part in sys.argv[1:] or ["laminar", "turbulent"]:
-        {"laminar": laminar, "turbulent": turbulent, "openfoam": openfoam}[part]()
+        part, _, only = part.partition(":")
+        openfoam(only) if part == "openfoam" else {"laminar": laminar, "turbulent": turbulent}[part]()
