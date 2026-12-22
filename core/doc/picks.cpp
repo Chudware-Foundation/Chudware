@@ -35,6 +35,9 @@
 #include <BRepGProp.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <BRep_CurveRepresentation.hxx>
+#include <BRep_ListOfCurveRepresentation.hxx>
+#include <BRep_TEdge.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
@@ -799,7 +802,20 @@ double point_bbox_distance(const TopoDS_Shape& s, const Eigen::Vector3d& p) {
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-// The first min(n, size) candidates of `keep` in `near` order. Exact distances are computed
+// The parting line where a closed face (a cylinder, a cone) meets itself: it carries two curves
+// on one surface. Nobody sees or means it, and no blend can be built on it.
+bool is_seam_edge(const TopoDS_Shape& s) {
+    if (s.IsNull() || s.ShapeType() != TopAbs_EDGE) return false;
+    const Handle(BRep_TEdge) te = Handle(BRep_TEdge)::DownCast(s.TShape());
+    if (te.IsNull()) return false;
+    for (BRep_ListOfCurveRepresentation::Iterator it(te->Curves()); it.More(); it.Next())
+        if (it.Value()->IsCurveOnClosedSurface()) return true;
+    return false;
+}
+
+// The first min(n, size) candidates of `keep` in `near` order. A point on a round rim can sit
+// exactly where the seam ends, so among equally near edges a real edge beats a seam.
+// Exact distances are computed
 // only for candidates whose bbox lower bound can still reach the n-th smallest centroid
 // distance (an upper bound of every selected key) plus its tie band.
 std::vector<const QCand*> rank_near(const std::vector<const QCand*>& keep,
@@ -831,7 +847,10 @@ std::vector<const QCand*> rank_near(const std::vector<const QCand*>& keep,
         std::size_t pick = m;
         for (std::size_t i = 0; i < m; ++i) {
             if (taken[i] || !(key[i] <= band || key[i] == best)) continue;
-            if (pick == m || cent[i] < cent[pick]) pick = i;  // strict: earlier index wins ties
+            if (pick == m) { pick = i; continue; }
+            const bool seam = is_seam_edge(keep[i]->shp), pick_seam = is_seam_edge(keep[pick]->shp);
+            if (seam != pick_seam ? pick_seam : cent[i] < cent[pick])
+                pick = i;  // strict: earlier index wins ties
         }
         if (pick == m) break;
         taken[pick] = 1;

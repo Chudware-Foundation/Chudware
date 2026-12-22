@@ -74,6 +74,9 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face
+               {"face": "top", "force": [0, 0, -5], "at": [0, 40, 60]}  # acts at a point (mm)
+                 off the face: the weight of a bolted-on part with its lever arm. "moment":
+                 [mx,my,mz] (N*mm) adds a torque. Never work out force couples by hand.
   Check mesh_quality.pressure_area for each nonzero pressure. Compare mesh_area_mm2,
   coverage (mesh/CAD area, when available) and applied_force_n against the intended
   loaded region. Opposite normals cancel in the resultant. A warning above 2% area
@@ -88,6 +91,8 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   Static/contact mesh fill-guard refusal: use a smaller mesh_size_mm and, if necessary,
   lower min_size_mm (MCP sizes are millimetres; CLI -h values are metres). A retry may
   still be under-resolved; examine mesh quality and perform convergence checks.
+  A closed_gap warning means the elements filled a gap the CAD leaves open, so its two
+  sides are joined and that result is too stiff: re-solve with mesh_size_mm below the gap.
   run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
   change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
   quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
@@ -112,7 +117,9 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, masses) — natural frequencies (Hz) of the held part.
+  masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
+  battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
@@ -2793,14 +2800,20 @@ def cad_guide_text(topic: str = "") -> str:
             "steer_deg=30, origin_x=40, origin_y=40). Also supports monopole, ifa and pifa. "
             "Use actual substrate_er, substrate_h_mm and copper_t_mm. Check geometry.bbox_mm "
             "against free board space. For independent feeds along +X, spacing_mm=0 means "
-            "half a free-space wavelength. Drive net1..netN (default ANT1..ANTN) with the "
+            "half a free-space wavelength. Sizes are a starting point: monopole and ifa lengths are "
+            "fitted to wave simulations of a board with ground about a third of a wavelength on a "
+            "side, so join the grounds, leave room for a matching network, measure, then set "
+            "velocity_factor to the old value times measured / wanted frequency (ifa and pifa: times "
+            "its square root, they shift about twice as fast as they lengthen). Drive net1..netN (default ANT1..ANTN) with the "
             "listed phases_deg. Inspect grating_lobes_deg. Repeat the design with place=True, "
             "doc_id and base_revision to add copper. No feed network is synthesized. "
             "Fill zones, run ecad_run_drc and ecad_run_sicheck, check each feed using "
             "ecad_check_impedance at freq_ghz. Review intentional IFA shorts. "
             "ecad_antenna_analyze takes the same design parameters without placement fields. "
+            "Its resonance repeats the design equations, so it agrees by construction and checks "
+            "nothing; analytic.tolerance_pct is the design rule's measured error. "
             "Arrays show an ideal normalized pattern and isolated resonance. Only simplified "
-            "single elements can run openEMS here. Null S11 means no simulated match result."
+            "single elements can run openEMS here, with an unverified model. Null S11 means no simulated match result."
         )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",

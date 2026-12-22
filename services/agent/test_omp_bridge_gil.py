@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from services.agent.omp_bridge import ExtensionBridge
+from services.agent.omp_control import RequestError
 
 pytestmark = [
     pytest.mark.skipif(os.name == "nt", reason="PyDLL(None).sleep is a POSIX libc call"),
@@ -181,3 +182,22 @@ def test_a_failed_poll_cancels_the_call_it_abandons(tmp_path):
         assert cancelled.wait(5), "the running call was left unowned after its poll failed"
     finally:
         bridge.stop()
+
+
+def test_a_momentarily_busy_bridge_does_not_end_the_turn(tmp_path):
+    """The registry check runs before every model call: one "busy" reply there failed the turn."""
+    bridge = _bridge(tmp_path)
+    served, refused = bridge._server._dispatch_bounded, []
+
+    def busy_twice(request, conn, deadline):
+        if request.get("action") == "bootstrap" and len(refused) < 2:
+            refused.append(request["action"])
+            raise RequestError("busy", "control handler capacity is exhausted")
+        return served(request, conn, deadline)
+
+    bridge._server._dispatch_bounded = busy_twice
+    try:
+        outcome = _execute(tmp_path, bridge, "slow_tool")
+    finally:
+        bridge.stop()
+    assert outcome["ok"] and len(refused) == 2, outcome

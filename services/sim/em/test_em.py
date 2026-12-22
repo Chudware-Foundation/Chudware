@@ -64,6 +64,37 @@ class TestAnalytic(unittest.TestCase):
         vg = analytic.C0 * math.sqrt(1 - (WR90_TE10_HZ / f0) ** 2)
         self.assertAlmostEqual((t_out - t_in) * 1e9, L / vg * 1e9, delta=0.15)
 
+    def test_nothing_arrives_before_light_and_no_energy_is_lost(self):
+        # A short FFT record wraps late arrivals round to the start of the waveform.
+        for length in (0.05, 1.0, 3.0, 30.0):
+            res = analytic.timedomain_response(WR90_TE10_HZ, length, 1.5 * WR90_TE10_HZ,
+                                               0.5 * WR90_TE10_HZ)
+            out = res["v_out"] ** 2
+            early = out[res["t_s"] < length / analytic.C0].sum() / out.sum()
+            self.assertLess(early, 5e-5, length)
+            self.assertAlmostEqual(out.sum() / (res["v_in"] ** 2).sum(), 1.0, delta=0.002)
+
+    def test_a_record_too_short_for_the_guide_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "too long"):
+            analytic.timedomain_response(WR90_TE10_HZ, 1000.0, 10e9, 1e9)
+        with self.assertRaisesRegex(ValueError, "n_samples"):
+            analytic.timedomain_response(WR90_TE10_HZ, 3.0, 10e9, 1e9, n_samples=1024)
+
+    def test_mode_tables_hold_every_mode_up_to_their_last(self):
+        for a, b in ((0.1, 0.01), (0.01, 0.1), (0.02, 0.02), (0.02286, 0.01016)):
+            table = analytic.rect_mode_table(a, b, 40)
+            top = table[-1]["fc_hz"]
+            below = sum(1 + (m > 0 and n > 0) for m in range(90) for n in range(90)
+                        if (m or n) and analytic.rect_cutoff_hz(a, b, m, n) < top * (1 - 1e-12))
+            held = sum(md["fc_hz"] < top * (1 - 1e-12) for md in table)
+            self.assertEqual(held, below, (a, b))
+        # Abramowitz and Stegun, tables 9.5 and 9.7
+        roots = {md["name"]: round(md["kc_per_m"], 3) for md in analytic.circ_mode_table(1.0, 24)}
+        for name, root in {"TE11": 1.841, "TM01": 2.405, "TE21": 3.054, "TE01": 3.832, "TM11": 3.832,
+                           "TE31": 4.201, "TM21": 5.136, "TE41": 5.318, "TE12": 5.331, "TM02": 5.520,
+                           "TM31": 6.380, "TE51": 6.416, "TM41": 7.588}.items():
+            self.assertAlmostEqual(roots[name], root, delta=0.001, msg=name)
+
     def test_non_finite_and_degenerate_inputs_are_rejected(self):
         with self.assertRaises(ValueError):
             analytic.rect_cutoff_hz(math.nan, 0.01, 1, 0)
@@ -194,6 +225,24 @@ class _MockedOpenEms(OpenEmsAdapter):
                            "port1_v": td["v_in"].tolist(),
                            "port2_v": td["v_out"].tolist()}
         return out
+
+
+class TestModeSolverAgainstExact(unittest.TestCase):
+    def test_every_mode_has_its_exact_name_and_cutoff(self):
+        from services.sim.em import fdfd
+        for shape, a, b, count, limit in (("rectangular", 0.1, 0.01, 12, 0.007),
+                                          ("rectangular", 0.02, 0.02, 10, 0.001),
+                                          ("rectangular", 0.01, 0.03, 8, 0.001),
+                                          ("circular", 0.01, 0.01, 16, 0.015)):
+            if shape == "rectangular":
+                exact = analytic.rect_mode_table(a, b, count)
+            else:  # one mode per polarisation
+                exact = [md for md in analytic.circ_mode_table(a, 24)
+                         for _ in range(2 if md["m"] else 1)][:count]
+            found = fdfd.solve_eigenmodes(shape, a, b, count, 80)["modes"]
+            self.assertEqual(sorted(md["name"] for md in found), sorted(md["name"] for md in exact))
+            for got, ref in zip(found, exact):
+                self.assertAlmostEqual(got["fc_hz"] / ref["fc_hz"], 1.0, delta=limit)
 
 
 class TestOpenEmsPipeline(unittest.TestCase):

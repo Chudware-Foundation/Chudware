@@ -13,6 +13,7 @@
 
 #include <string>
 #include <vector>
+#include "sim/remote_point.h"
 #include "sim/sim_cancel.h"
 
 namespace chudware::sim {
@@ -31,6 +32,13 @@ struct FeaModalResult {
     std::string error;  // non-empty when ok==false
 };
 
+// A point mass at `at`, tied to the mean motion of a face. Its own rotary inertia is not modeled.
+struct FeaAttachedMass {
+    double mass_g = 0.0;
+    Eigen::Vector3d at = Eigen::Vector3d::Zero();
+    RemotePoint tie;
+};
+
 // Solve for the lowest n_modes free-vibration modes. BCs arrive resolved (fixed_nodes
 // pin all 3 DOFs). Empty fixed_nodes => free-free analysis. `nodes_per_elem` selects the
 // element type: 4 (tet4, the connectivity is 4 ints/elem) or 10 (tet10, 10 ints/elem).
@@ -39,6 +47,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                                double E_mpa, double nu, double density_g_cm3,
                                const std::vector<int>& fixed_nodes, int n_modes,
                                int nodes_per_elem = 4,
-                               const SimCancelToken& cancel_token = {});
+                               const SimCancelToken& cancel_token = {},
+                               const std::vector<FeaAttachedMass>& attached = {});
 
 }  // namespace chudware::sim

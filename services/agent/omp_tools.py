@@ -148,6 +148,7 @@ class HostToolBinding:
                     agent_id=agent_id,
                     parent_agent_id=getattr(host_context, "parent_agent_id", None),
                     connection_cancel=host_context,
+                    from_eval=_eval_bridged(tool_call_id),
                 )
                 # eval's own code reads this text (json.loads), so a skill body in
                 # front of the JSON broke every parse, and the model never sees the
@@ -2118,6 +2119,7 @@ def dispatch_host_tool(
     agent_id: str | None = None,
     parent_agent_id: str | None = None,
     connection_cancel: Any = None,
+    from_eval: bool = False,
 ) -> Any:
     """Rebind the trusted owner and explicit roots on SDK host-call threads."""
     if not isinstance(binding, HostToolBinding):
@@ -2133,6 +2135,7 @@ def dispatch_host_tool(
         return _dispatch_host_tool(
             binding, args, progress, cancel,
             agent_id=agent_id, parent_agent_id=parent_agent_id, connection_cancel=connection_cancel,
+            from_eval=from_eval,
         )
 
 
@@ -2145,6 +2148,7 @@ def _dispatch_host_tool(
     agent_id: str | None = None,
     parent_agent_id: str | None = None,
     connection_cancel: Any = None,
+    from_eval: bool = False,
 ) -> Any:
     """Dispatch one host call through CAD's run-scoped dispatch chokepoint.
 
@@ -2178,7 +2182,7 @@ def _dispatch_host_tool(
             "executed": False,
         }
 
-    from services.mcp.cad_common import agent_doc_context
+    from services.mcp.cad_common import agent_doc_context, script_call_scope
     from services.mcp.daemon_bridge import turn_connection_scope
     from services.plm.ai_vc import bind_save_session
 
@@ -2223,7 +2227,8 @@ def _dispatch_host_tool(
         def inner(name: str, merged: dict[str, Any]) -> Any:
             # Tool timeouts can move the body to another thread. Socket leases
             # are thread-local, so install the owning turn's pool there too.
-            with turn_connection_scope(connections, connection_cancel):
+            with turn_connection_scope(connections, connection_cancel), \
+                    script_call_scope(from_eval):
                 return invoke(name, merged)
 
         def invoke(name: str, merged: dict[str, Any]) -> Any:

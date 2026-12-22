@@ -1601,6 +1601,26 @@ def test_agent_discard_closes_through_a_read_only_mirror(scratch_daemon):
     assert any(e.get("doc_id") == doc for e in entries), entries
 
 
+def test_agent_discard_is_not_blocked_by_its_own_sibling_connection(scratch_daemon):
+    """Live: an agent whose earlier tools ran in parallel could not discard its own scratch
+    assembly, since the turn's second socket still had it attached. It then resumed the
+    old assembly by name and added every component twice."""
+    agent, sibling = DaemonClient(writer_group="turn"), DaemonClient(writer_group="turn")
+    stranger = DaemonClient(writer_group="someone-else")
+    for client in (agent, sibling, stranger):
+        client.connect()
+    scratch_daemon.append(_pid(agent))
+    doc = agent.call("doc_new", {"name": "scratch-asm", "kind": "assembly"})["doc_id"]
+    assert sibling.call("attach_doc", {"doc_id": doc, "mode": "rw"}).get("ok") is True
+    r = agent.call("doc_discard", {"doc_id": doc})
+    assert r.get("discarded") is True and r.get("detached") is False, r
+    assert doc not in [d["doc_id"] for d in stranger.call("doc_list", {})["docs"]]
+
+    shared = agent.call("doc_new", {"name": "shared-asm", "kind": "assembly"})["doc_id"]
+    assert stranger.call("attach_doc", {"doc_id": shared, "mode": "rw"}).get("ok") is True
+    assert agent.call("doc_discard", {"doc_id": shared}).get("detached") is True
+
+
 def test_discard_never_closes_a_user_document_under_a_viewer(scratch_daemon):
     """The read-only release is for AI documents only: a user's part stays open."""
     gui = _gui_client(scratch_daemon)

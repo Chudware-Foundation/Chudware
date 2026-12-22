@@ -41,7 +41,7 @@ from .cad_common import (
     solve_durable_or_handoff,
     _tmp,
     _SID_RE,
-    _SYNC_SOLVE_BUDGET_S,
+    _inline_budget_s,
     cb,
 )
 from services.sim import jobs as simjobs
@@ -105,6 +105,8 @@ _BC_SHAPE_HELP = (
     'accepted shapes: {"face": <query>, "force": [fx,fy,fz]} (N, world XYZ), '
     '{"face": <query>, "pressure": <MPa>}, or the polar form '
     '{"face": <query>, "magnitude": <N>, "direction": [dx,dy,dz]}. '
+    'A force may add "at": [x,y,z] (mm, the point it acts at when that is off the face) and '
+    '"moment": [mx,my,mz] (N*mm). '
     '"faces": [<query>, ...] is accepted as the plural of "face", and the '
     "unit-suffixed spelling of the SAME quantity is read as the canonical key "
     '("face_query"->face, "magnitude_n"/"force_n"->magnitude, '
@@ -152,6 +154,8 @@ _BC_ITEM_KEYS = frozenset(
         "t_amb_c",
         "schedule",
         "dofs",
+        "at",
+        "moment",
     }
 )
 
@@ -253,7 +257,7 @@ def _is_bc_wrapper(entry: dict) -> bool:
         return True
     for norm in norms:
         canon = _ITEM_KEY_ALIASES.get(norm, _CANON_ITEM_BY_NORM.get(norm))
-        if canon not in (None, "face", "faces", "type"):
+        if canon not in (None, "face", "faces", "type", "at"):
             return True
     for key, value in entry.items():
         norm = _norm_key(key)
@@ -690,6 +694,10 @@ def _split_face_list(e: dict, where: str) -> list:
                 "(query_geometry(...) or describe_part(doc_id) to find one)."
             )
         rest = {k: x for k, x in e.items() if k != key}
+        if {"at", "moment", "mass_g"} & set(e):
+            # One remote load or attached mass held by several faces (a bolt circle) is one
+            # item: a copy per face would multiply it.
+            return [{**rest, "face": list(v)}]
         return [{**rest, "face": f} for f in v]
     if key == "faces":
         rest = {k: x for k, x in e.items() if k != key}
@@ -1284,7 +1292,43 @@ def _load_is_driving(spec: dict) -> bool:
     """Does this solver load spec put any energy into the model?"""
     if spec.get("type") == "pressure":
         return abs(float(spec.get("magnitude") or 0.0)) > 0.0
-    return any(abs(float(c)) > 0.0 for c in (spec.get("vector") or ()))
+    return any(abs(float(c)) > 0.0
+               for c in (*(spec.get("vector") or ()), *(spec.get("moment") or ())))
+
+
+def _vec3_mm(value, where: str) -> list:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"{where} must be [x,y,z], got {value!r}.")
+    return [_finite_float(x, f"{where}[{i}]") for i, x in enumerate(value)]
+
+
+def _coupled_faces(d: str, face) -> dict:
+    """The one face set of a BC item whose `face` may be a list held together."""
+    queries = face if isinstance(face, list) else [face]
+    merged = _merge_face_sets([fs for q in queries for fs in _sim_face_points(d, q)])
+    merged["selector"] = ", ".join(_selector_text(q) for q in queries)
+    return merged
+
+
+def _build_mass_specs(d: str, masses) -> list:
+    """run_fea_modal `masses` -> the solver's attached point masses."""
+    specs: list = []
+    for i, raw in enumerate(require_list(
+            masses or [], "masses", '[{"face": <query>, "mass_g": 72, "at": [x,y,z]}]')):
+        where = f"masses[{i}]"
+        if not isinstance(raw, dict) or ("face" not in raw and "faces" not in raw):
+            raise ValueError(f'{where} must be {{"face": <query>, "mass_g": <grams>, '
+                             f'"at": [x,y,z]}}, got {raw!r}.')
+        item = _split_face_list({"mass_g": None, **raw}, where)[0]
+        _reject_ignored_fields(item, {"face", "mass_g", "at"}, where)
+        grams = _finite_float(item["mass_g"], f"{where}.mass_g")
+        if grams <= 0.0:
+            raise ValueError(f"{where}.mass_g must be > 0 grams, got {grams:g}.")
+        spec = {"faces": _coupled_faces(d, item["face"]), "mass_g": grams}
+        if item.get("at") is not None:
+            spec["at"] = _vec3_mm(item["at"], f"{where}.at")
+        specs.append(spec)
+    return specs
 
 
 def _build_load_specs(d: str, loads: list, analysis: str) -> list:
@@ -1299,18 +1343,20 @@ def _build_load_specs(d: str, loads: list, analysis: str) -> list:
             raise ValueError(
                 f"each load needs a 'face' query: {ld!r}. " + _BC_SHAPE_HELP
             )
-        unsupported = set(ld) - {"face", "force", "pressure"} - _BC_ITEM_LABELS
+        remote = {"at", "moment"} & set(ld)
+        if "moment" in ld and "force" not in ld:
+            ld = {**ld, "force": [0.0, 0.0, 0.0]}  # a pure moment
+        unsupported = (set(ld) - {"face", "force", "pressure"} - _BC_ITEM_LABELS
+                       - (remote if "force" in ld else set()))
         if unsupported:
             raise ValueError(
                 f"{analysis} load has unsupported fields {sorted(unsupported)!r}; refusing "
                 "to ignore them. Mechanical loads accept face + exactly one of force or "
-                "pressure."
+                "pressure; a force also accepts at and moment."
             )
         # Preserve each matched CAD face's complete geometric oracle under one
         # authored load; native union quadrature never multiplies its resultant.
-        merged = _merge_face_sets(_sim_face_points(d, ld["face"]))
-        merged["selector"] = _selector_text(ld["face"])
-        spec: dict = {"faces": merged}
+        spec: dict = {"faces": _coupled_faces(d, ld["face"])}
         if "pressure" in ld:
             spec["type"] = "pressure"
             spec["magnitude"] = _finite_float(
@@ -1319,6 +1365,8 @@ def _build_load_specs(d: str, loads: list, analysis: str) -> list:
         elif "force" in ld:
             spec["type"] = "force"
             spec["vector"] = _force_vector(ld["force"], f"{analysis} load")
+            for key in sorted(remote):
+                spec[key] = _vec3_mm(ld[key], f"{analysis} load '{key}'")
         else:
             raise ValueError(
                 f"load needs 'force':[x,y,z] or 'pressure':<MPa>: {ld!r}. "
@@ -2035,6 +2083,8 @@ def _build_modal_study(
     doc_id,
     notes: list,
     vtu_path: Optional[str] = None,
+    masses: Optional[list] = None,
+    mesh_size_mm: Optional[float] = None,
 ) -> dict:
     """SETUP stage for run_fea_modal / sim_run(analysis="fea_modal")."""
     d = _doc(doc_id)
@@ -2044,6 +2094,7 @@ def _build_modal_study(
     )
     fixtures = _norm_bc_list(fixtures, "fixtures", unwrap_query=True, notes=notes)
     mesh_fineness = _norm_fineness(mesh_fineness)
+    mesh_size_mm = _norm_mesh_size_mm(mesh_size_mm, mesh_fineness)
     vtu_path = _norm_vtu_path(vtu_path)
     material = _material_for_doc(material, d, notes)
     mat = _resolve_study_material(material, "modal")
@@ -2066,6 +2117,7 @@ def _build_modal_study(
                 "fixtures=[] for a free-free (unconstrained) solve.",
             }
         )
+    mass_specs = _build_mass_specs(d, masses)
     # Export only after all supplied fixtures have resolved.
     step = _tmp(".step")
     cb.call("doc_export_step", {"doc_id": d, "path": step})
@@ -2082,9 +2134,19 @@ def _build_modal_study(
     }
     if vtu_path:
         study["vtu_path"] = vtu_path
+    if mesh_size_mm is not None:
+        study["target_size_mm"] = mesh_size_mm
+    if mass_specs:
+        study["masses"] = mass_specs
+        notes.append("attached masses: " + "; ".join(
+            f"{m['mass_g']:g} g on {m['faces']['selector']}"
+            + (f" at {m['at']} mm" if "at" in m else " at the face centroid")
+            for m in mass_specs))
     study.update(advisor)
     return {
         "analysis": "fea_modal",
+        **({"masses": masses} if mass_specs else {}),
+        **({"target_size_mm": mesh_size_mm} if mesh_size_mm is not None else {}),
         "doc": d,
         "study": study,
         "material": mat,
@@ -2442,6 +2504,7 @@ def _collect_modal(
             "engine": "cpp",
             "material": mat,
             "fixtures": ctx.get("fixtures"),
+            **{k: ctx[k] for k in ("masses", "target_size_mm") if ctx.get(k)},
             "n_modes": n_modes,
             "mesh_fineness": ctx.get("mesh_fineness"),
             "learned_advisor": ctx.get("learned_advisor", False),
@@ -4518,7 +4581,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    #   face, so +p on a bore is INTERNAL pressure; use -p for external
                    [{"face":"top","magnitude":500,"direction":[0,0,-1]}]  # polar form of the
                    #   force above — direction is normalized, so its length never scales the load
-                   Plural "faces":[q1,q2] is accepted and applies the SAME load to each face.
+                   [{"face":"top","force":[0,0,-5],"at":[0,40,60]}]  # acts at a point off the
+                   #   face (mm): the weight of a part bolted on, with its lever arm.
+                   #   "moment":[mx,my,mz] (N*mm, with or without a force) adds a torque.
+                   Plural "faces":[q1,q2] is accepted and applies the SAME load to each face; with
+                   `at` or `moment` the faces share ONE load (a bolt circle).
                    A face query is query_geometry vocabulary ("top", {"of":"face",...}) or a face
                    SID from describe_part / query_geometry ("F58db6d") — a FEATURE id is not a face.
         material : a name ("steel","aluminum","titanium","stainless","brass","abs","pla") or an
@@ -5065,7 +5132,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             )
             if background:
                 return _dumps(_convergence_handoff(run))
-            out = run.pump(time.time() + _SYNC_SOLVE_BUDGET_S)
+            out = run.pump(time.time() + _inline_budget_s())
             if out is None:
                 # The ladder outran the transport budget in the middle of a leg. The REST
                 # of it still has to run one leg at a time, so the same driver finishes it
@@ -5088,6 +5155,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         doc_id: Optional[str] = None,
         vtu_path: Optional[str] = None,
         background: bool = False,
+        masses: Optional[list] = None,
+        mesh_size_mm: Optional[float] = None,
     ) -> str:
         """Modal FEA — the natural frequencies (Hz) of the held part. Returns the first n_modes.
 
@@ -5096,7 +5165,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    query_geometry vocabulary, a face SID from describe_part ("F58db6d"), or a
                    wrapper {"face": q} / {"faces": [q1, q2]}.
         material : name or explicit dict (density drives the mode frequencies).
+        masses   : what the part carries (a camera, motor or battery), so you do not have to
+                   fuse a stand-in body into it: [{"face": q, "mass_g": 72, "at": [x,y,z]}].
+                   Each is a point mass tied to the mean motion of its face, which stays free
+                   to deform. `at` is its center of mass in mm (default: the face centroid);
+                   "faces":[q1,q2] holds ONE mass on several faces. Its own rotary inertia is
+                   not modeled.
         mesh_fineness : 0..1, or a preset word ("coarse"/"medium"/"fine"/"finest").
+        mesh_size_mm : the exact element size in mm instead of mesh_fineness (not both).
         learned_advisor : opt-in Polyhedral-FEA mesh advice. It does not promote the
                           static-trained model as a modal optimizer.
         advisor_max_dof : optional non-negative advisor budget; 0 leaves it unset.
@@ -5119,6 +5195,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 doc_id,
                 bc_notes,
                 vtu_path=vtu_path,
+                masses=masses,
+                mesh_size_mm=mesh_size_mm,
             )
             ctx["n_modes"] = n_modes
             # Free-free (no fixtures): the 0 Hz rigid-body cluster is 6-fold degenerate.

@@ -331,8 +331,9 @@ def bench_piping() -> None:
 
 
 # ===========================================================================
-# FAMILY 3: ECAD impedance (IPC-2141A closed-form, core ecad_impedance RPC)
-# These are the same formula the engine implements — tolerance is EXACT
+# FAMILY 3: ECAD impedance (closed forms, core ecad_impedance RPC)
+# Reference: the 2-D field solver, itself held to exact theory in
+# services/ecad/test_board_em.py. services/ecad/test_impedance.py sweeps the whole range.
 # ===========================================================================
 
 def _impedance(cb, mode: str, **geometry: Any) -> dict:
@@ -340,59 +341,41 @@ def _impedance(cb, mode: str, **geometry: Any) -> dict:
     return cb.call("ecad_impedance", {"mode": mode, **geometry})
 
 
+def _field_z0(w: float, h: float, t: float, er: float, *, gap: float | None = None,
+              buried: bool = False) -> float:
+    """The field solver's impedance of the same line; ``gap`` makes it a differential pair and
+    ``buried`` puts it midway between planes ``h`` apart."""
+    from services.ecad.field2d import solve
+    side = (((h - t) / 2.0 if buried else h, er, 0.0),)
+    r = solve((w,) if gap is None else (w, w), gap or 0.0, t, side, side if buried else ())
+    return r["z0" if gap is None else "z0_diff"]
+
+
 def bench_ecad_impedance() -> None:
     """ECAD PCB trace impedance benchmarks."""
-    print("\n--- [ecad-impedance] IPC-2141A cases ---")
+    print("\n--- [ecad-impedance] closed forms against the field solver ---")
     cb, reason = _native_core()
     if cb is None:
         for case in ("I1-microstrip-narrow", "I2-microstrip-wide", "I3-stripline",
                      "I4-diff-pair"):
-            _skip("ecad-impedance", case, reason, "IPC-2141A §6")
+            _skip("ecad-impedance", case, reason, "services.ecad.field2d")
         return
     try:
-        # -- Case I1: Microstrip (narrow trace) --
-        # Citation: IPC-2141A §6.2 (public-domain closed-form)
-        #   Z0 = 87/√(εr+1.41) × ln(5.98h/(0.8w+t))
         w, h, t, er = 0.5, 1.6, 0.035, 4.5
-        ref_i1 = (87.0 / math.sqrt(er + 1.41)) * math.log(5.98 * h / (0.8 * w + t))
-        res_i1 = _impedance(cb, "microstrip", w=w, h=h, t=t, er=er)
-        _check("ecad-impedance", "I1-microstrip-narrow", "EXACT",
-               res_i1["z0"], ref_i1,
-               "IPC-2141A §6.2: Z0=87/√(εr+1.41)×ln(5.98h/(0.8w+t))",
-               note=f"w={w}mm h={h}mm t={t}mm er={er}")
-
-        # -- Case I2: Microstrip (wide trace, 50Ω target near 3mm) --
-        # Citation: IPC-2141A §6.2 same formula, different geometry
-        w2, h2, t2, er2 = 3.0, 1.6, 0.035, 4.5
-        ref_i2 = (87.0 / math.sqrt(er2 + 1.41)) * math.log(5.98 * h2 / (0.8 * w2 + t2))
-        res_i2 = _impedance(cb, "microstrip", w=w2, h=h2, t=t2, er=er2)
-        _check("ecad-impedance", "I2-microstrip-wide", "EXACT",
-               res_i2["z0"], ref_i2,
-               "IPC-2141A §6.2",
-               note=f"w={w2}mm h={h2}mm → ~50Ω standard trace")
-
-        # -- Case I3: Stripline (symmetric) --
-        # Citation: IPC-2141A §6.3: Z0 = 60/√εr × ln(4h/(0.67π(0.8w+t)))
-        w3, h3, t3, er3 = 2.0, 3.2, 0.035, 4.5
-        ref_i3 = (60.0 / math.sqrt(er3)) * math.log(
-            4.0 * h3 / (0.67 * math.pi * (0.8 * w3 + t3)))
-        res_i3 = _impedance(cb, "stripline", w=w3, h=h3, t=t3, er=er3)
-        _check("ecad-impedance", "I3-stripline", "EXACT",
-               res_i3["z0"], ref_i3,
-               "IPC-2141A §6.3: Z0=60/√εr×ln(4h/(0.67π(0.8w+t)))",
-               note=f"w={w3}mm h={h3}mm er={er3}")
-
-        # -- Case I4: Differential pair coupling (de-rating factor) --
-        # Citation: IPC-2141A §6.4 empirical:
-        #   Z_diff = 2·Z0_se·(1 - 0.48·exp(-0.96·s/h))
-        s, h4 = 0.2, 1.6
-        Z0_se = (87.0 / math.sqrt(er + 1.41)) * math.log(5.98 * h4 / (0.8 * w + t))
-        ref_i4 = 2.0 * Z0_se * (1.0 - 0.48 * math.exp(-0.96 * s / h4))
-        res_i4 = _impedance(cb, "diff_pair", w=w, s=s, h=h4, t=t, er=er, kind="microstrip")
-        _check("ecad-impedance", "I4-diff-pair", "EXACT",
-               res_i4["z0_diff"], ref_i4,
-               "IPC-2141A §6.4: Z_diff=2·Z0_se·(1-0.48·exp(-0.96·s/h))",
-               note=f"s={s}mm h={h4}mm")
+        cases = (
+            ("I1-microstrip-narrow", dict(mode="microstrip", w=w, h=h), "z0",
+             _field_z0(w, h, t, er), "Hammerstad-Jensen 1980"),
+            ("I2-microstrip-wide", dict(mode="microstrip", w=3.0, h=h), "z0",
+             _field_z0(3.0, h, t, er), "Hammerstad-Jensen 1980"),
+            ("I3-stripline", dict(mode="stripline", w=2.0, h=3.2), "z0",
+             _field_z0(2.0, 3.2, t, er, buried=True), "Wheeler 1978"),
+            ("I4-diff-pair", dict(mode="diff_pair", w=w, s=0.2, h=h, kind="microstrip"), "z0_diff",
+             _field_z0(w, h, t, er, gap=0.2), "Kirschning-Jansen 1984"),
+        )
+        for case, geometry, key, ref, model in cases:
+            _check("ecad-impedance", case, "PRECISE",
+                   _impedance(cb, t=t, er=er, **geometry)[key], ref,
+                   f"{model} against services.ecad.field2d", note=str(geometry))
 
     except Exception as exc:
         _record("ecad-impedance", "I1-microstrip-narrow", "N/A", "FAIL",
@@ -1575,7 +1558,7 @@ def _generate_report(elapsed: float) -> str:
         "| Hibbeler *Structural Analysis* 9th §12.1 | S4 |",
         "| Hayt & Kemmerly *Engineering Circuit Analysis* 8th | C1, C3 |",
         "| Sedra & Smith *Microelectronic Circuits* 6th §1.5 | C2 |",
-        "| IPC-2141A §6.2-6.4 (public-domain PCB standard) | I1-I4 |",
+        "| Two-dimensional field solver, services/ecad/field2d.py | I1-I4 |",
         "| White *Fluid Mechanics* 8th §8.4 | P1, P2 |",
         "| Merritt *Hydraulic Control Systems* (1967) §2.2 | H1 |",
         "| Vickers Industrial Hydraulics Manual (1992) ch.3 | H2 |",
@@ -1721,23 +1704,20 @@ class TestSmoke:
         assert p_err < EXACT, f"shaft power err={p_err:.3f}% > {EXACT}%"
 
     def test_ecad_microstrip_z0(self):
-        """I2: Microstrip ~50Ω — ecad_impedance RPC, IPC-2141A EXACT tier."""
+        """I2: Microstrip ~50Ω — ecad_impedance RPC against the field solver."""
         cb = _native_core_or_skip()
         w, h, t, er = 3.0, 1.6, 0.035, 4.5
-        ref = (87.0 / math.sqrt(er + 1.41)) * math.log(5.98 * h / (0.8 * w + t))
-        got = _impedance(cb, "microstrip", w=w, h=h, t=t, er=er)["z0"]
-        err = _pct_err(got, ref)
-        assert err < EXACT, f"microstrip Z0 err={err:.4f}% > {EXACT}%"
+        err = _pct_err(_impedance(cb, "microstrip", w=w, h=h, t=t, er=er)["z0"],
+                       _field_z0(w, h, t, er))
+        assert err < PRECISE, f"microstrip Z0 err={err:.4f}% > {PRECISE}%"
 
     def test_ecad_stripline_z0(self):
-        """I3: Stripline — ecad_impedance RPC, IPC-2141A EXACT tier."""
+        """I3: Stripline — ecad_impedance RPC against the field solver."""
         cb = _native_core_or_skip()
         w, h, t, er = 2.0, 3.2, 0.035, 4.5
-        ref = (60.0 / math.sqrt(er)) * math.log(
-            4.0 * h / (0.67 * math.pi * (0.8 * w + t)))
-        got = _impedance(cb, "stripline", w=w, h=h, t=t, er=er)["z0"]
-        err = _pct_err(got, ref)
-        assert err < EXACT, f"stripline Z0 err={err:.4f}% > {EXACT}%"
+        err = _pct_err(_impedance(cb, "stripline", w=w, h=h, t=t, er=er)["z0"],
+                       _field_z0(w, h, t, er, buried=True))
+        assert err < PRECISE, f"stripline Z0 err={err:.4f}% > {PRECISE}%"
 
     def test_ecad_rc_corner_frequency(self):
         """C1: RC low-pass -3dB corner — sim_spice RPC, PRECISE tier."""
