@@ -19,6 +19,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
@@ -225,10 +226,11 @@ TopoDS_Shape interference_local_boundary(const TopoDS_Shape& shape) {
 struct InterferenceSolid {
     TopoDS_Shape shape;
     Bnd_Box box;
+    std::vector<Bnd_Box> faces;  // empty: not known (an overlap piece)
 };
 
 InterferenceSolid interference_solid(const TopoDS_Shape& shape) {
-    InterferenceSolid solid{shape, {}};
+    InterferenceSolid solid{shape, {}, {}};
     // Bounds must include subshape tolerances: a gap may skip a Boolean only
     // when even these conservative boxes do not intersect.
     BRepBndLib::AddOptimal(shape, solid.box, Standard_False, Standard_True);
@@ -250,6 +252,16 @@ std::vector<InterferenceSolid> interference_solids(const TopoDS_Shape& shape) {
     for (int i = 1; i <= solids.Extent(); ++i) {
         try {
             result.push_back(interference_solid(solids.FindKey(i)));
+            std::vector<Bnd_Box>& faces = result.back().faces;
+            for (TopExp_Explorer it(solids.FindKey(i), TopAbs_FACE); it.More(); it.Next()) {
+                Bnd_Box box;
+                BRepBndLib::Add(it.Current(), box, Standard_False);
+                if (box.IsVoid()) {
+                    faces.clear();
+                    break;
+                }
+                faces.push_back(box);
+            }
         } catch (const std::exception& e) {
             throw std::runtime_error("solid " + std::to_string(i) + ": " + e.what());
         } catch (const Standard_Failure& e) {
@@ -260,6 +272,42 @@ std::vector<InterferenceSolid> interference_solids(const TopoDS_Shape& shape) {
     }
     return result;
 }
+
+// Proves that two solids share no material without a Boolean. Where no face of one comes near
+// a face of the other their boundaries cannot cross, so either one solid lies inside the other
+// or they are apart, and one point of each tells which. A part in an open housing is the usual
+// case: its box lies in the housing's box, its faces near none of the housing's.
+class InterferenceApart {
+public:
+    bool operator()(const InterferenceSolid& a, const InterferenceSolid& b) {
+        if (a.faces.empty() || b.faces.empty()) return false;
+        std::vector<const Bnd_Box*> near_b;
+        for (const Bnd_Box& face : a.faces)
+            if (!face.IsOut(b.box)) near_b.push_back(&face);
+        for (const Bnd_Box& face : b.faces)
+            for (const Bnd_Box* other : near_b)
+                if (!face.IsOut(*other)) return false;
+        return outside(a, b) && outside(b, a);
+    }
+
+private:
+    bool outside(const InterferenceSolid& inner, const InterferenceSolid& outer) {
+        const TopExp_Explorer vertex(inner.shape, TopAbs_VERTEX);
+        if (!vertex.More()) return false;
+        const gp_Pnt point = BRep_Tool::Pnt(TopoDS::Vertex(vertex.Current()));
+        if (outer.box.IsOut(point)) return true;
+        try {
+            auto& classifier = classifiers_.try_emplace(&outer, outer.shape).first->second;
+            classifier.Perform(point, Precision::Confusion());
+            return classifier.State() == TopAbs_OUT;
+        } catch (const Standard_Failure&) {
+            return false;
+        }
+    }
+
+    // Building one costs far more than asking it.
+    std::map<const InterferenceSolid*, BRepClass3d_SolidClassifier> classifiers_;
+};
 
 // An UnableToOrientTheShape alert carries the (split, original) pair that
 // BOPTools_AlgoTools::IsSplitToReverse could not compare. That comparison is refused by
@@ -878,25 +926,31 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
     json parts = json::array();
     json geometry_failures = json::array();
     std::vector<Bnd_Box> boxes(n);
-    std::vector<bool> usable(n, false);
+    std::vector<char> usable(n, 0);
     std::vector<std::string> identities(memo ? n : 0);
     if (memo)
         memo->begin(json{include_coincident, min_clearance_mm, quick, classify_threshold}.dump());
     auto component_id = [&](std::size_t i) -> std::string {
         return i < component_ids.size() ? component_ids[i] : members[i].first;
     };
-    for (std::size_t i = 0; i < n; ++i) {
+    std::vector<const InterferenceMemo::Member*> remembered(n, nullptr);
+    for (std::size_t i = 0; memo && i < n; ++i) {
+        if (members[i].second.IsNull()) continue;
+        identities[i] = InterferenceMemo::identity(members[i].second);
+        const auto found = memo->members.find(identities[i]);
+        if (found != memo->members.end()) remembered[i] = &found->second;
+    }
+    std::vector<json> part_rows(n);
+    std::vector<double> volumes(n, 0.0);
+    // Each member is read on its own; the shared report and memory are written afterwards.
+    chudware::pool::shared().parallel_for(static_cast<int>(n), [&](int index) {
+        const auto i = static_cast<std::size_t>(index);
         const TopoDS_Shape& shape = members[i].second;
         auto* cached = sweep_cache ? &sweep_cache->members[i] : nullptr;
         const bool geometry_reused = cached && cached->valid &&
             interference_rigid_shape(shape) &&
             interference_same_topology(cached->evaluated, shape);
-        InterferenceMemo::Member* known = nullptr;
-        if (memo && !shape.IsNull()) {
-            identities[i] = InterferenceMemo::identity(shape);
-            const auto found = memo->members.find(identities[i]);
-            if (found != memo->members.end()) known = &found->second;
-        }
+        const InterferenceMemo::Member* known = remembered[i];
         const bool checked = geometry_reused || known;
         json part = {{"name", members[i].first}, {"component", component_id(i)},
                      {"volume", nullptr}, {"bbox", nullptr}};
@@ -943,7 +997,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                         part["volume"] = volume;
                         part["bbox"] = {{"min", {xa, ya, za}}, {"max", {xb, yb, zb}},
                                         {"size", {xb - xa, yb - ya, zb - za}}};
-                        usable[i] = true;
+                        usable[i] = 1;
+                        volumes[i] = volume;
                         if (cached) {
                             if (!geometry_reused) cached->boundary.Nullify();
                             cached->evaluated = shape;
@@ -951,8 +1006,6 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                             cached->box = boxes[i];
                             cached->valid = interference_rigid_shape(shape);
                         }
-                        if (memo)
-                            memo->members[identities[i]] = {shape, boxes[i], volume, memo->report};
                     }
                 }
             }
@@ -964,10 +1017,17 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         if (!failure.empty()) {
             if (cached) cached->valid = false;
             part["reason"] = failure;
-            geometry_failures.push_back({{"name", members[i].first},
-                                         {"component", component_id(i)}, {"reason", failure}});
         }
-        parts.push_back(std::move(part));
+        part_rows[i] = std::move(part);
+    });
+    for (std::size_t i = 0; i < n; ++i) {
+        if (usable[i] && memo)
+            memo->members[identities[i]] = {members[i].second, boxes[i], volumes[i], memo->report};
+        if (part_rows[i].contains("reason"))
+            geometry_failures.push_back({{"name", members[i].first},
+                                         {"component", component_id(i)},
+                                         {"reason", part_rows[i]["reason"]}});
+        parts.push_back(std::move(part_rows[i]));
     }
 
     // AABB separation is a conservative distance lower bound, not an exact gap.
@@ -1079,11 +1139,13 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 phase = "member b constituent bounds";
                 const auto& solids_b = solids_at(j);
                 std::vector<InterferenceSolid> occupied;
+                InterferenceApart apart;
                 std::string reason, detail;
                 bool warnings = false, found_solid = false;
                 for (std::size_t a = 0; a < solids_a.size() && reason.empty(); ++a) {
                     for (std::size_t b = 0; b < solids_b.size() && reason.empty(); ++b) {
-                        if (solids_a[a].box.IsOut(solids_b[b].box)) continue;
+                        if (solids_a[a].box.IsOut(solids_b[b].box) ||
+                            apart(solids_a[a], solids_b[b])) continue;
                         const std::string constituents =
                             "constituent solids a=" + std::to_string(a + 1) + " (" +
                             members[i].first + "), b=" + std::to_string(b + 1) + " (" +
