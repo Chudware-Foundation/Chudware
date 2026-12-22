@@ -91,6 +91,8 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   Static/contact mesh fill-guard refusal: use a smaller mesh_size_mm and, if necessary,
   lower min_size_mm (MCP sizes are millimetres; CLI -h values are metres). A retry may
   still be under-resolved; examine mesh quality and perform convergence checks.
+  A closed_gap warning means the elements filled a gap the CAD leaves open, so its two
+  sides are joined and that result is too stiff: re-solve with mesh_size_mm below the gap.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to the slower iterative
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser

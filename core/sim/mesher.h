@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -131,6 +132,11 @@ struct MeshOut {
   // that turns a thin tube into a mechanism. 0 = unavailable (inline mesh, no
   // CAD tessellation, or an open shell the inward raycast never crossed).
   double thin_wall_ratio = 0.0;
+  // CAD surface area that ended up INSIDE the mesh, far from its boundary: a gap
+  // (or a small hole) narrower than the elements was filled, so the two sides are
+  // welded in the solve. 0 = none. The point is one place where it happened.
+  double buried_cad_area_mm2 = 0.0;
+  std::array<double, 3> buried_cad_point{};
   double min_wall_mm = 0.0;
 
   double aspect_min = 0.0;

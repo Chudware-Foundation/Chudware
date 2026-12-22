@@ -4377,8 +4377,8 @@ std::vector<Eigen::Vector3d> feature_face_seeds(const LoadedModel &loaded,
 // WHOLE ladder at a different starting size: a recovery rung is what finally
 // produces the mesh on a detail-dense part, so a check that only looked at the
 // first attempt's result would not see the mesh anyone solves.
-bool fill_with_recovery(const LoadedModel &loaded, const MeshOptions &options,
-                        double h_start, MeshOut &out) {
+bool fill_ladder(const LoadedModel &loaded, const MeshOptions &options,
+                 double h_start, MeshOut &out) {
   const AdvisorPlan plan = make_advisor_plan(loaded, options);
   double h_first = h_start > 0.0 ? h_start : plan.h;
   // A LOCAL refinement contract used to be delivered by LOWERING the background
@@ -4732,6 +4732,155 @@ bool fill_with_recovery(const LoadedModel &loaded, const MeshOptions &options,
   }
   out.error = std::move(chain);
   return false;
+}
+
+// ── Did the fill close a real gap? ────────────────────────────────────────
+// A clearance narrower than about one element can come back filled: the lattice
+// cells on both sides share the nodes between the two faces, and the parts are
+// welded. Nothing else notices, because the mesh is valid, connected and within a
+// few percent of the CAD volume. Measured on a camera held 3 mm above its cradle:
+// 0.073 mm of travel at h = 5.5 mm against 0.225 mm at 4 mm.
+//
+// A closed gap leaves its CAD faces INSIDE the mesh, a long way from the mesh's
+// own surface however thin the gap was, so that is the test. On that part the CAD
+// area over kBuriedFrac * h from the mesh surface was 316 mm2 at 5.5 mm and
+// 55 mm2 at 4 mm, and exactly 0 on a clean fill of its fork.
+constexpr double kBuriedFrac = 0.5;
+
+struct BuriedFaces {
+  double area_mm2 = 0.0;
+  std::vector<Eigen::Vector3d> points;
+};
+
+// Points spread evenly over a triangle, `spacing` apart, each with its share of
+// the area. Rows run from the corner opposite the shortest edge, so a long thin
+// tessellation facet costs its area and not its length squared.
+template <typename Visit>
+void sample_triangle(std::array<Eigen::Vector3d, 3> p, double spacing, Visit visit) {
+  int shortest = 0;
+  for (int i = 1; i < 3; ++i)
+    if ((p[(i + 2) % 3] - p[(i + 1) % 3]).squaredNorm() <
+        (p[(shortest + 2) % 3] - p[(shortest + 1) % 3]).squaredNorm())
+      shortest = i;
+  const Eigen::Vector3d a = p[shortest], b = p[(shortest + 1) % 3], c = p[(shortest + 2) % 3];
+  const double area = 0.5 * (b - a).cross(c - a).norm();
+  const int rows = std::max(
+      1, static_cast<int>(std::ceil(std::max((b - a).norm(), (c - a).norm()) / spacing)));
+  for (int i = 0; i < rows; ++i) {
+    const double u = (i + 0.5) / rows;
+    const int across = std::max(1, static_cast<int>(std::ceil(u * (c - b).norm() / spacing)));
+    const double share = area * (2.0 * i + 1.0) / (double(rows) * rows) / across;
+    for (int j = 0; j < across; ++j)
+      visit(Eigen::Vector3d(a + u * ((b - a) + (j + 0.5) / across * (c - b))), share);
+  }
+}
+
+BuriedFaces buried_cad_faces(const LoadedModel &loaded, const MeshOut &mesh) {
+  BuriedFaces out;
+  const pm::geom::TriSurface &cad = loaded.model.surface;
+  const double reach = kBuriedFrac * mesh.char_len_mm;
+  if (cad.triangles.empty() || !(reach > 0.0) || mesh.nodes_per_elem < 4)
+    return out;
+  std::vector<std::array<int, 3>> faces;
+  faces.reserve(mesh.tets.size() / mesh.nodes_per_elem * 4);
+  static constexpr int kFace[4][3] = {{0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
+  for (std::size_t e = 0; e + mesh.nodes_per_elem <= mesh.tets.size(); e += mesh.nodes_per_elem)
+    for (const auto &f : kFace) {
+      std::array<int, 3> key{mesh.tets[e + f[0]], mesh.tets[e + f[1]], mesh.tets[e + f[2]]};
+      std::sort(key.begin(), key.end());
+      faces.push_back(key);
+    }
+  std::sort(faces.begin(), faces.end());
+
+  using Cell = std::array<std::int64_t, 3>;
+  struct CellHash {
+    std::size_t operator()(const Cell &c) const {
+      return static_cast<std::size_t>(c[0] * 73856093 ^ c[1] * 19349663 ^ c[2] * 83492791);
+    }
+  };
+  const auto cell_of = [&](const Eigen::Vector3d &p) {
+    return Cell{static_cast<std::int64_t>(std::floor(p.x() / reach)),
+                static_cast<std::int64_t>(std::floor(p.y() / reach)),
+                static_cast<std::int64_t>(std::floor(p.z() / reach))};
+  };
+  std::unordered_map<Cell, std::vector<Eigen::Vector3f>, CellHash> surface;
+  const auto node = [&](int n) {
+    return Eigen::Vector3d(mesh.points[3 * n], mesh.points[3 * n + 1], mesh.points[3 * n + 2]);
+  };
+  for (std::size_t i = 0; i < faces.size();) {
+    std::size_t next = i + 1;
+    while (next < faces.size() && faces[next] == faces[i]) ++next;
+    if (next == i + 1)
+      sample_triangle({node(faces[i][0]), node(faces[i][1]), node(faces[i][2])}, 0.25 * reach,
+                      [&](const Eigen::Vector3d &p, double) {
+                        surface[cell_of(p)].push_back(p.cast<float>());
+                      });
+    i = next;
+  }
+  for (const auto &tri : cad.triangles)
+    sample_triangle({cad.vertices[tri[0]], cad.vertices[tri[1]], cad.vertices[tri[2]]}, reach,
+                    [&](const Eigen::Vector3d &p, double share) {
+                      const Cell at = cell_of(p);
+                      for (int dx = -1; dx <= 1; ++dx)
+                        for (int dy = -1; dy <= 1; ++dy)
+                          for (int dz = -1; dz <= 1; ++dz) {
+                            const auto found = surface.find({at[0] + dx, at[1] + dy, at[2] + dz});
+                            if (found == surface.end()) continue;
+                            for (const auto &q : found->second)
+                              if ((q.cast<double>() - p).squaredNorm() <= reach * reach) return;
+                          }
+                      out.area_mm2 += share;
+                      out.points.push_back(p);
+                    });
+  // Less than one element face of it is snapping noise at an edge.
+  if (out.area_mm2 < mesh.char_len_mm * mesh.char_len_mm)
+    return {};
+  return out;
+}
+
+// The ladder's fill, checked for closed gaps. A closed gap is refilled with small
+// elements around it and the background size kept; the best attempt is delivered,
+// and whatever is still closed is reported in MeshOut::buried_cad_area_mm2.
+bool fill_with_recovery(const LoadedModel &loaded, const MeshOptions &options,
+                        double h_start, MeshOut &out) {
+  if (!fill_ladder(loaded, options, h_start, out))
+    return false;
+  BuriedFaces buried = buried_cad_faces(loaded, out);
+  // A caller with a local size contract of its own keeps it, so only report there.
+  if (buried.area_mm2 > 0.0 && !options.local_refine.active()) {
+    const double h = out.char_len_mm, before = buried.area_mm2;
+    for (const double fraction : {0.5, 0.25}) {
+      MeshOptions local = options;
+      local.local_refine.size_mm = fraction * h;
+      local.local_refine.band_mm = h;
+      local.local_refine.label = "narrow gaps";
+      for (const Eigen::Vector3d &p : buried.points)
+        local.local_refine.points.insert(local.local_refine.points.end(), {p.x(), p.y(), p.z()});
+      MeshOut candidate;
+      if (!fill_ladder(loaded, local, h, candidate) ||
+          (loaded.band.element_limit > 0 &&
+           static_cast<uint64_t>(candidate.n_elems) > loaded.band.element_limit))
+        continue;
+      BuriedFaces left = buried_cad_faces(loaded, candidate);
+      if (!(left.area_mm2 < buried.area_mm2))
+        continue;
+      out = std::move(candidate);
+      buried = std::move(left);
+      char text[224];
+      std::snprintf(text, sizeof(text),
+                    "a %.4g mm fill closed a narrow gap (%.4g mm2 of CAD face inside the mesh); "
+                    "refilled at %.4g mm around it, %.4g mm2 left",
+                    h, before, fraction * h, buried.area_mm2);
+      append_note(out.note, text);
+      if (!(buried.area_mm2 > 0.0))
+        break;
+    }
+  }
+  out.buried_cad_area_mm2 = buried.area_mm2;
+  if (!buried.points.empty())
+    out.buried_cad_point = {buried.points.front().x(), buried.points.front().y(),
+                            buried.points.front().z()};
+  return true;
 }
 
 // ── Was the coarsening honest? ─────────────────────────────────────────────
@@ -5280,6 +5429,10 @@ bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
     if (part.min_wall_mm > 0.0 &&
         (combined.min_wall_mm <= 0.0 || part.min_wall_mm < combined.min_wall_mm))
       combined.min_wall_mm = part.min_wall_mm;
+    if (part.buried_cad_area_mm2 > 0.0) {
+      combined.buried_cad_area_mm2 += part.buried_cad_area_mm2;
+      combined.buried_cad_point = part.buried_cad_point;
+    }
     if (!part.governor_reason.empty() &&
         part.governor_reason != "requested_size_admitted")
       combined.governor_reason = part.governor_reason;
