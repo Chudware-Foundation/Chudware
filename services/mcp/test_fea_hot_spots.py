@@ -132,11 +132,11 @@ def test_convergence_evidence_attaches_to_finest_study(monkeypatch):
     monkeypatch.setattr(sim, "_persist_study", lambda doc, rec: saved.append(rec.copy()) or "s1")
     rows = [{"study_id": "s1", "n_dof": 100, "n_elems": 10, "monitored_value": 100,
              "delta_pct_vs_prev": None},
-            {"study_id": "s1", "n_dof": 200, "n_elems": 20, "monitored_value": 102,
-             "delta_pct_vs_prev": 2}]
+            {"study_id": "s1", "n_dof": 600, "n_elems": 80, "monitored_value": 101,
+             "delta_pct_vs_prev": 1}]
     result = sim._convergence_envelope("d", "max_von_mises_mpa", 5, rows, [])
     assert result["converged"] and result["saved_to_study"]
-    assert saved[-1]["mesh_convergence"]["values"] == [100, 102]
+    assert saved[-1]["mesh_convergence"]["values"] == [100, 101]
     sim._convergence_envelope("d", "local_von_mises_mpa", 5, rows, [])
     assert "mesh_convergence" not in saved[-1]
     assert saved[-1]["convergence_evidence"]["monitor"] == "local_von_mises_mpa"

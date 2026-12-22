@@ -48,8 +48,11 @@ closes a requirement:
 
 1. **Converge.** `run_fea_convergence(sizes_mm=[coarse,med,fine], vtu_dir=<absolute dir>)`
    — one setup, three stated sizes, `monitor` on a NON-singular value; or
-   `run_fea_adaptive` with `eta_target_met`. `converged:false` means the target was
-   not met; a peak that grows with refinement needs singularity assessment, not a
+   `run_fea_adaptive` with `eta_target_met`. Make each size at least 1.3x finer and quote
+   `discretization_uncertainty.gci_pct`, the estimated mesh error band, with the number.
+   `converged` needs both the last change and that band inside `tol_pct`;
+   `converged:false` means the target was not met; a peak that grows with refinement
+   needs singularity assessment, not a
    strength claim. `vtu_dir` gives every leg its own `.vtu`
    (each row carries `vtu_path`) and the reply's `released_leg` names the finest solved
    leg's file — pass that reply to `sim_evidence_packet` and the released field travels

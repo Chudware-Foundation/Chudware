@@ -22,6 +22,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face
+  Check mesh_quality.pressure_area for each nonzero pressure. Compare mesh_area_mm2,
+  coverage (mesh/CAD area, when available) and applied_force_n against the intended
+  loaded region. Opposite normals cancel in the resultant. A warning above 2% area
+  mismatch calls for checking the selection and refining the mesh. The solver leaves
+  pressure unchanged. Even exact force balance can coexist with a missed patch.
   material : "steel" | "aluminum" | "titanium" | "stainless" | "brass" | "abs" | "pla"
              (or an explicit dict with E_mpa / nu / density_g_cm3 / yield_mpa).
   Returns max von-Mises stress (MPa), max displacement (mm), and the min factor of safety
@@ -31,11 +36,24 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   Static/contact mesh fill-guard refusal: use a smaller mesh_size_mm and, if necessary,
   lower min_size_mm (MCP sizes are millimetres; CLI -h values are metres). A retry may
   still be under-resolved; examine mesh quality and perform convergence checks.
+  run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
+  change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
+  quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to the slower iterative
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
+
+sim_probe(study=study_id, doc_id=doc_id) lists the available solver curves. Supply
+  series=1, samples=[1,2] for exact readings (both 1-based). Pass the returned samples
+  to sim_report as probes. For unsaved results use the setup and study_result as below.
+sim_report(output_path="study.html", study=study_id, doc_id=doc_id) saves a printable report
+  from a stored result. For other solvers supply study={"type": ..., "name": ..., ...setup}
+  and study_result=<full solver reply>. Include probes=fea_probe(points=...)["samples"]
+  or unit-labeled rows. For additional graphs pass plots=[{"title": ..., "x_label": ...,
+  "y_label": ..., "x": [...], "y": [...]}] using measured samples and labeled units.
+  Preserve warnings and convergence evidence. A report alone is not a release check.
 
 fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(start_mm,
   end_mm, allowable_mpa, category) linearizes the stress tensor along a line through a wall

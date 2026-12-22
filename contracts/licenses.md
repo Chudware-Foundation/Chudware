@@ -102,6 +102,7 @@ at run time are listed in the next table.
 | cadquery-ocp-novtk (+ cadquery-ocp-proxy) | Apache-2.0 (bindings); bundled OCCT libraries: LGPL-2.1-only WITH OCCT-exception-1.0 | Python bindings for OCCT | in-process; OCCT inside the wheel is a dynamic library (same posture as the native OCCT row) |
 | ocpsvg | Apache-2.0 (upstream repository; not stated in the package metadata) | SVG import/export over OCP | in-process |
 | numpy / scipy | BSD-3-Clause (numpy wheels also carry 0BSD, MIT, Zlib, CC0-1.0 components and a bundled OpenBLAS/GCC Fortran runtime under their own licenses) | numerics and solvers | in-process |
+| sympy | BSD-3-Clause | test-only symbolic check of the solver proofs (`services/sim/test_solver_proofs.py`); already installed as a build123d dependency | tests only, not shipped code |
 | trimesh | MIT | mesh import/export lane (STL/OBJ/PLY/glTF), voxelization, ray casts | in-process |
 | networkx | BSD-3-Clause | trimesh scene-graph dependency (multi-mesh OBJ/glTF import) | in-process |
 | rhino3dm | MIT | Rhino `.3dm` mesh-level import/export | in-process |
