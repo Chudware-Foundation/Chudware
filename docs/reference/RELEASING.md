@@ -137,11 +137,19 @@ configured maintainer procedure, not a claim that public installers are availabl
    Do not wait for `linux-gate` and `windows-gate` first: running them before the
    release instead of beside it adds their whole length to it, and
    the release jobs rebuild at the release version (with LTO) and run every core and
-   host CTest themselves. To rehearse the whole pipeline, push a prerelease tag
-   (step 2), which the updater never offers to users.
-2. Pick the version. Tags are `v<major>.<minor>.<patch>` with an optional
-   prerelease suffix (`v0.3.0-beta.1`). A suffix publishes a GitHub
-   prerelease, which the updater never offers to users.
+   host CTest themselves. To try the whole pipeline first, push a
+   [rehearsal tag](#rehearse-a-release).
+2. Pick the version. The tag decides what the run publishes, and any other form stops it in
+   its first job:
+
+   | Tag | Result |
+   |---|---|
+   | `v0.4.0` | A **draft** GitHub Release, public once you [publish it](#publish-the-draft) |
+   | `v0.4.0-beta.1`, `v0.4.0-rc.1` | A public GitHub prerelease at once, which the updater never offers to users |
+   | `v0.4.0-store.1` | The Microsoft Store upload for 0.4.0, as a workflow artifact |
+   | `v0.4.0-rehearsal.1` | Nothing public: [a rehearsal](#rehearse-a-release) |
+
+   Only `Chudware-Foundation/Chudware` publishes. In a fork every tag builds at most.
 3. Tag the commit and push the tag:
 
    ```bash
@@ -171,20 +179,92 @@ configured maintainer procedure, not a claim that public installers are availabl
    `skip-checks` ticked (`gh workflow run release.yml -f tag=vX.Y.Z -f skip-checks=true`):
    it builds again, skips the installer checks and does not wait for the gates. Fix what
    failed in the next release. The publish job then
-   creates the release in one step, with the notes described in [Release notes](#release-notes). If the macOS job fails, the release is published without
+   creates the release with every file and the notes described in
+   [Release notes](#release-notes). If the macOS job fails, the release is made without
    `Chudware-<v>-macos-arm64.zip` and `update-macos-arm64.json`, its notes say
    so, and the run ends red.
+5. [Publish the draft](#publish-the-draft).
 
 To rebuild a tag that already exists (for example after adding a signing
 secret), run the `release` workflow manually and enter the tag. The workflow
-refuses to overwrite an existing release and stops in its first job, so delete
-the release first with `gh release delete v0.3.0`; the tag itself stays.
+refuses to overwrite an existing release, so delete the release or its draft first with
+`gh release delete v0.3.0`; the tag itself stays. A published release stops the run in its
+first job. A draft stops it only in the last one, after the builds, because the first job's
+read-only token cannot see drafts.
 
 To add macOS files to a release published without them, fix the cause on a new
 commit and release a new version. If the failure was transient, delete the
 release and use "Re-run failed jobs" within three days, while the Linux and
 Windows build artifacts are retained: only the macOS job and the publish job
 run again.
+
+### Publish the draft
+
+A stable release waits as a draft, so that it can go public together with the Microsoft
+Store version. Nobody without write access to the repository can see the draft or download
+from it. The website, the updater and `install.sh` all ask GitHub for the latest published
+release, so they stay on the previous version.
+
+Look at the draft first (`gh release view v0.4.0`), then make it public:
+
+```bash
+gh release edit v0.4.0 --repo Chudware-Foundation/Chudware --draft=false --latest
+```
+
+Nothing is rebuilt or signed again: the update manifests already name the public download
+addresses, which start to work at that moment, and signatures and attestations belong to the
+files, not to the release page. Check from outside with:
+
+```bash
+curl -fsSL https://github.com/Chudware-Foundation/Chudware/releases/latest/download/update-linux-x86_64.json
+```
+
+The updater and `install.sh` follow at once. The download links on chudware.com keep GitHub's
+answer for ten minutes, and a browser may show the old version on that page for ten more.
+
+The version is not a secret while the draft waits. The tag, the attestations and the browser
+image `chudware-web:sha-<commit>` are public as soon as the runs make them, and anyone signed
+in to GitHub can download the run's artifacts for three days.
+
+### Rehearse a release
+
+A rehearsal tag builds, packages, signs and checks what the stable release would, with the
+same build flags and compiler caches, and publishes nothing:
+
+```bash
+git tag -a v0.4.0-rehearsal.1 -m "Chudware 0.4.0 rehearsal 1"
+git push origin v0.4.0-rehearsal.1
+```
+
+It makes no attestations, so nothing is written to Sigstore's public log, and no GitHub
+Release. It cannot upload to the Microsoft Store: only a `-store.N` tag builds that package,
+and submitting it is always done by hand. `self-host.yml` skips the tag as well, so no browser
+image is pushed. Only the attestation steps and the creation of the release are left untried;
+`runner-check` tries what attesting needs.
+
+The files stay in the run's artifacts for three days, where anyone signed in to GitHub can
+download them: `release-linux`, `release-windows` and `rehearsal-publish` (update manifests,
+`SHA256SUMS`, its signature, `install.sh` and the release notes).
+
+`install.sh` always downloads from GitHub Releases. To try it on a Linux machine before
+anything is published, let a stand-in `curl` answer from the downloaded artifacts:
+
+```bash
+gh run download <run id> --repo Chudware-Foundation/Chudware --dir rehearsal \
+  --name release-linux --name rehearsal-publish
+mkdir -p stand-in
+cat > stand-in/curl <<EOF
+#!/bin/sh
+out=/dev/stdout
+while [ "\$#" -gt 1 ]; do [ "\$1" = -o ] && out="\$2"; shift; done
+cat "$PWD"/rehearsal/*/"\${1##*/}" > "\$out"
+EOF
+chmod +x stand-in/curl
+PATH="$PWD/stand-in:$PATH" sh rehearsal/rehearsal-publish/install.sh
+```
+
+Delete the tag afterwards (`git push origin --delete v0.4.0-rehearsal.1`), here and in any
+checkout that fetched it: a build from source takes its version from the newest tag.
 
 ## Release notes
 
@@ -203,7 +283,7 @@ Release pages stay short: most readers want what changed for them and the downlo
    "Full Changelog" compare link.
 
 Before tagging, skim the merged PRs' release notes. To change the highlights afterwards,
-edit the page: `gh release view <tag> --json body -q .body > notes.md`, edit, then
+before or after the draft is published, edit the page: `gh release view <tag> --json body -q .body > notes.md`, edit, then
 `gh release edit <tag> --notes-file notes.md`.
 
 ## What gets published
@@ -279,7 +359,7 @@ file with `gh attestation verify` before it creates the release.
   `tuf-repo-cdn.sigstore.dev` over HTTPS. `runner-check` tries that, and the token, without
   attesting anything.
 - An attestation is public and permanent as soon as the job makes it, even if the release is
-  never published.
+  never published. A [rehearsal](#rehearse-a-release) makes none.
 - A release started by hand with `workflow_dispatch` is attested as built from the branch it was
   started on, not from the tag. Push the tag instead when the origin matters.
 - The macOS job does not attest its zip.

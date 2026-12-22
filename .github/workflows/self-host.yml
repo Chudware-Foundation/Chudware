@@ -8,7 +8,7 @@ on:
   # release tag. Tag pushes ignore path filters.
   push:
     branches: [master]
-    tags: ['v*', '!v*-store.*']
+    tags: ['v*', '!v*-store.*', '!v*-rehearsal.*']
     paths:
       - 'web/**'
       - 'core/hostd/**'

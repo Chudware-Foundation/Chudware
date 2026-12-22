@@ -1,5 +1,12 @@
-# Build, sign and publish a release when a `v*` tag is pushed.
-# vA.B.C-store.N builds only the Store upload for A.B.C, without a GitHub Release.
+# Build and sign a release when a `v*` tag is pushed. The tag decides what comes of it:
+#
+#   vA.B.C               a draft GitHub Release, public once the owner publishes it by hand
+#   vA.B.C-beta.N, -rc.N a public GitHub prerelease
+#   vA.B.C-store.N       only the Store upload for A.B.C, without a GitHub Release
+#   vA.B.C-rehearsal.N   everything a vA.B.C tag does, but nothing leaves the run: no
+#                        attestations and no GitHub Release, only workflow artifacts
+#
+# Any other tag stops in the first job, and only this repository publishes, never a fork.
 #
 #   plan      derive the version from the tag; stop if the release already exists
 #   linux     AppImage, .deb and .rpm (fedora:44 container)
@@ -7,7 +14,7 @@
 #   windows-installers  install, start, use and uninstall Setup.exe and the MSI on clean machines
 #   macos     Apple-silicon app zip (only when vars.CHUDWARE_RELEASE_MACOS is true)
 #   publish   wait for linux-gate/windows-gate on the commit, then signed update
-#             manifests, SHA256SUMS and the GitHub Release
+#             manifests, SHA256SUMS and the GitHub Release (a draft for vA.B.C)
 #
 # Every payload carries a manifest signed with the Ed25519 release key
 # (secret CHUDWARE_RELEASE_SIGNING_KEY, or the same seed under its earlier name
@@ -38,7 +45,7 @@ on:
       skip-checks:
         # For the owner when the builds are good and a release cannot wait: a failing
         # checkpoint gate or installer check then gets fixed in the next release.
-        description: Publish without waiting for the checkpoint gates or running the installer checks
+        description: Finish without waiting for the checkpoint gates or running the installer checks
         type: boolean
         default: false
 
@@ -73,7 +80,7 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       version: ${{ steps.plan.outputs.version }}
       channel: ${{ steps.plan.outputs.channel }}
-      prerelease: ${{ steps.plan.outputs.prerelease }}
+      publish: ${{ steps.plan.outputs.publish }}
       commit: ${{ steps.plan.outputs.commit }}
       installer-checks: ${{ steps.installer-checks.outputs.run }}
     steps:
@@ -95,31 +102,40 @@ jobs:
           STORE_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME }}
         run: |
           set -euo pipefail
-          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::tag ${TAG} is not v<major>.<minor>.<patch>[-<prerelease>]"
-            exit 1
-          fi
+          # publish=true is what allows attestations and a GitHub Release. Only the two exact
+          # forms below set it, so a mistyped tag publishes nothing.
+          number='(0|[1-9][0-9]*)'
+          core="${number}\.${number}\.${number}"
           version="${TAG#v}"
-          if [[ "${version}" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-store\.[1-9][0-9]*$ ]]; then
-            version="${BASH_REMATCH[1]}"
-            channel=store prerelease=false
+          publish=false
+          if [[ "${TAG}" =~ ^v${core}$ ]]; then
+            channel=stable publish=true
+          elif [[ "${TAG}" =~ ^v${core}-(beta|rc)\.[1-9][0-9]*$ ]]; then
+            channel=beta publish=true
+          elif [[ "${TAG}" =~ ^v${core}-rehearsal\.[1-9][0-9]*$ ]]; then
+            channel=rehearsal
+          elif [[ "${TAG}" =~ ^v${core}-store\.[1-9][0-9]*$ ]]; then
+            version="${version%%-*}"
+            channel=store
             if [[ -z "$STORE_NAME" || -z "$STORE_PUBLISHER" || -z "$STORE_DISPLAY_NAME" ]]; then
               echo "::error::Set the three MS_STORE_ identity variables before a Store build"
               exit 1
             fi
-          elif [[ "${version}" == *-* ]]; then
-            channel=beta prerelease=true
           else
-            channel=stable prerelease=false
+            echo "::error::tag ${TAG} is not vA.B.C, vA.B.C-beta.N, vA.B.C-rc.N, vA.B.C-store.N or vA.B.C-rehearsal.N"
+            exit 1
+          fi
+          if [[ "${GITHUB_REPOSITORY}" != Chudware-Foundation/Chudware ]]; then
+            publish=false
           fi
           {
             echo "tag=${TAG}"
             echo "version=${version}"
             echo "channel=${channel}"
-            echo "prerelease=${prerelease}"
+            echo "publish=${publish}"
             echo "commit=$(git rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
-          echo "Releasing ${version} (${channel}) from $(git rev-parse HEAD)"
+          echo "Building ${version} (${channel}, publish=${publish}) from $(git rev-parse HEAD)"
 
       # The clean-machine installer checks (installer-check.yml) add about 15 minutes before
       # publish and rarely find anything the release jobs' own tests miss. The repository
@@ -163,7 +179,8 @@ jobs:
           echo "run=${run}" >> "$GITHUB_OUTPUT"
           echo "Installer checks: ${run} (${reason})" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # publish refuses to replace a release; say so before the builds, not after them.
+      # publish refuses to replace a release; say so before the builds, not after them. This
+      # job's read-only token cannot see a draft: for that one, only publish's own check stops.
       - name: Stop if the release already exists
         shell: bash
         env:
@@ -200,7 +217,8 @@ jobs:
       attestations: write  # and stores it with the repository
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
-      RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      # A rehearsal goes through the finalizer as the stable release it stands in for.
+      RELEASE_CHANNEL: ${{ needs.plan.outputs.channel == 'rehearsal' && 'stable' || needs.plan.outputs.channel }}
       RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
       RELEASE_PLATFORM: linux
       RELEASE_ARCH: x86_64
@@ -455,6 +473,7 @@ jobs:
       # GitHub issues to this run. It goes to the repository's attestations and Sigstore's
       # public log, so it stays even when the release is never published.
       - name: Attest the Linux packages
+        if: needs.plan.outputs.publish == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -895,7 +914,7 @@ jobs:
 
       # After code signing, which changes the files.
       - name: Attest the Windows installers
-        if: needs.plan.outputs.channel != 'store'
+        if: needs.plan.outputs.publish == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -1194,6 +1213,7 @@ jobs:
 
       # The command docs/reference/ENTERPRISE_DEPLOYMENT.md gives to administrators.
       - name: Check the build attestations
+        if: needs.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1308,19 +1328,48 @@ jobs:
             --header "${RUNNER_TEMP}/notes-header.md" --output "${RUNNER_TEMP}/notes.md"
           cat "${RUNNER_TEMP}/notes.md"
 
-      - name: Create the GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      # With release-linux and release-windows, everything the release would have held.
+      - name: Collect what a rehearsal would have published
+        if: needs.plan.outputs.channel == 'rehearsal'
         run: |
           set -euo pipefail
+          mkdir "${RUNNER_TEMP}/rehearsal"
+          cp dist/SHA256SUMS dist/SHA256SUMS.sig dist/install.sh dist/update-*.json \
+            "${RUNNER_TEMP}/notes.md" "${RUNNER_TEMP}/rehearsal/"
+
+      - name: Keep it in the run's artifacts
+        if: needs.plan.outputs.channel == 'rehearsal'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal-publish
+          path: ${{ runner.temp }}/rehearsal/*
+          if-no-files-found: error
+          retention-days: 3
+
+      # A stable release stays a draft, which nobody outside the project can see or download,
+      # until the owner publishes it by hand (docs/reference/RELEASING.md).
+      - name: Create the GitHub Release
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+        run: |
+          set -euo pipefail
+          case "${CHANNEL}" in
+            stable) kind=--draft ;;
+            beta) kind=--prerelease ;;
+            *) echo "::error::the ${CHANNEL} channel has no GitHub Release"; exit 1 ;;
+          esac
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
             echo "::error::release ${TAG} already exists; delete it (or its draft) before re-running"
             exit 1
           fi
-          flags=(--repo "${GITHUB_REPOSITORY}" --verify-tag --title "Chudware ${RELEASE_VERSION}"
-                 --notes-file "${RUNNER_TEMP}/notes.md")
-          if [ "${PRERELEASE}" = true ]; then
-            flags+=(--prerelease)
+          gh release create "${TAG}" "${kind}" --repo "${GITHUB_REPOSITORY}" --verify-tag \
+            --title "Chudware ${RELEASE_VERSION}" --notes-file "${RUNNER_TEMP}/notes.md" dist/*
+          if [ "${CHANNEL}" = stable ]; then
+            {
+              echo "Chudware ${RELEASE_VERSION} is a draft. To make it public:"
+              echo
+              echo "    gh release edit ${TAG} --repo ${GITHUB_REPOSITORY} --draft=false --latest"
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
-          gh release create "${TAG}" "${flags[@]}" dist/*
