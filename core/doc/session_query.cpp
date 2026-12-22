@@ -708,6 +708,36 @@ json doc_query(const std::string& doc_id, const json& query_in) {
             }
         }
     }
+    // A sid, or the centroid of a record without one, names one element. Neither used to
+    // narrow the matches, so a pasted face record meant every face of the document.
+    if (query.is_object() && qp.selectors.is_array()) {
+        const json sid = query.value("sid", json());
+        const json at = query.value("centroid", json());
+        const auto keep = [&](const auto& named) {
+            json kept = json::array();
+            for (const json& m : qp.selectors)
+                if (named(m)) kept.push_back(m);
+            return kept;
+        };
+        if (sid.is_string()) {
+            qp.selectors = keep([&](const json& m) { return m.value("sid", json()) == sid; });
+            // Touching parts can share a sid; a record's body tells them apart.
+            if (query.contains("body")) {
+                json same = keep([&](const json& m) { return m.value("body", json()) == query["body"]; });
+                if (!same.empty()) qp.selectors = std::move(same);
+            }
+        } else if (at.is_array() && at.size() == 3 && at[0].is_number() && at[1].is_number() &&
+                   at[2].is_number()) {
+            constexpr double kSamePointMm = 0.01;  // records round their coordinates
+            qp.selectors = keep([&](const json& m) {
+                const json c = m.value("centroid", json());
+                return c.is_array() && c.size() == 3 &&
+                       std::hypot(c[0].get<double>() - at[0].get<double>(),
+                                  c[1].get<double>() - at[1].get<double>(),
+                                  c[2].get<double>() - at[2].get<double>()) <= kSamePointMm;
+            });
+        }
+    }
     int count = qp.selectors.is_array() ? static_cast<int>(qp.selectors.size()) : 0;
     json reply{{"count", count}};
     reply["matches"] = std::move(qp.selectors);

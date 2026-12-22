@@ -106,10 +106,9 @@ CHECK THE SETUP: call render_study_setup with the same fixtures and loads before
   It draws what is held and pushed, and lists each selection's faces and area, the resultant
   and any setup warnings. Static, contact, buckling and fatigue replies carry the same facts
   in "setup_check" ({fixtures, loads, warnings}); read warnings before quoting a result.
-  - Pass a face as its sid ("F58db6d") or a query. A bare record such as {"centroid": ...} is
-    refused, because it narrows nothing and would match every face.
-  - +pressure on a bore pushes outward into the wall all round. Its net force is about 0,
-    so equilibrium_error_pct means nothing there; "equilibrium_note" gives the real residual.
+  - Pass a face as its sid ("F58db6d") or a query. {"centroid": [x,y,z]} from a record
+    also names one face. {"area_or_len": ...} alone is refused: it would match every face.
+  - +pressure on a bore pushes outward into the wall all round, so its net force is about 0.
   - "peak_note" means the reported peak sits in about one element. Do not quote it or its
     factor of safety until run_fea_convergence holds it; fea_probe reads the stress beside it.
   - A force on a face is the TOTAL for that query, spread evenly over all faces it matches.

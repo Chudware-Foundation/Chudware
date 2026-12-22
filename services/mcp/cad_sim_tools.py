@@ -974,19 +974,17 @@ def _validate_thermal_schedule(schedule, where: str) -> bool:
 def _picked_face(query):
     """A pasted face RECORD ({"sid": ...}, a query_geometry match) -> its sid.
 
-    The query grammar treats sid/centroid/normal/... as read-back keys: they narrow nothing,
-    so {"sid": "F58db6d"} matched EVERY face and a fixture written that way clamped the
-    whole part without a word.
+    A record cut down to keys that only describe a face matches EVERY face, and a fixture
+    written that way clamped the whole part without a word.
     """
     if not isinstance(query, dict):
         return query
     if isinstance(query.get("sid"), str) and query["sid"].strip():
         return query["sid"].strip()
-    readback = set(query) & {"centroid", "normal", "axis", "axis_point", "radius",
-                             "area_or_len", "hint_index", "topo", "body"}
+    readback = set(query) & {"axis_point", "area_or_len", "hint_index", "topo", "body"}
     if readback and not set(query) & {"side", "surf", "parallel", "perpendicular", "pick",
                                       "near", "index", "count", "body_id", "within",
-                                      "owner_feature"}:
+                                      "owner_feature", "centroid", "normal", "axis", "radius"}:
         raise ValueError(
             f"{query!r} selects nothing by itself: {sorted(readback)} describe a face but do "
             "not narrow a query, so it would match every face. Pass the face's sid "
@@ -2250,9 +2248,6 @@ def _setup_fields(ctx: dict, res: dict) -> dict:
     out: dict = {}
     if isinstance(ctx.get("setup_check"), dict):
         out["setup_check"] = ctx["setup_check"]
-    note = _setup.balance_note(ctx.get("setup_check"), res.get("reactions"))
-    if note:
-        out["equilibrium_note"] = note
     warning = _setup.material_warning(ctx.get("material") or {})
     if warning:
         out["material_warning"] = warning
@@ -4822,9 +4817,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         "setup_check" lists the faces, area and force each fixture and load query resolved
         to, with "warnings" computed from them; read those before quoting a result.
-        "equilibrium_note" appears when the loads cancel (a pressurised bore), where
-        equilibrium_error_pct means nothing. "peak_note" appears when the reported peak is
-        confined to about one element: refine or run_fea_convergence before quoting it.
+        "peak_note" appears when the reported peak is confined to about one element: refine
+        or run_fea_convergence before quoting it.
 
         Release evidence rides BESIDE "summary": "mesh_quality" (aspect/jacobian extremes,
         pct_poor, node/elem counts, order, char_len_mm — the element size the mesher

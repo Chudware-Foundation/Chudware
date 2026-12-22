@@ -49,20 +49,10 @@ def test_a_face_record_means_its_sid(record):
 
 def test_a_record_that_narrows_nothing_is_refused():
     with pytest.raises(ValueError, match="would match every face"):
-        sim._picked_face({"kind": "face", "centroid": [0, 0, 10]})
+        sim._picked_face({"kind": "face", "area_or_len": 400.0})
     for query in ("top", {"of": "face"}, {"of": "face", "near": [0, 0, 1], "count": 1},
-                  {"side": "top", "centroid": [0, 0, 10]}):
+                  {"kind": "face", "centroid": [0, 0, 10]}, {"side": "top", "area_or_len": 4.0}):
         assert sim._picked_face(query) == query
-
-
-def test_equilibrium_note_only_when_the_loads_cancel():
-    balanced = {"applied_force_n": [1e-13, 0, 0], "reaction_force_n": [-5e-11, 0, 0],
-                "equilibrium_error_pct": 6.8}
-    note = sim_setup.balance_note({"load_scale_n": 12566.0}, balanced)
-    assert "balance among themselves" in note
-    real = {"applied_force_n": [0, 0, -100.0], "reaction_force_n": [0, 0, 100.0]}
-    assert sim_setup.balance_note({"load_scale_n": 100.0}, real) is None
-    assert sim_setup.balance_note(None, balanced) is None
 
 
 def test_a_peak_the_mesh_does_not_resolve_is_named():
@@ -104,8 +94,6 @@ def test_a_load_placed_off_the_face_passes_without_pin_figures(monkeypatch):
     check = sim_setup.setup_check("d", [], [{**force, "at": [0, 40, 60]}, moment])
     assert check["warnings"] == []
     assert check["loads"][0]["at"] == [0, 40, 60] and check["loads"][1]["moment"] == [0, 0, 50.0]
-    assert sim_setup.balance_note(sim_setup.setup_check("d", [], [moment]), {
-        "applied_force_n": [0, 0, 0], "reaction_force_n": [0, 0, 0]}) is None
 
 
 def test_the_sweep_includes_every_mode_inside_the_band():

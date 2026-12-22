@@ -285,7 +285,7 @@ def _bearing(leaves: list, force: list) -> Optional[dict]:
 
 
 def setup_check(doc_id: str, fixture_sets: list, load_specs: list) -> dict:
-    """What the resolved selections cover and carry: {fixtures, loads, load_scale_n, warnings}.
+    """What the resolved selections cover and carry: {fixtures, loads, warnings}.
 
     Everything in it is measured on the facesets the solver receives, so it reports the
     study that will run rather than the one that was described.
@@ -317,7 +317,7 @@ def setup_check(doc_id: str, fixture_sets: list, load_specs: list) -> dict:
             f"({len(clamped)} of {len(model)} faces). Held faces cannot deform, so stress and "
             "displacement are too low if the real mount touches less.")
 
-    loads, scale = [], 0.0
+    loads = []
     for spec in load_specs:
         leaves = _leaves(spec["faces"])
         area = _area(leaves)
@@ -326,11 +326,9 @@ def setup_check(doc_id: str, fixture_sets: list, load_specs: list) -> dict:
             row["pressure_mpa"] = spec["magnitude"]
             if area:
                 row["pressure_times_area_n"] = round(abs(spec["magnitude"]) * area, 4)
-                scale += abs(spec["magnitude"]) * area
         else:
             force = list(spec.get("vector") or [0.0, 0.0, 0.0])
             row["force_n"] = force
-            scale += math.sqrt(_dot(force, force))
             # A load placed off the face is not spread evenly, so the pin figures do not apply.
             remote = {k: spec[k] for k in ("at", "moment") if spec.get(k)}
             row.update(remote)
@@ -346,27 +344,7 @@ def setup_check(doc_id: str, fixture_sets: list, load_specs: list) -> dict:
                     "hole are right; stress at the hole is not. For that, load only the half "
                     "the pin touches, or model the pin and use run_fea_contact.")
         loads.append(row)
-    return {"fixtures": fixtures, "loads": loads, "load_scale_n": round(scale, 6),
-            "warnings": warnings}
-
-
-def balance_note(check: Optional[dict], reactions: Optional[dict]) -> Optional[str]:
-    """Explain equilibrium_error_pct when the loads cancel among themselves.
-
-    The solver divides the residual by the NET applied force. For a pressurised bore that is
-    rounding error over rounding error, and any percentage can come out of a perfect solve.
-    """
-    scale = (check or {}).get("load_scale_n") or 0.0
-    if not scale or not isinstance(reactions, dict):
-        return None
-    applied, reaction = reactions.get("applied_force_n"), reactions.get("reaction_force_n")
-    if not applied or not reaction or math.sqrt(_dot(applied, applied)) > 1e-6 * scale:
-        return None
-    left = [a + r for a, r in zip(applied, reaction)]
-    share = 100 * math.sqrt(_dot(left, left)) / scale
-    return (f"the loads balance among themselves (net about 0 of {scale:.4g} N applied), so "
-            "reactions.equilibrium_error_pct divides rounding by rounding and means nothing "
-            f"here. The unbalanced residual is {share:.2g}% of the applied load.")
+    return {"fixtures": fixtures, "loads": loads, "warnings": warnings}
 
 
 def peak_note(hot_spots: list) -> Optional[str]:

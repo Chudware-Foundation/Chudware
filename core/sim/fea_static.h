@@ -170,7 +170,8 @@ struct FeaStaticResult {
     // reaction_force_n is the resultant the supports carry, applied_force_n the
     // resultant the loads impose, the moments are taken about the global origin
     // (N·mm, coordinates being mm), and equilibrium_error_pct is the residual
-    // |R+F| / max(|F|, 1e-9) * 100 — zero for an exactly solved linear system,
+    // |R+F| / max(sum of nodal |f|, 1e-9) * 100 — the sum, not the net force, because
+    // a pressurised bore pushes hard with no net force. Zero for an exactly solved system,
     // so a non-trivial value is a solver/conditioning warning, not physics.
     std::array<double, 3> applied_force_n{0.0, 0.0, 0.0};
     std::array<double, 3> reaction_force_n{0.0, 0.0, 0.0};

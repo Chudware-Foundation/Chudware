@@ -1600,6 +1600,24 @@ TEST_CASE("face samples: a cylinder carries its exact span unless the wall has a
     CHECK_FALSE(cut.contains("cylinder_trim"));
 }
 
+TEST_CASE("doc_query: a sid or a centroid names one face") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "NamedFace").at("doc_id");
+    const json params{{"length", 30.0}, {"width", 20.0}, {"height", 10.0}};
+    doc_apply_ops(id, -1, json::array({{{"op", "add_feature"},
+        {"feature", {{"type", "box"}, {"params", params}}}}}), false);
+    const json top = doc_query(id, {{"of", "face"}, {"side", "top"}}).at("matches").at(0);
+    const json by_sid{{"of", "face"}, {"sid", top.at("sid")}};
+    const json by_point{{"of", "face"}, {"centroid", top.at("centroid")}};
+    for (const json& query : {top, by_sid, by_point}) {
+        const json found = doc_query(id, query).at("matches");
+        REQUIRE(found.size() == 1);
+        CHECK(found.at(0).at("sid") == top.at("sid"));
+    }
+    CHECK(doc_query(id, {{"of", "face"}, {"sid", "F000000"}}).at("count") == 0);
+    doc_close(id);
+}
+
 TEST_CASE("face samples: a disk and its bored face both include the planar interior") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "LoadedDisk").at("doc_id");
