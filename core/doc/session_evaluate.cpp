@@ -9,6 +9,7 @@
 #include "geom/dress.h"
 #include "geom/edge_analysis.h"
 #include "geom/geometry_analysis.h"
+#include "geom/minimum_distance.h"
 #include "geom/self_check.h"
 #include "util/thread_pool.h"
 
@@ -704,7 +705,7 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
              {"limitations", json::array({
                  "Solid IDs are scoped to the current document revision, not persistent across edits.",
                  "Islands and isolation describe the geometric proximity graph, not attachment or load paths.",
-                 "Positive measured gaps are proximity, never contact. OCCT distances and booleans use kernel tolerances.",
+                 "Measured gaps above the kernel tolerance (1e-7 mm) are proximity, never contact; smaller ones are reported as 0. Booleans use kernel tolerances.",
                  "BRep validity is not a self-intersection, manufacturability, or structural safety proof.",
                  "Pair distances and the proximity graph assess solids only; non-solid remnants are listed separately.",
                  "Pair time budgets use cooperative OCCT cancellation, not a hard process deadline.",
@@ -908,6 +909,11 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
         if (!solids[a].usable || !solids[b].usable) return 0.0;
         return solids[a].box.Distance(solids[b].box);
     };
+    std::vector<std::unique_ptr<::geom::DistanceOperand>> operands(n);
+    auto operand = [&](std::size_t i) -> const ::geom::DistanceOperand& {
+        if (!operands[i]) operands[i] = std::make_unique<::geom::DistanceOperand>(solids[i].shape);
+        return *operands[i];
+    };
     auto evaluate = [&](std::size_t a, std::size_t b, bool check_overlap) -> PairEvidence {
         const auto key = std::minmax(a, b);
         auto cached = distances.find(key);
@@ -936,13 +942,10 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
                 overlap = reused->overlap;
             } else {
                 budget = new SelfIntersectBudget(budget_s);
-                BRepExtrema_DistShapeShape distance;
-                distance.LoadS1(solids[a].shape);
-                distance.LoadS2(solids[b].shape);
-                distance.Perform(budget->Start());
+                evidence.distance = ::geom::minimum_distance(operand(a), operand(b), false, [&] {
+                    if (expired()) throw std::runtime_error("pair_timeout");
+                });
                 if (expired()) throw std::runtime_error("pair_timeout");
-                if (!distance.IsDone()) throw std::runtime_error("distance_not_done");
-                evidence.distance = distance.Value();
                 if (!std::isfinite(evidence.distance) || evidence.distance < 0.0)
                     throw std::runtime_error("invalid_distance");
                 evidence.distance_ok = true;
@@ -971,7 +974,8 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
                 else ++computed_exact_pairs;
                 ++exact_pairs;
                 if (evidence.distance <= proximity || overlap > 0.0) {
-                    // No epsilon snapping: every positive gap remains proximity.
+                    // minimum_distance reports a gap within the kernel tolerance as 0. Every
+                    // larger one remains proximity.
                     const char* relation = evidence.distance > 0.0 ? "proximity" :
                                            overlap > 0.0 ? "overlap" : "touching";
                     out["pairs"].push_back({{"a", solids[a].id}, {"b", solids[b].id},
