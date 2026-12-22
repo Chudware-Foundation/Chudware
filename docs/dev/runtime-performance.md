@@ -162,6 +162,27 @@ workload went from 529 to 500 ms, with process CPU time increasing from 711 to
 changed sign across individual runs. Recheck on an idle machine before using
 these numbers as a release threshold.
 
+### Meshing spline surfaces
+
+The display mesher scales the two directions of a spline or extruded surface by how far
+each one can go before the surface bends too much. Before, both used the same scale, so a
+wing skin was cut as finely along its span as around its nose. Rescaled faces also use the
+edge angle inside the face, because the reported volume is measured on this mesh.
+
+1,260 bodies from real documents were meshed with both versions, one body per process with
+five to six in parallel. 102 of them changed, and the figures below cover those:
+
+| | Before | After |
+|---|---|---|
+| Meshing time | 48.8 s | 27.2 s |
+| Triangles | 5.86 M | 5.68 M |
+| Faces without any triangle | 1,795 | 22 |
+| Bodies whose volume is off by more than 0.1% | 28 | 21 |
+
+The triangle count includes the 1,773 faces that had none. An aileron that opened in 9.5 s
+now takes 0.3 s. `test_geom_aicm` holds a lofted wing and a swept tube to a triangle budget,
+the display tolerance and the volume.
+
 ### Wall thickness and printability
 
 A separate `--cycles 1 --reads 3 --thickness-mm 0` run measured automatic wall
