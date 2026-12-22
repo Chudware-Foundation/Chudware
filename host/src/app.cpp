@@ -7849,6 +7849,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "copilot_ui") == 0 ||
          std::strcmp(shotMode, "copilot_showcase") == 0 ||
          std::strcmp(shotMode, "settings_routes") == 0 ||
+         std::strcmp(shotMode, "selection_actions") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
          std::strcmp(shotMode, "sketchstall") == 0 ||
@@ -8026,14 +8027,17 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           ImGui::IsKeyPressed(ImGuiKey_P, false))
         st.showCommandSearch = true;
 
-      // [workspace-tabs seam] Ctrl+1..Ctrl+8 switch the title-bar workspace
-      // (matches tab order). The shortcut bar advertises these. Guards: text
+      // [workspace-tabs seam] Alt+1..Alt+9 switch the title-bar workspace
+      // (matches tab order). Ctrl+digit does too where no 3D view is showing;
+      // over a 3D view it belongs to the standard views (viewport_panel.cpp).
+      // The shortcut bar advertises the Alt keys. Guards: text
       // input owns digits while typing. Deliberately NOT gated on ecadFocused:
       // the ECAD window is focused for the whole Electronics stay, and its
       // accelerator space has no Ctrl+digit bindings — gating here made the
       // workspace keys dead exactly where users need an exit.
-      if (!textFocus && (io.KeyCtrl || io.KeySuper) && !io.KeyShift &&
-          !io.KeyAlt) {
+      const bool ctrlOrCmd = io.KeyCtrl || io.KeySuper;
+      if (!textFocus && !io.KeyShift && io.KeyAlt != ctrlOrCmd &&
+          (io.KeyAlt || !ui::modelViewShown(st))) {
         using WS = AppState::Workspace;
         static constexpr struct {
           ImGuiKey key;
@@ -8045,7 +8049,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             {ImGuiKey_7, WS::PartsLibrary}, {ImGuiKey_8, WS::AI},
             {ImGuiKey_9, WS::ReverseEng},
         };
-        // Ctrl+digit stays live while the Web overlay is up so it doubles as an
+        // The keys stay live while the Web overlay is up so they double as an
         // exit (switch workspace AND drop the browser), mirroring a
         // workspace-tab click.
         for (const auto &k : kWsKeys)

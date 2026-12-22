@@ -1460,6 +1460,9 @@ struct AppState {
     std::unordered_map<std::string, bool> componentHiddenOverrides;
     bool componentHidden(const std::string& id, bool documentHidden) const;
     void setComponentHidden(const std::string& id, bool hidden);
+    // Isolated: it is the only component showing. Toggling again shows them all.
+    bool componentIsolated(const std::string& id) const;
+    void toggleComponentIsolated(const std::string& id);
     // FeatureManager per-feature eye toggle (the hide/show eye on every tree row). Holds the fids of
     // features hidden via the eye that DON'T own bodies (sketches, datums) — body-owning features
     // route their eye straight to bodyVisible instead. Consulted by the sketch-ghost renderer; per-doc

@@ -1897,6 +1897,7 @@ void ScenarioRunner::tick(AppState& st) {
     copilotShowcaseTick(st);
     textContrastTick(st);
     settingsRouteTick(st);
+    selectionActionsTick(st);
     modelSettingsTick(st);
 
     // ---------- live document editing lock / keep-exit / takeover (CHUDWARE_SHOT=agentlock) ----------
@@ -2294,6 +2295,10 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool textContrastBreak = false;
     if (textContrastEndFrame(st, dw, dh, screenshotPath, textContrastBreak))
         return textContrastBreak ? FrameAction::Break : FrameAction::Continue;
+
+    bool selectionActionsBreak = false;
+    if (selectionActionsEndFrame(st, dw, dh, screenshotPath, selectionActionsBreak))
+        return selectionActionsBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool settingsRouteBreak = false;
     if (settingsRouteEndFrame(st, dw, dh, screenshotPath, settingsRouteBreak))

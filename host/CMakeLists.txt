@@ -469,6 +469,7 @@ else()
     src/ui/scenarios_copilot.cpp
     src/ui/scenarios_agent.cpp
     src/ui/scenarios_settings.cpp
+    src/ui/scenarios_selection.cpp
     src/ui/scenarios_workspace.cpp)
   set(CHUDWARE_NATIVE_SOURCES
     ${CHUDWARE_SCENARIO_SOURCES}

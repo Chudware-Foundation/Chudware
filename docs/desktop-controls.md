@@ -14,6 +14,32 @@ commands, file and view actions such as Save, Undo and Isometric, and settings. 
 work too: "extruded cut" finds Extrude Cut. Choose with the arrow keys and press **Enter**. A grayed
 result cannot run yet; pressing Enter on it shows why.
 
+## Work from the selection
+
+Right-click part of the model for the commands that use it:
+
+| Right-click | First in the menu |
+|---|---|
+| Flat face | **Sketch**, **Normal To**, **Measure** |
+| Curved face | **Normal To**, **Measure** |
+| Edge | **Fillet**, **Chamfer**, **Measure** |
+| Component in an assembly | **Mate**, **Isolate**, **Hide Component** |
+
+**Isolate** hides every other component; **Exit Isolate** shows them all again. Orientation, display
+style and hide/show are together under **View**, and on the toolbar above the model, which also has
+**Measure**.
+
+Press **S** over the model for a small toolbar of common commands. A part, an assembly and a sketch
+each have their own set.
+
+| Keys | Action |
+|---|---|
+| **Ctrl+1** to **Ctrl+7** | Front, Back, Left, Right, Top, Bottom, Isometric |
+| **Ctrl+8** | Normal To; press again to flip |
+| **Alt+1** to **Alt+9** | Switch workspace, in the order of the title bar tabs |
+
+Where no 3D model is showing, such as Electronics, **Ctrl** with a number also switches workspace.
+
 ## Keep your place while modeling
 
 Completing a sketch entity keeps the current view. Use **Zoom to Fit** or press

@@ -176,6 +176,9 @@
 // command-search activation across the AI tabs and sections, checking rendered section windows.
 // Use private HOME/XDG paths and CHUDWARE_ENGINE_DAEMON=0; failures exit non-zero and write
 // scratch/settings_routes_shots/report.json with observed items/windows.
+// CHUDWARE_SHOT=selection_actions right-clicks a face, an edge and an assembly component, and
+// checks each menu, the Measure button, the S bar and the Ctrl/Alt+number keys; report.json is in
+// scratch/selection_actions_shots. Use private HOME/XDG paths and CHUDWARE_ENGINE_DAEMON=0.
 // CHUDWARE_SHOT=model_settings requires APPDATA=$PWD/scratch/model_settings_private,
 // CHUDWARE_SESSIONS_DIR=$APPDATA/sessions and CHUDWARE_ENGINE_DAEMON=0. It exercises model
 // assignments, simulated provider sign-out with explicit synthetic catalog rows, private-config
