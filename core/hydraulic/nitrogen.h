@@ -29,23 +29,29 @@ struct Nitrogen {
         }
         return 0.5 * (lo + hi);
     }
-    // Density after expanding from (T, r) to p_bar absolute without heat exchange:
-    // dT/dr = T (dp/dT) / (r2 cv) along the isentrope.
+    // dT/dr = T (dp/dT) / (r2 cv) along an isentrope.
+    static double isentrope_slope(double t, double q) {
+        const double q2 = q * q, e = std::exp(-g * q2), t3 = t * t * t;
+        const double dpdt = R * q + (B0 * R + 2.0 * C0 / t3) * q2 + b * R * q2 * q -
+                            2.0 * c * q2 * q / t3 * (1.0 + g * q2) * e;
+        const double cv = cv0 + 6.0 * C0 * q / t3 -
+                          6.0 * c / t3 * (1.0 / g - e * (1.0 / g + 0.5 * q2));
+        return t * dpdt / (q2 * cv);
+    }
+    // Temperature after going from density r to r + dr along an isentrope (one RK4 step).
+    static double isentrope_step(double T, double r, double dr) {
+        const double k1 = isentrope_slope(T, r);
+        const double k2 = isentrope_slope(T + 0.5 * dr * k1, r + 0.5 * dr);
+        const double k3 = isentrope_slope(T + 0.5 * dr * k2, r + 0.5 * dr);
+        const double k4 = isentrope_slope(T + dr * k3, r + dr);
+        return T + dr * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
+    }
+    // Density after expanding from (T, r) to p_bar absolute without heat exchange.
     static double expand_isentropic(double T, double r, double p_bar) {
-        const auto slope = [](double t, double q) {
-            const double q2 = q * q, e = std::exp(-g * q2), t3 = t * t * t;
-            const double dpdt = R * q + (B0 * R + 2.0 * C0 / t3) * q2 + b * R * q2 * q -
-                                2.0 * c * q2 * q / t3 * (1.0 + g * q2) * e;
-            const double cv = cv0 + 6.0 * C0 * q / t3 -
-                              6.0 * c / t3 * (1.0 / g - e * (1.0 / g + 0.5 * q2));
-            return t * dpdt / (q2 * cv);
-        };
         const double p = p_bar * 100.0;
         double h = r / 400.0;
         for (int halvings = 0; halvings < 30;) {
-            const double k1 = slope(T, r), k2 = slope(T - 0.5 * h * k1, r - 0.5 * h);
-            const double k3 = slope(T - 0.5 * h * k2, r - 0.5 * h), k4 = slope(T - h * k3, r - h);
-            const double t1 = T - h * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
+            const double t1 = r > h ? isentrope_step(T, r, -h) : T;
             if (r - h <= 0.0 || pressure(t1, r - h) < p) {
                 h *= 0.5;
                 ++halvings;

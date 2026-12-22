@@ -465,6 +465,10 @@ heat and energy computed from the states, so it is an independent check; above 1
   open orifice. Optional `response_ms` (time to 95 % of a step; also `compensator_response_ms` on a
   compensated pump): first-order opening lag. Default 0, instantaneous, which is warned about.
 - Motors and rotary actuators driven by their load: `Q = D n eta_v`, `T = D dp / eta_m`.
+- `accumulator` without `polytropic_n`: real nitrogen that has settled at 20 C under its starting
+  pressure, then changes volume without heat exchange. An explicit `polytropic_n` keeps the ideal
+  `p V^n` law from the pre-charge state; with 1.4 it delivers up to 1.8 times too much oil from a
+  slowly charged accumulator at 150-250 bar.
 - Oil below about 0.01 bar absolute forms a cavity; it never carries tension. At least 1e-6 of
   entrained air is assumed.
 
@@ -495,4 +499,5 @@ round trip, for rigid pipe. Line friction and wave travel are not part of the pr
 
 Pump and motor efficiencies are constants; there is no leakage at standstill, so a hydraulically
 held motor does not creep. Pumps start at full speed. The bulk modulus rises with pressure only
-through entrained air. The simulated accumulator is a polytropic ideal gas.
+through entrained air. Accumulators exchange no heat during
+a run, so a dwell of minutes recovers less pressure than a real one.

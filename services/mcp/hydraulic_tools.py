@@ -1302,7 +1302,8 @@ def register_hydraulic_tools(mcp) -> None:
         relief valves crack at set_pressure_bar with linear override to rated_flow_lpm and act
         as a fixed orifice beyond it (``response_ms`` adds their opening time), directional valves
         meter Q = Cd·A·√(2Δp/ρ) per spool position, cylinders/motors integrate load, mass,
-        inertia and friction with hard end stops, accumulators follow the polytropic gas law.
+        inertia and friction with hard end stops, accumulators hold real
+        nitrogen (give ``polytropic_n`` for an ideal polytropic gas instead).
         Error-controlled 4th-order stiff integrator; ``energy_balance_error_pct`` is a real
         check of the run. Water hammer inside a line is outside the model: ``lines`` gives each
         hose's peak velocity, friction loss and Joukowsky surge bound.

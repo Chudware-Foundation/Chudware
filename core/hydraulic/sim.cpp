@@ -18,8 +18,8 @@
 //     Coulomb + viscous friction, penalty end stops.
 //   * Relief: linear override above cracking pressure up to its rated flow, a
 //     fixed (fully open) orifice beyond it, optional first-order opening lag.
-//     Check: spring cracking pressure + opening band. Accumulator: polytropic
-//     gas p·V^n = const.
+//     Check: spring cracking pressure + opening band. Accumulator: real nitrogen
+//     charged at 20 °C, then adiabatic; or p·V^n = const when polytropic_n is given.
 //
 // Integration: ESDIRK4(3)6L[2]SA of Kennedy & Carpenter (Appl. Numer. Math. 44
 // (2003) 139-181; implicit half of ARK4(3)6L[2]SA) — six stages, fourth order,
@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "hydraulic/handoff.h"
+#include "hydraulic/nitrogen.h"
 #include "hydraulic/schema.h"
 
 namespace chudware::hydraulic {
@@ -295,6 +296,8 @@ struct Comp {
     double q_set = 0.0, dp_c = 0.0, cda_rev = 0.0;
     // accumulator
     double v_gas0 = 0.0, p0_abs = 0.0, poly_n = 1.4, vl0 = 0.0, v_eps = 0.0;
+    std::vector<double> gas_p, gas_w;   // real nitrogen: ln p_abs and work against ln(volume)
+    double gas_lv0 = 0.0, gas_dlv = 0.0;
     // reservoir
     double p_res = 0.0;
 };
@@ -365,10 +368,64 @@ struct Model {
 
     double beta_inv_eff(double pg) const { return oil_compliance(pg) + cavity_compliance(pg); }
 
+    // Nitrogen that has settled at 20 C under its starting pressure and then changes volume
+    // too fast to exchange heat: an isentrope of the real gas, tabulated on ln(volume).
+    static void tabulate_gas(Comp& c, double p_start_abs) {
+        using N2 = Nitrogen;
+        const double T0 = 293.15, r0 = N2::density(T0, c.p0_abs / kBar);
+        const double r_start = N2::density(T0, std::max(p_start_abs, c.p0_abs) / kBar);
+        const double r_max = 30.0;  // kmol/m3, the limit of the gas data (over 1000 bar)
+        const int n = 600;
+        c.gas_dlv = std::log(r_max / r0) / n;
+        c.gas_lv0 = std::log(c.v_gas0 * r0 / r_max);
+        c.gas_p.assign(n + 1, 0.0);
+        c.gas_w.assign(n + 1, 0.0);
+        const auto fill = [&](int from, int dir) {
+            double r = r_start, T = T0;
+            for (int i = from; i >= 0 && i <= n; i += dir) {
+                const double r1 = r_max * std::exp(-c.gas_dlv * i);
+                for (int k = 0; k < 4; ++k) {
+                    const double dr = (r1 - r) / (4 - k);
+                    T = N2::isentrope_step(T, r, dr);
+                    r += dr;
+                }
+                c.gas_p[i] = std::log(N2::pressure(T, r) * 1e3);
+            }
+        };
+        const int mid = std::clamp(
+            static_cast<int>(std::floor(std::log(r_max / r_start) / c.gas_dlv)), 0, n);
+        fill(mid, -1);
+        fill(mid + 1, 1);
+        for (int i = n; i-- > 0;) {  // work done on the gas from the empty state, Simpson
+            const double v = std::exp(c.gas_lv0 + c.gas_dlv * i);
+            const auto pv = [&](double f) {
+                const double vf = v * std::exp(f * c.gas_dlv);
+                return std::exp(gas_lookup(c, c.gas_p, vf)) * vf;
+            };
+            c.gas_w[i] = c.gas_w[i + 1] + c.gas_dlv / 6.0 * (pv(0.0) + 4.0 * pv(0.5) + pv(1.0));
+        }
+    }
+
+    // Cubic interpolation on ln(volume).
+    static double gas_lookup(const Comp& c, const std::vector<double>& tab, double vg) {
+        const int n = static_cast<int>(tab.size()) - 1;
+        const double u = (std::log(vg) - c.gas_lv0) / c.gas_dlv;
+        const int i = std::clamp(static_cast<int>(std::floor(u)), 0, n - 1);
+        const auto slope = [&](int k) {
+            if (k == 0) return tab[1] - tab[0];
+            if (k == n) return tab[n] - tab[n - 1];
+            return 0.5 * (tab[k + 1] - tab[k - 1]);
+        };
+        const double f = u - i, d = tab[i + 1] - tab[i], s0 = slope(i), s1 = slope(i + 1);
+        if (f < 0.0) return tab[0] + f * s0;  // beyond the gas data: extrapolate
+        return tab[i] + f * (s0 + f * (3.0 * d - 2.0 * s0 - s1 + f * (s0 + s1 - 2.0 * d)));
+    }
+
     // Gas pressure (gauge) for oil volume vl; an empty accumulator sits at
     // its pre-charge with the anti-extrusion poppet closed.
     double acc_pressure(const Comp& c, double vl) const {
         const double vg = std::max(c.v_gas0 - std::max(vl, 0.0), 1e-3 * c.v_gas0);
+        if (!c.gas_p.empty()) return std::exp(gas_lookup(c, c.gas_p, vg)) - kPatm;
         return c.p0_abs * std::pow(c.v_gas0 / vg, c.poly_n) - kPatm;
     }
 
@@ -376,6 +433,7 @@ struct Model {
     // ∫ p_gauge dV over the oil volume vl.
     double acc_energy(const Comp& c, double vl) const {
         const double v1 = std::max(vl, 0.0), vg = std::max(c.v_gas0 - v1, 1e-3 * c.v_gas0);
+        if (!c.gas_p.empty()) return gas_lookup(c, c.gas_w, vg) - kPatm * (c.v_gas0 - vg);
         const double k = c.p0_abs * std::pow(c.v_gas0, c.poly_n);
         const double w = std::abs(c.poly_n - 1.0) < 1e-9
                              ? k * std::log(c.v_gas0 / vg)
@@ -1224,8 +1282,8 @@ Built build(const ojson& params, const Settings& st) {
                 ps.positive(pre, id + ".pre_charge_bar");
                 c.v_gas0 = vol * 1e-3;
                 c.p0_abs = pre * kBar + kPatm;
-                c.poly_n = ps.opt(prm, "polytropic_n", id, 1.4);
-                if (!(c.poly_n >= 1.0 && c.poly_n <= 1.67))
+                c.poly_n = ps.opt(prm, "polytropic_n", id, 0.0);  // 0 = real nitrogen
+                if (c.poly_n != 0.0 && !(c.poly_n >= 1.0 && c.poly_n <= 1.67))
                     ps.invalid.push_back(id + ".polytropic_n must be in [1.0, 1.67]");
                 const double area = ps.opt(prm, "port_area_mm2", id, 80.0);
                 const double cd = ps.opt(prm, "cd", id, kCdDefault);
@@ -1541,11 +1599,24 @@ Built build(const ojson& params, const Settings& st) {
     m.pq.assign(nc, {});
 
     B.y0.assign(n, 0.0);
+    for (int ci = 0; ci < nc; ++ci) {
+        Comp& c = m.comps[ci];
+        if (c.kind != Kind::Accumulator || c.poly_n != 0.0) continue;
+        if (c.p0_abs > 700.0 * kBar) {
+            c.poly_n = 1.4;  // outside the nitrogen data
+            continue;
+        }
+        const auto it = acc_init.find(ci);
+        Model::tabulate_gas(c, it == acc_init.end() ? c.p0_abs : it->second + kPatm);
+    }
     for (auto& [ci, pacc] : acc_init) {
         Comp& c = m.comps[ci];
         const double pabs = pacc + kPatm;
-        c.vl0 = pabs > c.p0_abs ? c.v_gas0 * (1.0 - std::pow(c.p0_abs / pabs, 1.0 / c.poly_n))
-                                : 0.0;
+        c.vl0 = pabs <= c.p0_abs ? 0.0
+                : c.poly_n == 0.0
+                    ? c.v_gas0 * (1.0 - Nitrogen::density(293.15, c.p0_abs / kBar) /
+                                            Nitrogen::density(293.15, pabs / kBar))
+                    : c.v_gas0 * (1.0 - std::pow(c.p0_abs / pabs, 1.0 / c.poly_n));
         Node& nd = m.nodes[c.nd[RP]];
         if (!nd.boundary && !nd.p_init_set) {
             nd.p_init = pacc;

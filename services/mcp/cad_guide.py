@@ -3748,7 +3748,7 @@ def cad_guide_text(topic: str = "") -> str:
             "                        fluid={density_kgm3, bulk_modulus_bar, viscosity_cst},\n"
             "                        initial={...}, output_dt_s=0.01, doc_id=None)\n"
             "     Lumped-parameter transient: hose nets are capacitive nodes, orifice valve\n"
-            "     flow, relief override, cylinder/motor dynamics with end stops, polytropic\n"
+            "     flow, relief override, cylinder/motor dynamics with end stops, real-nitrogen\n"
             "     accumulators, energy bookkeeping.\n"
             "       valve_schedule [{'t_s':0.1,'component_id':'c3','position':'a'}]\n"
             "         (a | b | center | 0..1 proportional)\n"

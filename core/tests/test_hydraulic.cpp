@@ -554,6 +554,31 @@ TEST_CASE("simulate: accumulator discharge follows the polytropic gas law") {
     CHECK(r["nodes"]["h1"]["pressure_bar"].back().get<double>() < 50.0);
 }
 
+TEST_CASE("simulate: accumulator delivers what real nitrogen does") {
+    // 100 bar pre-charge, slowly charged to 250 bar at 20 C, blown down fast: NIST WebBook
+    // isobars at 101/151/251 bar give gas volumes 0.4395 V0 at 250 bar and 0.5650 V0 at
+    // 150 bar. An ideal gas with n = 1.4 from the pre-charge gives 0.522 and 0.750.
+    SimCircuit c;
+    c.comp("c1", "accumulator", {{"volume_l", 4.0}, {"pre_charge_bar", 100.0}});
+    c.comp("c2", "valve_flow_control", {{"Kv", 0.5}});
+    c.comp("c3", "reservoir", ojson::object());
+    c.hose("h1", {{"c1", "P"}, {"c2", "IN"}});
+    c.hose("h2", {{"c2", "OUT"}, {"c3", "T"}});
+    const ojson r = simulate(ojson::object({{"doc", c.doc},
+                                            {"duration_s", 2.0},
+                                            {"output_dt_s", 0.002},
+                                            {"initial", {{"c1", {{"pressure_bar", 250.0}}}}}}));
+    REQUIRE(r["ok"] == true);
+    const ojson& acc = r["components"]["c1"]["series"];
+    CHECK(acc["pressure_bar"][0].get<double>() == doctest::Approx(250.0).epsilon(1e-3));
+    CHECK(acc["gas_volume_l"][0].get<double>() / 4.0 == doctest::Approx(0.4395).epsilon(0.01));
+    size_t k = 0;
+    while (k < acc["pressure_bar"].size() && acc["pressure_bar"][k].get<double>() > 150.0) ++k;
+    REQUIRE(k < acc["pressure_bar"].size());
+    CHECK(acc["gas_volume_l"][k].get<double>() / 4.0 == doctest::Approx(0.5650).epsilon(0.01));
+    CHECK(std::abs(r["summary"]["energy_balance_error_pct"].get<double>()) < 0.05);
+}
+
 TEST_CASE("simulate: energy balance pump = useful work + heat") {
     const ojson r = simulate(motor_params());
     REQUIRE(r["ok"] == true);
