@@ -176,9 +176,14 @@ def test_the_pinned_source_trees_name_a_file_to_check():
 
 
 def _deb(member: str, text: str) -> bytes:
-    """A Debian package holding one file and a link to it, as `dpkg-deb` would write it."""
+    """A Debian package holding one file and a link to it, compressed as Ubuntu's are."""
+    try:
+        from compression.zstd import compress       # Python 3.14
+    except ImportError:
+        compress = pytest.importorskip(
+            "zstandard", reason="needs Python 3.14 or the zstandard package to write .zst").compress
     data = io.BytesIO()
-    with tarfile.open(fileobj=data, mode="w:xz") as files:
+    with tarfile.open(fileobj=data, mode="w") as files:
         entry = tarfile.TarInfo(f"./{member}")
         entry.size = len(text)
         files.addfile(entry, io.BytesIO(text.encode()))
@@ -186,7 +191,8 @@ def _deb(member: str, text: str) -> bytes:
         link.type, link.linkname = tarfile.SYMTYPE, Path(member).name
         files.addfile(link)
     package = b"!<arch>\n"
-    for name, body in (("debian-binary", b"2.0\n"), ("control.tar.xz", b"odd"), ("data.tar.xz", data.getvalue())):
+    for name, body in (("debian-binary", b"2.0\n"), ("control.tar.zst", b"odd"),
+                       ("data.tar.zst", compress(data.getvalue()))):
         package += f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(body):<10}`\n".encode() + body + b"\n" * (len(body) % 2)
     return package
 
@@ -213,6 +219,15 @@ def test_a_linux_package_is_unpacked_with_its_libraries(world):
     (world.site / "mpi.deb").write_bytes(b"x" * parts[1]["size"])
     assert "checksum" in tool_setup.run()["failed"]["Flow"]
     assert not (root / "flow").exists()
+
+
+def test_a_python_that_cannot_unpack_the_package_says_so_plainly(world, tmp_path, monkeypatch):
+    package = tmp_path / "tool.deb"
+    package.write_bytes(_deb("usr/bin/tool.py", "print('tool 1.0')"))
+    monkeypatch.delitem(tarfile.TarFile.OPEN_METH, "zst", raising=False)
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    with pytest.raises(tool_setup.ToolSetupError, match=r"^this package needs Python 3.14 or newer to unpack; "):
+        tool_setup._unpack_deb(package, tmp_path / "out")
 
 
 def test_a_run_for_some_tools_sets_up_only_those_and_leaves_the_state_to_the_full_run(world):

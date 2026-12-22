@@ -82,13 +82,15 @@ class History:
                 return False
         return True
 
-    def tail(self) -> dict:
+    def tail(self, stopped: bool = False) -> dict:
         """Averages over the last window of a settled run, or over the last half of one that
-        reached its iteration cap still moving."""
+        reached its iteration cap still moving. ``stopped`` says that the solver ended because
+        the run had settled: it does a few more iterations after that, and they must not
+        overturn the verdict on a borderline value."""
         n = min(len(v) for v in self.series.values())
         if n < 20:
             raise ValueError(f"only {n} iterations of force history")
-        steady = self.settled()
+        steady = stopped or self.settled()
         window = min(n, _SETTLE_WINDOW if steady else max(_SETTLE_WINDOW, n // 2))
         out = {"steady": steady, "window": window, "drift": 0.0}
         for name, values in self._last(window).items():
@@ -266,8 +268,8 @@ def _mesh_and_solve(runner, info, prog, lo: int, hi: int, label: str) -> Dict:
     if state["last_time"] is None:
         raise FoamError(info.app, -1, "solver reported no iterations")
     out["last_time"] = state["last_time"]
-    out["residuals_met"] = state["converged"]
-    out.update(history.tail())
+    # It also ends by itself when the equations' own residuals reach their targets.
+    out.update(history.tail(stopped=state["stopping"] or state["converged"]))
     out["cd"] -= info.buoyancy_n[0] / q_area
     out["cl"] -= info.buoyancy_n[2] / q_area
     if out["drift"] > MAX_DRIFT:

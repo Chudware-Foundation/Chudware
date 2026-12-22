@@ -89,6 +89,7 @@ class CaseInfo:
     inlet_temp_k: float = 293.15
     wall_power_w: float = 0.0          # total imposed wall heat (flux and power walls)
     plan_area_mm2: float = 0.0         # silhouette seen from above (case +Z)
+    span_mm: float = 0.0               # width across the flow (case Y)
     wall_temp_k: float = 0.0           # >0 when the part wall is a fixed-temperature BC
     g_case: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     # Weight of the displaced fluid (N, case axes). The solver's pressure includes the
@@ -346,6 +347,7 @@ def build_case(case_dir: str, stl_path: str,
         case_dir=str(case), R=R, scale_m=1e-3, speed_mps=u, rho_kgm3=rho, nu_m2s=nu,
         reynolds=reynolds, char_len_m=char_len_m, frontal_area_mm2=frontal_mm2,
         plan_area_mm2=_projected_area_mm2(world_mesh, axes=(0, 1)), ref_area_mm2=ref_mm2,
+        span_mm=float(np.ptp(aligned.bounds[:, 1])),
         drag_dir=(1.0, 0.0, 0.0), lift_dir=(0.0, 0.0, 1.0), side_dir=(0.0, 1.0, 0.0),
         iters=iters, n_proc=n_proc, mesh=plan)
 

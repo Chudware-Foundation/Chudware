@@ -293,6 +293,15 @@ def mesh_error(fine: float, coarse: float, ratio: float) -> float:
     return abs(fine - coarse) / (ratio - 1.0)
 
 
+def induced_drag_error(cl: float, cl_error: float, area_mm2: float, span_mm: float) -> float:
+    """Drag error that comes with an error in lift: the change of CL^2 S / (pi b^2).
+
+    Without it a wing whose lift was still changing with the mesh could state no drag error at
+    all, because the drag due to lift rose by what the drag of its section fell.
+    """
+    return 2.0 * abs(cl) * cl_error * area_mm2 / (math.pi * span_mm ** 2) if span_mm else 0.0
+
+
 def postprocess(case_dir: str, stl_path: str, info: CaseInfo, run: dict,
                 rough: Optional[dict] = None) -> FoamResult:
     """Assemble the result of a finished run; ``rough`` is the same flow on the check mesh."""
@@ -320,13 +329,15 @@ def postprocess(case_dir: str, stl_path: str, info: CaseInfo, run: dict,
     steps = int(round(expected))
     errors = {k: mesh_error(run[k], rough[k], CHECK_RATIO) if rough else -1.0
               for k in ("cd", "cl", "heat") if k in run}
+    if rough:
+        errors["cd"] += induced_drag_error(cl, errors["cl"], info.ref_area_mm2, info.span_mm)
 
     notes = list(run["notes"])
     notes.append(
         f"{info.app}, {info.turbulence}, {run['cells']:,} cells, {steps} iterations; "
         + ("forces settled." if run["steady"] else
-           f"forces did not settle (drag swings {100 * run['cd_swing'] / max(abs(cd), 1e-12):.0f} % "
-           f"peak to peak), so the values are averages of the last {run['window']} iterations. "
+           f"forces did not settle (peak to peak, Cd swings {run['cd_swing']:.2g} and Cl "
+           f"{run['cl_swing']:.2g}), so the values are averages of the last {run['window']} iterations. "
            "The real flow is probably unsteady."))
     notes += accuracy_notes(info, run, rough, errors)
 

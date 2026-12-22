@@ -149,6 +149,29 @@ def test_oscillating_drag_is_averaged_and_flagged_unsteady():
     assert tail["cd_swing"] == pytest.approx(0.2, rel=0.02)
 
 
+def test_drag_error_includes_the_lift_that_still_moves():
+    """Measured on a 100 x 600 mm wing, medium preset: drag 0.0213 on both meshes, but lift 0.288
+    and then 0.341, so the stated drag error was 0.0001. d(CL^2/(pi AR)) for that lift change."""
+    from services.sim.foam_post import induced_drag_error, mesh_error
+
+    cl_error = mesh_error(0.341, 0.288, 1.5)
+    exact = 2 * 0.341 * cl_error / (math.pi * 6.0)
+    assert induced_drag_error(0.341, cl_error, 100 * 600.0, 600.0) == pytest.approx(exact)
+    assert exact > 0.003
+
+
+def test_a_run_that_was_stopped_as_settled_stays_settled():
+    """The solver does a few more iterations after it is told to stop. A borderline value could
+    then flip the verdict: "forces did not settle (drag swings 0 % peak to peak)"."""
+    h = _history(lambda i: 1.239, cl=lambda i: 2.4e-3 * (i % 2), n=201)
+    assert h.settled()
+    for _ in range(4):
+        h.add("cd", 1.239)
+        h.add("cl", 4e-3)
+    assert not h.settled()
+    assert h.tail(stopped=True)["steady"]
+
+
 def test_mesh_error_bounds_first_order_convergence():
     """f(h) = f0 + c h^p sampled at h and 1.5 h: exact for p = 1, never too small above it."""
     from services.sim.foam_post import mesh_error

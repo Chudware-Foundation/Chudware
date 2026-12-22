@@ -315,7 +315,16 @@ def _unpack_deb(archive: Path, destination: Path) -> None:
         while header := package.read(60):
             name, size = header[:16].decode("ascii").strip().rstrip("/"), int(header[48:58])
             if name.startswith("data.tar"):
-                with tarfile.open(fileobj=io.BytesIO(package.read(size))) as files:
+                data = io.BytesIO(package.read(size))
+                if name.endswith(".zst") and "zst" not in tarfile.TarFile.OPEN_METH:
+                    try:                        # tarfile reads zst from Python 3.14
+                        import zstandard
+                    except ImportError:
+                        raise ToolSetupError("this package needs Python 3.14 or newer to "
+                                             f"unpack; this is {sys.version.split()[0]}") from None
+                    data = io.BytesIO(zstandard.ZstdDecompressor().stream_reader(
+                        data, read_across_frames=True).read())
+                with tarfile.open(fileobj=data) as files:
                     files.extractall(destination, filter="data")
                 return
             package.seek(size + size % 2, os.SEEK_CUR)
