@@ -1679,6 +1679,7 @@ def _build_static_study(
     material_analysis: str = "static",
     interfaces: Optional[dict] = None,
     bond_gap_mm: Optional[float] = None,
+    bolts: Optional[list] = None,
 ) -> dict:
     """SETUP stage for run_fea_static / sim_run(analysis="fea_static")."""
     if interfaces is not None:
@@ -1758,7 +1759,8 @@ def _build_static_study(
             }
         )
 
-    load_specs = _build_load_specs(d, loads, "static FEA")
+    # Tightening the bolts is a load case of its own.
+    load_specs = _build_load_specs(d, loads, "static FEA") if loads or not bolts else []
     _reject_fully_constrained_loads(fixture_sets, load_specs, "static FEA")
     # Export only after all setup validation and face resolution succeeds.
     step = _tmp(".step")
@@ -1789,6 +1791,8 @@ def _build_static_study(
         # mesher's feature-resolution descent, so a feature below base/2 is reachable
         # only when this is stated (core/sim/mesher.cpp band.min_len).
         study["min_size_mm"] = min_size_mm
+    if bolts:
+        study["bolts"] = bolts
     if vtu_path:
         study["vtu_path"] = vtu_path
     if export_system_path:
@@ -1873,6 +1877,8 @@ def _build_contact_study(
     bond_gap_mm: Optional[float] = None,
     closed_fit: bool = True,
     closed_fit_gap_mm: Optional[float] = None,
+    bolts: Optional[list] = None,
+    bolt_friction: Optional[float] = None,
 ) -> dict:
     """SETUP stage for run_fea_contact.
 
@@ -1922,9 +1928,12 @@ def _build_contact_study(
                 "size the CONTACT FACES are refined to (locally), so pass a size that "
                 "resolves the measured clearance — about a quarter of it."
             )
+    if bolts is not None:
+        bolts = require_list(
+            bolts, "bolts", 'e.g. [{"head":[0,0,20],"nut":[0,0,0],"size":"M8","grade":"8.8"}]')
     ctx = _build_static_study(
         fixtures,
-        require_list(
+        [] if load is None and bolts else require_list(
             load,
             "load",
             "a face query plus a force or pressure, e.g. "
@@ -1940,7 +1949,10 @@ def _build_contact_study(
         plasticity=plasticity,
         interfaces=interfaces,
         bond_gap_mm=bond_gap_mm,
+        bolts=bolts,
     )
+    if bolt_friction is not None:
+        ctx["study"]["bolt_friction"] = _finite_float(bolt_friction, "bolt_friction")
     ctx["study"]["mesh_order"] = mesh_order
     if mesh_size_mm is not None:
         ctx["study"]["target_size_mm"] = mesh_size_mm
@@ -2196,6 +2208,7 @@ _EVIDENCE_KEYS = (
     "provenance",
     "vtu_path",
     "contact",
+    "bolts",
     "plasticity",
     "material",
 )
@@ -2401,6 +2414,8 @@ def _collect_contact(ctx: dict, res: dict, notes: list) -> dict:
         # reached, so the plasticity block rides on the refusal too.
         if isinstance(res.get("plasticity"), dict):
             out["plasticity"] = res["plasticity"]
+        if isinstance(res.get("bolts"), dict):
+            out["bolts"] = res["bolts"]
         return out
     contact = out.get("contact") or {}
     active = contact.get("active_pairs")
@@ -2411,7 +2426,7 @@ def _collect_contact(ctx: dict, res: dict, notes: list) -> dict:
             "Check the load direction (a unilateral contact carries compression only) and "
             "that max_gap_mm covers the real clearance."
         )
-    elif contact.get("tangential_force_fraction", 0.0) > 0.05:
+    elif not out.get("bolts") and contact.get("tangential_force_fraction", 0.0) > 0.05:
         out["contact_note"] = (
             "the frictionless tangential stabilizer is carrying "
             f"{contact['tangential_force_fraction'] * 100:.1f}% of the contact resultant, "
@@ -6846,7 +6861,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def run_fea_contact(
         fixtures: Union[list, str],
-        load: Union[list, str, dict],
+        load: Optional[Union[list, str, dict]] = None,
         material: Optional[Union[str, dict]] = None,
         max_gap_mm: float = 0.5,
         max_iterations: int = 25,
@@ -6862,8 +6877,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         bond_gap_mm: Optional[float] = None,
         closed_fit: bool = True,
         closed_fit_gap_mm: Optional[float] = None,
+        bolts: Optional[list] = None,
+        bolt_friction: Optional[float] = None,
     ) -> str:
-        """Frictionless unilateral CONTACT FEA on the real meshed bodies of this document.
+        """Unilateral CONTACT FEA on the real meshed bodies of this document, with preloaded bolts.
 
         What it solves: a small-deflection static problem whose contact-classified
         interfaces carry compression only; bonded interfaces also carry tension.
@@ -6875,7 +6892,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         crosses where the parts touch.
 
         Use it for: a slip-fit pin in a clearance bore (which side of the bore takes the
-        load), a bolted or shimmed stack (how the clamp load splits between seats), a part
+        load), a bolted joint (pass bolts), a shimmed stack (how the load splits), a part
         merely SEATED in a pocket or on a pad, and any assembly where run_fea_static would
         have to pretend the joint is welded. Mixed press-fit + clearance assemblies use
         interfaces to bond the welded/glued or idealized press-fit body pairs while the
@@ -6886,10 +6903,23 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         stabilizer removes the sliding nullspace and its share of the resultant is reported
         as contact.tangential_force_fraction — if that is more than a few percent the model
         needs a real tangential restraint), large sliding or large deflection (small-strain
-        only: the pairing is computed on the UNDEFORMED mesh), and bolt preload. Preload is
-        approximated by applying the clamp force as a face load on the clamped face — e.g.
-        load={"face":"top","force":[0,0,-5000]} for a 5 kN bolt — and reading the seat
-        reaction out of contact.pairs.
+        only: the pairing is computed on the UNDEFORMED mesh).
+
+        BOLTED JOINTS: model the parts with their holes but no bolt bodies, and pass
+          bolts=[{"head":[x,y,z], "nut":[x,y,z], "size":"M8", "grade":"8.8"}, ...]
+        head and nut are points in mm on the bolt axis: the centre of the hole on the
+        outside face under the head, and on the face under the nut. For a tapped hole set
+        "tapped":true, make nut the point where the thread starts, and model the hole at
+        its tap-drill size ("engagement_mm" is the thread depth used). Preload is 75 % of
+        proof load unless you give "preload_n", or "torque_nm" with an optional
+        "nut_factor" (0.20). Choose size and torque with bolt_select first.
+        The run tightens the bolts, then applies the load with each bolt acting as a spring
+        of its real stiffness, so it finds how the load is shared, how much clamp is left
+        and whether the joint opens or slides. Clamped faces grip; the friction that needs
+        is compared with bolt_friction (default 0.15) times the clamp. Read bolts.verdict,
+        bolts.headline, bolts.bolts[] (bolt_force_n, proof_used, load_share) and
+        bolts.clamped_faces[] (clamp_kept, slip_safety_factor). Omit load to see
+        tightening alone. bolts cannot be combined with plasticity.
 
         fixtures : list of face queries held fixed, in the run_fea_static dialect
                    (["bottom"], [{"of":"face","side":"bottom","pick":"largest"}], face SIDs).
@@ -7117,6 +7147,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 bond_gap_mm=bond_gap_mm,
                 closed_fit=closed_fit,
                 closed_fit_gap_mm=closed_fit_gap_mm,
+                bolts=bolts,
+                bolt_friction=bolt_friction,
             )
             _autosave_all_open()
             return _dumps(

@@ -8661,7 +8661,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         "structural" (struct_analyze/check/estimate — PyNite member forces + code check),
         "composite_fea" (run_fea_composite — 3D solids and damage),
         "composites" (composite_layup — ply stresses, tooling and material takeoff),
-        "mechanical" (gear_check/bearing_life — AGMA gear tooth stress + ISO 281 bearing life),
+        "mechanical" (bolt_select/machine_calc/gear_check/bearing_life — bolts, torque, welds, shafts, gears, springs),
         "regen" (regen_diagnose — diagnose + propose fix-ops on rebuild failure),
         "code_compliance" (code_check — building-code compliance with RAG citations),
         "design_review" (design_review — one-call geometry battery narrated verdict),

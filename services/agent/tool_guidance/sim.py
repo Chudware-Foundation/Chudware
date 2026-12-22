@@ -143,6 +143,19 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "per unit width. Verify the exact material system before relying on strengths."
         ),
     },
+    "bolt_select": {
+        "prompt_note": (
+            "Use this instead of recalling a bolt size or torque from memory. Loads are for "
+            "the whole joint. Give the user the headline, the shopping list, the torque and "
+            "the assumptions."
+        ),
+    },
+    "machine_calc": {
+        "prompt_note": (
+            "Call with only the calculator name to see its inputs, then run it. Use it "
+            "instead of doing machine-design arithmetic by hand; steps holds the equations."
+        ),
+    },
     "gear_check": {
         "prompt_note": (
             "SF fields stay null until you pass the allowable stresses — "
@@ -529,8 +542,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "just above the measured clearance. Read contact.active_pairs (0 = nothing "
             "touched), contact.converged, contact.pairs[].contact_force_n / "
             "max_contact_pressure_mpa, and reactions.equilibrium_error_pct. No friction, no "
-            "large sliding, no preload — apply a clamp load as a face load instead. A load "
-            "that pulls the parts apart is refused as a mechanism. Model press fits as "
+            "large sliding. For bolted joints pass bolts=[{head, nut, size, grade}] with "
+            "points on the bolt axis; the preload is applied first and bolts.verdict says "
+            "whether the joint holds. Without bolts, a load that pulls the parts apart is "
+            "refused as a mechanism. Model press fits as "
             "bonded and running clearances as contact in the same study with "
             'interfaces={"bonded":[[1,2]],"contact":[[2,3]],"default":"free"} '
             "(one-based STEP solid ordinals or body names; explicit pairs override the "

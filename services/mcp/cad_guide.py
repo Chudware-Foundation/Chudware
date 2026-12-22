@@ -177,8 +177,11 @@ run_fea_contact(fixtures, load, material, max_gap_mm, max_iterations, mesh_size_
   parts. Returns the run_fea_static envelope plus "contact"
   {candidate_pairs, active_pairs, contact_iterations, converged, held_by_contact_only,
   pairs:[{bodies, contact_force_n, force_vector_n, max_contact_pressure_mpa, ...}]}.
-  No friction, no large sliding, no preload (apply the clamp force as a face load). A load
-  that pulls the parts apart is refused as a mechanism. In-house engine, no ccx. Bonded
+  No friction, no large sliding. Without bolts, a load that pulls the parts apart is refused
+  as a mechanism. BOLTED JOINTS: bolts=[{"head":[x,y,z],"nut":[x,y,z],"size":"M8",
+  "grade":"8.8"}] tightens them first, then applies the load; read bolts.verdict,
+  bolts.bolts[].proof_used and bolts.clamped_faces[].clamp_kept / slip_safety_factor.
+  Model the holes, not the bolts, and size them first with bolt_select. In-house engine, no ccx. Bonded
   (tension-carrying) joints: run_fea_static with study bond_gap_mm — mutually exclusive.
 
 run_fea_frequency_response(fixtures, excitation_dir, sweep_hz, zeta, base_accel_g,
@@ -4075,11 +4078,35 @@ def cad_guide_text(topic: str = "") -> str:
             "project History checkpoints.\n\n"
             "See also: cad_guide('doc_diff') for semantic feature diffs."
         )
-    if topic in ("mechanical", "gear_check", "bearing_life", "bearing",
-                 "agma", "iso281", "transmission", "power_transmission"):
+    if topic in ("mechanical", "gear_check", "bearing_life", "bearing", "bolt", "bolts",
+                 "bolt_select", "torque", "preload", "machine_calc", "machine_design", "weld",
+                 "shaft", "spring", "agma", "iso281", "transmission", "power_transmission"):
         return (
-            "MECHANICAL CHECKS — AGMA gear tooth stress + ISO 281 bearing L10 life\n\n"
-            "Tools: gear_check / bearing_life. To model the teeth: cad_guide('spur_gear').\n\n"
+            "MACHINE DESIGN — bolts, welds, shafts, keys, gears, bearings, springs, fatigue\n\n"
+            "Tools: bolt_select / machine_calc / gear_check / bearing_life.\n"
+            "Never quote a bolt size, torque or safety factor from memory: run the calculator.\n\n"
+            "  bolt_select(top_thickness_mm, bottom_thickness_mm, tension_n, shear_n, ...)\n"
+            "    Which bolts, how many, how long, the torque and a shopping list. Loads are for\n"
+            "    the whole joint. more={...} takes the rest: tilt_nm, twist_nm, pattern,\n"
+            "    load_type 'repeated', service 'permanent', lubrication, series 'inch', count.\n\n"
+            "  machine_calc()                 lists the 18 calculators\n"
+            "  machine_calc('shaft')          lists its inputs, units, choices and defaults\n"
+            "  machine_calc('shaft', {...})   runs it\n"
+            "    bolted_joint checks a joint that exists: yield, separation, slip, bolt shear,\n"
+            "    bearing, tear-out, crushing, fatigue, thread stripping, tightening scatter.\n"
+            "    bolt_torque turns torque into preload and back.\n\n"
+            "HOW TO WORK\n"
+            "  1. Get the load. If the user cannot say, estimate it from weights, pressure or\n"
+            "     motor torque and say so. safety_factor tells which margin to ask for.\n"
+            "  2. Run the calculator. Read verdict, headline, then the lowest safety factor.\n"
+            "  3. On fail or marginal, apply the check's own fix text and run again.\n"
+            "  4. Give the user the answer, the torque, the assumptions and the warnings.\n"
+            "     steps holds every equation with its numbers and textbook source.\n"
+            "  5. For real part shapes, confirm a bolted joint with run_fea_contact(bolts=...).\n"
+            "     Expect the FEA and the calculator to agree on the load the bolt gains within\n"
+            "     about a third; a larger gap means the model or the inputs differ.\n\n"
+            "GEAR TEETH AND BEARINGS WITH YOUR OWN FACTORS (to model the teeth:\n"
+            "cad_guide('spur_gear')). machine_calc('gear_pair') and ('bearing_select') need fewer.\n\n"
             "  gear_check(Wt, module, face_width, pitch_diameter, J, I, ...)\n"
             "    AGMA 2001 bending + contact (pitting) stress for spur gears.\n"
             "    Returns sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact.\n"
@@ -4094,8 +4121,8 @@ def cad_guide_text(topic: str = "") -> str:
             "    The parts catalog (bearing:ISO 15:*) carries bore/od/width only — no C.\n"
             "    Never fabricate C; if unknown, ask the user or mark the field TBD.\n"
             "    bearing_type: 'ball' (p=3) or 'roller' (p=10/3).\n\n"
-            "Both tools return a disclaimer — preliminary estimates, not certified analysis.\n"
-            "Reference: Shigley's MED 10th ed., Ch. 11 (bearing) + Ch. 14 (gear)."
+            "All of these are preliminary estimates, not certified analysis.\n"
+            "Reference: Shigley's Mechanical Engineering Design, 10th ed."
         )
     if topic in ("sketch3d", "3d_sketch", "3dsketch", "sketch_3d",
                  "sketch3d_tools", "sketch_preview", "guide_curve", "sweep_guide"):

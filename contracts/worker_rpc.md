@@ -3925,6 +3925,14 @@ handle, is read-only at workspace scope and returns the [composite v1](composite
 envelope. The same method serves the in-process backend, hostd and the MCP simulation
 family. No worker protocol major change.
 
+## Machine-design calculators (append-only)
+
+`design_calc` and `design_calc_list` route to the native mechanical dispatcher. They take no
+document handle, are read-only at workspace scope and return the
+[design calculator v1](design_calc.md) envelopes. `sim_run_static` accepts `study.bolts` and
+`study.bolt_friction` and then adds `bolts` to its result (same contract). No worker protocol
+major change.
+
 ## Composite solid analysis (append-only)
 
 `sim_run_composite` takes a single `study` object with an explicit mesh. It runs in the

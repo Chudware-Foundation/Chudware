@@ -449,7 +449,7 @@ json run_spring(const CalcInputs& in) {
     r.result("spring_index", "Spring index D/d", C, "", "", "4 to 12 can be made");
     r.step("Spring rate", "k = d⁴ G / (8 D³ Na)", "d = " + fmt(d) + ", D = " + fmt(D) + ", Na = " + fmt(Na), k, "N/mm", "Shigley Eq. 10-9");
     r.step("Wire stress", "τ = KB 8 F D / (π d³)", "KB = " + fmt(KB), tau, "MPa", "Shigley Eq. 10-7");
-    r.step("Wire strength", "Sut = A / dᵐ", fmt(w.A) + " / " + fmt(d) + "^" + fmt(w.m), Sut, "MPa", "Shigley Eq. 10-14");
+    r.step("Wire strength", "Sut = A / d^m", fmt(w.A) + " / " + fmt(d) + "^" + fmt(w.m), Sut, "MPa", "Shigley Eq. 10-14");
     const double sf = in.num("safety_factor");
     r.check("stress", "Wire stress at the load", tau, Ssy, "MPa", sf, "Past this the spring takes a set and gets shorter.", "Use thicker wire or a smaller coil.");
     r.check("solid", "Wire stress fully squashed", KB * 8 * Fs * D / (kPi * d * d * d), Ssy, "MPa", 1.0, "Springs get pressed solid by accident; they should survive it.", "Shorten the free length or add coils.", true);

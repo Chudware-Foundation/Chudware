@@ -107,8 +107,13 @@ closes a requirement:
   unilateral contact and optional bonded pairs. Measure the clearance before setting
   `max_gap_mm`; use `interface_size_mm` for local contact resolution. Read equilibrium,
   `contact.tangential_force_fraction` and `resolution.mode`; `closed_fit` idealizes
-  sub-mesh clearance, it does not resolve it. No large sliding/deflection or true bolt
-  preload; an unsettled active set is a refusal, not a result.
+  sub-mesh clearance, it does not resolve it. No large sliding/deflection;
+  an unsettled active set is a refusal, not a result.
+- **Bolted joints:** size them first with `bolt_select` (which bolts, how many, torque),
+  then pass `bolts=[{head, nut, size, grade}]` to `run_fea_contact` for the real parts.
+  Model the holes, not the bolts. Report `bolts.verdict`, the clamp left and the slip factor.
+- **Closed-form checks:** `machine_calc` covers beams, columns, welds, press fits, shafts,
+  keys, bearings, gears, screws, springs and fatigue, with the equations shown.
 - **Modal/vibration:** modal takes no load; `fixtures=[]` is legitimate free-free and
   should show six near-zero rigid modes. Frequency response uses `excitation_dir`,
   `base_accel_g`, damping `zeta`, and optional PSD in g²/Hz; it returns acceleration

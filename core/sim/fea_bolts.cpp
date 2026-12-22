@@ -61,7 +61,7 @@ void thin(const std::vector<double>& points, std::vector<int>& nodes, std::vecto
     area = std::move(a);
 }
 
-std::optional<RemotePoint> tie(const std::vector<double>& points, const std::unordered_set<int>& set,
+std::optional<RemotePoint> remote_point(const std::vector<double>& points, const std::unordered_set<int>& set,
                                const FaceWeights& weights) {
     if (set.size() < 3) return std::nullopt;
     const std::vector<double> w = weights(set);
@@ -178,7 +178,7 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
                 const double along = r.dot(axis);
                 if (std::abs(along) <= tol && (r - along * axis).norm() <= grow * spec.seat_radius + 1e-6) set.insert(i);
             }
-            if (auto rp = tie(points, set, weights)) return rp;
+            if (auto rp = remote_point(points, set, weights)) return rp;
         }
         return std::nullopt;
     };
@@ -190,7 +190,7 @@ bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const Fa
             if (along >= -tol && along <= spec.engagement + tol && radius >= 0.38 * spec.d && radius <= 0.6 * spec.d)
                 set.insert(i);
         }
-        return tie(points, set, weights);
+        return remote_point(points, set, weights);
     };
     const auto missing = [&](const char* what, const Eigen::Vector3d& at) {
         error = spec.name + ": no part surface square to the bolt was found under the " + what + " at " + at_text(at) +

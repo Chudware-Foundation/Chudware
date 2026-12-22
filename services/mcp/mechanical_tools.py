@@ -1,5 +1,7 @@
-"""Mechanical engineering MCP tools — laminate analysis, gear tooth stress and bearing life.
+"""Mechanical engineering MCP tools — design calculators, laminates, gear teeth, bearing life.
 
+  bolt_select(...)  -> which bolts, how many, how long, and the torque
+  machine_calc(...) -> any calculator of core/mechanical/design_calc.h, by name
   gear_check(...)   -> AGMA bending + contact stress, safety factors, disclaimer
   bearing_life(...) -> ISO 281 L10 life from load + speed + dynamic load rating (C)
 
@@ -10,14 +12,89 @@ carries geometry (bore/od/width) only, not C. Supply C from the bearing's own da
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Union
 
 from mcp.server.fastmcp import FastMCP
 from services.mcp import core_bridge as cb
 from services.mcp.cad_tools import _dumps, _err
 
 
+def _calc(calc: str, inputs: dict) -> str:
+    try:
+        return _dumps(cb.call("design_calc", {"calc": calc, "inputs": inputs}))
+    except Exception as e:
+        return _err(e)
+
+
 def register_mechanical_tools(mcp: FastMCP) -> None:
+
+    @mcp.tool()
+    def bolt_select(
+        top_thickness_mm: float,
+        bottom_thickness_mm: float,
+        tension_n: float = 0.0,
+        shear_n: float = 0.0,
+        top_material: Union[str, dict] = "steel",
+        bottom_material: Union[str, dict] = "steel",
+        fastening: str = "nut",
+        more: Optional[dict] = None,
+    ) -> str:
+        """Which bolts to buy, how many, how long, and the torque to tighten them to.
+
+        Give the loads on the WHOLE joint: tension_n pulls the parts apart along the
+        bolts, shear_n slides one over the other. A weight of 1 kg is about 10 N.
+        fastening is "nut" (through bolt) or "tapped" (threads cut in the bottom part).
+        Materials are registry names or {"yield_mpa":..., "E_mpa":...}.
+
+        more adds any other input, for example {"tilt_nm": 200, "pattern": "circle",
+        "circle_diameter_mm": 90}, {"load_type": "repeated"}, {"service": "permanent"},
+        {"series": "inch"}, {"count": 4} or {"max_size_mm": 10}.
+        machine_calc("bolt_select") lists them all with their choices.
+
+        Read verdict and headline first, then checks (each has a safety_factor, what it
+        means and how to fix it), data.options (the ranked alternatives),
+        data.shopping_list and steps (every equation with its numbers and source).
+        Tell the user the assumptions and warnings. To check a joint that already exists
+        use machine_calc("bolted_joint", {...}); for real part shapes, pass data.fea_bolt
+        to run_fea_contact(bolts=...).
+        """
+        return _calc("bolt_select", {
+            "top_thickness_mm": top_thickness_mm, "bottom_thickness_mm": bottom_thickness_mm,
+            "tension_n": tension_n, "shear_n": shear_n, "top_material": top_material,
+            "bottom_material": bottom_material, "fastening": fastening, **(more or {})})
+
+    @mcp.tool()
+    def machine_calc(calc: Optional[str] = None, inputs: Optional[dict] = None) -> str:
+        """Machine-design calculators with every equation shown: bolts, welds, shafts, gears, springs.
+
+        machine_calc() lists the calculators. machine_calc("shaft") lists that one's
+        inputs with units, choices, defaults and plain-language help.
+        machine_calc("shaft", {"torque_nm": 40, "bending_nm": 25}) runs it.
+
+        Bolts: bolt_select, bolted_joint, bolt_torque, tapped_hole.
+        Joints: pin_joint, fillet_weld, press_fit. Structure: beam, column.
+        Rotating parts: shaft, shaft_key, bearing_select, gear_pair, power_screw.
+        Springs: compression_spring. Strength: fatigue, combined_stress, safety_factor.
+
+        A number may carry a unit as text ("1/2 in", "30 ft-lb", "2 kN"). The result has
+        verdict (pass, marginal, fail or info), headline, results, checks with safety
+        factors and fixes, steps with equation, numbers and textbook source, assumptions,
+        warnings and advice. Report the assumptions; a value the user did not give is a
+        default, shown in inputs.
+        """
+        if calc is None:
+            try:
+                listing = cb.call("design_calc_list", {})
+                return _dumps({"ok": True, "calculators": [
+                    {k: c[k] for k in ("id", "group", "title", "summary")} for c in listing["calcs"]]})
+            except Exception as e:
+                return _err(e)
+        if inputs is None:
+            try:
+                return _dumps(cb.call("design_calc_list", {"calc": calc}))
+            except Exception as e:
+                return _err(e)
+        return _calc(calc, inputs)
 
     @mcp.tool()
     def composite_layup(
