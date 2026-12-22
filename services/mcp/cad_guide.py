@@ -1527,11 +1527,13 @@ MULTI-AXIS (mill4 / mill5 setups)
   5-axis drilling: drill with geometry.points + geometry.axes (one unit axis per hole, pointing
     out of the material); heights are measured along each hole axis from its point.
   rotary_wrap: 2D contours on the unrolled cylinder (x along part X, y = arc length at
-    extra.wrap_radius); heights radial from that surface.
+    extra.wrap_radius); heights radial from that surface. cam_extract(kind='wrap') reads both
+    off the part's largest cylinder about X.
   rotary4: mesh machined about part X; extra.strategy finish|rough (extra.stock_radius),
     extra.pattern lines|spiral; stepover sets the angular step.
   swarf: geometry.rails [{bottom:[...], top:[...]}] (matching points = wall rulings);
-    comp_side left|right of travel; explicit stepdown splits tall walls.
+    comp_side left|right of travel; explicit stepdown splits tall walls. cam_extract(kind='walls')
+    gives the rails of a part's slanted walls (cut them with comp_side='left').
   multiaxis_finish: ball mill over a mesh; extra.axis_mode normal|toward_point|away_from_point|
     fixed (+ lead_deg, axis_point, axis, max_tilt_deg). Shank/holder contact tilts the axis
     toward +Z; unreachable points are skipped and reported.

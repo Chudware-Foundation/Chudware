@@ -26,6 +26,12 @@ namespace cam {
 //     "holes"    -> {points:[[x,y,z]...], holes:[{x,y,z,dia,depth,top_accessible}...]}
 //                   points contains only round bores clear for a vertical approach from +Z.
 //                   holes also describes features that require a different setup.
+//     "walls"    -> {rails:[{bottom:[[x,y,z]..], top:[..]}..]}  drafted / ruled side walls for
+//                   swarf: matching points on each wall's lower edge and up its rulings, the
+//                   solid on the right of travel. Straight-up walls are not listed.
+//     "wrap"     -> {radius, contours:[[[x,s]..]..], depth}  closed outlines on the largest
+//                   cylinder about the X axis, unrolled (s = arc length, 0 at +Z), for
+//                   rotary_wrap; depth reaches the next cylinder below (1 mm when none).
 //     "profile"  -> {profile:[[z,x]...]}  the +X turning silhouette
 //     "all"      -> stock + mesh + holes in one call
 // `path` is a STEP/IGES/BREP/STL/OBJ/PLY/glTF file; tessellation deflection via

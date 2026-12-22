@@ -1641,7 +1641,7 @@ void ScenarioRunner::tick(AppState& st) {
             ui::camDebugShowMachine(spec.substr(0, colon),
                                     colon == std::string::npos ? std::string() : spec.substr(colon + 1));
         }
-        // CHUDWARE_CAM_EDITOR=tool|stock opens the cutter or stock editor instead.
+        // CHUDWARE_CAM_EDITOR=tool|stock|operation|setup opens that editor instead.
         if (const char* which = std::getenv("CHUDWARE_CAM_EDITOR"); which && *which)
             ui::camDebugShowEditor(which);
         // Wave 3: drive a framed sim + adopt toolpaths synchronously so the headless capture

@@ -318,6 +318,8 @@ set(CHUDWARE_CORE_SOURCES
   # --- CAM (computer-aided machining) workspace: toolpaths / post / sim ---
   src/ui/cam/cam_mirror.cpp
   src/ui/cam/cam_panel.cpp
+  src/ui/cam/cam_inspector.cpp
+  src/ui/cam/cam_dialogs.cpp
   # --- end CAM ---
   # --- Manufacture: device / run / approval operator surfaces (mfg_* lane mirror) ---
   src/ui/manufacture/mfg_mirror.cpp
@@ -460,6 +462,7 @@ else()
   set(CHUDWARE_SCENARIO_SOURCES
     src/ui/scenarios.cpp
     src/ui/scenarios_ux.cpp
+    src/ui/scenarios_ux_cam.cpp
     src/ui/scenarios_ux_commands.cpp
     src/ui/scenarios_ux_properties.cpp
     src/ui/scenarios_ux_recovery.cpp

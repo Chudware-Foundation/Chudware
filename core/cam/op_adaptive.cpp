@@ -56,6 +56,8 @@ GenResult gen_adaptive2d(const Operation& opIn, const OpContext& ctx) {
                                            "down on a 0.05 mm helix");
             }
         }
+        // Where the cutter's centre may go, with a little slack for the offsets' own tolerance.
+        const auto open = geo::machinable_region(reg, r, op.stock_to_leave - 0.02);
         for (double z : levels) {
             // trochoidal helical entry to full depth (no straight plunge)
             double pitch = std::max(0.2, helix_r * std::tan(std::max(1.5, op.ramp.angle) * M_PI / 180.0) * 2);
@@ -77,11 +79,12 @@ GenResult gen_adaptive2d(const Operation& opIn, const OpContext& ctx) {
                     bool want = (op.direction == CutDirection::Climb);
                     Path2 cl = (ccw == want) ? loop : Path2(loop.rbegin(), loop.rend());
                     if (have_prev && op.arc_blend_linking) cl = rotate_ring_to_nearest(cl, prev);
-                    if (have_prev) {
-                        double link_dist = link_ring(pb, prev, cl.front(), z, op.arc_blend_linking, entry);
+                    if (have_prev && op.arc_blend_linking && link_open(prev, cl.front(), open, &entry)) {
+                        double link_dist = link_ring(pb, prev, cl.front(), z, true, entry);
                         max_link_dist = std::max(max_link_dist, link_dist);
-                    } else {
-                        pb.feed_to(cl.front(), z);
+                    } else if (link_or_lift(pb, have_prev ? prev : entry, cl.front(), z, open) && have_prev) {
+                        max_link_dist = std::max(max_link_dist, std::hypot(cl.front().x - prev.x,
+                                                                           cl.front().y - prev.y));
                     }
                     for (size_t i = 1; i <= cl.size(); ++i) pb.feed_to(cl[i % cl.size()], z);
                     prev = cl.front();
