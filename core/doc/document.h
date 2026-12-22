@@ -318,6 +318,8 @@ nlohmann::json config_effective_features(const nlohmann::json& features,
 // serialization, body statistics, picking owner-map inversion and datum display data.
 // `with_owners=true` additionally attributes face/edge owners and returns them per shape
 // (shape_face_owners/shape_edge_owners) — a component's owning feature for an assembly pick.
+// It meshes nothing and returns no display data; with_display then only selects the
+// checkpoints a display compile saved.
 CompileResult compile_document(const nlohmann::json& doc, const nlohmann::json& env,
                                CompileCache* cache = nullptr,
                                ::geom::DisplayQuality quality =

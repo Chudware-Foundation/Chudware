@@ -2307,6 +2307,8 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         const char* v = std::getenv("CHUDWARE_TESS_CACHE");
         return !(v && v[0] == '0' && v[1] == '\0');
     }();
+    // With owners, with_display only chose which saved checkpoints match.
+    if (with_owners) with_display = false;
     CompileCache* bc = (use_cache && tess_cache_on && with_display) ? cache : nullptr;
     std::map<std::tuple<const void*, bool, uint64_t>,
              std::shared_ptr<const CachedBody>> new_body_cache;
@@ -2329,8 +2331,11 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             if (!with_display) {
                 // Components need the same per-body Fine triangulation as the
                 // editable part, but never consume this part's display packet.
-                const auto defl = ::geom::display_deflections(quality, shape);
-                ::geom::mesh_body(shape, defl.lin, defl.ang);
+                // An owner lookup reads exact geometry only.
+                if (!with_owners) {
+                    const auto defl = ::geom::display_deflections(quality, shape);
+                    ::geom::mesh_body(shape, defl.lin, defl.ang);
+                }
                 result.shapes.push_back(shape);
                 note_shape_owners(sid);
                 ++body_num;
@@ -2641,7 +2646,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             // Never publish a rolled-back mesh as the full-doc last_result.
             cache->last_result.reset();
             cache->full_key = 0;
-        } else if (result.ok) {
+        } else if (result.ok && !with_owners) {
             auto stored = std::make_shared<CompileResult>(result);
             for (FeatureStatus& fst : stored->statuses) fst.reused = false;
             stored->features_reused = 0;
@@ -2650,7 +2655,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             cache->last_result = std::move(stored);
         } else {
             // A failed full compile must not become a full-hit source for a later
-            // repair of the same tree shape.
+            // repair of the same tree shape. An owner lookup has no mesh to serve.
             cache->last_result.reset();
             cache->full_key = 0;
         }
