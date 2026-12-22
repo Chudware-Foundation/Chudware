@@ -1855,7 +1855,8 @@ struct AppState {
     std::vector<std::string> docMeshFields;  // names of the loaded overlay's scalar fields
     bool docMeshHasDisp = false;       // the loaded overlay carries a displacement field
     float dispScaleHint = 1.0f;        // suggested deform multiplier from the last overlay
-    std::string legendNote;            // extra legend line for the active scalar ("" = none)
+    std::string legendNote;            // extra legend lines for the active scalar ("" = none)
+    std::string legendLineNote;        // what the colours of the flow lines mean, set every frame
     bool legendMaxOpen = false;        // the top value means "or more" (a capped safety factor)
     std::string legendTitle, legendUnits;  // legend widget labels for the active scalar
     bool legendOn = false;             // draw the viewport legend overlay

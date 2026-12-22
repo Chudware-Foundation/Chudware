@@ -209,14 +209,15 @@ void SimManager::finishResultOverlay(AppState &st, Study &s) {
                     kit::fmtQuantity(extreme * fromSI, unit.c_str(), 4);
   }
   if (const int mode = shapeModeOf(st.activeScalarField)) {
-    st.legendNote = "Relative size";
+    const std::string relative = "Relative amplitude (no unit)";
+    st.legendNote = relative;
     double factor = 0.0;
     if (s.type == StudyType::Modal && mode <= (int)s.freqs.size())
-      st.legendNote = kit::fmtQuantity(s.freqs[mode - 1], "Hz", 4) + ", relative size";
+      st.legendNote = kit::fmtQuantity(s.freqs[mode - 1], "Hz", 4) + "\n" + relative;
     else if (s.type == StudyType::Buckling && s.advResult.contains("modes") &&
              mode <= (int)s.advResult["modes"].size() &&
              finiteNumber(s.advResult["modes"][mode - 1], "load_factor", factor))
-      st.legendNote = "Load factor " + kit::fmtValue(factor, 4) + ", relative size";
+      st.legendNote = "Load factor " + kit::fmtValue(factor, 4) + "\n" + relative;
   }
 }
 
@@ -931,6 +932,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
       } else {
         chips.push_back({"Modes", std::to_string(s.freqs.size())});
         chips.push_back({"First mode", kit::fmtQuantity(s.freqs[0], "Hz")});
+        if (const int shown = shapeModeOf(st.activeScalarField); shown > 1 && shown <= (int)s.freqs.size())
+          chips.push_back({"Shown: mode " + std::to_string(shown),
+                           kit::fmtQuantity(s.freqs[shown - 1], "Hz")});
       }
     } else if (s.type == StudyType::Fatigue && sm.is_object() &&
                sm.contains("theories") && sm["theories"].is_object()) {
@@ -1397,6 +1401,10 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
         chips.push_back({"First load factor", kit::fmtValue(f1, 3),
                          buckles ? kit::Tone::Err : kit::Tone::Ok,
                          "Critical load = load factor \xc3\x97 applied load."});
+        double factor = 0.0;
+        if (const int shown = shapeModeOf(st.activeScalarField); shown > 1 && shown <= (int)res["modes"].size() &&
+            finiteNumber(res["modes"][shown - 1], "load_factor", factor))
+          chips.push_back({"Shown: mode " + std::to_string(shown), "factor " + kit::fmtValue(factor, 4)});
         verdict = buckles ? "Buckles before the applied load is reached."
                           : "Stable at the applied load.";
       }

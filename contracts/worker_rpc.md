@@ -4430,5 +4430,9 @@ bore). The recorded `normal` and `concavity` then pick the body, and after them 
   ([mesh_format.md](mesh_format.md) §7): fields `mode_amplitude`, `mode_amplitude_2`, … and
   `buckling_mode`, `buckling_mode_2`, … in the order of `freqs_hz` and `load_factors`. When the
   size limit leaves out the last modes, `solver_notes` says how many are held.
+- `mode_amplitude` and `buckling_mode` fields in a plot are relative: 1 is the point that moves
+  most. Plots saved before this date hold the length of the raw shape vector, with a peak between
+  1 and 1.74. The `mode_shapes` array in the result is unchanged (largest component 1); use it, not
+  the plot field, for calculations such as `sim_freq_response`.
 - Thermal plots hold `temperature` (steady, or the last time step) and, for a transient run,
   `temperature_peak`, the highest temperature each point reached. Both are in °C.

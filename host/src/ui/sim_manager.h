@@ -508,6 +508,7 @@ public:
     // The speed-banded streamline + slice batches for the selected flow result (world coords). Honors
     // the show-streamlines / show-slices toggles. Rebuilt lazily from the cached overlay AICM.
     void collectFlowResultLines(AppState& st, std::vector<FlowLineBatch>& out);
+    double flowLinesMaxSpeed() const { return flowLinesVmax_; }  // m/s at the top colour band
 
     // Number of studies the active document carries (mirror count after the last refresh, the
     // piping / vessel / duct / hydraulic-circuit records included). Used by the tab-switch hook

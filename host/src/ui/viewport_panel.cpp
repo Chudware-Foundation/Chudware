@@ -3629,6 +3629,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             if (flowSetup)
                 st.simManager->collectFlowSetup(st, arrowSegs, inletSegs, &arrowTris);
             if (flowResult) st.simManager->collectFlowResultLines(st, flowBatches);
+            // The lines show speed with the same colours as the surface field, so say so.
+            st.legendLineNote = flowBatches.empty() ? std::string()
+                : "Lines: speed, blue 0\nto red " +
+                  kit::fmtQuantity(st.simManager->flowLinesMaxSpeed(), "m/s", 3) + " or more";
 
             const bool hasSimulationFrame = simPreview || flowSetup || flowResult || sceneActive;
             uint64_t simulationGeneration = 0;

@@ -92,7 +92,7 @@ def _driver() -> None:
     report = cb.call("prof_report", {})
 
     # Compare the preview built from the cached tet10 mesh with the explicit
-    # overlay RPC. Only the first mode should be present, in node order.
+    # overlay RPC. Every mode should be present, in node order.
     if modal.get("ok") and static.get("ok") and rerun.get("ok"):
         from services.aicm_handoff import read_handoff
 
@@ -102,7 +102,7 @@ def _driver() -> None:
         direct = cb.call("sim_modal_overlay", {
             "points": mesh["points"], "tets": mesh["tets"],
             "nodes_per_elem": mesh["nodes_per_elem"],
-            "mode_shape": [modal["mode_shapes"][i:i + 3] for i in range(0, n, 3)],
+            "mode_shape": modal["mode_shapes"],
             "freq_hz": modal["freqs_hz"][0],
         })
         assert read_handoff(direct["overlay_aicm"]) == read_handoff(modal["overlay_aicm"])

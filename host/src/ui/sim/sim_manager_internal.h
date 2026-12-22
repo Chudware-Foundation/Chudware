@@ -504,8 +504,7 @@ inline int shapeModeOf(const std::string &chunk) {
   return 0;
 }
 
-// Factor of safety and fatigue life: low is the dangerous end, so it takes the hot colour. The
-// engine caps the safety factors at 15.
+// Factor of safety and fatigue life: low is the dangerous end, so it takes the hot colour.
 inline bool lowIsBad(const std::string &chunk) {
   return chunk == "life_log10" || chunk == "fatigue_fos" || chunk.rfind("fos", 0) == 0;
 }

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -256,7 +257,11 @@ void drawLegend(AppState& st, ImDrawList* dl, const ImVec2& r0, const ImVec2& r1
     // Lines under the title: what the field is relative to, and how far the shape is stretched. The
     // second one stays while a deformed shape is on screen, colours or not.
     std::vector<std::string> notes;
-    if (st.legendOn && st.colormapOn && !st.legendNote.empty()) notes.push_back(st.legendNote);
+    if (st.legendOn && st.colormapOn) {
+        std::istringstream lines(st.legendNote + "\n" + st.legendLineNote);
+        for (std::string line; std::getline(lines, line);)
+            if (!line.empty()) notes.push_back(line);
+    }
     const float deform = st.renderer && st.docMeshHasDisp ? st.renderer->deformScale() : 0.0f;
     if (deform != 0.0f) notes.push_back("Shape \xc3\x97" + kit::fmtValue(deform, 3));
     const bool bar = st.legendOn;

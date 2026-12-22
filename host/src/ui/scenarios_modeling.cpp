@@ -933,20 +933,21 @@ static std::string docShotColorCheck(AppState& st, const std::string& field) {
     const int w = st.renderer->width(), h = st.renderer->height();
     const auto& cam = st.renderer->camera();
     const float aspect = (float)w / (float)h;
-    auto luma = [&](int x, int y) {
-        const unsigned char* p = &image[((size_t)y * w + x) * 4];
-        return 0.3f * p[0] + 0.6f * p[1] + 0.1f * p[2];
+    auto step = [&](int x0, int y0, int x1, int y1) {  // largest channel difference of two pixels
+        const unsigned char *a = &image[((size_t)y0 * w + x0) * 4], *b = &image[((size_t)y1 * w + x1) * 4];
+        return std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])});
     };
     int compared = 0, wrong = 0;
     float worst = 0.0f;
     std::vector<float> shades;
     for (int y = 3; y < h - 3; y += std::max(1, h / 90))
         for (int x = 3; x < w - 3; x += std::max(1, w / 120)) {
-            float edge = 0.0f;
-            for (int d = -3; d <= 3; ++d)
-                edge = std::max({edge, std::fabs(luma(x + d, y) - luma(x, y)),
-                                 std::fabs(luma(x, y + d) - luma(x, y))});
-            if (edge > 12.0f) continue;
+            int edge = 0;  // between neighbours: a line jumps, a field changes gradually
+            for (int dy = -3; dy <= 3; ++dy)
+                for (int dx = -3; dx < 3; ++dx)
+                    edge = std::max({edge, step(x + dx, y + dy, x + dx + 1, y + dy),
+                                     step(x + dy, y + dx, x + dy, y + dx + 1)});
+            if (edge > 20) continue;
             const float nx = 2.0f * (x + 0.5f) / w - 1.0f - cam.proj.m[12];
             const float ny = 1.0f - 2.0f * (y + 0.5f) / h - cam.proj.m[13];
             const Vec3 at = cam.center + cam.right * (nx * cam.halfHeight * aspect) +
