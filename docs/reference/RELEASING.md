@@ -266,6 +266,25 @@ To see the list for an installed copy:
 python packaging/generate_sbom.py --payload <installation folder> --platform windows-x86_64 --version <v> --out sbom.json
 ```
 
+### Build attestations
+
+The `linux` and `windows` jobs attest every file they upload with `actions/attest`: a signed
+statement (SLSA provenance) of the commit, workflow and run that made it. The signing
+certificate is issued to the run itself, so there is no key to keep. The jobs that build have
+`id-token: write` and `attestations: write` for this and nothing else has. `publish` checks each
+file with `gh attestation verify` before it creates the release.
+
+- The build machines must reach `fulcio.sigstore.dev`, `rekor.sigstore.dev` and
+  `tuf-repo-cdn.sigstore.dev` over HTTPS. `runner-check` tries that, and the token, without
+  attesting anything.
+- An attestation is public and permanent as soon as the job makes it, even if the release is
+  never published.
+- A release started by hand with `workflow_dispatch` is attested as built from the branch it was
+  started on, not from the tag. Push the tag instead when the origin matters.
+- The macOS job does not attest its zip.
+
+[Check a download](ENTERPRISE_DEPLOYMENT.md#check-a-download) is the administrator's side.
+
 ## Update manifests
 
 The updater fetches

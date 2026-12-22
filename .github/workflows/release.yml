@@ -194,6 +194,10 @@ jobs:
       # grants nothing beyond the unprivileged runner account.
       options: --init --shm-size=4g --privileged
     timeout-minutes: 330
+    permissions:
+      contents: read
+      id-token: write      # the build attestation: proves to Sigstore which run is asking
+      attestations: write  # and stores it with the repository
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
@@ -448,6 +452,18 @@ jobs:
             --platform linux-x86_64 --version "${RELEASE_VERSION}" \
             --out "${RUNNER_TEMP}/dist/Chudware-${RELEASE_VERSION}-linux-x86_64.cdx.json"
 
+      # Says which commit, workflow and machine made these files, signed with a certificate
+      # GitHub issues to this run. It goes to the repository's attestations and Sigstore's
+      # public log, so it stays even when the release is never published.
+      - name: Attest the Linux packages
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ steps.package.outputs.dist }}/*.AppImage
+            ${{ steps.package.outputs.dist }}/*.deb
+            ${{ steps.package.outputs.dist }}/*.rpm
+            ${{ steps.package.outputs.dist }}/*.cdx.json
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -497,6 +513,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+      id-token: write      # the build attestation: proves to Sigstore which run is asking
+      attestations: write  # and stores it with the repository
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       CORE_PRESET: windows-occt
@@ -876,6 +894,16 @@ jobs:
             Copy-Item -LiteralPath $replacement -Destination $dist -Force
           }
 
+      # After code signing, which changes the files.
+      - name: Attest the Windows installers
+        if: needs.plan.outputs.channel != 'store'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dist/Chudware-Setup-*.exe
+            ${{ runner.temp }}/dist/Chudware-*.msi
+            ${{ runner.temp }}/dist/Chudware-*.cdx.json
+
       - name: Upload Windows artifacts
         if: needs.plan.outputs.channel != 'store'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1121,6 +1149,7 @@ jobs:
     timeout-minutes: 150
     permissions:
       actions: read        # release_gates.py reads the linux-gate and windows-gate runs
+      attestations: read
       contents: write
       pull-requests: read  # release_notes.py reads each PR's release note and screenshots
     env:
@@ -1161,6 +1190,17 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: dist
+
+      # The command docs/reference/ENTERPRISE_DEPLOYMENT.md gives to administrators.
+      - name: Check the build attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in dist/*-x86_64.exe dist/*.msi dist/*.AppImage dist/*.deb dist/*.rpm dist/*.cdx.json; do
+            gh attestation verify "${file}" --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"
+          done
 
       - name: Write signed update manifests
         env:
@@ -1249,6 +1289,9 @@ jobs:
           - **Windows:** ${windows_note}
           - **macOS:** ${macos_note}
           - **Linux:** packages are not GPG-signed; verify them with \`SHA256SUMS\`, which \`SHA256SUMS.sig\` signs.
+
+          Every file above can be traced to the commit and workflow run that built it. How to check
+          that, and the signature: [Check a download](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/reference/ENTERPRISE_DEPLOYMENT.md#check-a-download).
 
           See the [code signing policy](https://chudware.com/legal/code-signing/) and the [privacy policy](https://chudware.com/legal/privacy/).
 
