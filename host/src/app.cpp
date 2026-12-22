@@ -219,6 +219,7 @@ inline void wasmBootReady() {
 #include "ui/plm/graph_tab.h" // plmGraphLoaded — PLM graph shot sync
 #include "ui/plm/plm_quickbar.h" // ui::plmAutoRecordSave — record agent self-saves in PLM
 #include "ui/plm/plm_workspace.h"
+#include "ui/hydraulic_panel.h"
 #include "ui/provider_logos.h" // per-frame provider brand-icon fetch/upload pump
 
 #include <filesystem> // ecad export output dir + W14: flat-pattern DXF export
@@ -284,12 +285,7 @@ std::string compactionNotice(const nlohmann::json& compaction) {
 }
 
 
-// Appearance ribbon: apply a set_appearance op to the whole model (body "b1")
-// and reload the mesh so the new color/material shows immediately.
-// color==nullptr clears back to the default grey. A direct apply is safe from
-// the ribbon dispatcher (it runs before the FeatureManager tree walk this
-// frame, like edit_delete / Flatten). "b1" matches the feature-tree root
-// convention; per-body edits stay on the tree / viewport context menu.
+// Resolve the same target shown by the ribbon at dispatch time. A null color clears it.
 void applyModelAppearance(AppState &st, const float *color, float metallic,
                           float roughness) {
   if (!st.docMirror.hasDoc() || !st.workerStarted) {
@@ -297,7 +293,12 @@ void applyModelAppearance(AppState &st, const float *color, float metallic,
              "Open a part first to change its appearance");
     return;
   }
-  nlohmann::json op = {{"op", "set_appearance"}, {"id", "b1"}};
+  const auto body = ui::appearanceBodyId(st);
+  if (!body) {
+    st.toast(ui::ToastLevel::Info, "Select a face or edge on a single body first.");
+    return;
+  }
+  nlohmann::json op = {{"op", "set_appearance"}, {"id", "b" + std::to_string(body)}};
   if (color) {
     op["color"] = {color[0], color[1], color[2]};
     op["metallic"] = metallic;
@@ -2027,13 +2028,21 @@ static void applyFlatPattern(AppState &st) {
         --st.rebuildsInFlight;
         if (!current || !st.isActiveMirrorDoc())
           return;
+        // A toast can outlive a tab switch, especially when a second part is open.
+        const auto name = st.docMirror.tree().value("name", std::string());
+        const std::string part = name.empty() ? "" : name + " — ";
         if (r.ok && !r.aicm_path.empty()) {
           st.loadDocMeshAsync(r.aicm_path);
-          st.toast(ui::ToastLevel::Info, "Flat pattern created");
+          st.toast(ui::ToastLevel::Info, part + "Flat pattern created");
         } else if (!r.ok) {
-          st.toast(ui::ToastLevel::Warn, r.error_message.empty()
-                                             ? std::string("Flatten failed")
-                                             : r.error_message);
+          st.addLog("[err] Flatten: " + r.error_message);
+          std::string reason = r.error_message;
+          const std::string prefix = "sm_flat_pattern: ";
+          const auto pos = reason.find(prefix);
+          if (pos != std::string::npos)
+            reason.erase(0, pos + prefix.size());
+          st.toast(ui::ToastLevel::Warn,
+                   part + (reason.empty() ? "Flatten failed" : "Cannot flatten: " + reason));
         }
       });
 }
@@ -2171,6 +2180,9 @@ static bool cmdMakeDrawing(AppState &st, const std::string &cmd) {
 
 // Appearance tab: Display group (cheap — the viewport applies st.displayStyle
 // each frame).
+static constexpr const char *kDisplayCommands[] = {
+    "display_shaded", "display_shaded_edges", "display_hlr", "display_hlv", "display_wireframe"};
+
 static bool cmdDisplayStyle(AppState &st, const std::string &cmd) {
   int ds = -1;
   if (cmd == "display_shaded")
@@ -2189,7 +2201,7 @@ static bool cmdDisplayStyle(AppState &st, const std::string &cmd) {
   return true;
 }
 
-// Appearance tab: Material group (set_appearance on body "b1").
+// Appearance tab: Material group.
 static bool cmdAppearance(AppState &st, const std::string &cmd) {
   if (cmd == "appr_color") {
     st.requestAppearanceEditor = true;
@@ -2775,30 +2787,29 @@ static void recoverNextOrphan(AppState &st, std::shared_ptr<OrphanRecoveryRun> r
   st.rpc.callPrimary(
       "recovery_open", nlohmann::json{{"id", entry.id}},
       [&st, run, entry](const core::RpcResult &r) {
-        std::vector<std::string> ids;
-        bool diskConflict = false;
-        nlohmann::json observedStamp;
+        int opened = 0;
         if (r.ok && r.result.is_object() && r.result.contains("opened") &&
             r.result["opened"].is_array()) {
           for (const auto &o : r.result["opened"]) {
-            if (o.is_object() && o.contains("doc_id") && o["doc_id"].is_string()) {
-              ids.push_back(o["doc_id"].get<std::string>());
-              diskConflict = diskConflict || o.value("disk_conflict", false);
-              if (o.value("disk_conflict", false))
-                observedStamp = o.value("observed_stamp", nlohmann::json());
-            }
+            if (!o.is_object() || !o.contains("doc_id") || !o["doc_id"].is_string())
+              continue;
+            const auto id = o["doc_id"].get<std::string>();
+            if (id.empty())
+              continue;
+            core::mirrorRecoveredDocs(st, {id}, entry.humanDirty, 0, entry.path,
+                                      o.value("disk_conflict", false),
+                                      o.value("observed_stamp", nlohmann::json()),
+                                      o.value("drawings", nlohmann::json()));
+            ++opened;
           }
         }
-        if (ids.empty()) {
+        if (!opened) {
           run->failed.push_back(entry.name);
           st.addLog("[recovery] " + entry.name + " not reopened: " +
                     (r.ok ? r.result.value("message", std::string("no document"))
                           : r.err));
-        } else {
-          core::mirrorRecoveredDocs(st, ids, entry.humanDirty, 0, entry.path,
-                                    diskConflict, observedStamp);
-          run->opened += static_cast<int>(ids.size());
         }
+        run->opened += opened;
         recoverNextOrphan(st, run);
       },
       core::kLongEngineCallTimeoutMs);
@@ -3832,6 +3843,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   st.mfgMirror = std::make_shared<ui::MfgMirror>();
   st.win = win;
   st.shot = shot;
+  if (shot && std::getenv("CHUDWARE_COPILOT_VIEW") &&
+      std::strcmp(std::getenv("CHUDWARE_COPILOT_VIEW"), "help") == 0)
+    st.focusHelpTab = true;
   st.scale = scale;
   // "Open with" / file association (task 05): a document handed in on the
   // command line is queued on the same deferred open pump the menu / OS
@@ -4246,7 +4260,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                   : item.hit.kind == render::PickKind::Vertex ? "vertex"
                                                               : "?";
               bool routed = pm->routePick(selObj, (int)item.hit.kind,
-                                          item.hit.body_id, item.hit.topo_id);
+                                          item.hit.body_id, item.hit.topo_id, &st);
               st.addLog(std::string("[pm] click kind=") + kn +
                         " body=" + std::to_string(item.hit.body_id) +
                         " topo=" + std::to_string(item.hit.topo_id) +
@@ -4708,7 +4722,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       static std::mutex dedupeMtx;
       static std::map<std::string, std::chrono::steady_clock::time_point>
           lastToast;
-      const std::string key = method + "\x1f" + err;
+      // Without the Python services every background feature (PLM, skills,
+      // subscription, prompts) fails with the same cause: one toast, not one
+      // per method.
+      const bool noWorker = err.find("worker not started") != std::string::npos;
+      const std::string key = noWorker ? err : method + "\x1f" + err;
       const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> lk(dedupeMtx);
       auto it = lastToast.find(key);
@@ -4722,6 +4740,13 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                   ? std::next(old)
                   : lastToast.erase(old);
       lastToast[key] = now;
+    }
+    if (err.find("worker not started") != std::string::npos) {
+      st.toast(ui::ToastLevel::Error,
+               "Python services are not running, so " + method +
+                   " and other background features are unavailable. Use "
+                   "Chudware \xe2\x96\xb8 Repair runtime to reinstall them.");
+      return;
     }
     st.toast(ui::ToastLevel::Error, "Worker error (" + method + "): " + err);
   });
@@ -4990,8 +5015,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     ui::reveng::S().stage = ui::reveng::Stage::Source;
   }
   // CHUDWARE_SHOT=reveng_reference: the From-reference intake with a canned
-  // existing-model search (demo rows, shot-only) and the Summary column pinned
-  // open, so the search-first layout can be verified headlessly.
+  // existing-model search (demo rows, shot-only).
   if (shot && shotMode && std::strcmp(shotMode, "reveng_reference") == 0) {
     st.showRibbon = true;
     st.activeWorkspace = AppState::Workspace::ReverseEng;
@@ -5001,7 +5025,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     rs.stage = ui::reveng::Stage::Source;
     rs.sourceMode = ui::reveng::SourceMode::Reference;
     rs.laneChosenFor = "re_canned_ref";
-    rs.propsIntent = ui::reveng::ColumnIntent::Expanded;
     std::snprintf(rs.ref.queryBuf, sizeof(rs.ref.queryBuf), "%s", "MG996R servo");
     rs.ref.searched = true;
     rs.ref.sitesSearched = 22;
@@ -5077,6 +5100,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       ui::plmSelectTeamPage();
     else if (pg && std::strcmp(pg, "overview") == 0)
       ui::plmSelectOverviewPage();
+    else if (pg && std::strcmp(pg, "history") == 0)
+      ui::plmSelectHistoryPage();
     else if (pg && std::strcmp(pg, "files") == 0)
       ui::plmSelectFilesPage();
     else if (pg && std::strcmp(pg, "graph") == 0)
@@ -5130,7 +5155,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           asmPanels.presetMateTypeForShot(mt);
     }
   }
-  // ribbon shot: show Features tab by default; CHUDWARE_TAB=<0..12> selects which
+  // ribbon shot: show Features tab by default; CHUDWARE_TAB=<0..23> selects which
   // tab to capture (0=Features 1=Sketch 2=Evaluate 3=Simulation 4=Assembly
   // 5=Sheet Metal 6=Weldments 7=PCB 8=Surfaces .. 11=Appearance 12=Manufacture)
   // for headless per-tab verification.
@@ -5146,7 +5171,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           "Chudware: live view of the AI's part — it updates as it builds");
     if (const char *tabEnv = std::getenv("CHUDWARE_TAB")) {
       int t = std::atoi(tabEnv);
-      if (t >= 0 && t <= AppState::RT_Manufacture)
+      if (t >= 0 && t <= ui::kRibbonTabHydraulics)
         st.ribbonTab = t;
     }
     // Named alias for CHUDWARE_TAB so in-context icon verification reads
@@ -5183,6 +5208,22 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         std::fprintf(stderr, "CHUDWARE_RIBBON_TAB: unknown tab '%s'\n", tn);
       }
     }
+  }
+  // Contextual tabs only render in their owning workspace.
+  if (st.wantRibbon) {
+    const int tab = st.ribbonTab;
+    if (tab == AppState::RT_Manufacture)
+      st.activeWorkspace = AppState::Workspace::Manufacture;
+    else if (tab == AppState::RT_PCB || tab == AppState::RT_Schematic)
+      st.activeWorkspace = AppState::Workspace::Electronics;
+    else if (tab == AppState::RT_ViewLayout || tab == AppState::RT_Annotation)
+      st.activeWorkspace = AppState::Workspace::Drawing;
+    else if (tab > AppState::RT_Manufacture)
+      st.activeWorkspace = AppState::Workspace::Simulate;
+    else if (tab == AppState::RT_Simulation)
+      st.showSimulationTools = true;
+    else if (tab == AppState::RT_Assembly)
+      st.addDocTab(/*isAssembly=*/true);
   }
   // pmform shot: open a PropertyManager form headlessly for visual verification
   // of its field layout/sizing. CHUDWARE_PMCMD=<cmd_id> (e.g. "extrude",
@@ -5847,6 +5888,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       } else if (postInputFrames > 0)
         --postInputFrames;
       ui::anim::beginFrame();
+      ui::anim::setBrandMotion(st.settings.brandMotion);
     }
 #ifndef __EMSCRIPTEN__
     // A second launch stood down and handed us its turn (single-instance guard, main.cpp). The
@@ -7793,6 +7835,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         st.shot && shotMode &&
         (std::strcmp(shotMode, "siminteractive") == 0 ||
          std::strcmp(shotMode, "uxquality") == 0 ||
+         (st.wantFea && std::getenv("CHUDWARE_FEA_PROBE")) ||
+         (st.wantDrawing && std::getenv("CHUDWARE_SHOT_DRAWING_DIMENSION")) ||
          std::strcmp(shotMode, "agentlock") == 0 ||
          std::strcmp(shotMode, "scad_edit") == 0 ||
          std::strcmp(shotMode, "parts_catalog") == 0 ||
@@ -8473,6 +8517,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       activeCmd = "sketch_new";
     if (st.profilerRunning && (!activeCmd || !*activeCmd))
       activeCmd = "prof_toggle";
+    if (st.ribbonTab == AppState::RT_Appearance && st.displayStyle >= 0 &&
+        st.displayStyle < static_cast<int>(std::size(kDisplayCommands)))
+      activeCmd = kDisplayCommands[st.displayStyle];
     ui::setRibbonActiveCmd(activeCmd);
     // Sketch tab swaps Exit Sketch <-> New Sketch depending on whether a sketch
     // is being edited.
@@ -9549,6 +9596,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // ---------- modals ----------
     core::framestats::Scope modalsTiming("dialogs");
     ui::drawSettingsModal(st, busy);
+    ui::drawCopilotHelp(st);
 
     // Provider brand icons: drain the requests queued by every drawProviderLogo() call this
     // frame (composer model chip, Settings rows, …). This MUST live in the always-drawn frame

@@ -27,6 +27,33 @@ int main() {
     check(ui::ribbonCommandCapability("dwg_export_pdf") == CommandCapability::Export,
           "drawing export is export");
 
+    // Study types keep their own direct action, independent of the last flyout choice.
+    int commandCount = 0;
+    const ui::RibbonCmd* rows = ui::getRibbonCmds(commandCount);
+    const struct { const char* tab; const char* action; } studyActions[] = {
+        {"Static", "sim_new_static"}, {"Modal", "sim_new_modal"}, {"Flow", "sim_new_flow"},
+        {"Thermal", "sim_new_thermal_fea"}, {"Fatigue", "sim_new_fatigue"},
+        {"Motion", "sim_new_motion"}, {"Topology", "sim_new_topology"},
+        {"EM", "sim_em_eigen"}, {"Simulation", "sim_new_picker"},
+    };
+    for (const auto& expected : studyActions) {
+        int launchers = 0;
+        bool hasDropdown = false;
+        for (int i = 0; i < commandCount; ++i) {
+            const auto& row = rows[i];
+            if (std::string_view(row.tab) != expected.tab || !ui::ribbonRowActive(i)) continue;
+            if (std::string_view(row.cmd_id) == "sim_new_picker") {
+                ++launchers;
+                check(std::string_view(ui::ribbonPrimaryCommand(row)) == expected.action, expected.tab);
+            } else if (row.sub_of && std::string_view(row.sub_of) == "sim_new_picker") {
+                hasDropdown = true;
+                check(std::string_view(ui::ribbonPrimaryCommand(row)) == row.cmd_id,
+                      "dropdown choice keeps its own action");
+            }
+        }
+        check(launchers == 1 && hasDropdown, expected.tab);
+    }
+
     using ui::CommandContext;
     using ui::CommandDocKind;
     struct Case {
@@ -311,15 +338,26 @@ int main() {
     add("busy CAM refuses job replacement", "cam_new_job", cam, true, false);
     add("busy CAM refuses setup mutation", "cam_add_setup", cam, true, false);
 
+    CommandContext appearance = part;
+    add("ambiguous body cannot recolor", "appr_mat_brass", appearance, true, false);
+    add("ambiguous body cannot clear", "appr_clear", appearance, true, false);
+    appearance.appearanceBodyId = 5;
+    add("selected body takes brass", "appr_mat_brass", appearance, true, true);
+    add("selected body opens editor", "appr_color", appearance, true, true);
+
     CommandContext sheet = part;
     add("base flange still opens its picker", "sm_base_flange", sheet, true, true);
     add("flatten requires sheet metal", "sm_flat_pattern", sheet, true, false);
     sheet.sheetMetalHasBase = true;
     add("flatten requires a bend", "sm_flat_pattern", sheet, true, false);
     sheet.sheetMetalHasBends = true;
+    sheet.modelRebuilding = true;
+    add("flatten waits for a pending rebuild", "sm_flat_pattern", sheet, true, false);
+    sheet.modelRebuilding = false;
     add("bent sheet can flatten", "sm_flat_pattern", sheet, true, true);
     add("flat export needs a compiled flat", "sm_export_flat_dxf", sheet, true, false);
     sheet.sheetMetalHasValidFlat = true;
+    add("flatten does not stack flat patterns", "sm_flat_pattern", sheet, true, false);
     add("compiled flat can be exported", "sm_export_flat_dxf", sheet, true, true);
     drawing.sheetMetalHasBase = drawing.sheetMetalHasBends = drawing.sheetMetalHasValidFlat = true;
     add("background sheet metal cannot flatten", "sm_flat_pattern", drawing, true, false);

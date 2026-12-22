@@ -134,6 +134,12 @@ short structural summary drawn from that public spec.
   build123d as the parity oracle). The `.step+` native container contract
   (`contracts/stepplus.md`) embeds an AP214 `geometry.step` snapshot alongside the
   full parametric document.
+- On a new multibody STEP import, `describe_part()` lists each product name
+  beside its body reference when the reader can match it to that exact solid
+  and placement. Unnamed or ambiguous bodies retain labels such as `Body3`.
+  If a product occurs more than once, select an individual occurrence by its
+  source ordinal in `keep_bodies`. Reopening a saved import keeps the names
+  recorded when it was imported.
 
 ## 7. IGES — Initial Graphics Exchange Specification
 
@@ -232,9 +238,21 @@ transaction. See `contracts/doc_ops.md` §36 and `cad_guide('scad')`.
 | `.x_t`, `.x_b` | native Parasolid read; then SolidWorks COM | `exact_native_brep` / `solidworks_com_step` |
 | `.sldasm` | SolidWorks COM: component feature trees (exact solids where a part cannot be rebuilt); then COM → STEP; then the saved display tessellation | assembly doc / `solidworks_com_step` / `saved_display_tessellation` |
 
+For an assembly with a version 2 saved-display directory, the portable readers
+select the most recent configuration, or the first if none is marked. They match
+each unsuppressed component path to its saved mesh identifier, stream and block
+number. Repeated instances share a source mesh. Conflicting or incomplete
+bindings stop the import. Files without a directory retain the older
+declaration-order mapping.
+
+`saved_display_tessellation` reflects the assembly when it was saved. It can
+differ from the current part file or a different part configuration. Use the
+original solids or an exact STEP export for dimensional and simulation checks.
+
 The native reader is the vendored [sldprt](https://github.com/blussyya/solidworks-converters)
-converter (`extern/sldprt/`, Apache-2.0, pinned in `SLDPRT_ARTIFACT.lock`; upstream files are
-unmodified except the marked Parasolid node layouts in `src/parasolid/xt.js`), run out of process by `extern/sldprt/chudware_driver.js`. The JavaScript runtime is
+converter (`extern/sldprt/`, Apache-2.0, pinned in `SLDPRT_ARTIFACT.lock`), run out of process
+by `extern/sldprt/chudware_driver.js`. Local changes cover Parasolid node layouts in
+`src/parasolid/xt.js` and B-spline evaluation in `src/geom/eval.js`. The JavaScript runtime is
 found in this order: `CHUDWARE_JS_RUNTIME` (a node or bun executable), `CHUDWARE_OMP_BIN` or the
 user's official `omp` install (`PI_INSTALL_DIR`, `%LOCALAPPDATA%\omp` or `~/.local/bin`; run with
 `BUN_BE_BUN=1`), then `node`, `bun`, `omp` on `PATH`. The

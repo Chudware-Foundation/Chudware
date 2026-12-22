@@ -47,7 +47,7 @@ def _stub_report(monkeypatch, build):
 
 def test_worker_methods_table():
     m = worker_rpc.WORKER_METHODS
-    assert set(m) == {"render_document", "list_artifacts"}
+    assert set(m) == {"render_document", "list_artifacts", "deliverables_simulation_report"}
     assert all(callable(fn) for fn in m.values())
 
 

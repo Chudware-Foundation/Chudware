@@ -339,43 +339,6 @@ def test_sketch_failure_reports_only_actual_rollback(monkeypatch, rejected_tree,
     assert calls == ([] if rejected_tree else [("part", {"checkpoint": "c", "revision": 4}, 5)])
 
 
-@pytest.mark.parametrize("rejected", [False, True])
-def test_calibration_cleanup_deletes_only_its_probe(monkeypatch, rejected):
-    from services.mcp import recon_tools
-
-    features = ["base"]
-    calls = []
-
-    def call(method, params):
-        calls.append((method, params))
-        if method == "doc_face_wires":
-            return {"entities": [{"p1": [0, 0], "p2": [20, 20]}]}
-        assert method == "doc_apply_ops"
-        op = params["ops"][0]
-        if op["op"] == "add_feature":
-            # Another writer commits while calibration is using its temporary probe.
-            features.append("other-writer")
-            result = {"id_map": {"$0": "probe"}, "rebuild": {
-                "feature_status": [{"id": "probe", "ok": not rejected}],
-            }}
-            if rejected:
-                result["rejected_tree"] = {"features": [{"id": "probe"}]}
-            else:
-                features.append("probe")
-            return result
-        assert op == {"op": "delete_feature", "id": "probe"}
-        features.remove("probe")
-        return {"revision": 3}
-
-    monkeypatch.setattr(recon_tools.cb, "call", call)
-    monkeypatch.setattr(recon_tools, "_query_faces", lambda doc: [])
-    assert recon_tools._calibrate_face_frame("part", {"of": "face"}, [0, 0, 0]) is None
-    assert features == ["base", "other-writer"]
-    deletes = [params["ops"] for method, params in calls
-               if method == "doc_apply_ops" and params["ops"][0]["op"] == "delete_feature"]
-    assert deletes == ([] if rejected else [[{"op": "delete_feature", "id": "probe"}]])
-
-
 def test_cancelling_a_session_keeps_the_edits_another_writer_made(writers):
     """Issue 55: cancel restores a whole-document snapshot, so it must refuse once a peer wrote."""
     a, b, doc = writers

@@ -211,12 +211,14 @@ class TestHonestlyEmpty:
 # ----------------------------------------------------- the known-good describe_part narrative
 
 
-class TestNarrativeUnchanged:
-    def test_spout_line_is_byte_for_byte_what_it_was(self, spout_doc):
+class TestFeatureNarrative:
+    def test_spout_line_keeps_the_measured_face_offsets(self, spout_doc):
         d = gt._digest(spout_doc)
-        assert gt._feature_group_line(_group(d, "f3")) == \
+        spout = _group(d, "f3")
+        assert spout["placement"]["offsets"]["z"]["from_min_mm"] == pytest.approx(52.19, abs=0.01)
+        assert gt._feature_group_line(spout) == \
             "f3 DrainSpout [cylinder] (4 face(s)): on the right face of f1 Body, " \
-            "centered 165 mm from -Y edge / 52 mm from -Z edge"
+            "mean face centroid 165 mm from -Y edge / 52.19 mm from -Z edge"
         # The kernel now credits the spout its own 4 faces; nothing is left to move.
         assert d["reattributed_faces"] == 0
 

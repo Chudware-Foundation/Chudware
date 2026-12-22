@@ -30,11 +30,11 @@
 // assemblies, configurations, copy/paste, derived features, full document
 // validation, and the owner_map topology are DEFERRED (owner_map returns {}).
 #pragma once
+#include "doc/op_error.h"
 #include "harness/geometry.h"
 
 #include <array>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <vector>
 #include <functional>
@@ -47,19 +47,6 @@
 class TopoDS_Shape;
 
 namespace chudware::doc {
-
-// A contract violation (mirrors engine.doc.ops.OpError) -> the host's structured
-// error envelope {code, message, detail}. Thrown across doc_* and converted at the
-// libchudware boundary into a nonzero return carrying that envelope.
-struct OpError : std::runtime_error {
-    std::string code;
-    nlohmann::json detail;
-    OpError(std::string c, const std::string& msg, nlohmann::json d = nlohmann::json::object())
-        : std::runtime_error(msg), code(std::move(c)), detail(std::move(d)) {}
-    nlohmann::json envelope() const {
-        return nlohmann::json{{"code", code}, {"message", what()}, {"detail", detail}};
-    }
-};
 
 // CRASH RECOVERY (P0 deadlock fix). Every doc_* RPC takes the target document's
 // per-doc mutex via DocLock, which releases correctly when a C++
@@ -353,19 +340,22 @@ chudware::harness::Scene doc_harness_scene(const std::string& doc_id);
 // text-only review). Never throws.
 // annotate=false renders a CLEAN product shot (no face callouts / orientation triad / orientation
 // tint) so the true material colour shows — used for parts-library thumbnails. Default true keeps
-// the legacy annotated iso for the agent vision review.
+// the legacy annotated iso. All three solid render entries accept direction_labels=false
+// to omit side words and their leader lines while keeping the orientation triad and tint.
 // `background`, when it is a 3-element [r,g,b] array in 0-255, is the colour the frame is
 // cleared to; omitted / null / malformed keeps the engine's flat 245 light grey, so an
 // existing caller's pixels are unchanged. Shading, tinting and overlays are untouched — this
 // replaces colour-keying the constant grey out of a finished frame.
 nlohmann::json doc_render_png(const std::string& doc_id, const std::string& out_path,
                               bool annotate = true,
-                              const nlohmann::json& background = nlohmann::json());
+                              const nlohmann::json& background = nlohmann::json(),
+                              bool direction_labels = true);
 
 // doc_render_view: render ONE on-request view to a labelled PNG (task 03). `view` is a view spec:
 // a named view ("front"|"back"|"top"|"bottom"|"left"|"right"|"iso"), an {"azimuth","elevation"}
 // angle in degrees, or an explicit {"dir":[x,y,z]} camera direction (scene -> camera). The image is
-// labelled with the resolved view name + bbox dims. Back-compatible (doc_render_png is unchanged).
+// labelled with the resolved view name + bbox dims. In an object view, show_dimensions=false
+// omits the mesh extents from the header for callers that supply their own measurement.
 //
 // The object form additionally accepts CLOSE-UP framing, so a feature review is a real render
 // rather than a magnified 30-px patch of a whole-part shot:
@@ -388,7 +378,8 @@ nlohmann::json doc_render_png(const std::string& doc_id, const std::string& out_
 // the removed half; echoed as `section`. Absent/null leaves the pixels byte-identical.
 nlohmann::json doc_render_view(const std::string& doc_id, const std::string& out_path,
                                const nlohmann::json& view, bool annotate = true,
-                               const nlohmann::json& background = nlohmann::json());
+                               const nlohmann::json& background = nlohmann::json(),
+                               bool direction_labels = true);
 
 // doc_view_metrics: measure what each of N exact perspective cameras (camera_pose.v1, the dict
 // doc_render_view accepts at view.camera) actually sees of the doc's display mesh — per-face
@@ -407,7 +398,8 @@ nlohmann::json doc_view_metrics(const nlohmann::json& params);
 // `background`: optional [r,g,b] 0-255, applied to every tile (gutters stay dark grey).
 nlohmann::json doc_render_contact_sheet(const std::string& doc_id, const std::string& out_path,
                                         const nlohmann::json& views,
-                                        const nlohmann::json& background = nlohmann::json());
+                                        const nlohmann::json& background = nlohmann::json(),
+                                        bool annotate = true, bool direction_labels = true);
 
 // drawing_render_png: rasterize a 2D DRAWING document (its projected views) to a PNG at
 // `out_path` so the AI can SEE and self-review a drawing the same way it does a 3D part
@@ -491,9 +483,9 @@ nlohmann::json doc_fit_cylinder_axis(const std::string& doc_id, int body_id,
                                      const std::array<double, 3>& near_pt,
                                      double search_radius_mm);
 
-// doc_bbox: precise world AABB of the whole document. Returns {min[3], max[3], size[3],
-// center[3]} in mm. Throws OpError on no bodies / an empty box.
-nlohmann::json doc_bbox(const std::string& doc_id);
+// Precise world AABB in mm. Zero selects the document. Positive body IDs follow
+// doc_query's surviving body order and are echoed alongside min, max, size and center.
+nlohmann::json doc_bbox(const std::string& doc_id, int body_id = 0);
 
 // Evaluate — geometry-validity report of the active body (port of evaluate.py::check via
 // worker.py::_eval_check). Runs BRepCheck_Analyzer + free-edge / tiny-edge / sliver-face
@@ -571,7 +563,10 @@ nlohmann::json doc_eval_symmetry(const std::string& doc_id, int body_id,
 // exact match; absent/empty = all; malformed/unknown names are refused). `scope` records
 // all/member scope and selected/total counts; `complete` applies ONLY to that scope.
 // Each interferences[] item also carries
-// `overlap_volume_mm3` (same as volume), `overlap_bbox` [[min],[max]] world mm, and
+// `overlap_volume_mm3` (same as volume), `overlap_bbox` [[min],[max]] world mm,
+// `overlap_centroid` [x,y,z] world mm (both also when include_overlap_mesh is false),
+// `a_features` / `b_features` (the owner feature ids on each side whose faces bound the
+// overlap; omitted for a member without owners, e.g. an imported body), and
 // `overlap_mesh` {positions:[x,y,z,...], indices:[i0,i1,i2,...]} (empty arrays on mesh fail).
 // Imported compound members are exploded to SOLID(s) before the Common op.
 nlohmann::json doc_eval_interference(const std::string& doc_id,
@@ -775,11 +770,17 @@ nlohmann::json doc_formats();
 // `project_dir` (absolute, optional) is the project folder the caller has open: an
 // assembly saved inside it also stores each component's path relative to it
 // (contracts/doc_ops.md §45). Without it, doc_new's project_dir or the nearest PLM project.
+// `cache` chooses the rebuild caches a part's file carries, and stays the document's choice
+// for later saves and write-backs until another is given: "full" (the default: build
+// checkpoints and display mesh), "result" (no build checkpoints, cache.ckpt; reopen rebuilds
+// on the first edit) or "none" (no checkpoints and no display mesh; reopen rebuilds). For a
+// version-controlled part, whose checkpoints can run to 100 MB on a long tree.
 nlohmann::json doc_save(const std::string& doc_id, const std::string& path,
                         bool preserve_path = false, bool force = false,
                         bool overwrite_changed = false,
                         const nlohmann::json& expected_disk_stamp = nullptr,
-                        const std::string& project_dir = {});
+                        const std::string& project_dir = {},
+                        const std::string& cache = {});
 
 // Open a native document, or atomically reuse the existing bound session when reuse_open
 // is true. A fresh open returns the ops-response + "doc_id" +

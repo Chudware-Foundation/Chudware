@@ -32,9 +32,9 @@
 #include <unistd.h>  // environ (glibc declares it at global scope)
 #endif
 
-#include "api/chudware_version.h"  // CHUDWARE_VERSION_LINE (generated, <build>/generated)
 #include "bootstrap.h"
 #include "core/app_state.h"  // appstateInitPersist (WASM IDBFS)
+#include "core/product_version.h"
 #include "core/startup_trace.h"
 #include "core/mcp_clients.h"  // updateMovedServer
 #ifndef __EMSCRIPTEN__
@@ -638,7 +638,7 @@ int main(int argc, char** argv) {
     // anything new on its own flag, never on this one.
     for (int i = 1; i < argc; ++i) {
         if (argv[i] && std::strcmp(argv[i], "--version") == 0) {
-            std::printf("chudware %s\n", CHUDWARE_VERSION_LINE);
+            std::printf("chudware %s\n", chudware::product::versionLine);
             // Same hard-exit tail every other native exit uses (hard_exit()
             // below), and for the same class of reason: a namespace-scope static in
             // ui/copilot/composer.cpp (g_agentCtl) spawns a DETACHED worker parked
@@ -804,9 +804,9 @@ int main(int argc, char** argv) {
     // with no way out, and the same check would then download a release AppImage and stage it
     // over the developer tree. Release artifacts are stamped by the pipeline with dirty=0, so
     // the gate still retires them exactly as before.
-    constexpr bool kReleaseIdentity = CHUDWARE_BUILD_DIRTY == 0;
+    const bool kReleaseIdentity = !chudware::product::dirty;
     if (!updateShot && kReleaseIdentity && useDesktopUpdater) {
-        desktopUpdater.configure(CHUDWARE_VERSION, appdataAppDir(),
+        desktopUpdater.configure(chudware::product::version, appdataAppDir(),
                                  chudware::platform::executablePath());
         // Applying an update runs the update helper: only from a verified install.
         if (desktopUpdater.hasStagedUpdate()) core::payload_gate::require();

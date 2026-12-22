@@ -675,7 +675,10 @@ def test_autoroute_keeps_signal_tracks_out_of_a_plane_layer() -> None:
     assert "In1.Cu" not in layers and layers, layers
     # naming the layers routes on exactly those, plane or not
     r, layers = route(layers=["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"])
-    assert r["plane_layers"] == {} and "In1.Cu" in layers, (r["plane_layers"], layers)
+    assert r["plane_layers"] == {} and r["open_pours"] == {"In1.Cu": ["GND"]}, r
+    # an opened pour layer is used where the other layers are full (#439)
+    r, layers = route(layers=["F.Cu", "In1.Cu"])
+    assert "In1.Cu" in layers and not r["failed_nets"], (r, layers)
     r, layers = route(layers=["F.Cu", "B.Cu"])
     assert set(layers) <= {"F.Cu", "B.Cu"}, layers
     r, _ = route(skip_nets=["H0"])
@@ -720,6 +723,28 @@ def test_autoroute_dry_run_leaves_the_board_and_its_file_alone(tmp_path) -> None
     assert len(ecad_session.iter_sessions()) == open_before  # the trial copy was closed
     r = _call(tools, "ecad_autoroute", doc_id=s.doc_id)
     assert r["ok"] and ecad_session.get_session(s.doc_id).doc["tracks"]
+
+
+def test_autoroute_dry_run_writes_nothing_into_the_project(tmp_path) -> None:
+    """A dry run's trial copy was an unbound session, so routing it bound it to a fresh
+    ``<project>/<board>-N/<board>-N.kicad_pcb``: every dry run left a stray folder holding a
+    routed copy of the board in the user's project. The copy belongs in the cache."""
+    from services import paths
+
+    tools = _tools()
+    board = tmp_path / "electronics" / "dry" / "dry.kicad_pcb"
+    board.parent.mkdir(parents=True)
+    s = ecad_session.open_session(_crossing_four_layer_board(), path=str(board))
+    before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+    for _ in range(2):
+        r = _call(tools, "ecad_autoroute", doc_id=s.doc_id, dry_run=True)
+        assert r["ok"] and r["dry_run"] and r["routed_nets"], r
+    assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == before
+    scratch = Path(paths.CACHE) / "ecad-scratch"
+    assert not scratch.exists() or not any(scratch.iterdir())  # the trial was cleaned up
+    # A real run still saves the board where it is.
+    r = _call(tools, "ecad_autoroute", doc_id=s.doc_id)
+    assert r["ok"] and "(segment" in board.read_text(encoding="utf-8")
 
 
 def test_jlcpcb_bom_and_cpl_columns(tmp_path) -> None:

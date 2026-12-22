@@ -12,7 +12,7 @@
 #include <sstream>
 
 #include "doc/formats.h"
-#include "doc/session.h"  // OpError
+#include "doc/op_error.h"
 #include "util/platform_paths.h"
 #include "util/subprocess.h"
 

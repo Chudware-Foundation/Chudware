@@ -99,6 +99,7 @@ def test_python_imports_and_changed_tests(tmp_path):
     put(tmp_path, 'services/mcp/test_dotted.py', 'from services.mcp.recon_tools import thing\ndef test_thing(): pass\n')
     put(tmp_path, 'services/mcp/test_alias.py', 'from services.mcp import (other,\n recon_tools as recon)\ndef test_alias(): pass\n')
     put(tmp_path, 'services/mcp/test_relative.py', 'from . import recon_tools\nclass TestRelative:\n def test_it(self): pass\n')
+    put(tmp_path, 'services/mcp/test_import.py', 'from .recon_tools import thing\ndef test_thing(): pass\n')
     put(tmp_path, 'services/mcp/test_unrelated.py', 'from services.mcp import other\ndef test_other(): pass\n')
     put(tmp_path, 'services/mcp/test_roundtrip.py', 'from services.mcp import recon_tools\nasync def main(): pass\n')
     put(tmp_path, 'services/mcp/test_mcp_freshness.py', 'def test_fresh(): pass\n')
@@ -109,7 +110,7 @@ def test_python_imports_and_changed_tests(tmp_path):
                                    'services/mcp/test_unrelated.py'])
     assert set(result.python_tests) == {
         'services/mcp/test_dotted.py', 'services/mcp/test_alias.py',
-        'services/mcp/test_relative.py', 'services/mcp/test_mcp_freshness.py',
+        'services/mcp/test_relative.py', 'services/mcp/test_import.py', 'services/mcp/test_mcp_freshness.py',
         'services/mcp/test_unrelated.py', 'scripts/test_test_lite.py',
     }
     assert result.check
@@ -168,6 +169,39 @@ def test_native_target_and_ctest_selection(tmp_path):
     assert lite.select(tmp_path, ['core/tests/test_parts.cpp']).native[0].tests == ['parts', 'parts_extra']
 
 
+@pytest.mark.usefixtures('linux_layout')
+def test_private_header_selects_tests_for_the_units_that_share_it(tmp_path):
+    header = 'core/doc/session_internal.h'
+    put(tmp_path, header)
+    put(tmp_path, 'core/doc/session.cpp', '#include "doc/session_internal.h"\n')
+    put(tmp_path, 'core/doc/session_io.cpp',
+        '#include "session_internal.h"\n#include "doc/formats.h"\n')
+    targets = {}
+    tests = {}
+    for name in ('session', 'formats', 'other'):
+        put(tmp_path, f'core/doc/{name}.h')
+        source = f'core/tests/test_{name}.cpp'
+        put(tmp_path, source, f'#include "doc/{name}.h"\n')
+        targets[f'test_{name}'] = [source]
+        tests[name] = f'test_{name}'
+    put(tmp_path, 'core/doc/other.cpp', '#include "doc/other.h"\n')
+    native_tree(tmp_path, 'core', targets, tests)
+    result = lite.select(tmp_path, [header])
+    assert not result.unmatched
+    assert result.native[0].tests == ['formats', 'session']
+
+
+def test_public_header_reexport_selects_consumers(tmp_path):
+    put(tmp_path, 'core/doc/op_error.h')
+    put(tmp_path, 'core/doc/session.h', '#include "doc/op_error.h"\n')
+    put(tmp_path, 'core/tests/test_session.cpp', '#include "doc/session.h"\n')
+    put(tmp_path, 'core/tests/test_other.cpp', '#include "doc/other.h"\n')
+    native_tree(tmp_path, 'core', {'test_session': ['core/tests/test_session.cpp'],
+                                   'test_other': ['core/tests/test_other.cpp']},
+                {'session': 'test_session', 'other': 'test_other'})
+    assert lite.select(tmp_path, ['core/doc/op_error.h']).native[0].tests == ['session']
+
+
 def test_windows_suite_builds_preset_runtime_and_runs_selected_labels(tmp_path, monkeypatch):
     build = 'build/windows-occt'
     monkeypatch.setattr(lite, 'WINDOWS', True)
@@ -192,6 +226,39 @@ def test_windows_suite_builds_preset_runtime_and_runs_selected_labels(tmp_path, 
     assert [path for cmd in calls[2:] for path in cmd if path.endswith('.py')] == [
         'scripts/test_infra.py', 'scripts/test_sketch.py', 'services/alpha/test_one.py',
         'services/alpha/test_two.py', 'services/beta/test_three.py']
+
+
+def test_python_only_skips_native_suites_but_preserves_runtime_and_pytest(tmp_path, monkeypatch):
+    build = 'build/windows-occt'
+    monkeypatch.setattr(lite, 'WINDOWS', True)
+    monkeypatch.setattr(lite, 'CORE_TREES', (build,))
+    monkeypatch.setattr(lite, 'HOST_TREE', 'host/build-windows')
+    monkeypatch.setattr(lite, 'ROOT', tmp_path)
+    suite_root(tmp_path, (build, lite.HOST_TREE))
+    calls = []
+
+    def run(command, root, env, timeout, allow_no_tests):
+        calls.append(command)
+        assert env['CHUDWARE_LIBCHUDWARE'] == str(tmp_path / build / 'bin/libchudware.dll')
+        assert env['CHUDWARE_HOSTD_BIN'] == str(tmp_path / build / 'bin/chudware-hostd.exe')
+        return 'PASS', 0.1, ''
+
+    monkeypatch.setattr(lite, 'run_command', run)
+    assert lite.main(['--suite', 'sketch,infra', '--python-only']) == 0
+    assert calls[0] == ['ninja', '-C', build, '-k', '0', *lite.RUNTIME_TARGETS]
+    assert all('pytest' in command for command in calls[1:])
+    selection = lite.select_suites(tmp_path, lite.test_suites.load(tmp_path), ('sketch', 'infra'))
+    assert calls[1:] == [cmd for _, cmd, unit in lite.commands(selection) if unit]
+    assert not (tmp_path / lite.STAMP).exists()
+
+
+def test_python_only_requires_suites_with_python_tests(tmp_path, monkeypatch):
+    monkeypatch.setattr(lite, 'ROOT', tmp_path)
+    suite_manifest(tmp_path)
+    for args in ([], ['--suite', 'sketch'], ['--list-suites']):
+        with pytest.raises(SystemExit) as exc:
+            lite.main(['--python-only', *args])
+        assert exc.value.code == 2
 
 
 def test_windows_tree_maps_backslash_objects_and_exe_registrations(tmp_path):
@@ -663,7 +730,7 @@ def test_parallel_jobs_fall_back_to_the_cpu_count(monkeypatch, level):
     assert lite.parallel_jobs() == 7
 
 
-def test_suite_units_run_in_parallel_but_change_runs_stay_per_file(tmp_path, monkeypatch):
+def test_suites_and_changes_share_parallel_units(tmp_path, monkeypatch):
     suite_root(tmp_path, (lite.CORE_TREES[-1],))
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', '4')
     monkeypatch.setattr(lite, 'has_xdist', lambda: True)
@@ -677,6 +744,58 @@ def test_suite_units_run_in_parallel_but_change_runs_stay_per_file(tmp_path, mon
     changes = lite.Selection([], ['services/alpha/test_one.py'], [], [lite.CORE_TREES[-1]], False, [])
     assert [command for label, command, _ in lite.commands(changes) if label.startswith('pytest')] == [
         [*prefix, '-x', 'services/alpha/test_one.py']]
+    changes.python_tests += ['services/beta/test_three.py', 'services/alpha/test_two.py', 'local/test_new.py']
+    assert [command for label, command, _ in lite.commands(changes) if label.startswith('pytest')] == [
+        [*prefix, '-n', '2', '--dist', 'loadfile', '-x', 'services/alpha/test_one.py', 'services/alpha/test_two.py'],
+        [*prefix, '-x', 'services/beta/test_three.py'],
+        [*prefix, '-x', 'local/test_new.py']]
+
+
+@pytest.mark.parametrize('level, xdist', [('1', True), ('4', False)])
+def test_serial_changes_keep_individual_files(monkeypatch, level, xdist):
+    monkeypatch.setenv('CTEST_PARALLEL_LEVEL', level)
+    monkeypatch.setattr(lite, 'has_xdist', lambda: xdist)
+    files = ['scripts/test_a.py', 'scripts/test_b.py']
+    changes = lite.Selection([], files, [], [], False, [])
+    assert [(command[-2:], key) for _, command, key in lite.commands(changes)] == [
+        (['-x', path], path) for path in files]
+
+
+@pytest.mark.parametrize('threads', [None, '2'])
+def test_budgeted_batch_preserves_per_file_history(tmp_path, monkeypatch, threads):
+    suite_manifest(tmp_path)
+    configured_tree(tmp_path)
+    files = ['scripts/test_a.py', 'scripts/test_b.py']
+    for name in files:
+        put(tmp_path, name, 'def test_a(): pass\n')
+    times = {files[0]: 1.2}
+    lite.save_json(tmp_path / lite.TIMINGS, times)
+    for key in ('CHUDWARE_SIM_THREADS', 'OMP_NUM_THREADS'):
+        if threads:
+            monkeypatch.setenv(key, threads)
+        else:
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('CTEST_PARALLEL_LEVEL', '4')
+    monkeypatch.setattr(lite, 'has_xdist', lambda: True)
+    monkeypatch.setattr(lite, 'ROOT', tmp_path)
+    monkeypatch.setattr(lite, 'default_files', lambda root, now: set())
+    monkeypatch.setattr(lite, 'running_runtime_users', lambda root, build: [])
+    calls = []
+
+    def run(command, root, env, timeout, pytest):
+        if pytest:
+            calls.append(command)
+            assert 0 < timeout <= 10
+            assert env['OMP_NUM_THREADS'] == env['CHUDWARE_SIM_THREADS'] == (threads or '1')
+        else:
+            assert env['OMP_NUM_THREADS'] == (threads or '4')
+            assert env.get('CHUDWARE_SIM_THREADS') == threads
+        return 'PASS', 7.0, ''
+
+    monkeypatch.setattr(lite, 'run_command', run)
+    assert lite.main(['--budget', '10', '--files', *files]) == 0
+    assert len(calls) == 1 and '-x' in calls[0]
+    assert json.loads((tmp_path / lite.TIMINGS).read_text()) == times
 
 
 
@@ -737,3 +856,67 @@ def test_actual_process_budget_stops_own_command(tmp_path, monkeypatch):
         assert select.select([pidfd], [], [], 2)[0]
     finally:
         os.close(pidfd)
+
+
+@pytest.mark.parametrize(('level', 'expected'), [(None, '3'), ('2', '2')])
+def test_native_parallelism_and_cache_survive_sandboxing(tmp_path, monkeypatch, level, expected):
+    suite_root(tmp_path, ('core/build-linux',))
+    monkeypatch.setattr(lite, 'ROOT', tmp_path)
+    monkeypatch.setattr(lite, 'running_runtime_users', lambda *args: [])
+    monkeypatch.setattr(lite, 'parallel_jobs', lambda: 12)
+    monkeypatch.delenv('CCACHE_DIR', raising=False)
+    monkeypatch.setattr(subprocess, 'check_output', lambda *args, **kw: '/shared/compiler cache\n')
+    if level:
+        monkeypatch.setenv('CTEST_PARALLEL_LEVEL', level)
+    else:
+        monkeypatch.delenv('CTEST_PARALLEL_LEVEL')
+    calls = {}
+
+    def run(command, root, env, timeout, allow_no_tests):
+        calls[command[0]] = env
+        return 'PASS', 0.1, ''
+
+    monkeypatch.setattr(lite, 'run_command', run)
+    assert lite.main(['--suite', 'agent']) == 0
+    assert calls['ctest']['CTEST_PARALLEL_LEVEL'] == expected
+    assert calls['ninja']['CCACHE_DIR'] == '/shared/compiler cache'
+    assert 'CCACHE_DIR' not in calls['ctest']
+    assert calls['ninja']['HOME'] == calls['ctest']['HOME'] != os.environ.get('HOME')
+
+
+def test_ninja_environment_respects_explicit_and_missing_ccache(monkeypatch):
+    def no_cache(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(subprocess, 'check_output', no_cache)
+    assert lite.ninja_environment({}) == {}
+    assert lite.ninja_environment({'CCACHE_DIR': '/ccache'}) == {'CCACHE_DIR': '/ccache'}
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='testbox runs Bash on Linux')
+@pytest.mark.parametrize(('jobs', 'failure'), [(1, ''), (4, ''), (4, 'core'), (4, 'host')])
+def test_testbox_configures_both_trees_before_running(tmp_path, jobs, failure):
+    from scripts import testbox
+
+    put(tmp_path, '.venv-mcp')
+    script = '''cmake() {
+        echo "$2" >> configured
+        if [ "$2" = "$FAIL" ]; then return 42; fi
+    }
+    ''' + testbox.BOOTSTRAP
+    # Import a fresh copy inside the slot. A leftover OCCT tree must be ignored.
+    check = '''from pathlib import Path
+from scripts import test_lite
+assert test_lite.core_test_tree(Path.cwd()) == "core/build-linux"
+Path("ran").touch()'''
+    configured_tree(tmp_path, 'core/build-occt-linux')
+    configured_tree(tmp_path, 'core/build-linux')
+    env = dict(os.environ, HOME=str(tmp_path / 'home'), XDG_RUNTIME_DIR=str(tmp_path / 'runtime'),
+               GATE_TMPDIR=str(tmp_path / 'tmp'), CMAKE_BUILD_PARALLEL_LEVEL=str(jobs),
+               FAIL=failure, PYTHONPATH=str(lite.ROOT))
+    env.pop('CHUDWARE_TESTBOX', None)
+    run = subprocess.run(['bash', '-c', script, 'testbox', 'changes', sys.executable, '-c', check],
+                         cwd=tmp_path, env=env)
+    assert run.returncode == (42 if failure else 0)
+    assert sorted((tmp_path / 'configured').read_text().splitlines()) == ['core', 'host']
+    assert (tmp_path / 'ran').exists() == (not failure)

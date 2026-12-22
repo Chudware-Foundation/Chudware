@@ -21,6 +21,10 @@ Lane B ends in geometry, so once a session produces a solid the Lane A tools app
 
 ## Lane A — file or doc_id
 
+Check availability with `list_tool_categories(query="reverse_engineer compare_parts")`.
+These tools require the Recon family. If unavailable, use `import_part` and inspect
+`feature_recovery` where supported. Report the limits of any unverified rebuild.
+
 1. **Rebuild** — `reverse_engineer(source)` → new parametric part + `match_pct` + residual map.
    Rebuild into features; never freehand over the mesh. `import_part` first only when you want
    the source open as a separate reference.

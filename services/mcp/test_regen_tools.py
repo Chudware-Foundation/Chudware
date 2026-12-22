@@ -324,7 +324,8 @@ def _failed_candidate():
                          "error": "fillet: unresolved edge selection"}]}}
 
 
-def test_failed_add_features_carries_structural_findings_and_calls_no_model(monkeypatch):
+@pytest.mark.parametrize("isolation_failed", [False, True])
+def test_failed_add_features_carries_structural_findings_and_calls_no_model(monkeypatch, isolation_failed):
     from services.mcp import cad_doc_tools as CT
     from services.mcp import core_bridge as cb
     from services.mcp import preflight_tools
@@ -343,6 +344,9 @@ def test_failed_add_features_carries_structural_findings_and_calls_no_model(monk
     tools = Tools()
     CT.register_cad_doc_tools(tools)
     candidate = _failed_candidate()
+    if isolation_failed:
+        candidate["rebuild"]["feature_status"][0]["error"] = (
+            "fillet: fillet isolation or result transport failed")
     rollback = {"revision": 6, "tree": copy.deepcopy(candidate["tree"])}
     rollback["tree"]["features"].pop()
     original = copy.deepcopy(rollback)
@@ -387,7 +391,12 @@ def test_failed_add_features_carries_structural_findings_and_calls_no_model(monk
     assert failure["feature"] == "f61"
     assert failure["detail"] == candidate["rebuild"]["feature_status"][0]["error"]
     assert failure["options"]["name"] == "Ramp apron end cove"
-    assert "regen_diagnose" in findings["hint"]
+    if isolation_failed:
+        assert "chudware-shape-build-worker" in result["hint"]
+        assert findings["hint"] == result["hint"]
+        assert "regen_diagnose" not in findings["hint"]
+    else:
+        assert "regen_diagnose" in findings["hint"]
 
 
 def test_native_failure_survives_unavailable_model_and_verifier(monkeypatch):

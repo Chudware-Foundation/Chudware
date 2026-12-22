@@ -157,6 +157,68 @@ def _box(length, width, height) -> str:
                                          "height": cb.dim(height)})])
 
 
+def test_copies_print_four_blocks_and_keep_single_part_metadata(tmp_path):
+    """PrusaSlicer 2.9.8 --duplicate left three of four blocks out of the G-code only."""
+    from services.manufacturing.slicer.gcode_check import parse_gcode
+
+    doc = _box(67, 56, 1)
+    result = _call("slice_part", doc_id=doc, copies=4, printer="Original Prusa MINI & MINI+",
+                   orientation="as_is", overrides={"arc_fitting": "disabled"},
+                   output_dir=str(tmp_path), name="four")
+    assert result["ok"] and result["print_ready"], result
+    manifest = json.loads(Path(result["manifest_path"]).read_text())
+    assert manifest["source"]["doc_id"] == doc and manifest["copies"] == 4
+    assert manifest["part"] == result["part"] != "four"
+    assert manifest["orientation"]["build_dir"] == result["orientation"]["build_dir"]
+    assert isinstance(result["estimate"], dict) and result["estimate"] == manifest["estimate"]
+    assert result["slicer_mesh_repairs"]["volumes"] == 4
+    objects = result["plate"]["objects"]
+    assert [obj["copy"] for obj in objects] == [1, 2, 3, 4]
+    assert objects == manifest["plate"]["objects"]
+    # Independently measure the first layer's perimeter length inside each slot.
+    # A centered single block straddles all four, so a point per slot is insufficient.
+    model = parse_gcode(result["gcode_path"])
+    layer = model.layers[0].segments
+    lines = layer[layer[:, 7] == model.types.index("External perimeter")]
+    for obj in objects:
+        x0, y0, x1, y1 = obj["bbox_mm"]
+        inside = ((lines[:, 0] >= x0) & (lines[:, 0] <= x1) &
+                  (lines[:, 1] >= y0) & (lines[:, 1] <= y1))
+        assert lines[inside, 6].sum() == pytest.approx(2 * (67 + 56), rel=0.05)
+
+
+def test_missing_copy_blocks_print_ready_even_without_a_review_project(tmp_path, monkeypatch):
+    from services.manufacturing.slicer import prusaslicer as ps
+
+    # Simulate a slicer that successfully emits G-code for only one planned slot.
+    original = ps.slice_mesh
+
+    def drop_last(install, *, mesh_paths, **kwargs):
+        return original(install, mesh_paths=mesh_paths[:-1], **kwargs)
+
+    monkeypatch.setattr(ps, "slice_mesh", drop_last)
+    result = _call("slice_part", doc_id=_box(12, 12, 2), copies=2, printer="ender 3",
+                   output_dir=str(tmp_path), export_3mf=False)
+    assert result["ok"] and not result["print_ready"], result
+    manifest = json.loads(Path(result["manifest_path"]).read_text())
+    assert not manifest["print_ready"] and manifest["gcode_check"] == result["gcode_check"]
+    issues = {row["check"]: row for row in result["gcode_check"]["issues"]}
+    assert issues["plate_coverage"]["status"] == "fail"
+    assert result["plate"]["objects"][1]["object"] in issues["plate_coverage"]["note"]
+
+
+@pytest.mark.parametrize("copies", [2, 65])
+def test_copies_refuse_overfull_or_excessive_plates(tmp_path, copies):
+    result = _call("slice_part", doc_id=_box(130, 130, 2), printer="ender 3", copies=copies,
+                   orientation="as_is", output_dir=str(tmp_path))
+    assert result["ok"] is False, result
+    if copies == 2:
+        assert result["reason"] == "plate_does_not_fit" and result["unplaced"]
+    else:
+        assert "copies must be 1..64" in result["error"]
+    assert not list(tmp_path.glob("*.gcode"))
+
+
 def test_sequential_plate_prints_each_object_to_completion_in_height_order(tmp_path):
     low, tall = _box(20, 20, 6), _box(12, 12, 30)
     result = _call("slice_part", parts=[{"doc_id": tall, "orientation": "as_is"},

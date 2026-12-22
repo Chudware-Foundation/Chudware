@@ -1,5 +1,6 @@
 // Sketch mode UI (C18) implementation. See sketch_mode.h for the design overview.
 #include "sketch_mode.h"
+#include "metrics.h"
 
 #include "camera_anim.h"   // C34: restore the pre-sketch camera on exit
 
@@ -830,9 +831,8 @@ static void parseEntities(const nlohmann::json& res, std::vector<SketchEntity>& 
     }
 }
 
-// A sketch is redrawn far more often than it changes. Keep the bounds in
-// sketch coordinates and apply the current plane frame when the view asks.
-static ImVec2 sketchCenterUV(const std::vector<SketchEntity>& entities) {
+// Measure the sketch only on entry and explicit Fit, never on a solve or a drag.
+static ImVec2 sketchCenterUV(const std::vector<SketchEntity>& entities, float& radius) {
     constexpr float D2R = 3.14159265f / 180.0f;
     float u0 = 1e30f, v0 = 1e30f, u1 = -1e30f, v1 = -1e30f;
     auto include = [&](float u, float v, float margin = 0.0f) {
@@ -868,6 +868,7 @@ static ImVec2 sketchCenterUV(const std::vector<SketchEntity>& entities) {
             for (const auto& p : e.pts) include(p.x, p.y);
         }
     }
+    radius = u0 <= u1 ? 0.5f * std::hypot(u1 - u0, v1 - v0) : 0.0f;
     return u0 <= u1 ? ImVec2((u0 + u1) * 0.5f, (v0 + v1) * 0.5f) : ImVec2(0, 0);
 }
 
@@ -900,7 +901,6 @@ void SketchMode::applyEnterResult(const nlohmann::json& res) {
     const auto& geometry = res.contains("entities") ? res["entities"] : nlohmann::json();
     if (geometry != entitiesSnapshot_) {
         entitiesSnapshot_ = geometry;
-        orbitCenterUV_ = sketchCenterUV(ents_);
         ++entitiesRevision_;
         regionsDirty_ = true;
     }
@@ -1621,14 +1621,7 @@ void SketchMode::syncRelationsStrip(AppState& st) {
     }
     std::vector<RelationTarget> targets;
     addRelationTargets(selIds_, targets);
-    stripOffers_ = targets.empty() ? std::vector<RelationOffer>() : relationOffers(targets, false);
-    // An offer whose every relation is already present has nothing left to add.
-    stripOffers_.erase(std::remove_if(stripOffers_.begin(), stripOffers_.end(),
-        [&](const RelationOffer& o) {
-            return std::all_of(o.groups.begin(), o.groups.end(), [&](const auto& group) {
-                return constraintExists(o.type, group);
-            });
-        }), stripOffers_.end());
+    stripOffers_ = availableRelations(targets, false);
     for (const auto& o : stripOffers_) model.possible.push_back({o.type, o.label});
     publishSketchRelationsStrip(std::move(model));
 }
@@ -1868,15 +1861,41 @@ std::vector<SketchMode::RelationOffer> SketchMode::relationOffers(
     return offers;
 }
 
-void SketchMode::drawAddRelations(AppState& st, bool& escHandled) {
+// A mixed selection can have some, but not all, of a batch already constrained.
+std::vector<SketchMode::RelationOffer> SketchMode::availableRelations(
+        const std::vector<RelationTarget>& targets, bool hasModelRefs) const {
+    auto offers = relationOffers(targets, hasModelRefs);
+    for (auto& offer : offers) {
+        auto& refs = offer.groups;
+        refs.erase(std::remove_if(refs.begin(), refs.end(), [&](const auto& group) {
+            return constraintExists(offer.type, group);
+        }), refs.end());
+    }
+    offers.erase(std::remove_if(offers.begin(), offers.end(), [](const auto& offer) {
+        return offer.groups.empty();
+    }), offers.end());
+    return offers;
+}
+
+void SketchMode::drawAddRelations(AppState& st, bool& escHandled, ImVec2 lo, ImVec2 hi) {
     if (!relPopupOpen_ && !relModelPicking_) return;
+    if (!relModelPicking_) relIds_ = selIds_;
     refreshRelationModelRefs(st);
+    // Use the left side like a PropertyManager, leaving the geometry visible.
+    // On a narrow canvas cover the tree before shrinking the editing controls.
+    const auto* viewport = ImGui::GetMainViewport();
+    const float pad = ui::metrics::U(2);
+    const float panelW = std::min(ui::metrics::px(292), viewport->Size.x - pad * 2);
+    const float height = std::max(ui::metrics::px(100), hi.y - lo.y - pad * 2);
+    const float left = hi.x - lo.x < panelW * 2 ? viewport->Pos.x : lo.x;
+    ImGui::SetNextWindowPos(ImVec2(left + pad, lo.y + pad));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(panelW, 0), ImVec2(panelW, height));
+    const auto flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                       ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove;
     if (relModelPicking_) {
-        ImGui::SetNextWindowPos(relPopupPos_, ImGuiCond_Appearing);
-        if (ImGui::Begin("Select relation references##SketchRelPick", nullptr,
-                         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            ui::kit::dimText("Pick model vertices, edges or faces. Ctrl-click adds more.");
-            ui::kit::dimText("Sketch selection is retained while picking model geometry.");
+        if (ImGui::Begin("Select model geometry##SketchRelPick", nullptr, flags)) {
+            ImGui::TextWrapped("Pick model vertices, edges or faces. Ctrl-click to add more. "
+                               "Your sketch selection is retained.");
             if (ui::kit::primaryButton("Use selected geometry##relation_use_model")) {
                 relModelPicking_ = false; relPopupOpen_ = true;
                 relPopupPos_ = ImGui::GetMousePos();
@@ -1901,10 +1920,18 @@ void SketchMode::drawAddRelations(AppState& st, bool& escHandled) {
             targets.push_back(makeRelationTarget(ref, &model.entities[j], (int)i));
         }
     }
-    ImGui::SetNextWindowPos(relPopupPos_, ImGuiCond_Appearing);
-    if (ImGui::Begin("Add Relation##SketchRel", nullptr,
-                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-        ui::kit::sectionHeader("Relations");
+    if (ImGui::Begin("Add Relations##SketchRel", &relPopupOpen_, flags)) {
+        ImGui::Text("Selected entities (%zu)", relIds_.size() + relModelRefs_.size());
+        ImGui::TextWrapped("Pick geometry in the sketch. Ctrl-click to add or remove.");
+        std::string selection;
+        for (const auto& target : targets) {
+            if (!selection.empty()) selection += ", ";
+            selection += target.source >= 0 ? "Model " + target.type :
+                         target.type + " " + target.ref;
+        }
+        if (!selection.empty()) ImGui::TextWrapped("%s", selection.c_str());
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(0);
         bool referencesChanged = false;
         const bool referencesPending = std::any_of(st.selection.items().begin(), st.selection.items().end(),
             [](const auto& item) { return modelPickKind(item.hit.kind) && item.selector.empty(); });
@@ -1934,12 +1961,35 @@ void SketchMode::drawAddRelations(AppState& st, bool& escHandled) {
         const bool enabled = projectionsReady && !referencesPending && !referencesChanged;
         const char* disabledWhy = referencesPending ? "Waiting for selected model geometry" :
                                   !projectionsReady ? "Choose a projectable reference" : nullptr;
-        const auto offers = relationOffers(targets, !relModelRefs_.empty());
+        ImGui::PopTextWrapPos();
+        const auto offers = availableRelations(targets, !relModelRefs_.empty());
+        auto action = [&](const char* type, const char* text, bool allowed) {
+            const float side = ui::metrics::px(21);
+            const ImVec2 start = ImGui::GetCursorScreenPos();
+            const float h = std::max(side + ui::metrics::U(1), ImGui::GetFrameHeight());
+            ImGui::BeginDisabled(!allowed);
+            const bool hit = ImGui::Selectable("##add", false, 0, ImVec2(0, h));
+            const float tx = start.x + side + ui::metrics::U(2);
+            const float room = ImGui::GetItemRectMax().x - tx - ui::metrics::U(2);
+            const std::string label = kit::elide(text, std::max(1.0f, room));
+            auto* dl = ImGui::GetWindowDrawList();
+            const float cy = start.y + h * 0.5f;
+            drawRelationGlyph(dl, ImVec2(start.x + side * 0.5f, cy), side, type,
+                              ImGui::GetColorU32(ImGuiCol_Text));
+            dl->AddText(ImVec2(tx, cy - ImGui::GetTextLineHeight() * 0.5f),
+                        ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                if (!allowed && disabledWhy) ImGui::SetTooltip("%s", disabledWhy);
+                else if (label != text) ImGui::SetTooltip("%s", text);
+            }
+            return hit;
+        };
         bool any = !offers.empty(), applied = false;
         for (size_t i = 0; i < offers.size() && !applied; ++i) {
             const RelationOffer& o = offers[i];
             ImGui::PushID((int)i);
-            const bool clicked = ui::kit::secondaryButton(o.label.c_str(), enabled, disabledWhy);
+            const bool clicked = action(o.type.c_str(), o.label.c_str(), enabled);
             ImGui::PopID();
             if (!clicked) continue;
             nlohmann::json ops = nlohmann::json::array(), refs = nlohmann::json::array();
@@ -1962,7 +2012,7 @@ void SketchMode::drawAddRelations(AppState& st, bool& escHandled) {
             if ((h == "origin" || (e && (e->type == "point" || h.find('.') != std::string::npos))) &&
                 relationPointUV(h, u, v)) {
                 any = true;
-                if (ui::kit::secondaryButton("Pierce##relation_pierce")) {
+                if (action("pierce", "Pierce", !referencesPending)) {
                     auto ref = relModelRefs_[0].source;
                     ref["mode"] = "pierce"; ref["near"] = {u, v};
                     auto ops = nlohmann::json::array({
@@ -1990,7 +2040,15 @@ void SketchMode::drawAddRelations(AppState& st, bool& escHandled) {
                 dimOpenModify(ImGui::GetMousePos()); applied = true;
             }
         }
-        if (!any) ui::kit::dimText("No relations for this selection.");
+        if (!any && !targets.empty())
+            ImGui::TextWrapped("No additional relations for this selection.");
+        ImGui::Separator();
+        if (!applied && !relIds_.empty() && kit::secondaryButton("Display/Delete Relations")) {
+            relationsPanel_.open = true;
+            relationsPanel_.filter = 5;
+            relationsPanel_.search[0] = 0;
+            relPopupOpen_ = false;
+        }
         if (!applied && ui::kit::secondaryButton("Select model geometry...##relation_model_pick")) {
             relModelPicking_ = true; relPopupOpen_ = false;
         }
@@ -2298,10 +2356,7 @@ bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
         prevPan_[0] = st.pan[0]; prevPan_[1] = st.pan[1]; prevPan_[2] = st.pan[2];
         havePrevCam_ = true;
     }
-    // Recentre on the sketch: zero the pan so the orbit-centre override (the sketch geometry centre,
-    // set each frame by the viewport) sits at screen centre — the sketch, not the origin, is framed.
-    // prevPan_ is restored on exit, so the 3D view returns to where it was.
-    if (!refresh) st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
+    if (!refresh) fitView(st);
     // Lock the camera looking down the plane normal (frame_ column 2 = z_dir in world).
     float nz0 = frame_[2], nz1 = frame_[6], nz2 = frame_[10];
     // The renderer's orbit convention (viewport_panel/renderer drawCurrent) is
@@ -2315,7 +2370,7 @@ bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     // relative to the Top view. Use the same yaw as the Top/Bottom presets.
     camYaw_ = std::hypot(nz0, nz1) < 1e-7f ? 0.0f : std::atan2(nz0, -nz1) * 57.2957795f;
     if (std::fabs(camPitch_) > 88.9f) camPitch_ = camPitch_ > 0 ? 89.0f : -89.0f;
-    st.yaw = camYaw_; st.pitch = camPitch_;
+    if (!refresh) { st.yaw = camYaw_; st.pitch = camPitch_; }
     if (refresh) {
         // Refresh the solver and overlay without moving the session's Cancel
         // or Esc baseline. A revision we did not author still blocks a revert.
@@ -2907,7 +2962,13 @@ bool SketchMode::onRibbonCommand(AppState& st, const std::string& cmdId) {
         return true;
     }
     if (cmdId == "sk_fully_define") { fullyDefine(st); return true; }
-    if (cmdId == "sk_relations") { beginRelations(st); return true; }
+    if (cmdId == "sk_relations") {
+        if (relPopupOpen_ || relModelPicking_) {
+            relPopupOpen_ = relModelPicking_ = false;
+            relIds_.clear();
+        } else beginRelations(st);
+        return true;
+    }
     if (cmdId == "sk_fix") {
         // SolidWorks "Fix" relation as a one-click ribbon button: pin every selected entity/point
         // (the engine `fix` constraint zeroes that entity's DOF — sketch_solver.py). This is the
@@ -2938,6 +2999,7 @@ bool SketchMode::onRibbonCommand(AppState& st, const std::string& cmdId) {
 
 // C40: armed tool -> ribbon cmd id (inverse of onRibbonCommand). "" when no tool armed.
 const char* SketchMode::activeToolCmd() const {
+    if (relPopupOpen_ || relModelPicking_) return "sk_relations";
     if (!active_) return "";
     switch (tool_) {
         case SketchTool::Line:            return "sk_line";
@@ -6832,6 +6894,7 @@ bool SketchMode::drawPlanePicker(AppState& st, ImGuiIO& io, const ImVec2& imgMin
     // FeatureManager selection (mirrors the plane chip), so it highlights and a later New Sketch
     // starts on it. Select mode only runs when at least one origin plane is actually visible.
     const bool wellMode = pm && pm->active() && pm->activeWellWantsPlane();
+    if (wellMode && pm->pickingPlaneFaceOnly()) return false;
     if (!wellMode && !(st.planeVisEff[0] || st.planeVisEff[1] || st.planeVisEff[2]))
         return false;
 
@@ -7421,13 +7484,35 @@ bool SketchMode::entityDragActive() const {
 
 bool SketchMode::sketchOrbitCenter(Vec3& world) const {
     if (!active_) return false;
-    const float cu = orbitCenterUV_.x, cv = orbitCenterUV_.y;
-    // Lift (cu,cv,0) to world via frame_ (row-major, sketch(u,v,0)->world) — same pattern as buildBasis.
-    const float* fr = frame_;
-    world.x = fr[0] * cu + fr[1] * cv + fr[3];
-    world.y = fr[4] * cu + fr[5] * cv + fr[7];
-    world.z = fr[8] * cu + fr[9] * cv + fr[11];
+    world = orbitCenter_;
     return true;
+}
+
+void SketchMode::fitView(AppState& st) {
+    float radius = 0.0f;
+    const ImVec2 uv = sketchCenterUV(ents_, radius);
+    orbitCenter_ = {frame_[0] * uv.x + frame_[1] * uv.y + frame_[3],
+                    frame_[4] * uv.x + frame_[5] * uv.y + frame_[7],
+                    frame_[8] * uv.x + frame_[9] * uv.y + frame_[11]};
+    if (st.renderer && st.hasDocMesh && st.renderer->bodyCount() > 0) {
+        // Enclose both the support body and any sketch geometry extending past it.
+        // An empty face sketch has no bounds of its own, even on an offset plane.
+        const Vec3 body = st.renderer->modelCenter();
+        const float bodyRadius = st.renderer->modelRadius();
+        const Vec3 delta = orbitCenter_ - body;
+        const float d = length(delta);
+        if (ents_.empty() || d + radius <= bodyRadius) {
+            orbitCenter_ = body;
+            radius = bodyRadius;
+        } else if (d + bodyRadius > radius && d > 1e-6f) {
+            radius = (d + bodyRadius + radius) * 0.5f;
+            orbitCenter_ = body + delta * ((radius - bodyRadius) / d);
+        }
+    }
+    st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
+    st.zoom = st.renderer && radius > 1e-6f
+        ? std::clamp(st.renderer->effectiveSceneRadius() / radius, 0.1f, st.renderer->maxSceneZoom())
+        : 1.0f;
 }
 
 // ---------------------------------------------------------------------------
@@ -7702,8 +7787,8 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     const bool escIdleAtStart = tool_ == SketchTool::None && selIds_.empty() && selRelIds_.empty() &&
         !pastePlacing_ && !relPopupOpen_ && !relModelPicking_ && !dimPopupOpen_ && !overDefOpen_ &&
         !editOverDefOpen_ && !relOverDefOpen_ && !boxArmed_ && !boxSelecting_ && !entityDragActive();
-    // The relation popup is not modal; keep its clicks off the canvas below.
-    if (relPopupOpen_) imgHovered = false;
+    // ImGui excludes the floating panel from imgHovered. Keep the rest of
+    // the canvas live so Add Relations can be opened before picking entities.
 
     // ---- faint grid (lines along sketch u/v through the origin neighbourhood) ----
     // Off by default (SolidWorks ships with the sketch grid off); right-click > Grid toggles it.
@@ -11538,7 +11623,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     drawAirfoilPopup(st, escHandled);
 
     syncRelationsStrip(st);
-    drawAddRelations(st, escHandled);
+    drawAddRelations(st, escHandled, skClipMin, skClipMax);
 
     // ---- Esc ladder — one step per press, hover-independent, suppressed while a text field owns
     // the keyboard. The tool handlers above run first: those that consume Esc without disarming

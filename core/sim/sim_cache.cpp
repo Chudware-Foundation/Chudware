@@ -360,9 +360,23 @@ std::string hash_fea_study(Kind kind, const json& study) {
             s.erase("step_path");
         }
     }
+    // Old transient results sampled the source only at step endpoints.
+    // Invalidate those studies without discarding unrelated solver results.
+    if (kind == Kind::FeaThermal && s.contains("transient"))
+        s["_native_thermal_time_integration"] = "step-mean/1";
+    // Older static pressure packets lack per-load area and resultant evidence.
+    if (kind == Kind::FeaStatic && s.contains("loads") && s["loads"].is_array())
+        for (const auto& load : s["loads"])
+            if (load.is_object() && load.contains("type") && load["type"] == "pressure") {
+                s["_pressure_area_revision"] = 1;
+                break;
+            }
     // Cache-control / progress side-channels do not affect solver physics.
     s.erase("progress_path");
     s.erase("_cache");
+    // Old steady results can include unanchored components.
+    if (kind == Kind::FeaThermal && !s.contains("transient"))
+        s["_native_thermal_components"] = 1;
     return hash_inputs(kind, s);
 }
 

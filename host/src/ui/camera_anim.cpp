@@ -1,5 +1,6 @@
 // Chudware camera animation (W2-D). See camera_anim.h.
 #include "camera_anim.h"
+#include "sketch_mode.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,12 @@ namespace ui {
 
 // ZoomFit keeps orientation; other presets keep zoom. All recenter the view.
 void applyViewPreset(AppState& st, ViewPreset preset) {
+    if (preset == ViewPreset::ZoomFit && st.sketchMode && st.sketchMode->active()) {
+        // The sketch plane lock cancels camera tweens. Apply Fit directly.
+        cancelCameraAnimation();
+        st.sketchMode->fitView(st);
+        return;
+    }
     static const float kZeroPan[3] = {0, 0, 0};
     switch (preset) {
         case ViewPreset::Front:     requestCameraAnimation(st,   0.0f,   0.0f, -1.0f, kZeroPan); break;
@@ -22,7 +29,15 @@ void applyViewPreset(AppState& st, ViewPreset preset) {
         case ViewPreset::Top:       requestCameraAnimation(st,   0.0f,  89.5f, -1.0f, kZeroPan); break;
         case ViewPreset::Bottom:    requestCameraAnimation(st,   0.0f, -89.5f, -1.0f, kZeroPan); break;
         case ViewPreset::Isometric: requestCameraAnimation(st,  35.0f,  30.0f, -1.0f, kZeroPan); break;
-        case ViewPreset::ZoomFit:   requestCameraAnimation(st, st.yaw, st.pitch, 1.0f, kZeroPan); break;
+        case ViewPreset::ZoomFit: {
+            // Fit keeps the orientation the camera is heading to: a view requested just before
+            // (a preset click, an agent's set_view, a document's first-display fit racing it)
+            // must not be dropped by re-targeting the mid-tween yaw/pitch.
+            const float yaw = st.animActive ? st.animYaw1 : st.yaw;
+            const float pitch = st.animActive ? st.animPitch1 : st.pitch;
+            requestCameraAnimation(st, yaw, pitch, 1.0f, kZeroPan);
+            break;
+        }
     }
 }
 

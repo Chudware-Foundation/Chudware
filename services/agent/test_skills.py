@@ -793,3 +793,25 @@ def test_strength_questions_steer_to_fea_and_asks_need_a_question():
     role = yaml.safe_load((root / "roles" / "general_agent.yaml").read_text(encoding="utf-8"))
     tools = [row["tool"] for row in role["tool_allowlist"]]
     assert "ask_user" in tools and tools[0] != "ask_user"
+
+
+def test_builtin_skill_tools_exist_and_never_request_denied_history(real_builtins):
+    from services.agent.tool_categories import AGENT_DENIED_TOOLS
+    from services.mcp.server import mcp
+
+    for skill in sk.discover_skills():
+        if skill.source == "builtin":
+            assert not AGENT_DENIED_TOOLS.intersection(skill.triggers.tools), skill.name
+            assert set(skill.triggers.tools) <= mcp._tool_manager._tools.keys(), skill.name
+    for tool in ("list_parts", "get_part", "render_part", "describe_part"):
+        assert "edit-part" not in _tool_fires(tool, {}, "inspect-" + tool)
+    assert "edit-part" in _tool_fires("add_features", {}, "author")
+    assert "edit-sketch" in _tool_fires("sketch_fully_define", {}, "define")
+
+
+def test_review_guide_is_for_the_live_agent():
+    review = cad_guide_text("review")
+    assert review == cad_guide_text("render_part") == cad_guide_text("depth")
+    assert 'depth="color"' in review and "measure_between" in review
+    assert all(word in review for word in ("plain isometric", "component_colors=True", 'view="grid"'))
+    assert "NO tools" not in review and "CHEAP EARLY EXIT" not in review

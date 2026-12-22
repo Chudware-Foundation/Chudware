@@ -614,7 +614,7 @@ def catalog_block(*, project_root: Path | str | None = None) -> str:
     ]
     detailed = {
         "edit-part", "edit-sketch", "edit-feature", "assess-model-state",
-        "source-parts", "design-for-manufacturability", "harness", "stress",
+        "source-parts", "design-for-manufacturability", "harness", "simulate",
     }
     other = []
     for s in skills:
@@ -626,9 +626,8 @@ def catalog_block(*, project_root: Path | str | None = None) -> str:
         lines.append("Other packs: " + ", ".join(other))
     lines.append(
         "Fetch with cad_skill(name=\"<name>\"), or cad_skill(name=\"<name>\", "
-        "path=\"<file>\") for a file inside the pack. NEVER read a skill:// URL: "
-        "that scheme resolves against the runtime's own unrelated skill registry "
-        "and fails. Auto-inject packs also arrive once per session when their "
+        "path=\"<file>\") for a file inside the pack. Use skill:// only for the "
+        "runtime's separate skills. Auto-inject packs also arrive once per session when their "
         "trigger tools are first used."
     )
     return "\n".join(lines)

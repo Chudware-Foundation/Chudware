@@ -2503,6 +2503,7 @@ namespace {
 FacesetFacetGroups compound_faceset_groups(const json& fs,
                                           const std::vector<double>& points) {
     FacesetFacetGroups groups;
+    if (!fs.contains("facesets") && !fs.contains("plane_edges")) return groups;
     const FacesetLookup lookup(points);
     auto append = [&](const json& child) {
         FacesetFacetGroup group;
@@ -2776,18 +2777,97 @@ json validate_mechanical_boundary_conditions(const json& study) {
         study.contains("loads") ? study["loads"] : kAbsent, kContext);
 }
 
+// Only plain Euclidean point selectors share the same exterior-node test.
+// Normals, trims and curved faces all have their own facet ownership rules.
+const json* force_point(const json& load) {
+    if (load["type"] != "force" || !nonzero3(load["vector"])) return nullptr;
+    const auto& fs = load["faces"];
+    if (fs.contains("facesets") || fs.contains("face_normal") ||
+        fs.contains("plane_edges") || fs.contains("surface")) return nullptr;
+    const auto& samples = fs["points"];
+    if (samples.size() == 1) return &samples[0];
+    if (samples.size() == 3 && finite_vec3_json(samples)) return &samples;
+    return nullptr;
+}
+
+struct PointLoadCandidates {
+    std::vector<int> nodes;
+    std::vector<double> coordinates;
+};
+
+std::optional<PointLoadCandidates> point_load_candidates(
+    const json& loads, const std::vector<double>& points,
+    const std::vector<int>& tets, int nodes_per_elem) {
+    constexpr size_t min_batch = 16;
+    if (loads.size() < min_batch || chudware::governor::low_memory_now()) return {};
+    json samples = json::array();
+    double reach = 0.0;
+    for (const auto& load : loads) {
+        if (const auto* point = force_point(load)) {
+            samples.push_back(*point);
+            reach = std::max(reach, load["faces"].value("tol_mm", 1.0));
+        }
+    }
+    if (samples.size() < min_batch) return {};
+
+    // Use the widest tolerance to collect a superset of eligible exterior
+    // nodes in one mesh pass. Each load still applies its own exact distance
+    // test to that subset. No loads or force vectors are combined.
+    const json cloud = {{"points", std::move(samples)}, {"tol_mm", reach}};
+    PointLoadCandidates out;
+    out.nodes = boundary_faceset_membership(cloud, points, tets, nodes_per_elem);
+    out.coordinates.reserve(3 * out.nodes.size());
+    for (int node : out.nodes) {
+        const double* p = &points[3 * size_t(node)];
+        out.coordinates.insert(out.coordinates.end(), p, p + 3);
+    }
+    return out;
+}
+
+// Equilibrium checks the loads that reached the mesh. Even perfect balance
+// cannot detect a missed patch. Keep area and vector resultant separate:
+// opposing facets add area while their pressure forces cancel.
+struct PressureReport {
+    json patches = json::array();
+    std::vector<std::string> warnings;
+
+    void record(std::size_t index, const json& faces, double area,
+                const std::array<double, 3>& force) {
+        json patch{{"load", index}, {"mesh_area_mm2", area}, {"applied_force_n", force}};
+        const double cad = faceset_cad_area(faces);
+        if (cad > 0.0 && std::isfinite(cad)) {
+            const double coverage = area / cad;
+            patch["cad_area_mm2"] = cad;
+            patch["coverage"] = coverage;
+            // Same disclosure threshold as thermal. Scaling p cannot repair
+            // a wrong normal, lever arm or distribution on the selected face.
+            if (coverage < 0.98 || coverage > 1.02) {
+                char pct[64];
+                std::snprintf(pct, sizeof(pct), "%.1f%%", 100.0 * coverage);
+                warnings.push_back(
+                    "Pressure on " + selector_label(faces, "loads", index) +
+                    " covers " + pct + " of its CAD area. Pressure was applied unchanged. "
+                    "Check the face selection, refine the mesh and verify the resultant "
+                    "(mesh_quality.pressure_area).");
+            }
+        }
+        patches.push_back(std::move(patch));
+    }
+};
+
 // Deposit a validated load list (study.loads syntax) into `nodal_forces`.
 json deposit_mechanical_load_list(
     const json& loads, const std::vector<double>& points,
     const std::vector<int>& tets, int nodes_per_elem,
     std::vector<double>& nodal_forces, std::vector<std::string>& notes,
     std::vector<std::pair<std::string, std::vector<int>>>* load_selections,
-    const std::string& ctx) {
+    const std::string& ctx, PressureReport* report = nullptr) {
     const int n_nodes = static_cast<int>(points.size() / 3);
     const int n_dof = n_nodes * 3;
     nodal_forces.assign(static_cast<size_t>(n_dof), 0.0);
     std::size_t loads_seen = 0;
     if (loads.is_array()) {
+        const auto candidates = point_load_candidates(loads, points, tets, nodes_per_elem);
         for (const auto& load : loads) {
             const std::size_t load_ordinal = loads_seen++;
             const json faces = load.contains("faces") ? load["faces"] : json::object();
@@ -2808,9 +2888,17 @@ json deposit_mechanical_load_list(
             if ((type == "force" && !nonzero3(load["vector"])) ||
                 (type == "pressure" && load["magnitude"].get<double>() == 0.0))
                 continue;
-            const auto groups = compound_faceset_groups(faces, points);
-            std::vector<int> node_ids =
-                boundary_faceset_membership(faces, points, tets, nodes_per_elem, groups);
+            FacesetFacetGroups groups;
+            std::vector<int> node_ids;
+            if (candidates && force_point(load)) {
+                node_ids = nodes_in_faceset(candidates->coordinates,
+                                            faceset_sample_local(faces["points"]), tol,
+                                            nullptr, 0.0);
+                for (int& id : node_ids) id = candidates->nodes[id];
+            } else {
+                groups = compound_faceset_groups(faces, points);
+                node_ids = boundary_faceset_membership(faces, points, tets, nodes_per_elem, groups);
+            }
             if (node_ids.empty())
                 return json{{"ok", false},
                             {"error", ctx + ": load faces resolved to 0 mesh nodes "
@@ -2900,10 +2988,15 @@ json deposit_mechanical_load_list(
                     // convention. Depositing +p·n̂ made +20 MPa on a Lamé bore read
                     // σ_hoop = −29.6 MPa (external pressurisation) against Lamé's +33.33,
                     // i.e. every bore/vessel study needed a hand-flipped magnitude.
+                    std::array<double, 3> resultant{};
                     for (int nid : node_ids)
-                        for (int c = 0; c < 3; ++c)
-                            nodal_forces[nid * 3 + c] -=
+                        for (int c = 0; c < 3; ++c) {
+                            const double traction =
                                 pressure * node_nw[static_cast<size_t>(nid) * 3 + c];
+                            nodal_forces[nid * 3 + c] -= traction;
+                            resultant[c] -= traction;
+                        }
+                    if (report) report->record(load_ordinal, faces, loaded_area, resultant);
                     notes.push_back("Pressure on loaded area " + std::to_string(loaded_area) +
                                     " mm2 (work-consistent, +p acts inward)");
                 } else {
@@ -2921,11 +3014,12 @@ json resolve_mechanical_loads(
     const json& study, const std::vector<double>& points,
     const std::vector<int>& tets, int nodes_per_elem,
     std::vector<double>& nodal_forces, std::vector<std::string>& notes,
-    std::vector<std::pair<std::string, std::vector<int>>>* load_selections = nullptr) {
+    std::vector<std::pair<std::string, std::vector<int>>>* load_selections = nullptr,
+    PressureReport* report = nullptr) {
     static const json kAbsent;
     return deposit_mechanical_load_list(
         study.contains("loads") ? study["loads"] : kAbsent, points, tets,
-        nodes_per_elem, nodal_forces, notes, load_selections, "fea_static");
+        nodes_per_elem, nodal_forces, notes, load_selections, "fea_static", report);
 }
 
 // CAD-only load-path preflight. The normal envelope is over WHOLE analytic
@@ -3696,9 +3790,10 @@ static nlohmann::json fea_run_static_impl(
     std::vector<std::pair<std::string, std::vector<int>>> load_selections;
     // ── Force vector (replicate run_static's load loop EXACTLY) ──────────────
     std::vector<double> nodal_forces;
+    PressureReport pressure_report;
     if (json failure = resolve_mechanical_loads(
             study, points, tets, nodes_per_elem, nodal_forces, notes,
-            contact_declared ? &load_selections : nullptr); !failure.is_null())
+            contact_declared ? &load_selections : nullptr, &pressure_report); !failure.is_null())
         return failure;
 
     // ── Fixtures -> fixed nodes (union, sorted unique) ───────────────────────
@@ -5525,6 +5620,11 @@ static nlohmann::json fea_run_static_impl(
                  "(h <= wall thickness), check mesh_quality.thin_wall_ratio, and "
                  "confirm the fixture faces resolved."});
         }
+    }
+    if (!pressure_report.patches.empty()) {
+        out["mesh_quality"]["pressure_area"] = std::move(pressure_report.patches);
+        for (const auto& warning : pressure_report.warnings)
+            out["warnings"].push_back(warning);
     }
     // Same text as the solver note, but in `warnings` too: an analyst reading a packet
     // scans warnings, and the whole failure mode here was a disclosure nobody read.

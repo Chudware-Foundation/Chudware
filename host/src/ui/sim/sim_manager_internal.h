@@ -196,6 +196,7 @@ inline void addMeshParams(nlohmann::json &j, const Study &s, int meshOrder,
 }
 
 inline void clearTransientResult(Study &s) {
+  s.resultProbes.clear();
   s.hasResult = false;
   s.summary.clear();
   s.banner.clear();

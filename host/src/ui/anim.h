@@ -68,6 +68,10 @@ void requestFrames();
 // Renew while visible, just like requestFrames(); the earliest requested deadline wins.
 void requestFramesAt(float hz);
 
+// Apply the saved brand preference on the GUI thread, including live system changes.
+void setBrandMotion(int preference);
+bool brandStill();
+
 // Clock for the always-on brand marks (title bar, copilot header). It runs, and asks for 30 Hz
 // frames, while `working` or for kBrandRest seconds after the last input; otherwise the marks
 // hold their pose so an unattended window stops redrawing. Call once per mark per frame.

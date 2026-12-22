@@ -38,8 +38,15 @@ def _list_artifacts(params: dict, _emit: Callable) -> dict:
     return env
 
 
+def _simulation_report(params: dict, _emit: Callable) -> dict:
+    from .simulation_report import render
+
+    return render(params)
+
+
 # Merged into the dispatch table by services/worker_main.py::_register.
 WORKER_METHODS: dict[str, Callable] = {
     "render_document": _render_document,
+    "deliverables_simulation_report": _simulation_report,
     "list_artifacts": _list_artifacts,
 }

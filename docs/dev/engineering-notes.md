@@ -293,8 +293,8 @@ Reference: [`docs/reference/HOSTD.md`](../reference/HOSTD.md); contract:
   `<id>.mission.md`. `system_prompt` replaces role prose but keeps harness enforcement.
 - CAD skill packs live in `services/agent/skills/builtin/<name>/SKILL.md` and reach agents only
   through `cad_skill(name)`. Agents never hand-edit STEP or JSONL text.
-- **Visual review is numbers first, then one planner grid.** `render_part` without `view`
-  returns one 2x2 grid chosen by `services/mcp/shot_planner.py` from native `doc_view_metrics`.
+- **Visual review starts with numbers and a plain isometric view.** `render_part()`
+  returns a single view. `render_part(view="grid")` requests the 2x2 grid chosen by `services/mcp/shot_planner.py` from native `doc_view_metrics`.
   Append new candidate kinds inside `plan_shots` only (candidates are replayed by index).
 
 ## Simulation and assemblies

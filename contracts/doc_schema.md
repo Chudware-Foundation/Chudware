@@ -662,6 +662,11 @@ profile-feature schemas require an explicit `params.mode`; callers should always
 state their intended body policy. The `op` of an explicit `boolean` feature and
 the engraving/thread-specific `mode` vocabularies are separate contracts.
 
+Primitives (`box`, `cylinder`, `sphere`, `cone`, `torus`) also accept
+`params.redundant: "fail"|"keep"` (additive, 2026-12-19; default `"fail"`). With `"keep"`, a
+boss that gains no volume because it lies inside the body it touches is kept as a no-op with a
+status warning instead of being refused. Cuts ignore it; every other rule above is unchanged.
+
 ## Persistent assembly mate reference frames (2026-09-11)
 
 Native mates carry engine-owned `reference_frames`: an object keyed by referenced

@@ -7,7 +7,8 @@ gateway, and more) live in [`contracts/`](../contracts/README.md), not in `docs/
 ## Start by audience
 
 - **Users:** the [project README](../README.md) covers getting started, building and
-  running. The [generated manual](manual/index.md) contains the ribbon inventory
+  running. See [Desktop controls](desktop-controls.md) for modeling, measurements,
+  appearance and Settings. The [generated manual](manual/index.md) contains the ribbon inventory
   and `cad_guide` text used by the agent; the browser deployment's scope and
   limitations are in [web/README.md](../web/README.md).
 - **Operators and release maintainers:** start with the [reference index](reference/README.md),
@@ -102,6 +103,7 @@ interface samples with a VTU viewer. Progressive ply failure requires fracture d
   [civil guide](manual/guide-civil.md) covers site and plant tie-ins.
 - Simulation output is not itself proof of validation or accreditation; consult
   the [credibility program](simulation/ACCREDITATION_PROGRAM.md), the
+  [orbital hardware review plan](simulation/ORBITAL_ANALYSIS.md), the
   [optimizer program](simulation/OPTIMIZER_PROGRAM.md), and the evidence
   for the specific solver and result.
 

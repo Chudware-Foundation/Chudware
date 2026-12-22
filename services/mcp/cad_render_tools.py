@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from mcp.server.fastmcp import Image
-from typing import Callable, Optional
+from typing import Callable, Literal, Optional
 from typing import Union
 from contextlib import contextmanager
 import difflib
@@ -19,6 +19,7 @@ from . import cad_viewpoint as _vp
 from . import shot_planner as _sp
 from .cad_common import (
     _err,
+    _section_vector,
     render_failure_reason,
     coerce_json_or_repr,
     COMPONENT_KEY_RE,
@@ -26,16 +27,19 @@ from .cad_common import (
     _CLOSEUP_H,
     _CLOSEUP_MARGIN,
     _CLOSEUP_W,
+    _RENDER_H,
+    _RENDER_W,
     _CONTEXT_DESAT,
     _EMPHASIS_GLOW,
     _HIGHLIGHT_PALETTE,
     _SID_RE,
     _as_face_query,
-    _annot_font,
     _annotate_render,
+    _bbox_dimensions_mm,
     _build_emphasis_palette,
     _camera_dir_for_target,
     _captioned_render,
+    _caption_band,
     _describe_part_excerpt,
     _doc,
     _doc_mesh,
@@ -48,6 +52,12 @@ from .cad_common import (
     _normalize_view_list,
     _palette_caption_block,
     _render_annotation_caption,
+    _FOCUSED_TOPO,
+    _activate_tess,
+    _component_face_map,
+    _RENDER_SELECTION,
+    _render_selection,
+    _render_bbox,
     _render_view_png,
     _resolve_inspect_target,
     _screen_xyz,
@@ -163,14 +173,20 @@ def _planning_face_ordinals(metrics: dict, matches: list) -> list:
     for match in matches:
         kind = match.get("kind")
         table = edges if kind == "edge" else faces
-        ordinal = match.get("hint_index")
-        # Filtered doc_query replies can renumber hint_index; accept it only when
-        # the SID agrees with the whole-document roster, otherwise join that SID.
-        rows = [(i, row) for i, row in enumerate(table)
-                if row.get("ordinal") == ordinal and row.get("sid") == match.get("sid")]
-        if not rows:
+        if match.get("component") and match.get("topo") is not None:
             rows = [(i, row) for i, row in enumerate(table)
-                    if row.get("sid") == match.get("sid")]
+                    if row.get("component") == match["component"]
+                    and row.get("component_topo") == match["topo"]
+                    and row.get("sid") == match.get("sid")]
+        else:
+            # A filtered query may renumber hint_index. Trust it only when
+            # its SID agrees, otherwise require a unique SID.
+            ordinal = match.get("hint_index")
+            rows = [(i, row) for i, row in enumerate(table)
+                    if row.get("ordinal") == ordinal and row.get("sid") == match.get("sid")]
+            if not rows:
+                rows = [(i, row) for i, row in enumerate(table)
+                        if row.get("sid") == match.get("sid")]
         if len(rows) != 1:
             continue
         i, row = rows[0]
@@ -297,10 +313,6 @@ _SECTION_HELP = (
     'through the WORLD ORIGIN unless offset moves it, exactly like inspect_section.')
 
 
-def _vec(v) -> str:
-    return "[" + ", ".join(f"{float(c):.4g}" for c in v) + "]"
-
-
 def _check_views(tool: str, view_list: list, matches: Optional[list] = None) -> list:
     """The camera direction of every entry of an explicit view list, or a teaching ValueError
     naming the first entry that is not a view. A bad name never degrades to some other camera:
@@ -401,12 +413,12 @@ def _parse_section(section, *, tool: str) -> tuple:
         n = tuple(c / mag for c in raw_n)
         if offset:
             point = tuple(p + offset * c for p, c in zip(point, n))
-        what = f"custom plane through {_vec(point)}" + (
+        what = f"custom plane through {_section_vector(point)}" + (
             f" (moved {offset:g} mm along its normal)" if offset else "")
     if flip:
         n = tuple(-c for c in n)
         what += ", flipped"
-    desc = (f"SECTION by {what}: the half on the +normal side {_vec(n)} is removed and drawn as "
+    desc = (f"SECTION by {what}: the half on the +normal side {_section_vector(n)} is removed and drawn as "
             f"a ghost outline, the cut face is hatched")
     return {"point": [float(c) for c in point], "normal": [float(c) for c in n]}, desc
 
@@ -437,7 +449,8 @@ def _section_numbers(d: str, section: dict) -> str:
     the engine's view.section), so a caption never describes a different cut than the image."""
     plane = {"origin": [float(c) for c in section["point"]],
              "normal": [float(c) for c in section["normal"]]}
-    where = f"plane through {_vec(plane['origin'])} normal {_vec(plane['normal'])}"
+    where = (f"plane through {_section_vector(plane['origin'])} "
+             f"normal {_section_vector(plane['normal'])}")
     try:
         res = cb.call("eval_section_props", {"doc_id": d, "plane": plane}) or {}
     except Exception as e:  # noqa: BLE001 — the image stands; the caption says why no numbers
@@ -451,7 +464,10 @@ def _section_numbers(d: str, section: dict) -> str:
 def _section_caption(d: str, section: dict, desc: str, view_dir=None) -> str:
     """The caption block for an explicit section= render: which plane was cut, the numbers on
     that same plane, and a warning when the camera cannot see the cut face."""
-    out = f" {desc}. Section numbers (same plane as the image): {_section_numbers(d, section)}."
+    if _render_selection(d):
+        out = f" {desc}. Section area omitted because physical evaluation includes hidden bodies."
+    else:
+        out = f" {desc}. Section numbers (same plane as the image): {_section_numbers(d, section)}."
     if view_dir is not None and _vdot(_vnorm(view_dir), _vnorm(section["normal"])) < 0.05:
         out += (" WARNING: this camera is on the kept side of the cut (or edge-on to it), so the "
                 "hatched cut face is hidden — pass section with \"flip\": true, or a view from "
@@ -529,7 +545,7 @@ _CLOSEUP_TOKEN_W, _CLOSEUP_TOKEN_H = 512, 384
 
 
 # Perspective close-ups fit the target's own surface points; 0.22 per side puts it at ~70 %
-# of the frame, leaving the top band for the chip and the bottom for triad + scale bar.
+# of the frame, leaving enough context to locate it on the part.
 _PERSP_MARGIN = 0.22
 
 
@@ -541,7 +557,8 @@ def _closeup(d: str, matches: list, target_bb: dict, view_dir, *, label: str,
              projection: str = "perspective", fov_deg: Optional[float] = None,
              distance: Optional[float] = None, scene_bbox: Optional[dict] = None,
              point: Optional[tuple] = None, defect: Optional[dict] = None,
-             section: Optional[dict] = None) -> tuple:
+             section: Optional[dict] = None, depth: Optional[str] = None,
+             component_colors: bool = False) -> tuple:
     """ONE idealized close-up: engine-framed render + exact-mask emphasis overlay.
 
     This is the single close-up implementation every inspect/render tool goes through.
@@ -587,8 +604,9 @@ def _closeup(d: str, matches: list, target_bb: dict, view_dir, *, label: str,
                  "palette": palette, "draw_label": not persp}
                 if palette is not None else None)
     png, info = _annotate_render(png, d, view_dir, highlight=highlight,
-                                 edges=not section, callouts=False, scale=True,
-                                 frame=frame, emphasis=emphasis,
+                                 edges=bool(annotate) and not section, callouts=False,
+                                 scale=bool(annotate), frame=frame, emphasis=emphasis, depth=depth,
+                                 component_colors=component_colors,
                                  out_png=render_output_path(stem, ".png"))
     if palette is not None and not (info.get("emphasis") or {}).get("palette"):
         info["emphasis"] = dict(info.get("emphasis") or {},
@@ -780,7 +798,7 @@ def _draw_defect(im, draw, frame: dict, defect: dict) -> None:
 def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: dict,
                        camera: Optional[dict], point: Optional[tuple], *,
                        show_text: bool = True, defect: Optional[dict] = None) -> None:
-    """Burn the key numbers into the close-up itself, in a top band clear of the target:
+    """Burn the key numbers into the close-up itself, in a band below the target:
     WHAT is framed, its world extents and Z range (the number that says "this rib starts
     4 mm above the plate"), the camera, and any attachment defect in words; the defect's
     evidence painted on the geometry; a world triad; a crosshair for a point target."""
@@ -790,13 +808,15 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
         return
     if not show_text and point is None and not defect:
         return
-    size = target_bb.get("size") or (0, 0, 0)
-    lo, hi = target_bb.get("min") or (0, 0, 0), target_bb.get("max") or (0, 0, 0)
+    span = target_bb.get("sampled", target_bb)
+    basis = "sampled" if "sampled" in target_bb else "frame" if point is not None else "extent"
+    size = span.get("size") or (0, 0, 0)
+    lo, hi = span.get("min") or (0, 0, 0), span.get("max") or (0, 0, 0)
     cam = (f"persp {camera['vertical_fov_deg']:.0f}deg @ {camera['distance']:.3g} mm"
            if camera else "ortho")
     lines = [(label[:48], (240, 242, 248)),
-             (f"extent {size[0]:.3g} x {size[1]:.3g} x {size[2]:.3g} mm  "
-              f"z {lo[2]:.3g}..{hi[2]:.3g}  {cam}", (200, 206, 218))] + _defect_lines(defect)
+             (f"{basis} {_bbox_dimensions_mm(size)}  "
+              f"z {lo[2]:.6g}..{hi[2]:.6g}  {cam}", (200, 206, 218))] + _defect_lines(defect)
     with PILImage.open(png) as im0:
         im = im0.convert("RGB")
     draw = ImageDraw.Draw(im)
@@ -806,21 +826,13 @@ def _draw_closeup_chip(png: str, frame: Optional[dict], label: str, target_bb: d
         except Exception:  # noqa: BLE001 — evidence paint must never cost the render
             pass
         draw = ImageDraw.Draw(im)
-    font = _annot_font(12)
-    y = 4
-    for line, rgb in (lines if show_text else ()):
-        try:
-            bb = draw.textbbox((0, 0), line, font=font)
-            tw, th = bb[2] - bb[0], bb[3] - bb[1]
-        except Exception:  # noqa: BLE001
-            tw, th = 7 * len(line), 12
-        draw.rectangle([4, y - 2, 10 + tw, y + th + 3], fill=(24, 26, 32))
-        draw.text((7, y), line, font=font, fill=rgb)
-        y += th + 6
-    if show_text and camera and frame is not None and frame.get("r"):
-        _sp.draw_triad(draw, frame, im.size[1])
     if point is not None and frame is not None:
         _draw_crosshair(draw, frame, point)
+    if show_text:
+        axes = camera and frame is not None and frame.get("r")
+        im = _caption_band(im, lines, left=66 if axes else 8)
+        if axes:
+            _sp.draw_triad(ImageDraw.Draw(im), frame, im.height)
     im.save(png, format="PNG")
 
 
@@ -882,6 +894,38 @@ def _union_bbox(boxes: list) -> dict:
             "center": tuple((hi[k] + lo[k]) * 0.5 for k in range(3))}
 
 
+@contextmanager
+def _assembly_display(d: str, target=None, highlight=None):
+    """Expose requested components without bringing unrelated hidden ones back into view."""
+    targets = target if isinstance(target, list) else [] if target is None else [target]
+    # General queries and highlights resolve on the complete topology. Only exact
+    # component keys identify all requested bodies before the camera is planned.
+    by_id = all(isinstance(t, str) and COMPONENT_KEY_RE.fullmatch(t) for t in targets)
+    selection = None
+    if highlight is None and by_id and _sp._doc_kind_word(d) == "assembly":
+        snapshot = cb.call("doc_tree", {"doc_id": d})
+        hidden = {c["id"] for c in snapshot["tree"].get("components", [])
+                  if c.get("hidden") and not c.get("suppressed")}
+        hidden.difference_update(targets)
+        if hidden:
+            rows = cb.call("asm_world_bodies", {"doc_id": d})["bodies"]
+            # Synthetic pattern instances have independent IDs such as k2#1.
+            visible = [b for b in rows if b["component"] not in hidden]
+            if rows and not visible:
+                raise ValueError("All assembly components are hidden. Show a component "
+                                 f"or inspect one with render_part(target={rows[0]['component']!r}).")
+            if len(visible) < len(rows):
+                selection = dict(doc_id=d, revision=snapshot["revision"],
+                                 ids=tuple(b["body_id"] for b in visible),
+                                 query_ids={b.get("query_body_id", b["body_id"]) for b in visible},
+                                 bbox=_union_bbox([b["bbox"] for b in visible]))
+    token = _RENDER_SELECTION.set(selection)
+    try:
+        yield
+    finally:
+        _RENDER_SELECTION.reset(token)
+
+
 def _normalize_target(value):
     """Decode structured JSON targets without changing ordinary selector strings."""
     if isinstance(value, str):
@@ -906,6 +950,40 @@ def _point_of(target) -> Optional[tuple]:
             return None
         return p if all(math.isfinite(v) for v in p) else None
     return None
+
+
+def _resolved_bounds(d: str, resolved: dict, part_bb: Optional[dict]) -> dict:
+    """Skip per-face sampling only for an unfiltered document or body query."""
+    q = resolved.get("query") or {}
+    if q == {"of": "face"} and part_bb and part_bb.get("size"):
+        return part_bb
+    if set(q) == {"of", "body_id"} and q["of"] == "face" and type(q["body_id"]) is int:
+        body = cb.call("doc_bbox", {"doc_id": d, "body_id": q["body_id"]})
+        # An older daemon ignores body_id and returns the document bounds.
+        if body.get("body_id") == q["body_id"]:
+            return body
+    return _target_bbox(d, resolved["matches"])
+
+
+@contextmanager
+def _closeup_topology(d: str, resolved: dict, highlight):
+    """Use the already resolved component faces for a single camera and its overlay."""
+    focused = None
+    if resolved.get("kind") == "component" and highlight is None:
+        # Study and mate roles may point outside the target component.
+        tree = cb.call("doc_tree", {"doc_id": d})["tree"]
+        if not (tree.get("studies") or tree.get("mates")):
+            handle, _ = _activate_tess(d)
+            mesh = _doc_mesh(d) if handle else None
+            if mesh and mesh.get("body_components"):
+                topo = _component_face_map(mesh, resolved["label"], resolved["matches"])
+                if topo:
+                    focused = (d, handle, topo)
+    token = _FOCUSED_TOPO.set(focused)
+    try:
+        yield
+    finally:
+        _FOCUSED_TOPO.reset(token)
 
 
 def _resolve_camera_target(d: str, target, part_bb: Optional[dict]) -> tuple:
@@ -933,7 +1011,7 @@ def _resolve_camera_target(d: str, target, part_bb: Optional[dict]) -> tuple:
     p = _point_of(target)
     if p is None:
         resolved = _resolve_inspect_target(d, target)
-        return resolved, _target_bbox(d, resolved["matches"]), None
+        return resolved, _resolved_bounds(d, resolved, part_bb), None
     radius = target.get("radius") if isinstance(target, dict) else None
     if radius is None:
         diag = math.sqrt(sum(float(s) ** 2 for s in (part_bb or {}).get("size") or (20, 20, 20)))
@@ -958,7 +1036,11 @@ def _render_target(d: str, spec, part_bb: dict) -> tuple:
                 "label": ", ".join(str(rs.get("label") or sp)
                                    for (rs, _bb, _p), sp in zip(parts, specs)),
                 "kind": "emphasis"}
-    return resolved, _union_bbox([bb for _rs, bb, _p in parts]), None
+    boxes = [bb for _rs, bb, _p in parts]
+    bounds = _union_bbox(boxes)
+    if any("sampled" in b for b in boxes):
+        bounds["sampled"] = _union_bbox([b.get("sampled", b) for b in boxes])
+    return resolved, bounds, None
 
 
 def _point_view_dir(point: tuple, part_bb: Optional[dict]) -> tuple:
@@ -980,17 +1062,21 @@ def _visibility_note(info: Optional[dict]) -> str:
     emp = (info or {}).get("emphasis") or {}
     if not emp:
         return ""
+    if emp.get("note"):
+        return f" Target visibility unverified ({emp['note']})."
     seen, hidden = emp.get("visible_sids") or [], emp.get("hidden_sids") or []
     edges = emp.get("edge_sids") or []
     bits = []
     if seen:
         bits.append(f"{len(seen)} of {len(seen) + len(hidden) + len(edges)} target subshape"
                     f"{'s' if len(seen) + len(hidden) + len(edges) != 1 else ''} visible from "
-                    f"this camera ({emp.get('coverage', 0) * 100:.1f}% of the frame)")
+                    f"this camera ({emp.get('coverage', 0) * 100:.1f}% of the frame) "
+                    + ", ".join(seen[:6]) + (f" and {len(seen) - 6} more" if len(seen) > 6 else ""))
     if edges:
         bits.append("emphasized edge(s) " + ", ".join(edges[:4]) + " stroked in target colour")
     if hidden:
         bits.append("NOT visible from here: " + ", ".join(hidden[:6])
+                    + (f" and {len(hidden) - 6} more" if len(hidden) > 6 else "")
                     + " — call inspect_section or look_around for another angle")
     occ = emp.get("occluded_frac")
     if occ and occ >= 0.02:
@@ -1409,6 +1495,40 @@ def _exploded_view(doc_id: str, tool: str):
         cb.call("doc_set_render_explode", {"doc_id": doc_id, "on": False})
 
 
+def _require_component_colors(info: dict) -> None:
+    if not info.get("available") or not info.get("component_legend"):
+        reason = info.get("note") or "no visible component faces"
+        raise ValueError(f"render_part: component colors unavailable ({reason}). "
+                         "Retry without component_colors.")
+
+
+def _section_depth_size(view_dir, bbox):
+    """Spend the normal pixel budget on the long axis of a wide elevation."""
+    dimensions = (bbox or {}).get("size")
+    if not dimensions or len(dimensions) != 3:
+        return {}
+    d = _vnorm(view_dir)
+    up = (0, 1, 0) if abs(d[2]) > 0.985 else (0, 0, 1)
+    right = _vnorm(_vcross(up, d))
+
+    def span(axis):
+        return sum(abs(t) * length for t, length in zip(axis, dimensions))
+
+    ratio = span(right) / max(span(_vcross(d, right)), 1e-6)
+    if ratio <= 2:
+        return {}
+    # Keep the standard image area. Reserve room for the scale and the axis triad.
+    width = min(960, int(math.sqrt(_RENDER_W * _RENDER_H * ratio)))
+    return {"W": width, "H": max(152, math.ceil(width / ratio))}
+
+
+def _depth_caption(info: dict) -> str:
+    if not info.get("available") or not info.get("depth_caption"):
+        reason = info.get("note") or "no usable surface depth"
+        raise ValueError(f"render_part: depth unavailable ({reason}). Retry without depth.")
+    return " " + info["depth_caption"]
+
+
 def register_cad_render_tools(mcp: FastMCP) -> None:
     """CAD render + close-up inspection MCP tools (split out of cad_tools.py): render_part, contact_sheet, render_views, inspect_part, look_around, inspect_feature."""
 
@@ -1420,37 +1540,61 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     emphasize: Optional[Union[str, dict, list]] = None,
                     emphasis_mode: str = "emphasis",
                     highlight: Optional[Union[str, dict, list]] = None,
-                    annotate: bool = True,
+                    annotate: Optional[bool] = None,
                     display_quality: Optional[str] = None,
                     background: Optional[Union[list, str]] = None,
                     save_path: Optional[str] = None,
                     section: Optional[Union[str, dict]] = None,
-                    exploded: bool = False) -> list:
-        """Render one annotated four-view image with a caption, or pass view for one shot.
+                    exploded: bool = False,
+                    depth: Optional[Literal["color", "gray"]] = None,
+                    component_colors: bool = False) -> list:
+        """Render one plain isometric image and caption by default. Use view="grid" for four views.
 
+        Assembly previews omit hidden components. A component target such as "k2"
+        reveals that component. For touching faces that share an SID, target one
+        component at a time. General queries and highlights inspect the full assembly.
         A PCB board doc_id (or the active board when no part is open) renders top, bottom,
         3D iso and all-copper views; view="top"|"bottom"|"iso"|"copper" gives one. Unfilled
         pours are hatched (ecad_fill_zones computes them). No KiCad needed.
 
-        The planner picks complementary views A–D with face IDs and world axes. Read the
+        In grid mode the planner picks complementary views A–D with face IDs and world axes. Read the
         caption for sections, X-rays, target visibility, the face legend and unseen faces.
         Verify critical dimensions with measure_between. Confirm ambiguous IDs with query_geometry.
 
         target frames and paints a feature ID/name, component ID, face/edge SID, geometry query,
-        [x,y,z] or {"point":[x,y,z],"radius":mm}. A list frames several targets. emphasize
-        is an alias, so pass only one. highlight paints without reframing. Structured targets
-        also accept JSON strings. Use emphasis_mode="per_face" for distinct face colours.
+        [x,y,z] or {"point":[x,y,z],"radius":mm}. A list frames several targets.
+        highlight paints without reframing. Structured targets
+        also accept JSON strings. To frame a solid use target={"of":"face","body_id":2}
+        with a current list_world_bodies ID. Red marks the selection by default.
+        Use emphasis_mode="per_face" for individual colours (ten before repeating).
 
-        view selects one camera. Use "auto", "front", "back", "top", "bottom", "left",
+        For a single camera use "auto", "front", "back", "top", "bottom", "left",
         "right", "iso", {"azimuth":deg,"elevation":deg} (0 front, 90 right), or
         {"dir":[x,y,z]} (scene to camera). Optional camera keys are distance in mm
         (0/null auto-fits), fov in degrees (default 30) and projection ("ortho" or "perspective").
+
+        component_colors=True distinguishes assembly instances or separate solid bodies in
+        a multibody part (including STEP). The caption gives instance IDs for assemblies
+        and current body_id values for parts. Tags point to visible instances where
+        space permits. Check the caption for incomplete ID coverage.
+        For counts use an annotated face-on view.
+        Clean axis views (e.g. view="top", annotate=False) outline visible height
+        steps. target or section alone chooses a single camera automatically.
+        depth="color" or "gray" pairs one shaded view (default iso) with a
+        visible-surface depth map in mm. Use a face-on view for steps and recesses.
+        Combine section and depth to compare pocket floors behind the cut. The
+        depth map then measures perpendicular to the cut plane, with cut material
+        hatched at zero and thin lines between adjacent cut bodies.
+        The automatic camera looks straight into the cut. Wide
+        sections stack above their depth maps. Use wall_thickness for thickness.
 
         section cuts every requested view. Use "top"/"front"/"right" (XY/XZ/YZ through
         world origin), {"plane":name,"offset":mm} or {"origin":[x,y,z],"normal":[nx,ny,nz]}.
         The positive side is ghosted and the cut hatched. Add "flip":true to reverse.
         The caption includes the plane and section area.
 
+        The caption and scale plate use the displayed bodies' bounds in mm before cutting.
+        Plain iso defaults to annotate=False. Other views and overlays default to True.
         annotate=False suppresses edges, tags, scale, tile letters and axis triads, and the
         planner picks only uncut exterior views (an explicit section= still cuts). background accepts [r,g,b] or "#rrggbb".
         display_quality ("draft"/"standard"/"fine") changes the saved document setting.
@@ -1462,6 +1606,19 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         exploded=True (assemblies) renders the exploded view: the authored explode steps
         (asm_explode_step / asm_explode_auto), else the automatic plan, on top of the solved
         poses. Mates and the document are unchanged."""
+        view = coerce_json_or_repr(view)
+        grid = isinstance(view, str) and view.strip().lower() == "grid"
+        if component_colors and (grid or exploded or any(x is not None for x in
+                (target, emphasize, highlight, section, depth))):
+            raise ValueError("render_part: component_colors requires one exterior "
+                             "view without target, highlight, section or depth.")
+        if depth is not None:
+            if grid:
+                raise ValueError("render_part: depth requires one view, e.g. view='top'.")
+            if depth not in ("color", "gray"):
+                raise ValueError("render_part: depth must be 'color' or 'gray'.")
+            if view is None and section is None:
+                view = "iso"
         if exploded:
             d = _doc(doc_id)
             with _exploded_view(d, "render_part"):
@@ -1469,7 +1626,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                                    emphasis_mode=emphasis_mode, highlight=highlight,
                                    annotate=annotate, display_quality=display_quality,
                                    background=background, save_path=save_path,
-                                   section=section)
+                                   section=section, depth=depth)
         # Validate the destination BEFORE any engine work: a refused path must not cost a
         # render (and must be reported as the argument error it is, not as a render failure).
         try:
@@ -1481,7 +1638,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             return _render_board(board, view, save_to,
                                  {"target": target, "emphasize": emphasize,
                                   "highlight": highlight, "section": section,
-                                  "display_quality": display_quality})
+                                  "display_quality": display_quality, "depth": depth,
+                                  "component_colors": component_colors or None})
         target, emphasize, highlight = map(_normalize_target, (target, emphasize, highlight))
         if target is not None and emphasize is not None:
             raise ValueError(
@@ -1499,15 +1657,19 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             cb.call("doc_set_display_quality",
                     {"doc_id": d,
                      "quality": str(coerce_json_or_repr(display_quality)).strip().lower()})
-        view = coerce_json_or_repr(view)  # a JSON-string view is a dict view, not a named view
-        view_spec, cam_opts = _split_view(view)
-        view_name = view if isinstance(view, str) else "custom"
         emp_spec = emphasize if emphasize is not None else target
-        auto_view = isinstance(view_spec, str) and view_spec.strip().lower() == "auto"
+        with _assembly_display(d, emp_spec, highlight):
+            return _part_view(d, view, grid, emp_spec, emphasis_mode, highlight, annotate, bg,
+                              save_to, sec, sec_desc, depth, component_colors)
 
-        if view is None:
-            part_bb = cb.call("doc_bbox", {"doc_id": d}) or {}
+    def _part_view(d, view, grid, emp_spec, emphasis_mode, highlight, annotate, bg,
+                   save_to, sec, sec_desc, depth, component_colors):
+        part_bb = None
+        if view is None or grid:
+            part_bb = _render_bbox(d)
             if not part_bb.get("size"):
+                if component_colors:
+                    raise ValueError("render_part: component colors require an assembly or multibody part.")
                 if sec is not None:
                     raise ValueError("render_part: section= cuts a 3D part, and this document "
                                      "has no solid to cut (it is a drawing or empty).")
@@ -1522,6 +1684,14 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     return _with_save_note(_captioned_render(png, d, ["drawing"]),
                                            _render_save_note(png, save_to))
                 raise ValueError("Render failed: no bodies to render")
+        if view is None:
+            view = "auto" if emp_spec is not None or sec is not None else "iso"
+        if annotate is None:
+            plain_iso = isinstance(view, str) and view.strip().lower() == "iso"
+            annotate = not plain_iso or component_colors or any(
+                x is not None for x in (emp_spec, highlight, sec, depth))
+
+        if grid:
             sec_pins = _section_pins(sec) if sec is not None else None
             if emp_spec is None:
                 plan = _sp.plan_shots(d, k=4, part_bbox=part_bb, roles=_planning_roles(d),
@@ -1563,10 +1733,13 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                 caption += _section_caption(d, sec, sec_desc)
             return _with_save_note([Image(path=png), caption], _render_save_note(png, save_to))
 
+        view_spec, cam_opts = _split_view(view)
+        view_name = view if isinstance(view, str) else "custom"
+        auto_view = isinstance(view_spec, str) and view_spec.strip().lower() == "auto"
         whole_persp = emp_spec is None and isinstance(view, dict) and (
             cam_opts["projection"] == "perspective" or cam_opts["distance"] is not None)
         if emp_spec is not None or whole_persp:
-            part_bb = cb.call("doc_bbox", {"doc_id": d}) or {}
+            part_bb = _render_bbox(d)
             if not part_bb.get("size"):
                 raise ValueError("render_part: the part has no geometry to frame yet")
             point = None
@@ -1576,39 +1749,43 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             else:
                 resolved, target_bb, point = _render_target(d, emp_spec, part_bb)
             matches = resolved["matches"]
-            internal = bool(matches) and _target_is_internal(matches, part_bb)
-            section = sec
-            if auto_view:
-                if sec is not None:
-                    view_dir, view_label, defect, clip = (
-                        _section_cameras(sec)[0], "section", None, False)
+            with _closeup_topology(d, resolved, highlight):
+                internal = bool(matches) and _target_is_internal(matches, part_bb)
+                section = sec
+                if auto_view:
+                    if sec is not None:
+                        view_dir, view_label, defect, clip = (
+                            _section_cameras(sec)[0], "section", None, False)
+                    else:
+                        view_dir, view_label, defect, section = _auto_view(
+                            d, resolved if not whole_persp else {}, matches, target_bb, part_bb,
+                            point)
+                        clip = False
                 else:
-                    view_dir, view_label, defect, section = _auto_view(
-                        d, resolved if not whole_persp else {}, matches, target_bb, part_bb,
-                        point)
-                    clip = False
-            else:
-                view_dir = _check_views("render_part", [view_spec], matches)[0]
-                view_label = view_spec if isinstance(view_spec, str) else "custom"
-                defect = None if sec is not None else _attachment_defect(d, resolved)
-                clip = internal and sec is None
-            projection = cam_opts["projection"] or "perspective"
-            label = str(resolved.get("label") or "target")
-            png, ann_info = _closeup(
-                d, matches, target_bb, view_dir, label=label,
-                stem=_render_stem(d, f"closeup-{view_label}"),
-                emphasis_mode=emphasis_mode or "emphasis",
-                clip_near=clip, annotate=bool(annotate), highlight=highlight,
-                background=bg, projection=projection, fov_deg=cam_opts["fov"],
-                distance=cam_opts["distance"], scene_bbox=part_bb, point=point,
-                defect=defect, section=section)
+                    view_dir = _check_views("render_part", [view_spec], matches)[0]
+                    view_label = view_spec if isinstance(view_spec, str) else "custom"
+                    defect = None if sec is not None else _attachment_defect(d, resolved)
+                    clip = internal and sec is None
+                projection = cam_opts["projection"] or "perspective"
+                label = str(resolved.get("label") or "target")
+                png, ann_info = _closeup(
+                    d, matches, target_bb, view_dir, label=label,
+                    stem=_render_stem(d, f"closeup-{view_label}"),
+                    emphasis_mode=emphasis_mode or "emphasis",
+                    clip_near=clip, annotate=bool(annotate), highlight=highlight,
+                    background=bg, projection=projection, fov_deg=cam_opts["fov"],
+                    distance=cam_opts["distance"], scene_bbox=part_bb, point=point,
+                    defect=defect, section=section, depth=depth, component_colors=component_colors)
+            if component_colors:
+                _require_component_colors(ann_info)
             cam = ann_info.get("camera") or {}
-            size = target_bb.get("size") or (0, 0, 0)
+            span = target_bb.get("sampled", target_bb)
+            basis = "sampled extent" if "sampled" in target_bb else "frame" if point is not None else "target extent"
             caption_extra = (
                 f"CLOSE-UP of {label!r} ({len(matches)} subshape"
-                f"{'s' if len(matches) != 1 else ''}), target extent "
-                f"{size[0]:.3g} x {size[1]:.3g} x {size[2]:.3g} mm, z "
-                f"{target_bb['min'][2]:.3g}..{target_bb['max'][2]:.3g}. Camera {view_label} "
+                f"{'s' if len(matches) != 1 else ''}), {basis} "
+                f"{_bbox_dimensions_mm(span['size'])}, z "
+                f"{span['min'][2]:.6g}..{span['max'][2]:.6g}. Camera {view_label} "
                 f"dir [{view_dir[0]:.2f}, {view_dir[1]:.2f}, {view_dir[2]:.2f}]"
                 + (f", perspective fov {cam['vertical_fov_deg']:.0f} deg at "
                    f"{cam['distance']:.4g} mm from the target centre (scale bar true at that "
@@ -1627,8 +1804,11 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                                   f"{_section_numbers(d, section)}.")
             caption_extra += _palette_caption_block(
                 ((ann_info.get("emphasis") or {}).get("palette")) if ann_info else None)
+            if depth:
+                caption_extra += _depth_caption(ann_info)
             result = _captioned_render(png, d, [f"closeup-{view_label}"],
-                                       annotations=ann_info, extra=caption_extra.strip())
+                                       annotations=ann_info, extra=caption_extra.strip(),
+                                       caption="" if section is not None else None)
             return _with_save_note(result, _render_save_note(png, save_to))
 
         # Durable, not scratch: this exact path is returned when annotate=False with nothing
@@ -1641,10 +1821,12 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             # view="auto" is the planner's best single camera for the whole part (or, with a
             # section=, the camera that looks at its cut face). A document with no solid is a
             # drawing: view_dir stays None and the engine's own render / drawing sheet answers.
-            part_bb = cb.call("doc_bbox", {"doc_id": d}) or {}
+            part_bb = part_bb or _render_bbox(d)
             if part_bb.get("size"):
                 if sec is not None:
-                    view_dir = _section_cameras(sec)[0]
+                    # A depth pair compares distances along the normal. Look down that
+                    # axis to avoid foreshortening holes or hiding steps behind a wall.
+                    view_dir = tuple(sec["normal"]) if depth else _section_cameras(sec)[0]
                     auto_note = " Auto view: looking at the cut face."
                 else:
                     best = _sp.plan_shots(d, k=1, part_bbox=part_bb, roles=_planning_roles(d),
@@ -1653,18 +1835,32 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     auto_note = (f" Auto view: the shot planner's best single camera "
                                  f"({best.get('label') or 'auto'}), dir "
                                  f"[{view_dir[0]:.2f}, {view_dir[1]:.2f}, {view_dir[2]:.2f}].")
+            elif depth or component_colors:
+                raise ValueError("render_part: depth and component colors require a 3D model.")
             elif sec is not None:
                 raise ValueError("render_part: section= cuts a 3D part, and this document has "
                                  "no solid to cut (it is a drawing or empty).")
         else:
             view_dir = _check_views("render_part", [view_spec])[0]
         if view_dir is not None:
-            png, frame, _r = _render_view_png(d, view_dir, png, name=str(view_name).upper(),
+            size = {}
+            if depth and sec is not None:
+                part_bb = part_bb or _render_bbox(d)
+                size = _section_depth_size(view_dir, part_bb)
+            # Depth, labels and ID overlays must sample the very same native pixels.
+            smooth = not (annotate or sec or depth or component_colors or highlight is not None)
+            # Parallel flats at different heights otherwise have identical shading
+            # head-on. The ordinary isometric view retains its material-only shading.
+            relief = smooth and sum(abs(c) > 1e-9 for c in view_dir) == 1
+            title = str(view_name).upper() if annotate and not (component_colors or depth) else ""
+            png, frame, _r = _render_view_png(d, view_dir, png, name=title,
                                               annotate=bool(annotate), background=bg,
-                                              section=sec)
+                                              section=sec, supersample=smooth,
+                                              relief_edges=relief, **size)
         else:
             frame = None
-            params = {"doc_id": d, "out_path": png, "annotate": bool(annotate)}
+            params = {"doc_id": d, "out_path": png, "annotate": bool(annotate),
+                      "direction_labels": False}
             if bg is not None:
                 params["background"] = bg
             r = cb.call("doc_render_png", params)
@@ -1682,18 +1878,30 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         # engine just rendered — its own echoed frame when it gave us one. Degrades to a
         # no-op if the tessellation or numpy is unavailable. A section skips the Python edge
         # overlay: the engine already draws the ghost's edges.
-        if annotate or highlight is not None:
+        if annotate or highlight is not None or depth or component_colors:
             render_dir = view_dir if view_dir is not None else _vnorm((1.0, 1.0, 0.8))
             png, ann_info = _annotate_render(
                 png, d, render_dir, highlight=highlight, frame=frame,
                 edges=bool(annotate) and sec is None, callouts=bool(annotate),
-                scale=bool(annotate),
-                out_png=render_output_path(_render_stem(d, view_name), ".png"))
+                scale=bool(annotate), depth=depth, component_colors=component_colors,
+                part_bbox=part_bb, out_png=render_output_path(_render_stem(d, view_name), ".png"))
 
         extra = auto_note + (_section_caption(d, sec, sec_desc, view_dir)
                              if sec is not None else "")
+        if component_colors:
+            _require_component_colors(ann_info)
+        if depth:
+            extra += _depth_caption(ann_info)
+        caption = "" if sec is not None else None
+        if not annotate and ann_info is None and sec is None and not _render_selection(d):
+            # A clean image labels no faces. Normals alone include occluded surfaces
+            # and querying every face costs far more than the preview on large models.
+            from .gsl_tools import _bbox_str
+
+            size = (part_bb or _render_bbox(d)).get("size")
+            caption = f"{view_name} view. Bounds {_bbox_str(size)}."
         result = _captioned_render(png, d, [view_name], annotations=ann_info,
-                                   extra=extra.strip())
+                                   extra=extra.strip(), caption=caption)
         return _with_save_note(result, _render_save_note(png, save_to))
 
 
@@ -1708,8 +1916,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                       section: Optional[Union[str, dict]] = None) -> list:
         """Render SEVERAL labelled views tiled into ONE image — the fastest multi-angle self-check.
 
+        Assembly overviews omit components saved as hidden. A highlight uses the full assembly.
         Default (no `views`): the planner's 4 most useful complementary views of the whole part
-        — the same measured, SID-tagged 2x2 grid render_part returns without a view, with its
+        — the same measured, SID-tagged 2x2 grid render_part(view="grid") returns, with its
         per-tile caption, union coverage and the faces no tile sees (by sid).
 
         views: a list of view specs instead, each either a named view ("front"/"back"/"top"/
@@ -1760,6 +1969,10 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         sec, sec_desc = _parse_section(section, tool="contact_sheet")
         bg = render_background(background)
         d = _doc(doc_id)
+        with _assembly_display(d, highlight=highlight):
+            return _sheet(d, views, highlight, annotate, bg, save_to, sec, sec_desc)
+
+    def _sheet(d, views, highlight, annotate, bg, save_to, sec, sec_desc):
         if not views:
             plan = _sp.plan_shots(d, k=4,
                                   pinned=_section_pins(sec) if sec is not None else None)
@@ -1773,9 +1986,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         _check_views("contact_sheet", view_list)
         # The engine's own sheet has no per-tile image to cut, paint or annotate: it is only
         # used when there is nothing to overlay and no section to apply.
-        if not annotate and highlight is None and sec is None:
+        if not annotate and highlight is None and sec is None and not _render_selection(d):
             png = render_output_path(_render_stem(d, "contact-sheet"), ".png")
-            params = {"doc_id": d, "out_path": png, "views": view_list}
+            params = {"doc_id": d, "out_path": png, "views": view_list, "annotate": False}
             if bg is not None:
                 params["background"] = bg
             r = cb.call("doc_render_contact_sheet", params)
@@ -1815,6 +2028,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                      exploded: bool = False) -> list:
         """Multi-view sheet — by default the planner's 7 most useful complementary views.
 
+        Assembly overviews omit hidden components. Component targets reveal the named
+        components. General queries and highlights inspect the full assembly.
         Default (no `views`): the shot planner measures ~200 candidate cameras in the engine
         and picks the 7-view SET that together shows the most of the part (or of `target`) —
         the angular coverage for manufacturing feature recognition (holes, bosses, undercuts
@@ -1841,7 +2056,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         feature callouts, and a scale bar on every tile. annotate=False with explicit `views`
         gives the engine's plain tiled sheet.
 
-        Heavier than render_part's 4-tile grid: use it when four views leave a face unseen.
+        Heavier than render_part(view="grid"): use it when four views leave a face unseen.
 
         background (optional): [r, g, b] 0-255 or "#rrggbb" — the clear colour every tile is
         rendered onto (see render_part).
@@ -1869,6 +2084,10 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         target, highlight = map(_normalize_target, (target, highlight))
         bg = render_background(background)
         d = _doc(doc_id)
+        with _assembly_display(d, target, highlight):
+            return _views(d, views, target, highlight, annotate, bg, save_to)
+
+    def _views(d, views, target, highlight, annotate, bg, save_to):
         if not views:
             plan_target = None
             point = None
@@ -1893,10 +2112,10 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         if target is None:
             # Native engine sheet only when there is nothing to overlay (it tiles internally,
             # so there is no per-tile image to draw edges or a highlight onto).
-            if not annotate and highlight is None:
+            if not annotate and highlight is None and not _render_selection(d):
                 _check_views("render_views", view_list)
                 png = render_output_path(_render_stem(d, "views"), ".png")
-                params = {"doc_id": d, "out_path": png, "views": view_list}
+                params = {"doc_id": d, "out_path": png, "views": view_list, "annotate": False}
                 if bg is not None:
                     params["background"] = bg
                 r = cb.call("doc_render_contact_sheet", params)
@@ -2317,7 +2536,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         render_views(target=...). Tiles that fail to render are listed in the caption ("N of M
         close-ups failed"); the call errors if all fail.
 
-        Use when render_part's grid leaves the shape ambiguous; check numbers first.
+        Use when render_part(view="grid") leaves the shape ambiguous; check numbers first.
 
         Returns [image, caption]. The caption ranks the angles by measured target visibility.
         """
@@ -2332,8 +2551,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         d = _doc(doc_id)
         resolved = _resolve_inspect_target(d, target)
         matches = resolved["matches"]
-        target_bb = _target_bbox(d, matches)
         part_bb = cb.call("doc_bbox", {"doc_id": d})
+        target_bb = _resolved_bounds(d, resolved, part_bb)
         if not part_bb or not part_bb.get("size"):
             raise ValueError("no part bounding box — build geometry first")
 
@@ -2429,7 +2648,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         outline EXCERPT, the emphasis palette metadata, and — per panel — how much of the target
         that camera could actually see. A panel that shows nothing SAYS it shows nothing.
 
-        Use it when render_part's grid leaves a feature's shape ambiguous; check numbers first.
+        Use it when render_part(view="grid") leaves a feature's shape ambiguous; check numbers first.
 
         Returns [image, caption].
         """
@@ -2437,8 +2656,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         d = _doc(doc_id)
         resolved = _resolve_inspect_target(d, target)
         matches = resolved["matches"]
-        target_bb = _target_bbox(d, matches)
         part_bb = cb.call("doc_bbox", {"doc_id": d})
+        target_bb = _resolved_bounds(d, resolved, part_bb)
         if not part_bb or not part_bb.get("size"):
             raise ValueError("no part bounding box — build geometry first")
 
@@ -2452,7 +2671,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                   if hint is not None else None)
         plan = _sp.plan_shots(d, target={"matches": matches, "label": label, "bbox": target_bb,
                                          "kind": resolved.get("kind")},
-                              k=min(want, 3), pinned=pinned)
+                              k=min(want, 3), pinned=pinned, part_bbox=part_bb)
         panels_spec = list(zip(("HERO", "ALT", "ALT2"), plan["views"][:min(want, 3)]))
 
         tiles, labels, infos, failures, cuts = [], [], [], [], []
@@ -2507,7 +2726,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         caption = _inspect_caption(d, resolved, target_bb, panels_spec[0][1]["dir"],
                                    method="focus", n_matches=len(matches))
         caption += (f" Sheet: {len(tiles)} panel{'s' if len(tiles) != 1 else ''} — "
-                    + "; ".join(labels) + f". Panels ranked by {plan['model']}"
+                    + "; ".join(labels) + f". Panels ranked by {_sp._ranking_label(plan['model'])}"
                     + (f" ({plan['model_note']})" if plan.get("model_note") else "") + ".")
         caption += _visibility_note(infos[0] if infos else None)
         caption += f" describe_part excerpt: {_describe_part_excerpt(d)}"

@@ -15,6 +15,13 @@ project(chudware_core VERSION ${CHUDWARE_VERSION_MAJOR}.${CHUDWARE_VERSION_MINOR
                                      # tolerates an implicit C, but Ninja/Make + GCC/Clang need it explicit.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/Ccache.cmake)
+include(cmake/CompilePools.cmake)
+# Large native sources measured at roughly 1-3 GiB per compiler on GCC -O3.
+chudware_limit_heavy_compiles(
+  doc/session_io.cpp doc/document.cpp api/libchudware.cpp
+  solver/nsolve.cpp mate/mate.cpp sketch/sketch.cpp
+  sim/fea_static.cpp sim/fea_modal.cpp sim/fea_run.cpp
+  tests/test_topopt_model.cpp)
 include(cmake/EmbedFirmwareBuses.cmake)
 
 # The new pure-C++ engine (libchudware). Wave 1 = the constraint solver core; later
@@ -37,11 +44,33 @@ endif()
 # SHARED library on ELF platforms (Linux/macOS): GCC/Clang reject non-PIC .o in a .so
 # ("recompile with -fPIC"). No-op on MSVC (DLLs are inherently relocatable).
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+set(CHUDWARE_SESSION_SOURCES
+  doc/session.cpp
+  doc/session_assembly.cpp
+  doc/session_evaluate.cpp
+  doc/session_io.cpp
+  doc/session_motion.cpp
+  doc/session_ops.cpp
+  doc/session_query.cpp
+  doc/session_rebuild.cpp
+  doc/session_render.cpp
+  doc/session_sketch.cpp
+  doc/session_sketch_ops.cpp)
+set(CHUDWARE_DOCUMENT_TEST_SOURCES
+  tests/test_document.cpp
+  tests/test_document_features.cpp
+  tests/test_document_history.cpp
+  tests/test_document_modeling.cpp
+  tests/test_document_operations.cpp
+  tests/test_document_references.cpp
+  tests/test_document_sketch.cpp)
 if(MSVC)
   add_compile_options(/utf-8 /MP)
   # JSON-heavy document persistence (and its doctest suite, once LTO's /GL no longer
   # defers codegen) exceeds the normal COFF section count.
-  set_source_files_properties(doc/session.cpp tests/test_document.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+  set_source_files_properties(${CHUDWARE_SESSION_SOURCES} ${CHUDWARE_DOCUMENT_TEST_SOURCES}
+    PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -152,6 +181,19 @@ chudware_populate_pinned_git(spectra https://github.com/yixuan/spectra.git
 chudware_populate_pinned_git(doctest https://github.com/doctest/doctest.git
   ae7a13539fb71f270b87eb2e874fbac80bc8dda2)
 
+# Compile the doctest implementation once. Each test still links its own
+# executable, and tests with custom entry points keep their own main.
+add_library(chudware_doctest_main STATIC tests/doctest_main.cpp)
+target_include_directories(chudware_doctest_main PUBLIC ${doctest_SOURCE_DIR})
+
+# Only this small object should depend on the absolute checkout path. In
+# particular, ccache can make __FILE__ relative to the build directory, which
+# need not be the working directory when a test binary is run directly.
+add_library(chudware_source_paths STATIC util/source_paths.cpp)
+target_include_directories(chudware_source_paths PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+get_filename_component(_source_root "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+target_compile_definitions(chudware_source_paths PRIVATE CHUDWARE_SOURCE_DIR="${_source_root}")
+
 # --- Clipper2 (polygon offset / boolean for the CAM toolpath engine) ----------
 # Boost Software License 1.0 (GPL-clean, commercial-safe). The amalgamated lib
 # ships its own CMakeLists under CPP/, but we POPULATE-only and compile the three
@@ -168,6 +210,89 @@ target_include_directories(chudware_clipper2 PUBLIC
   ${clipper2_SOURCE_DIR}/CPP/Clipper2Lib/include)
 set_property(TARGET chudware_clipper2 PROPERTY
   MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+
+# --- Boost headers (BSL-1.0): Polygon Voronoi for the CAM medial axis, Graph for OpenCAMLib ---
+# One official release archive, SHA-256 pinned, reconstructed on every configure like the other
+# managed SDKs. Only the header tree and the licence text are extracted; nothing is compiled.
+# Primary upstream release asset digest:
+# https://api.github.com/repos/boostorg/boost/releases/tags/boost-1.93.0
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AuthenticatedArchive.cmake")
+set(CHUDWARE_BOOST_VERSION "1.93.0")
+if(NOT DEFINED BOOST_ARCHIVE_ROOT)
+  set(BOOST_ARCHIVE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/boost"
+      CACHE PATH "Where the pinned Boost release archive is cached")
+endif()
+set(_boost_tree "${CMAKE_BINARY_DIR}/authenticated-source/boost")
+chudware_authenticated_archive(
+  "https://github.com/boostorg/boost/releases/download/boost-${CHUDWARE_BOOST_VERSION}/boost-${CHUDWARE_BOOST_VERSION}-b2-nodocs.tar.xz"
+  "${BOOST_ARCHIVE_ROOT}/boost-${CHUDWARE_BOOST_VERSION}-b2-nodocs.tar.xz"
+  "1baff5ff15cf3a36b09711761b2487bab4ad8a32b752419e60ea0c99ee04320f"
+  "${_boost_tree}"
+  "boost-${CHUDWARE_BOOST_VERSION}/boost/*" "boost-${CHUDWARE_BOOST_VERSION}/LICENSE_1_0.txt")
+add_library(chudware_boost_headers INTERFACE)
+target_include_directories(chudware_boost_headers SYSTEM INTERFACE
+  "${_boost_tree}/boost-${CHUDWARE_BOOST_VERSION}")
+# Header-only use: never auto-link a compiled Boost library.
+target_compile_definitions(chudware_boost_headers INTERFACE BOOST_ALL_NO_LIB)
+
+# --- OpenCAMLib (LGPL-2.1-or-later): exact 3-axis drop-cutter and waterline for core/cam ----
+# LGPL, so it is a SHARED library only (ocl.dll / libocl.so beside libchudware), built from the
+# unmodified upstream sources of one pinned commit and replaceable by the user. Upstream's own
+# CMake is not used: it builds docs, reads its version from git and defaults the C++ library
+# OFF. core/cam/ocl_bridge.cpp is the only file that includes its headers. The WASM build has
+# no shared libraries, so it keeps the sampled height-field path. See contracts/licenses.md.
+# Primary commit: https://api.github.com/repos/aewallin/opencamlib/commits/1a450b7c3d3b669224a2a5d09aab7f319794574c
+if(EMSCRIPTEN)
+  set(_ocl_default OFF)
+else()
+  set(_ocl_default ON)
+endif()
+option(CHUDWARE_WITH_OCL "Back 3-axis CAM finishing with OpenCAMLib (shared library)" ${_ocl_default})
+if(CHUDWARE_WITH_OCL)
+  chudware_populate_pinned_git(opencamlib https://github.com/aewallin/opencamlib.git
+    1a450b7c3d3b669224a2a5d09aab7f319794574c)
+  set(_ocl_src "${opencamlib_SOURCE_DIR}/src")
+  set(_ocl_dirs geo cutters algo dropcutter common)
+  set(_ocl_sources "${_ocl_src}/ocl.cpp")
+  foreach(_d ${_ocl_dirs})
+    file(GLOB _s CONFIGURE_DEPENDS "${_ocl_src}/${_d}/*.cpp")
+    list(APPEND _ocl_sources ${_s})
+  endforeach()
+  add_library(chudware_ocl SHARED ${_ocl_sources})
+  # ocl.cpp includes the version header upstream generates from `git describe`.
+  file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/ocl")
+  file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/ocl/version_string.hpp"
+    CONTENT "#pragma once\n#define VERSION_STRING \"1a450b7c3d3b\"\n" NEWLINE_STYLE LF)
+  target_include_directories(chudware_ocl PRIVATE "${CMAKE_BINARY_DIR}/generated/ocl")
+  set(_ocl_inc "${_ocl_src}")
+  foreach(_d ${_ocl_dirs})
+    list(APPEND _ocl_inc "${_ocl_src}/${_d}")
+  endforeach()
+  target_include_directories(chudware_ocl SYSTEM PUBLIC ${_ocl_inc})
+  target_link_libraries(chudware_ocl PUBLIC chudware_boost_headers)
+  find_package(OpenMP QUIET)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(chudware_ocl PRIVATE OpenMP::OpenMP_CXX)
+  endif()
+  set_target_properties(chudware_ocl PROPERTIES
+    OUTPUT_NAME ocl
+    # C++17 like the rest of core: Boost.Graph is dropping C++14 (1.93 deprecates it).
+    CXX_STANDARD 17
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+    # An export-all DLL must not be built from /GL objects (upstream does the same).
+    INTERPROCEDURAL_OPTIMIZATION OFF
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+    # Beside libchudware and the test programs, which find it there ($ORIGIN on ELF).
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+  # Third-party code: build it as upstream wrote it, without our warning flags.
+  if(MSVC)
+    target_compile_options(chudware_ocl PRIVATE /w)
+  else()
+    target_compile_options(chudware_ocl PRIVATE -w)
+  endif()
+endif()
 
 # --- chudware_prof: in-process sampling profiler (Windows + Linux; no-op elsewhere) ----
 # Windows: periodically suspends the registered modeling thread and walks its stack lock-free
@@ -350,6 +475,8 @@ add_library(chudware_cam STATIC
   cam/op_drill.cpp
   cam/op_engrave.cpp
   cam/op_adaptive.cpp  cam/heightfield.cpp
+  cam/medial_axis.cpp               # Boost.Polygon Voronoi: V-carve depth, adaptive entry
+  cam/ocl_bridge.cpp                # OpenCAMLib drop-cutter/waterline (height field without it)
   cam/op_3d.cpp
   cam/op_cut.cpp
   cam/op_turn.cpp
@@ -367,6 +494,11 @@ add_library(chudware_cam STATIC
 target_include_directories(chudware_cam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_cam PUBLIC
   chudware_clipper2 chudware_miniz chudware_util nlohmann_json::nlohmann_json)
+target_link_libraries(chudware_cam PRIVATE chudware_boost_headers)
+if(CHUDWARE_WITH_OCL)
+  target_link_libraries(chudware_cam PRIVATE chudware_ocl)
+  target_compile_definitions(chudware_cam PRIVATE CHUDWARE_WITH_OCL)
+endif()
 # MSVC only defines M_PI et al. in <cmath> when _USE_MATH_DEFINES is set; the CAM math
 # (helix/adaptive/stock-sim) relies on them. GCC/Clang expose them by default, so this is
 # a no-op there. Target-scoped to avoid redefinition warnings in files that set it locally.
@@ -416,10 +548,7 @@ endif()
 
 # mega-28 E28: autorouter min-clearance (pad/track spacing) — pure JSON, OCCT-free.
 add_executable(test_autoroute tests/test_autoroute.cpp)
-target_include_directories(test_autoroute PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_autoroute PRIVATE chudware_ecad)
-target_compile_definitions(test_autoroute PRIVATE
-  CHUDWARE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+target_link_libraries(test_autoroute PRIVATE chudware_ecad chudware_source_paths chudware_doctest_main)
 set_target_properties(test_autoroute PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME autoroute COMMAND test_autoroute)
@@ -463,12 +592,7 @@ if(MSVC)
 endif()
 
 add_executable(test_firmware tests/test_firmware.cpp)
-target_include_directories(test_firmware PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_firmware PRIVATE chudware_firmware)
-# The fw_* tests read small ECAD board/schematic/trace fixtures from the source
-# tree; pass the absolute dir so the test runs from the build dir.
-target_compile_definitions(test_firmware PRIVATE
-  CHUDWARE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/firmware")
+target_link_libraries(test_firmware PRIVATE chudware_firmware chudware_source_paths chudware_doctest_main)
 set_target_properties(test_firmware PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME firmware COMMAND test_firmware)
@@ -510,10 +634,7 @@ set_target_properties(test_kicad_import PROPERTIES
 add_test(NAME kicad_import COMMAND test_kicad_import)
 
 add_executable(test_kicad_roundtrip tests/test_kicad_roundtrip.cpp)
-target_include_directories(test_kicad_roundtrip PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_kicad_roundtrip PRIVATE chudware_ecad)
-target_compile_definitions(test_kicad_roundtrip PRIVATE
-  CHUDWARE_ECAD_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/fixtures/ecad")
+target_link_libraries(test_kicad_roundtrip PRIVATE chudware_ecad chudware_source_paths chudware_doctest_main)
 set_target_properties(test_kicad_roundtrip PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME kicad_roundtrip COMMAND test_kicad_roundtrip)
@@ -578,13 +699,7 @@ target_include_directories(chudware_structural PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(chudware_structural PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json)
 
 add_executable(test_structural tests/test_structural.cpp)
-target_include_directories(test_structural PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_structural PRIVATE chudware_structural)
-# The structural tests read aicad.structure/1 fixtures + the ENR rate table
-# from the source tree; pass the absolute dirs so the test runs from the build dir.
-target_compile_definitions(test_structural PRIVATE
-  CHUDWARE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/structural"
-  CHUDWARE_STRUCT_DATA="${CMAKE_CURRENT_SOURCE_DIR}/structural")
+target_link_libraries(test_structural PRIVATE chudware_structural chudware_source_paths chudware_doctest_main)
 set_target_properties(test_structural PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME structural COMMAND test_structural)
@@ -669,16 +784,11 @@ add_test(NAME spice_sweep COMMAND test_spice_sweep)
 # chudware_cam (which pulls in Clipper2 + miniz). Grows with each CAM wave.
 add_executable(test_cam
   tests/test_cam.cpp
-  tests/test_cam_library.cpp)
-target_include_directories(test_cam PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_cam PRIVATE chudware_cam)
-# The byte-identical feeds test reads the source-tree registry.json (the CAM fold-in
-# ground truth); pass its absolute path so the test runs from the build dir.
-target_compile_definitions(test_cam PRIVATE
-  CHUDWARE_TEST_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json"
-  CHUDWARE_TEST_MACHINES="${CMAKE_CURRENT_SOURCE_DIR}/../services/research/data/machines.json"
-  CHUDWARE_TEST_CAM_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/data/cam/library.json"
-  CHUDWARE_TOOL_LIBRARY_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/fixtures/mfg/tool_library")
+  tests/test_cam_library.cpp
+  tests/test_cam_machines.cpp
+  tests/test_cam_ocl.cpp
+  tests/test_cam_editors.cpp)
+target_link_libraries(test_cam PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cam COMMAND test_cam)
@@ -1032,12 +1142,8 @@ add_library(chudware_materials STATIC
   materials/materials.cpp)
 target_include_directories(chudware_materials PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_materials PUBLIC nlohmann_json::nlohmann_json)
-# Bundled seed fallback for the registry resolver (env -> appdata -> this):
-target_compile_definitions(chudware_materials PRIVATE
-  CHUDWARE_BUNDLED_MATERIALS_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
-target_compile_definitions(chudware_cam PRIVATE
-  CHUDWARE_BUNDLED_MATERIALS_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json"
-  CHUDWARE_BUNDLED_CAM_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/data/cam/library.json")
+target_link_libraries(chudware_materials PRIVATE chudware_source_paths)
+target_link_libraries(chudware_cam PRIVATE chudware_source_paths)
 
 add_library(chudware_dfm STATIC
   dfm/process_profiles.cpp)
@@ -1045,19 +1151,13 @@ target_include_directories(chudware_dfm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_dfm PUBLIC chudware_materials nlohmann_json::nlohmann_json)
 
 add_executable(test_tolerance tests/test_tolerance.cpp)
-target_include_directories(test_tolerance PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_tolerance PRIVATE chudware_tolerance)
-target_compile_definitions(test_tolerance PRIVATE
-  CHUDWARE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+target_link_libraries(test_tolerance PRIVATE chudware_tolerance chudware_source_paths chudware_doctest_main)
 set_target_properties(test_tolerance PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME tolerance COMMAND test_tolerance)
 
 add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp)
-target_include_directories(test_mechanical PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_mechanical PRIVATE chudware_mechanical)
-target_compile_definitions(test_mechanical PRIVATE
-  CHUDWARE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+target_link_libraries(test_mechanical PRIVATE chudware_mechanical chudware_source_paths chudware_doctest_main)
 set_target_properties(test_mechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME mechanical COMMAND test_mechanical)
@@ -1066,20 +1166,14 @@ set_tests_properties(mechanical PROPERTIES
 
 add_executable(test_materials tests/test_materials.cpp)
 target_include_directories(test_materials PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_materials PRIVATE chudware_materials)
-target_compile_definitions(test_materials PRIVATE
-  CHUDWARE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
-  CHUDWARE_TEST_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
+target_link_libraries(test_materials PRIVATE chudware_materials chudware_source_paths)
 set_target_properties(test_materials PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME materials COMMAND test_materials)
 
 add_executable(test_dfm tests/test_dfm.cpp)
 target_include_directories(test_dfm PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_dfm PRIVATE chudware_dfm)
-target_compile_definitions(test_dfm PRIVATE
-  CHUDWARE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
-  CHUDWARE_TEST_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
+target_link_libraries(test_dfm PRIVATE chudware_dfm chudware_source_paths)
 set_target_properties(test_dfm PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME dfm COMMAND test_dfm)
@@ -1287,10 +1381,11 @@ if(CHUDWARE_WITH_OCCT)
     target_link_libraries(chudware_mesh
       PUBLIC chudware_sim nlohmann_json::nlohmann_json)
     if(POLYMESH_ADVISOR_ENABLED)
-      target_link_libraries(chudware_mesh PRIVATE polymesh::advisor ${CMAKE_DL_LIBS})
+      target_link_libraries(chudware_mesh PRIVATE polymesh::advisor ${CMAKE_DL_LIBS} chudware_source_paths)
+      target_compile_definitions(chudware_source_paths PRIVATE
+        CHUDWARE_POLYMESH_ADVISOR_SOURCE_DIR="${POLYMESH_ADVISOR_SOURCE_DIR}")
       target_compile_definitions(chudware_mesh PRIVATE
         CHUDWARE_WITH_POLYMESH_ADVISOR
-        "CHUDWARE_POLYMESH_ADVISOR_SOURCE_DIR=\"${POLYMESH_ADVISOR_SOURCE_DIR}\""
         "CHUDWARE_POLYMESH_ADVISOR_PACKAGE_DIR=\"${POLYMESH_ADVISOR_PACKAGE_DIR}\""
         "CHUDWARE_POLYMESH_MODEL_REVISION=\"${POLYMESH_MODEL_REVISION}\"")
     else()
@@ -1449,10 +1544,9 @@ if(CHUDWARE_WITH_OCCT)
       ENVIRONMENT_MODIFICATION "${_fea_envmod}")
 
     add_executable(test_mesher_advanced tests/test_mesher_advanced.cpp)
-    target_include_directories(test_mesher_advanced PRIVATE
-      ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+    target_include_directories(test_mesher_advanced PRIVATE ${OpenCASCADE_INCLUDE_DIR})
     target_link_libraries(test_mesher_advanced PRIVATE
-      chudware_mesh chudware_geom_occt)
+      chudware_mesh chudware_geom_occt chudware_source_paths chudware_doctest_main)
     set_target_properties(test_mesher_advanced PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     # The bore contract's full-size success case needs the supernodal solver; scalar-LDLT
@@ -1601,11 +1695,9 @@ if(CHUDWARE_WITH_OCCT)
   # Same wiring as test_profile_extrude (chudware_geom_occt now carries TKBO/TKFillet).
   add_executable(test_ops
     tests/test_ops.cpp)
-  target_include_directories(test_ops PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
+  target_include_directories(test_ops PRIVATE ${OpenCASCADE_INCLUDE_DIR})
   target_link_libraries(test_ops PRIVATE
-    chudware_geom_occt chudware_sketch chudware_geom chudware_host_aicm_loader)
+    chudware_geom_occt chudware_sketch chudware_geom chudware_host_aicm_loader chudware_source_paths chudware_doctest_main)
   set_target_properties(test_ops PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME ops COMMAND test_ops)
@@ -1703,7 +1795,7 @@ if(CHUDWARE_WITH_OCCT)
 
   # MSVC /LTCG spends over an hour linking the same document kernel into these
   # small executables. Share that link in optimized Windows builds. CTest still
-  # starts each source in a fresh process with its own labels and environment.
+  # starts each suite in a fresh process with its own labels and environment.
   function(chudware_doc_test name)
     set(target test_${name})
     if(MSVC AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
@@ -1711,21 +1803,22 @@ if(CHUDWARE_WITH_OCCT)
     endif()
     if(NOT TARGET ${target})
       add_executable(${target})
-      target_include_directories(${target} PRIVATE
-        ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+      target_include_directories(${target} PRIVATE ${OpenCASCADE_INCLUDE_DIR})
       target_link_libraries(${target} PRIVATE
-        chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
+        chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_doctest_main)
       set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
       # Each case's name and time as it ends, written at once on Windows too, so a suite
       # killed at its timeout names the case after the last one listed.
-      target_sources(${target} PRIVATE tests/doc_test_unbuffered.cpp)
-      if(target STREQUAL "test_doc_suites")
-        target_sources(${target} PRIVATE tests/doc_test_main.cpp)
-      else()
-        target_compile_definitions(${target} PRIVATE DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN)
+      if(WIN32)
+        target_sources(${target} PRIVATE tests/doc_test_unbuffered.cpp)
       endif()
     endif()
-    target_sources(${target} PRIVATE tests/test_${name}.cpp)
+    if(name STREQUAL "document")
+      set(sources ${CHUDWARE_DOCUMENT_TEST_SOURCES})
+    else()
+      set(sources tests/test_${name}.cpp)
+    endif()
+    target_sources(${target} PRIVATE ${sources})
     if(ARGN)
       target_link_libraries(${target} PRIVATE ${ARGN})
     endif()
@@ -1733,7 +1826,10 @@ if(CHUDWARE_WITH_OCCT)
       # Preserve direct builds and the tests-<suite> dependencies.
       add_custom_target(test_${name})
       add_dependencies(test_${name} ${target})
-      add_test(NAME ${name} COMMAND ${target} "--source-file=*test_${name}.cpp" --no-colors --duration=true)
+      # A comma-separated set of exact filenames selects all parts of this suite.
+      list(TRANSFORM sources REPLACE "^tests/" "*")
+      list(JOIN sources "," source_filter)
+      add_test(NAME ${name} COMMAND ${target} "--source-file=${source_filter}" --no-colors --duration=true)
       # A renamed file must not silently turn into a passing empty test.
       set_tests_properties(${name} PROPERTIES FAIL_REGULAR_EXPRESSION "test cases: +0 +[|]")
     else()
@@ -1770,12 +1866,17 @@ if(CHUDWARE_WITH_OCCT)
   # chudware_sketch (solve_sketch), and chudware_util (the expr evaluator for expr dims).
   add_library(chudware_doc STATIC
     doc/document.cpp
+    doc/document_dress.cpp
+    doc/document_geometry.cpp
+    doc/document_repair.cpp
+    doc/document_sheet.cpp
+    doc/document_solids.cpp
     doc/scad.cpp
     doc/scad_projection.cpp
     util/scad_process.cpp
     doc/selectors.cpp
     doc/picks.cpp
-    doc/session.cpp
+    ${CHUDWARE_SESSION_SOURCES}
     doc/motion_dynamics.cpp
     doc/recon.cpp
     doc/assembly.cpp
@@ -1918,6 +2019,13 @@ if(CHUDWARE_WITH_OCCT)
     add_test(NAME ${_scad_test} COMMAND test_${_scad_test})
     set_tests_properties(${_scad_test} PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
   endforeach()
+  # test_scad_process runs its own binary as the renderer inside the bubblewrap
+  # sandbox, which sees system libraries but not the build tree. Linkers that keep
+  # every listed library (Fedora's) would record the build tree's libocl.so, which
+  # the test never calls, and the sandboxed copy would fail to load (exit 127).
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(test_scad_process PRIVATE "LINKER:--as-needed")
+  endif()
   if(WIN32)
     target_compile_definitions(test_scad_process_windows PRIVATE _WIN32_WINNT=0x0A00)
     target_link_libraries(test_scad_process_windows PRIVATE ws2_32 shell32)
@@ -1969,7 +2077,7 @@ if(CHUDWARE_WITH_OCCT)
 
   # --- Format-registry lockstep: doc_formats payload vs the frozen dump of the
   # retired Python engine's list_formats + detect_format. ---------------------------
-  chudware_doc_test(formats_registry chudware_util)
+  chudware_doc_test(formats_registry chudware_util chudware_source_paths)
   set_tests_properties(formats_registry PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- Siemens NX .prt import: detection, native lane on corpora/nx_fixtures ----
@@ -1981,7 +2089,7 @@ if(CHUDWARE_WITH_OCCT)
   chudware_doc_test(sketch3d_doc)
   set_tests_properties(sketch3d_doc PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
-  # --- Sketch-on-face DISPLAY fix (doc/session.cpp resolve_sketch_plane) -------
+  # --- Sketch-on-face DISPLAY fix (doc/session_sketch.cpp resolve_sketch_plane) -------
   # A sketch whose refs.plane is a kind=="face" selector must ENTER on that face:
   # doc_sketch_enter's plane_frame origin at the face offset, not SketchPlane::top()
   # (origin 0,0,0 — the reported display bug). Builds a box (rect sketch + extrude H)
@@ -2006,7 +2114,7 @@ if(CHUDWARE_WITH_OCCT)
   # --- Convert Entities / external sketch references ---------------------------
   # Kernel: project_edges_to_plane (recon.cpp) — orthographic GeomProjLib projection then
   # classify (oblique circle -> ellipse, in-plane circle -> circle, perpendicular edge ->
-  # point). Op: sketch_convert (session.cpp) — the op both GUIs emit; was contracted in
+  # point). Op: sketch_convert (session_sketch_ops.cpp) — the op both GUIs emit; was contracted in
   # doc_ops.md C53 but unimplemented (every Convert Entities click failed 'unsupported').
   chudware_doc_test(sketch_convert)
   set_tests_properties(sketch_convert PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
@@ -2020,7 +2128,7 @@ if(CHUDWARE_WITH_OCCT)
 
   # --- 6-axis session regressions (2026-10-10): fix on a solved profile, centroid-only
   # region selectors, refused inert extrude params (sketch.cpp adopt_solved_coordinates /
-  # nonconvergence_reason, validate.cpp unknown_feature_params, session.cpp op path).
+  # nonconvergence_reason, validate.cpp unknown_feature_params, session_ops.cpp op path).
   chudware_doc_test(sixaxis_regressions)
   set_tests_properties(sixaxis_regressions PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2110,7 +2218,7 @@ if(CHUDWARE_WITH_OCCT)
   set_tests_properties(drawing_provenance PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A3: pattern feature compilers — linear_pattern / circular_pattern ------
-  # core/doc/document.cpp's pattern branches REPLICATE a referenced seed solid with
+  # core/doc/document_dress.cpp's pattern branches REPLICATE a referenced seed solid with
   # rigid transforms (geom/transform.cpp: translate_copy / rotate_copy) and FUSE the
   # copies into one body (the geometry-pattern strategy ported from the retired Python
   # engine, in the simplified id-ref model). The test round-trips a linear + a circular
@@ -2122,7 +2230,7 @@ if(CHUDWARE_WITH_OCCT)
   set_tests_properties(pattern PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A4: mirror feature compiler — reflect a body about a plane ------------
-  # core/doc/document.cpp's mirror branch reflects a referenced seed solid across a
+  # core/doc/document_dress.cpp's mirror branch reflects a referenced seed solid across a
   # plane (a FACE SELECTOR or an explicit plane_point/normal) via a mirror gp_Trsf
   # (geom/transform.cpp: mirror_copy) and either FUSES the reflection into the body
   # (merge:true, default) or keeps it as a separate body (merge:false). The test
@@ -2168,7 +2276,7 @@ if(CHUDWARE_WITH_OCCT)
   # cylinder features and asserts on the returned JSON -- no host AICM loader needed (no
   # mesh parsing here, unlike test_document/test_mirror/test_hole), so this target skips
   # chudware_host_aicm_loader.
-  chudware_doc_test(interference)
+  chudware_doc_test(interference chudware_source_paths)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(interference PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2181,7 +2289,7 @@ if(CHUDWARE_WITH_OCCT)
   set_tests_properties(render_diff PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A5: hole feature compiler — drill simple/cbore/csink bores into a body ---
-  # core/doc/document.cpp's hole branch drills hole(s) at position(s) on a FACE-
+  # core/doc/document_dress.cpp's hole branch drills hole(s) at position(s) on a FACE-
   # SELECTOR-resolved planar face, building a cylinder/cbore/csink tool per position
   # (geom/hole.cpp: make_hole_tool), unioning them, and cutting the union from the
   # body — the SolidWorks Hole Wizard multi-position behaviour, simplified (no thread
@@ -2286,6 +2394,9 @@ if(CHUDWARE_WITH_OCCT)
   # Ship a usable PDB next to libchudware.dll WITHOUT dropping optimization, so the sampling
   # profiler resolves OUR frames to real names (OCCT stays module-level — no OCCT PDBs).
   # /Z7, not /Zi: the linker's /DEBUG still writes the PDB, and ccache can cache the objects.
+  if(COMMAND chudware_msvc_lto_large_link)
+    chudware_msvc_lto_large_link(chudware)
+  endif()
   if(MSVC)
     target_compile_options(chudware PRIVATE /Z7)
     target_link_options(chudware PRIVATE /DEBUG /OPT:REF /OPT:ICF)
@@ -2320,6 +2431,12 @@ if(CHUDWARE_WITH_OCCT)
   if(CHUDWARE_WITH_LIB3MF)
     chudware_lib3mf_copy_dll(chudware)   # lib3mf.dll for the CppDynamic 3MF binding
   endif()
+  if(CHUDWARE_WITH_OCL AND UNIX AND NOT APPLE)
+    # libocl.so (OpenCAMLib) is linked, not dlopened: wherever libchudware.so is staged,
+    # the loader finds it beside it.
+    set_property(TARGET chudware APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+    set_property(TARGET chudware APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
+  endif()
 
   # --- chudware_probe: load libchudware the way the HOST will (dlopen / LoadLibrary) -
   # Links NEITHER the core static libs NOR OCCT — only nlohmann_json. It loads
@@ -2349,6 +2466,7 @@ if(CHUDWARE_WITH_OCCT)
   # #ifdef _WIN32 / #ifndef _WIN32, so there is one source list to maintain.
   add_executable(chudware-hostd
     hostd/main.cpp
+    hostd/build_info.cpp
     hostd/server.cpp
     hostd/worker_bridge.cpp           # lazy python worker for engine-unknown RPCs (web PLM/AI roles)
     hostd/child_supervisor.cpp        # POSIX: fork/PDEATHSIG/execvpe
@@ -2568,11 +2686,13 @@ if(TARGET test_nsolve)
   # spot checks: peg-in-hole DOF, chain convergence, over-defined/redundant/suppressed).
   add_executable(test_mate_corpus
     tests/test_mate_corpus.cpp)
-  target_include_directories(test_mate_corpus PRIVATE ${doctest_SOURCE_DIR})
-  target_link_libraries(test_mate_corpus PRIVATE chudware_mate)
+  target_link_libraries(test_mate_corpus PRIVATE chudware_mate chudware_source_paths chudware_doctest_main)
   set_target_properties(test_mate_corpus PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME mate_corpus COMMAND test_mate_corpus)
+  # Run outside the compilation directory to catch fixture lookups that
+  # assume __FILE__ is absolute when ccache has made it relative.
+  add_test(NAME mate_corpus COMMAND test_mate_corpus
+    WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_mate_corpus>")
 
   # Release cross-platform parity corpus: compile the same 12 canonical documents on every
   # native architecture, then emit a JSON dump for scripts/platform_parity.py. The target
@@ -2585,9 +2705,7 @@ if(TARGET test_nsolve)
       ${OpenCASCADE_INCLUDE_DIR})
     target_link_libraries(test_platform_parity PRIVATE
       chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_mate
-      chudware_host_aicm_loader)
-    target_compile_definitions(test_platform_parity PRIVATE
-      CHUDWARE_PLATFORM_PARITY_CORPUS="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/corpora/platform_parity")
+      chudware_host_aicm_loader chudware_source_paths)
     if(CHUDWARE_WITH_POLYMESH)
       target_link_libraries(test_platform_parity PRIVATE chudware_mesh)
       target_compile_definitions(test_platform_parity PRIVATE CHUDWARE_WITH_POLYMESH)
@@ -2672,10 +2790,7 @@ set_target_properties(test_mfg_foundation PROPERTIES
 add_test(NAME test_mfg_foundation COMMAND test_mfg_foundation)
 
 add_executable(test_grbl_protocol tests/test_grbl_protocol.cpp)
-target_include_directories(test_grbl_protocol PRIVATE ${doctest_SOURCE_DIR})
-target_compile_definitions(test_grbl_protocol PRIVATE
-  CHUDWARE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(test_grbl_protocol PRIVATE chudware_manufacturing)
+target_link_libraries(test_grbl_protocol PRIVATE chudware_manufacturing chudware_source_paths chudware_doctest_main)
 set_target_properties(test_grbl_protocol PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_grbl_protocol COMMAND test_grbl_protocol)
@@ -2695,15 +2810,13 @@ foreach(_mfg_test test_device_lane test_mfg_authorization test_twin test_print_m
                   test_mfg_lane test_transport_serial test_transport_net)
   add_executable(${_mfg_test} tests/${_mfg_test}.cpp)
   target_include_directories(${_mfg_test} PRIVATE ${doctest_SOURCE_DIR})
-  target_compile_definitions(${_mfg_test} PRIVATE
-    CHUDWARE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
   set_target_properties(${_mfg_test} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME ${_mfg_test} COMMAND ${_mfg_test})
 endforeach()
-target_link_libraries(test_device_lane PRIVATE chudware_manufacturing)
+target_link_libraries(test_device_lane PRIVATE chudware_manufacturing chudware_source_paths chudware_doctest_main)
 target_link_libraries(test_mfg_authorization PRIVATE chudware_manufacturing)
-target_link_libraries(test_twin PRIVATE chudware_twin)
+target_link_libraries(test_twin PRIVATE chudware_twin chudware_source_paths)
 target_link_libraries(test_print_model PRIVATE chudware_print)
 target_link_libraries(test_mfg_lane PRIVATE chudware_manufacturing)
 target_link_libraries(test_transport_serial PRIVATE chudware_manufacturing)
@@ -2711,10 +2824,7 @@ target_link_libraries(test_transport_net PRIVATE chudware_manufacturing)
 
 # Turning + laser/plasma/waterjet process models. Reads the checked-in fixtures directly.
 add_executable(test_cam_processes tests/test_cam_processes.cpp)
-target_include_directories(test_cam_processes PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(test_cam_processes PRIVATE chudware_cam)
-target_compile_definitions(test_cam_processes PRIVATE
-  CHUDWARE_MFG_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/fixtures/mfg")
+target_link_libraries(test_cam_processes PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam_processes PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cam_processes COMMAND test_cam_processes)
@@ -2962,3 +3072,14 @@ chudware_add_utf8_manifest_test(utf8_manifest chudware-hostd chudware-shape-buil
 # Label registered tests and expose suite-specific build targets.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)
 chudware_apply_test_suites(core)
+
+# Everything a Windows release takes from core: the engine and the DLLs beside it,
+# the daemon and the geometry worker. release.yml builds only this target, because in
+# an LTO build every test program is a link-time code generation link of its own
+# (about 45 minutes on the release runner) and the Windows gate runs those tests.
+add_custom_target(chudware_release_programs)
+foreach(_chudware_shipped chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl)
+  if(TARGET ${_chudware_shipped})
+    add_dependencies(chudware_release_programs ${_chudware_shipped})
+  endif()
+endforeach()

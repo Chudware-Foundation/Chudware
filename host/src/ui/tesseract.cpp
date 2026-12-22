@@ -17,6 +17,7 @@
 // logo breathe, and a hand-picked constant would either clip on the near pass or float in dead
 // space. The fit is a few thousand flops, computed on first use and cached.
 #include "tesseract.h"
+#include "anim.h"
 
 #include <cmath>
 
@@ -351,22 +352,11 @@ const char* tesseractAnimName(TesseractAnim anim) {
 
 const char* tesseractAnimBlurb(TesseractAnim anim) {
     switch (anim) {
-        case TesseractAnim::DoubleRotation:
-            return "A 3D projection of a tesseract performing a double rotation about two "
-                   "orthogonal planes in 4-dimensional space.";
-        case TesseractAnim::Isoclinic:
-            return "An isoclinic rotation: both orthogonal 4D planes turn in lockstep, so every "
-                   "vertex traces a perfect circle and the figure rolls smoothly without ever "
-                   "turning inside out.";
-        case TesseractAnim::Octave:
-            return "A double rotation with its two planes locked at exactly 2:1: the figure "
-                   "turns inside out twice for every roll, then lands back where it started — "
-                   "a short, closed loop.";
+        case TesseractAnim::DoubleRotation: return "Rolls and folds at different speeds.";
+        case TesseractAnim::Isoclinic:      return "Rolls smoothly without turning inside out.";
+        case TesseractAnim::Octave:         return "Folds twice per roll in a short loop.";
         case TesseractAnim::EightCell:
-        default:
-            return "A simple 4D rotation that folds the fourth axis through the viewing "
-                   "direction: the inner cube swells toward you, swallows the outer one, and the "
-                   "figure turns itself inside out.";
+        default:                            return "The inner and outer cubes trade places.";
     }
 }
 
@@ -377,7 +367,7 @@ void drawTesseract(ImDrawList* dl, ImVec2 center, float size, double timeSec,
         anim = TesseractAnim::EightCell;
     const AnimDef& def = animDef(anim);
     float phase[2];
-    animAngles(def, timeSec, phase);
+    animAngles(def, ui::anim::brandStill() ? 0.0 : timeSec, phase);
     paint(dl, center, size, def, styleFit(anim), phase, col, thickness,
           size < kLodDropWAxisPx);
 }
@@ -389,6 +379,7 @@ void drawTesseractSpinner(ImDrawList* dl, ImVec2 center, float size, double time
     // indicator has to read instantly at 14 px, and it is drawn from leaf widgets with no
     // Settings in scope.
     const AnimDef& def = animDef(TesseractAnim::EightCell);
+    if (ui::anim::brandStill()) timeSec = 0.0;
     const float phase[1] = {(float)std::fmod(timeSec * (double)kSpinBusy, 6.283185307179586)};
     // Busy pulse: a gentle brightness swell twice per inside-out cycle so the indicator reads
     // as actively working, not idling. Only the ink breathes — the fitted projection keeps the

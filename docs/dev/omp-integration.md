@@ -50,7 +50,9 @@ A slow settlement probe is not a dead runtime. `wait_for_settled` opens with a `
 
 Turn failures reported by the host, worker, OMP process or control protocol use
 `runtime_error`; reported provider/API failures use `provider_error`. Explicit
-turn-budget and cancellation outcomes retain their own reasons.
+turn-budget and cancellation outcomes retain their own reasons. Retry and failure
+rows surface the provider's HTTP status and message, including any reset time.
+Keep local HTTP request dump paths out of the conversation and its feed.
 
 Source updates do not hot-reload existing Python workers or trusted extensions.
 After affected runs settle, fully quit the app and allow the daemon's idle exit
@@ -180,7 +182,7 @@ Pickers retain last-confirmed availability during transient refresh failures and
 explicit sign-out or disabled credentials revoke it. A disk-cached catalog alone never
 authorizes a model, and online selections preserve OMP's exact provider/model identity.
 
-Compaction uses the selected method exactly: Automatic follows the runtime's effective order with the experimental `snapcompact` removed (an order of only `snapcompact` becomes `soft`), so snapcompact never runs unless selected; Off disables it; explicit Snapcompact, Shake and Summary select `snapcompact`, `shake` and `soft` respectively as singleton orders. No silent fallback or substitution is allowed. If an exact manual operation cannot be supported, report that rather than changing the selected policy. Automatic compaction starts at the threshold of Settings → AI → Compaction (`agent.compaction.threshold_tokens` and per-model `agent.compaction.model_thresholds`; `services/agent/compaction_threshold.py`). The defaults are 400k for every Anthropic model, 500k for other models with a window of at least 1M tokens and 250k otherwise, never above 90% of the window. They reach OMP with the rest of `compaction_settings` as a fixed global `compaction.thresholdTokens` plus a `compaction.modelThresholds` record of fixed `f<N>` triggers (`anthropic/*` and per-model entries computed from the windows `omp_models_list` records in `cache/model_windows.json`), so OMP resolves the threshold of whichever model a session or sub-agent runs; only session-stable inputs (config and the recorded catalog) feed them, never the turn's model. A fixed trigger above a model's standard window makes OMP present its extended window (which may be priced higher above a long-context threshold, e.g. Haiku 5.5 above 100k); a trigger at or above the actual window compacts at the window minus OMP's reserve. The shared catalog process runs with `extendedContext: true` so the catalog reports each model's largest window, which is also what the composer's context meter shows, with a tick and tooltip at the compaction point. The GUI mirrors the rule in `host/src/ui/compaction_threshold.h`. Memory selections are off, local, hindsight, mnemopi and sharpshooter; the historical `mnemo` value migrates explicitly to `mnemopi`, without backend fallback.
+Compaction uses the selected method exactly: Automatic follows the runtime's effective order with the experimental `snapcompact` removed (an order of only `snapcompact` becomes `soft`), so snapcompact never runs unless selected; Off disables it; explicit Snapcompact, Shake and Summary select `snapcompact`, `shake` and `soft` respectively as singleton orders. No silent fallback or substitution is allowed. If an exact manual operation cannot be supported, report that rather than changing the selected policy. Automatic compaction starts at the threshold of Settings → AI → Compaction (`agent.compaction.threshold_tokens` and per-model `agent.compaction.model_thresholds`; `services/agent/compaction_threshold.py`). The defaults are 400k for every Anthropic model, 500k for other models with a window of at least 1M tokens and 250k otherwise, never above 90% of the window. They reach OMP with the rest of `compaction_settings` as a fixed global `compaction.thresholdTokens` plus a `compaction.modelThresholds` record of fixed `f<N>` triggers (`anthropic/*` and per-model entries computed from the windows `omp_models_list` records in `cache/model_windows.json`), so OMP resolves the threshold of whichever model a session or sub-agent runs; only session-stable inputs (config and the recorded catalog) feed them, never the turn's model. A fixed trigger above a model's standard window makes OMP present its extended window (which may be priced higher above a long-context threshold, e.g. Haiku 5.5 above 100k); a trigger at or above the actual window compacts at the window minus OMP's reserve. The shared catalog process runs with `extendedContext: true` to request the largest available runtime budget. The composer shows the larger of the selected model's total context and the user's `context_window` setting. For [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra), for example, the Codex catalog reports the 922k input limit. The meter shows 1.05M total and lists input and output limits on hover. The tick and tooltip use the runtime budget for compaction. Enlarging the display scale does not change provider limits. The GUI mirrors the rule in `host/src/ui/compaction_threshold.h`. Memory selections are off, local, hindsight, mnemopi and sharpshooter; the historical `mnemo` value migrates explicitly to `mnemopi`, without backend fallback.
 
 OMP runtime settings that Chudware does not own are never copied into `config.json`.
 Settings → AI shows rows of OMP's own settings panel under Chudware's tabs (Models, Context,
@@ -236,8 +238,14 @@ An off/no-replacement response is reported as skipped.
 
 Main chat starts with `measure_part` for mass and volume and `render_part`
 for visual review. Check critical distances with `measure_between` first,
-then inspect one planned four-view image. Use `target` for a feature or face
-and add `view="auto"` for one close-up. The sketch tools include
+then inspect one plain isometric image. Use `target` for one feature close-up,
+`section` for a cut, or `view="grid"` for the four planned views. Named orthographic
+views default to annotations for checking patterns. Plain iso skips the overlay
+unless requested. `component_colors=True` shades visible assembly instances by
+component ID. On multibody parts, including STEP imports, it uses the current
+solid body IDs shared by the mesh and display metadata. A single compound body
+keeps one ID even when it contains disconnected geometry. The overlay leaves
+saved appearances intact. The sketch tools include
 `render_sketch(sketch)` for the local profile and `sketch_health` for solver
 diagnostics. Explicit solid views such as `views=["top", "iso"]` show the part
 around a sketch. A rejected solve shows the authored seed and says so.
@@ -252,6 +260,12 @@ call the legacy tools explicitly with either setting.
 `omp_tools.py` projects the live `services/mcp` registry and enforces existing authorization, guardrails and result envelopes. `omp_extension.ts` is a trusted per-session extension; each root or child factory binds its own agent identity and reaches the same Python registry through `omp_bridge.py` and its private authenticated control transport. Tools are discoverable, including the CAD toolbox/discovery and enablement helpers; callbacks carry trusted agent context, not identity supplied in tool arguments. Preserve structured results, images and spill references, and consult the actual registry schemas/result contracts instead of inventing tools or fields. `omp_events.py` maps runtime frames to the feed, including real settlement and errors. `omp_questions.py` handles user-question batches.
 
 ### Context budget
+
+On a direct copilot `measure_between` call, the model receives the readings,
+anchors, selectors and resolved references. The sampled outlines at `a.polyline`
+and `b.polyline` remain in structured details for the viewer. Eval, command
+bridges and standalone MCP callers retain the complete measurement. Existing
+result limits and spill behavior apply to the model text.
 
 `tools/agent_context_audit.py <journal.jsonl> --steps --pass-tool save_part` splits a conversation's context into system prompt and tool schemas, thinking, the assistant's own output, tool-result text per tool, images and reminders, using the exact per-request `usage` OMP records. On Anthropic requests the extension's `before_provider_request` hook rewrites OMP's `context_management`: `clear_thinking` keeps only the turn in progress (OMP sends `keep: "all"`; the API counts a whole tool loop as one turn, so a running loop keeps its reasoning), and `clear_tool_uses` clears the oldest tool results once a request passes 100k input tokens, at least 25k at a time, keeping the newest 12 and never `cad_guide`, `cad_skill` or `todo`. The edits run on the provider side: the journal and the GUI keep every result. Do not rewrite earlier messages in the `context` hook to save tokens: with thinking block binding, any client-side change to an earlier message drops the thinking of every later assistant message. A repeated identical `cad_guide`/`cad_skill` call (direct, not from eval) returns a one-line pointer to the earlier copy; the next identical call returns the full text again. `list_parts`, `workspace_status`, `describe_part` and `check_sketch` answer compactly unless called with `detail=True`.
 
@@ -268,7 +282,7 @@ runtime, so they cannot change the provider prefix or cost a cache hit. Sub-agen
 [agent events](../../contracts/agent_events.md#omp-activity-surface-append-only-2026-11-05).
 
 OMP's `todo` is the only task-list tool online; Chudware's `task_list` is not advertised
-to this lane (`omp_tools.OMP_SUPERSEDED_TOOLS`). Settings → "Task list preference" becomes
+to this lane (`omp_tools._OMP_EXCLUDED`). Settings → "Task list preference" becomes
 the conversation process's todo policy in its `--config` overlay: Off sets
 `todo.enabled: false` and drops the tool; the other three set `todo.enabled: true` (the
 preference outranks a user's own `todo.enabled: false`, which would stop OMP from starting
@@ -278,6 +292,25 @@ after compaction). Like the memory backend, a change applies when the chat's pro
 next starts.
 
 Registration and activation are separate. The full authorized CAD catalog remains registered, but only the core/meta bootstrap and explicitly enabled categories are initially active. The online main chat's bootstrap also holds the everyday modelling loop (`tool_categories.MAIN_CHAT_MODELING_TOOLS`: create, import, `add_features`, save, `render_part`/`render_sketch`, measure, query and health checks, job waits) as direct provider tools, because a tool loaded later needs an `enable_tools` round trip and then runs as a `bash` command whose schema the model reads only through `--help`; other domains still load on request. Inactive tools must appear in neither provider tool schemas nor the system prompt's `# Tool Commands` catalog. Merely marking a tool discoverable is insufficient: OMP lists mounted tools in that catalog. `enable_tools` republishes the active subset and waits for the calling root or child factory to apply the new generation before returning; tool availability must not depend on a later frame or another agent's refresh.
+
+Online discovery counts and pages the host bindings published for the session.
+The external MCP lifecycle tools `set_project`, `restart_engine` and `reload_server`
+have no in-app implementation. The online schemas omit aliases, inert `resume` and
+the refused geometry repair flags. Native `import_part(path=...)` opens in place.
+Use `copy=True` for independent scratch work. Keep the first paragraphs of the
+tools in `_OMP_BRIEF` and their curated notes sufficient for everyday calls.
+Detailed references remain in `cad_guide` and the external registry. Main chat
+starts with `check_model_history` and `verify_battery` and can load `inspect_feature`
+for follow-up inspection. Listing or inspecting parts no longer injects the
+part authoring workflow.
+
+For a step or recess, `render_part(view="top", depth="color")` sends one PNG
+with the shaded view and a depth map. Use `depth="gray"` for grayscale. The
+legend spans the visible mesh in mm along the camera axis, relative to the
+nearest visible sample. A perspective camera needs reciprocal depth converted
+back to mm before normalization. Black marks misses. Use a section for hidden
+geometry, and confirm dimensions against the B-rep. The depth view requires the
+camera frame and a successful mesh depth pass within the existing triangle budget.
 
 The bridge retains each CAD tool's original runtime presentation across root
 and child factories. Tools initially inactive, or registered after startup,
@@ -448,6 +481,11 @@ Eval's start (`status` phase `tool`) creates its running row, which its final `a
 updates in place, so bridged calls nest under it while it runs.
 Copy/export still lists every row. `CHUDWARE_SHOT=toolnest` renders the nesting headlessly.
 
+Tool rows use the runtime's reported latency, including explicit zero. When absent,
+the mapper measures elapsed time between the first execution start and terminal frame
+for the same call ID on a monotonic clock. This includes event handling delays. Streamed
+arguments do not start the clock. An unmatched end retains the zero default.
+
 The transcript shows every image a tool result put in front of the model, at the row of the
 call that produced it. `omp_events._tool_end` lists a CAD payload's image references and also
 writes out the image blocks a runtime tool attached with no path (`read` of an image file, a
@@ -455,6 +493,9 @@ screenshot), so `agent.tool_call.artifacts` covers both; events carry paths, nev
 image also gets a bounded copy under `<data>/cache/agent_images/<conversation>/`
 (`tool_images.transcript_copy`, `thumb_path`), which the 7-day render-cache prune leaves alone
 and the GUI deletes with the conversation, so a reopened chat still shows what the model saw.
+The host loads each distinct render path once per attachment pass. It derives source dimensions
+from the same bytes and marks failed references with `delivered: false`. The event mapper uses
+those flags first and infers any additional omissions from the remaining image blocks.
 A reference with no image block in the result (`delivered: false`) draws a "not shown to the
 model" chip, and `artifacts_omitted` a "+N more" line. An image is listed once: a `bash` row
 skips what its `:cmd:<n>` rows list, and an `eval` row skips the blocks OMP re-attaches for its

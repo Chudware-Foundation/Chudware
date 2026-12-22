@@ -563,3 +563,58 @@ def test_polymesh_cli_names_an_out_of_memory_kill(tmp_path, monkeypatch):
                 out_dir=str(tmp_path / "PLATE"), **_PLATE_ARGS, **_SOLVE_ARGS)
     assert rep["ok"] is False and rep["reason"] == "out_of_memory", rep
     assert "coarsen h_m" in rep["error"]
+
+def test_printable_sim_report(tmp_path):
+    path = tmp_path / "study.html"
+    args = dict(output_path=str(path), study={"name": "Bracket <test>", "type": "static"},
+                study_result=_result(), probes=[{"point_mm": [1, 2, 3],
+                    "fields": {"von_mises_mpa": 15.25}}],
+                plots=[{"title": "Load curve", "x_label": "Time (s)", "y_label": "Force (N)",
+                        "x": [0, 1], "y": [2, 4]}])
+    response = _call(_tools(), "sim_report", **args)
+    assert response["ok"], response
+    html = path.read_text(encoding="utf-8")
+    assert "Bracket &lt;test&gt;" in html and "15.25" in html and "Load curve" in html
+    args["study_result"] = {"partial": True}
+    assert not _call(_tools(), "sim_report", **args)["ok"]
+    assert path.read_text(encoding="utf-8") == html
+
+
+def test_printable_stored_study(tmp_path, monkeypatch):
+    from services.mcp import cad_common
+    monkeypatch.setattr(cad_common, "_doc", lambda d: d)
+    monkeypatch.setattr(cad_common.cb, "call", lambda method, args: {"studies": [
+        {"id": "m", "type": "modal", "name": "Oscillation", "results": {"freqs_hz": [43, 57]}}
+    ]})
+    path = tmp_path / "modes.html"
+    result = _call(_tools(), "sim_report", output_path=str(path), doc_id="part", study="m")
+    assert result["ok"], result
+    assert "Natural frequencies" in path.read_text(encoding="utf-8")
+
+
+def test_probe_curve_and_report_samples(tmp_path):
+    tools = _tools()
+    args = dict(study={"type": "flow"}, study_result={"drag_trace": [-1, 0, 2], "drag_stride": 4})
+    listed = _call(tools, "sim_probe", **args)
+    assert listed["series"][0]["count"] == 3
+    result = _call(tools, "sim_probe", **args, series=1, samples=[1, 3])
+    assert result["samples"][0]["Drag (N)"] == -1
+    assert result["samples"][1]["Solver sample"] == 9
+    for bad in ([True], [0], [4], []):
+        assert not _call(tools, "sim_probe", **args, series=1, samples=bad)["ok"]
+    path = tmp_path / "flow.html"
+    saved = _call(tools, "sim_report", **args, output_path=str(path), probes=result["samples"])
+    assert saved["ok"] and "Probe readings" in path.read_text(encoding="utf-8")
+
+
+def test_report_includes_stored_solver_context(tmp_path):
+    study = {"type": "fea_static", "id": "A", "n_elems": 1234, "solver_notes": ["Check mesh"],
+             "results": {"summary_nodes_excluded": 10, "max_von_mises_mpa": 14}}
+    path = tmp_path / "result.html"
+    args = dict(output_path=str(path), study=study)
+    assert _call(_tools(), "sim_report", **args)["ok"]
+    html = path.read_text(encoding="utf-8")
+    assert "1234" in html and "Check mesh" in html and "excludes two element rings" in html
+    for invalid in ({"ok": True}, {"state": "running"}, {"study_id": "B", "n_nodes": 10}):
+        assert not _call(_tools(), "sim_report", **args, study_result=invalid)["ok"]
+    assert path.read_text(encoding="utf-8") == html

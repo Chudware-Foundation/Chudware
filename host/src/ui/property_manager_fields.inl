@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
@@ -478,7 +479,6 @@ static bool applyAiDimPatch(PMField& f, const nlohmann::json& value, bool ips) {
     f.dimInputIps = ips;
     f.dimTextDirty = true;
     const bool valid = parseFieldText(f, ips);
-    f.dimTextEntry = !valid || !f.dimExpr.empty();
     if (valid && f.dimExpr.empty()) {
         const std::string display = pmFieldValueText(f.def, f.dimValue, ips);
         std::snprintf(f.dimBuf.data(), f.dimBuf.size(), "%s", display.c_str());
@@ -650,7 +650,6 @@ static void initField(PMField& f, const PMFieldDef& d, bool ips) {
             f.dimExprRawString = false;
             f.dimValueKnown = true;
             f.dimExpr.clear();
-            f.dimTextEntry = false;
             f.dimInputIps = ips;
             f.dimTextDirty = f.dimTextEditing = false;
             std::string disp = pmFieldValueText(&d, d.dimDefault, ips);
@@ -692,6 +691,48 @@ static std::string pmBodyLabel(const nlohmann::json& selector, const nlohmann::j
         }
     }
     return "Body " + std::string(id);
+}
+
+// A live chamfer trims its supporting faces. Use the input selector only on
+// that preview's own body, before any later feature can renumber the faces.
+// The live id still drives highlighting. Saved references are never rewritten.
+static nlohmann::json pmChamferInputFace(const nlohmann::json& statuses,
+                                         const std::vector<std::string>& owners,
+                                         const std::string& feature, uint32_t face,
+                                         const nlohmann::json& displayed) {
+    if (feature.empty() || !face || !statuses.is_array() || statuses.empty() ||
+        std::find(owners.begin(), owners.end(), feature) == owners.end()) return {};
+    const auto& last = statuses.back();
+    if (!last.is_object() || last.value("id", std::string()) != feature ||
+        !last.value("ok", false) || !last.contains("data")) return {};
+    const auto& data = last["data"];
+    if (!data.contains("chamfer_reference_faces")) return {};
+    for (const auto& row : data["chamfer_reference_faces"]) {
+        if (!row.is_object() || row.value("face_id", 0u) != face ||
+            !row.contains("selector") || !row["selector"].is_object()) continue;
+        auto source = row["selector"];
+        if (displayed.contains("owner_feature"))
+            source["owner_feature"] = displayed["owner_feature"];
+        return source;
+    }
+    return {};
+}
+
+// A displayed ordinal describes the pick, never the identity of a rebound candidate.
+static std::string pmSelectorLabel(const nlohmann::json& sel) {
+    if (sel.is_string()) return sel.get<std::string>();
+    std::string kind = sel.value("kind", std::string("ref"));
+    if (kind.empty()) return "Ref";
+    kind[0] = (char)std::toupper((unsigned char)kind[0]);
+    if (kind == "Face") {
+        const auto side = sel.find("side");
+        if (side != sel.end() && side->is_string() && !side->get_ref<const std::string&>().empty())
+            kind += " (" + side->get<std::string>() + ")";
+        const auto index = sel.find("hint_index");
+        if (index != sel.end() && index->is_number_integer() && *index >= 0 && *index < std::numeric_limits<int>::max())
+            kind += " #" + std::to_string(index->get<int>() + 1);
+    }
+    return kind;
 }
 
 void PropertyManager::loadFromTree(const nlohmann::json& feature) {
@@ -849,10 +890,7 @@ void PropertyManager::loadFromTree(const nlohmann::json& feature) {
                     auto add = [&](const nlohmann::json& selObj) {
                         if (!selObj.is_object() && !selObj.is_string()) return;
                         PMSelEntry e; e.selector = selObj;
-                        std::string k = selObj.is_string()
-                            ? selObj.get<std::string>() : selObj.value("kind", std::string("ref"));
-                        if (!f.def->selKinds.body)
-                            e.label = k.empty() ? "ref" : (char)std::toupper((unsigned char)k[0]) + k.substr(1);
+                        if (!f.def->selKinds.body) e.label = pmSelectorLabel(selObj);
                         f.picks.push_back(e);
                     };
                     if (rv.is_array()) for (const auto& s : rv) add(s);
@@ -1421,10 +1459,64 @@ static const char* pmBooleanSelectionHint(const std::vector<PMField>& fields) {
     return nullptr;
 }
 
-// Validate every active editor before checking references. Geometry constraints belong to the
-// compiler, not a generic positive-dimension heuristic (datum offsets may be signed or zero).
+// Resolve origin planes, stored datums and the geometry of a planar face pick.
+// Mid Plane uses the first normal and the mean of the two support points.
+static const char* pmMidPlaneHint(const std::vector<PMField>& fields,
+                                  const nlohmann::json* datums) {
+    struct Support { std::array<float, 3> origin{}, normal{}; };
+    auto resolve = [&](const nlohmann::json& sel, Support& p) {
+        const nlohmann::json* plane = &sel;
+        if (sel.is_string() || (sel.is_object() && sel.value("kind", "") == "datum")) {
+            const auto id = sel.is_string() ? sel.get<std::string>() : sel.value("feature", "");
+            if (id == "plane.top")   { p.normal[2] = 1; return true; }
+            if (id == "plane.front") { p.normal[1] = -1; return true; }
+            if (id == "plane.right") { p.normal[0] = 1; return true; }
+            if (!datums) return false;
+            for (const auto& d : *datums)
+                if (d.is_object() && d.value("id", "") == id) { plane = &d; break; }
+        } else if (sel.is_object() && sel.contains("surf") && sel["surf"] != "plane") {
+            return false;
+        }
+        const auto* normal = pmJsonField(*plane, "normal");
+        if (!normal || normal->is_null()) normal = pmJsonField(*plane, "axis");
+        const auto* point = pmJsonField(*plane, "origin");
+        if (!point) point = pmJsonField(*plane, "centroid");
+        return normal && point && pmVec3(*normal, p.normal) && pmVec3(*point, p.origin);
+    };
+    Support a, b;
+    bool haveA = false, haveB = false;
+    for (const auto& f : fields) {
+        if (f.def->kind != PMFieldKind::SelectorWell || f.picks.empty() ||
+            !fieldVisible(*f.def, fields)) continue;
+        const auto& sel = f.picks.front().selector;
+        if (std::strcmp(f.def->key, "base") == 0) haveA = resolve(sel, a);
+        if (std::strcmp(f.def->key, "second") == 0) haveB = resolve(sel, b);
+    }
+    if (!haveA || !haveB) return "Pick two parallel planes or flat faces.";
+    double aa = 0, bb = 0, ab = 0, separation = 0;
+    for (int i = 0; i < 3; ++i) {
+        const double u = a.normal[i], v = b.normal[i];
+        aa += u * u; bb += v * v; ab += u * v;
+        separation += u * (b.origin[i] - a.origin[i]);
+    }
+    if (aa == 0 || bb == 0 || aa * bb - ab * ab > 1e-12 * aa * bb)
+        return "Mid Plane needs parallel references.";
+    if (std::abs(separation) <= 1e-6 * std::sqrt(aa))
+        return "Planes coincide. Pick a different plane.";
+    return nullptr;
+}
+
+static const char* pmThreadStyle(const nlohmann::json& face) {
+    const auto* side = pmJsonField(face, "concavity");
+    if (side && *side == "bore") return "internal";
+    if (side && *side == "boss") return "external";
+    return nullptr;
+}
+
+// Validate active editors first. Signed and zero datum offsets can be valid.
 static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& fields,
-                            const char** selectionHint = nullptr) {
+                            const char** selectionHint = nullptr,
+                            const nlohmann::json* datums = nullptr) {
     if (selectionHint) *selectionHint = nullptr;
     if (!form) return false;
     for (const auto& f : fields) {
@@ -1448,12 +1540,32 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
     if (t == "plane") {
         const auto method = comboValueView(fields, "method");
         if (method == "three_point") return picksFor("points") >= 3;
-        if (method == "angle" || method == "midplane")
+        if (method == "midplane") {
+            const auto* hint = pmMidPlaneHint(fields, datums);
+            if (selectionHint) *selectionHint = hint;
+            return !hint;
+        }
+        if (method == "angle")
             return picksFor("base") > 0 && picksFor("second") > 0;
         return picksFor("base") > 0;
     }
     if (t == "csys") return true; // origin and axes have legitimate engine defaults
     if (t == "surf_trim") return picksFor("surface") && picksFor("tool");
+    if (t == "weld_gusset") {
+        const auto count = picksFor("faces");
+        if (selectionHint && count != 2)
+            *selectionHint = count == 1 ? "Pick the second supporting face." :
+                             count > 2 ? "Keep just two supporting faces." : "Pick two flat supporting faces.";
+        return count == 2;
+    }
+    if (t == "thread" && picksFor("target_face")) {
+        for (const auto& f : fields) {
+            if (f.def->kind != PMFieldKind::Combo || std::strcmp(f.def->key, "style")) continue;
+            if (f.comboIndex >= 0) break;
+            if (selectionHint) *selectionHint = "Choose internal or external thread.";
+            return false;
+        }
+    }
 
     // Mirror is ready as soon as it opens — the plane is a DatumRef (always set) and an empty
     // feature list is a valid whole-body mirror.
@@ -1506,7 +1618,6 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
     else if (t == "draft") needWell = "faces";
     else if (t == "linear_pattern" || t == "circular_pattern") needWell = "features";
     else if (t == "weld_member") needWell = "sketch";  // FeatureWell: path sketch must be picked
-    else if (t == "weld_gusset") needWell = "faces";   // two member faces forming the corner
     else if (t == "weld_end_cap") needWell = "face";   // one member end face to close
     else if (t == "sm_base_flange") needWell = "profile";  // sheet-metal base needs a sketch region
     else if (t == "sm_edge_flange") needWell = "edge";     // sheet-metal edge flange needs a bend edge

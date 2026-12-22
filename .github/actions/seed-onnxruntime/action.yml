@@ -11,7 +11,9 @@
 #
 # The archive is kept beside the checkout, not in it and not under HOME: the
 # Linux jobs replace HOME with a per-run directory, and a cache entry restores
-# to the path it was saved from.
+# to the path it was saved from. A self-hosted runner keeps that directory
+# between jobs, so a copy whose SHA-256 still matches is used without asking
+# the Actions cache, whose entries a tag run cannot share with other tags.
 name: Seed the pinned ONNX Runtime archive
 description: Restore or download the ONNX Runtime archive and place it in a core build tree's FetchContent download directory.
 
@@ -49,8 +51,23 @@ runs:
           echo "url=https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/${archive}"
         } >> "$GITHUB_OUTPUT"
 
+    - name: Use the copy kept on this runner
+      id: local
+      shell: bash
+      env:
+        ARCHIVE: ${{ steps.ort.outputs.archive }}
+        SHA256: ${{ steps.ort.outputs.sha256 }}
+      run: |
+        set -uo pipefail
+        kept="${GITHUB_WORKSPACE}/../.chudware-ci/onnxruntime/${ARCHIVE}"
+        if [ -s "${kept}" ] && echo "${SHA256}  ${kept}" | sha256sum --check --status; then
+          echo "Using ${kept}"
+          echo 'found=true' >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Restore the archive from the cache
       id: cache
+      if: steps.local.outputs.found != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ../.chudware-ci/onnxruntime
@@ -58,7 +75,7 @@ runs:
 
     - name: Download the archive on a cache miss
       id: download
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: steps.local.outputs.found != 'true' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         ARCHIVE: ${{ steps.ort.outputs.archive }}

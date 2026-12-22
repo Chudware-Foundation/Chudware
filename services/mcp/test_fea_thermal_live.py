@@ -135,6 +135,32 @@ def test_steady_pure_neumann_is_rejected_not_garbage():
     assert "singular" in res.get("error", "").lower()
 
 
+@needs_engine
+@pytest.mark.parametrize("nx", [1, 2, 6])
+def test_steady_each_heated_component_needs_its_own_sink(nx):
+    # Two disconnected 10 mm cubes. A single fixture at 25 °C on the first
+    # cannot remove 1 W entering the second, regardless of mesh resolution.
+    p, t, left, right = box_mesh(10.0, 10.0, 10.0, nx, 2, 2)
+    pts = np.vstack([p, p + [20.0, 0.0, 0.0]])
+    tets = np.vstack([t, t + len(p)])
+    study = _study(pts, tets, {"k_w_mk": 50.0},
+                   [dict(_faceset(pts, left), temp_c=25.0)],
+                   [{"faces": _faceset(pts, [len(p) + i for i in right]),
+                     "type": "flux", "magnitude": 1e4}])
+    rejected = cb.call("sim_run_thermal", {"study": study})
+    assert rejected.get("ok") is False
+    assert "component" in rejected.get("error", "")
+    assert "temperature" not in rejected
+
+    # A 20 °C sink on the second cube gives an exact gradient q/k=200 K/m.
+    study["fixtures"].append(dict(_faceset(pts, [len(p) + i for i in left]), temp_c=20.0))
+    solved = cb.call("sim_run_thermal", {"study": study})
+    assert solved.get("ok"), solved
+    field = np.asarray(solved["temperature"])
+    np.testing.assert_allclose(field[:len(p)], 25.0, atol=1e-8, rtol=0.0)
+    np.testing.assert_allclose(field[len(p):], 20.0 + 0.2 * p[:, 0], atol=1e-8, rtol=0.0)
+
+
 # ---------------------------------------------------------------------------
 # Transient conduction
 # ---------------------------------------------------------------------------

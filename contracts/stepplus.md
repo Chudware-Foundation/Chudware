@@ -121,6 +121,10 @@ Writing (`doc_save`, parts only):
   checkpoints repeatedly (the deepest serve the tail edit), then `full`, until it fits; an
   over-budget `cache.aicm` is omitted and `cache.json` records `"aicm": "budget"`.
 - A geometry cache above the 64 MiB compressed per-entry cap is written STORED.
+- `doc_save(..., cache)` (additive, 2026-12-19): `"full"` (default) as above; `"result"`
+  writes no `cache.ckpt` (`checkpoints.reason: "cache_policy"`); `"none"` also writes no
+  `cache.aicm` (`skipped_reason: "cache_policy"`). The choice stays with the session for its
+  later saves and build-state write-backs until another is given. `geometry.step` is unchanged.
 
 Reading (`doc_open`, parts):
 
@@ -660,3 +664,45 @@ serialized and published in the background, and the reply reports
   no outside change. Pending write-backs keep the engine active (`chudware_activity`) and are
   joined by `chudware_drain_background_tasks`.
 - `doc_reload` stages its open synchronously, as before.
+
+## 44. Cross-OS cache keys (2026-12-19, additive)
+
+The same file opened on Windows or Linux, or after a fresh clone, keys its derived state the
+same way.
+
+- Assembly `components` fingerprint rows for non-native sources (STEP, STL, BREP, IGES, …)
+  also carry `sha256`, the SHA-256 of the file's bytes. When both rows carry one, it decides
+  with `size`; `mtime` is not compared. `mtime` is a local file-clock count whose epoch and
+  units differ between standard libraries and which every checkout resets, so it only decides
+  for rows saved before this amendment. Native rows keep §17's `doc_hash` rule.
+- The OpenSCAD runtime identity in checkpoint chains and display headers is
+  `sha256:<executable digest>` without the executable's path, so the same binary installed
+  elsewhere still matches. Caches written with the old `<path>:sha256:<digest>` form miss
+  once (`scad_runtime`) and are rebuilt.
+- Selector `sid` values are a fixed hash of their fingerprint string (`core/util/stable_hash.h`,
+  the algorithm the Linux builds already used), no longer `std::hash`, which differs between
+  standard libraries. Linux-written sids are unchanged. A saved face finish whose sid no
+  build computes still applies when the rest of its selector matches exactly one face.
+
+## 45. Another machine's cache is kept locally, not re-signed into the file (2026-12-19)
+
+Supersedes §19's "writes fresh authenticated state into the unchanged source file" for a
+file whose cache another key signed, and the matching component update of §27. Opening a
+shared file no longer modifies it: a project kept in git or on a file share shows no change
+after a teammate opens it, whatever their OS.
+
+- When a build-state write-back (§17, §19 verification, §28 component write-back) finds that
+  the file's current `cache.provenance` is a well-formed envelope signed by another key for
+  this same document (`doc_hash`) and engine, the file is left as it is and the report says
+  `{written: false, reason: "kept_locally"}`. The rebuilt `cache.json/.aicm/.brep/.ckpt`,
+  signed with the local key, are stored under the provenance state directory in
+  `cache-local/<id>/`, where `<id>` is the local-key MAC of that file's signed manifest.
+- Later reads of the file (`stepplus_open`, component reads) whose provenance is still that
+  foreign manifest use the local members in place of the file's, so the open reports
+  `cache_trust: "verified"` and runs no background verification. A changed file (new
+  members, document or engine) has another manifest and is verified again.
+- The local store keeps the 64 most recently used builds and at most 2 GiB; the oldest go
+  first. A missing or evicted build only means one more background verification.
+- Trust is unchanged: the file's own foreign members are never trusted, and only members this
+  machine built and signed are. A file with no cache, an unsigned one, or one signed with the
+  local key is written back as before; a save always writes the file.

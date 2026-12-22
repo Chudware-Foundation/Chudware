@@ -237,11 +237,13 @@ static void recordDrawingEdit(AppState& st, const AppState::DocTab& tab,
     st.markHumanEdit(tab.drawingDocId, response.value("revision", cached));
 }
 
-// Push a finished dimension to the engine (drawing_add_dim) and refresh the cached drawing_get.
+// The canvas keeps pointers into tab.drawingDoc through the last HUD and popup.
+// Apply drawing edits between frames on the RPC drain, never under those pointers.
+static void drawCallAsync(AppState& st, const char* method, nlohmann::json params,
+                          const char* label, bool needFit = false);
+
 static void commitDimension(AppState& st, AppState::DocTab& tab, const std::string& viewId,
                             float ax, float ay, float bx, float by, float px, float py) {
-    nlohmann::json res;
-    std::string err;
     nlohmann::json params = {
         {"doc_id", tab.drawingDocId},
         {"view_id", viewId},
@@ -250,35 +252,14 @@ static void commitDimension(AppState& st, AppState::DocTab& tab, const std::stri
         {"b", nlohmann::json::array({bx, by})},
         {"pos", nlohmann::json::array({px, py})},
     };
-    if (st.worker.call("drawing_add_dim", params, res, err) && res.is_object() &&
-        !res.contains("code")) {
-        if (res.contains("drawing") && res["drawing"].is_object())
-            tab.drawingDoc = res["drawing"];      // engine returned the full re-projected drawing
-        else
-            st.refreshDrawingTab(st.activeTab);
-        recordDrawingEdit(st, tab, res);
-        st.addLog("[draw] added " + tab.dimType + " on " + viewId);
-    } else {
-        std::string msg = res.is_object() && res.contains("message") ? djstr(res, "message") : err;
-        st.addLog("[draw] drawing_add_dim failed: " + msg);
-        st.toast(ui::ToastLevel::Error, "Dimension failed: " + (msg.empty() ? "engine error" : msg));
-    }
+    drawCallAsync(st, "drawing_add_dim", std::move(params), "Place dimension");
 }
 
 // Delete a stored annotation (drawing_remove_annotation) + refresh.
 static void deleteAnnotation(AppState& st, AppState::DocTab& tab, const std::string& viewId,
                              const std::string& annId) {
-    nlohmann::json res;
-    std::string err;
     nlohmann::json params = {{"doc_id", tab.drawingDocId}, {"view_id", viewId}, {"ann_id", annId}};
-    if (st.worker.call("drawing_remove_annotation", params, res, err) && res.is_object() &&
-        !res.contains("code")) {
-        st.refreshDrawingTab(st.activeTab);
-        recordDrawingEdit(st, tab, res);
-        st.addLog("[draw] removed annotation " + annId);
-    } else {
-        st.addLog("[draw] drawing_remove_annotation failed: " + err);
-    }
+    drawCallAsync(st, "drawing_remove_annotation", std::move(params), "Delete annotation");
     tab.selAnnViewId.clear();
     tab.selAnnId.clear();
 }
@@ -292,49 +273,25 @@ static void commitSection(AppState& st, AppState::DocTab& tab, const std::string
     if (pts.size() < 2) return;
     nlohmann::json cut = nlohmann::json::array();
     for (const auto& p : pts) cut.push_back(nlohmann::json::array({p[0], p[1]}));
-    nlohmann::json res;
-    std::string err;
     nlohmann::json params = {
         {"doc_id", tab.drawingDocId},
         {"parent_view_id", parentViewId},
         {"cut_line", cut},
         {"opts", nlohmann::json{{"mode", mode}, {"reverse", reverse}}},
     };
-    if (st.worker.call("drawing_add_section", params, res, err) && res.is_object() &&
-        !res.contains("code")) {
-        st.refreshDrawingTab(st.activeTab);
-        recordDrawingEdit(st, tab, res);
-        st.addLog("[draw] added " + mode + " section on " + parentViewId);
-        tab.drawNeedFit = true;   // frame the new section view
-    } else {
-        std::string msg = res.is_object() && res.contains("message") ? djstr(res, "message") : err;
-        st.addLog("[draw] drawing_add_section failed: " + msg);
-        st.toast(ui::ToastLevel::Error, "Section failed: " + (msg.empty() ? "engine error" : msg));
-    }
+    drawCallAsync(st, "drawing_add_section", std::move(params), "Section view", true);
 }
 
 // W15: push a finished detail circle to the engine (drawing_add_detail) + refresh.
 static void commitDetail(AppState& st, AppState::DocTab& tab, const std::string& parentViewId,
                          float cx, float cy, float radius) {
-    nlohmann::json res;
-    std::string err;
     nlohmann::json params = {
         {"doc_id", tab.drawingDocId},
         {"parent_view_id", parentViewId},
         {"center", nlohmann::json::array({cx, cy})},
         {"radius", radius},
     };
-    if (st.worker.call("drawing_add_detail", params, res, err) && res.is_object() &&
-        !res.contains("code")) {
-        st.refreshDrawingTab(st.activeTab);
-        recordDrawingEdit(st, tab, res);
-        st.addLog("[draw] added detail on " + parentViewId);
-        tab.drawNeedFit = true;
-    } else {
-        std::string msg = res.is_object() && res.contains("message") ? djstr(res, "message") : err;
-        st.addLog("[draw] drawing_add_detail failed: " + msg);
-        st.toast(ui::ToastLevel::Error, "Detail failed: " + (msg.empty() ? "engine error" : msg));
-    }
+    drawCallAsync(st, "drawing_add_detail", std::move(params), "Detail view", true);
 }
 
 // Fetch the BOM for the active drawing (drawing_bom) into the tab cache.
@@ -365,19 +322,6 @@ static void absorbDrawingResult(AppState& st, AppState::DocTab& tab,
     else
         st.refreshDrawingTab(target);
     recordDrawingEdit(st, tab, res);
-}
-
-// Call a drawing RPC; on failure log + toast and return false. `label` is the user-facing verb.
-static bool drawCall(AppState& st, const char* method, const nlohmann::json& params,
-                     nlohmann::json& res, const char* label) {
-    std::string err;
-    if (st.worker.call(method, params, res, err) && res.is_object() && !res.contains("code"))
-        return true;
-    std::string msg = res.is_object() && res.contains("message") ? djstr(res, "message") : err;
-    st.addLog(std::string("[draw] ") + method + " failed: " + msg);
-    st.toast(ui::ToastLevel::Error,
-             std::string(label) + " failed: " + (msg.empty() ? "engine error" : msg));
-    return false;
 }
 
 // Async drawing RPC for HLR-heavy ops (add/scale view, arrange, sheet size, title block).
@@ -426,6 +370,10 @@ static void drawCallAsyncOn(AppState& st, int tabIdx, const char* method, nlohma
                         return;
                     }
                     absorbDrawingResult(st, tab, r.result, tabIdx);
+                    if (methodS == "drawing_model_items") {
+                        const int added = r.result.value("added", 0);
+                        st.toast(ui::ToastLevel::Info, "Auto-dimensioned (" + std::to_string(added) + ")");
+                    }
                     if (needFit) tab.drawNeedFit = true;
                     if (methodS == "drawing_auto_balloon") {
                         const int added = r.result.value("added", 0);
@@ -441,7 +389,7 @@ static void drawCallAsyncOn(AppState& st, int tabIdx, const char* method, nlohma
                 120000);
 }
 static void drawCallAsync(AppState& st, const char* method, nlohmann::json params,
-                          const char* label, bool needFit = false) {
+                          const char* label, bool needFit) {
     drawCallAsyncOn(st, st.activeTab, method, std::move(params), label, needFit);
 }
 
@@ -473,36 +421,27 @@ static void commitGdt(AppState& st, AppState::DocTab& tab, const std::string& vi
         {"weld_symbol", "drawing_add_weld"}};
     auto it = method.find(tab.gdtKind);
     if (it == method.end()) return;
-    nlohmann::json res;
     nlohmann::json params = {{"doc_id", tab.drawingDocId}, {"view_id", viewId}, {"spec", spec}};
-    if (drawCall(st, it->second.c_str(), params, res, "GD&T")) {
-        absorbDrawingResult(st, tab, res);
-        st.addLog("[draw] added " + tab.gdtKind + " on " + viewId);
-    }
+    drawCallAsync(st, it->second.c_str(), std::move(params), "GD&T");
 }
 
 // Moving a parent also repositions derived-view cuts and detail crops; refresh the
 // assembled sheet so their markers and geometry move together with its annotations.
 static void commitViewMove(AppState& st, AppState::DocTab& tab, const std::string& viewId,
                            double px, double py) {
-    nlohmann::json res;
     nlohmann::json params = {{"doc_id", tab.drawingDocId}, {"view_id", viewId},
                              {"position", nlohmann::json::array({px, py})}};
-    if (!drawCall(st, "drawing_set_view", params, res, "Move view")) return;
-    absorbDrawingResult(st, tab, res);
-    st.addLog("[draw] moved view " + viewId);
+    drawCallAsync(st, "drawing_set_view", std::move(params), "Move view");
 }
 
 // Remove a view (drawing_remove_view) + refresh.
 static void removeView(AppState& st, AppState::DocTab& tab, const std::string& viewId) {
-    nlohmann::json res;
     nlohmann::json params = {{"doc_id", tab.drawingDocId}, {"view_id", viewId}};
-    if (drawCall(st, "drawing_remove_view", params, res, "Delete view")) {
-        st.refreshDrawingTab(st.activeTab);
-        recordDrawingEdit(st, tab, res);
-        tab.selViewId.clear();
-        st.addLog("[draw] removed view " + viewId);
-    }
+    drawCallAsyncOn(st, st.activeTab, "drawing_remove_view", std::move(params), "Delete view",
+                    false, [id = std::string(viewId)](AppState& state, int idx) {
+                        auto& selected = state.docTabs[idx].selViewId;
+                        if (selected == id) selected.clear();
+                    });
 }
 
 // Set a view's scale (drawing_set_view {scale}) — re-projects this view at the new scale.
@@ -523,68 +462,50 @@ static void addStdView(AppState& st, AppState::DocTab& tab, const char* type, co
 
 // Auto-dimension the clicked view (overall envelope + per-circle diameter callouts).
 static void commitModelItems(AppState& st, AppState::DocTab& tab, const std::string& viewId) {
-    nlohmann::json res;
-    if (drawCall(st, "drawing_model_items",
-                 {{"doc_id", tab.drawingDocId}, {"view_id", viewId}}, res, "Model Items")) {
-        absorbDrawingResult(st, tab, res);
-        int added = res.is_object() ? (int)djnum(res, "added", 0) : 0;
-        st.addLog("[draw] model items added " + std::to_string(added) + " dims on " + viewId);
-        st.toast(ui::ToastLevel::Info, "Auto-dimensioned (" + std::to_string(added) + ")");
-    }
+    drawCallAsync(st, "drawing_model_items", {{"doc_id", tab.drawingDocId}, {"view_id", viewId}},
+                  "Model Items");
 }
 
 // Smart hole callout: snaps the nearest circle near (ax,ay) -> "n× ⌀d".
 static void commitHoleCallout(AppState& st, AppState::DocTab& tab, const std::string& viewId,
                               float ax, float ay) {
-    nlohmann::json res;
     nlohmann::json params = {{"doc_id", tab.drawingDocId}, {"view_id", viewId}, {"kind", "hole"},
                              {"a", nlohmann::json::array({ax, ay})}};
-    if (drawCall(st, "drawing_add_callout", params, res, "Hole callout")) {
-        absorbDrawingResult(st, tab, res);
-        st.addLog("[draw] hole callout on " + viewId);
-    }
+    drawCallAsync(st, "drawing_add_callout", std::move(params), "Hole callout");
 }
 
 // Item-number balloon at the click point (auto-incrementing).
 static void commitBalloon(AppState& st, AppState::DocTab& tab, const std::string& viewId,
                           float ax, float ay) {
-    nlohmann::json res;
+    if (st.rebuildsInFlight) {
+        st.toast(ui::ToastLevel::Info, "Wait for the current edit before numbering another item.");
+        return;
+    }
     nlohmann::json params = {{"doc_id", tab.drawingDocId}, {"view_id", viewId}, {"kind", "balloon"},
                              {"a", nlohmann::json::array({ax, ay})}, {"item", tab.balloonNext}};
-    if (drawCall(st, "drawing_add_callout", params, res, "Balloon")) {
-        absorbDrawingResult(st, tab, res);
-        ++tab.balloonNext;
-        st.addLog("[draw] balloon on " + viewId);
-    }
+    drawCallAsyncOn(st, st.activeTab, "drawing_add_callout", std::move(params), "Balloon",
+                    false, [](AppState& state, int idx) { ++state.docTabs[idx].balloonNext; });
 }
 
 // Center mark / center line / note via drawing_add_dim (type carries the kind).
 static void commitExtDim(AppState& st, AppState::DocTab& tab, const std::string& viewId,
                          const char* type, const nlohmann::json& a, const nlohmann::json& b,
                          const std::string& text) {
-    nlohmann::json res;
     nlohmann::json params = {{"doc_id", tab.drawingDocId}, {"view_id", viewId}, {"type", type},
                              {"a", a}};
     if (b.is_array()) params["b"] = b;
     if (!text.empty()) params["text"] = text;
-    if (drawCall(st, "drawing_add_dim", params, res, type)) {
-        absorbDrawingResult(st, tab, res);
-        st.addLog(std::string("[draw] added ") + type + " on " + viewId);
-    }
+    drawCallAsync(st, "drawing_add_dim", std::move(params), type);
 }
 
 // Patch detailing fields on an existing annotation (tolerance / critical / prefix / pos / ...).
 static void applyAnnPatch(AppState& st, AppState::DocTab& tab, const std::string& viewId,
                           const std::string& annId, const nlohmann::json& patch) {
-    nlohmann::json res;
     nlohmann::json params = patch;
     params["doc_id"] = tab.drawingDocId;
     params["view_id"] = viewId;
     params["ann_id"] = annId;
-    if (drawCall(st, "drawing_set_annotation", params, res, "Edit dimension")) {
-        absorbDrawingResult(st, tab, res);
-        st.addLog("[draw] edited annotation " + annId);
-    }
+    drawCallAsync(st, "drawing_set_annotation", std::move(params), "Edit dimension");
 }
 
 bool drawingHandleCommand(AppState& st, const std::string& cmd) {
@@ -1357,8 +1278,7 @@ static void renderTitleBlockPopup(AppState& st, AppState::DocTab& tab, const nlo
     GlassPopupScope glass = beginGlassPopup("drw_sheetprops_popup");
     const std::string sheetId = djstr(sheet, "id");
     const int tabIdx = st.activeTab;
-    // Every re-layout below auto-fits the scale unless the user picked one; an empty projection
-    // keeps the title block's.
+    // Projection changes retain the displayed scale. Auto and Auto-arrange explicitly fit again.
 
     ui::kit::sectionHeader("Sheet", nullptr, nullptr, -1, /*first=*/true);
     {
@@ -1378,7 +1298,7 @@ static void renderTitleBlockPopup(AppState& st, AppState::DocTab& tab, const nlo
                            std::string(kSheetSizeKeys[sizeIdx]) + (portrait ? "P" : ""), "", 0.0);
         if (ui::kit::fieldEnum("proj", "Projection", &projIdx, kProjLabels, 2,
                                ui::kit::FieldOpts().withItemTips(kProjTips)))
-            arrangeSheet(st, tabIdx, sheetId, projIdx == 1 ? "first" : "third", 0.0);
+            arrangeSheet(st, tabIdx, sheetId, projIdx == 1 ? "first" : "third", kScaleValues[scaleIdx]);
         if (ui::kit::fieldEnum("scale", "Scale", &scaleIdx, kScaleLabels,
                                IM_ARRAYSIZE(kScaleLabels),
                                ui::kit::FieldOpts().withTip(
@@ -1955,6 +1875,9 @@ void drawDrawingSheet(AppState& st) {
                 ImVec2 a = toScreen(tab.dimAx, tab.dimAy);
                 ImVec2 b = toScreen(tab.dimBx, tab.dimBy);
                 dl->AddLine(a, b, sheetCol(pal.statusWarn, 0.63f), 1.2f * s);
+                const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+                dl->AddLine(mid, mouse, sheetCol(pal.statusWarn), 1.2f * s);
+                dl->AddCircleFilled(mouse, 3.0f * s, sheetCol(pal.statusWarn));
             }
             // A left click advances the placement (ignore Space+drag pans).
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !spaceDown) {
@@ -1962,7 +1885,13 @@ void drawDrawingSheet(AppState& st) {
                     if (snapped) { tab.dimAx = (float)sx; tab.dimAy = (float)sy;
                                    tab.dimViewId = svid; tab.dimStage = 1; }
                 } else if (tab.dimStage == 1) {
-                    if (snapped) { tab.dimBx = (float)sx; tab.dimBy = (float)sy; tab.dimStage = 2; }
+                    if (snapped && svid != tab.dimViewId) {
+                        st.toast(ui::ToastLevel::Info, "Pick a second vertex in the same view.");
+                    } else if (snapped && std::hypot(sx - tab.dimAx, sy - tab.dimAy) > 1e-5) {
+                        tab.dimBx = (float)sx; tab.dimBy = (float)sy; tab.dimStage = 2;
+                    } else {
+                        st.toast(ui::ToastLevel::Info, "Pick a different vertex in this view.");
+                    }
                 } else if (tab.dimStage == 2) {
                     // 3rd click sets the text/leader position (free, no snap).
                     commitDimension(st, tab, tab.dimViewId, tab.dimAx, tab.dimAy,

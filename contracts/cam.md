@@ -628,3 +628,130 @@ G32/G33 (lead words are not feeds), G70/G71/G76 cycle blocks, system-A G98/G99 a
 `cam_extract(kind="profile")` returns the outside profile chained from the free end (its face
 included) to the chuck-side corner instead of all section points sorted by Z, and adds
 `bore_profile` for a bored part.
+
+## 14. Machine profiles, toolheads and controller dialects (additive)
+
+### 14.1 Profile fields
+
+`aicad.machines/1` records (§5) and library `machines` entries (§11) gain these optional keys;
+a record without them behaves as before.
+
+- `based_on`: id of another machine. Fields the entry leaves out come from it; `kinematics`
+  and `post_overrides` merge (JSON merge patch), `heads` merge by `id`. `origin`, `verified`
+  and `sources` are not inherited. `cam_library_save` stores the resolved machine whole; the
+  starter library resolves `based_on` when it is read, against entries above it. A save whose
+  `based_on` names no machine is `invalid_params`.
+- `heads`: `[{id, label, type, ...machine fields}]`, `type` one of `spindle | router | laser |
+  plasma | waterjet`. Fitting a head applies its fields over the machine; a `laser`/`plasma`/
+  `waterjet` head sets the machine kind to that process and clears coolant unless the head
+  sets it; a `spindle`/`router` head on a cut-head machine makes it a `router`. The fitted
+  label is `"<machine> - <head>"`. `default_head` names the head fitted when none is asked
+  for (must exist; head ids are unique).
+- `speed_dial`: `[[dial, rpm], ...]` for a hand-set router. Feeds round rpm to the nearest
+  setting; the post stops the spindle, comments `set the router speed dial to N (about R rpm),
+  then resume` and emits `M0` before the spindle starts (and at a manual tool change).
+- `post_overrides`: `PostConfig` fields applied over the machine's dialect (§14.3); unknown
+  keys are refused at save time.
+- `verified` (bool, default false), `sources` (`[url]`), `tags` (`[string]`). Starter profiles
+  are `verified: false`: published figures, not measured.
+- Records now carry every `Machine` field: coolant flags, `kerf`, `rotary_axis`,
+  `rotary_center`, `kinematics`, and the kind given by `machine_kind` (a saved machine no
+  longer collapses to `mill3`).
+
+Saves are validated: positive travel (a lathe may have Y 0), `0 <= min_rpm <= max_rpm`,
+positive feeds and rapids, positive dial rpm, rotary `min < max` unless continuous. The base
+machine and each head are checked against their post (§14.4); an error refuses the save
+(prefixed `toolhead '<id>': ` for a head) and warnings come back in `warnings`.
+
+### 14.2 RPC additions
+
+| RPC | Addition |
+|-----|----------|
+| `cam_library_get` (machine) | param `head`; result adds `machine_kind`, `head`, `machine` (core wire `Machine`), `post_dialect`, `post_overrides`, `fit` (warnings); `kind` stays `"machine"` |
+| `cam_library_save` | result adds `warnings` |
+| `cam_library_apply` (machine) | param `head`; sets the post with `post_options.overrides` = the profile's `post_overrides`; result adds `head`, `warnings` and a `note` when the profile is unverified |
+| `cam_library_list`/`search` (machine) | summaries add `verified`, `based_on`, `heads` |
+| `cam_post` | starts from the job's `post_options.overrides` when it posts with the job's dialect; call `options.overrides` merge over them |
+
+An unknown head id is `invalid_params`.
+
+### 14.3 PostConfig fields and dialects
+
+`PostConfig` (and `cam_post_dialects` JSON) adds `first_line` (emitted before `%`),
+`program_trailer` (after the closing `%`; `{max_feed}` = the highest feed posted), `max_line`
+(0 = no limit), `ihs` (initial-height-sense block before each pierce; `{top}` = stock top in
+the work frame), `thc_on`/`thc_off` (torch height control around cutting moves), and lists
+`dwell_seconds`, `length_offset`, `arc_full_circle_ijk`. When `arc_full_circle_ijk` is false a
+full circle is posted as two half arcs. A canned drill cycle is used only when
+`drill_cycle_code` is set.
+
+Dialects added: `carbide_motion`, `grblhal`, `fluidnc`, `masso` (G4 in milliseconds),
+`uccnc` (G4 in milliseconds), `grbl_plasma` (cut head, plasma) and `firecontrol` (cut head,
+plasma: `(v1.6-af)` first line, G38.2 IHS, H1/H0 THC, `(PS<feed>)` trailer, split circles).
+`grbl` now matches stock Grbl 1.1: no mist code (an op asking for mist posts without it and
+warns), no cutter compensation, `max_line` 80.
+
+### 14.4 Post fit and refusals
+
+`cam_post` refuses an unknown dialect (`unknown_post_dialect: <id>`) instead of posting
+GRBL, and a program with a line longer than `max_line` (`post_line_too_long: line N has X
+characters; <dialect> accepts M`). An override key that is not a post setting is ignored with
+a warning. Fit errors: `turn_dialect_not_lathe`, `turn_dialect_requires_lathe`,
+`post_dialect_requires_cut_head`, `post_dialect_process_mismatch`. Fit warnings:
+`post_dialect_not_cut_head`, `post_dialect_no_rotary` (4/5-axis machine, 3-axis post),
+`post_machine_no_tcp` (simultaneous 5-axis machine without TCP).
+
+## 15. Exact 3D finishing, V-carve and medial-axis entry (additive)
+
+No envelope changes shape; these are behaviour guarantees of existing operations.
+
+- `parallel3d`, `contour3d`, `radial3d`, `spiral_finish3d` and `scallop3d` place the tool by
+  exact cutter-to-triangle contact (OpenCAMLib drop-cutter; `contour3d` uses its waterline)
+  when the engine is built with it (`CHUDWARE_WITH_OCL`, the default for native builds).
+  Every cut point then touches the mesh within floating-point error and never enters it;
+  between points the path is refined until the chord stays within `tolerance`. Builds
+  without it (WASM) keep the height-field placement.
+- Tool shapes used for contact: flat (`endmill_flat`, `slot_mill`, `face_mill`), ball
+  (`endmill_ball`, with a tapered shank when `taper_angle` and `shank_diameter` are set),
+  bull nose (`endmill_bull` with `corner_radius`), and cones (`vbit`, `chamfer_mill`,
+  `spot_drill`, `center_drill` from `tip_angle`). Any other tool type
+  falls back to the height field.
+- `stock_to_leave` on these operations offsets the cutter itself, so the left skin is a
+  true offset of the surface, not a vertical lift.
+- `contour3d` loops come from the waterline of the mesh at each level, outside the solid
+  only; loops inside a closed solid are dropped.
+- `engrave` gains `extra.vcarve` (`0|1`): with a `vbit` that has `tip_angle`, it cuts the
+  closed `geometry.regions` along their medial axis, depth from the local width
+  (`r / tan(tip_angle / 2)`), capped by the bit and by `top_z - bottom_z`. Areas wider than
+  the cap are left at the cap depth with a warning; other tools are a generation refusal.
+- `adaptive2d` enters at the centre of the largest circle inscribed in the region, and
+  shrinks the entry helix to fit it (warning when it has to).
+- `cam_simulate` removes stock with the tool's profile (ball, bull nose, cone), so a ball
+  finish no longer reports gouges a flat disc would have made.
+
+## 16. Cutter and stock editing (additive)
+
+Job tools and stocks are validated by the core whenever an op writes them.
+
+- `add_tool` and `update_tool` refuse with `invalid_tool` when `cam::tool_problem` reports one:
+  `number < 1`, `diameter <= 0`, `corner_radius` outside `[0, diameter/2]`, `tip_angle` outside
+  `[0, 180)`, `flutes < 0`, a negative length or diameter (flute, shoulder, overall, shank,
+  holder), or a flute/shoulder length longer than a positive `overall_length`. Messages start
+  `T<n>: `.
+- `add_setup`, `update_setup` (with `stock`) and `set_stock` (except `from_sim`) refuse with
+  `invalid_stock` when `cam::stock_problem` reports one: a negative or non-finite allowance, an
+  empty material, a `box`/`box_offset` whose `max` is not above `min` on every axis (an all-zero
+  `box_offset` is an unresolved allowance and passes), or a `cylinder` (or a `cylinder_offset`
+  with a radius or height set) without `radius > 0` and `height > 0`.
+- `cam_tree` tool rows carry `detail`: the full tool record (`Tool::to_json`).
+- The machining library gains the kind `stocks` (`kind: "stock"` in search/save/get/apply).
+  An entry is `{id, name, stock}` where `stock.type` is `box`, `box_offset`, `cylinder` or
+  `cylinder_offset`; `from_solid` is refused. Summaries report `stock_type`, `material` and
+  `allowance` (`{off_xy, off_ztop, off_zbot}`), `size` (box) or `radius`/`height` (cylinder).
+- `cam_library_apply(kind: "stock", setup_id?, material?)` emits one `set_stock`. A fixed
+  stock is set as saved. An allowance stock is sized around the setup's part, taken from its
+  current resolved `box_offset` (extent less its allowances); without one it is `invalid_op`.
+  A `cylinder_offset` becomes a `cylinder` around that part (radius = half the larger XY span +
+  `off_radial`, height = Z span + 2 x `off_axial`).
+- The MCP `cam_set_stock`/`cam_new_job` part allowance now stays `type: "box_offset"` with its
+  resolved `min`/`max` (it was written as `box`, which dropped the allowances on read).

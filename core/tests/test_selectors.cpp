@@ -17,7 +17,10 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "util/stable_hash.h"
+
 #include <cmath>
+#include <functional>
 #include <map>
 #include <limits>
 #include <optional>
@@ -826,4 +829,19 @@ TEST_CASE("ownerless rebind is bounded and reports movement") {
     CHECK(notes[0].moved_mm == doctest::Approx(1.0));
     CHECK(notes[0].best_score == doctest::Approx(result.score));
     CHECK(std::isinf(notes[0].margin));
+}
+
+TEST_CASE("selector sids hash the same on every OS and standard library") {
+    // Persisted sids (face appearances, stored selectors) must match on a teammate's
+    // Windows or Linux build; std::hash differs between libstdc++, MSVC and libc++.
+    CHECK(chudware::util::stable_string_hash("face|plane|0,0,100") == 0x6643148353edecf8ull);
+#ifdef __GLIBCXX__
+    // The Linux builds' existing sids keep their values.
+    std::string s;
+    for (int i = 0; i < 200; ++i) {
+        CHECK(chudware::util::stable_string_hash(s) == std::hash<std::string>{}(s));
+        s.push_back(static_cast<char>(33 + (i * 37) % 90));
+        if (i % 7 == 0) s += "\xc3\xa9";
+    }
+#endif
 }

@@ -191,7 +191,7 @@ Configuration `installers`:
 ```
 
 Every program carries the product name `Chudware` and the release version:
-`chudware_version_resource()` in CMake, Nuitka's version flags in `build_sidecars.ps1`, and
+`chudware_version_resource()` in CMake, the sidecar launcher's `packaging/launcher/sidecar_launcher.rc.in`, and
 `VersionInfo*` in `chudware.iss`.
 
 ## Windows code signing with a certificate (optional)

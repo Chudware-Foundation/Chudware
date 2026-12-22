@@ -1682,7 +1682,19 @@ void SimManager::drainSimClientJob(AppState &st) {
         adv["simhandoff"] = res["simhandoff"];
       copyNativeKeys(adv, res, {"frames", "envelope_max", "provenance", "mesh_quality",
                                  "input_hash", "cache_hit", "solver_notes"});
-      s.advResult = adv;
+      // Reduce nodal temperatures once when the result arrives. The graph and report use
+      // the same peak for each saved time, without rescanning the full field during draw.
+      if (adv.contains("frames") && adv["frames"].is_array()) {
+        for (auto &frame : adv["frames"]) {
+          if (!frame.contains("temperature") || !frame["temperature"].is_array()) continue;
+          double peak = -std::numeric_limits<double>::infinity();
+          for (const auto &t : frame["temperature"])
+            if (t.is_number() && std::isfinite(t.get<double>()))
+              peak = std::max(peak, t.get<double>());
+          if (std::isfinite(peak)) frame["max_temp_c"] = peak;
+        }
+      }
+      s.advResult = std::move(adv);
       const char *degC = "\xc2\xb0" "C";
       if (transient)
         s.summary = "Peak " + kit::fmtQuantity(maxTemp, degC, 4) + " at " +
@@ -1739,6 +1751,10 @@ void SimManager::drainSimClientJob(AppState &st) {
       s.resultSummary = (res.contains("summary") && res["summary"].is_object())
                             ? res["summary"]
                             : nlohmann::json::object();
+      // Retain the bounded scalar evidence for printable reports without keeping nodal arrays.
+      s.advResult = nlohmann::json::object();
+      copyNativeKeys(s.advResult, res, {"provenance", "input_hash", "mesh_quality", "mesh_type_used",
+                                       "hot_spots", "median_von_mises_mpa", "hot_spot_cluster_radius_mm"});
       s.overlayPath =
           res.contains("overlay_aicm") && res["overlay_aicm"].is_string()
               ? res["overlay_aicm"].get<std::string>()

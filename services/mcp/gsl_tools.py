@@ -3,7 +3,7 @@ geometry that replaces the flat 68-face dump.
 
   describe_part(doc_id)         -> the part OUTLINE: bbox, feature groups WITH a placement
                                    narrative (which face each feature sits on, offsets from the
-                                   part bbox, what it touches), detected symmetry/instances,
+                                   part bbox, what it touches), candidate face patterns,
                                    addressable handles (bores/caps/round faces) with revision-scoped ids.
   query_adjacency(doc_id)       -> the face-adjacency graph (W3): which faces touch, convex/concave.
   hover(sid, doc_id)            -> expand ONE face/edge by the current id describe_part gave.
@@ -34,12 +34,14 @@ from services.mcp.cad_asm_tools import resolve_component_source, source_states
 from services.mcp.cad_tools import _doc, _dumps, _err
 from services.mcp.cad_eval_tools import compact_interference
 from services.mcp.fit_narration import _format_fit  # single home; loop.py shares it
+from services.mcp.import_roster import import_body_roster
 
 
 def _axis_order(faces: list) -> Optional[dict]:
-    """If a set of faces sits at equal radius around a principal axis at uniform angular spacing,
-    report the rotational order. This is the structure the impeller exposes (N identical blades)
-    that the flat read-back forces the model to reverse-engineer."""
+    """Suggest a pattern for faces with roughly uniform angular gaps about a principal axis.
+
+    This checks centroid angles only. It cannot establish whole-part symmetry.
+    """
     import math
     n = len(faces)
     if n < 3:
@@ -255,14 +257,14 @@ def _feature_group_line(fg: dict) -> str:
     elif side:
         where = f'on the {side} side of the part'
     elif host:
-        where = f'centered in {host}'
+        where = f'adjacent to {host}'
     else:
-        where = 'spans the part (no host feature)'
+        where = 'no reference face identified'
     off = pl.get("offsets")
     if off:
         off_txt = " / ".join(
-            f'{off[a]["from_min_mm"]:.0f} mm from -{a.upper()} edge' for a in sorted(off))
-        return f'{label} ({fg["faces"]} face(s)): {where}, centered {off_txt}'
+            f'{off[a]["from_min_mm"]:.6g} mm from -{a.upper()} edge' for a in sorted(off))
+        return f'{label} ({fg["faces"]} face(s)): {where}, mean face centroid {off_txt}'
     return f'{label} ({fg["faces"]} face(s)): {where}'
 
 
@@ -276,39 +278,6 @@ def _feature_group_line(fg: dict) -> str:
 # inspect/render targeting join and the callout roster. This module only NARRATES its output:
 # `owned` is the de-smeared partition, `claimed` the raw kernel count that stays visible as
 # `attributed_faces`, and `reattributed` the number of faces that changed hands.
-
-
-def _kept_import_bodies(names: list, keep, exclude) -> list:
-    """The SURVIVING bodies of an import feature as [(source_ordinal, name), ...].
-
-    Mirrors the compiler's sub-selection (core/doc/document.cpp import branch,
-    contracts/feature_params.md): entries are 1-based SOURCE ordinals or body-name strings
-    (a repeated name selects every match), `keep_bodies` restricts first and
-    `exclude_bodies` drops from whatever survived. Narrating the raw source roster instead
-    told the model about bodies the document does not have. An unresolvable entry is a
-    compile error, so a live doc can only carry resolvable ones — they are skipped here
-    rather than guessed at.
-    """
-    live = [True] * len(names)
-
-    def _apply(entries: list, on: bool) -> None:
-        for e in entries:
-            if isinstance(e, bool):
-                continue
-            if isinstance(e, int):
-                if 1 <= e <= len(names):
-                    live[e - 1] = on
-            elif isinstance(e, str):
-                for i, nm in enumerate(names):
-                    if nm == e:
-                        live[i] = on
-
-    if isinstance(keep, list) and keep:
-        live = [False] * len(names)
-        _apply(keep, True)
-    if isinstance(exclude, list):
-        _apply(exclude, False)
-    return [(i + 1, names[i]) for i in range(len(names)) if live[i]]
 
 
 # describe_part runs inside an Eval cell with a 120-300 s deadline. The face/edge queries are
@@ -347,7 +316,7 @@ def _digest(doc_id: str) -> dict:
     feats = ((tree.get("tree") or {}).get("features")) or []
     owner_map = tree.get("owner_map") or {}  # the raw feature->topology table; de-smeared below
 
-    # Instance/symmetry clustering: faces with the same shape+size are likely pattern copies.
+    # Similar faces can be pattern copies even on an asymmetric part.
     groups: dict = defaultdict(list)
     for f in ([] if over() else faces):
         key = (f.get("surf"), round(f.get("area_or_len") or 0.0, 1),
@@ -362,7 +331,6 @@ def _digest(doc_id: str) -> dict:
                               "sids": [m.get("sid") for m in members],
                               "pattern": sym})
     instanced.sort(key=lambda g: -g["count"])
-    part_symmetry = next((g["pattern"] for g in instanced if g["pattern"]), None)
 
     bores = [{"sid": f.get("sid"), "radius": f.get("radius")} for f in faces
              if f.get("concavity") == "bore"]
@@ -415,9 +383,7 @@ def _digest(doc_id: str) -> dict:
             continue
         owned = faces_by_owner.get(fid, [])
         entry = {"id": fid, "name": ft.get("name"), "type": ft.get("type"), "faces": len(owned)}
-        # Honest bookkeeping: the raw owner_map count stays visible whenever we changed it.
-        if attributed.get(fid, 0) != len(owned):
-            entry["attributed_faces"] = attributed.get(fid, 0)
+        claimed = attributed.get(fid, 0)
         # A multi-body import is a ROSTER, not one opaque blob: the failed merge session
         # could not tell which of a 760-body frame import was legacy geometry, so name every
         # body with its 1-based ordinal. The roster is the POST-FILTER set — keep_bodies /
@@ -432,19 +398,31 @@ def _digest(doc_id: str) -> dict:
             keep_sel, drop_sel = params.get("keep_bodies"), params.get("exclude_bodies")
             filtered = isinstance(keep_sel, list) or isinstance(drop_sel, list)
             if isinstance(enames, list) and (len(enames) > 1 or filtered):
-                kept = _kept_import_bodies(enames, keep_sel, drop_sel)
-                entry["body_count"] = len(kept)
-                if len(kept) != len(enames):
-                    entry["filtered_from"] = len(enames)
-                entry["bodies"] = [
-                    {"ordinal": j + 1, "name": nm,
-                     "ref": fid if j == 0 else f"{fid}#{j}",
-                     **({"source_ordinal": src} if src != j + 1 else {})}
-                    for j, (src, nm) in enumerate(kept)]
-        if owned and over():
+                kept = import_body_roster(fid, params)
+                if kept:
+                    entry["body_count"] = len(kept)
+                    if len(kept) != len(enames):
+                        entry["filtered_from"] = len(enames)
+                    entry["bodies"] = kept
+        # The first solid owns fid, while the others own fid#1, fid#2, etc.
+        # Count only the kept refs. No single face or offset locates the group.
+        multi = entry.get("body_count", 0) > 1
+        if multi:
+            refs = [b["ref"] for b in entry["bodies"]]
+            entry["faces"] = sum(len(faces_by_owner.get(ref, ())) for ref in refs)
+            claimed = sum(attributed.get(ref, 0) for ref in refs)
+        if claimed != entry["faces"]:
+            entry["attributed_faces"] = claimed
+        if not entry["faces"]:
+            # A face re-credited to an earlier feature still survives.
+            if claimed:
+                entry["unattributed"] = True
+            else:
+                entry["consumed"] = True
+        elif not multi and over():
             if "placement" not in truncated:
                 truncated.append("placement")
-        elif owned:
+        elif not multi:
             anchor = _pick_anchor(fid, touches.get(fid, ()), rank, area_by_owner)
             placement = _feature_placement(owned, bbox, ft, anchor)
             if placement is not None:
@@ -452,12 +430,6 @@ def _digest(doc_id: str) -> dict:
                 if anchor:
                     placement["anchor_label"] = f'{anchor} {names.get(anchor) or ""}'.strip()
                 entry["placement"] = placement
-        elif attributed.get(fid, 0):
-            # Every face the kernel gave it belongs to an earlier feature — say so, rather
-            # than keep a face it demonstrably did not create.
-            entry["unattributed"] = True
-        else:
-            entry["consumed"] = True
         feat_summary.append(entry)
 
     extra: dict = {}
@@ -475,7 +447,7 @@ def _digest(doc_id: str) -> dict:
         "bodies": sum(max(1, len(body["source_ordinals"])) for body in bodies),
         "bbox_mm": bbox.get("size"),
         "faces": len(faces), "edges": len(edges),
-        "symmetry": part_symmetry,
+        "symmetry": None,  # Retain the key for callers. Whole-part symmetry is unassessed.
         "feature_groups": feat_summary,
         "reattributed_faces": reattributed,
         "instances": instanced,
@@ -499,14 +471,10 @@ def _digest_summary(d: dict) -> dict:
 
 def _outline_text(d: dict) -> str:
     lines = []
-    bb = d.get("bbox_mm")
-    bbs = (f"{bb[0]:.0f}x{bb[1]:.0f}x{bb[2]:.0f} mm" if isinstance(bb, list) and len(bb) == 3
-           else "?")
-    lines.append(f'Part "{d.get("part") or "part"}"  bbox {bbs}  | {d["bodies"]} bodies, {d["faces"]} faces, '
+    bbs = _bbox_str(d.get("bbox_mm"))
+    body = "body" if d["bodies"] == 1 else "bodies"
+    lines.append(f'Part "{d.get("part") or "part"}"  bbox {bbs}  | {d["bodies"]} {body}, {d["faces"]} faces, '
                  f'{d["edges"]} edges')
-    if d.get("symmetry"):
-        s = d["symmetry"]
-        lines.append(f'Symmetry: {s["order"]}-fold {s["type"]} about +{s["axis"].upper()}')
     if d.get("feature_groups"):
         lines.append("Features (placement narrative, one line each):")
         for fg in d["feature_groups"]:
@@ -532,7 +500,7 @@ def _outline_text(d: dict) -> str:
                          'boolean were re-credited to the earlier feature that authored the '
                          'surface they lie on)')
     if d.get("instances"):
-        lines.append("Repeated/instanced groups (likely patterns - address as a set):")
+        lines.append("Repeated faces (possible local patterns based on centroid angles):")
         for g in d["instances"]:
             pat = (f' [{g["pattern"]["order"]}x {g["pattern"]["type"]} about '
                    f'+{g["pattern"]["axis"].upper()}]' if g.get("pattern") else "")
@@ -850,7 +818,7 @@ def _visible_faces(faces: list, direction: tuple) -> list:
 
 
 def _bbox_str(size) -> str:
-    return (f'{size[0]:.0f}x{size[1]:.0f}x{size[2]:.0f} mm'
+    return (f'{size[0]:.6g}x{size[1]:.6g}x{size[2]:.6g} mm'
            if isinstance(size, list) and len(size) == 3 else "unknown size")
 
 
@@ -860,17 +828,21 @@ def _scene_caption(doc_id: str, views: list) -> str:
     occlusion modeling. Dependency-free (doc_id + views only) so render_part/contact_sheet can
     import this straight for their non-vision caption without pulling in the rest of GSL."""
     try:
-        faces = cb.call("doc_query", {"doc_id": doc_id, "query": {"of": "face"}}).get("matches", [])
-    except Exception:  # noqa: BLE001
-        faces = []
-    try:
         bbox = cb.call("doc_bbox", {"doc_id": doc_id})
     except Exception:  # noqa: BLE001
         bbox = {}
     bbs = _bbox_str(bbox.get("size"))
     view_names = views or ["iso"]
     parts = [f'{"/".join(view_names)} view of a {bbs} part.']
-    for name in view_names:
+    # A custom or planned camera cannot be reconstructed from its label.
+    named = [name for name in view_names if name in _VIEW_DIRS]
+    if not named:
+        return parts[0]
+    try:
+        faces = cb.call("doc_query", {"doc_id": doc_id, "query": {"of": "face"}}).get("matches", [])
+    except Exception:  # noqa: BLE001
+        return parts[0]
+    for name in named:
         vis = _visible_faces(faces, _view_dir(name))
         labelled = [f'{f.get("sid")}({f.get("side") or f.get("surf")})' for f in vis[:6]]
         if labelled:
@@ -2263,7 +2235,7 @@ def _describe_part_args(doc_id: Optional[str], kwargs: dict) -> tuple:
         notes.append(
             f'{"/".join(asked)} is not a filter describe_part has — it always returns the whole '
             'outline, and everything is already in the response: digest.bbox_mm, digest.faces/'
-            'edges, digest.symmetry and the outline text; detail=True adds digest.feature_groups '
+            'edges and the outline text with local face patterns. detail=True adds digest.feature_groups '
             '(one placement record per feature), digest.instances, digest.bores and '
             'digest.planar_caps. Read the one you wanted from there instead of asking again.')
     leftover = sorted(k for k, v in kwargs.items() if v is not None)
@@ -2441,9 +2413,13 @@ def register_gsl_tools(mcp: FastMCP) -> None:
                       **kwargs: Annotated[Any, Field(default=None)]) -> str:
         """Describe a part's bounding box, feature placement, patterns and topology.
 
-        The outline text gives one placement line per feature, instanced groups,
-        bores and flat faces by side with stable face sids; digest has the counts,
-        bbox and symmetry. detail=True adds the structured lists (feature_groups,
+        Feature offsets locate the mean of the face centroids. Measure mating datums directly.
+        The outline gives feature placement, instanced groups, bores and flat faces
+        by side with stable face sids. Multibody imports list kept refs and a combined
+        face count. Use list_world_bodies for their positions. Patterns apply only
+        to their face groups. The digest gives counts and bbox. Its symmetry field
+        stays null because whole-part symmetry is untested.
+        detail=True adds the structured lists (feature_groups,
         instances with every sid, bores, planar_caps). Use hover(sid)
         for an entity. doc_id may be an open part's id or name; omit for current.
         Aliases and ignored filters are reported in interpreted. A part without

@@ -59,7 +59,9 @@ Rules:
 | **Spectra** 1.0.1 | MPL-2.0 | sparse generalized eigensolver (modal, linear buckling) | in-process. Headers fetched at build (pinned commit), unmodified. |
 | **nlohmann/json** 3.11.3 | MIT | JSON in core, host and IPC | in-process. Fetched at build (pinned commit). |
 | **miniz** 3.0.2 | MIT | ZIP read/write (`.step+` containers, archives) | in-process. Fetched at build and compiled as static libraries (`chudware_miniz`, `chudware_host_miniz`). |
-| **Clipper2** 1.5.4 | BSL-1.0 | 2D polygon offset and boolean for the CAM toolpath engine | in-process, static (`chudware_clipper2`; engine, offset and rectclip sources only). G-code post dialects and toolpath algorithms are clean-room from public G-code references; no FreeCAD Path, libarea or opencamlib code. |
+| **Clipper2** 1.5.4 | BSL-1.0 | 2D polygon offset and boolean for the CAM toolpath engine | in-process, static (`chudware_clipper2`; engine, offset and rectclip sources only). G-code post dialects and toolpath algorithms are clean-room from public G-code references; no FreeCAD Path or libarea code. OpenCAMLib is used only as the separate LGPL library in its own row. |
+| **OpenCAMLib** (commit `1a450b7c3d3b669224a2a5d09aab7f319794574c`) | LGPL-2.1-or-later | exact drop-cutter and waterline contact for the 3D finishing toolpaths (`core/cam/ocl_bridge.cpp`) | **dynamic**. Fetched at build at the pinned commit and compiled unmodified, from upstream's own sources, into the shared library `ocl.dll` / `libocl.so` beside the engine (`CHUDWARE_WITH_OCL`, default ON; off for WASM, which keeps the height-field toolpaths). Chudware calls its C++ API and never patches its files; a corrected cone-on-facet contact (upstream issue 187) is a subclass in `ocl_bridge.cpp`. `COPYING` goes to `licenses/opencamlib`; corresponding source is the upstream repository at the pinned commit. |
+| **Boost** 1.93.0 (headers: Polygon, Graph, Math, Foreach and what they include) | BSL-1.0 | Voronoi diagram of polygon edges (V-carve depth, medial axis, largest inscribed circle in `core/cam/medial_axis.cpp`); OpenCAMLib's own headers | in-process, header-only. Upstream release asset `boost-1.93.0-b2-nodocs.tar.xz` (SHA-256 pinned in `core/CMakeLists.txt`), unmodified; only `boost/` and `LICENSE_1_0.txt` are extracted. No compiled Boost library is built or linked. |
 | **doctest** 2.4.11 | MIT | C++ unit-test framework | in-process, test binaries only; not shipped. |
 | **Polyhedral-FEA** (commit `e14c773d3b332bdade0937de4f3b7def0b530e64`) | BSD-3-Clause | STEP/BREP volume mesher, quadratic boundary projection, adaptive refinement, learned mesh advisor | in-process, static. Public sibling project fetched at build into `third_party/polymesh` by `core/cmake/ProvisionPolymesh.cmake` (repository URL recorded there); shares Chudware's Eigen and OCCT targets. Its Geogram-based kernel is not built (`POLYMESH_WITH_GEOGRAM=OFF`). The advisor model package (`model.onnx` plus three JSON sidecars) is staged as `polymesh-advisor` beside the engine. |
 | **ONNX Runtime** 1.28.0 | MIT | inference runtime for the Polyhedral-FEA mesh advisor | **dynamic**. Prebuilt upstream release archive pinned by Polyhedral-FEA (the Linux digest is supplied by `ProvisionPolymesh.cmake`); the shared library is staged beside the engine on Windows x64 and Linux x86-64 only. |
@@ -95,6 +97,7 @@ at run time are listed in the next table.
 
 | dependency | license | role | posture |
 |---|---|---|---|
+| CPython 3.14 (python-build-standalone builds) | PSF-2.0 (CPython); built-in libraries: OpenSSL 3 Apache-2.0, libffi MIT, SQLite public domain, zlib/zlib-ng Zlib, bzip2 bzip2-1.0.6, liblzma 0BSD, zstd BSD-3-Clause, mpdecimal BSD-2-Clause, expat MIT, libuuid BSD-3-Clause, libedit BSD-3-Clause, ncurses X11 | the interpreter the release sidecars embed (`packaging/python-runtime.lock.json`, `packaging/launcher/`) | in-process; the unmodified upstream build, pinned by SHA-256. Tk (`_tkinter`) and Berkeley DB (`_dbm`, Sleepycat) are removed when it is staged. Texts in `packaging/licenses/python-runtime/` |
 | build123d | Apache-2.0 | parametric modelling API over OCCT | in-process |
 | cadquery-ocp-novtk (+ cadquery-ocp-proxy) | Apache-2.0 (bindings); bundled OCCT libraries: LGPL-2.1-only WITH OCCT-exception-1.0 | Python bindings for OCCT | in-process; OCCT inside the wheel is a dynamic library (same posture as the native OCCT row) |
 | ocpsvg | Apache-2.0 (upstream repository; not stated in the package metadata) | SVG import/export over OCP | in-process |
@@ -108,7 +111,7 @@ at run time are listed in the next table.
 | pillow | MIT-CMU | image ingestion and resizing | in-process |
 | pyvista / vtk | MIT / BSD-3-Clause | headless contact-sheet rendering | in-process |
 | opencv-python-headless | Apache-2.0 (wheels bundle FFmpeg under LGPL-2.1-or-later, per upstream) | ChArUco/ArUco fiducial detection and pixel-to-millimetre homography; OpenCV core only, no contrib modules | in-process; optional at run time (vision tools degrade when absent) |
-| pycolmap (Linux x86-64, Windows, macOS arm64) | BSD-3-Clause | sparse structure-from-motion for reverse engineering | in-process; also force-included in the compiled sidecars by `packaging/requirements-release.txt` |
+| pycolmap (Linux x86-64, Windows, macOS arm64) | BSD-3-Clause | sparse structure-from-motion for reverse engineering | in-process; installed into the release sidecars by `packaging/requirements-sidecar.txt` |
 | mcp | MIT | MCP server and tool schemas | in-process |
 | omp-rpc 0.1.0 | MIT | official typed RPC client for the optional native online-agent runtime | in-process; built from the SHA-256-pinned upstream source archive at commit `67e3ac158b31c811b126d7e0e201ce62c60001b7`; browser container omits this optional SDK. |
 | anthropic / openai / httpx | MIT / Apache-2.0 / BSD-3-Clause | model-provider SDKs and HTTP | in-process |
@@ -149,7 +152,7 @@ at run time are listed in the next table.
 
 | dependency | license | role | posture |
 |---|---|---|---|
-| Nuitka | AGPL-3.0-or-later with the Nuitka Runtime Library Exception 1.0 (per upstream) | compiles the Python sidecars for releases (`packaging/requirements-release.txt`) | build tool. The compiler runs only on build machines and is never shipped. Its runtime library is linked into the compiled sidecars under the runtime exception, which lets the output be distributed under Chudware's own terms. The sidecars also contain the runtime packages listed above. |
+| Nuitka | AGPL-3.0-or-later with the Nuitka Runtime Library Exception 1.0 (per upstream) | compiles the macOS Python sidecars (`packaging/requirements-release.txt`); the Linux and Windows releases embed CPython instead | build tool. The compiler runs only on build machines and is never shipped. Its runtime library is linked into the compiled sidecars under the runtime exception, which lets the output be distributed under Chudware's own terms. The sidecars also contain the runtime packages listed above. |
 | ordered-set | MIT | Nuitka dependency | build tool |
 | zstandard / PyYAML / cryptography | BSD-3-Clause / MIT / Apache-2.0 OR BSD-3-Clause | release-build helpers and signing (Ed25519 and ML-DSA-65 release signatures; the updater verifies ML-DSA-65 with the first-party `core/security/mldsa65.cpp`, so no ML-DSA library is shipped) | build tool |
 | patchelf | GPL-3.0-or-later | rewrites ELF run paths during Linux release builds | build tool only; never shipped |
@@ -168,7 +171,7 @@ at run time are listed in the next table.
 
 | dependency | license | role | posture |
 |---|---|---|---|
-| **Oh My Pi** >= 19.4.9 (`MIN_VERSION` in `services/agent/omp_runtime.py`; RPC protocol 2) | MIT | optional native online-agent runtime: providers, sessions, memory, compaction and agent orchestration | **subprocess** over RPC. Not redistributed: a separately installed runtime obtained from its official source (the user's own install, or omp's build service, SHA-256-checked) and updated by `omp update`. Its license and notices travel with the official binary. |
+| **Oh My Pi** >= 19.8.8 (`MIN_VERSION` in `services/agent/omp_runtime.py`; RPC protocol 2) | MIT | optional native online-agent runtime: providers, sessions, memory, compaction and agent orchestration | **subprocess** over RPC. Not redistributed: a separately installed runtime obtained from its official source (the user's own install, or omp's build service, SHA-256-checked) and updated by `omp update`. Its license and notices travel with the official binary. |
 
 ## External tools (subprocess only)
 
@@ -275,3 +278,10 @@ process.
 | BOLTS (boltsparts) data and code | GPL-3.0 | GPL; Chudware reads the documented `.blt` format, and a user may point the loader at their own BOLTS checkout |
 | python-solvespace | GPL-3.0 | GPL in-process; the first-party sketch solver is used |
 | Qwen2.5-VL-3B, Qwen2.5-3B, Moondream 3 | non-commercial or BUSL-1.1 model licenses | non-commercial or source-available terms |
+
+## sldprt local changes (addendum)
+
+The sldprt 0.5.0 entry above now also covers a marked change to
+`extern/sldprt/src/geom/eval.js` for B-spline evaluation. The upstream pin,
+Apache-2.0 license and separate-process execution are unchanged. The vendor
+[lock](../extern/sldprt/SLDPRT_ARTIFACT.lock) lists both modified files.

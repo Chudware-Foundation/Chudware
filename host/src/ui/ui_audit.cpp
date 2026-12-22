@@ -683,6 +683,7 @@ const nlohmann::json& observedItems() {
     ImGuiContext* ctx = ImGui::GetCurrentContext();
     const char* shot = std::getenv("CHUDWARE_SHOT");
     const bool pointerShot = shot && (std::strcmp(shot, "siminteractive") == 0 ||
+                                      (std::strcmp(shot, "fea") == 0 && std::getenv("CHUDWARE_FEA_PROBE")) ||
                                       std::strcmp(shot, "uxquality") == 0 ||
                                       std::strcmp(shot, "demoreview") == 0 ||
                                       std::strcmp(shot, "scad_edit") == 0 ||

@@ -4,7 +4,7 @@ description: Produce 2D drawings with correct view order, measured dimensions, G
 inject: auto
 triggers:
   keywords: [2D drawing, engineering drawing, dimensioned drawing, save drawing, native drawing, GD&T, title block, section view, detail view, drawing sheet]
-  tools: [make_drawing, add_dimension, add_drawing_view, export_drawing]
+  tools: [make_drawing, add_drawing_view, add_section_view, add_detail_view, add_dimension, set_titleblock, review_drawing, audit_drawing, export_drawing]
   phases: [drawing]
 ---
 

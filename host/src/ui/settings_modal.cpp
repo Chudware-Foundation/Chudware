@@ -21,15 +21,14 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // FindWindowByName: clamp the saved dialog position before Begin
 
-#include "api/chudware_version.h"  // CHUDWARE_VERSION / _GIT_SHA in the About modal
-
 #include "settings_modal.h"
-#include "tool_panel_tables.h"  // generated offline fallback tool catalog (tools/gen_tool_panel_tables.py)
+#include "tool_panel_catalog.h"
 #include "config_panel.h"
 #include "layout.h"  // drawConfigurationsBody fallback
 
 #include "../core/app_state.h"
 #include "../core/engine_events.h"
+#include "../core/product_version.h"
 #ifdef __EMSCRIPTEN__
 #include "../core/jobs.h"
 #else
@@ -39,6 +38,8 @@
 #include "file_dialog.h"
 #include "../core/fs_backend.h"
 #include "../core/cpp_core.h"
+#include "engine_backend.h"
+#include "util/platform_paths.h"
 #include "../renderer.h"
 #include "copilot/copilot.h"  // ui::drawAiSettingsSection (glass-grouped AI tab sections)
 #include "ai/ai_prefs.h"  // ui::aiUiVerbosity/aiFollowActiveSession/aiActiveWorkPreviews
@@ -63,6 +64,7 @@
 #include "widgets/kit_panel.h"  // ui::kit::formTabs — the AI tab strip
 #include "ai/rules_authoring.h"  // ui::drawRulesAuthoringPopup (Settings → AI → Rules → New rule…)
 #include "copilot/agent_text.h"  // ui::foldToAtlasGlyphs — Rules tab renders Python-authored text
+#include "copilot/context_window.h"
 #include "compaction_threshold.h"  // ui::compaction — the auto-compaction threshold rule
 
 
@@ -464,8 +466,8 @@ static void helpMarker(const char* desc) {
     const ImVec2 lineTop = ImGui::GetCursorScreenPos();
     const float cy = ImMax((prevMin.y + prevMax.y) * 0.5f, lineTop.y + d * 0.5f);
     ImGui::PushID(desc);
-    ImGui::InvisibleButton("##helpchip", ImVec2(d, cy + d * 0.5f - lineTop.y));
-    const bool hov = ImGui::IsItemHovered();
+    ImGui::InvisibleButton("##helpchip", ImVec2(d, cy + d * 0.5f - lineTop.y), ImGuiButtonFlags_EnableNav);
+    const bool hov = ImGui::IsItemHovered() || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 c(lineTop.x + d * 0.5f, cy);
     const float r = d * 0.5f - 1.0f * sc;
@@ -4557,7 +4559,7 @@ static void drawHarnessOrganizationSection(AppState& st, float sc) {
 
 // Settings → AI → Behavior: full mirror of copilot Quick settings, plus the Advanced run
 // preferences and chat display options that only live in the modal.
-// Laid out in a 2-column grid to save vertical space.
+// The grid adapts to the available width and the active font.
 bool drawHarnessSessionKnobs(AppState& st, float sc) {
     Settings& settings = st.settings;
     bool changed = false;
@@ -4599,7 +4601,11 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     // shipped defaults already produce the normal behavior, and a user who has not read the
     // harness docs cannot tell Encourage from Require.
     if (adv) {
-        if (ImGui::BeginTable("##harness_prefs", 2,
+        const float prefWidth = ImMax(harnessLeftColW, harnessRightColW)
+                              + ImGui::CalcTextSize("Encourage").x + ImGui::GetFrameHeight()
+                              + 2.0f * ImGui::GetStyle().CellPadding.x;
+        const int prefCols = ImGui::GetContentRegionAvail().x >= 2.0f * prefWidth ? 2 : 1;
+        if (ImGui::BeginTable("##harness_prefs", prefCols,
                               ImGuiTableFlags_SizingStretchSame |
                               ImGuiTableFlags_NoPadOuterX)) {
             ImGui::TableNextColumn();
@@ -4636,8 +4642,17 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
 
     ImGui::Dummy(ImVec2(0, 6.0f * sc));
 
-    // ---- Checkboxes in 2 columns (3 on wide panes) — mirrors quick-settings flags ----
-    const int flagCols = ImGui::GetContentRegionAvail().x >= 780.0f * sc ? 3 : 2;
+    // Include the checkbox, its caption and the help chip when deciding how many cells fit.
+    const char* privacyLabel = "Redact sensitive data (local, IP-safe)";
+    const float helpWidth = helpMarkerGap() + helpMarkerWidth();
+    const float flagWidth = ImGui::GetTextLineHeight() + ui::metrics::U(2.0f)
+                          + ImGui::CalcTextSize(privacyLabel).x + helpWidth
+                          + 2.0f * ImGui::GetStyle().CellPadding.x;
+    const int flagCols = std::clamp(int(ImGui::GetContentRegionAvail().x / flagWidth), 1, 3);
+    auto sessionFlag = [&](const char* id, const char* label, bool* value, const char* tip = nullptr) {
+        const float width = ImMax(1.0f, ImGui::GetContentRegionAvail().x - (tip ? 0.0f : helpWidth));
+        return ui::kit::checkbox(id, label, value, tip, true, nullptr, width);
+    };
     if (ImGui::BeginTable("##harness_flags", flagCols,
                           ImGuiTableFlags_SizingStretchSame |
                           ImGuiTableFlags_NoPadOuterX)) {
@@ -4645,7 +4660,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
         // (advisor injects) and ships off/lean, which is the correct normal configuration.
         if (adv) {
             ImGui::TableNextColumn();
-            if (ui::kit::checkbox("h_proactive", "Proactive advisor", &settings.proactiveAdvisor))
+            if (sessionFlag("h_proactive", "Proactive advisor", &settings.proactiveAdvisor))
                 changed = true;
             helpMarker("Opt-in mid-run guidance on failure streaks and thrash. "
                        "Cheap deterministic notes by default; at most one short "
@@ -4654,24 +4669,24 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
         }
 
         ImGui::TableNextColumn();
-        if (ui::kit::checkbox("h_vision", "Vision (send screenshots)", &settings.vision,
+        if (sessionFlag("h_vision", "Vision (send screenshots)", &settings.vision,
                               "Attach viewport screenshots so the model can see the part."))
             changed = true;
         ImGui::TableNextColumn();
-        if (ui::kit::checkbox("h_offline", "Offline mode (local only)", &settings.offlineMode,
+        if (sessionFlag("h_offline", "Offline mode (local only)", &settings.offlineMode,
                               "Refuses any cloud provider. Only a local loopback endpoint is "
                               "allowed."))
             changed = true;
 
         ImGui::TableNextColumn();
-        ui::kit::checkbox("h_thoughts", "Show assistant thoughts", &ui::assistantThoughtsVisible(),
+        sessionFlag("h_thoughts", "Show assistant thoughts", &ui::assistantThoughtsVisible(),
                           "Show the AI's reasoning steps inline in the conversation "
                           "(this session only).");
 
         ImGui::TableNextColumn();
         {
             bool redact = std::strcmp(settings.complianceMode, "redact") == 0;
-            if (ui::kit::checkbox("h_redact", "Redact sensitive data (local, IP-safe)", &redact)) {
+            if (sessionFlag("h_redact", privacyLabel, &redact)) {
                 std::memset(settings.complianceMode, 0, sizeof(settings.complianceMode));
                 std::strncpy(settings.complianceMode, redact ? "redact" : "off",
                              sizeof(settings.complianceMode) - 1);
@@ -4688,7 +4703,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
             // Moved out of the retired Experimental tab: a modeling-behaviour preference,
             // so it belongs beside the other run preferences (and rides along into the AI
             // workspace's Options view, which shares this grid). ADVANCED: experimental.
-            if (ui::kit::checkbox("h_sequence", "Editable feature sequence",
+            if (sessionFlag("h_sequence", "Editable feature sequence",
                                   &settings.expCadSequenceMode))
                 changed = true;
             helpMarker(
@@ -4714,7 +4729,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     // formatting, so Basic shows the one and drops the section header with them.
     if (!adv) {
         bool renders = ui::chatShowRenders();
-        if (ui::kit::checkbox("h_renders", "Show renders inline", &renders))
+        if (sessionFlag("h_renders", "Show renders inline", &renders))
             ui::setChatShowRenders(renders);
         helpMarker("Display the images the vision model is looking at in the "
                    "transcript and the Artifacts panel. Off shows file paths instead.");
@@ -4749,7 +4764,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
             ImGui::TableNextColumn();
             {
                 bool anim = ui::chatCollapseAnim();
-                if (ui::kit::checkbox("h_collapse_anim", "Animate collapsing boxes", &anim))
+                if (sessionFlag("h_collapse_anim", "Animate collapsing boxes", &anim))
                     ui::setChatCollapseAnim(anim);
                 helpMarker("Thinking boxes and tool drawers slide shut when the next step "
                            "starts instead of snapping.");
@@ -4758,7 +4773,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
             ImGui::TableNextColumn();
             {
                 bool group = ui::chatGroupToolCalls();
-                if (ui::kit::checkbox("h_group_calls", "Group repeated tool calls", &group))
+                if (sessionFlag("h_group_calls", "Group repeated tool calls", &group))
                     ui::setChatGroupToolCalls(group);
                 helpMarker("Fold consecutive calls of the same tool into one card with a "
                            "count. Failures are never folded.");
@@ -4767,7 +4782,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
             ImGui::TableNextColumn();
             {
                 bool renders = ui::chatShowRenders();
-                if (ui::kit::checkbox("h_renders", "Show renders inline", &renders))
+                if (sessionFlag("h_renders", "Show renders inline", &renders))
                     ui::setChatShowRenders(renders);
                 helpMarker("Display the images the vision model is looking at in the "
                            "transcript and the Artifacts panel. Off shows file paths "
@@ -4777,7 +4792,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
             ImGui::TableNextColumn();
             {
                 bool human = ui::chatHumanizeDocIds();
-                if (ui::kit::checkbox("h_humanize", "Humanize document ids", &human))
+                if (sessionFlag("h_humanize", "Humanize document ids", &human))
                     ui::setChatHumanizeDocIds(human);
                 helpMarker("Replace engine ids like doc-cpp0000001f with the part's name "
                            "in agent text. Turn off to see exactly what the model sent.");
@@ -4796,10 +4811,29 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
 // Options). Persisted by their own savers, never through Settings.
 void drawSubagentLimitKnobs(float sc) {
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f * sc, 1.5f * sc));
-    const float harnessLeftColW = settingsLabelLeadWidth("Subagent tool-call budget", true);
-    const float harnessRightColW = settingsLabelLeadWidth("Max subagent nesting", true);
+    constexpr const char* budgetLabel = "Subagent tool-call budget";
+    constexpr const char* depthLabel = "Max subagent nesting";
+    const float budgetW = settingsLabelLeadWidth(budgetLabel, true);
+    const float depthW = settingsLabelLeadWidth(depthLabel, true);
+    // Leave room for Auto and a frame-height target for each of the five nesting levels.
+    const auto& style = ImGui::GetStyle();
+    const float h = ImGui::GetFrameHeight();
+    const float cellW = ImMax(budgetW + 3.0f * h, depthW + 5.0f * h) + style.ItemSpacing.x;
+    const bool sideBySide = ImGui::GetContentRegionAvail().x >= 2.0f * (cellW + style.CellPadding.x);
+    auto caption = [&](const char* label, const char* help, float width) {
+        const float alignedW = ImMax(budgetW, depthW);
+        if (sideBySide || ImGui::GetContentRegionAvail().x >= alignedW + style.ItemSpacing.x + 5.0f * h) {
+            settingsLabelLead(label, help, sideBySide ? width : alignedW);
+        } else {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImMax(1.0f,
+                ImGui::GetContentRegionAvail().x - helpMarkerGap() - helpMarkerWidth()));
+            ImGui::TextUnformatted(label);
+            ImGui::PopTextWrapPos();
+            helpMarker(help);
+        }
+    };
 
-    if (ImGui::BeginTable("##harness_sliders", 2,
+    if (ImGui::BeginTable("##harness_sliders", sideBySide ? 2 : 1,
                           ImGuiTableFlags_SizingStretchSame |
                           ImGuiTableFlags_NoPadOuterX)) {
         ImGui::TableNextColumn();
@@ -4807,12 +4841,12 @@ void drawSubagentLimitKnobs(float sc) {
             // Shared cache (ui::loadSubagentToolCallBudget): refreshed by its saver, so a change
             // made anywhere shows here on the next frame instead of after a restart.
             const int toolCallBudget = ui::loadSubagentToolCallBudget();
-            settingsLabelLead("Subagent tool-call budget",
-                              "A delegated subagent gets a soft warning to converge at this "
-                              "many tool calls. Leave empty (Auto) to derive it from the "
-                              "subagent's token grant. The main chat has no tool-call budget. "
-                              "Saved to config.json agent.subagent_tool_call_budget.",
-                              harnessLeftColW);
+            caption(budgetLabel,
+                    "A delegated subagent gets a soft warning to converge at this "
+                    "many tool calls. Leave empty (Auto) to derive it from the "
+                    "subagent's token grant. The main chat has no tool-call budget. "
+                    "Saved to config.json agent.subagent_tool_call_budget.",
+                    budgetW);
             // 0 = automatic: shown as an empty field with an "Auto" hint, never as a zero.
             bool manual = toolCallBudget > 0;
             int budget = manual ? toolCallBudget : 16;
@@ -4831,11 +4865,11 @@ void drawSubagentLimitKnobs(float sc) {
         {
             // Shared cache (ui::loadMaxSubagentDepth) — Quick settings reads the same one.
             const int maxDepth = ui::loadMaxSubagentDepth();
-            settingsLabelLead("Max subagent nesting",
-                              "Nesting levels of subagent-spawning-subagent (not concurrency). "
-                              "Root chat = depth 0. Saved to config.json "
-                              "agent.max_subagent_depth.",
-                              harnessRightColW);
+            caption(depthLabel,
+                    "Nesting levels of subagent-spawning-subagent (not concurrency). "
+                    "Root chat = depth 0. Saved to config.json "
+                    "agent.max_subagent_depth.",
+                    depthW);
             static const char* kDepthLabels[] = {"0", "1", "2", "3", "4"};
             static const char* kDepthTips[] = {
                 "Subagents cannot spawn subagents.",
@@ -5141,10 +5175,9 @@ static void drawCompactionThreshold(AppState& st, float sc) {
     }
 
     // What the selected chat model will use, and why, so a default is never a mystery.
-    const std::string provider = !st.settings.composerFollowRoles ? st.settings.ompProvider
-                                                                    : s_roles.chat.provider;
-    const std::string model = !st.settings.composerFollowRoles ? std::string(st.settings.model)
-                                                                 : s_roles.chat.model;
+    const bool assigned = st.settings.composerFollowRoles && s_roles.chat.mode != RoleMode::Default;
+    const std::string provider = assigned ? s_roles.chat.provider : st.settings.ompProvider;
+    const std::string model = assigned ? s_roles.chat.model : st.settings.model;
     if (!provider.empty() && !model.empty()) {
         const auto* meta = ui::bridgeModelMeta(provider, model);
         const int64_t window = meta ? meta->contextWindow : 0;
@@ -5159,7 +5192,11 @@ static void drawCompactionThreshold(AppState& st, float sc) {
                                    : "override " + t.source;
         std::string line = (meta && !meta->name.empty() ? meta->name : model) +
                            " compacts at " + compactionTokensLabel(at) + " (" + why;
-        if (window > 0) line += ", " + compactionTokensLabel(window) + " window";
+        if (window > 0) {
+            const int total = ui::modelContextWindow(provider, model, meta->contextWindow);
+            line += ", " + ui::fmtTokens(total) + " context";
+            if (total > window) line += ", " + ui::fmtTokens(window) + " max input";
+        }
         line += ")";
         if (at < t.tokens) line += ", capped by its window";
         settingsAuditedDimText(line.c_str());
@@ -5558,12 +5595,16 @@ static std::string drawOmpRow(const nlohmann::json& entry, float labelColW, floa
     const std::string help =
         (description.empty() ? std::string() : description + "\n\n") + "OMP setting: " + key;
     const bool chudware = optionalJsonString(entry, "scope") == "chudware";
-    const char* scopeText = chudware ? "Chudware" : "OMP";
+    const char* scopeText = chudware ? "Chudware only" : "Shared OMP sessions";
     std::string picked;
 
     ImGui::PushID(key.c_str());
     const float rightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     const auto scopeBadge = [&]() {
+        if (stacked) {
+            dimText(scopeText);
+            return;
+        }
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();  // centre on the control's frame, like the caption
         ImGui::SetCursorPosX(rightX - ImGui::CalcTextSize(scopeText).x);
@@ -5581,11 +5622,27 @@ static std::string drawOmpRow(const nlohmann::json& entry, float labelColW, floa
         }
     };
 
+    if (stacked) scopeBadge();
     if (optionalJsonString(entry, "type") == "boolean") {
         bool on = current == "true";
-        if (ui::kit::checkbox("omp_value", label.c_str(), &on)) picked = on ? "true" : "false";
+        const float room = ImGui::GetContentRegionAvail().x - helpMarkerGap() - helpMarkerWidth()
+                         - (stacked ? 0.0f : scopeW + ImGui::GetStyle().ItemSpacing.x);
+        if (ui::kit::checkbox("omp_value", label.c_str(), &on, nullptr, true, nullptr, ImMax(1.0f, room)))
+            picked = on ? "true" : "false";
         helpMarker(help.c_str());
-        scopeBadge();
+        if (!stacked) scopeBadge();
+        if (key == "lsp.enabled") {
+            if (current == "true")
+                dimText("New Chudware chats can discover language servers and use the LSP tool. "
+                        "Existing chats keep their startup settings.");
+            else if (current == "false")
+                dimText("LSP discovery and the LSP tool are off for new Chudware chats. "
+                        "Existing chats keep their startup settings.");
+            else
+                dimText("Changes apply to new Chudware chats only.");
+            dimText("Diagnostics on write has its own switch. Shared startup and workspace options "
+                    "do not turn on LSP or indicate a running server.");
+        }
     } else if (const auto* options = optionalJsonArr(entry, "options")) {
         std::string preview = current;
         float widest = 0.0f;
@@ -5597,10 +5654,12 @@ static std::string drawOmpRow(const nlohmann::json& entry, float labelColW, floa
         }
         if (stacked) {
             ImGui::AlignTextToFramePadding();
+            const float width = ImGui::GetContentRegionAvail().x - helpMarkerGap() - helpMarkerWidth();
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImMax(1.0f, width));
             ImGui::TextUnformatted(label.c_str());
+            ImGui::PopTextWrapPos();
             settingsAuditLastText(label.c_str());
             helpMarker(help.c_str());
-            scopeBadge();
             ImGui::SetNextItemWidth(-1.0f);
         } else {
             settingsLabelLead(label.c_str(), help.c_str(), labelColW);
@@ -5636,8 +5695,7 @@ static std::string drawOmpRow(const nlohmann::json& entry, float labelColW, floa
     return picked;
 }
 
-// The OMP rows of one AI tab, one glass card per OMP group (in OMP's order), under a single note
-// that says where the values are stored. Advanced mode only (the caller gates it).
+// Keep the scope legend beside each group as the tab scrolls. Advanced mode only.
 static void drawOmpTabRows(AppState& st, const char* tab) {
     OmpConfigUi& c = s_ompCfg;
     const float sc = ui::uiScale;
@@ -5645,13 +5703,11 @@ static void drawOmpTabRows(AppState& st, const char* tab) {
     if (!c.requested && serviceReady) requestOmpConfig(st);
 
     std::vector<std::pair<std::string, std::vector<const nlohmann::json*>>> groups;
-    bool anyOmp = false, anyChudware = false;
     for (const auto& entry : c.entries) {
         if (!entry.is_object() || optionalJsonString(entry, "tab") != tab) continue;
         const std::string group = optionalJsonString(entry, "group");
         if (groups.empty() || groups.back().first != group) groups.push_back({group, {}});
         groups.back().second.push_back(&entry);
-        (optionalJsonString(entry, "scope") == "chudware" ? anyChudware : anyOmp) = true;
     }
     if (!serviceReady && groups.empty()) {
         dimText("OMP settings appear once the agent service is ready.");
@@ -5668,14 +5724,6 @@ static void drawOmpTabRows(AppState& st, const char* tab) {
     }
     if (groups.empty()) return;
 
-    // Where the values live, once per tab.
-    if (anyOmp && !c.agentDir.empty())
-        dimText(("OMP rows are stored in your OMP config under " + c.agentDir +
-                 " and shared with your other OMP sessions.").c_str());
-    if (anyChudware && !c.chudwareLayer.empty())
-        dimText(("Chudware rows are stored in Chudware's own OMP config layer, " +
-                 c.chudwareLayer + "; your OMP config is unchanged.").c_str());
-
     std::string pickedKey, pickedValue;
     for (size_t g = 0; g < groups.size(); ++g) {
         const std::string cardId = "##omp_" + std::string(tab) + "_" + std::to_string(g);
@@ -5686,17 +5734,23 @@ static void drawOmpTabRows(AppState& st, const char* tab) {
         // cards stack caption over control instead.
         const float avail = ImGui::GetContentRegionAvail().x;
         const float spacing = ImGui::GetStyle().ItemSpacing.x;
-        const bool stacked = avail < 460.0f * sc;
+        bool shared = false, local = false;
         float scopeW = 0.0f, labelW = 0.0f;
         for (const nlohmann::json* entry : groups[g].second) {
-            scopeW = ImMax(scopeW, ImGui::CalcTextSize(
-                optionalJsonString(*entry, "scope") == "chudware" ? "Chudware" : "OMP").x);
+            const bool own = optionalJsonString(*entry, "scope") == "chudware";
+            (own ? local : shared) = true;
+            scopeW = ImMax(scopeW, ImGui::CalcTextSize(own ? "Chudware only" : "Shared OMP sessions").x);
             if (optionalJsonString(*entry, "type") != "boolean")
                 labelW = ImMax(labelW, settingsLabelLeadWidth(
                     optionalJsonString(*entry, "label").c_str(), true));
         }
+        if (shared)
+            dimText(local ? "Shared changes affect your other OMP sessions. Chudware-only changes stay in this app."
+                          : "Edits here change the preferences used by your other OMP sessions.");
+        const bool stacked = avail < ImMax(460.0f * sc, scopeW + labelW +
+                                            5 * ImGui::GetFrameHeight() + 2 * spacing);
         const float controlMaxW = 320.0f * sc;
-        labelW = ImMin(labelW, ImMax(0.0f, avail - controlMaxW - scopeW - 2.0f * spacing));
+        labelW = ImMin(labelW, ImMax(0.0f, avail - 5 * ImGui::GetFrameHeight() - scopeW - 2.0f * spacing));
         for (const nlohmann::json* entry : groups[g].second) {
             const std::string picked = drawOmpRow(*entry, labelW, scopeW, controlMaxW, stacked);
             if (picked.empty()) continue;
@@ -7015,6 +7069,8 @@ const SettingsEntry kSettingsEntries[] = {
     { "Theme",                    "Appearance",   0 },
     { "Light theme",              "Appearance",   0 },
     { "Dark theme",               "Appearance",   0 },
+    { "Brand mark",               "Appearance",   SettingsAppearance },
+    { "Reduced motion",           "Appearance",   SettingsAppearance },
     { "Liquid glass",             "Appearance",   0 },
     { "Glass tint",               "Appearance",   0 },
     { "Tint strength",            "Appearance",   0 },
@@ -7023,20 +7079,24 @@ const SettingsEntry kSettingsEntries[] = {
     { "Corner rounding",          "Appearance",   0 },
     { "Text contrast",            "Appearance",   0 },
     { "Dynamic color",            "Appearance",   0 },
-    // General (page 1)
-    { "Units",                    "General",      1 },
-    { "MMGS units",               "General",      1 },
-    { "IPS units",                "General",      1 },
-    { "Workspace folder",         "General",      1 },
-    { "Configurations",           "General",      1 },
-    { "Box.com mirror",           "General",      1 },
-    { "Mirror saved projects to Box", "General",  1 },
-    { "Box OAuth",                "General",      1 },
-    { "Sync now",                 "General",      1 },
-    { "Engine routing",           "General",      1 },
-    { "C++ core",                 "General",      1 },
-    { "Performance profiler",     "General",      1 },
-    { "Profiler",                 "General",      1 },
+    // Keep the original Document route for saved links to General.
+    { "Units",                    "Document",     SettingsGeneral },
+    { "MMGS units",               "Document",     SettingsGeneral },
+    { "IPS units",                "Document",     SettingsGeneral },
+    { "Display quality",          "Document",     SettingsGeneral },
+    { "Configurations",           "Document",     SettingsGeneral },
+    { "Workspace folder",         "Workspace",    SettingsWorkspace },
+    { "Box.com mirror",           "Integrations", SettingsIntegrations },
+    { "Mirror saved projects to Box", "Integrations", SettingsIntegrations },
+    { "Box OAuth",                "Integrations", SettingsIntegrations },
+    { "Sync now",                 "Integrations", SettingsIntegrations },
+    { "CAD engine",               "Diagnostics",  SettingsDiagnostics },
+    { "Engine routing",           "Diagnostics",  SettingsDiagnostics },
+    { "C++ core",                 "Diagnostics",  SettingsDiagnostics },
+    { "Maintenance",              "Diagnostics",  SettingsDiagnostics },
+    { "Repair runtime",           "Diagnostics",  SettingsDiagnostics },
+    { "Performance profiler",     "Diagnostics",  SettingsDiagnostics },
+    { "Profiler",                 "Diagnostics",  SettingsDiagnostics },
     // AI > Models
     { "Models",                   "AI \xc2\xb7 Models", SettingsAiModels },
     { "Model roles",              "AI \xc2\xb7 Models", SettingsAiModels },
@@ -7077,8 +7137,6 @@ const SettingsEntry kSettingsEntries[] = {
     { "Experimental",             "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Composer modes",           "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
     { "Harness organization",     "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
-    { "Maintenance",              "AI \xc2\xb7 Behavior", SettingsAiMaintenance },
-    { "Repair runtime",           "AI \xc2\xb7 Behavior", SettingsAiMaintenance },
     // AI > Context
     { "Context",                  "AI \xc2\xb7 Context", SettingsAiContext },
     { "Compaction",               "AI \xc2\xb7 Context", SettingsAiContext },
@@ -7157,29 +7215,6 @@ const SettingsEntry kSettingsEntries[] = {
 const int kSettingsEntryCount =
     (int)(sizeof(kSettingsEntries) / sizeof(kSettingsEntries[0]));
 
-// ---- Maintenance (runtime repair) ----
-// Extracted so Basic mode can re-home it. A user whose runtime is broken must be able to repair
-// it without first discovering the Advanced switch. Rendered on the Developer tab when Advanced
-// is on, on the Behavior tab when it is off — never both at once, so this is placement, not
-// duplication.
-static void drawRuntimeMaintenanceSection(AppState& st, float sc) {
-    settingsGlassSectionBegin("##ai_maintenance", "Maintenance");
-    dimText("Repair the local CAD engine runtime.");
-    const bool canSetup = !st.workerBootPending && !st.setupRunning.load() && !st.anyRunActive();
-    if (!canSetup) ImGui::BeginDisabled();
-    if (ui::kit::secondaryButton("Repair / install runtime", true, nullptr, ImVec2(220.0f * sc, 0)))
-        st.startSetup(true);
-    if (!canSetup) ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Rebuild the local Python/CAD runtime (same as "
-                          "Chudware -> Repair / install runtime).");
-    if (st.setupRunning.load()) {
-        ImGui::SameLine();
-        dimText("Running\xe2\x80\xa6");
-    }
-    settingsGlassSectionEnd();
-}
-
 // ---- Settings page: Appearance ----
 // The canonical theme control lives here (moved from General; the View-menu item
 // stays a synced shortcut). The glass knobs edit Settings::glassCfg per group and
@@ -7248,63 +7283,47 @@ static void drawAppearancePage(AppState& st) {
     settingsGlassSectionEnd();
 
     settingsGlassSectionBegin("##app_brand", "Brand mark");
-    dimText("The copilot logo is a live 3D projection of a rotating tesseract "
-            "(a 4-cube) — this picks how it turns. Saved immediately.");
-    ImGui::Dummy(ImVec2(0, 4 * sc));
-    {
-        // Each card is a hit box with the figure painted over it, so the preview is
-        // the SAME renderer the header uses — what you see here is what ships.
-        ImDrawList* bdl = ImGui::GetWindowDrawList();
-        const float capPad = 8.0f * sc;
-        const float lineH  = ImGui::GetTextLineHeight();
-        // Width comes from the WIDEST style name, not a round literal: at 96dp the
-        // captions ran past the card and had to be clipped mid-word.
-        float labelW = 0.0f;
-        for (int i = 0; i < (int)ui::TesseractAnim::Count; ++i)
-            labelW = std::max(labelW,
-                ImGui::CalcTextSize(ui::tesseractAnimName((ui::TesseractAnim)i)).x);
-        const float cardW = std::max(96.0f * sc, labelW + capPad * 2.0f);
-        const float cardH = 96.0f * sc;
-        const float capOff = cardH - lineH - 7.0f * sc;   // caption baseline, card-relative
-        const float figSz  = std::min(cardW, capOff) - 10.0f * sc;
-        const double now   = ImGui::GetTime();
+    static const char* motionLabels[] = {"System", "Still", "Animate"};
+    if (ui::kit::fieldEnum("brand_motion", "Motion", &settings.brandMotion, motionLabels, 3)) {
+        ui::anim::setBrandMotion(settings.brandMotion);
+        saveSettings(settings);
+    }
+    if (settings.brandMotion == 0)
+        dimText(ui::anim::brandStill() ? "Following your system. Brand marks are still."
+                                      : "Following your system. Brand marks can animate.");
+    else
+        dimText("Applies to previews, the title bar, chat and progress marks. Saved immediately.");
+
+    // A named radio control keeps keyboard selection and its focus indicator visible
+    // independently of the animation. Cards wrap before either caption can be clipped.
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const int cols = std::clamp(int((ImGui::GetContentRegionAvail().x + gap) /
+                                     (ImGui::CalcTextSize("Double rotation").x +
+                                      2 * ImGui::GetFrameHeight() + gap)), 1, 4);
+    if (ImGui::BeginTable("##brand_styles", cols, ImGuiTableFlags_SizingStretchSame)) {
         for (int i = 0; i < (int)ui::TesseractAnim::Count; ++i) {
-            if (i) ImGui::SameLine(0.0f, 8.0f * sc);
-            char cid[24];
-            std::snprintf(cid, sizeof(cid), "##brandanim%d", i);
-            const ImVec2 mn = ImGui::GetCursorScreenPos();
-            ImGui::InvisibleButton(cid, ImVec2(cardW, cardH));
-            if (ImGui::IsItemVisible()) ui::anim::requestFramesAt(30.0f);
-            const bool sel = (settings.brandAnim == i);
-            if (ImGui::IsItemClicked()) {
-                settings.brandAnim = i;
-                saveSettings(settings);   // matches the theme/glass immediate-save path
+            ImGui::TableNextColumn();
+            const auto style = (ui::TesseractAnim)i;
+            const float size = ImMin(ImGui::GetContentRegionAvail().x, 54.0f * sc);
+            const ImVec2 pos = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x;
+            ImGui::Dummy(ImVec2(width, size));
+            if (ImGui::IsItemVisible()) {
+                if (!ui::anim::brandStill()) ui::anim::requestFramesAt(30.0f);
+                ui::drawTesseract(ImGui::GetWindowDrawList(),
+                                  ImVec2(pos.x + width * 0.5f, pos.y + size * 0.5f),
+                                  size, ImGui::GetTime(), style,
+                                  ui::Palette::toU32(settings.brandAnim == i ?
+                                      ui::palette.accent : ui::palette.text));
             }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s",
-                    ui::tesseractAnimBlurb((ui::TesseractAnim)i));
-            const ImVec2 mx(mn.x + cardW, mn.y + cardH);
-            const float* bg = sel ? ui::palette.accentSoft : ui::palette.button;
-            bdl->AddRectFilled(mn, mx, ui::Palette::toU32(bg),
-                               ui::metrics::rounding(8.0f));
-            if (sel)
-                bdl->AddRect(mn, mx, ui::Palette::toU32(ui::palette.accent),
-                             ui::metrics::rounding(8.0f), 0,
-                             ui::metrics::stroke(1.5f));
-            // Figure sits above the caption: centre it in the space left over the
-            // one text line so the mark never overlaps its own label.
-            const float capY = mn.y + capOff;
-            ui::drawTesseract(bdl,
-                              ImVec2((mn.x + mx.x) * 0.5f, (mn.y + capY) * 0.5f),
-                              figSz, now, (ui::TesseractAnim)i,
-                              ui::Palette::toU32(ui::palette.text));
-            const char* nm = ui::tesseractAnimName((ui::TesseractAnim)i);
-            const ImVec2 ts = ImGui::CalcTextSize(nm);
-            bdl->AddText(ImVec2((mn.x + mx.x) * 0.5f - ts.x * 0.5f, capY),
-                         ui::Palette::toU32(sel ? ui::palette.text
-                                                : ui::palette.textDim),
-                         nm);
+            const bool previewClicked = ImGui::IsItemClicked();
+            if (ImGui::RadioButton(ui::tesseractAnimName(style), settings.brandAnim == i) || previewClicked) {
+                settings.brandAnim = i;
+                saveSettings(settings);
+            }
+            dimText(ui::tesseractAnimBlurb(style));
         }
+        ImGui::EndTable();
     }
     settingsGlassSectionEnd();
 
@@ -7319,8 +7338,7 @@ static void drawAppearancePage(AppState& st) {
     static int s_glassGroup = 0;
     static const char* kGroupLabel[(size_t)ui::GlassGroup::Count] = {
         "Global", "Feature Manager", "Copilot", "Viewport HUD"};
-    ui::kit::segmented("##glass_group", kGroupLabel, (int)ui::GlassGroup::Count,
-                       &s_glassGroup);
+    ui::kit::fieldEnum("glass_group", "Surface", &s_glassGroup, kGroupLabel, (int)ui::GlassGroup::Count);
 
     const ui::GlassGroup grp = (ui::GlassGroup)s_glassGroup;
     ui::GlassStyle& g = settings.glassCfg.group[(size_t)grp];
@@ -7329,20 +7347,12 @@ static void drawAppearancePage(AppState& st) {
     const ui::GlassStyleResolved& res = ui::glassStyleResolved(grp);
     bool glassChanged = false;
 
-    // Aligned label column (uiScale-correct).
-    const float labelW = 150.0f * sc;
-    const float fieldW = 230.0f * sc;
-    auto fieldRow = [&](const char* label) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(label);
-        ImGui::SameLine(labelW);
-        ImGui::SetNextItemWidth(fieldW);
-    };
-
     ImGui::Dummy(ImVec2(0, 6 * sc));
     // Tint is hue+saturation only (brightness comes from the glass level/opacity),
     // so edit it through an HSV swatch with the value channel pinned at 1.
-    fieldRow("Tint color");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Tint color");
+    ImGui::SameLine();
     {
         float rgb[3];
         ImGui::ColorConvertHSVtoRGB(res.tintHue / 360.0f, res.tintSat, 1.0f,
@@ -7354,75 +7364,42 @@ static void drawAppearancePage(AppState& st) {
             g.tintSat = s2;
             glassChanged = true;
         }
-        ImGui::SameLine();
-        dimText("(hue + saturation; strength below mixes it in)");
+        dimText("Choose a color, then set its strength below.");
     }
-    // Slider VALUES render beside the track (not centered inside it) — the teal grab
-    // sat right on top of the in-track text and obscured it (visual-review fix).
-    auto sliderValueText = [&](const char* txt) {
-        ImGui::SameLine(0.0f, 8.0f * sc);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(txt);
-    };
-    fieldRow("Tint strength");
-    {
-        float v = res.tintStrength;
-        if (ImGui::SliderFloat("##glassstrength", &v, 0.0f, 1.0f, "")) {
-            g.tintStrength = v;
+    // The kit pairs each track with a validated numeric field and wraps it on narrow panes.
+    // Apply live drag changes and explicit commits without pinning inherited values on view.
+    auto glassSlider = [&](const char* id, const char* label, float current, float& stored,
+                           float lo, float hi, int digits, const char* unit, const char* hint) {
+        float value = current;
+        if (ui::kit::fieldSlider(id, label, &value, lo, hi,
+                ui::kit::FieldOpts().withSigFigs(digits).withUnit(unit).withHint(hint)) ||
+            value != current) {
+            stored = value;
             glassChanged = true;
         }
-        char vb[32];
-        std::snprintf(vb, sizeof(vb), "%.2f", v);
-        sliderValueText(v <= 0.0f ? "off" : vb);
-    }
-    fieldRow("Glass level");
+    };
+    glassSlider("glassstrength", "Tint strength", res.tintStrength, g.tintStrength,
+                0.0f, 1.0f, 3, nullptr, "0 to 1");
     {
         static const char* kLevels[] = {"Automatic", "Ultra thin", "Thin",
                                         "Regular", "Thick"};
         int lv = res.glassLevel + 1;  // -1 (auto) .. 3 -> 0 .. 4
         if (lv < 0 || lv > 4) lv = 0;
-        if (settingsPopupRowCombo("##glasslevel", &lv, kLevels, 5)) {
+        if (ui::kit::fieldEnum("glasslevel", "Glass level", &lv, kLevels, 5)) {
             g.glassLevel = lv - 1;
             glassChanged = true;
         }
     }
-    fieldRow("Opacity");
-    {
-        float v = res.opacityMul;
-        if (ImGui::SliderFloat("##glassopacity", &v, 0.25f, 2.0f, "")) {
-            g.opacityMul = v;
-            glassChanged = true;
-        }
-        char vb[32];
-        std::snprintf(vb, sizeof(vb), "%.2fx", v);
-        sliderValueText(vb);
-    }
-    fieldRow("Corner rounding");
-    {
-        float v = res.rounding < 0.0f ? 12.0f : res.rounding;
-        if (ImGui::SliderFloat("##glassround", &v, 0.0f, 24.0f, "")) {
-            g.rounding = v;
-            glassChanged = true;
-        }
-        char vb[32];
-        std::snprintf(vb, sizeof(vb), "%.0f dp", v);
-        sliderValueText(res.rounding < 0.0f ? "automatic" : vb);
-    }
-    fieldRow("Text contrast boost");
-    {
-        float v = res.textContrastBoost;
-        if (ImGui::SliderFloat("##glassboost", &v, 0.0f, 1.0f, "")) {
-            g.textContrastBoost = v;
-            glassChanged = true;
-        }
-        char vb[32];
-        std::snprintf(vb, sizeof(vb), "%.2f", v);
-        sliderValueText(v <= 0.0f ? "off" : vb);
-    }
+    glassSlider("glassopacity", "Opacity", res.opacityMul, g.opacityMul, 0.25f, 2.0f, 3, "x",
+                "0.25x to 2.00x. Use Left or Right for 0.01 steps, Home or End for limits, or type a value.");
+    glassSlider("glassround", "Corner rounding", res.rounding < 0.0f ? 12.0f : res.rounding,
+                g.rounding, 0.0f, 24.0f, 2, "dp", res.rounding < 0.0f ? "Automatic (0 to 24 dp)" : "0 to 24 dp");
+    glassSlider("glassboost", "Text contrast boost", res.textContrastBoost, g.textContrastBoost,
+                0.0f, 1.0f, 3, nullptr, "0 to 1");
     ImGui::Dummy(ImVec2(0, 2 * sc));
     bool dyn = res.dynamicColor;
     if (ui::kit::checkbox("glass_dynamic",
-                          "Dynamic color \xe2\x80\x94 auto max-contrast vs model", &dyn)) {
+                          "Dynamic color", &dyn)) {
         g.dynamicColor = dyn ? 1 : 0;
         glassChanged = true;
     }
@@ -7474,7 +7451,7 @@ static void drawAppearancePage(AppState& st) {
     settingsTabBodyEnd();
 }
 
-// ---- Settings page: General (document units, workspace folder, Box mirror, engine readout) ----
+// ---- Settings pages: Document, Workspace, Integrations and Diagnostics ----
 // Workspace-folder edit buffer, reseeded from Settings on every open.
 static std::vector<char> s_wsBuf(512, 0);
 // Box.com mirror edit buffers, also reseeded on every open so Cancel-less immediate persistence
@@ -7541,16 +7518,19 @@ static void seedGeneralPage(AppState& st) {
 
 // Typed fields commit when the page is left and when the window closes (their deactivation may
 // not have been drawn).
-static void commitGeneralPage(AppState& st) {
+static void commitWorkspacePage(AppState& st) {
     if (s_wsDirty) commitWorkspaceDir(st);
+}
+
+static void commitIntegrationsPage(AppState& st) {
     if (s_boxDirty) commitBoxSettings(st, /*refreshStatus=*/false);
 }
 
-static void drawGeneralPage(AppState& st) {
+static void drawDocumentPage(AppState& st) {
     Settings& settings = st.settings;
-    const float sc = ui::uiScale;
     settingsTabBodyBegin("##tab_general");
-    settingsGlassSectionBegin("##gen_document", "Document");
+    settingsGlassSectionBegin("##gen_document", "Display and input", 0.0f, true);
+    dimText("Saved immediately for all documents. Model geometry and exports stay unchanged.");
     static const char* kUnitHelp =
         "The unit system for dimension display and input. The model is always "
         "stored in canonical millimeters; this only changes how lengths are "
@@ -7566,7 +7546,17 @@ static void drawGeneralPage(AppState& st) {
     const float docLabelW =
         ImMax(settingsLabelLeadWidth("Units", true),
               settingsLabelLeadWidth("Display quality", true));
-    settingsLabelLead("Units", kUnitHelp, docLabelW);
+    const bool stack = ImGui::GetContentRegionAvail().x < docLabelW +
+        ImGui::CalcTextSize("Draft   Standard   Fine").x + 4 * ImGui::GetFrameHeight();
+    auto docLabel = [&](const char* label, const char* help) {
+        if (stack) {
+            ImGui::TextUnformatted(label);
+            helpMarker(help);
+        } else {
+            settingsLabelLead(label, help, docLabelW);
+        }
+    };
+    docLabel("Units", kUnitHelp);
     static const char* kUnitLabels[] = {"MMGS", "IPS"};
     static const char* kUnitTips[] = {"Millimeter, gram, second",
                                       "Inch, pound, second"};
@@ -7578,14 +7568,18 @@ static void drawGeneralPage(AppState& st) {
         saveSettings(settings);
         st.addLog(std::string("[units] set to ") + (st.ips() ? "IPS" : "MMGS"));
     }
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    dimText(st.ips() ? "inch, pound, second" : "millimeter, gram, second");
+    const char* unitDetail = st.ips() ? "inch, pound, second" : "millimeter, gram, second";
+    if (ImGui::GetContentRegionAvail().x > ImGui::GetItemRectSize().x +
+        docLabelW + ImGui::CalcTextSize(unitDetail).x + 3 * ImGui::GetStyle().ItemSpacing.x) {
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+    }
+    dimText(unitDetail);
 
     // Display tessellation quality (contracts/doc_ops.md §7). Saved immediately like
     // Units above, then pushed to every open part/assembly doc so the viewport
     // re-meshes at the new deflections without a reopen.
-    settingsLabelLead("Display quality", kDisplayQualityHelp, docLabelW);
+    docLabel("Display quality", kDisplayQualityHelp);
     static const char* kDisplayQualityLabels[] = {"Draft", "Standard", "Fine"};
     static const char* kDisplayQualityValues[] = {"draft", "standard", "fine"};
     int dqSel = 2;
@@ -7598,8 +7592,6 @@ static void drawGeneralPage(AppState& st) {
         // same path restores the saved tier for docs opened after a restart.
         st.addLog(std::string("[display] quality set to ") + settings.displayQuality);
     }
-    dimText("Display-only mesh smoothness; lengths display/parse in the chosen units "
-            "everywhere. Both save immediately.");
     settingsGlassSectionEnd();
 
     // Configurations moved here from the left-pane strip (Graph took that slot).
@@ -7614,12 +7606,17 @@ static void drawGeneralPage(AppState& st) {
         ui::drawConfigurationsBody(st);
     }
 
-    // Workspace folder (audit P1): workspace_dir was persisted but had NO UI —
-    // users had to hand-edit config.json to re-root the File Explorer.
-    settingsGlassSectionBegin("##gen_workspace", "Workspace");
+    settingsTabBodyEnd();
+}
+
+static void drawWorkspacePage(AppState& st) {
+    settingsTabBodyBegin("##tab_workspace");
+    settingsGlassSectionBegin("##gen_workspace", "Workspace", 0.0f, true);
+    dimText("Applies across the app. Changes are saved when you leave the field.");
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Workspace folder");
 #ifdef __EMSCRIPTEN__
+    const float sc = ui::uiScale;
     // Web: default is the server workspace abs root (fsBackend), not the
     // literal "/workspace" stub from defaultWorkspaceDir().
     {
@@ -7672,7 +7669,14 @@ static void drawGeneralPage(AppState& st) {
 #endif
     settingsGlassSectionEnd();
 
-    settingsGlassSectionBegin("##gen_box", "Box.com mirror");
+    settingsTabBodyEnd();
+}
+
+static void drawIntegrationsPage(AppState& st) {
+    Settings& settings = st.settings;
+    settingsTabBodyBegin("##tab_integrations");
+    settingsGlassSectionBegin("##gen_box", "Box.com mirror", 0.0f, true);
+    dimText("Saved for this app across projects. Connection details save when you leave each field.");
     if (ui::kit::checkbox("box_enabled", "Mirror saved projects to Box",
                           &settings.boxEnabled)) {
         saveSettings(settings);
@@ -7682,19 +7686,26 @@ static void drawGeneralPage(AppState& st) {
 
     const float boxLabelW = ImMax(settingsLabelLeadWidth("Developer token", false),
                                   settingsLabelLeadWidth("Client secret", false));
-    settingsLabelLead("Folder ID", nullptr, boxLabelW);
+    auto boxLabel = [&](const char* label) {
+        if (ImGui::GetContentRegionAvail().x < boxLabelW + ImGui::CalcTextSize("Developer token   OAuth").x
+                                                 + 3 * ImGui::GetFrameHeight())
+            ImGui::TextUnformatted(label);
+        else
+            settingsLabelLead(label, nullptr, boxLabelW);
+    };
+    boxLabel("Folder ID");
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::InputTextWithHint("##box_folder_id", "Box folder id (0 = All Files)",
                                  s_boxFolderBuf.data(), s_boxFolderBuf.size()))
         s_boxDirty = true;
     if (ImGui::IsItemDeactivatedAfterEdit()) commitBoxSettings(st, true);
 
-    settingsLabelLead("Auth method", nullptr, boxLabelW);
+    boxLabel("Auth method");
     static const char* kBoxAuthLabels[] = {"Developer token", "OAuth"};
     if (ui::kit::segmented("##box_auth_method", kBoxAuthLabels, 2, &s_boxAuthMethod))
         commitBoxSettings(st, true);  // the method gates "Connect Box account": apply at once
 
-    settingsLabelLead("Developer token", nullptr, boxLabelW);
+    boxLabel("Developer token");
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::InputTextWithHint("##box_developer_token", "Box developer token",
                                  s_boxDeveloperTokenBuf.data(),
@@ -7703,14 +7714,14 @@ static void drawGeneralPage(AppState& st) {
         s_boxDirty = true;
     if (ImGui::IsItemDeactivatedAfterEdit()) commitBoxSettings(st, true);
 
-    settingsLabelLead("Client ID", nullptr, boxLabelW);
+    boxLabel("Client ID");
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::InputTextWithHint("##box_client_id", "Box OAuth client ID",
                                  s_boxClientIdBuf.data(), s_boxClientIdBuf.size()))
         s_boxDirty = true;
     if (ImGui::IsItemDeactivatedAfterEdit()) commitBoxSettings(st, true);
 
-    settingsLabelLead("Client secret", nullptr, boxLabelW);
+    boxLabel("Client secret");
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::InputTextWithHint("##box_client_secret", "Box OAuth client secret",
                                  s_boxClientSecretBuf.data(),
@@ -7733,7 +7744,9 @@ static void drawGeneralPage(AppState& st) {
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Select the OAuth auth method first");
 
-    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x > ImGui::GetItemRectSize().x +
+        ImGui::CalcTextSize("Sync now").x + 2 * ImGui::GetFrameHeight())
+        ImGui::SameLine();
     const bool syncDisabled =
         s_boxMirrorUi.syncInFlight || !st.workerStarted || !settings.boxEnabled;
     ImGui::BeginDisabled(syncDisabled);
@@ -7754,60 +7767,78 @@ static void drawGeneralPage(AppState& st) {
     dimText(boxStatusLine.c_str());
     settingsGlassSectionEnd();
 
-    // Theme moved to the Appearance page (the canonical control); engine routing +
-    // profiler are status/launchers, folded under one System section (audit P2).
-    settingsGlassSectionBegin("##gen_system", "System");
-    // Routing is unconditional — the C++ core IS the engine
-    // (the CHUDWARE_CPP_* escape hatches were removed with the Python oracle).
-    if (core::cpp_core().available()) {
-        ImGui::TextUnformatted("Active engine: C++ core (libchudware)");
-        helpMarker("The in-process C++ core is the only modeling engine — documents, "
-                   "sketching, FEA/CFD, CAM, ECAD, firmware and sourcing all run on "
-                   "it. Services-side Python handles orchestration surfaces (agent "
-                   "runs, parts catalog, reverse engineering, vendor sign-in, missions).");
-        dimText(("C++ core: libchudware loaded (ABI " +
-                 core::cpp_core().abiVersion() + ")").c_str());
-        ImGui::BulletText("Modeling / documents / sketch: C++ core");
-        ImGui::BulletText("Simulation (FEA + CFD) / CAM / ECAD / firmware: C++ core");
+    settingsTabBodyEnd();
+}
+
+static void drawDiagnosticsPage(AppState& st) {
+    using ui::kit::inlineStatus;
+    using ui::kit::Tone;
+    const float sc = ui::uiScale;
+    settingsTabBodyBegin("##tab_diagnostics");
+    settingsGlassSectionBegin("##gen_system", "CAD engine", 0.0f, true);
+    // Use the same non-blocking routing predicate as document operations. In shared
+    // mode hostd owns the library and the GUI should never load another copy to test it.
+    if (st.workerBootPending) {
+        inlineStatus("Connecting to the CAD engine...", Tone::Info);
+    } else if (engine::daemonMode()) {
+        if (st.daemonUnreachable || !engine::available()) {
+            inlineStatus("Shared engine disconnected", Tone::Warn);
+            dimText("Chudware is reconnecting. Wait for the connection before editing. "
+                    "If the problem persists, restart Chudware and check the log.");
+        } else {
+            inlineStatus("Connected to the shared engine", Tone::Ok);
+            dimText("The shared Chudware service hosts the C++ modeling core for open documents.");
+        }
+    } else if (engine::available()) {
+        inlineStatus("Local C++ engine ready", Tone::Ok);
+        dimText(("This window hosts the modeling core (ABI " + core::cpp_core().abiVersion() + ").").c_str());
+        if (engine::daemonUnavailable())
+            dimText("The shared service was unavailable at startup. This window is using the local engine.");
+        if (!st.worker.started())
+            inlineStatus("Modeling is available. Features that require the services worker are offline.", Tone::Warn);
+    } else if (st.worker.started()) {
+        inlineStatus("Local services connected", Tone::Info);
+        dimText("The local C++ core loads on demand. Its status will update here after a modeling operation.");
     } else {
-        ImGui::TextUnformatted("Active engine: UNAVAILABLE (libchudware not loaded)");
-        // The path to name here is per-platform: the build tree carries the
-        // host's suffix (build.sh's PLATFORM_SUFFIX) and the engine takes that
-        // platform's shared-library extension. Naming the Linux pair on a Mac
-        // sends the user looking for a file that cannot exist.
-#if defined(_WIN32)
-        static constexpr const char* kBuiltEngine =
-            "build/windows-occt/bin/libchudware.dll";
-#elif defined(__APPLE__) && defined(__aarch64__)
-        static constexpr const char* kBuiltEngine =
-            "core/build-occt-macos-arm64/bin/libchudware.dylib";
-#elif defined(__APPLE__)
-        static constexpr const char* kBuiltEngine =
-            "core/build-occt-macos-x86_64/bin/libchudware.dylib";
-#else
-        static constexpr const char* kBuiltEngine =
-            "core/build-occt-linux/bin/libchudware.so";
-#endif
-        // Composed once, not per frame: this branch redraws every frame the
-        // engine is missing.
-        static const std::string kEngineHint =
-            std::string("The C++ core (libchudware) is NOT loaded, and it is the only "
-                        "engine (the Python oracle was removed). Set the "
-                        "CHUDWARE_LIBCHUDWARE environment variable to the built "
-                        "library (") + kBuiltEngine +
-            ") or stage it next to the executable, then restart.";
-        helpMarker(kEngineHint.c_str());
-        dimText("C++ core: not loaded");
+        inlineStatus("CAD engine unavailable", Tone::Err);
+        dimText("Restart Chudware. If modeling is still unavailable, repair the Chudware installation.");
     }
 
-    ImGui::Dummy(ImVec2(0, 8 * sc));
+#ifndef __EMSCRIPTEN__
+    ImGui::Separator();
+    if (chudware::platform::packagedApp()) {
+        dimText("To repair this installation, open Chudware in Windows Settings > Apps > Installed apps > Advanced options.");
+    } else {
+        dimText("Runtime repair stops the local worker and rebuilds its Python environment "
+                "from the installed files. It leaves your models and preferences alone.");
+        const bool running = st.setupRunning.load();
+        const bool busy = st.workerBootPending || st.anyRunActive();
+        ImGui::BeginDisabled(running || busy);
+        if (ui::kit::secondaryButton("Repair runtime"))
+            st.startSetup(true);
+        ImGui::EndDisabled();
+        if (st.setupRunning.load()) {
+            inlineStatus("Setting up the local runtime...", Tone::Info);
+        } else if (busy) {
+            dimText("Wait for startup and active jobs to finish before repairing.");
+        } else {
+            std::lock_guard<std::mutex> lock(st.setupMtx);
+            if (!st.setupMsg.empty()) {
+                if (st.setupOk.load())
+                    inlineStatus("Local runtime setup completed.", Tone::Ok);
+                else
+                    inlineStatus("Runtime setup failed. Check the log or reinstall Chudware to restore missing files.", Tone::Err);
+            }
+        }
+    }
+#endif
+    settingsGlassSectionEnd();
+    settingsGlassSectionBegin("##gen_profiler", "Performance profiler");
     dimText("Sampling profiler \xe2\x80\x94 see where modeling time goes (extrude / "
             "fillet / boolean, into the kernel) as a live flame graph.");
     if (ui::kit::secondaryButton("Open Profiler", true, nullptr, ImVec2(160.0f * sc, 30.0f * sc)))
         st.showProfilerWindow = true;
     settingsGlassSectionEnd();
-    ImGui::Dummy(ImVec2(0, 6 * sc));
-    dimText(("All settings here are stored in " + configPath() + ".").c_str());
     settingsTabBodyEnd();
 }
 
@@ -8240,18 +8271,6 @@ static void drawToolsSections(AppState& st, float sc) {
         put("reveng", {"reveng", "research", "cad", "parts"});
     };
 
-    // Offline fallback catalog — generated tables
-    // (tools/gen_tool_panel_tables.py). Whenever the
-    // runtime is up, the LIVE catalog from the worker
-    // ai_tool_catalog RPC replaces them (below).
-    using FamTools = tool_panel_tables::FamTools;
-    static const auto& kFamToolMap = tool_panel_tables::kFamToolMap;
-    static constexpr int kFamToolMapN = tool_panel_tables::kFamToolMapN;
-    static const auto& kToolDescs = tool_panel_tables::kToolDescs;
-    static constexpr int kToolDescsN = tool_panel_tables::kToolDescsN;
-    static const auto& kToolGuidance = tool_panel_tables::kToolGuidance;
-    static constexpr int kToolGuidanceN = tool_panel_tables::kToolGuidanceN;
-
     // Live tool catalog (worker ai_tool_catalog RPC) — the
     // panel shows the agent tools with their real
     // family + live description, and the curated
@@ -8260,8 +8279,7 @@ static void drawToolsSections(AppState& st, float sc) {
     static bool s_liveCatOk = false;
     static bool s_liveCatLoading = false;
     static double s_liveCatAt = -1e9;
-    static std::vector<std::string> s_liveFamilies;
-    static std::map<std::string, std::vector<std::string>> s_liveFamTools;
+    static tool_panel_tables::Families s_liveFamilies;
     static std::map<std::string, std::string> s_liveDescs;
     static nlohmann::json s_liveGuidance = nlohmann::json::object();
 
@@ -8274,12 +8292,8 @@ static void drawToolsSections(AppState& st, float sc) {
             if (it != s_liveDescs.end() && !it->second.empty())
                 return it->second.c_str();
         }
-        // kToolDescs (generated fallback) is sorted by name — linear
-        // scan is fine at this size.
-        for (int i = 0; i < kToolDescsN; ++i) {
-            if (!std::strcmp(tn, kToolDescs[i].name))
-                return kToolDescs[i].desc;
-        }
+        if (const char* desc = tool_panel_tables::description(tn))
+            return desc;
         // Family-aware fallbacks — never the useless generic alone.
         if (std::strncmp(tn, "reveng_", 7) == 0 ||
             std::strncmp(tn, "get_reveng_", 11) == 0 ||
@@ -8305,30 +8319,21 @@ static void drawToolsSections(AppState& st, float sc) {
         return "Agent tool — see Options for AI usage parameters.";
     };
 
-    // Built-in curated guidance (generated kToolGuidance table)
-    // as a json object shaped like the live catalog's guidance
-    // entries — used when the worker ai_tool_catalog RPC has
-    // no entry for this tool. Linear scan, same as toolTooltip.
-    auto builtinGuidance = [&](const char* tn) -> nlohmann::json {
+    // Match the worker guidance shape when a live entry is unavailable.
+    auto builtinGuidance = [](const char* tn) -> nlohmann::json {
         nlohmann::json g = nlohmann::json::object();
         if (!tn || !tn[0]) return g;
-        for (int i = 0; i < kToolGuidanceN; ++i) {
-            if (!std::strcmp(tn, kToolGuidance[i].name)) {
-                if (kToolGuidance[i].note && kToolGuidance[i].note[0])
-                    g["prompt_note"] = kToolGuidance[i].note;
-                if (kToolGuidance[i].timeout_s > 0)
-                    g["timeout_s"] = kToolGuidance[i].timeout_s;
-                if (kToolGuidance[i].max_calls > 0)
-                    g["max_calls_per_turn"] = kToolGuidance[i].max_calls;
-                if (kToolGuidance[i].param_defaults_json &&
-                    kToolGuidance[i].param_defaults_json[0]) {
-                    nlohmann::json pd = nlohmann::json::parse(
-                        kToolGuidance[i].param_defaults_json,
-                        nullptr, false);
-                    if (pd.is_object() && !pd.empty())
-                        g["param_defaults"] = pd;
-                }
-                break;
+        if (const auto* row = tool_panel_tables::guidance(tn)) {
+            if (row->note && row->note[0])
+                g["prompt_note"] = row->note;
+            if (row->timeout_s > 0)
+                g["timeout_s"] = row->timeout_s;
+            if (row->max_calls > 0)
+                g["max_calls_per_turn"] = row->max_calls;
+            if (row->param_defaults_json && row->param_defaults_json[0]) {
+                nlohmann::json pd = nlohmann::json::parse(row->param_defaults_json, nullptr, false);
+                if (pd.is_object() && !pd.empty())
+                    g["param_defaults"] = pd;
             }
         }
         return g;
@@ -8373,7 +8378,7 @@ static void drawToolsSections(AppState& st, float sc) {
                 s_liveCatAt = ImGui::GetTime();
                 return;
             }
-            s_liveFamTools.clear();
+            std::map<std::string, std::vector<std::string>> byFamily;
             s_liveDescs.clear();
             s_liveGuidance = nlohmann::json::object();
             for (const auto& row :
@@ -8381,7 +8386,7 @@ static void drawToolsSections(AppState& st, float sc) {
                 const std::string name = row.value("name", "");
                 const std::string fam = row.value("family", "?");
                 if (name.empty()) continue;
-                s_liveFamTools[fam].push_back(name);
+                byFamily[fam].push_back(name);
                 s_liveDescs[name] = row.value("description", "");
                 if (row.contains("guidance") &&
                     row["guidance"].is_object() &&
@@ -8391,14 +8396,15 @@ static void drawToolsSections(AppState& st, float sc) {
             // Canonical family order (kToolFamilies), then any
             // families the config list does not know yet.
             s_liveFamilies.clear();
-            for (int i = 0; i < kToolFamilyCount; ++i)
-                if (s_liveFamTools.count(kToolFamilies[i]))
-                    s_liveFamilies.push_back(kToolFamilies[i]);
-            for (const auto& kv : s_liveFamTools)
-                if (std::find(s_liveFamilies.begin(),
-                              s_liveFamilies.end(),
-                              kv.first) == s_liveFamilies.end())
-                    s_liveFamilies.push_back(kv.first);
+            s_liveFamilies.reserve(byFamily.size());
+            for (const char* fam : kToolFamilies) {
+                auto it = byFamily.find(fam);
+                if (it == byFamily.end()) continue;
+                s_liveFamilies.emplace_back(it->first, std::move(it->second));
+                byFamily.erase(it);
+            }
+            for (auto& entry : byFamily)
+                s_liveFamilies.emplace_back(entry.first, std::move(entry.second));
             s_liveCatOk = true;
         }, 20000);
     }
@@ -8527,72 +8533,65 @@ static void drawToolsSections(AppState& st, float sc) {
         }
     }
 
-    settingsSectionHeader("Agent service built-ins");
+    settingsSectionHeader("Tools in the current chat");
     {
-        static std::vector<ui::OmpToolRow> tools;
-        static std::string forSession;
-        static bool loaded = false, inFlight = false, failed = false;
-        static double lastPoll = -1e9;
+        static ui::OmpToolSnapshot snapshot;
         const std::string conv = st.activeConvId();
         const auto* link = ui::ompSessionLink(conv);
-        const bool live = link && link->runtimeLive;
-        if (forSession != conv) {
-            forSession = conv;
-            loaded = false;
-            failed = false;
-            lastPoll = -1e9;
-            tools.clear();
-        }
-        const double now = ImGui::GetTime();
-        if (live && !inFlight && now - lastPoll > (loaded ? 60.0 : 15.0)) {
-            lastPoll = now;
-            inFlight = true;
 #ifdef __EMSCRIPTEN__
-            const std::string session = cellAgentSessionHandle(conv);
+        const std::string session = cellAgentSessionHandle(conv);
 #else
-            const std::string session = conv;
+        const std::string session = conv;
 #endif
-            st.rpc.call("omp_tool_state", nlohmann::json{{"session_id", session}},
-                [conv](const core::RpcResult& r) {
-                    inFlight = false;
-                    if (forSession != conv) return;
-                    std::vector<ui::OmpToolRow> rows;
-                    failed = !r.ok || !ui::parseOmpToolState(r.result, rows);
-                    if (!failed) {
-                        tools = std::move(rows);
-                        loaded = true;
-                    }
-                }, 15000);
-        }
-        if (!live) dimText("No live agent session.");
-        else if (failed) dimText("Built-in tool state could not be refreshed.");
-        else if (!loaded) dimText("Reading built-in tool state...");
-        else if (tools.empty()) dimText("The runtime reported no tools.");
-        else for (const auto& tool : tools) {
-            ImGui::PushID(tool.name.c_str());
-            ompStatusDotText(tool.name.c_str(),
-                tool.availabilityKnown && tool.available ? ui::palette.statusOk
-                                                        : ui::palette.textDim,
-                tool.availabilityKnown && tool.available);
-            if (!tool.availabilityKnown) {
-                ImGui::SameLine();
-                dimText("availability unknown");
-            } else if (!tool.available) {
-                ImGui::SameLine();
-                dimText("unavailable");
+        const bool live = link && link->runtimeLive && !session.empty();
+        snapshot.select(live ? conv : "", live ? link->sessionId : "");
+        const double now = ImGui::GetTime();
+        bool refresh = false;
+        if (!live) {
+            dimText("No connected chat. Start or resume a chat to see which tools are available.");
+        } else if (snapshot.pending) {
+            dimText("Checking the agent service...");
+        } else {
+            if (!snapshot.problem.empty()) {
+                ui::kit::inlineStatus(snapshot.problem.c_str(), ui::kit::Tone::Warn);
+                if (snapshot.loaded) dimText("Last result is out of date. Current availability is unknown.");
+                refresh = ui::kit::secondaryButton("Retry##session_tools");
+            } else if (snapshot.loaded) {
+                dimText("Availability reported by the agent service for this chat.");
+                refresh = ui::kit::secondaryButton("Refresh##session_tools");
             }
-            if (!tool.description.empty() && ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", tool.description.c_str());
-            ImGui::PopID();
+            if (refresh || now - snapshot.lastPoll > (snapshot.loaded && snapshot.problem.empty() ? 60.0 : 15.0)) {
+                const unsigned request = snapshot.begin(now);
+                st.rpc.call("omp_tool_state", nlohmann::json{{"session_id", session}},
+                    [request](const core::RpcResult& r) {
+                        snapshot.finish(request, r.ok, r.result);
+                    }, 15000);
+            }
+        }
+        if (snapshot.loaded && !snapshot.pending && snapshot.problem.empty()) {
+            if (snapshot.rows.empty()) dimText("The service reported no tools.");
+            for (const auto& tool : snapshot.rows) {
+                ImGui::PushID(tool.name.c_str());
+                const char* status = !tool.availabilityKnown ? "unknown" :
+                                     tool.available ? "available" : "unavailable";
+                const std::string line = tool.name + " (" + status + ")";
+                ImGui::TextWrapped("%s", line.c_str());
+                if (!tool.description.empty() && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", tool.description.c_str());
+                ImGui::PopID();
+            }
         }
     }
 
-    ImGui::Dummy(ImVec2(0, 8.0f * sc));
-    dimText("Per-tool rows: checkbox enables a tool globally (dimmed = off); "
-            "Options overrides limits, included tool context, and AI usage "
-            "guidance. Hover a name for what it does.");
+    settingsSectionHeader("Tool preferences");
+    dimText("Checkboxes set app-wide preferences. Options changes limits, context and guidance. "
+            "These choices are separate from availability in the current chat.");
     if (s_liveCatLoading)
-        dimText("Loading live tool catalog; showing built-in catalog meanwhile.");
+        dimText("Updating the tool catalog...");
+    else if (!s_liveCatOk)
+        dimText("Showing the built-in catalog with your saved preferences.");
+    else
+        dimText("Showing the service catalog with your saved preferences.");
     static char s_toolFilterBuf[64] = "";
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##tool_filter", "Filter tools...",
@@ -8603,27 +8602,8 @@ static void drawToolsSections(AppState& st, float sc) {
     // show all when filtering so users can find disabled tools).
     const std::set<std::string>& selFams =
         s_roleTools[kRoleKeys[s_roleToolsSel]];
-    // Unified family→tools view: the LIVE catalog when the
-    // worker answered, else the generated fallback tables.
-    std::vector<std::pair<std::string, std::vector<std::string>>> famView;
-    if (s_liveCatOk) {
-        for (const auto& fam : s_liveFamilies)
-            famView.emplace_back(fam, s_liveFamTools[fam]);
-    } else {
-        for (int fi = 0; fi < kFamToolMapN; ++fi) {
-            const FamTools& ft = kFamToolMap[fi];
-            // The fallback snapshot includes external MCP tools. Wait for the
-            // worker to confirm legacy views before offering their settings.
-            auto& tools = famView.emplace_back(ft.fam, std::vector<std::string>{}).second;
-            for (int i = 0; i < ft.n; ++i) {
-                const std::string name = ft.tools[i];
-                if (name == "undo" || name == "redo" || name == "apply_ascii_edits" ||
-                    (name.rfind("render_", 0) == 0 && name.compare(name.size() - 6, 6, "_ascii") == 0))
-                    continue;
-                tools.push_back(name);
-            }
-        }
-    }
+    // Reuse the catalog until the worker supplies a new one.
+    const auto& famView = s_liveCatOk ? s_liveFamilies : tool_panel_tables::offlineFamilies();
     for (const auto& famEntry : famView) {
         const std::string& famName = famEntry.first;
         const std::vector<std::string>& famToolList = famEntry.second;
@@ -9367,12 +9347,6 @@ static void drawAiBehaviorTab(AppState& st, float sc) {
         settingsGlassSectionBegin("##ai_harness_org", "Composer modes");
         drawHarnessOrganizationSection(st, sc);
         settingsGlassSectionEnd();
-    } else {
-        // Basic mode hides the Developer tab, where runtime repair lives. Re-home it here so a
-        // broken runtime is always fixable.
-        aiAnchor("maintenance");
-        ImGui::Dummy(ImVec2(0, 10.0f * sc));
-        drawRuntimeMaintenanceSection(st, sc);
     }
 }
 
@@ -9395,6 +9369,7 @@ static void drawAiMemoryTab(AppState& st, float sc) {
 
 static void drawAiAgentsTab(AppState&, float sc) {
     settingsGlassSectionBegin("##ai_subagent_limits", "Subagent limits", 0.0f, /*first=*/true);
+    ui::kit::dimText("These limits apply only to Chudware.");
     drawSubagentLimitKnobs(sc);
     settingsGlassSectionEnd();
 }
@@ -9421,9 +9396,6 @@ static void drawAiDeveloperTab(AppState& st, float sc) {
     aiAnchor("dev_preview");
     ImGui::Dummy(ImVec2(0, 10.0f * sc));
     drawDevPreviewSection(st, sc);
-    aiAnchor("maintenance");
-    ImGui::Dummy(ImVec2(0, 10.0f * sc));
-    drawRuntimeMaintenanceSection(st, sc);
 }
 
 #ifndef __EMSCRIPTEN__
@@ -9666,16 +9638,15 @@ static void drawAiPage(AppState& st) {
 // ---- Settings window: pages ------------------------------------------------------------------
 // The window draws its navigation (rail, or a segmented row on phone widths) from this table and
 // dispatches the selected page, so a new category (Drawings, Units, Simulation, Modeling, ...) is
-// one row here plus its draw function. The row index is the SettingsRoute page number: keep the
-// order (openSettingsTab and CHUDWARE_SHOT_SETTINGS_TAB address pages by it) and append new rows.
+// one row here plus its draw function. Route values stay stable as the rail changes.
 struct SettingsNavNote {  // small annotation on a rail row
     const char* meta;
     const char* tooltip;
 };
 struct SettingsCategory {
     const char* id;          // rail row id
-    const char* label;       // rail label and phone-width tooltip
-    const char* shortLabel;  // phone-width segmented label
+    const char* label;       // rail and compact picker label
+    int route;               // stable SettingsRoute, independent of display order
     const char* icon;        // icon atlas name
     void      (*draw)(AppState& st);           // page body; owns its scroll body
     void      (*commitPending)(AppState& st);  // optional: commit typed fields when the page is left
@@ -9688,15 +9659,15 @@ static SettingsNavNote aiNavNote() {
 }
 
 static const SettingsCategory kSettingsCategories[] = {
-    {"nav_appearance", "Appearance", "Look",    "ws_appearance", drawAppearancePage, nullptr,           nullptr},
-    {"nav_general",    "General",    "General", "settings",      drawGeneralPage,    commitGeneralPage, nullptr},
-    {"nav_ai",         "AI",         "AI",      "ai_panel",      drawAiPage,         nullptr,           aiNavNote},
+    {"nav_appearance",   "Appearance",   SettingsAppearance,   "ws_appearance", drawAppearancePage,   nullptr,                nullptr},
+    {"nav_general",      "Document",     SettingsGeneral,      "file_doc",      drawDocumentPage,     nullptr,                nullptr},
+    {"nav_workspace",    "Workspace",    SettingsWorkspace,    "open",          drawWorkspacePage,    commitWorkspacePage,    nullptr},
+    {"nav_integrations", "Integrations", SettingsIntegrations, "settings",      drawIntegrationsPage, commitIntegrationsPage, nullptr},
+    {"nav_ai",           "AI",           SettingsAI,           "ai_panel",      drawAiPage,           nullptr,                aiNavNote},
+    {"nav_diagnostics",  "Diagnostics",  SettingsDiagnostics,  "health_check",  drawDiagnosticsPage,  nullptr,                nullptr},
 };
 static constexpr int kSettingsCategoryCount =
     (int)(sizeof(kSettingsCategories) / sizeof(kSettingsCategories[0]));
-static_assert(SettingsAppearance == 0 && SettingsGeneral == 1 && SettingsAI == 2 &&
-              SettingsAI < kSettingsCategoryCount,
-              "SettingsRoute page numbers index kSettingsCategories");
 
 static int s_settingsPage = 0;  // index into kSettingsCategories; persists across opens
 
@@ -9731,7 +9702,6 @@ static const AiRoute kAiRoutes[] = {
     {SettingsAiSkills,         "agents",    "skills",          false},
     {SettingsAiBenchmarks,     "developer", "benchmarks",      false},
     {SettingsAiDevPreview,     "developer", "dev_preview",     false},
-    {SettingsAiMaintenance,    "developer", "maintenance",     false},
 #ifndef __EMSCRIPTEN__
     {SettingsAiConnect,        "connect",   nullptr,           false},
 #endif
@@ -9740,17 +9710,18 @@ static const AiRoute kAiRoutes[] = {
 // Opens `route` (a SettingsRoute value): selects the page, and for the AI page its tab and the
 // section to scroll to. Unknown values are ignored.
 static void openSettingsRoute(AppState& st, int route) {
-    if (route >= SettingsAppearance && route <= SettingsAI) {
-        s_settingsPage = route;
-        return;
+    if (route == SettingsAiMaintenance) route = SettingsDiagnostics;
+    for (int i = 0; i < kSettingsCategoryCount; ++i) {
+        if (kSettingsCategories[i].route == route) {
+            s_settingsPage = i;
+            return;
+        }
     }
     for (const AiRoute& r : kAiRoutes) {
         if (r.route != route) continue;
         const bool adv = st.settings.showAdvanced;
-        // Runtime repair lives on the Developer tab; Basic mode has no such tab, so it sits on
-        // Behavior there (drawAiBehaviorTab).
-        const int tab = aiTabIndex(route == SettingsAiMaintenance && !adv ? "behavior" : r.tab);
-        s_settingsPage = SettingsAI;
+        const int tab = aiTabIndex(r.tab);
+        openSettingsRoute(st, SettingsAI);
         s_aiTabSel = tab;
         s_aiAnchor = r.section;
         s_aiAnchorFrames = kAiAnchorFrames;
@@ -10079,15 +10050,18 @@ void drawSettingsModal(AppState& st, bool busy) {
             ImGui::SameLine(0, ui::metrics::px(8.0f));
         } else {
             ImGui::Indent(ui::metrics::px(10.0f));
-            const char* pageShort[kSettingsCategoryCount];
             const char* pageLabel[kSettingsCategoryCount];
+            float widest = 0.0f;
             for (int i = 0; i < kSettingsCategoryCount; ++i) {
-                pageShort[i] = kSettingsCategories[i].shortLabel;
                 pageLabel[i] = kSettingsCategories[i].label;
+                widest = ImMax(widest, ImGui::CalcTextSize(pageLabel[i]).x);
             }
-            ui::kit::segmented("##set_pages", pageShort, kSettingsCategoryCount, &s_settingsPage,
-                               ImGui::GetContentRegionAvail().x - ui::metrics::px(10.0f),
-                               pageLabel);
+            const float available = ImGui::GetContentRegionAvail().x - ui::metrics::px(10.0f);
+            const float toggleW = settingsCheckboxWidth("Advanced") + 2 * ImGui::GetStyle().ItemSpacing.x;
+            const bool sameLine = available >= widest + 2 * ImGui::GetFrameHeight() + toggleW;
+            ImGui::SetNextItemWidth(sameLine ? available - toggleW : available);
+            settingsPopupRowCombo("##set_pages", &s_settingsPage, pageLabel, kSettingsCategoryCount);
+            if (sameLine) ImGui::SameLine();
             advancedToggle();
             ImGui::Unindent(ui::metrics::px(10.0f));
         }
@@ -10137,10 +10111,8 @@ void drawSettingsModal(AppState& st, bool busy) {
         // Product version + short sha: the first thing a support request needs, and
         // the only place a GUI-only user can read it. Same string `chudware --version`
         // prints (api/chudware_version.h, generated at configure time).
-        ImGui::Text("Version %s (%s)", CHUDWARE_VERSION, CHUDWARE_GIT_SHA);
-#if CHUDWARE_BUILD_DIRTY
-        dimText("built from a modified working tree");
-#endif
+        ImGui::Text("Version %s (%s)", chudware::product::version, chudware::product::gitSha);
+        if (chudware::product::dirty) dimText("built from a modified working tree");
 #ifndef __EMSCRIPTEN__
         {
             const auto update = chudware::update::globalUpdater().snapshot();

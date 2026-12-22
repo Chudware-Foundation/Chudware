@@ -40,6 +40,7 @@ import json
 import math
 import os
 import tempfile
+import time
 
 import pytest
 
@@ -238,14 +239,34 @@ class _CaptureMCP:
         return dec
 
 
+def _finished(m: _CaptureMCP, out: dict, timeout_s: float = 600.0) -> dict:
+    """The solve's result, waiting for it when the tool handed it to the background.
+
+    A solve that outruns CHUDWARE_MCP_SYNC_BUDGET_S (45 s) returns
+    {auto_backgrounded: True, job_id} and keeps running. This one takes ~3 s alone, but on
+    a fully loaded test run it can pass the budget. sim_results then gives the same shape
+    the synchronous call returns, as the tool's docstring tells an agent to collect it.
+    """
+    if not (out.get("auto_backgrounded") and out.get("job_id")):
+        return out
+    job_id = out["job_id"]
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        state = json.loads(m.tools["sim_status"](job_id)).get("state")
+        if state in ("done", "failed", "cancelled"):
+            return json.loads(m.tools["sim_results"](job_id))
+        time.sleep(0.5)
+    raise AssertionError(f"modal solve {job_id} did not finish within {timeout_s:.0f}s")
+
+
 def test_run_fea_modal_free_free_small_n_reports_rigid_modes():
     _engine()
     doc, _step, _fp = _beam()
     from services.mcp.cad_tools import register_cad_tools
     m = _CaptureMCP()
     register_cad_tools(m)
-    out = json.loads(m.tools["run_fea_modal"](
-        fixtures=[], n_modes=8, material=STEEL, mesh_fineness=0.4, doc_id=doc))
+    out = _finished(m, json.loads(m.tools["run_fea_modal"](
+        fixtures=[], n_modes=8, material=STEEL, mesh_fineness=0.4, doc_id=doc)))
     assert out.get("ok"), out
     freqs = out["freqs_hz"]
     assert len(freqs) == 8

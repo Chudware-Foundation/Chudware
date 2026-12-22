@@ -140,7 +140,8 @@ std::map<TriFaceKey, int> face_owner_counts(const std::vector<int>& tets, int st
 int selected_exterior_faces(const std::vector<int>& tets, int stride,
                             const std::map<TriFaceKey, int>& owners,
                             const std::unordered_set<int>& nodes,
-                            const std::vector<std::size_t>& exterior_face_ids) {
+                            const std::vector<std::size_t>& exterior_face_ids,
+                            std::vector<char>* film_anchors = nullptr) {
     const std::size_t n_elems = tets.size() / static_cast<std::size_t>(stride);
     if (!exterior_face_ids.empty()) {
         if (!std::is_sorted(exterior_face_ids.begin(), exterior_face_ids.end()) ||
@@ -155,6 +156,7 @@ int selected_exterior_faces(const std::vector<int>& tets, int stride,
             if (own == owners.end() || own->second != 1) return -1;
             for (int i = 0; i < 3; ++i)
                 if (!nodes.count(el[ft.corner[i]])) return -1;
+            if (film_anchors) (*film_anchors)[el[ft.corner[0]]] = 1;
         }
         return static_cast<int>(exterior_face_ids.size());
     }
@@ -166,10 +168,43 @@ int selected_exterior_faces(const std::vector<int>& tets, int stride,
             if (own == owners.end() || own->second != 1) continue;
             bool all = true;
             for (int i = 0; i < 3; ++i) all = all && nodes.count(el[ft.corner[i]]);
-            if (all) ++selected;
+            if (all) {
+                ++selected;
+                if (film_anchors) (*film_anchors)[el[ft.corner[0]]] = 1;
+            }
         }
     }
     return selected;
+}
+
+// Every disconnected conductivity block has its own constant null mode.
+// A prescribed node or an integrated film removes that mode. One corner
+// suffices to mark the component of each selected film face.
+int floating_node(const std::vector<int>& tets, int stride, std::vector<char>& anchored) {
+    // A negative parent stores the size of a root's set, negated.
+    std::vector<int> parent(anchored.size(), -1);
+    auto root = [&](int n) {
+        while (parent[n] >= 0) {
+            if (parent[parent[n]] >= 0) parent[n] = parent[parent[n]];
+            n = parent[n];
+        }
+        return n;
+    };
+    for (size_t e = 0; e < tets.size(); e += stride) {
+        int a = root(tets[e]);
+        for (int i = 1; i < stride; ++i) {
+            int b = root(tets[e + i]);
+            if (a == b) continue;
+            if (parent[a] > parent[b]) std::swap(a, b);
+            parent[a] += parent[b];
+            parent[b] = a;
+            anchored[a] |= anchored[b];
+        }
+    }
+    // Nodes retained only for mesh numbering have no conductivity rows.
+    for (int node : tets)
+        if (!anchored[root(node)]) return node;
+    return -1;
 }
 
 // Surface integrals for a linear tri3 or quadratic isoparametric tri6:
@@ -282,7 +317,10 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
     auto node_pt = [&](int nid) {
         return Vec3(points[nid * 3], points[nid * 3 + 1], points[nid * 3 + 2]);
     };
-    const auto face_owners = face_owner_counts(tets, stride);
+    std::vector<char> anchored(n_nodes, 0);
+    std::map<TriFaceKey, int> face_owners;
+    if (!fluxes.empty() || !convections.empty())
+        face_owners = face_owner_counts(tets, stride);
     for (const auto& fl : fluxes) {
         if (!std::isfinite(fl.q) || (!fl.nodes.empty() && fl.q == 0.0)) {
             res.error =
@@ -317,7 +355,8 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
             return res;
         }
         const std::unordered_set<int> ns(cv.nodes.begin(), cv.nodes.end());
-        if (selected_exterior_faces(tets, stride, face_owners, ns, cv.exterior_face_ids) <= 0) {
+        if (selected_exterior_faces(tets, stride, face_owners, ns, cv.exterior_face_ids,
+                                    &anchored) <= 0) {
             res.error = "fea_thermal: convection selection contains no exterior mesh face";
             return res;
         }
@@ -366,7 +405,7 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
         return res;
     }
 
-    // ── Dirichlet map: node -> prescribed temperature (last write wins); free-DOF numbering.
+    // ── Dirichlet map: node -> prescribed temperature.
     std::vector<char> is_fixed(n_nodes, 0);
     std::vector<double> pres_temp(n_nodes, 0.0);
     for (size_t i = 0; i < fixed_nodes.size(); ++i) {
@@ -378,6 +417,7 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
             return res;
         }
         is_fixed[nid] = 1;
+        anchored[nid] = 1;
         pres_temp[nid] = fixed_temps[i];
     }
 
@@ -407,13 +447,27 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
     int n_free = 0;
     for (int i = 0; i < n_nodes; ++i)
         if (!is_fixed[i]) reduced[i] = n_free++;
+    auto set_extrema = [&]() {
+        res.min_temp = res.max_temp = res.temperature[tets.front()];
+        for (int i = 0; i < n_nodes; ++i) {
+            if (!in_domain[i]) continue;
+            res.min_temp = std::min(res.min_temp, res.temperature[i]);
+            res.max_temp = std::max(res.max_temp, res.temperature[i]);
+        }
+    };
     if (n_free == 0) {
         // Fully prescribed: the temperature field IS the Dirichlet data (a valid, trivial solve).
         res.temperature = pres_temp;
         res.n_dof = 0;
-        double mx = pres_temp.empty() ? 0.0 : pres_temp[0], mn = mx;
-        for (double v : pres_temp) { mx = std::max(mx, v); mn = std::min(mn, v); }
-        res.max_temp = mx; res.min_temp = mn; res.ok = true;
+        set_extrema();
+        res.ok = true;
+        return res;
+    }
+    const int unanchored = floating_node(tets, stride, anchored);
+    if (unanchored >= 0) {
+        res.error = "fea_thermal: singular steady component containing node " +
+                    std::to_string(unanchored) +
+                    ". Each component needs a fixed temperature or a convection face.";
         return res;
     }
 
@@ -629,21 +683,7 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
     for (double v : res.temperature)
         if (!std::isfinite(v)) { res.error = "fea_thermal: solve produced a non-finite temperature"; return res; }
 
-    // Extrema over the DOMAIN only: an eliminated out-of-domain node carries the
-    // environment datum, not a solved temperature, and must not define min/max.
-    double mx = -std::numeric_limits<double>::infinity();
-    double mn = std::numeric_limits<double>::infinity();
-    for (int i = 0; i < n_nodes; ++i) {
-        if (!in_domain[static_cast<size_t>(i)]) continue;
-        mx = std::max(mx, res.temperature[static_cast<size_t>(i)]);
-        mn = std::min(mn, res.temperature[static_cast<size_t>(i)]);
-    }
-    if (!std::isfinite(mx)) {  // no element referenced any node — total, not reachable
-        mx = res.temperature[0];
-        mn = res.temperature[0];
-    }
-    res.max_temp = mx;
-    res.min_temp = mn;
+    set_extrema();
     res.n_dof = n_free;
     res.ok = true;
     return res;
@@ -789,6 +829,38 @@ bool tet10_capacitance(const std::array<Vec3, 10>& ep, double rho_cp, bool lumpe
     return C.allFinite();
 }
 
+// Integrate consecutive holds in one (non-wrapping) part of a step. Normalize
+// each duration first so long periods do not overflow scale * time.
+double schedule_share(const ThermalSchedule& s, double start, double span, double step) {
+    // Validated schedules start at 0. Skip the holds preceding this interval.
+    size_t i = std::upper_bound(s.times.begin(), s.times.end(), start) - s.times.begin() - 1;
+    double sum = 0.0;
+    while (i + 1 < s.times.size()) {
+        const double hold = s.times[i + 1] - start;
+        if (hold >= span) break;
+        sum += (hold / step) * s.scales[i];
+        span -= hold;
+        start = s.times[++i];
+    }
+    return sum + (span / step) * s.scales[i];
+}
+
+double schedule_mean(const ThermalSchedule& s, double start, double end, double cycle_mean) {
+    if (s.times.empty()) return 1.0;
+    if (s.times.size() == 1) return s.scales.front();
+    const double dt = end - start;
+    if (s.period == 0.0) return schedule_share(s, start, dt, dt);
+
+    // A full cycle has the same integral at every phase. Collapse arbitrarily
+    // many cycles in constant time, then split the remainder at most once.
+    const double rem = std::fmod(dt, s.period);
+    const double phase = std::fmod(start, s.period);
+    const double first = std::min(rem, s.period - phase);
+    return ((dt - rem) / dt) * cycle_mean
+           + schedule_share(s, phase, first, dt)
+           + schedule_share(s, 0.0, rem - first, dt);
+}
+
 }  // namespace
 
 double thermal_schedule_scale(const ThermalSchedule& sched, double t) {
@@ -801,7 +873,7 @@ double thermal_schedule_scale(const ThermalSchedule& sched, double t) {
     // Hold the scale of the last breakpoint <= tt (times start at 0, ascending).
     double s = sched.scales.front();
     for (size_t i = 0; i < sched.times.size(); ++i) {
-        if (sched.times[i] <= tt + 1e-12) s = sched.scales[i];
+        if (sched.times[i] <= tt) s = sched.scales[i];
         else break;
     }
     return s;
@@ -859,7 +931,8 @@ ThermalTransientResult fea_thermal_transient(
         res.error = "fea_thermal_transient: initial temperature must be finite";
         return res;
     }
-    const double step_ratio = opts.t_end / opts.dt;
+    const double dt = std::min(opts.dt, opts.t_end);
+    const double step_ratio = opts.t_end / dt;
     if (!std::isfinite(step_ratio)) {
         res.error = "fea_thermal_transient: step count must be finite and in [1,1e6]";
         return res;
@@ -868,15 +941,13 @@ ThermalTransientResult fea_thermal_transient(
     const double step_tol =
         16.0 * std::numeric_limits<double>::epsilon() *
         std::max(1.0, std::abs(step_ratio));
-    const double n_steps_d =
-        std::abs(step_ratio - nearest_steps) <= step_tol
-            ? nearest_steps
-            : std::ceil(step_ratio);
+    const bool aligned = std::abs(step_ratio - nearest_steps) <= step_tol;
+    const double n_steps_d = aligned ? nearest_steps : std::ceil(step_ratio);
     if (!std::isfinite(n_steps_d) || n_steps_d < 1.0 || n_steps_d > 1000000.0) {
         res.error = "fea_thermal_transient: step count must be finite and in [1,1e6]";
         return res;
     }
-    const long long n_steps_ll = static_cast<long long>(n_steps_d);
+    const int n_steps = static_cast<int>(n_steps_d);
     if (fixed_nodes.size() != fixed_temps.size()) {
         res.error = "fea_thermal_transient: fixed_nodes and fixed_temps length mismatch";
         return res;
@@ -1256,7 +1327,6 @@ ThermalTransientResult fea_thermal_transient(
         res.frames.push_back({0.0, T_full});
         while (want_i < want.size() && want[want_i] == 0.0) ++want_i;
     }
-    const int n_steps = static_cast<int>(n_steps_ll);
     res.n_steps = n_steps;
     if (n_free == 0) {
         for (; want_i < want.size(); ++want_i)
@@ -1270,13 +1340,20 @@ ThermalTransientResult fea_thermal_transient(
         return res;
     }
 
+    std::vector<double> cycle_means(fluxes.size(), 0.0);
+    for (size_t k = 0; k < fluxes.size(); ++k) {
+        const auto& s = fluxes[k].schedule;
+        if (s.period > 0.0 && !s.times.empty())
+            cycle_means[k] = schedule_share(s, 0.0, s.period, s.period);
+    }
+
     std::vector<Eigen::Triplet<double>> atrips = ktrips;
     if (opts.lumped) {
         for (int i = 0; i < n_free; ++i)
-            if (c_lump(i) > 0.0) atrips.emplace_back(i, i, c_lump(i) / opts.dt);
+            if (c_lump(i) > 0.0) atrips.emplace_back(i, i, c_lump(i) / dt);
     } else {
         for (const auto& t : ctrips)
-            atrips.emplace_back(t.row(), t.col(), t.value() / opts.dt);
+            atrips.emplace_back(t.row(), t.col(), t.value() / dt);
     }
     Eigen::SparseMatrix<double> A(n_free, n_free);
     A.setFromTriplets(atrips.begin(), atrips.end());
@@ -1329,13 +1406,12 @@ ThermalTransientResult fea_thermal_transient(
         if (reduced[i] >= 0) Tf(reduced[i]) = T_full[i];
     for (int n = 1; n <= n_steps; ++n) {
         if (cancelled()) return cancel_result();
-        const double t_prev = static_cast<double>(n - 1) * opts.dt;
-        const double t_next =
-            std::min(static_cast<double>(n) * opts.dt, opts.t_end);
-        const double dt_step = t_next - t_prev;
-        const bool partial_step =
-            std::abs(dt_step - opts.dt) >
-            16.0 * std::numeric_limits<double>::epsilon() * opts.dt;
+        const double t_prev = (n - 1) * dt;
+        const double t_next = n == n_steps ? opts.t_end : n * dt;
+        // Only the final step can be short. Subtracting rounded timestamps
+        // to decide this caused refactorizations even on a constant grid.
+        const bool partial_step = n == n_steps && !aligned;
+        const double dt_step = partial_step ? t_next - t_prev : dt;
         Eigen::VectorXd rhs = f_base;
         if (opts.lumped)
             rhs += (c_lump.array() * Tf.array()).matrix() / dt_step;
@@ -1343,7 +1419,7 @@ ThermalTransientResult fea_thermal_transient(
             rhs += (Cff * Tf) / dt_step;
         for (size_t k = 0; k < fluxes.size(); ++k) {
             const double scale =
-                thermal_schedule_scale(fluxes[k].schedule, t_next);
+                schedule_mean(fluxes[k].schedule, t_prev, t_next, cycle_means[k]);
             if (scale != 0.0) rhs += scale * flux_vecs[k];
         }
         bool step_ok = false;
@@ -1436,7 +1512,8 @@ ThermalTransientResult fea_thermal_transient(
         }
         const bool last = n == n_steps;
         bool record = last;
-        while (want_i < want.size() && want[want_i] <= t_next + 1e-12) {
+        const double frame_tol = 16.0 * std::numeric_limits<double>::epsilon() * t_next;
+        while (want_i < want.size() && want[want_i] - t_next <= frame_tol) {
             record = true;
             ++want_i;
         }

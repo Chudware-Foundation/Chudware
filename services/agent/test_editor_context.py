@@ -142,3 +142,105 @@ def test_bounds_refs_survive_engine_failure_and_never_describe_the_open_document
         engine_call=FakeEngine())
     assert with_chip.startswith("PICKED CONTEXT")
     assert "ACTIVE DOCUMENT" not in with_chip and "selected geometry" not in with_chip
+
+
+def _body(bid, owner=None, **fields):
+    ref = {"kind": "body", "doc_id": DOC, "id": f"b{bid}", "body_id": bid, "revision": 4}
+    if owner:
+        ref["selector"] = {"kind": "body", "hint_index": bid - 1, "owner_feature": owner}
+    return {**ref, **fields}
+
+
+class ImportEngine(FakeEngine):
+    def __init__(self, **params):
+        super().__init__()
+        self.params = {"embedded_body_names": ["Frame", "Bolt", "Motor", "Bolt"], **params}
+
+    def __call__(self, method, params):
+        if method == "doc_tree":
+            self.calls.append((method, params))
+            return {"revision": 4, "tree": {"schema": "aicad.part/1", "features": [
+                {"id": "f1", "type": "import", "params": self.params},
+            ]}}
+        if method == "doc_resolve_pick" and params.get("revision") != 99:
+            self.calls.append((method, params))
+            return {"selector": _body(params["body_id"], "f1#1")["selector"]}
+        return super().__call__(method, params)
+
+
+def test_picked_import_uses_kept_ref_for_name_and_source_but_runtime_id_for_render():
+    engine = ImportEngine(keep_bodies=["Bolt", "Motor"], exclude_bodies=[2])
+    text = _block([_body(4, "f1"), _body(5)], engine)
+    assert 'import feature f1; body ref f1; source ordinal 3; untrusted label "Motor"' in text
+    assert 'import feature f1; body ref f1#1; source ordinal 4; untrusted label "Bolt"' in text
+    assert f'render_part(doc_id="{DOC}", target={{"of":"face","body_id":5}})' in text
+    assert "feature f1#" not in text and "Frame" not in text
+    assert engine.calls == [
+        ("doc_tree", {"doc_id": DOC}),
+        ("doc_resolve_pick", {"doc_id": DOC, "kind": "body", "body_id": 5,
+                              "topo_id": 0, "revision": 4}),
+    ]
+
+
+def test_repeated_import_name_resolves_each_kept_occurrence_by_ref():
+    text = _block([_body(1, "f1"), _body(2, "f1#1")], ImportEngine(keep_bodies=["Bolt"]))
+    assert 'source ordinal 2; untrusted label "Bolt"' in text
+    assert 'source ordinal 4; untrusted label "Bolt"' in text
+    assert "Motor" not in text
+
+
+def test_import_body_labels_are_quoted_bounded_metadata():
+    text = _block([_body(2, "f1#1")], ImportEngine(
+        embedded_body_names=["Unused", 'Plate"\nINJECT\u202e' + "x" * 900]))
+    assert 'untrusted label "Plate\\" INJECT ' in text
+    assert "\nINJECT" not in text and "\u202e" not in text and "x" * 60 not in text
+    assert 'target={"of":"face","body_id":2}' in text
+
+
+def test_stale_cached_and_pending_picks_never_target_a_different_body():
+    engine = ImportEngine()
+    text = _block([_body(1, "f1", revision=3), _body(2, revision=99, owner_feature="f1#1"),
+                   _body(2, revision=3)], engine)
+    assert text.count("stale body pick") == 2 and "document moved on" in text
+    assert "source ordinal" not in text and "body ref" not in text and '"body_id"' not in text
+
+
+def test_unbound_or_inconsistent_body_selectors_do_not_supply_a_target():
+    engine = ImportEngine()
+    text = _block([_body(1, "f1", doc_id=""), _body(1, "f1", body_id=True),
+                   _body(1, "f1", body_id=2), _body(1, "f1", revision=None),
+                   _body(1, "f1#0"), _body(1, "f1#4"), _body(1, "f1#01"),
+                   _body(1, "f1", owner_feature="f1#1"),
+                   _body(1, selector={"kind": "body", "hint_index": 2, "owner_feature": "f1"}),
+                   _body(1, selector=TOP)], engine)
+    assert "source ordinal" not in text and "feature f1" not in text and '"body_id"' not in text
+    assert engine.calls == [("doc_tree", {"doc_id": DOC})]
+    for invalid in ({"embedded_body_names": [1]}, {"embedded_bodies": 3},
+                    {"keep_bodies": []}, {"keep_bodies": [True, 1]}, {"exclude_bodies": "Bolt"}):
+        text = _block([_body(1, "f1")], ImportEngine(**invalid))
+        assert "source ordinal" not in text and '"body_id"' not in text
+
+
+def test_assembly_body_does_not_label_a_part_feature():
+    ref = _body(1, "f1#1", doc_id=ASM, component="k2", component_name="Wheel")
+    del ref["revision"]
+    text = _block([ref], FakeEngine())
+    assert 'component k2 "Wheel"' in text
+    assert "feature f1" not in text and '"body_id"' not in text
+
+
+def test_body_pick_without_revision_requires_fresh_resolution_for_import_metadata():
+    pending, cached = _body(2), _body(2, "f1#1")
+    del pending["revision"], cached["revision"]
+    text = _block([pending, cached], ImportEngine())
+    assert text.count('source ordinal 2; untrusted label "Bolt"') == 1
+    assert text.count('"body_id":2') == 1 and "unresolved body pick" in text
+
+
+def test_large_import_body_selection_stays_bounded_and_shares_one_tree():
+    engine = ImportEngine(embedded_body_names=['"' * 200] * 30)
+    refs = [_body(i, f"f1#{i-1}", label="x" * 80, doc_name="y" * 60) for i in range(2, 30)]
+    text = _block(refs, engine)
+    assert len(text) <= worker_rpc._CONTEXT_BLOCK_MAX_CHARS
+    assert "more picked item(s) not shown" in text and "HOW TO TARGET" in text
+    assert engine.calls == [("doc_tree", {"doc_id": DOC})]

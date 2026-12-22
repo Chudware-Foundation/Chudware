@@ -34,6 +34,7 @@ from services import file_lock
 from services.reentry import install_dir
 from services.agent import demo_lane, omp_settings
 from services.agent.omp_bridge import BridgeError
+from services.agent.omp_events import provider_error_detail
 from services.agent.omp_questions import TurnQuestions
 from services.agent.online_turn import format_duration
 from services.agent.progress_watchdog import ProgressWatchdog, TurnBudgetReminder
@@ -426,6 +427,20 @@ _MAX_MODEL_HINTS = 6
 
 
 
+class _SessionState(dict):
+    """Preserve the wire snapshot while supporting SDK settlement and session identity."""
+
+    @property
+    def is_settled(self) -> bool:
+        # The SDK snapshots its event counter before calling get_state. Keep
+        # that race-free wait and never treat a truthy string as completion.
+        return self.get("isSettled") is True
+
+    @property
+    def session_id(self) -> str:
+        return self["sessionId"]
+
+
 def _model_catalog(client: Any) -> list[Any]:
     # Discovery can report unknown limits/prices as null. Read the catalog at
     # the wire boundary so one such row cannot fail the SDK's eager ModelInfo
@@ -473,6 +488,9 @@ def _describe_model_rejection(client: Any, provider: str, model: str, exc: Excep
             f"Sign in under Settings -> AI -> Providers, or pick a model from a signed-in "
             f"provider in the composer's model chip.{others}"
         )
+    if model in same_provider:
+        return (f"The agent service lists {provider}/{model} but could not confirm selection "
+                f"({type(exc).__name__}).")
     hints = ", ".join(sorted(m for m in same_provider if m)[:_MAX_MODEL_HINTS])
     return (
         f"{model} is not in the agent service's {provider} catalog. Pick a listed {provider} model "
@@ -3408,7 +3426,25 @@ class OmpSessionHost:
                 "Agent service RPC support is unavailable; install the managed "
                 "omp-rpc runtime dependency"
             ) from exc
-        return RpcClient
+
+        class SessionClient(RpcClient):
+            # The runtime updates independently of the typed SDK. Keep model
+            # metadata opaque here, just as we do for get_available_models.
+            def set_model(self, provider, model_id, *, thinking_level=None, role=None):
+                args = {"provider": provider, "modelId": model_id}
+                if thinking_level is not None:
+                    args["thinkingLevel"] = thinking_level
+                if role is not None:
+                    args["role"] = role
+                model = self.request_raw("set_model", **args)
+                if model.get("provider") != provider or model.get("id") != model_id:
+                    raise RuntimeError("Agent service did not confirm the requested model")
+                return model
+
+            def get_state(self):
+                return _SessionState(self.request_raw("get_state"))
+
+        return SessionClient
 
     def _make_client(
         self,
@@ -5318,7 +5354,7 @@ def _unrecovered_provider_failure(frames: Reversible[dict[str, Any]]) -> str | N
             quota = demo_lane.quota_message(message.get("errorMessage"))
             if quota is not None:
                 return quota
-            detail = _provider_error_detail(message.get("errorMessage"))
+            detail = provider_error_detail(message.get("errorMessage"))
             return f"provider error: {detail or 'no error detail'}"[:1200]
         if kind in _ASSISTANT_OUTPUT_FRAMES:
             return None
@@ -5337,25 +5373,9 @@ def _unrecovered_provider_failure(frames: Reversible[dict[str, Any]]) -> str | N
         quota = demo_lane.quota_message(message)
         if quota is not None:
             return quota
-        return f"provider retry exhausted: {message or 'no error detail'}"[:1200]
+        detail = provider_error_detail(message)
+        return f"provider retry exhausted: {detail or 'no error detail'}"[:1200]
     return None
-
-
-def _provider_error_detail(raw: Any) -> str:
-    """Reduce OMP's ``"<status> <json body>\\n<diagnostic lines>"`` to one sentence."""
-    if not isinstance(raw, str):
-        return ""
-    head = raw.strip().split("\n", 1)[0]
-    status, _, body = head.partition(" ")
-    try:
-        parsed = json.loads(body)
-    except ValueError:
-        return head
-    error = parsed.get("error") if isinstance(parsed, Mapping) else None
-    text = error.get("message") if isinstance(error, Mapping) else None
-    if isinstance(text, str) and text.strip():
-        return f"{status} {text.strip()}" if status.isdigit() else text.strip()
-    return head
 
 
 def _turn_budget_seconds(timeout: Any) -> float | None:

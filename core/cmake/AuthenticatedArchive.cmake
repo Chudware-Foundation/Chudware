@@ -2,6 +2,7 @@
 # An extracted directory or a locally writable completion marker is not provenance.
 include_guard(GLOBAL)
 
+# Optional trailing patterns restrict extraction. Always verify the whole archive.
 function(chudware_authenticated_archive url archive sha256 destination)
   if(NOT EXISTS "${archive}")
     get_filename_component(_parent "${archive}" DIRECTORY)
@@ -21,5 +22,9 @@ function(chudware_authenticated_archive url archive sha256 destination)
   # The caller supplies a dedicated managed directory, never a developer source root.
   file(REMOVE_RECURSE "${destination}")
   file(MAKE_DIRECTORY "${destination}")
-  file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${destination}")
+  if(ARGC GREATER 4)
+    file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${destination}" PATTERNS ${ARGN})
+  else()
+    file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${destination}")
+  endif()
 endfunction()

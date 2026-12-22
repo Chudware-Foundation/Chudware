@@ -16,6 +16,7 @@
 // {"error":...} payload so a bug in the C++ core can never crash the host.
 
 #include "api/libchudware.h"
+#include "geom/booleans.h"
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
@@ -1559,6 +1560,12 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         // The on-CPU sampler above sees only the ONE thread holding the lock; this reveals the
         // time OTHER threads spend BLOCKED on it — the dominant cost when many subagents drive
         // one engine. reset=true zeroes the counters + restarts the window (call before a run).
+        // prof_compile_progress {} -> {compiles:[{doc_name, feature_index, feature_count,
+        // feature_id, feature_type, feature_name, feature_elapsed_s, compile_elapsed_s}]}.
+        // Takes no session lock: it answers while a long rebuild holds one.
+        if (m == "prof_compile_progress") {
+            return emit(chudware::doc::compile_progress(), out_json, 0);
+        }
         if (m == "prof_contention") {
             return emit(chudware::doc::contention_report(params.value("reset", false)), out_json, 0);
         }
@@ -1883,6 +1890,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 }
                 if (models.empty()) {
                     static const std::pair<const char*, const char*> kStatic[] = {
+                        {"claude-opus-5-6", "Claude Opus 5.6"},
+                        {"claude-sonnet-5-6", "Claude Sonnet 5.6"},
                         {"claude-opus-5-5", "Claude Opus 5.5"},
                         {"claude-sonnet-5-5", "Claude Sonnet 5.5"},
                         {"claude-haiku-5-5", "Claude Haiku 5.5"}};
@@ -2694,7 +2703,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                  params.value("force", false),
                                                  params.value("overwrite_changed", false),
                                                  params.value("expected_disk_stamp", json(nullptr)),
-                                                 params.value("project_dir", std::string())),
+                                                 params.value("project_dir", std::string()),
+                                                 params.value("cache", std::string())),
                             out_json, 0);
             if (m == "doc_open")
                 return emit(chudware::doc::doc_open(params.value("path", std::string()),
@@ -2771,7 +2781,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("out_path", std::string()),
                                 params.value("annotate", true),
                                 params.contains("background") ? params.at("background")
-                                                              : json(nullptr)),
+                                                              : json(nullptr),
+                                params.value("direction_labels", true)),
                             out_json, 0);
             if (m == "doc_render_view")
                 return emit(chudware::doc::doc_render_view(
@@ -2780,7 +2791,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.contains("view") ? params.at("view") : json(nullptr),
                                 params.value("annotate", true),
                                 params.contains("background") ? params.at("background")
-                                                              : json(nullptr)),
+                                                              : json(nullptr),
+                                params.value("direction_labels", true)),
                             out_json, 0);
             // Exact per-camera visibility metrics for the shot planner (contracts/worker_rpc.md
             // "doc_view_metrics"); the whole params object carries doc_id/size/cameras/sections.
@@ -2796,7 +2808,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("out_path", std::string()),
                                 params.contains("views") ? params.at("views") : json::array(),
                                 params.contains("background") ? params.at("background")
-                                                              : json(nullptr)),
+                                                              : json(nullptr),
+                                params.value("annotate", true),
+                                params.value("direction_labels", true)),
                             out_json, 0);
             if (m == "drawing_render_png")
                 return emit(chudware::doc::drawing_render_png(
@@ -3114,9 +3128,19 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                     ? params["search_radius_mm"].get<double>() : 5.0),
                             out_json, 0);
             }
-            if (m == "doc_bbox")
-                return emit(chudware::doc::doc_bbox(params.value("doc_id", std::string())),
+            if (m == "doc_bbox") {
+                int body_id = 0;
+                if (params.contains("body_id")) {
+                    const json& id = params["body_id"];
+                    if (!id.is_number_integer() || id.get<double>() < 1 ||
+                        id.get<double>() > (std::numeric_limits<int>::max)())
+                        throw chudware::doc::OpError("invalid_op",
+                            "doc_bbox: body_id must be a positive integer");
+                    body_id = id.get<int>();
+                }
+                return emit(chudware::doc::doc_bbox(params.value("doc_id", std::string()), body_id),
                             out_json, 0);
+            }
             if (m == "eval_check")
                 return emit(chudware::doc::doc_eval_check(
                                 params.value("doc_id", std::string()),
@@ -4492,9 +4516,10 @@ CHUDWARE_API int chudware_call(const char* method, const char* params_json, char
 }
 #else
 // Non-Windows: no SEH. The C++ try/catch inside chudware_call_inner already releases locks
-// on any C++ exception; a hardware fault delivers a POSIX signal (SIGSEGV) which is a
-// separate, process-level concern, not a held-mutex deadlock.
+// on any C++ exception. A hardware fault inside OCCT becomes a Standard_Failure once OCCT's
+// own signal handler is installed (see geom::install_kernel_signal_handlers).
 CHUDWARE_API int chudware_call(const char* method, const char* params_json, char** out_json) {
+    geom::install_kernel_signal_handlers();
     return chudware_call_inner(method, params_json, out_json);
 }
 #endif

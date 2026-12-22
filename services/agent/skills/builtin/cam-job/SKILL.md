@@ -4,7 +4,7 @@ description: Build a CAM job end-to-end — stock, setup, tools, ops, generate, 
 inject: auto
 triggers:
   keywords: [CAM job, CNC machining, machining toolpath, toolpath, g-code, gcode, feeds and speeds, milling operation, postprocessor]
-  tools: [cam_new_job, cam_generate, cam_simulate, cam_post, cam_set_stock]
+  tools: [cam_new_job, cam_add_setup, cam_set_stock, cam_add_tool, cam_add_operation, cam_generate, cam_simulate, cam_post, cam_setup_sheet]
   phases: []
 ---
 

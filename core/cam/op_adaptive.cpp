@@ -3,10 +3,13 @@
 // axial depth-of-cut, helical entry, and smooth concentric offset linking.
 // Clean-room: an engagement-limited concentric-offset clearer with a trochoidal
 // helical entry, the standard public approach (no VoluMill/Adaptive source used).
+// The helix goes down at the centre of the region's largest inscribed circle (on its
+// medial axis, medial_axis.h), the roomiest spot, and is shrunk to fit there.
 #define _USE_MATH_DEFINES  // MSVC needs this before <cmath> for M_PI (mirrors geom/plane.cpp)
 #include <algorithm>
 #include <cmath>
 
+#include "cam/medial_axis.h"
 #include "cam/op_common.h"
 
 namespace chudware {
@@ -40,6 +43,19 @@ GenResult gen_adaptive2d(const Operation& opIn, const OpContext& ctx) {
         if (offs.empty()) { res.warnings.push_back("adaptive: tool too large"); continue; }
         Vec2 entry = region_inside_point(reg);
         double helix_r = std::max(0.5, std::min(r * 0.9, engage * 2));
+        Vec2 roomiest;
+        double room = 0;
+        if (max_inscribed_circle(reg, roomiest, room)) {
+            entry = roomiest;
+            // The helix's outer edge stays clear of the walls and the finishing allowance.
+            double fit = room - r - std::max(0.0, op.stock_to_leave);
+            if (fit < helix_r) {
+                helix_r = std::max(0.05, fit);
+                if (fit < 0.05)
+                    res.warnings.push_back("adaptive: no room for a helical entry; the tool ramps "
+                                           "down on a 0.05 mm helix");
+            }
+        }
         for (double z : levels) {
             // trochoidal helical entry to full depth (no straight plunge)
             double pitch = std::max(0.2, helix_r * std::tan(std::max(1.5, op.ramp.angle) * M_PI / 180.0) * 2);

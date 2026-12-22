@@ -1641,7 +1641,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
           written apart, measure(a="top", b="bottom") → targets=["top","bottom"].
         view: "auto" (default — frame along the measured elements' normals) or a named /
           custom camera like render_part / inspect_part.
-        annotate: pass face labels / triad through to the underlying render (default True).
+        annotate: show the axis triad and geometry annotations on the render (default True).
 
         Caption carries structured readings as JSON: each element gets
         {label, kind, value, unit, color, rgb, sid?, anchor?} plus an optional `between`
@@ -2332,8 +2332,10 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         include_coincident= as coincident= / include_contacts= (echoed in `interpreted`).
 
         Returns {ok, clear, complete, clearance_mode, summary, pairs_checked, pairs_total,
-        parts:[{name,bbox,volume}], interferences:[{a,b,volume}], clearances, contacts,
-        clearance_violations, clearances_total, parts_total}.
+        parts:[{name,bbox,volume}], interferences:[{a,b,volume,overlap_bbox,overlap_centroid,a_features,b_features}] (where, world mm; the owner feature ids bounding the overlap on each side; a face fused from several features names only one), clearances, contacts,
+        clearance_violations, clearances_total, parts_total}. The first interference on a
+        part compiles that part's feature owners once (about a minute on a ~340-op part, so a
+        long first call is not a hang); a re-check reuses it.
         Pairs resolved with a fuzzy Boolean fallback have method="fallback_fuzzy_common",
         "fallback_fuzzy_cut", or "fallback_fuzzy_common_and_cut", approximate=true and
         fuzzy_tolerance_mm; their overlap classification and volume are approximate.
@@ -2430,6 +2432,9 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
             if coincident is None:
                 promote_touching(res)
             touching = touching_note(res)
+            if any(COMPONENT_KEY_RE.fullmatch(str(p.get("component"))) for p in res.get("parts") or []):
+                res["pair_scope"] = ("Pairs compare components. Bodies within one component are "
+                                     "excluded. Run check_interference on the source part to compare its bodies.")
             res = compact_interference(res, clearance_limit=clearance_limit,
                                        clearance_offset=clearance_offset,
                                        include_parts=include_parts)
@@ -2441,7 +2446,12 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
             elif not complete and not res.get("reason"):
                 out["error"] = res.get("summary") or "Interference check incomplete."
             if touching and complete:
-                out["summary"] = str(out.get("summary") or "") + touching
+                # The kernel describes the original clearance rows. After promotion,
+                # name the actual destination once, keeping any tolerance warning.
+                summary = re.sub(r"; [0-9]+ pair\(s\) TOUCH \(zero gap\) — pass "
+                                 r"include_coincident:true to list them as contacts",
+                                 "", str(out.get("summary") or ""))
+                out["summary"] = summary.rstrip(". ") + "." + touching
             return _dumps(_interpreted(out, notes))
         except Exception as e:  # noqa: BLE001
             return _err(_teach_no_bodies(e, d, "check_interference()"))

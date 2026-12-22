@@ -16,8 +16,8 @@
 # single source of release file names; this script must never hand-format a name.
 #
 # Deterministic by construction: every mtime is pinned to SOURCE_DATE_EPOCH, tar entries
-# are name-sorted with numeric root ownership, compressors are single-threaded at a fixed
-# level, the ar member headers carry zeroed timestamps/ids, and the rpm is built with
+# are name-sorted with numeric root ownership, compressors run at a fixed level in modes
+# whose output does not depend on the thread count, the ar member headers carry zeroed timestamps/ids, and the rpm is built with
 # rpm's own source-date-epoch handling plus a fixed build host. Two runs from the same
 # AppDir produce byte-identical packages.
 #
@@ -40,11 +40,20 @@ PYTHON="${CHUDWARE_PACKAGING_PYTHON:-python3}"
 
 # Compression settings are part of the reproducibility contract, so they are constants,
 # not knobs: a caller that could change them could produce two different "identical"
-# builds. -T1 is mandatory (xz and zstd both vary their output with thread count).
-# xz -6 rather than -9: on a ~600 MB payload -9 costs several extra minutes of release
-# build wall clock and ~640 MB of compressor memory for a low single-digit size win.
+# builds. Only the thread count follows the machine, because neither output depends on it:
+#   - zstd writes the same bytes for any number of worker threads (-T1 included);
+#   - xz in threaded mode (-T2 or more) with a fixed --block-size writes the same bytes
+#     for any thread count. -T1 is a different, single-block format, so xz never gets
+#     fewer than two threads.
+# On 445 MB of the payload's libraries, 12 threads: xz 100 s -> 16 s for 1.1 % more
+# bytes, zstd 114 s -> 20 s for the same bytes.
+# xz -6 rather than -9: -9 costs several extra minutes of release build wall clock and
+# ~640 MB of compressor memory per thread for a low single-digit size win.
 DEB_XZ_LEVEL=6
+DEB_XZ_BLOCK_SIZE=24MiB
 TAR_ZSTD_LEVEL=19
+COMPRESS_THREADS="$(nproc 2>/dev/null || echo 2)"
+if (( COMPRESS_THREADS < 2 )); then COMPRESS_THREADS=2; fi
 
 # What the package managers show. The AppStream copy is packaging/linux/chudware.metainfo.xml.
 SUMMARY="Parametric CAD with simulation, CAM and an AI copilot"
@@ -649,7 +658,17 @@ def command_deps(args: argparse.Namespace) -> int:
             continue
         elf_count += 1
         entry_needed, entry_versions, soname = parsed
-        needed |= entry_needed
+        for dependency in entry_needed:
+            token, slash, suffix = dependency.partition("/")
+            if not slash or token not in ("$ORIGIN", "${ORIGIN}"):
+                needed.add(dependency)
+                continue
+            # CPython links its bundled library by path. A matching basename
+            # elsewhere in the payload cannot satisfy this kind of DT_NEEDED.
+            target = (path.parent / suffix).resolve()
+            if (not target.is_relative_to(payload.resolve()) or not target.is_file()
+                    or elf_dynamic(target) is None):
+                raise SystemExit(f"error: unresolved bundled dependency {dependency} in {relative}")
         versions |= entry_versions
         if soname:
             provided.add(soname)
@@ -940,10 +959,11 @@ SH
         --mtime="@$SOURCE_DATE_EPOCH" --no-acls --no-xattrs --no-selinux \
         -C "$control" -cf - . | gzip -9n > "$control_tar"
 
-    # Piped, not staged: an uncompressed intermediate of a ~600 MB payload is pure
+    # Piped, not staged: an uncompressed intermediate of a multi-GB payload is pure
     # disk churn on the release runner.
     data="$WORK/data.tar.xz"
-    build_payload_tar - | xz "-$DEB_XZ_LEVEL" -T1 -c > "$data"
+    build_payload_tar - | xz "-$DEB_XZ_LEVEL" "-T$COMPRESS_THREADS" \
+        "--block-size=$DEB_XZ_BLOCK_SIZE" -c > "$data"
 
     pkgtool ar --out "$DEB_OUT" \
         --member "debian-binary=$WORK/debian-binary" \
@@ -987,13 +1007,15 @@ build_rpm() {
         printf '%%global __os_install_post %%{nil}\n'
         printf '%%global __strip /bin/true\n'
         printf '%%global _build_id_links none\n'
-        # Reproducibility: fixed build host, build time taken from SOURCE_DATE_EPOCH,
-        # single-threaded payload compression.
+        # Reproducibility: fixed build host, build time taken from SOURCE_DATE_EPOCH, and
+        # zstd payload compression, whose bytes do not depend on its thread count. rpm
+        # records these flags in the header, so the count is T0, rpm's "every CPU", never
+        # the number itself.
         printf '%%global _buildhost chudware-release\n'
         printf '%%global source_date_epoch_from_changelog 0\n'
         printf '%%global use_source_date_epoch_as_buildtime 1\n'
         printf '%%global clamp_mtime_to_source_date_epoch 1\n'
-        printf '%%global _binary_payload w19T1.zstdio\n'
+        printf '%%global _binary_payload w19T0.zstdio\n'
         printf '\n'
         printf 'Name:           chudware\n'
         printf 'Version:        %s\n' "$rpmver"
@@ -1102,7 +1124,7 @@ build_tar() {
     # A sysroot tarball: members are ./opt/chudware/... and ./usr/..., so
     # `tar -C / --zstd -xf` installs exactly what the deb and the rpm install.
     build_payload_tar "$WORK/payload.tar"
-    zstd "-$TAR_ZSTD_LEVEL" -T1 -q -f -o "$TAR_OUT" "$WORK/payload.tar"
+    zstd "-$TAR_ZSTD_LEVEL" "-T$COMPRESS_THREADS" -q -f -o "$TAR_OUT" "$WORK/payload.tar"
     rm -f "$WORK/payload.tar"
     chmod 0644 "$TAR_OUT"
 }

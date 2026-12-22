@@ -45,6 +45,11 @@
 #include <GProp_GProps.hxx>
 #include <IGESControl_Writer.hxx>
 #include <Poly_Triangulation.hxx>
+#include <STEPCAFControl_Writer.hxx>
+#include <TDataStd_Name.hxx>
+#include <TDocStd_Document.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
@@ -465,7 +470,67 @@ TEST_CASE("multi-solid STEP imports as separate bodies") {
 
     json r = doc_import_file(step.string(), "", false, "");
     CHECK(body_count(r) == 2);  // the bug merged them into one compound body
+    // The ordinary exporter supplies only translator-generated product names.
+    CHECK(r.at("tree").at("features").at(0).at("params").at("embedded_body_names") ==
+          json::array({"Body1", "Body2"}));
     fs::remove(step);
+}
+
+TEST_CASE("STEP products follow located solids and keep source ordinals when filtered") {
+    using chudware::doc::doc_import_file;
+    const fs::path step = tmp("named_solids.step");
+    Handle(TDocStd_Document) doc = new TDocStd_Document("BinXCAF");
+    const auto tool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+    const auto assembly = tool->NewShape();
+    TDataStd_Name::Set(assembly, "Outer assembly");
+    auto add = [&](const std::string& name, int x, int width) {
+        const auto shape = BRepPrimAPI_MakeBox(width, 5, 4).Shape();
+        const auto part = tool->AddShape(shape, false);
+        TDataStd_Name::Set(part, TCollection_ExtendedString(name.c_str()));
+        gp_Trsf placement;
+        placement.SetTranslation(gp_Vec(x, 0, 0));
+        tool->AddComponent(assembly, part, TopLoc_Location(placement));
+    };
+    add("Hub + collar", 30, 2);
+    add("SOLID", 10, 3);
+    add("Rail bracket", 20, 4);
+    add("<tag>", 40, 5);
+    add(std::string(150, 'a'), 50, 6);
+    tool->UpdateAssemblies();
+    STEPCAFControl_Writer writer;
+    REQUIRE(writer.Transfer(doc));
+    REQUIRE(writer.Write(step.string().c_str()) == IFSelect_RetDone);
+
+    const auto all = doc_import_file(step.string(), "", false, "step");
+    REQUIRE(body_count(all) == 5);
+    const auto& params = all.at("tree").at("features").at(0).at("params");
+    CHECK(params.at("embedded_body_names") ==
+          json::array({"Hub + collar", "Body2", "Rail bracket", "Body4", "Body5"}));
+    const auto selected = doc_import_file(step.string(), "", false, "step",
+        {{"keep_bodies", json::array({"Rail bracket"})}});
+    REQUIRE(body_count(selected) == 1);
+    CHECK(selected.at("volume").get<double>() == doctest::Approx(80.0));
+    fs::remove(step);
+}
+
+TEST_CASE("compact STEP replies count bodies and omit bulk data without changing geometry") {
+    const fs::path step = tmp("compact.step");
+    std::vector<TopoDS_Shape> bodies;
+    for (int i = 0; i < 65; ++i)
+        bodies.push_back(BRepPrimAPI_MakeBox(gp_Pnt(2 * i, 0, 0), 1, 1, 1).Shape());
+    chudware::doc::export_bodies(bodies, step.string(), "step");
+    const json r = chudware::doc::doc_import_file(step.string(), "", false, "",
+                                                   {{"compact_step", true}, {"display_quality", "draft"}});
+    CHECK(r.at("display_quality") == "draft");
+    fs::remove(step);
+    CHECK(r.at("body_count") == 65);
+    CHECK(r.at("tess").at("bodies_omitted") == 65);
+    CHECK_FALSE(r.at("tess").contains("bodies"));
+    CHECK_FALSE(r.contains("tree"));
+    CHECK_FALSE(r.contains("owner_map"));
+    CHECK(r.at("features").at(0).at("type") == "import");
+    CHECK_FALSE(r.at("features").at(0).contains("params"));
+    CHECK(r.at("volume").get<double>() == doctest::Approx(65.0));
 }
 
 // A STEP that carries construction wires beside a solid (e.g. an AutoCAD drawing exported

@@ -1,6 +1,5 @@
 // mega-28 E28 — autorouter honours min clearance (no sub-clearance pad/track pairs).
 // Pure JSON, OCCT-free; links chudware_ecad only.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "ecad/autoroute.h"
 #include "ecad/drc.h"
 #include "ecad/schema.h"
@@ -28,6 +27,7 @@
 
 #include <nlohmann/json.hpp>
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 using nlohmann::json;
 using chudware::ecad::autoroute;
@@ -151,8 +151,8 @@ double thread_cpu_s() {
 // protection, buck and LDO, a level shifter and four LED arm connectors on 28 x 28 mm, two
 // layers, GND pours on both. One capacitor that sat on three other parts was moved aside.
 json led_board() {
-    std::ifstream f(std::string(CHUDWARE_TEST_DATA_DIR) + "/autoroute_led_board.json");
-    REQUIRE_MESSAGE(f.good(), "autoroute_led_board.json not found at CHUDWARE_TEST_DATA_DIR");
+    std::ifstream f(chudware::source::path("core/tests/data/autoroute_led_board.json"));
+    REQUIRE_MESSAGE(f.good(), "autoroute_led_board.json not found in core/tests/data");
     std::stringstream ss;
     ss << f.rdbuf();
     return json::parse(ss.str());
@@ -355,6 +355,106 @@ TEST_CASE("pour_islands: a track across a pour's layer splits it, and the open p
     CHECK(two["GND"]["islands"] == 2);
     CHECK(two["GND"]["islands_without_pads"] == 0);
     CHECK(two["GND"]["airwires"] == 1);
+}
+
+namespace {
+json tht_pad(const std::string& pid, const std::string& net) {
+    return json{{"id", pid},       {"number", "1"},          {"pos", json::array({0.0, 0.0})},
+                {"angle", 0.0},    {"shape", "circle"},      {"size", json::array({1.6, 1.6})},
+                {"type", "tht"},   {"layers", {"*.Cu"}},     {"drill", {{"diameter", 0.8}}},
+                {"net", net}};
+}
+
+// A 4-layer board whose In2.Cu carries a VM pour in a band from top to bottom edge, with a VM
+// pad at each end of it, and a SIG net to route across the band.
+json band_pour_board(double band_w) {
+    json b = chudware::ecad::schema::new_board("band");
+    b["stackup"]["copper_layers"] = 4;
+    b["outline"] = rect_outline(30.0, 20.0);
+    for (const char* n : {"VM", "SIG"}) b["nets"].push_back(json{{"name", n}, {"class", "default"}});
+    b["footprints"] = json::array({fp("J1", 4.0, 10.0, json::array({tht_pad("s1", "SIG")})),
+                                   fp("J2", 26.0, 10.0, json::array({tht_pad("s2", "SIG")})),
+                                   fp("J3", 15.0, 2.0, json::array({tht_pad("v1", "VM")})),
+                                   fp("J4", 15.0, 18.0, json::array({tht_pad("v2", "VM")}))});
+    const double x0 = 15.0 - band_w / 2.0, x1 = 15.0 + band_w / 2.0;
+    b["zones"] = json::array({json{{"id", "z1"},
+                                   {"net", "VM"},
+                                   {"layer", "In2.Cu"},
+                                   {"clearance", 0.3},
+                                   {"polygon", json::array({json::array({x0, 0.5}),
+                                                            json::array({x1, 0.5}),
+                                                            json::array({x1, 19.5}),
+                                                            json::array({x0, 19.5})})}}});
+    return b;
+}
+
+int tracks_on(const json& res, const std::string& net, const std::string& layer) {
+    int n = 0;
+    for (const auto& t : res["tracks"]) n += t["net"] == net && t["layer"] == layer;
+    return n;
+}
+}  // namespace
+
+TEST_CASE("autoroute: a signal on a pour's inner layer keeps off the pour when it can (#439)") {
+    // HandCtl: with In2.Cu (the VM and 3V3 pours) opened to signals, the tracks there cut the
+    // pours into islands and the pour nets' stitched pads were left apart. B.Cu costs a
+    // horizontal route a little more than In2.Cu, so without a price on the pour SIG cuts
+    // straight across it.
+    const json b = band_pour_board(20.0);
+    const json opts = {{"pitch", 0.25}, {"layers", {"In2.Cu", "B.Cu"}}};
+    const json res = autoroute(b, opts);
+    INFO(res["report"].dump());
+    CHECK(res["report"]["routed"].size() == 2);
+    CHECK(res["report"]["open_pours"] == json{{"In2.Cu", {"VM"}}});
+    CHECK(tracks_on(res, "SIG", "In2.Cu") == 0);
+    const json filled = chudware::ecad::fill_zones(apply_route(b, res));
+    const json isl = chudware::ecad::pour_islands(filled, chudware::ecad::ratsnest(filled));
+    INFO(isl.dump());
+    CHECK(isl["VM"]["islands"] == 1);
+    CHECK(isl["VM"]["airwires"] == 0);
+
+    // pour_cost=0 is the old behaviour: across the pour, which splits in two
+    json old_opts = opts;
+    old_opts["pour_cost"] = 0.0;
+    const json old = autoroute(b, old_opts);
+    CHECK(tracks_on(old, "SIG", "In2.Cu") > 0);
+    const json old_filled = chudware::ecad::fill_zones(apply_route(b, old));
+    CHECK(chudware::ecad::pour_islands(old_filled, chudware::ecad::ratsnest(old_filled))["VM"]["islands"] == 2);
+}
+
+TEST_CASE("autoroute: a signal with no other way still crosses a pour's inner layer") {
+    // The pour cost only steers: a connection that can only be made across the pour is made.
+    const json b = band_pour_board(20.0);
+    const json res = autoroute(b, json{{"pitch", 0.25}, {"layers", {"In2.Cu"}}});
+    INFO(res["report"].dump());
+    CHECK(res["report"]["failed"].empty());
+    CHECK(tracks_on(res, "SIG", "In2.Cu") > 0);
+}
+
+TEST_CASE("autoroute: a stub across its own pad keeps clear of a via beside the pad") {
+    // #439: a stub no wider than its pad was not checked, as if it stayed on the pad. To a
+    // cell at the pad's edge its own edge reaches past the pad: on HandCtl a 0.2 mm stitch
+    // stub came 0.147 mm from another net's via that kept 0.15 mm from the pad, and the DRC
+    // check took the stitch out again. Here the straight stub to the cell nearest the goal
+    // passes 0.135 mm from the via.
+    json b = chudware::ecad::schema::new_board("stub");
+    b["outline"] = rect_outline(30.0, 20.0);
+    b["rules"]["clearance"] = 0.15;
+    b["net_classes"]["default"] = json{{"clearance", 0.15}, {"track_width", 0.2},
+                                       {"via_diameter", 0.6}, {"via_drill", 0.3}};
+    for (const char* n : {"SIG", "GND"}) b["nets"].push_back(json{{"name", n}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("U1", 10.0, 10.0, json::array({smd_pad("a", 0.0, 0.0, "SIG", 1.6, 0.5)})),
+        fp("U2", 20.0, 12.0, json::array({smd_pad("b", 0.0, 0.0, "SIG", 1.0, 1.0)})),
+    });
+    // another net's via 0.151 mm off the pad's top edge
+    b["vias"] = json::array({json{{"id", "g1"}, {"net", "GND"}, {"at", {10.41, 10.701}},
+                                  {"diameter", 0.6}, {"drill", 0.3}, {"layers", {"F.Cu", "B.Cu"}},
+                                  {"type", "through"}}});
+    const json res = autoroute(b, json{{"pitch", 0.25}, {"drc_check", false}, {"fine_pass", false}});
+    INFO(res.dump());
+    CHECK(res["report"]["routed"].size() == 1);
+    CHECK(clearance_errors(apply_route(b, res)) == 0);
 }
 
 TEST_CASE("autoroute: pads of two nets on top of each other are reported as placement") {

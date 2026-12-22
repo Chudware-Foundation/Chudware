@@ -8,12 +8,29 @@
 
 #include "imgui.h"
 #include "anim.h"
+#include "metrics.h"
+#include "../ui_theme.h"
 
 #include <algorithm>
 
 #include <cmath>
 
 namespace ui {
+
+// Both pinned columns roll vertically. The chevron points in the direction
+// of the next movement, even while the header is animating.
+inline void paintPanelCollapse(ImVec2 lo, ImVec2 hi, bool collapsed, bool hovered,
+                               const AdaptiveSurface& surface) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    glassRowBackground(dl, lo, hi, 6.0f, false, hovered, hovered ? 0.50f : 0.32f);
+    dl->AddRect(lo, hi, Palette::toU32(palette.border), metrics::rounding(5));
+    const ImVec2 c((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f);
+    const float r = ImGui::GetTextLineHeight() * 0.24f;
+    const float dy = (collapsed ? 0.5f : -0.5f) * r;
+    const ImVec2 points[] = {{c.x - r, c.y - dy}, {c.x, c.y + dy}, {c.x + r, c.y - dy}};
+    dl->AddPolyline(points, 3, ImGui::GetColorU32(surface.textPrimary),
+                    ImDrawFlags_None, metrics::stroke(1.6f));
+}
 
 struct PanelCollapseAnim {
     // Header-strip height, captured via measureHeader() right after the header content is drawn

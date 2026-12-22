@@ -163,6 +163,16 @@
 #include <RWStl.hxx>
 #include <APIHeaderSection_MakeHeader.hxx>
 #include <Interface_HArray1OfHAsciiString.hxx>
+#include <NCollection_UtfIterator.hxx>
+#include <StepBasic_Product.hxx>
+#include <StepBasic_ProductDefinition.hxx>
+#include <StepBasic_ProductDefinitionFormation.hxx>
+#include <StepData_StepModel.hxx>
+#include <StepRepr_NextAssemblyUsageOccurrence.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TransferBRep.hxx>
+#include <Transfer_TransientProcess.hxx>
+#include <XSControl_TransferReader.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <Message_Messenger.hxx>
@@ -211,7 +221,7 @@
 #include <gp_Mat.hxx>
 #include <gp_XYZ.hxx>
 
-#include "doc/session.h"  // OpError
+#include "doc/op_error.h"
 
 namespace chudware::doc {
 
@@ -435,12 +445,46 @@ private:
     }
 };
 
-bool every_face_triangulated(const TopoDS_Shape& shape) {
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-        TopLoc_Location loc;
-        const auto& tri = BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc);
-        if (tri.IsNull() || tri->NbTriangles() == 0) return false;
+// True iff the face's triangles cover its whole boundary: every segment of the polygon
+// of each boundary edge (each side of a seam) is a side of exactly one triangle. BRepMesh
+// can report success yet triangulate only part of a sliver face between nearly tangent
+// edges, which leaves a crack along the edges it missed although the B-rep is closed.
+// Identity comes from the native polygon node indices, not from proximity.
+bool face_triangulation_covers_boundary(const TopoDS_Face& face) {
+    TopLoc_Location loc;
+    const auto& tri = BRep_Tool::Triangulation(face, loc);
+    if (tri.IsNull() || tri->NbTriangles() == 0) return false;
+    std::map<std::pair<int, int>, int> sides;
+    for (int i = 1; i <= tri->NbTriangles(); ++i) {
+        int n[3];
+        tri->Triangle(i).Get(n[0], n[1], n[2]);
+        for (int k = 0; k < 3; ++k) {
+            const int a = n[k], b = n[(k + 1) % 3];
+            ++sides[{std::min(a, b), std::max(a, b)}];
+        }
     }
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+        const TopAbs_Orientation orientation = edge.Orientation();
+        if (BRep_Tool::Degenerated(edge) ||
+            (orientation != TopAbs_FORWARD && orientation != TopAbs_REVERSED))
+            continue;
+        const auto& polygon = BRep_Tool::PolygonOnTriangulation(edge, tri, loc);
+        if (polygon.IsNull()) return false;
+        const auto& nodes = polygon->Nodes();
+        for (int i = nodes.Lower(); i < nodes.Upper(); ++i) {
+            const int a = nodes(i), b = nodes(i + 1);
+            if (a == b) continue;  // one node twice: a segment of no length
+            const auto side = sides.find({std::min(a, b), std::max(a, b)});
+            if (side == sides.end() || side->second != 1) return false;
+        }
+    }
+    return true;
+}
+
+bool every_face_fully_triangulated(const TopoDS_Shape& shape) {
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
+        if (!face_triangulation_covers_boundary(TopoDS::Face(ex.Current()))) return false;
     return true;
 }
 
@@ -454,9 +498,12 @@ bool every_face_triangulated(const TopoDS_Shape& shape) {
 // BRepMesh leaves a face with no triangles when its boundary polygon crosses itself at
 // the requested deflection: a valid sliver whose edges are nearly tangent (TBOT
 // trig_clamp_R rev AC, a 0.2 mm wide planar strip, failed at 0.05 and 0.005 mm and
-// meshed at 0.003 mm). The whole shape is re-meshed finer, never one face, so shared edges
-// keep one polygon and the mesh stays watertight. Three quarter-steps reach 1/64 of
-// the request; a face still empty after that reaches the writer's own diagnostic.
+// meshed at 0.003 mm). On such a sliver it can also report success with triangles over
+// only part of the face (a 0.01 mm lune between two offset circles of a palm part,
+// at 0.0125 mm), which cracks the mesh along the boundary it skipped. Either way the
+// whole shape is re-meshed finer, never one face, so shared edges keep one polygon and
+// the mesh stays watertight. Three quarter-steps reach 1/64 of the request; a face still
+// empty after that reaches the writer's own diagnostic, a partial one its closedness check.
 TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = TessOptions{}) {
     const TopoDS_Shape shape =
         BRepBuilderAPI_Copy(source, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_False).Shape();
@@ -470,7 +517,7 @@ TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = Te
         m.ChangeParameters().Angle = tess.ang_deflection;
         m.ChangeParameters().InParallel = Standard_True;
         m.Perform(new ExportMeshContext);
-        if (attempt == 3 || every_face_triangulated(shape)) return shape;
+        if (attempt == 3 || every_face_fully_triangulated(shape)) return shape;
         deflection /= 4.0;
     }
 }
@@ -2786,9 +2833,12 @@ MeshData shape_triangulations_to_mesh(const TopoDS_Shape& shape) {
 // OCCT 7.9.3 has no non-XCAF OBJ/PLY *writer* (only the CAF writers, which would drag
 // the assembly stack). A flat triangle soup is trivial + byte-deterministic to emit, so
 // we write OBJ/PLY ourselves; trimesh (the oracle) reads both robustly for the gate.
+// Binary mode and the classic locale keep the bytes the same on Windows and Linux.
 
 void write_obj(const MeshData& mesh, const std::string& path) {
-    std::ofstream os(std::filesystem::u8path(path), std::ios::out | std::ios::trunc);
+    std::ofstream os(std::filesystem::u8path(path),
+                     std::ios::out | std::ios::trunc | std::ios::binary);
+    os.imbue(std::locale::classic());
     if (!os) throw OpError("export_failed", "OBJ: cannot open output", {{"path", path}});
     os << "# chudware OBJ export\n";
     os.setf(std::ios::fixed);
@@ -2805,7 +2855,9 @@ void write_obj(const MeshData& mesh, const std::string& path) {
 }
 
 void write_ply(const MeshData& mesh, const std::string& path) {
-    std::ofstream os(std::filesystem::u8path(path), std::ios::out | std::ios::trunc);
+    std::ofstream os(std::filesystem::u8path(path),
+                     std::ios::out | std::ios::trunc | std::ios::binary);
+    os.imbue(std::locale::classic());
     if (!os) throw OpError("export_failed", "PLY: cannot open output", {{"path", path}});
     const std::size_t nv = mesh.vertex_count();
     const std::size_t nt = mesh.triangle_count();
@@ -4125,6 +4177,47 @@ TopoDS_Face sphere_face_for_step(const TopoDS_Face& original, double area) {
     return {};
 }
 
+// Use the same display-safe labels on export and import. Never shorten a name
+// into a different label that could select the wrong component on reimport.
+std::string safe_step_label(std::string name) {
+    if (name.size() > 120) return {};
+    const auto start = name.find_first_not_of(' ');
+    if (start == std::string::npos) return {};
+    name = name.substr(start, name.find_last_not_of(' ') - start + 1);
+    // Validate UTF-8 and reject control characters before walking code points.
+    if (name.find_first_of("<>`\\\"") != std::string::npos ||
+        !nlohmann::json::accept("\"" + name + "\"")) return {};
+    for (NCollection_Utf8Iter it(name.c_str()); *it; ++it) {
+        const auto c = *it;
+        if ((c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) ||
+            c == 0xfeff) return {};
+    }
+    const std::string key = lower(name);
+    if (key.rfind("open cascade step translator", 0) == 0) return {};
+    for (const std::string prefix : {"body", "solid", "compound", "shape", "assembly", "part"}) {
+        if (key.rfind(prefix, 0) == 0 &&
+            key.find_first_not_of(" 0123456789_-", prefix.size()) == std::string::npos)
+            return {};
+    }
+    return name;
+}
+
+// A solid transfer appends a product to the existing model. Only name an
+// unambiguous new product, leaving earlier transfers and their unique IDs alone.
+void label_step_solid(const Handle(StepData_StepModel)& model, int previous,
+                      const std::string& label) {
+    Handle(StepBasic_Product) product;
+    const int end = model->NbEntities();
+    for (int i = previous + 1; i <= end; ++i) {
+        const auto candidate = Handle(StepBasic_Product)::DownCast(model->Value(i));
+        if (candidate.IsNull()) continue;
+        if (!product.IsNull()) return;
+        product = candidate;
+    }
+    if (!product.IsNull()) product->SetName(new TCollection_HAsciiString(label.c_str()));
+}
+
 }  // namespace
 
 StepUnit step_unit(const TopoDS_Shape& unit) {
@@ -4165,7 +4258,8 @@ StepUnit StepUnits::get(const TopoDS_Shape& unit) {
 
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::string& path,
                           const std::string& fmt, const TessOptions& tess,
-                          const ExportProvenance& provenance) {
+                          const ExportProvenance& provenance,
+                          const std::vector<std::string>& step_names) {
     if (bodies.empty())
         throw OpError("export_failed", "export: no bodies to write", {{"format", fmt}});
     const std::string out = abs_path(path);
@@ -4198,13 +4292,15 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             // STEP assembly), and a re-read recovers them all. A body with NO solid (an open
             // sheet/shell surface body) is transferred as-is; mixed bodies retain
             // their uncovered surfaces and curves alongside the solids.
-            std::vector<TopoDS_Shape> units;
-            for (const TopoDS_Shape& b : bodies) {
-                if (b.IsNull()) continue;
-                for (TopoDS_Shape& unit : split_import_bodies(b))
-                    units.push_back(std::move(unit));
+            std::vector<std::pair<TopoDS_Shape, std::string>> units;
+            for (std::size_t i = 0; i < bodies.size(); ++i) {
+                if (bodies[i].IsNull()) continue;
+                const auto name = step_names.size() == bodies.size()
+                                      ? safe_step_label(step_names[i]) : std::string();
+                for (TopoDS_Shape& unit : split_import_bodies(bodies[i]))
+                    units.emplace_back(std::move(unit), name);
             }
-            if (units.empty()) units.push_back(shape);
+            if (units.empty()) units.emplace_back(shape, std::string());
             // compgraph only on the last transfer: OCCT rebuilds the whole model's entity
             // graph after each one when asked, which made an N-solid export O(N^2) (a
             // 3000-solid rover assembly spent 95% of its save in Interface_Graph).
@@ -4213,11 +4309,15 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             const bool write_pcurves = params.WriteSurfaceCurMode;
             StepUnits step_units;
             for (std::size_t i = 0; i < units.size(); ++i) {
-                const StepUnit unit = step_units.get(units[i]);
+                const auto& [input, name] = units[i];
+                const StepUnit unit = step_units.get(input);
+                const bool named = !name.empty() && input.ShapeType() == TopAbs_SOLID;
+                const int previous = named ? w.Model()->NbEntities() : 0;
                 params.WriteSurfaceCurMode = write_pcurves && unit.pcurves;
                 if (w.Transfer(unit.shape, STEPControl_AsIs, params, i + 1 == units.size()) !=
                     IFSelect_RetDone)
                     throw OpError("export_failed", "STEP writer: transfer failed", {{"format", fmt}});
+                if (named) label_step_solid(w.Model(), previous, name);
             }
             if (!provenance.source.empty() && !provenance.doc_hash.empty()) {
                 APIHeaderSection_MakeHeader header(w.Model());
@@ -4499,6 +4599,51 @@ std::vector<std::pair<std::string, TopoDS_Shape>> name_bodies(
     return out;
 }
 
+// STEP product text is untrusted metadata. Drop unsafe labels rather than truncating
+// them into a different name that keep_bodies could inadvertently select.
+std::string step_product_name(const Handle(StepBasic_ProductDefinition)& definition) {
+    if (definition.IsNull() || definition->Formation().IsNull()) return {};
+    const auto product = definition->Formation()->OfProduct();
+    if (product.IsNull() || product->Name().IsNull()) return {};
+    const auto& raw = product->Name();
+    if (raw->Length() > 120) return {};
+    return safe_step_label(std::string(raw->ToCString(), raw->Length()));
+}
+
+// Reuse the transfer bindings. An assembly occurrence is already located, whereas
+// its product definition can be local to the part. Match only exact solid identity
+// AND location. Never assign a compound's product name to its children by position.
+void apply_step_product_names(STEPControl_Reader& reader,
+                              std::vector<std::pair<std::string, TopoDS_Shape>>& bodies) {
+    try {
+        const auto process = reader.WS()->TransferReader()->TransientProcess();
+        if (process.IsNull()) return;
+        std::unordered_map<TopoDS_Shape, std::string, TopTools_ShapeMapHasher,
+                           TopTools_ShapeMapHasher> names;
+        for (int i = 1; i <= process->NbMapped(); ++i) {
+            const auto& entity = process->Mapped(i);
+            auto product = Handle(StepBasic_ProductDefinition)::DownCast(entity);
+            if (product.IsNull()) {
+                const auto usage = Handle(StepRepr_NextAssemblyUsageOccurrence)::DownCast(entity);
+                if (usage.IsNull()) continue;
+                product = usage->RelatedProductDefinition();
+            }
+            const TopoDS_Shape shape = TransferBRep::ShapeResult(process, entity);
+            if (shape.IsNull() || shape.ShapeType() != TopAbs_SOLID) continue;
+            const auto name = step_product_name(product);
+            if (name.empty()) continue;
+            const auto [it, inserted] = names.emplace(shape, name);
+            if (!inserted && it->second != name) it->second.clear();
+        }
+        for (auto& [name, shape] : bodies) {
+            const auto it = names.find(shape);
+            if (it != names.end() && !it->second.empty()) name = it->second;
+        }
+    } catch (const Standard_Failure&) {
+        // A malformed product relationship must not invalidate transferred geometry.
+    }
+}
+
 TopoDS_Shape place_solidworks_body(const TopoDS_Shape& shape,
                                    const std::array<double, 16>& m) {
     static const std::array<double, 16> identity = {
@@ -4604,7 +4749,9 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
             TopoDS_Shape shape = r.OneShape();
             if (shape.IsNull())
                 throw OpError("import_failed", "STEP reader: no shape transferred", {{"path", path}});
-            return name_bodies(split_import_bodies(shape));
+            auto bodies = name_bodies(split_import_bodies(shape));
+            apply_step_product_names(r, bodies);
+            return bodies;
         }
         if (fmt == "iges") {
             chudware::init_exchange_translators();

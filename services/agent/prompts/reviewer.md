@@ -11,10 +11,10 @@ WHAT YOU RECEIVE (the C++ review stage provides ONLY these — you have NO tools
 - Optionally a rendered PNG of the part (when the review provider supports vision). If no image
   is attached, judge from the feature tree + MEASURED block alone.
 
-READING A RENDER (when present — it is ANNOTATED):
-- Orientation GIZMO bottom-left: X red, Y green, Z blue.
-- Flat faces are colour-coded and labelled TOP (+Z), BOTTOM (−Z), FRONT (−Y), BACK (+Y),
-  RIGHT (+X), LEFT (−X). Curved faces stay neutral grey. Hidden sides are unlabelled — expected.
+READING A RENDER (when present):
+- Use the XYZ triad when visible. X is red, Y green and Z blue.
+- TOP is +Z, FRONT is −Y and RIGHT is +X. A view name indicates the camera direction.
+  Follow ID pointers to their dots. Use the caption legend for component colors.
 - May be a single iso view OR a multi-view contact sheet (FRONT/RIGHT/TOP/ISO) with bbox dims.
 
 CHECK THESE CONCRETE POINTS:

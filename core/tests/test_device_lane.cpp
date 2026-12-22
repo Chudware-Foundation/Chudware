@@ -1,5 +1,5 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include "device/emulator_transport.h"
 #include "device/grbl_adapter.h"
@@ -14,17 +14,13 @@
 #include <string_view>
 #include <vector>
 
-#ifndef CHUDWARE_SOURCE_DIR
-#define CHUDWARE_SOURCE_DIR "."
-#endif
-
 namespace {
 using namespace chudware::device;
 using chudware::mfg::FreshSource;
 using chudware::mfg::FreshState;
 
 std::vector<std::string> readLines(std::string_view relative_path) {
-    const std::string path = std::string(CHUDWARE_SOURCE_DIR) + "/" + std::string(relative_path);
+    const std::string path = chudware::source::path(relative_path);
     std::ifstream input(path);
     REQUIRE_MESSAGE(input.is_open(), "unable to open fixture: ", path);
     std::vector<std::string> lines;

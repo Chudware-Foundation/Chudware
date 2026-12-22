@@ -60,12 +60,11 @@
 #include "../../services/ipc/ipc_transport.h"
 #include "../../services/ipc/ipc_private.h"
 #include "../../services/worker/cpp_core.h"
-#include "api/chudware_version.h"  // CHUDWARE_VERSION_LINE (generated, <build>/generated)
 #include "autosave.h"
+#include "build_info.h"
 #include "hostd_log.h"
 #include "server.h"
 #include "tray_icon.h"
-#include "version_info.h"
 #include "util/managed_tools.h"
 #include "util/platform_paths.h"  // executablePath / processAlive (one spelling per OS)
 #include "security/integrity.h"
@@ -112,7 +111,7 @@ static void crashReport(const char* what, EXCEPTION_POINTERS* ep) {
     if (f == INVALID_HANDLE_VALUE) return;
     char line[512];
     std::snprintf(line, sizeof line, "hostd %s crashed: %s pid=%lu thread=%lu",
-                  CHUDWARE_HOSTD_BUILD_ID, what, GetCurrentProcessId(), GetCurrentThreadId());
+                  hostd::buildId, what, GetCurrentProcessId(), GetCurrentThreadId());
     crashWrite(f, line);
     if (ep && ep->ExceptionRecord) {
         const DWORD64 at = reinterpret_cast<DWORD64>(ep->ExceptionRecord->ExceptionAddress);
@@ -709,7 +708,7 @@ int main(int argc, char** argv) {
         // product version against hello.git_rev and declare every daemon stale.
         // The product version has its own surfaces: `--status` (below), the GUI's
         // `chudware --version`, and the About modal.
-        std::printf("chudware-hostd %s\n", CHUDWARE_HOSTD_BUILD_ID);
+        std::printf("chudware-hostd %s\n", hostd::buildId);
         return 0;
     }
     if (mode == "--status") {
@@ -719,7 +718,7 @@ int main(int argc, char** argv) {
         // the same place; redirected, the JSON stays clean. This is THIS binary's
         // version; the running daemon's own identity is `git_rev` in the payload,
         // and the two differing is exactly the stale-daemon case worth seeing.
-        std::fprintf(stderr, "chudware %s\n", CHUDWARE_VERSION_LINE);
+        std::fprintf(stderr, "chudware %s\n", hostd::versionLine);
         return controlCommand("daemon_status");
     }
     if (mode == "--stop") {
@@ -788,10 +787,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+#ifndef _WIN32
     hostd::log().open(state + "/logs");
-#ifdef _WIN32
-    captureDetachedStderr(state + "/logs");
-    installCrashReport(state + "/logs");
 #endif
 
     // 1. Single instance. Losing the race is SUCCESS for a spawn-on-demand
@@ -830,7 +827,13 @@ int main(int argc, char** argv) {
         }
     }
 
-#ifndef _WIN32
+#ifdef _WIN32
+    // The private logs allow only one writer. A concurrent starter can lose the
+    // singleton race while holding the log, leaving the running daemon silent.
+    hostd::log().open(state + "/logs");
+    captureDetachedStderr(state + "/logs");
+    installCrashReport(state + "/logs");
+#else
     // 1b. Housekeeping: sweep dead sibling endpoints. SIGKILLed daemons (mostly
     // scratch pytest instances) leave hostd-*.sock/.lock pairs behind forever —
     // the flock died with the process, so a non-blocking acquire tells us the
@@ -880,7 +883,7 @@ int main(int argc, char** argv) {
             std::chrono::system_clock::now().time_since_epoch()).count()) + "-" +
         std::to_string(selfPid()) + "-" + std::to_string(random()) + "-" +
         std::to_string(random());
-    hostd::Server server(std::move(listener), CHUDWARE_HOSTD_BUILD_ID, daemonStartId);
+    hostd::Server server(std::move(listener), hostd::buildId, daemonStartId);
     if (cell) {
         std::string policy = "/opt/chudware/contracts/cell_methods.json";
 #ifdef CHUDWARE_DEVELOPER_BUILD
@@ -906,7 +909,7 @@ int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN);  // dead client mid-write must not kill the daemon
 #endif
 
-    hostd::log().line("hostd %s starting: key=%s sock=%s pid=%ld", CHUDWARE_HOSTD_BUILD_ID,
+    hostd::log().line("hostd %s starting: key=%s sock=%s pid=%ld", hostd::buildId,
                       key.c_str(), sock.c_str(), selfPid());
 
     // Optional system tray (Windows notification area, Linux + libappindicator). No-op

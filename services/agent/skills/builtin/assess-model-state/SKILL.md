@@ -26,7 +26,7 @@ If not already available, call `enable_tools(tools=["list_parts", "describe_part
    - `check_feature_overlap(doc_id)` on parts
    - `check_interference(doc_id)` on multi-body/assembly
    - `interface_check(doc_id)` for alignment (patterns, coaxiality, flush faces)
-5. Full gate: `verify_battery(doc_id=doc_id)` — narrate PASS/WARN/FAIL per check.
+5. Run `verify_battery(doc_id=doc_id)`. Report verdicts only for checks in scores. Distinguish informational readings and skipped checks. Verify fit, loads and manufacturing separately when required.
 6. Summarize: what is healthy, what blocks shipping, what to fix next (ordered).
 
 ## Rules

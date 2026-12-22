@@ -1255,3 +1255,28 @@ def test_query_geometry_on_an_assembly_names_each_faces_component(finger):
     # Every link's two +-X end faces are reported under its own id.
     assert set(by_component) == set(ids.values())
     assert all(len(rows) == 2 for rows in by_component.values()), by_component
+
+
+def test_editing_a_joint_in_world_coordinates_preserves_its_local_pin(finger):
+    doc, mid = finger["doc_id"], finger["mates"]["j2"]
+
+    def stored():
+        mates = cb.call("doc_tree", {"doc_id": doc})["tree"]["mates"]
+        return next(m["value"] for m in mates if m["id"] == mid)
+
+    # p1 is translated 20 mm. The original world point x=30 is x=10 locally.
+    before = stored()
+    assert before["axis_point"] == pytest.approx([10, 0, 0])
+    for frame, x in [(None, 30), ("local", 10)]:
+        op = {"op": "asm_edit_mate", "id": mid,
+              "value": {"axis": [0, 1, 0], "axis_point": [x, 0, 0], "value": 0}}
+        if frame:
+            op["axis_frame"] = frame
+        reply = _call("add_features", {"doc_id": doc, "ops": [op]})
+        assert reply["ok"], reply
+        assert stored()["axis_point"] == pytest.approx(before["axis_point"])
+        assert stored()["axis"] == pytest.approx(before["axis"])
+    motion = _call("simulate_motion", {"doc_id": doc, "mate_id": mid,
+                                       "start": 0, "stop": -105, "steps": 25,
+                                       "check_interference": False})
+    assert motion["ok"] and motion["pose_check"]["ok"], motion

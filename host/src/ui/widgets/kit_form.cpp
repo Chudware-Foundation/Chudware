@@ -1479,14 +1479,38 @@ bool fieldSlider(const char* id, const char* label, double* v, double lo, double
 
     // ---- track ----
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("##track", ImVec2(trackW, h));
+    ImGui::InvisibleButton("##track", ImVec2(trackW, h), ImGuiButtonFlags_EnableNav);
     const bool  hovered = ImGui::IsItemHovered();
     const bool  active  = ImGui::IsItemActive();
     const float r       = h * kThumbFrac;
     const float x0      = p0.x + r;
     const float x1      = ImMax(p0.x + trackW - r, x0);
     if (ImGui::IsItemActivated()) fs.dragDirty = false;
-    if (active && x1 > x0 && dhi > dlo) {
+    bool committed = false;
+    // Keep the track a slider even on Tab. The separate readout is the text editor.
+    // Reserve horizontal navigation for one displayed step. Up/Down and Tab leave it.
+    if (ImGui::IsItemFocused() && !o.disabled && dhi > dlo) {
+        const ImGuiID owner = ImGui::GetItemID();
+        auto pressed = [owner](ImGuiKey key) {
+            ImGui::SetKeyOwner(key, owner, ImGuiInputFlags_LockThisFrame);
+            return ImGui::IsKeyPressed(key, ImGuiInputFlags_Repeat, owner);
+        };
+        const bool left = pressed(ImGuiKey_LeftArrow), right = pressed(ImGuiKey_RightArrow);
+        const bool home = pressed(ImGuiKey_Home), end = pressed(ImGuiKey_End);
+        if (left || right || home || end) {
+            const double stepped = (std::round(d * q) + int(right) - int(left)) / q;
+            const double target = home ? dlo : end ? dhi : ImClamp(stepped, dlo, dhi);
+            const double sv = toStor(target, o);
+            if (std::isfinite(sv) && target != d) {
+                *v = ImClamp(sv, sLo, sHi);
+                d = target;
+                committed = true;
+                fs.error.clear();
+            }
+        }
+    }
+    if (active && ImGui::GetCurrentContext()->ActiveIdSource == ImGuiInputSource_Mouse &&
+        x1 > x0 && dhi > dlo) {
         const float t  = ImSaturate((ImGui::GetIO().MousePos.x - x0) / (x1 - x0));
         double      nd = dlo + (dhi - dlo) * (double)t;
         nd             = ImClamp(std::round(nd * q) / q, dlo, dhi);
@@ -1500,9 +1524,8 @@ bool fieldSlider(const char* id, const char* label, double* v, double lo, double
             }
         }
     }
-    bool committed = false;
     if (ImGui::IsItemDeactivated()) {
-        committed    = fs.dragDirty;
+        committed    = committed || fs.dragDirty;
         fs.dragDirty = false;
     }
     if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -1641,19 +1664,20 @@ bool fieldPath(const char* id, const char* label, char* buf, std::size_t n, bool
 // checkbox
 // ==================================================================================================
 bool checkbox(const char* id, const char* label, bool* v, const char* tip, bool enabled,
-              const char* disabledReason) {
+              const char* disabledReason, float maxWidth) {
     ImGui::PushID(id && id[0] ? id : "kit_checkbox");
 
     const char*  lab = label ? label : "";
-    const float  h   = ImGui::GetFrameHeight();
-    const float  box = ImGui::GetTextLineHeight();
-    const float  gap = ui::metrics::U(2.0f);
-    const ImVec2 ts  = ImGui::CalcTextSize(lab);
-    const float  w   = box + (lab[0] ? gap + ts.x : 0.0f);
+    const float box = ImGui::GetTextLineHeight();
+    const float gap = ui::metrics::U(2.0f);
+    const float wrap = maxWidth > 0.0f ? ImMax(1.0f, maxWidth - box - gap) : 0.0f;
+    const ImVec2 ts = ImGui::CalcTextSize(lab, nullptr, false, wrap);
+    const float h = ImMax(ImGui::GetFrameHeight(), ts.y);
+    const float w = box + (lab[0] ? gap + ts.x : 0.0f);
     const ImVec2 p0  = ImGui::GetCursorScreenPos();
 
     if (!enabled) ImGui::BeginDisabled();
-    bool clicked = ImGui::InvisibleButton("##kit_check", ImVec2(w, h));
+    bool clicked = ImGui::InvisibleButton("##kit_check", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     if (!enabled) {
         ImGui::EndDisabled();
         clicked = false;
@@ -1693,8 +1717,9 @@ bool checkbox(const char* id, const char* label, bool* v, const char* tip, bool 
                                ImGui::ColorConvertFloat4ToU32(ck), box - in * 2.0f);
     }
     if (lab[0]) {
-        dl->AddText(ImVec2(bMax.x + gap, p0.y + (h - ts.y) * 0.5f),
-                    enabled ? inkU32() : roleU32(palette.textDisabled, ImGui::GetStyle().Alpha), lab);
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(bMax.x + gap, p0.y + (h - ts.y) * 0.5f),
+                    enabled ? inkU32() : roleU32(palette.textDisabled, ImGui::GetStyle().Alpha),
+                    lab, nullptr, wrap);
     }
     if (hovered) tooltip(enabled ? tip : (disabledReason && disabledReason[0] ? disabledReason : tip));
 

@@ -4,7 +4,7 @@ description: Build or edit a single solid part with human-editable features, tar
 inject: auto
 triggers:
   keywords: [part, solid, extrude, revolve, fillet, boss, pocket, shell, edit part, modify part, existing part, model a, model an, model me a, design a, design an, design me a, make a, make an, make me a, build a, build an, build me a, create a, create an, create me a, 3d print a, machine a]
-  tools: [new_part, list_parts, import_part, get_part, add_features, save_part, render_part, describe_part]
+  tools: [new_part, add_features, check_model_history]
   phases: [feature, part_verify]
 ---
 
@@ -19,7 +19,7 @@ How to model one solid part in Chudware. Prefer standard editable features over 
 3. **Inspect before editing** — `get_part(doc_id=..., summary=True)` orients; features are in `result["tree"]["features"]`, not at the top level. Use `get_part(doc_id=..., feature_ids=[...])` for complete selected features instead of dumping the whole tree. Recover any spilled full result before using truncated parameters.
 4. **Edit in place** — repair the existing sketch or feature rather than appending compensating patches. Use `add_features` with `{"op":"edit_feature","id":"fN","params":{...}}` and/or `refs` containing only intended changes, rather than recreating features. Preserve untouched dimensions and relations; when replacing a list, include the existing entries to keep. Requery topology after geometry changes before selecting faces or edges.
 5. **Interface first** — read mating dimensions from the existing mating part via `measure_part` / `query_geometry`; never parallel-guess both sides. Add human-editable features when needed.
-6. **Verify changes** — inspect the completed reply and describe or measure affected geometry as needed; use `check_feature_overlap` when boolean-heavy work warrants it.
+6. **Verify changes** — inspect the completed reply and describe or measure affected geometry as needed; use `check_feature_overlap` when boolean-heavy work warrants it. Inspect the finished shape with `render_part()`. Use an annotated face-on view to count features, `render_part(view="top", depth="color")` for recesses or `section=` for interiors. To compare pocket floors behind a cut, combine `section=` with `depth="color"` and look into the cut. Confirm distances on the geometry. On multibody parts, `render_part(component_colors=True)` labels visible bodies by their current body IDs.
 7. **Standard parts** — fasteners, bearings, inserts: `part_search(query)` then `part_place(part_id)`. Never approximate a catalog part.
 8. **Done gate** — inspect `check_model_history(doc_id)` and address its findings or explain why they remain, including its limitations. `verify_battery` must show no FAILs before reporting done. Agent edits persist automatically unless human edits are pending; never ask the user to save AI work. Present a finished artifact only when ready, or leave a user-opened document live. See `cad_guide('verify')`.
 
@@ -55,7 +55,7 @@ How to model one solid part in Chudware. Prefer standard editable features over 
   intentional, state the rollback and every hidden feature ID in the summary.
 - **Rejected rebuild** → read the reply's `error`, `failed_features` and
   `structural_findings` (no model is called); call `regen_diagnose` only for a
-  proposed repair; undo when the failure says the approach is wrong.
+  proposed repair. A rejected atomic batch needs no reversal.
 
 ## Deeper docs
 
@@ -66,4 +66,6 @@ How to model one solid part in Chudware. Prefer standard editable features over 
 
 ## Eval calls
 
-For the checked helper and recovery instructions, call `cad_guide("eval-helper")`.
+Use `async def cad(tool_name, /, **args)` when forwarding calls. The slash keeps
+`name=` available for `new_part` and other named features. Get the checked helper
+and recovery instructions from `cad_guide("eval-helper")` before batching edits.

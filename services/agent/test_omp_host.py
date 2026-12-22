@@ -2536,6 +2536,34 @@ def test_runtime_oauth_model_id_survives_role_settings_and_turn(mode, monkeypatc
     host.shutdown()
 
 
+def test_future_model_and_state_fields_survive_selection_and_settlement(monkeypatch):
+    rpc = pytest.importorskip("omp_rpc")
+    client = OmpSessionHost()._rpc_factory()()
+    model = {"provider": "example", "id": "new", "cost": None,
+             "thinking": {"mode": "future", "efforts": ["high", "future"]},
+             "newFeature": {"options": [1, 2]}}
+    state = {"sessionId": "s", "model": model, "isSettled": True,
+             "thinkingLevel": "future", "thinkingLevels": ["auto", "future"],
+             "newState": {"enabled": True}}
+    calls = []
+
+    def reply(self, command, **params):
+        calls.append((command, params))
+        return model if command == "set_model" else state
+
+    monkeypatch.setattr(rpc.RpcClient, "request_raw", reply)
+    assert client.set_model("example", "new", thinking_level="future") == model
+    assert omp_host_module._safe_client_state(client) == state
+    client.wait_for_settled(timeout=1)
+    assert calls == [("set_model", {"provider": "example", "modelId": "new",
+                                    "thinkingLevel": "future"}),
+                     ("get_state", {}), ("get_state", {})]
+    state["isSettled"] = "false"
+    assert not client.get_state().is_settled
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        client.set_model("example", "other")
+
+
 def test_set_model_refusal_names_the_signed_out_provider_or_the_catalog():
     class RejectingClient(FakeClient):
         def set_model(self, provider, model_id):
@@ -2563,6 +2591,11 @@ def test_set_model_refusal_names_the_signed_out_provider_or_the_catalog():
     assert stale["ok"] is False
     assert "claude-sonnet-5 is not in the agent service's anthropic catalog" in stale["reason"]
     assert "claude" in stale["reason"]
+
+    listed, _ = run(host, "listed", provider="anthropic", model="claude")
+    assert not listed["ok"]
+    assert "lists anthropic/claude" in listed["reason"]
+    assert "Pick a listed" not in listed["reason"]
 
 
 
@@ -5437,11 +5470,15 @@ def test_demo_quota_refusal_as_a_plain_assistant_error_reads_as_the_lanes_messag
         host.shutdown()
 
 
-@pytest.mark.parametrize("message", [
-    "429 rate limit exceeded", "503 upstream busy",
-    '429 {"error":{"code":"upstream_rate_limited","message":"slow down"}}',
+@pytest.mark.parametrize(("message", "detail"), [
+    ("429 rate limit exceeded", "429 rate limit exceeded"),
+    ("503 upstream busy", "503 upstream busy"),
+    ('429 {"error":{"code":"upstream_rate_limited","message":"slow down"}}', "429 slow down"),
+    ('Retry requires 1800000ms wait, exceeds retry.maxDelayMs (300000ms). Original error: '
+     '400 {"error":{"message":"Limit reached. Resets at 00:00 UTC."}}\nraw-http-request=/tmp/req.json',
+     "400 Limit reached. Resets at 00:00 UTC."),
 ])
-def test_other_provider_failures_keep_omp_retry_and_their_own_error(message):
+def test_other_provider_failures_keep_omp_retry_and_their_own_error(message, detail):
     host, factory = _quota_host([
         {"type": "auto_retry_start", "attempt": 1, "maxAttempts": 10, "delayMs": 500,
          "errorMessage": message},
@@ -5452,7 +5489,7 @@ def test_other_provider_failures_keep_omp_retry_and_their_own_error(message):
         result = _turn(host, "transient")
         assert not factory.aborted.wait(0.3)
         assert result["stop_reason"] == "provider_error"
-        assert result["reason"] == f"provider retry exhausted: {message}"
+        assert result["reason"] == f"provider retry exhausted: {detail}"
         assert "error_type" not in result
     finally:
         host.shutdown()

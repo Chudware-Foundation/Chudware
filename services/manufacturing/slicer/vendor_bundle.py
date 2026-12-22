@@ -71,6 +71,10 @@ class _Condition:
         if re.fullmatch(r'-?\d+(?:\.\d*)?', token):
             return float(token)
         if token not in self.context:
+            # PrusaSlicer derives this compatibility variable from its per-extruder
+            # nozzle list. It need not be present in the printer's INI section.
+            if token == 'num_extruders' and self.context.get('nozzle_diameter'):
+                return len(re.split('[,;]', self.context['nozzle_diameter']))
             raise ValueError("unknown condition key " + token)
         raw = self.context[token]
         if self.peek() == '[':
@@ -90,6 +94,9 @@ class _Condition:
             self.take(')')
             return result
         left = self.value()
+        # Boolean options such as single_extruder_multi_material can stand alone.
+        if self.peek() in (None, ')', 'and', 'or') and left in (0, 1):
+            return bool(left)
         op = self.take()
         right = self.value()
         if op in ('=~', '!~'):
@@ -187,7 +194,12 @@ class ProfileCatalog:
         self._cache[key] = result
         return result.copy()
 
-    def _key(self, kind, name):
+    def _key(self, kind, name, vendor=None):
+        if vendor is not None:
+            key = (vendor, kind, name)
+            if key not in self._sections:
+                raise ValueError(f'Unknown {kind} preset for {vendor}: {name}')
+            return key
         keys = [k for k in self._sections if k[1:] == (kind, name)]
         if len(keys) != 1:
             raise ValueError(f'Unknown or ambiguous {kind} preset: {name}')
@@ -231,7 +243,8 @@ class ProfileCatalog:
                 return False
         contexts = [('compatible_printers_condition', printer)]
         if print_ is not None:
-            contexts.append(('compatible_prints_condition', {**printer, **self._resolve(self._key('print', print_))}))
+            print_cfg = self._resolve(self._key('print', print_, printer_key[0]))
+            contexts.append(('compatible_prints_condition', {**printer, **print_cfg}))
             prints = _list(cfg.get('compatible_prints', ''))
             if prints and print_ not in prints:
                 return False
@@ -267,7 +280,8 @@ class ProfileCatalog:
         names = self.compatible_prints(printer)
         if not names:
             raise ValueError('No compatible print presets for ' + printer)
-        cfg = self._resolve(self._key('printer', printer))
+        pk = self._key('printer', printer)
+        cfg = self._resolve(pk)
         preferred = _list(cfg.get('default_print_profile', ''))
         if layer_height_mm is None:
             for name in preferred:
@@ -275,15 +289,20 @@ class ProfileCatalog:
                     return name
             layer_height_mm = 0.2
         def score(name):
-            height = float(self._resolve(self._key('print', name)).get('layer_height', '0.2'))
+            height = float(self._resolve(self._key('print', name, pk[0])).get('layer_height', '0.2'))
             quality = bool(re.search('NORMAL|OPTIMAL|QUALITY', name, re.I))
-            return (round(abs(height - layer_height_mm), 8), not quality, name)
+            soluble = bool(re.search(r'\bSOLUBLE\b', name, re.I))
+            return (round(abs(height - layer_height_mm), 8), soluble, not quality, name)
         return min(names, key=score)
 
     def default_filament(self, printer: str, material: str = 'PLA') -> str:
-        cfg = self._resolve(self._key('printer', printer))
-        names = [n for n in self.compatible_filaments(printer) if
-                 str(_scalar(self._resolve(self._key('filament', n)).get('filament_type', ''))).upper() == material.upper()]
+        pk = self._key('printer', printer)
+        cfg = self._resolve(pk)
+        names = []
+        for name in self.compatible_filaments(printer):
+            filament = self._resolve(self._key('filament', name, pk[0]))
+            if str(_scalar(filament.get('filament_type', ''))).upper() == material.upper():
+                names.append(name)
         for name in _list(cfg.get('default_filament_profile', '')):
             if name in names:
                 return name
@@ -306,8 +325,8 @@ class ProfileCatalog:
                              f'{print_!r}; choose one of: {", ".join(filaments)} '
                              '(or omit it for the default)')
         config = self._resolve(pk)
-        config.update(self._resolve(self._key('print', print_)))
-        config.update(self._resolve(self._key('filament', filament)))
+        config.update(self._resolve(self._key('print', print_, pk[0])))
+        config.update(self._resolve(self._key('filament', filament, pk[0])))
         return ResolvedProfile(pk[0], printer, print_, filament, config)
 
 

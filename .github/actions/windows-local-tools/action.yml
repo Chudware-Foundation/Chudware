@@ -1,0 +1,111 @@
+name: Prepare the self-hosted Windows toolchain
+description: Use an existing CPython 3.14 or unpack the verified release runtime, and persist compiled objects.
+runs:
+  using: composite
+  steps:
+    - name: Use the runner's temporary directory
+      shell: pwsh
+      run: |
+        # Network Service defaults to an 8.3 path under Windows. Both the gate
+        # and the release need a writable, consistently spelled test root.
+        "TMP=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP" |
+          Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+    - name: Locate Git Bash for the dependency cache
+      shell: pwsh
+      run: |
+        # A service installation may put only Git\cmd on PATH. Use the
+        # matching shell for seed-onnxruntime, including its Unix tools.
+        $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+        $bin = Join-Path (Split-Path (Split-Path $git)) 'bin'
+        $bash = Join-Path $bin 'bash.exe'
+        if (Test-Path -LiteralPath $bash -PathType Leaf) {
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        } else {
+          $bash = (Get-Command bash.exe -CommandType Application | Select-Object -First 1).Source
+        }
+        & $bash --noprofile --norc -ec 'command -v curl sha256sum cp'
+        if ($LASTEXITCODE) { throw 'The Windows runner needs Git Bash with its Unix utilities' }
+
+    - name: Use the pinned Ninja executable
+      shell: pwsh
+      run: |
+        # A machine-wide WinGet link can resolve under the runner account
+        # even though that account cannot execute it. Use the app's pin.
+        $PSNativeCommandUseErrorActionPreference = $true
+        $lock = Get-Content -Raw services\installer\tools.lock.json | ConvertFrom-Json
+        $tool = @($lock.tools | Where-Object { $_.name -eq 'ninja' -and $_.platform -eq 'windows-x86_64' })
+        if ($tool.Count -ne 1) { throw 'Missing or ambiguous Windows Ninja pin' }
+        $ninja = $tool[0]
+        $zip = Join-Path $env:RUNNER_TEMP 'ninja-win.zip'
+        $bin = Join-Path $env:RUNNER_TEMP "ninja-$($ninja.version)"
+        curl.exe -fsSL --retry 3 -o $zip $ninja.url
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $ninja.sha256) {
+          throw "Ninja $($ninja.version) does not match tools.lock.json"
+        }
+        Expand-Archive -LiteralPath $zip -DestinationPath $bin -Force
+        $version = & (Join-Path $bin 'ninja.exe') --version
+        if ($version -ne $ninja.check_ok) { throw "Unexpected Ninja version $version" }
+        Write-Host "Using Ninja $version"
+        $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Locate the Python build interpreter
+      shell: pwsh
+      run: |
+        # The runner service cannot install software. The same pinned
+        # standalone distribution used by the sidecars includes venv.
+        $python = (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        $probe = 'import platform,struct,sys,sysconfig; sys.exit(not (sys.version_info[:2] == (3,14) and platform.python_implementation() == "CPython" and struct.calcsize("P") == 8 and not sysconfig.get_config_var("Py_GIL_DISABLED")))'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $usable = $false
+        if ($python -and $python -notlike '*\WindowsApps\*') {
+          & $python -I -c $probe
+          $usable = $LASTEXITCODE -eq 0
+        }
+        $PSNativeCommandUseErrorActionPreference = $true
+        if (-not $usable) {
+          $lock = Get-Content -Raw packaging\python-runtime.lock.json | ConvertFrom-Json
+          $archive = $lock.archives.'windows-x86_64'
+          $destination = Join-Path $env:RUNNER_TEMP ('py-' + [IO.Path]::GetRandomFileName())
+          New-Item -ItemType Directory -Path $destination | Out-Null
+          $tar = Join-Path $destination 'python.tar.gz'
+          curl.exe -fsSL --retry 3 -o $tar $archive.url
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $tar).Hash -ne $archive.sha256) {
+            throw "The build interpreter does not match python-runtime.lock.json"
+          }
+          tar.exe -xf $tar -C $destination
+          $python = Join-Path $destination 'python\python.exe'
+          & $python -I -c $probe
+          if ($LASTEXITCODE) { throw 'The archive does not contain a compatible CPython interpreter' }
+        }
+        & $python -I -c 'import ensurepip, sys, venv; print(sys.version)'
+        Split-Path -Parent $python | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Install ccache
+      env:
+        CCACHE_VERSION: 4.14.4
+        CCACHE_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $root = Join-Path $env:LOCALAPPDATA 'Chudware-CI'
+        $tool = Join-Path $root "ccache-$env:CCACHE_VERSION"
+        if (-not (Test-Path -LiteralPath (Join-Path $tool 'ccache.exe') -PathType Leaf)) {
+          $zip = Join-Path $env:RUNNER_TEMP "ccache-$env:CCACHE_VERSION.zip"
+          curl.exe -fsSL --retry 3 -o $zip "https://github.com/ccache/ccache/releases/download/v$env:CCACHE_VERSION/ccache-$env:CCACHE_VERSION-windows-x86_64.zip"
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $env:CCACHE_SHA256) { throw "ccache $env:CCACHE_VERSION does not match its pinned SHA-256" }
+          $unpacked = Join-Path $env:RUNNER_TEMP "ccache-$env:CCACHE_VERSION"
+          if (Test-Path -LiteralPath $unpacked) { Remove-Item -LiteralPath $unpacked -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+          $exe = Get-ChildItem -LiteralPath $unpacked -Recurse -Filter ccache.exe | Select-Object -First 1
+          if (-not $exe) { throw "the ccache $env:CCACHE_VERSION archive holds no ccache.exe" }
+          New-Item -ItemType Directory -Force -Path $tool | Out-Null
+          Copy-Item -LiteralPath $exe.FullName -Destination $tool
+        }
+        $tool | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        $cache = Join-Path $root 'ccache'
+        $size = '12G'
+        "CCACHE_DIR=$cache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "CCACHE_BASEDIR=$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "CCACHE_COMPILERCHECK=content" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "CCACHE_MAXSIZE=$size" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

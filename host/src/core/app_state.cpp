@@ -715,6 +715,9 @@ void loadSettings(Settings& s) {
             // older build) falls back to the default 8-cell.
             const int ba = app.is_object() ? app.value("brand_anim", 0) : 0;
             s.brandAnim = (ba >= 0 && ba <= 3) ? ba : 0;
+            const int motion = app.contains("brand_motion") && app["brand_motion"].is_number_integer()
+                                   ? app["brand_motion"].get<int>() : 0;
+            s.brandMotion = motion == 1 || motion == 2 ? motion : 0;
             // User accent pair ("appearance.accent.primary"/".secondary", 3-element arrays).
             // Absent or malformed (wrong length / non-numeric) leaves the Settings default in
             // place, so a hand-edited config can never paint the whole UI black.
@@ -1466,6 +1469,7 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
         nlohmann::json appJ = nlohmann::json::object();
         if (!glassJ.empty()) appJ["glass"] = glassJ;
         if (s.brandAnim != 0) appJ["brand_anim"] = s.brandAnim;
+        if (s.brandMotion != 0) appJ["brand_motion"] = s.brandMotion;
         // Accent pair: same omit-when-default rule as the glass sentinels. Exact compare against
         // the shipped defaults, not an epsilon — the picker writes whatever ColorEdit3 produced,
         // and "Reset to defaults" copies the constants back byte-for-byte.
@@ -2289,6 +2293,7 @@ static std::vector<Renderer::PartMesh> rendererPartsFromDoc(
             if (!chosen) chosen = &sc;
         }
         if (chosen) {
+            pm.scalarName = chosen->name;
             pm.scalar = std::move(chosen->values);
             pm.scalarMin = chosen->vmin;
             pm.scalarMax = chosen->vmax;

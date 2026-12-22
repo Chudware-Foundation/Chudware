@@ -103,10 +103,10 @@ def test_describe_part_placement_narrative():
     outline = r["outline"]
     assert "Features (placement narrative, one line each):" in outline, outline
     # The box's placement line: "f1 Plate [box] (N face(s)): on <side> face of f2,
-    # centered X mm from -A edge / Y mm from -B edge".
+    # mean face centroid X mm from -A edge / Y mm from -B edge".
     assert "Plate [box]" in outline and "Bore [hole]" in outline, outline
     assert "face(s)): on " in outline, outline
-    assert "centered" in outline and "mm from -" in outline, outline
+    assert "mean face centroid" in outline and "mm from -" in outline, outline
     # The hole cut touches the box it cut into (adjacency-bridged "of f1").
     assert "of f1" in outline, outline
     # The default digest leaves the lists to the outline and says so.
@@ -121,6 +121,35 @@ def test_describe_part_placement_narrative():
     for fg in fgs:
         assert fg.get("placement"), fg
         assert fg["placement"].get("offsets"), fg
+
+
+def test_describe_part_keeps_bolt_pattern_local_to_its_faces():
+    """A bolt circle on a rectangular plate with a locating hole says nothing about the plate's symmetry."""
+    doc = cb.call("doc_new", {"name": "gsl_pattern_plate"})["doc_id"]
+    top = {"face": {"of": "face", "side": "top"}}
+    try:
+        built, _ = _call("add_features", {"doc_id": doc, "ops": [
+            cb.feat("box", "Plate", {"length": 80, "width": 50, "height": 8}),
+            cb.feat("bolt_circle", "Bolts", {"diameter": 6, "count": 4, "pcd": 30}, top),
+            cb.feat("hole", "Locator", {"style": "simple", "end": "through_all",
+                                        "diameter": 4, "positions": [[30, 10]]}, top),
+        ]})
+        assert built["ok"], built
+        for detail in (False, True):
+            result, _ = _call("describe_part", {"doc_id": doc, "detail": detail})
+            assert result["ok"], result
+            digest = result["digest"]
+            assert digest["symmetry"] is None
+            assert "Symmetry:" not in result["outline"]
+            assert "4x rotational about +Z" in result["outline"]
+            if detail:
+                ring = next(g for g in digest["instances"] if g["concavity"] == "bore")
+                assert ring["pattern"] == {"order": 4, "type": "rotational", "axis": "z"}
+                assert len(ring["sids"]) == 4 and len(digest["bores"]) == 5
+            else:
+                assert "instances" in digest["detail_omitted"]
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
 
 
 def test_describe_part_lists_bores_and_caps():
@@ -510,6 +539,37 @@ def _new_description_boxes(name: str, offset: float) -> str:
     ]})
     assert result["ok"], result
     return doc
+
+
+def test_describe_part_counts_imported_bodies_without_guessing_one_location(tmp_path):
+    doc = _new_description_boxes("gsl_import_pair", 20.5)
+    opened = [doc]
+    try:
+        path = str(tmp_path / "pair.step")
+        cb.call("export_file", {"doc_id": doc, "path": path, "format": "step"})
+        pair = cb.call("import_file", {"path": path})["doc_id"]
+        opened.append(pair)
+        brief, _ = _call("describe_part", {"doc_id": pair})
+        full, _ = _call("describe_part", {"doc_id": pair, "detail": True})
+        assert brief["outline"] == full["outline"]
+        assert "bbox 30.5x10x10 mm" in brief["outline"]
+        group, = full["digest"]["feature_groups"]
+        assert group["faces"] == full["digest"]["faces"] == 12
+        assert "placement" not in group and "consumed" not in group
+        assert "[import]: 12 face(s)" in brief["outline"]
+        assert [b["ref"] for b in group["bodies"]] == ["f1", "f1#1"]
+
+        single = cb.call("import_file", {"path": path, "keep_bodies": [2]})["doc_id"]
+        opened.append(single)
+        filtered, _ = _call("describe_part", {"doc_id": single, "detail": True})
+        group, = filtered["digest"]["feature_groups"]
+        assert group["faces"] == 6 and group["placement"]["n_faces"] == 6
+        assert group["bodies"][0]["source_ordinal"] == 2
+        assert group["bodies"][0]["ref"] == "f1"
+        assert "1 body," in filtered["outline"]
+    finally:
+        for did in reversed(opened):
+            cb.call("doc_close", {"doc_id": did})
 
 
 def test_describe_assembly_native_threshold_bound_not_measured_gap():

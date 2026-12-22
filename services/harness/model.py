@@ -411,6 +411,8 @@ CONNECTOR_FAMILIES: "dict[str, dict]" = {
                "source": "JST GH series catalog: 1.25 mm pitch, single row"},
     "jst_sh": {"label": "JST SH", "pitch_mm": 1.0, "rows": 1, "common_pin_counts": None,
                "source": "JST SH series catalog: 1.00 mm pitch, single row"},
+    "jst_zh": {"label": "JST ZH", "pitch_mm": 1.5, "rows": 1, "common_pin_counts": None,
+               "source": "JST ZH series catalog (eZH.pdf): 1.50 mm pitch, single row"},
     "molex_microfit_3": {"label": "Molex Micro-Fit 3.0", "pitch_mm": 3.0, "rows": None,
                          "common_pin_counts": None,
                          "source": "Molex Micro-Fit 3.0 connector family: 3.00 mm pitch "
@@ -463,6 +465,7 @@ CONNECTOR_FAMILIES: "dict[str, dict]" = {
 _FAMILY_ALIASES = {
     "ph": "jst_ph", "jstph": "jst_ph", "xh": "jst_xh", "jstxh": "jst_xh",
     "gh": "jst_gh", "jstgh": "jst_gh", "sh": "jst_sh", "jstsh": "jst_sh",
+    "zh": "jst_zh", "jstzh": "jst_zh",
     "microfit": "molex_microfit_3", "micro_fit": "molex_microfit_3",
     "molex_micro_fit": "molex_microfit_3", "molex_micro_fit_3": "molex_microfit_3",
     "molex_micro_fit_3_0": "molex_microfit_3", "microfit_3": "molex_microfit_3",
@@ -568,6 +571,59 @@ def make_frame(origin: Any, normal: Any, up: Any = None) -> dict:
         u = vunit(u)
     return {"origin": [_r(c) for c in o], "normal": [_r(c, 6) for c in n],
             "up": [_r(c, 6) for c in u]}
+
+
+def footprint_frame(footprint: dict, pins: int, board_to_world: Any = None,
+                    height_mm: float = 0.0) -> "tuple[dict, dict, list]":
+    """Connector frame from a board footprint's numbered pads (``services.ecad`` footprint dict).
+
+    The board frame has x, y in the board plane (as ``services.ecad.schema.pad_world`` places
+    pads) and z = 0 on the top surface; ``board_to_world`` is a row-major 4x4 (16 numbers),
+    identity when omitted. The frame origin is the pad-row centre raised ``height_mm`` along
+    the board normal (the wire exit of the mated plug), the normal is the board normal, and
+    ``up`` is chosen so the cavity row runs from pad 1 to pad ``pins``. Returns
+    ``(frame, record, warnings)``; ``record`` is stored on the connector as ``footprint``.
+    """
+    from services.ecad.schema import pad_world
+    if footprint.get("side") == "bottom":
+        raise HarnessError("footprint_side_unsupported",
+                           f"{footprint.get('ref')} is on the bottom side; only top-side footprints are placed")
+    numbered = {}
+    for pad in footprint.get("pads") or []:
+        num = str(pad.get("number") or "")
+        if num.isdigit() and num not in numbered:
+            numbered[num] = pad
+    want = [str(i) for i in range(1, pins + 1)]
+    if sorted(numbered, key=int) != want:
+        raise HarnessError("footprint_pads_mismatch",
+                           f"{footprint.get('ref')} has numbered pads {sorted(numbered, key=int)}, not 1..{pins}",
+                           hint="pins must equal the footprint's numbered contact pads")
+    m = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0] if board_to_world is None else \
+        [float(v) for v in board_to_world]
+    if len(m) != 16 or not all(math.isfinite(v) for v in m):
+        raise HarnessError("bad_transform", "board_to_world must be 16 finite numbers (row-major 4x4)")
+    height = float(height_mm)
+    if not math.isfinite(height) or height < 0:
+        raise HarnessError("bad_height", "height_mm must be >= 0")
+
+    def point(x: float, y: float, z: float) -> list:
+        return [m[4 * i] * x + m[4 * i + 1] * y + m[4 * i + 2] * z + m[4 * i + 3] for i in range(3)]
+
+    board = [pad_world(footprint, numbered[n]) for n in want]
+    cx = sum(p[0] for p in board) / pins
+    cy = sum(p[1] for p in board) / pins
+    origin = point(cx, cy, height)
+    normal = vunit(vsub(point(cx, cy, height + 1.0), origin), "board normal")
+    warnings: list = []
+    if pins > 1:
+        row = vunit(vsub(point(*board[-1], 0.0), point(*board[0], 0.0)), "pad row")
+        up = vcross(normal, row)
+        pitch = math.dist(board[0], board[-1]) / (pins - 1)
+    else:
+        up, pitch = default_up(normal), None
+    record = {"ref": footprint.get("ref"), "fpid": footprint.get("fpid"), "height_mm": height,
+              "pad_pitch_mm": _r(pitch) if pitch else None}
+    return make_frame(origin, normal, up), record, warnings
 
 
 def get_connector(h: dict, key: str) -> dict:

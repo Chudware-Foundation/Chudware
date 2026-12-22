@@ -78,7 +78,7 @@
 #  include <Standard_Version.hxx>
 #endif
 
-#include "doc/session.h"  // OpError
+#include "doc/op_error.h"
 
 #include "sim/sim_cache.h"
 #include "util/time_local.h"
@@ -126,10 +126,9 @@ bool is_geometry_cache(const std::string& name) {
            name == "cache.ckpt";
 }
 
-std::string provenance_key() {
+// The cell's --cell-state directory, else the desktop's per-user Chudware data directory.
+std::filesystem::path provenance_state_dir() {
     namespace fs = std::filesystem;
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
     fs::path state = fs::u8path(native_policy::setting(true));
     if (state.empty()) {
 #if defined(_WIN32)
@@ -150,7 +149,14 @@ std::string provenance_key() {
         else throw std::runtime_error("cache provenance state directory unavailable");
     }
     fs::create_directories(state);
-    const fs::path path = state / "cache-provenance.key";
+    return state;
+}
+
+std::string provenance_key() {
+    namespace fs = std::filesystem;
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+    const fs::path path = provenance_state_dir() / "cache-provenance.key";
     std::string key(32, '\0');
 #if defined(_WIN32)
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -290,6 +296,131 @@ json cache_manifest(const std::string& doc_hash) {
 std::string sign_manifest(const json& manifest) {
     return json{{"schema", "chudware-cache-provenance/1"}, {"manifest", manifest},
                 {"mac", provenance_mac(manifest)}}.dump();
+}
+
+// ---- local builds of other machines' files (contracts/stepplus.md §45) -------------
+// A file a teammate saved is signed with their key, so this machine verifies it by a
+// rebuild. That build is kept here, under this machine's state directory, instead of being
+// written into the shared file: opening never rewrites a file another key signed, so it
+// stays byte-identical in the repository, and later reads of it use this machine's own
+// signed members. The directory is named by the MAC, under the local key, of the file's
+// signed manifest, so a changed file (another build, another document) maps elsewhere.
+constexpr const char* kLocalBuildMembers[] = {"cache.json", "cache.aicm", "cache.brep",
+                                              "cache.ckpt", "cache.provenance"};
+constexpr std::size_t kLocalBuildLimit = 64;
+constexpr std::uintmax_t kLocalBuildBytes = 2ull * 1024ull * 1024ull * 1024ull;
+
+std::filesystem::path local_build_dir(const json& foreign_manifest) {
+    return provenance_state_dir() / "cache-local" /
+           provenance_mac(json{{"local_for", foreign_manifest}});
+}
+
+// The manifest of a well-formed provenance envelope that another key signed, else null.
+json foreign_manifest(const std::string& envelope_bytes) {
+    const json envelope = json::parse(envelope_bytes);
+    if (!envelope.is_object() ||
+        envelope.value("schema", std::string()) != "chudware-cache-provenance/1" ||
+        !envelope.contains("manifest") || !envelope["manifest"].is_object() ||
+        !envelope.contains("mac") || !envelope["mac"].is_string())
+        return nullptr;
+    const json& manifest = envelope["manifest"];
+    if (envelope["mac"].get<std::string>() == provenance_mac(manifest)) return nullptr;
+    return manifest;
+}
+
+// Oldest first, beyond the count or byte limit.
+void evict_local_builds(const std::filesystem::path& root) {
+    namespace fs = std::filesystem;
+    struct Build { fs::file_time_type used; std::uintmax_t bytes; fs::path path; };
+    std::vector<Build> builds;
+    std::error_code ec;
+    for (const auto& dir : fs::directory_iterator(root, ec)) {
+        if (!dir.is_directory(ec) || dir.path().filename().string().rfind(".", 0) == 0) continue;
+        Build b{fs::last_write_time(dir.path(), ec), 0, dir.path()};
+        for (const auto& f : fs::directory_iterator(dir.path(), ec))
+            if (f.is_regular_file(ec)) b.bytes += f.file_size(ec);
+        builds.push_back(std::move(b));
+    }
+    std::sort(builds.begin(), builds.end(),
+              [](const Build& a, const Build& b) { return a.used > b.used; });
+    std::uintmax_t total = 0;
+    for (std::size_t i = 0; i < builds.size(); ++i) {
+        total += builds[i].bytes;
+        if (i >= kLocalBuildLimit || (i > 0 && total > kLocalBuildBytes))
+            fs::remove_all(builds[i].path, ec);
+    }
+}
+
+bool store_local_build(const json& foreign, json manifest,
+                       const std::map<std::string, std::string>& entries) {
+    namespace fs = std::filesystem;
+    std::map<std::string, std::string> members;
+    for (const auto& [name, data] : entries)
+        if (is_geometry_cache(name)) {
+            manifest["members"][name] = cache_member_sha256(data);
+            members.emplace(name, data);
+        }
+    if (!members.count("cache.json")) return false;
+    members.emplace("cache.provenance", sign_manifest(manifest));
+    const fs::path target = local_build_dir(foreign);
+    static std::atomic<uint64_t> serial{0};
+    const fs::path stage = target.parent_path() /
+        (".stage-" + target.filename().string().substr(0, 16) + "-" +
+         std::to_string(serial.fetch_add(1)) + "-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    fs::create_directories(stage, ec);
+    if (ec) return false;
+    for (const auto& [name, data] : members) {
+        std::ofstream out(stage / name, std::ios::binary | std::ios::trunc);
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (!out.flush()) { fs::remove_all(stage, ec); return false; }
+    }
+    fs::remove_all(target, ec);
+    fs::rename(stage, target, ec);
+    if (ec) { fs::remove_all(stage, ec); return false; }
+    evict_local_builds(target.parent_path());
+    return true;
+}
+
+// Replace a foreign-signed file's build-state members with this machine's own build of
+// it, when there is one. Component reads take only the members they consume.
+void use_local_build(StepPlusDoc& result, bool component_only) {
+    namespace fs = std::filesystem;
+    const auto envelope = result.extra.find("cache.provenance");
+    if (envelope == result.extra.end()) return;
+    try {
+        const json foreign = foreign_manifest(envelope->second);
+        if (foreign.is_null()) return;
+        const fs::path dir = local_build_dir(foreign);
+        std::error_code ec;
+        if (!fs::is_directory(fs::symlink_status(dir, ec))) return;
+        std::map<std::string, std::string> local;
+        std::uintmax_t total = 0;
+        for (const char* name : kLocalBuildMembers) {
+            if (component_only && std::strcmp(name, "cache.json") != 0 &&
+                std::strcmp(name, "cache.brep") != 0 && std::strcmp(name, "cache.provenance") != 0)
+                continue;
+            const fs::path file = dir / name;
+            if (!fs::is_regular_file(fs::symlink_status(file, ec))) continue;
+            const auto size = fs::file_size(file, ec);
+            if (ec || (total += size) > kMaxArchiveExpandedBytes) return;
+            std::ifstream in(file, std::ios::binary);
+            std::string bytes(static_cast<std::size_t>(size), '\0');
+            if (!in.read(bytes.data(), static_cast<std::streamsize>(size))) return;
+            local.emplace(name, std::move(bytes));
+        }
+        if (!local.count("cache.provenance") || !local.count("cache.json")) return;
+        for (const char* name : kLocalBuildMembers) {
+            if (component_only && !local.count(name)) continue;
+            result.extra.erase(name);
+            result.skipped.erase(name);
+        }
+        for (auto& [name, bytes] : local) result.extra[name] = std::move(bytes);
+        fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);  // recently used
+    } catch (...) {
+        // No usable local build: the file's own members stand, unverified.
+    }
 }
 
 // Display meshes may be omitted under archive pressure. Solved checkpoints are
@@ -1122,6 +1253,8 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
     }
 
     mz_zip_reader_end(&zip);
+    if (owns_geometry_step && (mode == NativeReadMode::Open || mode == NativeReadMode::Component))
+        use_local_build(result, mode == NativeReadMode::Component);
     return result;
 }
 
@@ -2111,6 +2244,28 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
                 return refuse("incomplete_build_state");
     } catch (const std::exception&) {
         return refuse("incomplete_build_state");
+    }
+
+    // A cache another key signed for this very document is kept locally instead (§45):
+    // re-signing it here would rewrite a shared file on every machine that opens it.
+    if (const int index = mz_zip_reader_locate_file(&src, "cache.provenance", nullptr, 0);
+        index >= 0) {
+        std::size_t size = 0;
+        if (void* heap = mz_zip_reader_extract_to_heap(&src, static_cast<mz_uint>(index), &size, 0)) {
+            const std::string envelope(static_cast<const char*>(heap), size);
+            mz_free(heap);
+            try {
+                const json foreign = foreign_manifest(envelope);
+                if (!foreign.is_null() && foreign.value("doc_hash", std::string()) ==
+                        manifest["doc_hash"].get<std::string>() &&
+                    foreign.contains("engine") && foreign["engine"].is_string() &&
+                    stepplus_cache_engine_matches(foreign["engine"].get<std::string>()) &&
+                    store_local_build(foreign, manifest, entries))
+                    return refuse("kept_locally");
+            } catch (const std::exception&) {
+                // An unreadable envelope is replaced like any other stale build state.
+            }
+        }
     }
 
     // The reader admits the optional caches (cache.aicm, then cache.ckpt) only into the

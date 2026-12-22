@@ -257,38 +257,15 @@ reconfigure_core_tree() {
 # `./build.sh core` means every consumed native engine is current. Rebuild each configured
 # consumed tree in place so its platform-specific dependency paths remain intact.
 build_core() {
-    local rc=0 built=0 tree tlist
+    local rc=0 built=0 tree
     for tree in "$CORE_OCCT_BUILD" "$CORE_SLIM_BUILD"; do
         [ -f "$tree/build.ninja" ] || continue
         reconfigure_core_tree "$tree" || rc=$?
-        echo "[build] core engine -> ${tree#"$ROOT"/}/bin/$LIBCHUDWARE (consumed tree)"
-        cmake --build "$tree" --target "bin/$LIBCHUDWARE" || rc=$?
-        # ...and the DAEMON from the same tree. chudware-hostd is a separate binary
-        # carrying core/hostd/*, so a core-only build left it untouched: on 2026-07-30
-        # a user hit duplicate "AI: sports_bike"/"sports_bike2" tabs against a hostd
-        # from four days earlier, because the doc-registry fix that stopped the
-        # duplicate mint lives in the daemon and `./build.sh core` never rebuilt it.
-        # `stage` then copied that stale daemon next to a fresh engine -- exactly the
-        # split this function's own comment says core must not reintroduce.
-        # NB: no `| grep -q` here. Under `set -o pipefail` grep exits at the first
-        # match, ninja dies on SIGPIPE, and the pipeline status makes this condition
-        # FALSE — which silently skipped the daemon build the first time round.
-        tlist="$(ninja -C "$tree" -t targets all 2>/dev/null || true)"
-        case "$tlist" in
-            *"bin/chudware-hostd:"*)
-                echo "[build] core daemon -> ${tree#"$ROOT"/}/bin/chudware-hostd"
-                cmake --build "$tree" --target bin/chudware-hostd || rc=$?
-                ;;
-        esac
-        # ...and the Polyhedral-FEA CLI (check|mesh|solve|diag|render), staged into the
-        # same bin/ dir. Only trees configured with OCCT + CHUDWARE_WITH_POLYMESH declare
-        # it, so the target probe above is the gate — a slim tree simply has no rule.
-        case "$tlist" in
-            *"bin/polymesh:"*)
-                echo "[build] polymesh CLI -> ${tree#"$ROOT"/}/bin/polymesh"
-                cmake --build "$tree" --target bin/polymesh || rc=$?
-                ;;
-        esac
+        # The engine and daemon are declared together. The engine already
+        # depends on the polymesh CLI when enabled. Give Ninja one graph so
+        # both builds share a single build-id refresh and can overlap.
+        echo "[build] core engine + daemon -> ${tree#"$ROOT"/}/bin"
+        cmake --build "$tree" --target chudware chudware-hostd || rc=$?
         built=1
     done
     if [ "$built" -eq 0 ]; then
@@ -607,6 +584,14 @@ stage_libchudware_next_to_host() {
             mv -f "$tmp" "$dst_dir/libchudware_3dm.$SHLIB_EXT"
             echo "[stage] libchudware_3dm.$SHLIB_EXT -> $dst_dir/"
         fi
+        # OpenCAMLib, which the engine links (CAM 3D finishing).
+        local ocl="$(dirname "$src")/libocl.$SHLIB_EXT"
+        if [ -f "$ocl" ]; then
+            tmp="$dst_dir/.libocl.$SHLIB_EXT.staging.$$"
+            cp "$ocl" "$tmp"
+            mv -f "$tmp" "$dst_dir/libocl.$SHLIB_EXT"
+            echo "[stage] libocl.$SHLIB_EXT -> $dst_dir/"
+        fi
         # The GUI loads this copy in-process, so its advisor package has to be here too —
         # the engine resolves the package next to ITSELF, not next to the build tree it
         # came from.
@@ -674,7 +659,7 @@ stage_dist() {
     # polymesh rides along when present: the MCP polymesh_cli lane resolves it beside
     # whichever chudware-hostd is served, and dist/ is first in that search order.
     for f in "$SHAPE_BUILD_WORKER" "$LIBCHUDWARE" "lib3mf.$SHLIB_EXT" \
-             "libchudware_3dm.$SHLIB_EXT" chudware-hostd polymesh; do
+             "libchudware_3dm.$SHLIB_EXT" "libocl.$SHLIB_EXT" chudware-hostd polymesh; do
         [ -e "$src/$f" ] || continue
         tmp="$dst/.$f.staging.$$"
         cp "$src/$f" "$tmp"

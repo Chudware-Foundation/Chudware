@@ -1,0 +1,38 @@
+---
+interface Props {
+  image: string;
+  alt: string;
+  // Number position, pointer tip and text, in the capture's native coordinates.
+  marks: [number, number, number, number, string][];
+}
+const { image, alt, marks } = Astro.props;
+const src = `/images/docs/first-part/${image}.png`;
+---
+<figure>
+  <a href={src}>
+    <img src={src} width="1516" height="969" loading="lazy" alt={alt} />
+    <svg viewBox="0 0 1516 969" aria-hidden="true" data-pagefind-ignore>
+      {marks.map(([x, y, x2, y2], i) => (
+        <g>
+          <line x1={x} y1={y} x2={x2} y2={y2} stroke="white" stroke-width="11" />
+          <line x1={x} y1={y} x2={x2} y2={y2} stroke="#122d38" stroke-width="6" />
+          <circle cx={x} cy={y} r="37" fill="#122d38" stroke="white" stroke-width="5" />
+          <text x={x} y={y + 16} text-anchor="middle" font-size="46" font-weight="700" fill="white">{i + 1}</text>
+        </g>
+      ))}
+    </svg>
+  </a>
+  <figcaption>
+    <ol>{marks.map(([, , , , label]) => <li>{label}</li>)}</ol>
+  </figcaption>
+</figure>
+
+<style>
+  a { display: block; position: relative; cursor: zoom-in; }
+  img { border-radius: var(--radius-sm); }
+  svg { position: absolute; inset: 0; width: 100%; pointer-events: none; }
+  ol { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); padding: var(--s3) 0 0; list-style: none; }
+  li { display: flex; align-items: baseline; gap: var(--s2); font-size: .94rem; counter-increment: pick; }
+  li::before { content: counter(pick); font: 700 .9rem var(--mono); color: var(--technical); }
+  figcaption { counter-reset: pick; }
+</style>

@@ -1,23 +1,97 @@
 ---
 title: Your first part
-description: Create a constrained sketch, extrude it, round its edges, and save an editable Chudware part.
+description: Make a 60 × 40 × 10 mm block, round one corner and reopen the file to edit the radius.
 section: Model
 order: 40
 ---
-## Start a part
 
-Choose **File → New Part**. Give the document a descriptive name such as `mounting-bracket`; revision numbers belong in project history, not in the filename.
+import PartStep from '../../components/PartStep.astro';
 
-## Sketch the base
+Follow along in **Chudware 0.3.6**. These screenshots use a fresh Windows profile. Select any image to see it at full size.
 
-Select the Top plane, choose **Sketch**, and draw a center rectangle. Add horizontal and vertical relations, then use **Smart Dimension** to set its width and depth. A fully defined sketch cannot drift when upstream dimensions change.
+<a href="/examples/Corner-block.step+" download>Download the finished part (.step+, 31 KB)</a>
 
-## Make it solid
+## 1. Start on the top plane
 
-Exit the sketch and choose **Extrude**. Set the height, preview the result, and confirm. The feature appears beneath the sketch in the Feature Manager.
+Choose **File → New → Part**. Check the units near the bottom right. If you see **IPS**, click it once to switch to **MMGS** (millimeters).
 
-Select the outside vertical edges and add a **Fillet**. If the preview fails, reduce the radius or check whether the selected edges meet a very short face.
+On the **Features** tab, click **New Sketch**. When the three planes appear, click the **X/Y** label near the lower left of the top plane. The planes overlap in the middle, so the label is the easiest target. Wait for the view to turn face-on.
 
-## Save the editable design
+<PartStep image="plane" alt="New Sketch is active. The X/Y label is on the left edge of the highlighted top plane." marks={[
+  [165, 223, 66, 156, 'New Sketch'],
+  [475, 552, 391, 628, 'X/Y plane label'],
+]} />
 
-Save as `.step+`. This native file keeps the feature tree, dimensions, materials, studies, and drawings. Export STEP or STL only when another tool needs a flattened handoff.
+## 2. Center a rectangle on the origin
+
+On the **Sketch** tab, open the small arrow beside the rectangle icon in **Draw**. Choose **Ctr. Rect.** (center rectangle).
+
+Click once where the red and green axes cross. Move up and right, then click once to place a corner. Aim for a rectangle a little wider than it is tall. You’ll set the exact size next.
+
+<PartStep image="center" alt="The rectangle menu has Ctr. Rect. at the top. The origin is the intersection of the two dashed axes." marks={[
+  [350, 245, 237, 140, 'Ctr. Rect.'],
+  [642, 683, 746, 584, 'First click at the origin'],
+]} />
+
+The corners join automatically. The opposite sides stay horizontal or vertical, and the origin fixes the midpoint of the dashed construction diagonal. Leave these relations in place. **Under Defined** with **DOF 2** means only the width and height can still change.
+
+If the center missed the origin, press **Esc** to leave the tool, then **Ctrl+Z** to undo the rectangle and draw it again.
+
+## 3. Set the width to 60 mm
+
+Click **Smart Dim.** in the **Dimension** group. Click the top horizontal line away from its endpoints, then click empty space above it to place the dimension. In **Distance**, replace the current number with `60`, leave **Driven (reference)** unchecked and press **Enter**.
+
+<PartStep image="width" alt="Smart Dim. has selected the top edge. The Distance field contains 60 mm and Driven is unchecked." marks={[
+  [590, 216, 535, 151, 'Smart Dim.'],
+  [610, 529, 643, 437, 'Top line'],
+  [890, 330, 841, 395, 'Enter 60'],
+]} />
+
+If you pick a point by mistake, press **Esc** and start **Smart Dim.** again. If the dialog is open, use **Cancel** first. To remove a dimension or extra relation you just accepted, leave the tool and press **Ctrl+Z** once.
+
+## 4. Set the height to 40 mm
+
+**Smart Dim.** stays active. Click the right vertical line, then empty space to its right. Enter `40`, press **Enter**, then **Esc** to leave the tool.
+
+Look for **Fully Defined** and **DOF 0** above the sketch. Both dimensions should be visible. If the sketch can still move, check the center snap and that both dimensions control the shape before adding any more relations.
+
+<PartStep image="defined" alt="The centered rectangle measures 60 across and 40 vertically. The badge above reads Fully Defined, DOF 0." marks={[
+  [946, 513, 991, 470, 'Right line'],
+  [1130, 687, 1079, 598, 'Height 40 mm'],
+  [945, 249, 836, 249, 'Zero degrees of freedom'],
+]} />
+
+## 5. Extrude the block
+
+Click **Finish Sketch** at the top left. In the **Feature Manager** on the left, click **Sketch**. Choose **Features → Extrude**.
+
+Keep **Whole sketch**, **Boss** and **Blind**. In **Depth**, type `10` and press **Enter**. Check that the preview shows one solid block, then click the check mark above the left panel to create **Extrude1**.
+
+<PartStep image="extrude" alt="Extrude shows a 10 mm deep rectangular block with Whole sketch, Boss and Blind selected." marks={[
+  [409, 471, 295, 465, 'Whole sketch'],
+  [122, 805, 174, 697, 'Depth 10 mm'],
+  [362, 299, 247, 224, 'Accept the extrusion'],
+]} />
+
+## 6. Round one corner
+
+Press **F** to fit the part in the view. Choose **Features → Fillet**. Click halfway along the short vertical edge at the nearest corner. The **Edges** box should show **1 edge**, and the row below it should describe a 10 mm line. Use the small **×** on that row to remove a wrong pick.
+
+Keep **Constant Size**, set **Radius** to `4` and press **Enter**. Check that just one corner is round, then click the check mark. **Fillet1** appears below **Extrude1**.
+
+<PartStep image="fillet" alt="The fillet preview rounds the nearest vertical edge. One 10 mm edge is selected with a constant 4 mm radius." marks={[
+  [974, 837, 883, 760, 'Nearest vertical edge'],
+  [391, 391, 298, 454, 'One edge selected'],
+  [129, 782, 162, 647, 'Radius 4 mm'],
+]} />
+
+## 7. Save, reopen and edit
+
+Choose **File → Save As…**. Select **Chudware part** and save as `Corner-block.step+`. Keep the **+** in the extension to preserve editable features. Close the part with the **×** on its tab, then use **File → Open…** to open the saved file.
+
+Double-click **Fillet1** in the tree. Change **Radius** to `5`, press **Enter** and click the check mark. The same corner should grow rounder, with just one fillet in the tree. Press **Ctrl+S** to keep the change or **Ctrl+Z** to return to 4 mm.
+
+<PartStep image="reopen" alt="The reopened part has a rounded front corner. Fillet1 is still editable directly below Extrude1." marks={[
+  [236, 538, 118, 436, 'Double-click Fillet1'],
+  [977, 835, 887, 755, 'Watch this corner change'],
+]} />

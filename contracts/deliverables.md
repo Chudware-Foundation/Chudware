@@ -390,3 +390,13 @@ tool family for agents at runtime.
   requires maintainer sign-off and `deliverables/2`.
 - Adding a template (§8) or an in-process engine row (§7, with the matching `contracts/licenses.md`
   row) is a compatible, non-versioning change.
+
+## 10. Printable simulation reports
+
+The stateless worker method `deliverables_simulation_report` formats a simulation snapshot.
+Pass `study` (definition with `type` and `name`), `result` (nonempty solver result object),
+optional `probes` (rows with units in column names) and optional `plots` (objects with
+`title`, `x_label`, `y_label` including units and paired numeric arrays `x`, `y`).
+The response is `{ok:true, html:string}` with standalone UTF-8 HTML or
+`{ok:false, error:string}`. This method reads no files, writes no files and creates no
+artifact records. Callers own output selection and persistence. No solver is invoked.

@@ -477,6 +477,15 @@ Amended (append-only, 2026-11-06). Existing fields are unchanged; additions:
   previously such a corner produced a micro-arc whose two vertices, nanometres apart, read as
   two `isolated_kink` findings in `harness_path_check`, failing the route's own final check.
 
+Amended (append-only, 2026-12-21). Both RPCs accept a third keepout form,
+`{tube:{path:[[x,y,z],...], od_mm}, name?, clearance_mm?}`: a capsule of diameter `od_mm`
+around a polyline of 2 to 4096 points, used for another cable's centreline. Exactly one of
+`body`, `aabb` and `tube` is required. Distances to a tube are to its surface (centreline
+distance minus `od_mm / 2`), so `distance_mm`, `min_clearance_mm` and the clearance test
+treat it like a solid's surface; a point inside the tube reads as an intersection
+(`reason: "intersection"`). A tube has no inside for containment by ray parity: it never
+makes an endpoint `inside_solid`.
+
 ### Formats (M8; minimal `doc_save`/`doc_open` for `.step+` exist from M1)
 `import_file {path, into?: doc_id}` → ops-response (adds `import` feature(s); dxf/dwg/sat record
 the drawing units as the feature's `source_units` $INSUNITS code; per-entity ACIS problems come back
@@ -4048,6 +4057,20 @@ is applied as given. `run_fea_thermal` accepts `mesh_size_mm` and `min_size_mm` 
 mutually exclusive with a non-default `mesh_fineness`), and stamps each load faceset with
 its `selector`.
 
+## Static pressure footprint (append-only)
+
+For a successful `sim_run_static`, `mesh_quality.pressure_area` lists each nonzero
+pressure in study order. Each entry gives the zero-based index `load` in the original
+loads array, the integrated `mesh_area_mm2` and `applied_force_n`, the signed world
+XYZ resultant of that pressure alone. When every selected face supplies its CAD
+area the entry also gives `cad_area_mm2` and `coverage = mesh_area_mm2 / cad_area_mm2`.
+Without that comparison there is no claim about completeness.
+
+Coverage outside [0.98, 1.02] adds a top-level warning. This is a diagnostic threshold.
+Pressure stays in MPa and acts inward for positive values. An area ratio cannot
+correct the directions or lever arms on a curved or partially selected face.
+Equal areas alone do not establish correct load placement.
+
 ## Unweighed bodies and material appearance (append-only, 2026-12-17)
 
 `eval_mass` accepts `unknown_density: "exclude"`. Without an explicit `density_g_cm3`, a
@@ -4161,3 +4184,148 @@ each further failed start without starting it again; `omp_login`, `omp_logout`,
 composition stored for the same prompt inputs and worker build, returned because this worker
 has not finished composing yet (it does so in the background). The field is absent once the
 worker answers from its own composition. All other fields are unchanged.
+
+## Motion sweep and hinge edit coordinates (append-only)
+
+For native `asm_edit_mate`, optional `axis_frame: "world"` converts the supplied
+`value.axis`, `reference_axis` and `axis_point` into the first referenced component's
+local frame at that operation. The native default remains `"local"`. MCP supplies
+`"world"` by default for pin edits, matching `asm_mate`. Scalar edits preserve the line.
+
+A motion frame adds `overlap` and `below_min_clearance`. Each is true for a known
+hit of that kind, false for a complete check with no such hit, and null otherwise.
+The interference report adds `first_overlap_step` and `first_clearance_violation_step`
+(null without a known hit). Legacy `first_collision_step` covers either kind.
+An angle sweep may retry a failed solve with residual at most 1e-7 at a base
+tolerance of 1e-7, subject to the existing 1e-6 cap and the independent pose check.
+
+### Render annotation bounds (append-only)
+
+When `doc_render_view` paints annotations, its `frame` may also include
+`annotation_rects` and `annotation_leaders`. Both are arrays of integer
+`[x0, y0, x1, y1]` in image pixels from the top left. Rectangles include both
+endpoints and cover the native header, axes and face words. Leaders run from
+the visible face dot to the end of the line near its word. Clients adding
+overlays should keep text and lines clear of both lists. Missing lists are empty.
+
+### Render direction labels (append-only)
+
+`doc_render_png`, `doc_render_view` and `doc_render_contact_sheet` accept the optional
+top-level boolean `direction_labels` (default true). False skips the six principal
+face queries and their direction words and leaders. With `annotate=true`, the
+orientation tint and XYZ triad remain enabled. The view header is independent.
+`doc_render_contact_sheet` also accepts the same `annotate` flag as the single
+renders (default true). False suppresses direction labels, tint and axes on all
+tiles. The sheet keeps its view headers.
+
+### Chamfer reference faces (append-only)
+
+For an angle-distance chamfer, a successful build may include
+`rebuild.feature_status[].data.chamfer_reference_faces`. Each row has a
+`face_id` (one-based face on the chamfer result) and a `selector` for the
+corresponding **input** face. Only an unambiguous predecessor bordering all
+selected edges qualifies. The generated bevel has no row.
+
+Use this list only for a new reference-face pick on that feature's own
+displayed body at the same revision. The live face id remains the highlight
+target. Keep the picked face's original owner on the input selector. If the
+list or row is absent, keep ordinary pick resolution. Never use these rows
+to rewrite a saved reference after an upstream edit.
+
+### Drawing tabs after recovery (append-only)
+
+Each row in `recovery_open.opened` may also carry `drawings`, an array of
+`{doc_id, name, source_doc_id}` records as returned by `doc_open`. These are
+already registered drawing sessions. Their source is the newly opened part.
+An absent array means there are no drawing tabs to attach. Clients can show
+the tabs beside their source and fetch the sheets on first use.
+
+A dirty embedded drawing can advance its part's recovery snapshot even when
+the part revision is unchanged. The drawing revision alone cannot establish
+who edited it, so a snapshot with pending drawing changes is offered for
+explicit recovery. A standalone drawing file is outside this mechanism.
+
+### Render view header dimensions (append-only)
+
+`doc_render_view` accepts the optional boolean `view.show_dimensions` (default true).
+False omits whole-model mesh dimensions from the image header. The view name,
+section marker, focus size, thickness legend and returned `dims` field are unchanged.
+This lets clients display the document bounds once alongside their scale bar.
+
+### Body bounds for close-ups (append-only)
+
+`doc_bbox` accepts an optional positive integer `body_id` in the same one-based
+world body order as `doc_query`. The response echoes that ID with the selected
+body's B-rep bounds in millimeters (`min`, `max`, `size`, `center`). A compound
+counts as one selection. Invalid or out-of-range IDs fail with `invalid_op`.
+Omitting the field retains the whole-document response. A client requesting
+one body must check the echoed ID before using the bounds, since an older
+engine may ignore the field.
+
+### Body picks on imported parts (append-only)
+
+Picked context and `describe_part` share the projection in
+`services/mcp/import_roster.py`. A filter uses original source positions
+or exact names. Each surviving body, in source order, gets a ref starting
+with the feature ID, then `#1`, `#2`, and so on. Only a live document body
+ID can target a close-up. Neither a ref suffix nor a source position is that ID.
+
+The worker reads the tree once per picked document per context block. A
+cached import pick needs a matching revision and surviving ref to supply a
+label and target. Pending picks resolve through `doc_resolve_pick`. A stale
+pick requests a new selection. Labels are bounded, quoted, untrusted data.
+The request and reply fields are unchanged.
+
+### World body dimensions (append-only)
+
+For solids, row N of `asm_world_bodies` reports the same B-rep min, max and
+size as `doc_bbox(body_id=N)` in millimeters, independent of tessellation.
+N is the one-based position used by `doc_query`. When an assembly row's
+viewport `body_id` differs from N (e.g. a pattern), the row also exposes
+`query_body_id=N`. Existing fields and body order are unchanged.
+
+In an exploded assembly the view offset translates the min and max only.
+The size and the collapsed measurements stay unchanged. New placements or
+changed geometry invalidate their cached bounds.
+
+### Assembly preview body selection (append-only)
+
+`doc_render_view` accepts `view.body_ids` and `view.body_revision`.
+`doc_view_metrics` accepts the same fields at the request root. If provided,
+`body_ids` selects assembly bodies by positive viewport ID from `asm_world_bodies`.
+Selection preserves assembly order. Metric body indices remain zero-based within
+the rendered subset. Empty lists, duplicate IDs, unknown IDs and part documents
+are refused. Supplying `body_revision` with a selection checks that revision
+under the document lock before tessellation. A mismatch returns `stale_revision`.
+Success echoes `body_ids` in request order. Clients must check this echo before
+returning a masked preview because older engines may ignore the selection.
+
+Omitting `body_ids` retains the full result. Display filters never change the
+document, its shared display mesh, physical evaluation or exported geometry.
+
+## Clean orthographic preview sampling (2026-12-21, additive)
+
+`doc_render_view` accepts the optional boolean `view.supersample` (default false).
+A true hint requests a 2 × 2 box average per output pixel for unnamed orthographic
+views without annotations, focus, section or thickness when each requested
+dimension is at most 1024 pixels. Other modes ignore the hint. The PNG and
+projection frame retain the requested output dimensions and scale. Depth and
+identification overlays use the original single-sample grid.
+
+## Visible depth steps and section contacts (2026-12-21, additive)
+
+`doc_render_view` accepts the optional boolean `view.relief_edges` (default false).
+For unnamed orthographic previews without annotations, focus, section or
+thickness, true draws a contrasting line on the recessed side of a visible depth
+step. The renderer checks the local slope on both sides and excludes background
+pixels. With `view.supersample`, the line spans one output pixel before filtering.
+Other modes ignore the hint. The projection frame and measurements are unchanged.
+
+Section views draw a thin contact line where the winning cut pixels of two
+different bodies meet. The renderer uses the original viewport body IDs even
+when `view.body_ids` selects a subset. A change of face behind the cut within
+one body leaves the hatch continuous. When adjacent caps are hatched, the
+optional `frame.section_hatches` array contains `[body_id, style]` pairs in
+viewport ID order. The low bit reverses the diagonal and the next bit
+reduces line spacing. Absent IDs use style 0. Styles are local to the image
+and can repeat. The depth panel uses the same styles.

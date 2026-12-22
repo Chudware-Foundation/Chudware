@@ -79,6 +79,9 @@ from .cad_common import (
     claim_process_doc,
     normalize_geom_query,
     note_harness_saved_path,
+    forget_minted_scratch_file,
+    note_new_part_doc,
+    remove_minted_scratch_file,
     placement_warnings,
     rollback_hidden_features,
     pose_to_transform16,
@@ -2926,9 +2929,6 @@ def _normalize_pattern_feature(feat: dict, notes: list) -> dict:
     return out
 
 
-#: Feature types whose body is a standalone primitive and therefore carries `merge`.
-#: Only these can be separated after the fact; anything else keeps the engine's error.
-_MERGEABLE_PRIMITIVES = frozenset({"box", "cylinder", "cone", "sphere", "torus"})
 _FEAT_ID_RE = re.compile(r"^f\d+$")
 
 
@@ -2982,7 +2982,7 @@ def _repair_merged_boolean_operands(ops: Any, doc_id: str, notes: list) -> Any:
         return ops
     tools = sorted(shared, key=lambda f: order.get(f, 0))[1:]
     fixes = [{"op": "edit_feature", "id": fid, "params": {"merge": False}}
-             for fid in tools if types.get(fid) in _MERGEABLE_PRIMITIVES]
+             for fid in tools if types.get(fid) in _PRIMITIVE_TYPES]
     if not fixes:
         return ops
     notes.append(
@@ -3077,6 +3077,10 @@ def _normalize_asm_mate_ops(ops: Any, doc_id: Optional[str], notes: list) -> Any
                 notes.append(
                     f"asm_add_mate ${index}: put {sorted(body)} into the `mate` object. "
                     "The op reads only op.mate.")
+        if not adding and isinstance(fixed.get("value"), dict) and any(
+                key in fixed["value"] for key in ("axis", "reference_axis", "axis_point")):
+            fixed.setdefault("axis_frame", "world")
+            notes.append(f"asm_edit_mate ${index}: read the pin in {fixed['axis_frame']} coordinates.")
         mate = fixed.get("mate") if adding else fixed
         if adding and isinstance(mate, dict) and _is_num(mate.get("value")):
             # asm_mate's `value` is a number; the stored mate value is a dimension object.
@@ -3881,6 +3885,27 @@ def _normalize_op_elements(ops: list, notes: list, index_map: Optional[dict] = N
         index_map.update(shifts)
     return (_shift_batch_placeholders(out, shifts)
             if any(old != new for old, new in shifts.items()) else out)
+
+
+def _batch_material_refusal(ops: list) -> Optional[dict]:
+    """Check the authored indices before new_part can create a doc or shorthand expands."""
+    rows = ops[0] if len(ops) == 1 and isinstance(ops[0], list) else ops
+    for i, op in enumerate(rows):
+        if not isinstance(op, dict) or op.get("op") != "set_material":
+            continue
+        # Check the tool spelling too, before it is normalized to key.
+        if all(isinstance(op.get(k), (str, type(None))) for k in ("key", "material")):
+            continue
+        return {
+            "ok": False, "code": "invalid_op", "applied": False, "detail": {"op_index": i},
+            "error": (f'ops[{i}] set_material needs a registry key string (e.g. "alu_6061") '
+                      'or null to clear. Custom materials require standalone set_material.'),
+            "hint": ("Retry add_features without the material op, adjusting any later $N indices. "
+                     "Once the solid exists, pass the original object including mass_g and color "
+                     "to set_material(material=..., doc_id=...). Use body= or component= "
+                     "for a single target."),
+        }
+    return None
 
 
 def _normalize_set_material_op(op: dict, index: int, notes: list) -> dict:
@@ -4852,6 +4877,78 @@ def _normalize_inline_boolean(ops: Any, notes: list) -> Any:
     return ops if not hits else out
 
 
+def _current_boolean_operands(ops: list, notes: list) -> list:
+    """Follow explicit moves and runs of unions on the same target within one batch.
+
+    A copy stays independent. Never reinterpret a stored feature id, a consumed
+    tool, a cut or an intersection as the current result of another operation.
+    """
+    owners: dict[str, str] = {}
+    last_union = None
+    out = list(ops)
+    for i, op in enumerate(ops):
+        previous, last_union = last_union, None
+        f = op.get("feature") if isinstance(op, dict) and op.get("op") == "add_feature" else None
+        if not isinstance(f, dict) or f.get("suppressed"):
+            continue
+        params = f.get("params") if isinstance(f.get("params"), dict) else {}
+        if params.get("suppressed"):
+            continue
+        kind = _slug(f.get("type"))
+        if kind == "transform" and params.get("copy", f.get("copy", False)) is False:
+            src = params.get("body", f.get("body"))
+            if isinstance(src, str) and _BATCH_REF_RE.fullmatch(src) and int(src[1:]) < i:
+                while src in owners:
+                    src = owners[src]
+                owners[src] = f"${i}"
+        if kind != "boolean":
+            if (previous is not None and kind in _PRIMITIVE_TYPES and "body" not in f
+                    and params.get("mode") == "cut" and params.get("body") == previous):
+                # A bore immediately after A+B can still name A. Its tool B
+                # is consumed, so only carry the explicit target forward.
+                body = f"${i - 1}"
+                out[i] = {**op, "feature": {**f, "params": {**params, "body": body}}}
+                notes.append(_Assumption(f"used union result {body} for the cut on {previous}"))
+            continue
+
+        changes = {}
+
+        def moved(ref):
+            if not isinstance(ref, str) or ref not in owners:
+                return ref
+            current = owners[ref]
+            while current in owners:
+                current = owners[current]
+            changes[ref] = current
+            return current
+
+        updated = dict(f)
+        if "a" in params and "b" in params:
+            a, b = moved(params["a"]), moved(params["b"])
+            # Repeated adjacent fuses A+B, A+C need (A+B)+C. Preserve each
+            # named feature, including indices used by subsequent operations.
+            if (params.get("op") == "fuse" and not params.get("keep_tools")
+                    and all(isinstance(s, str) and _BATCH_REF_RE.fullmatch(s) for s in (a, b))):
+                last_union = a
+                if previous == a:
+                    changes[a] = f"${i - 1}"
+                    a = changes[a]
+            updated["params"] = {**params, "a": a, "b": b}
+        elif owners and isinstance(f.get("refs"), dict):
+            refs = dict(f["refs"])
+            for key in ("targets", "tools"):
+                if isinstance(refs.get(key), list):
+                    refs[key] = [{**v, "owner_feature": moved(v["owner_feature"])}
+                                 if isinstance(v, dict) and "owner_feature" in v else moved(v)
+                                 for v in refs[key]]
+            updated["refs"] = refs
+        if changes:
+            out[i] = {**op, "feature": updated}
+            notes.append(_Assumption("used the current body for boolean "
+                                     + ", ".join(f"{a} -> {b}" for a, b in changes.items())))
+    return out
+
+
 def _unmerge_boolean_operands(ops: Any, notes: list) -> Any:
     """A body this batch feeds to a boolean must stay a SEPARATE solid.
 
@@ -4872,11 +4969,17 @@ def _unmerge_boolean_operands(ops: Any, notes: list) -> Any:
         if not isinstance(feat, dict) or _slug(feat.get("type")) != "boolean":
             continue
         params = feat.get("params") if isinstance(feat.get("params"), dict) else {}
-        for slot in ("a", "b"):
-            v = params.get(slot)
-            if not isinstance(v, str):
+        if feat.get("suppressed") or params.get("suppressed"):
+            continue
+        refs = feat.get("refs") if isinstance(feat.get("refs"), dict) else {}
+        operands = [params.get("a"), params.get("b")]
+        for slot in ("targets", "tools"):
+            if isinstance(refs.get(slot), list):
+                operands.extend(refs[slot])
+        for operand in operands:
+            v = _operand_name(operand)
+            if not v:
                 continue
-            v = v.strip()
             if _BATCH_REF_RE.match(v):
                 wanted.add(int(v[1:]))
             elif v in by_name:
@@ -4885,10 +4988,15 @@ def _unmerge_boolean_operands(ops: Any, notes: list) -> Any:
     out = list(ops)
     for i in sorted(wanted):
         feat = out[i].get("feature") if i < len(out) and isinstance(out[i], dict) else None
-        if not isinstance(feat, dict) or _slug(feat.get("type")) == "boolean":
+        # Copies made by transform already stand alone. Injecting merge into a
+        # transform, pattern or other non-mergeable feature makes validation fail.
+        kind = _slug(feat.get("type")) if isinstance(feat, dict) else ""
+        if kind not in _PRIMITIVE_TYPES and kind not in _PROFILE_MODE_TYPES and kind != "mirror":
             continue
         params = dict(feat.get("params")) if isinstance(feat.get("params"), dict) else {}
-        if params.get("merge") is False:
+        # merge:false overrides even mode:cut. Separate only an implicit
+        # operand, never turn an intentional cut or boss into a new solid.
+        if any(k in params or k in feat for k in ("merge", "mode", "body")):
             continue
         params["merge"] = False
         out[i] = {**out[i], "feature": {**feat, "params": params}}
@@ -4973,6 +5081,40 @@ def _normalize_boolean_feature(feat: dict, notes: list) -> dict:
                              f"— the engine's operations are fuse|cut|common")
         params["op"] = canon
 
+    # The short a/b form can identify copied bodies too. Keep lists in refs,
+    # where the engine accepts several tools, and reserve params.a/b for pairs.
+    refs = dict(out["refs"]) if isinstance(out.get("refs"), dict) else {}
+    if any(k in refs or peek(k) is not _MISSING for k in ("a", "b")):
+        if any(k in refs or peek(k) is not _MISSING for k in ("targets", "tools")):
+            raise ValueError(f'{label}: use either a/b or targets/tools for a boolean, not both.')
+    if any(k in refs or k in out or isinstance(params.get(k), (list, dict)) for k in ("a", "b")):
+        sides = []
+        for k in ("a", "b"):
+            if sum(k in source for source in (out, params, refs)) > 1:
+                raise ValueError(f'{label}: specify boolean operand "{k}" only once.')
+            raw = refs.pop(k) if k in refs else consume(k)
+            values = raw if isinstance(raw, list) else [raw]
+            if any(isinstance(v, dict) and v.get("kind", "body") not in ("body", "feature")
+                   for v in values):
+                raise ValueError(f'{label}: boolean operand "{k}" accepts only bodies or features.')
+            names = [_operand_name(item) for item in values]
+            if not names or not all(names):
+                raise ValueError(f'{label}: boolean operand "{k}" needs a body id or a nonempty '
+                                 'list of body ids, e.g. a="$0", b=["$1","$2"].')
+            sides.append(names)
+        if max(map(len, sides)) > 1:
+            refs["targets"], refs["tools"] = map(_body_selectors, sides)
+            out["refs"], out["params"] = refs, params
+            notes.append(f'{label}: converted a/b lists to refs.targets and refs.tools.')
+            return out
+        params["a"], params["b"] = sides[0][0], sides[1][0]
+        if refs:
+            out["refs"] = refs
+        else:
+            out.pop("refs", None)
+        changed = True
+        notes.append(f'{label}: used the two body references as params.a and params.b.')
+
     if params.get("a") is None or params.get("b") is None:
         operands: list = []
         for k in _BOOLEAN_OPERAND_KEYS:
@@ -5047,9 +5189,10 @@ def _normalize_boolean_feature(feat: dict, notes: list) -> dict:
                          f'b="{operands[1]}"')
         elif params.get("op") is not None:
             raise ValueError(
-                f'boolean "{label}": needs its two operands — params.a and params.b, each a '
-                f'feature id ("f1") or a same-batch placeholder ("$0"). Build both bodies with '
-                f'"merge":false first so they stay separate solids.')
+                f'boolean "{label}": needs its two operands, target params.a and tool params.b. '
+                'Use a feature id ("f1") or batch reference ("$0"). For several tools use '
+                'a="$0", b=["$1","$2"]. Build primitives as separate solids with mode="new". '
+                'A transform with copy=true already produces a separate body.')
     if not changed:
         return feat
     out["params"] = params
@@ -7396,14 +7539,17 @@ _NATIVE_FILE_PLAN_LIMIT = 16 * 1024 * 1024
 
 
 def _native_file_path(value: Any, field: str, *, native: bool = False) -> str:
-    """Resolve and authorize a file through the existing filesystem jail."""
-    from .fs_tools import _canonical_target
+    """Resolve and authorize a file through the existing filesystem jail.
+
+    The jail is CHUDWARE_FS_ROOT, else the turn's project folder, as for
+    add_features(ops_file=) (#441): with no FS root every native file tool refused."""
+    from .fs_tools import _canonical_target, _project_root
 
     if not isinstance(value, str) or not value.strip() or "\0" in value:
         raise ValueError(f"{field} must be a non-empty path string")
     if not Path(value).is_absolute():
         raise ValueError(f"{field} must be an absolute path")
-    target, blocked = _canonical_target(value, allow_missing=True)
+    target, blocked = _canonical_target(value, allow_missing=True, root=_project_root())
     if blocked:
         raise cb.CoreError(blocked["hint"], code=blocked["reason"],
                            detail={"field": field})
@@ -7424,6 +7570,57 @@ def _native_report_path(value: str) -> str:
     if not Path(path).parent.is_dir():
         raise ValueError("output_path parent directory must already exist")
     return path
+
+
+def _apply_redundant(ops: list, redundant: Any, interpreted: list) -> list:
+    """Give every primitive boss in the batch redundant=<value> unless it sets its own."""
+    if redundant not in ("keep", "fail"):
+        raise ValueError(f'add_features: redundant must be "keep" or "fail" (got {redundant!r})')
+    tagged = 0
+    for op in ops:
+        if not isinstance(op, dict) or _slug(op.get("op")) != "add_feature":
+            continue
+        feature = op.get("feature")
+        if not isinstance(feature, dict) or feature.get("type") not in _PRIMITIVE_TYPES:
+            continue
+        params = feature.get("params") if isinstance(feature.get("params"), dict) else {}
+        mode = feature.get("mode", params.get("mode", "boss"))
+        if mode == "cut" or "redundant" in feature or "redundant" in params:
+            continue
+        feature["redundant"] = redundant
+        tagged += 1
+    if tagged and redundant == "keep":
+        interpreted.append(f'redundant="keep" on {tagged} primitive boss(es)')
+    return ops
+
+
+def _recipe_names(ops: list) -> list:
+    """The feature names an add_features batch creates, in order (unnamed features skipped)."""
+    names = []
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        kind = _slug(op.get("op") if op.get("op") is not None else op.get("type"))
+        if kind != "add_feature":
+            continue
+        feature = op.get("feature") if isinstance(op.get("feature"), dict) else op
+        name = feature.get("name")
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return names
+
+
+def _recipe_match(names: list, entry: dict) -> dict:
+    """Compare a saved file's feature tree with the features a recipe builds."""
+    built = [str(f.get("name") or f.get("label") or "") for f in entry.get("features") or []
+             if isinstance(f, dict)]
+    have, want = set(built), set(names)
+    missing = [n for n in names if n not in have]
+    extra = [n for n in built if n and n not in want]
+    return {"matches": not missing and not extra and len(built) == len(names),
+            "recipe_features": len(names), "file_features": len(built),
+            "missing": missing[:20], "missing_count": len(missing),
+            "extra": extra[:20], "extra_count": len(extra)}
 
 
 def _native_file_reply(result: dict, output_path: Optional[str] = None) -> str:
@@ -7591,8 +7788,8 @@ def _native_read_file(path: str, sections: Optional[list[str]],
                        "valid_sections": list(_NATIVE_READ_SECTIONS)})
     try:
         if isinstance(path, str) and path.strip() and not Path(path).is_absolute():
-            from .fs_tools import _canonical_target
-            target, blocked = _canonical_target(path, allow_missing=True)
+            from .fs_tools import _canonical_target, _project_root
+            target, blocked = _canonical_target(path, allow_missing=True, root=_project_root())
             if blocked:
                 raise cb.CoreError(blocked["hint"], code=blocked["reason"],
                                    detail={"field": "path"})
@@ -8135,9 +8332,70 @@ def _open_bores(cuts: dict, faces: list, lines: list) -> list:
             continue
         wall = 2 * max(sides)
         if 185 < wall < 330:
+            # A ring just outside the wall, on the bore's mid-height, all the way round: the
+            # rim edges this finds are any straight edges on the circle, so on a slab of
+            # overlapping rods the opening it implies can point the wrong way.
+            mid = sum(sum(c * a for c, a in zip(face["centroid"], axis)) * face["area_or_len"]
+                      for face, _a, _f in parts) / area
+            u = [m / size for m in mean]
+            v = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2],
+                 axis[0] * u[1] - axis[1] * u[0]]
+            ring = [[f + mid * a + radius * 1.02 * (math.cos(t) * p + math.sin(t) * q)
+                     for f, a, p, q in zip(foot, axis, u, v)]
+                    for t in (math.radians(k * 10) for k in range(36))]
+            # The ring's points in the opening, which faces away from the wall (k = 18).
+            gap = [ring[k] for k in range(36) if abs(180 - k * 10) <= (360 - wall) / 2]
             found.append({"feature": fid, "diameter_mm": round(2 * radius, 3),
-                          "wall_deg": round(wall)})
+                          "wall_deg": round(wall), "_ring": ring, "_gap": gap})
     return found
+
+
+_NAMED_AXES = {"x": (1, 0, 0), "+x": (1, 0, 0), "-x": (-1, 0, 0), "y": (0, 1, 0),
+               "+y": (0, 1, 0), "-y": (0, -1, 0), "z": (0, 0, 1), "+z": (0, 0, 1),
+               "-z": (0, 0, -1)}
+
+
+def _number(v: Any) -> Optional[float]:
+    v = v.get("value") if isinstance(v, dict) else v
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _inside_cut_tool(point: list, feature: dict, mode: str = "cut") -> bool:
+    """`point` lies inside a primitive box or cylinder tool of `mode` (simple placement only)."""
+    params = feature.get("params") if isinstance(feature.get("params"), dict) else {}
+    get = lambda key: params.get(key, feature.get(key))  # noqa: E731
+    # A primitive with no mode adds material, as the engine builds it.
+    if (get("mode") or "boss") != mode or get("at_offset") is not None:
+        return False
+    at = get("at") if get("at") is not None else [0, 0, 0]
+    if not (isinstance(at, list) and len(at) == 3 and all(_number(c) is not None for c in at)):
+        return False
+    at = [_number(c) for c in at]
+    axis = get("axis") if get("axis") is not None else [0, 0, 1]
+    axis = _NAMED_AXES.get(axis) if isinstance(axis, str) else axis
+    if not (isinstance(axis, (list, tuple)) and len(axis) == 3):
+        return False
+    norm = math.sqrt(sum(float(a) ** 2 for a in axis))
+    if norm <= 0:
+        return False
+    axis = [float(a) / norm for a in axis]
+    centered = get("centered") is not False
+    if feature.get("type") == "box":
+        size = [_number(get(k)) for k in ("length", "width", "height")]
+        if None in size or [round(a, 9) for a in axis] != [0, 0, 1]:
+            return False  # rotated boxes are left to the warning
+        lo = [c - (z / 2 if centered else 0) for c, z in zip(at, size)]
+        return all(l < p < l + z for l, p, z in zip(lo, point, size))
+    if feature.get("type") == "cylinder":
+        radius, height = _number(get("radius")), _number(get("height"))
+        if radius is None or height is None:
+            return False
+        base = [c - (a * height / 2 if centered else 0) for c, a in zip(at, axis)]
+        off = [p - b for p, b in zip(point, base)]
+        along = sum(o * a for o, a in zip(off, axis))
+        radial = math.sqrt(max(0.0, sum(o * o for o in off) - along * along))
+        return 0 < along < height and radial < radius
+    return False
 
 
 def _open_bore_warning(doc_id: str, ops: list, id_map: dict, tree: dict) -> Optional[dict]:
@@ -8153,6 +8411,23 @@ def _open_bore_warning(doc_id: str, ops: list, id_map: dict, tree: dict) -> Opti
     lines = (cb.call("doc_query", {"doc_id": doc_id, "query": {
         "of": "edge", "surf": "line"}}) or {}).get("matches") or []
     bores = _open_bores(cuts, faces, lines)
+    # A bore that opens into another cut of the part (the round ends of a slot made from two
+    # cylinders and a box between them, the rods of a slab of overlapping round cuts) is the
+    # designed shape, not a breakout.
+    features = [f for f in tree.get("features") or []
+                if isinstance(f, dict) and not f.get("suppressed")]
+    bores = [b for b in bores if not any(
+        f.get("id") != b["feature"] and _inside_cut_tool(point, f)
+        for f in features for point in b["_ring"])]
+    # Nor is one whose opening a LATER boss fills: a D-bore made as a round cut and then a
+    # box boss across its flat (the hand session's motor bore, about 260 degrees of wall).
+    order = {f.get("id"): i for i, f in enumerate(features)}
+    bores = [b for b in bores if not (b["_gap"] and all(any(
+        order.get(f.get("id"), -1) > order.get(b["feature"], len(features))
+        and _inside_cut_tool(point, f, "boss") for f in features) for point in b["_gap"]))]
+    for b in bores:
+        b.pop("_ring", None)
+        b.pop("_gap", None)
     if not bores:
         return None
     names = {f.get("id"): f.get("name") for f in tree.get("features") or []}
@@ -8209,6 +8484,7 @@ def _prepare_add_features_ops(ops: list, doc_id: str, auto_define: bool,
     # Catch invalid indices before insertion can turn them into references to generated ops.
     _validate_batch_placeholders(ops, check_producers=False)
     ops = _unmerge_boolean_operands(ops, notes)
+    ops = _current_boolean_operands(ops, notes)
     original_count = len(ops)
     ops = _repair_merged_boolean_operands(ops, doc_id, notes)
     repair_count = len(ops) - original_count
@@ -8304,7 +8580,12 @@ def _model_history_feedback(response: dict) -> Optional[dict]:
         "complete": report.get("complete"),
         "findings": lines[:8],
         "finding_count": len(findings),
+        "shown_findings": min(8, len(lines)),
+        "findings_truncated": len(lines) > 8,
     }
+    duplicates = len(findings) - info - len(lines)
+    if duplicates:
+        out["duplicate_findings"] = duplicates
     if len(lines) > 8:
         out["omitted_findings"] = len(lines) - 8
     if info:
@@ -8707,10 +8988,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         Follow with add_features(...) to build geometry. Each part is a real parametric feature
         tree (undo/redo, editable parameters), not a one-shot mesh.
 
-        A minted part is saved into the project folder when one is configured
-        (persisted:true, saved_path). Without one the reply carries persisted:false and a
-        one-line `warning`; the part is still live and editable — save_part(path="….step+")
-        writes it to a file when you need one.
+        A minted part is still empty, so no file is written yet: the reply carries
+        persisted:false and a `persistence_note`, and the first add_features that gives it
+        content saves it into the project folder when one is configured (persisted:true,
+        saved_path). Without a project folder the reply carries a one-line `warning`; the
+        part is still live and editable — save_part(path="….step+") writes it to a file
+        when you need one. That auto-saved project file is scratch until it is saved on
+        purpose: close_part(doc_id, discard=True) deletes it again (removed_files) unless
+        it was saved by save_part/export_part or the app, or the document stays open.
         """
         try:
             # The name is minted VERBATIM: the engine's resume_if_open keys on it as given,
@@ -8779,8 +9064,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     f'plm_timeline')
                 out["note"] = (f'{out["note"]}; {collision_note}'
                                if out.get("note") else collision_note)
-            # Land the (still empty) part in the user's project folder immediately so it
-            # exists as a real, openable file; add_features refreshes it as geometry grows.
+            # An empty part gets no project file yet (persisted:false, persistence_note):
+            # the first add_features that gives it content writes <project>/<name>.step+.
+            note_new_part_doc(did)
             persist_result(did, out, actual)
             if (out.get("persist_error") or {}).get("code") == "no_project_save_dir":
                 # Expected without a configured project folder, not a failure: one short
@@ -8942,12 +9228,16 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
     def add_features(ops: Optional[list] = None, doc_id: Optional[str] = None,
                      background: bool = False, auto_define: bool = True,
                      expect_revision: Optional[int] = None, ops_file: Optional[str] = None,
+                     redundant: Optional[str] = None,
                      **extra: Annotated[Any, Field(default=None)]) -> str:
         """Apply an atomic list of document ops to build or edit a part.
 
         Use ops=[{"op":"add_feature","feature":{"type":"box","name":"Block",
         "params":{"length":40,"width":30,"height":20}}}] or edit_feature with an id
         and changed params/refs. Selectors belong in feature.refs, beside params.
+        {"op":"set_material","key":"alu_6061"} takes a registry key string or null
+        to clear. For custom materials (including mass_g), build the solid first,
+        then call standalone set_material(material={...}, doc_id=...).
         Reference earlier operations in this batch as "$<index>" (zero-based), or
         existing features by ID. Dimensions accept numbers, unit strings and expressions.
         Normalizations are reported in interpreted; validation failures reject the
@@ -8998,10 +9288,20 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         not a completed result. Use get_job or wait_job and inspect its nested result.
         background=True requests immediate handoff; open docs are autosaved beforehand.
 
+        A leading new_part followed by edits refuses an open name (part_name_taken).
+        Use fresh:true on that op for a separate part, or pass doc_id to edit an open part.
+
         ops_file: read the ops list from a JSON file instead of passing ops inline: either
         the list itself or {"ops": [...]}, at most 2 MB. The path goes through the same
         project-root jail as fs_read (CHUDWARE_FS_ROOT; relative paths are root-relative), so
         without a project folder it is refused and ops must be passed inline.
+
+        redundant="keep": a primitive boss that lies inside material already there (it adds
+        no volume) stays in the tree with a warning instead of failing the batch. Use it for
+        CSG-style recipes that union overlapping segments; a refused buried boss otherwise
+        detaches the next boss of its chain, and later cuts then go to that fragment. Set
+        per feature with "redundant":"keep" on a box/cylinder/sphere/cone/torus; an explicit
+        per-feature value wins. Cuts are unaffected.
 
         RETRYING SAFELY: expect_revision=<revision> applies the batch only if the document
         is still at that revision (read it from get_part/list_parts or the previous reply's
@@ -9017,7 +9317,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         of listed; every touched, failed, warned or rolled-back feature is still listed. A batch with a
         mode:"cut" feature that removes ~no volume or splits the body adds a
         cut_warnings entry: the cut hit the most recent body, which may not be the one meant.
-        A round cut that breaks out through the side of the body is reported there too.
+        A round cut that breaks out through the side of the body is reported there too,
+        unless its opening lies inside another box/cylinder cut (a slot's round ends).
         Sketch mutations return sketch_readbacks: read them before further sketch edits.
         VERIFY AT MILESTONES: do not render after every mutation. Measure/inspect once the
         features that realize a requirement are in (render when visual judgment is needed),
@@ -9058,6 +9359,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # message that taught the model nothing. Decode once, here, before any pass
             # touches the batch; anything that does not parse is left exactly as it came.
             ops = _decode_embedded_structures(ops, interpreted)
+            refusal = _batch_material_refusal(ops)
+            if refusal is not None:
+                _attach_notes(refusal, *_split_notes(interpreted))
+                return _dumps(refusal)
+            if redundant is not None:
+                ops = _apply_redundant(ops, redundant, interpreted)
             # Model-robustness: `new_part` is a top-level TOOL, not a batch op — but models
             # reliably open a build batch with {"op":"new_part","name":…} (or the bare
             # {"type":"new_part",…} — a real rejected batch from the field) because that
@@ -9085,15 +9392,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         f"{doc_id or created}, the document it already names. Leave out doc_id "
                         "to build in a new part")
                     continue
-                # Same resume-or-mint contract as the `new_part` TOOL (see its docstring
-                # and core/doc/session.cpp doc_new): a batch head naming a part that is
-                # ALREADY OPEN must resume it, not breed a numbered twin. This path used
-                # to call doc_new with no `resume_if_open`, so it always uniquified —
-                # measured live 2026-07-30: an agent created "fkey_live" with the tool,
-                # then opened a later batch with {"op":"new_part","name":"fkey_live"} and
-                # got a SECOND document, "fkey_live2", carrying 2 of the part's features
-                # while the other 7 stayed behind. One requested part, two tabs. The
-                # atomic-mint fix landed on the tool; this is its batch-op twin.
+                # Let doc_new decide atomically. A name lookup before the call would
+                # race another client creating the same part.
                 head_name = head.get("name") or head.get("part") or "part"
                 fresh = head.get("fresh", False)
                 # A different name is a new document, as for the tool; point out an
@@ -9104,6 +9404,17 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                         "name": head_name, **_doc_new_scope()})
                 created = r.get("doc_id")
                 minted = not r.get("reused")
+                if not minted and ops:
+                    return _dumps({
+                        "ok": False, "code": "part_name_taken", "applied": False,
+                        "doc_id": created, "revision": r.get("revision"),
+                        "feature_count": r.get("feature_count"),
+                        "error": (f'Part "{head_name}" is already open. No edits applied. '
+                                  f'To edit it, inspect it and pass doc_id="{created}" without '
+                                  'the leading new_part. To build a separate part, set '
+                                  '"fresh":true on new_part.')})
+                if minted:
+                    note_new_part_doc(created)
                 _CUR["doc_id"] = created
                 claim_process_doc(created)
                 if fresh and (r.get("name") or head_name) != head_name:
@@ -9322,6 +9633,15 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         "failed_features": fail,
                         "features": feats,
                     }
+                    # A transport failure says nothing about whether a smaller radius
+                    # would fit. Keep the original feature errors for diagnostics.
+                    if any("fillet isolation or result transport failed" in str(f.get("error") or "")
+                           for f in fail):
+                        fail_result["hint"] = (
+                            "Check that the matching chudware-shape-build-worker can run beside "
+                            "the CAD library. Preserve the radius and edge selection. A preview "
+                            "can succeed while the isolated build fails."
+                        )
                     # The batch failed, so the rewrite is now a SUSPECT: say what we read
                     # the ops as before the model re-sends the same spelling.
                     _attach_notes(fail_result, interpreted, assumptions)
@@ -9338,8 +9658,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                     {"revision": r.get("revision", 0), "tree": failed_tree,
                                      "owner_map": r.get("owner_map") or {},
                                      "rebuild": {"feature_status": fs}})],
-                                "hint": ("no model was called; regen_diagnose(doc_id=...) "
-                                         "can propose a fix on request (it calls a model)"),
+                                "hint": fail_result.get(
+                                    "hint", "no model was called; regen_diagnose(doc_id=...) "
+                                    "can propose a fix on request (it calls a model)"),
                             }
                     except Exception:  # noqa: BLE001 — findings must never mask the failure
                         pass
@@ -9872,7 +10193,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                      faces: Optional[list[Union[str, dict]]] = None,
                      component: Optional[str] = None) -> str:
         """Set physical material identity (and with it the default look) for a part, body or
-        assembly component.
+        assembly component. For a catalog mass, build the solid first, then call
+        set_material(material={"name":"motor","mass_g":10}, doc_id=...) separately.
+        Inside add_features, set_material takes a registry key string or null to clear.
 
         A material NAME resolves through the engineering material registry. With body=,
         its key is saved in body_materials for only that body; the document material
@@ -10324,6 +10647,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         stays open, frozen, and is listed under kept_drawings. doc_id may also name one
         drawing (a dwg-cpp… id) to close just it; discard=True closes it even with
         unsaved edits. A scratch copy (import_part(copy=True)) is always discarded.
+
+        discard=True also deletes the .step+ file new_part created and auto-saved for this
+        document in the project folder, listed in removed_files, when the document really
+        closed and nothing else wrote that file: a file that existed before, or that
+        save_part, export_part or the app saved, is never deleted, and a
+        document_still_open reply keeps it.
         """
         try:
             if isinstance(doc_id, str) and doc_id.strip().lower().startswith("dwg"):
@@ -10355,6 +10684,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             (type(rev) is int and type(saved_rev) is int and rev > saved_rev)):
                         return _dumps({"ok": False, "code": "unsaved_changes", "doc_id": d,
                                        "dirty": True, "message": "Document changed during save."})
+            bound_path = None
+            if discard:
+                bound_path = next((e.get("path") for e in
+                                   (cb.call("doc_list", {}) or {}).get("docs", [])
+                                   if isinstance(e, dict) and e.get("doc_id") == d), None)
             drawings_before = open_drawings(d)
             method = "doc_discard" if discard and cb.active_daemon_mode() else "doc_close"
             r = cb.call(method, {"doc_id": d})
@@ -10367,6 +10701,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             forget_touched_doc(d)
             forget_scratch_doc(d)
             if r.get("detached"):
+                forget_minted_scratch_file(d)  # still open elsewhere: its file stays
                 _unpublish(d)
                 if _CUR["doc_id"] == d:
                     _CUR["doc_id"] = None
@@ -10400,6 +10735,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 _DOC_ALIASES.pop(k, None)
             out = {"ok": True, "closed": r.get("closed", True), "doc_id": d,
                    **({"discarded": r.get("discarded", True)} if discard else {})}
+            removed = (remove_minted_scratch_file(d, bound_path)
+                       if discard and out["closed"] is not False else [])
+            forget_minted_scratch_file(d)
+            if removed:
+                out["removed_files"] = removed
             out.update(_release_drawings_of(drawings_before))
             return _dumps(out)
         except Exception as e:  # noqa: BLE001
@@ -10408,7 +10748,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def inspect_native_files(paths: list[str], output_path: Optional[str] = None) -> str:
+    def inspect_native_files(paths: list[str], output_path: Optional[str] = None,
+                             ops_file: Optional[str] = None) -> str:
         """Inspect native .step+ metadata WITHOUT opening a document or evaluating geometry.
 
         paths: absolute native file paths inside CHUDWARE_FS_ROOT. Returns native schema,
@@ -10422,6 +10763,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         returns counts, bounded failure previews and output_path. Existing files are never
         overwritten. Without output_path, replies above 32 KiB become an explicit summary;
         repeat with output_path or smaller batches for full metadata. Native CAD is read-only.
+
+        ops_file: an add_features recipe (the same JSON ops_file add_features takes). Each
+        file then carries recipe_match: matches, recipe_features / file_features counts and
+        the feature names the recipe builds that the file lacks (missing) or the file has that
+        the recipe does not (extra). A file saved from an older recipe shows up as
+        matches:false without opening it.
         """
         try:
             if not isinstance(paths, list) or not paths:
@@ -10429,7 +10776,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             guarded = [_native_file_path(p, f"paths[{i}]", native=True)
                        for i, p in enumerate(paths)]
             report = _native_report_path(output_path) if output_path is not None else None
+            names = _recipe_names(_read_ops_file(ops_file)) if ops_file is not None else None
             result = cb.call("doc_file_operations", {"action": "inspect", "paths": guarded})
+            if names is not None and isinstance(result, dict):
+                for entry in result.get("files") or []:
+                    if isinstance(entry, dict) and entry.get("ok") is not False:
+                        entry["recipe_match"] = _recipe_match(names, entry)
             return _native_file_reply(result, report)
         except Exception as exc:  # noqa: BLE001
             return _native_file_error(exc, "inspect")
@@ -10548,7 +10900,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def save_part(path: Optional[str] = None, doc_id: Optional[str] = None,
-                  allow_empty: bool = False) -> str:
+                  allow_empty: bool = False, cache: Optional[str] = None) -> str:
         """Save the part as Chudware's NATIVE .step+ — the editable, reopenable format. PREFER THIS.
 
         .step+ is the only format that round-trips the full PARAMETRIC feature tree (so the user
@@ -10595,6 +10947,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
         Agent edits are automatically persisted to their native file or project destination.
         The system reports persistence errors and does not silently save unsaved human edits.
+        cache= picks the rebuild caches a part's file carries: "full" (default: build
+        checkpoints and display mesh), "result" (no build checkpoints: the first edit after
+        reopen rebuilds the tree) or "none" (no checkpoints and no display mesh). Use "result"
+        for a part kept in version control: a long tree's checkpoints can exceed 100 MB. The
+        choice holds for that document's later saves until another is given.
         Empty documents (no bodies, studies or mesh references) are refused without
         writing; allow_empty=True explicitly saves one. A document containing only
         studies, mesh references, or an unbuilt rollback suffix is not empty.
@@ -10674,8 +11031,13 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         "the user sees them live, then save_part(doc_id="
                         f"{holder.get('doc_id')}); or save this document under a new name.")})
             try:
-                r = cb.call("doc_save", {"doc_id": d, "path": out,
-                                          "if_no_human_dirty": True})
+                save_params = {"doc_id": d, "path": out, "if_no_human_dirty": True}
+                if cache is not None:
+                    if cache not in ("full", "result", "none"):
+                        return _dumps({"ok": False, "code": "invalid_cache",
+                                       "error": 'cache must be "full", "result" or "none"'})
+                    save_params["cache"] = cache
+                r = cb.call("doc_save", save_params)
             except cb.CoreError as exc:
                 if exc.code != "path_bound_to_other_doc":
                     raise
@@ -10691,6 +11053,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             retired = None
             if ok:
                 _note_session_saved(d, written)
+                forget_minted_scratch_file(d)  # saved on purpose: the file is kept
                 if path:
                     # An explicit destination supersedes a copy the harness placed itself —
                     # only the file THIS doc lived in until now (doc ids are reused across
@@ -10722,15 +11085,29 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
     # Document edit jobs: their work is one engine rebuild, unlike a long simulation solve.
     _DOC_REBUILD_JOBS = frozenset({"add_features", "simplify_part"})
+
+    def _rebuild_progress() -> Optional[list]:
+        """The engine's rebuilds in flight; None when the engine cannot say (older build)."""
+        try:
+            reply = cb.call("prof_compile_progress", {})
+        except Exception:
+            return None
+        compiles = reply.get("compiles") if isinstance(reply, dict) else None
+        return compiles if isinstance(compiles, list) else None
     _DOC_REBUILD_OVERDUE_S = 300.0
 
     @mcp.tool()
     @result_contract("Job completion does not imply operation success; inspect the nested result.")
     def get_job(job_id: str) -> str:
-        """Poll a background job started by run_cfd_flow/run_fea_*(background=True).
+        """Poll a background job including a long STEP import_part or simulation.
 
         Returns {status: "running"|"done"|"error", elapsed_s}; when done, the solve `result`
         is included. A document edit job still running after 5 min sets overdue:true.
+        A running STEP import reports progress.source_bytes and rebuild rows for active
+        compiles, including body_index and body_key during display tessellation.
+        A running add_features/simplify_part job reports rebuild: the engine's live position
+        in each rebuild in flight (feature_index of feature_count, feature id/type/name,
+        feature_elapsed_s on that feature and compile_elapsed_s).
         "done" means execution finished, not that it succeeded: a result with ok:false
         also sets this reply's ok:false and exposes its error, code, reason and detail.
         Polling a long solve this way never trips the per-call transport timeout that would
@@ -10777,6 +11154,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     "behind it. Tell the user which edit is stuck (restarting Chudware ends "
                     "it); meanwhile work on another document, e.g. import_part(copy=True) of "
                     "the last saved file.")
+        if snap["status"] == "running" and (snap["kind"] in _DOC_REBUILD_JOBS
+                                             or snap["kind"] == "import_part"):
+            rebuild = _rebuild_progress()
+            if rebuild is not None:
+                out["rebuild"] = rebuild
         if snap.get("progress"):
             progress = dict(snap["progress"])  # retain the final phase on done/error, too
             # LBM reports progress via a file the engine writes each checkpoint — fold it in so the

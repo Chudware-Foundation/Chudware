@@ -574,12 +574,12 @@ class AiVcStore:
 
     def _append_chain(self, doc_id: str, rec: dict[str, Any]) -> None:
         p = self._chain_path(doc_id)
-        with p.open("a", encoding="utf-8") as f:
+        with p.open("a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n")
 
     def _write_meta(self, doc_id: str, meta: dict[str, Any]) -> None:
         self._meta_path(doc_id).write_text(
-            json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
+            json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8", newline="\n")
 
     def _read_meta(self, doc_id: str) -> dict[str, Any]:
         p = self._meta_path(doc_id)
@@ -842,7 +842,7 @@ class AiVcStore:
         # (objects stay for content-addressed dedup; orphan GC is a later concern).
         keep = chain[-keep_last:]
         p = self._chain_path(doc_id)
-        with p.open("w", encoding="utf-8") as f:
+        with p.open("w", encoding="utf-8", newline="\n") as f:
             for rec in keep:
                 f.write(json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n")
 

@@ -3276,15 +3276,7 @@ def test_new_part_resume_discards_unbuilt_orphans(suffix):
     assert built["doc_id"] in open_ids, "a document with geometry is NEVER discarded"
 
 
-def test_new_part_batch_head_resumes_instead_of_breeding_a_twin():
-    """`{"op":"new_part"}` as a BATCH HEAD is the second minting path, and the atomic
-    resume-or-mint fix originally landed only on the new_part TOOL.
-
-    Measured live 2026-07-30: an agent created "fkey_live" with the tool, built 7
-    features, then opened a later batch with {"op":"new_part","name":"fkey_live"} and no
-    doc_id — this path called doc_new with NO resume_if_open, so it uniquified and the
-    part's remaining work landed in a second document, "fkey_live2". One requested part,
-    two tabs, which is exactly the duplication the user reported."""
+def test_new_part_batch_head_needs_explicit_target_to_edit_an_open_part():
     name = _unique_part_name("twin")
     first, _ = _call("new_part", {"name": name})
     r, _ = _call("add_features", {"doc_id": first["doc_id"], "ops": [
@@ -3296,9 +3288,15 @@ def test_new_part_batch_head_resumes_instead_of_breeding_a_twin():
     got, _ = _call("add_features", {"ops": [
         {"op": "new_part", "name": name},
         cb.feat("cylinder", "Post", {"radius": cb.dim(2), "height": cb.dim(10)})]})
-    assert got["ok"], got
-    assert got["doc_id"] == first["doc_id"], got
-    assert any("resumed the open part" in n for n in (got.get("interpreted") or [])), got
+    assert not got["ok"] and got["code"] == "part_name_taken", got
+    assert got["doc_id"] == first["doc_id"] and "created_doc" not in got, got
+    assert got["feature_count"] == 1 and got["revision"] == r["revision"]
+    row = next(d for d in cb.call("doc_list", {})["docs"] if d["doc_id"] == first["doc_id"])
+    assert row["feature_count"] == 1 and row["revision"] == r["revision"]
+
+    edited, _ = _call("add_features", {"doc_id": got["doc_id"], "ops": [
+        cb.feat("cylinder", "Post", {"radius": cb.dim(2), "height": cb.dim(10)})]})
+    assert edited["ok"], edited
 
     series = [d for d in cb.call("doc_list", {})["docs"]
               if _in_series(str(d.get("name", "")), name)]
@@ -3634,7 +3632,8 @@ def test_check_interference_include_coincident_contacts():
     default, _ = _call("check_interference", {"doc_id": doc})
     assert default["ok"] is True and default["clearances"] == [], default
     assert len(default["contacts"]) == 1 and default["contacts"][0]["touching"], default
-    assert "TOUCH" in default["summary"] and "see contacts" in default["summary"], default
+    assert default["summary"].count("TOUCH") == 1 and "see contacts" in default["summary"], default
+    assert "include_coincident" not in default["summary"]
 
     ci2, _ = _call("check_interference", {"doc_id": doc, "include_coincident": False})
     assert ci2["ok"] is True, ci2
@@ -3652,7 +3651,7 @@ def test_render_part_caption_pairs_image_with_text():
 
     # call_tool returns the bare flattened content list for image tools (no structured
     # result) — same shape test_render_part_returns_image hunts through.
-    result = asyncio.run(server.mcp.call_tool("render_part", {"doc_id": doc}))
+    result = asyncio.run(server.mcp.call_tool("render_part", {"doc_id": doc, "view": "grid"}))
     content = result[0] if isinstance(result, tuple) else result
     image = _find_image(content)
     assert image is not None, f"no ImageContent in {content!r}"

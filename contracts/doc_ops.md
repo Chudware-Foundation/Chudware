@@ -1354,3 +1354,30 @@ before. `cam_open` reads a stored path in any spelling, drops the `doc_id` store
 and returns `tree.part.path` as the file found (absolute) with
 `found: true|false`. When that file is open, the job is bound to its document without an
 undo step or a change to save.
+
+**Drive-relative paths (2026-12-20).** A drive-relative path (`C:a.step+`, `C:`) names no fixed
+folder on any OS: it is never resolved, not by the moved-project search either, and native file
+inspection reports it unsupported, so relocation refuses it.
+
+**Topology runs and imported files (2026-12-20).** Each file a retained topology run records
+under `runs[].result.artifacts.<key>` keeps `path` (absolute, as written on the machine
+that ran it) and gains `project_path`, its '/'-separated path relative to the project folder
+the run wrote into. The GUI reads a run file that is not at `path` as above: `project_path`
+under the document's project folder, then the moved-project search from the document's folder.
+Runs recorded before `project_path` existed use that search alone. An import feature's
+`params.source_path` is still stored as given; the geometry is embedded, so the file is used
+only by "Open Part" and "Open Part Location", which read it the same way.
+
+## 46. Contact evidence in `interface_check` (append-only, 2026-12-21)
+
+Each pair's `checks.contact_plane` adds `face_distance_mm`, the unsigned minimum distance
+between the two bounded faces or null when unmeasured. `gap_mm` remains the signed plane
+offset. A contact pass requires the plane tolerances and a bounded distance at most
+0.000001 mm. A point or edge can qualify. Bearing area remains unknown. The measurement
+uses the live body IDs, including those of pattern instances.
+
+An explicitly requested seat fails for separated footprints or an excessive gap.
+A nonzero distance mate does not request contact. An inferred flush datum without
+evidence of touching, missing measurements and gaps within tolerance that do not
+establish contact return `skip`. Read the pair's contact status independently of the
+overall result. A skipped check supplies no evidence of contact.

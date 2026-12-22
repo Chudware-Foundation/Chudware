@@ -13,6 +13,9 @@
 //     figure was actually present (0 is a real value);
 //   * a compact result may replace the visible chat ONLY with a nonempty explicit payload —
 //     Omp online compaction omits messages, and an empty array must never wipe chat.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -195,6 +198,33 @@ void test_tool_state_uses_only_reported_metadata() {
     assert(!ui::parseOmpToolState({{"ok", false}, {"tools", json::array()}}, rows));
 }
 
+void test_tool_snapshot_refresh_and_session_switch() {
+    ui::OmpToolSnapshot state;
+    const json reply = {{"ok", true}, {"tools", json::array({{{"name", "cad"}, {"available", true}}})}};
+    state.select("one", "a");
+    state.finish(state.begin(1.0), true, reply);
+    assert(state.loaded && !state.pending && state.rows.size() == 1 && state.problem.empty());
+    state.finish(state.begin(2.0), false, nullptr);
+    assert(state.loaded && !state.problem.empty() && state.rows.front().available);
+    state.finish(state.begin(3.0), true, {{"ok", false}, {"reason", "session_not_live"}});
+    assert(state.problem.find("Resume") != std::string::npos);
+    state.finish(state.begin(4.0), true, reply);
+    assert(state.problem.empty() && state.loaded);
+    const unsigned stale = state.begin(5.0);
+    state.select("two", "b");
+    state.select("one", "a");
+    const unsigned current = state.begin(6.0);
+    state.finish(stale, true, reply);
+    assert(state.pending && !state.loaded && state.rows.empty());
+    state.finish(current, true, {{"ok", true}});
+    assert(!state.pending && !state.loaded && !state.problem.empty());
+    state.select("one", "new");
+    assert(state.problem.empty() && state.rows.empty());
+    state.finish(state.begin(7.0), true, reply);
+    state.select("", "");
+    assert(!state.loaded && state.rows.empty());
+}
+
 void test_onboarding_key_acknowledgements_are_provider_bound() {
     assert(std::string(ui::kOmpSetKeyMethod) == "omp_set_key");
 
@@ -247,6 +277,7 @@ int main() {
     test_login_event_url_wins_regardless_of_tag();
     test_session_stats_nested_and_flat();
     test_tool_state_uses_only_reported_metadata();
+    test_tool_snapshot_refresh_and_session_switch();
     test_compact_replacement_guard();
     test_onboarding_key_acknowledgements_are_provider_bound();
     std::printf("test_omp_descriptors: OK\n");

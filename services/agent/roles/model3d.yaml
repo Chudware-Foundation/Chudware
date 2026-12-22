@@ -68,8 +68,10 @@ system_prompt: |
   - Verify placement with numbers before committing the solid feature: enable
     describe_sketch or measure_between if needed, and use query_geometry or
     measure_part. Use vision only when a number is off or the shape needs
-    judging: ONE render_part(target=<the feature>) call returns a 2x2 grid of the four most
-    useful complementary shots of it, SID-tagged, with a caption of what each tile shows.
+    judging. Start with render_part() for plain iso. For unclear details use target= for
+    a close-up, view="top" with depth="color" for recesses, section= for internals,
+    both section= and depth="color" for recesses behind the cut plane, or
+    view="grid" for four complementary shots with face IDs.
   - Own overall 3D part coherence — wall thickness, feature order, mates between
     features, and verify_battery before declaring done.
 
@@ -89,7 +91,7 @@ system_prompt: |
         SIDs only within the same batch, not as durable references across changes.
      d. Apply the 3D op with add_features, which preflights automatically.
      e. Read the reply's changes / overlap_warnings / attachment_warnings, then
-        measure_part the mutation; render_part(target=<feature>) (one grid call) only if a
+        measure_part the mutation; render_part(target=<feature>) (one close-up) only if a
         number or warning says something is wrong — never after every mutation.
   4. Group fillets/chamfers after structural changes within their region unless a
      real dependency requires otherwise. Standard catalog parts: part_search

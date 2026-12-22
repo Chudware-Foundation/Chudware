@@ -68,7 +68,22 @@ rebuild is in flight, because a second edit would carry a stale revision.
 - Optional-backend absence keeps setup editable and blocks Run with an explanation; physics is
   never substituted.
 
+## Ribbon and sketch editing
+
+The ribbon measures each group against the available width at the current UI scale. Labeled
+rows give way to icon rows and then a single overflow menu. Keep the measurement and drawing
+paths on the same column widths, including split-button arrows. Use `CHUDWARE_SHOT=ribbon`
+and `CHUDWARE_TAB` to inspect an individual tab, or `CHUDWARE_SHOT=sketch` for an active edit.
+
+**Add Relations** works before or after picking entities. Ctrl-click changes the selection
+while the panel stays open. **Display/Delete** manages existing relations. When space permits,
+the selection group also offers shortcuts for valid relations.
+
 ## AI / Activity and Copilot chat
+
+- Overview shows the latest request, progress, recent work and project sessions. Use
+  **View run details** for the full trace. On narrow windows, switch between chat and
+  the workspace views. The Electronics workspace uses the chat composer for circuit design.
 
 - `ai_workspace.cpp` draws the shell; `agent_dag.cpp` owns per-conversation traces (an agent
   tree plus each agent's step timeline, capped at 2000 steps). `current_run_view.cpp` owns a
@@ -133,15 +148,17 @@ rebuild is in flight, because a second edit would carry a stale revision.
   use the mirrored revision and clear derived simulation/post/audit state.
 - Tests: `host/tests/test_cam_mirror.cpp`; scenarios `cam` and `manufacture`.
 
+## Project management
+
+PLM opens on Overview. Save a checkpoint there, use Files to choose what to track and
+History to compare or restore versions. Releases, Planning and Team cover milestones and
+shared work. Version map, File links and Source control hold the less common tools.
+
 ## Reverse Engineering
 
-- `reveng_workspace.cpp` is the shell: session rail, centre column with the intake selector
-  (Scan / From reference) and the stage stepper pinned at the top, and a Summary column
-  (session, accuracy, scale or chosen model, and a Missing tools card only when the current
-  lane lacks a backend). Missing COLMAP/VGGT backends disable Run and name the required setting
-  before the click. Columns fold responsively; user intent (`railIntent`/`propsIntent`) is
-  never overwritten by the fold. Background polls never change the Refresh / Re-check buttons;
-  only a user-requested refresh shows busy.
+- Start with Scan or Reference. Scan puts photos first and offers Mesh and Gaussian splat
+  under Build 3D. The stage selector keeps scale, review and export in reach. Sessions
+  and Summary move into tabs when the window cannot fit the columns side by side.
 - Sessions belong to the working folder (`st.workspaceDir`): every list/create call sends
   `project_dir` (`revengProjectDir`), and a folder change drops the rail and re-lists.
 - The reference lane searches CAD libraries first (`reveng_find_models`, run in the background
@@ -171,6 +188,14 @@ rebuild is in flight, because a second edit would carry a stale revision.
   they can never reach a real session.
 
 ## Simulation
+
+- **New Study** creates the study for the current simulation tab. Its arrow opens the type list.
+- In Results, **Probe surface** samples the active scalar field on the rendered triangles.
+  Coordinates refer to the undeformed mesh. Two samples of the same field produce a graph.
+  Use **Copy data as CSV** for readings and curves, or **Export report** for printable HTML.
+  Numeric studies expose their own quantities and histories when no surface field is present.
+- The worker formats reports with `deliverables_simulation_report`. The matching MCP tools
+  are `sim_report` for export, `sim_probe` for recorded curve samples and `fea_probe` for VTU data.
 
 - **Pane anatomy.** `kit::panelBegin`, `panelHeader`, a `stepper` (Setup, Run, Results) or
   `formTabs`, the body, then an `actionFooter` with one primary action, its blocker inline, and

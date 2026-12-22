@@ -74,6 +74,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face
+  Check mesh_quality.pressure_area for each nonzero pressure. Compare mesh_area_mm2,
+  coverage (mesh/CAD area, when available) and applied_force_n against the intended
+  loaded region. Opposite normals cancel in the resultant. A warning above 2% area
+  mismatch calls for checking the selection and refining the mesh. The solver leaves
+  pressure unchanged. Even exact force balance can coexist with a missed patch.
   material : "steel" | "aluminum" | "titanium" | "stainless" | "brass" | "abs" | "pla"
              (or an explicit dict with E_mpa / nu / density_g_cm3 / yield_mpa).
   Returns max von-Mises stress (MPa), max displacement (mm), and the min factor of safety
@@ -88,6 +93,16 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
+
+sim_probe(study=study_id, doc_id=doc_id) lists the available solver curves. Supply
+  series=1, samples=[1,2] for exact readings (both 1-based). Pass the returned samples
+  to sim_report as probes. For unsaved results use the setup and study_result as below.
+sim_report(output_path="study.html", study=study_id, doc_id=doc_id) saves a printable report
+  from a stored result. For other solvers supply study={"type": ..., "name": ..., ...setup}
+  and study_result=<full solver reply>. Include probes=fea_probe(points=...)["samples"]
+  or unit-labeled rows. For additional graphs pass plots=[{"title": ..., "x_label": ...,
+  "y_label": ..., "x": [...], "y": [...]}] using measured samples and labeled units.
+  Preserve warnings and convergence evidence. A report alone is not a release check.
 
 fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(start_mm,
   end_mm, allowable_mpa, category) linearizes the stress tensor along a line through a wall
@@ -131,9 +146,11 @@ run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the 
     {"face":"top", "flux_w_m2":5000, "schedule":{"points":[[0,1],[2,0.2]], "period_s":4}}
        piecewise sample-and-hold; each load keeps its OWN independent schedule
     {"face":"left", "h_w_m2k":25, "t_amb_c":20}                                 convection film
-  Result: summary.max_temp_c = the PEAK over the whole run (max-temp envelope) at
-  summary.max_temp_time_s, plus per-frame max temps at the requested frame times. Use this to
-  check duty-cycled electronics/heater loads that never reach the 100%-on steady state.
+  summary.max_temp_c is the highest nodal temperature at initialization or any time step,
+  first reached at summary.max_temp_time_s. Each step uses the mean scheduled flux over
+  that interval to preserve input energy. A peak can occur between steps. Choose dt_s
+  short enough to resolve each pulse and reduce it until the peak converges. Requesting
+  more frames alone does not refine the time steps.
 
 run_fea_buckling(fixtures, load, material, n_modes, size_mm=8, vtu_path=None,
   max_load_factor=10000) — engine
@@ -630,13 +647,19 @@ HOW TO USE
      (reused=true) at unchanged relative poses count toward pairs_checked, not missing work.
      Known hits survive incomplete checks. The loop playback copy is not another check.
      interference.first_collision_step / first_collision_values ({mate_id: value}) and
-     detail describe ONLY the first colliding sample. With several drivers read
+     detail describe the first hit of either kind. For each kind read frame.overlap
+     and below_min_clearance, and interference.first_overlap_step and
+     first_clearance_violation_step. With several drivers read
      driver_values and first_collision_values: frame.value, mate_id and
      first_collision_value name only a single driver and are omitted then. The top-level
      pose_check is {ok, failed_frames}; each frame keeps its own pose_check. tolerance is per frame, 1e-9 x max(1, L/100 mm)
      (capped at 1e-6) for the largest coordinate L the solve touches, so it moves as parts
-     move; converged means every mate residual <= that frame's tolerance.
+     move. Angle sweeps retry a failed residual <= 1e-7 with base 1e-7 (cap 1e-6).
+     Converged means every mate residual <= that frame's tolerance.
      Live poses/mates/history never change: it solves a snapshot.
+     For a virtual hinge, zero preserves the authored relative orientation, including
+     any initial yaw. asm_edit_mate takes a WORLD pin like asm_mate. To reuse the
+     stored pin, set axis_frame:"local" on the edit. Scalar edits preserve the pin.
      ANGLE SIGN: an angle mate's value is b's rotation relative to a about the hinge axis,
      right-hand rule (thumb along the axis, b turns the way the fingers curl). The axis is
      value.axis as authored; a derived pin axis points along a's +X/+Y/+Z for a pin on that
@@ -688,7 +711,12 @@ TRUE-ASSEMBLY WORKFLOW
      and reports the original as `earlier_version`; to revise the original instead,
      keep its name and edit it in place (plm_timeline / plm_rollback).
   3. asm_add_component(path, fixed=True) grounds the base (first defaults fixed);
-     add other saved parts as they arrive. `at` gives only a starting pose for
+     doc_id is the destination assembly. To place an open part with a backing file
+     use source_doc_id instead of path, also in components rows. Save a new part first.
+     Compare solve_mates source_status.snapshot across solves for changes to the
+     source inputs, even after a live refresh. check_interference counts component
+     pairs. To check bodies within one component, run it on that source part.
+     `at` gives only a starting pose for
      the solver, never a substitute for mates on moving/fixed interfaces.
      A caller-typed relative path is selected-workspace relative, not relative
      to the assembly file or worker cwd. With no workspace, use an absolute path.
@@ -750,17 +778,32 @@ TRUE-ASSEMBLY WORKFLOW
      check_interference members= (also components=) accepts component IDs or member names;
      a suppressed or unknown component ID is refused by name, never narrowed away.
      describe_assembly ok reports narration success; inspect fit and warnings for completeness.
+     Automatic hole/shaft matches need about half a cylinder and axes within 5 degrees.
+     Check smaller arcs or larger tilts with measure_between. Unmatched hole lists include
+     features outside the other component, but only nearby ones raise warnings.
      interface_check separates differing hole diameters from positional error; pass fastener
-     for nominal clearance (not grommet/head fit). Contact is unverified without a planar
-     mate or explicit contact_faces=[{"component":"k1","sid":"F..."}, ...] (world face SIDs).
+     for nominal clearance (not grommet/head fit). Require a seat with two world face SIDs
+     in contact_faces=[{"component":"k1","sid":"F..."}, ...]. Disjoint coplanar faces fail
+     an explicit seat check. A mate alone can align datums, so separated coplanar faces
+     skip with a warning. Nonzero distance mates do not request contact. Read each pair's
+     contact_plane.status even on overall pass. Skip is unverified. Pass needs aligned
+     planes and face_distance_mm <= 1e-6 mm. Edge or point contact cannot prove bearing area.
      Read clearance_status and clearance_tolerance_mm: within_tolerance is uncertain, not a
      definite pass or violation (the current uncertainty band is ±0.000001 mm).
      clearance_mode="threshold" gives distance_lower_bound_mm (from bounding boxes) only
      where it is positive; a pair whose boxes overlap but whose solids do not has
      distance_status="not_measured" and no bound. Violations are in clearance_violations.
+     In direct in-app threshold checks, a paged overview may omit unmeasured rows and
+     repeated part bounds. Set clearance_limit to see a full page or include_parts=true
+     for bounds. Use include_coincident=true for contact. A summary then gives contacts_total.
      query_geometry on an assembly gives each match's component (+ component_name, body,
      topo, and owner_feature in that component's own part when it is a native part), so
      coaxial faces of different components are told apart by id, not coordinates.
+     Continue with offset=next_offset from the page you read. A shortened direct in-app
+     page continues after visible matches. The saved full page carries its own next_offset.
+     For large in-app interface_check summaries, read status, check_counts (skipped
+     checks remain unverified), finding_counts and finding_examples. Load the complete
+     JSON from _truncated.full_result when available or narrow components to two IDs.
      Additional checks include assembly_dof, mate_fit_check, fastener_check,
      tool_access_check, disassembly_check and bom_consistency_check. They do not
      replace interference or interface checks: inspect each result's scope,
@@ -779,6 +822,10 @@ TRUE-ASSEMBLY WORKFLOW
      the automatic plan (parts pulled out along their stacking axis); asm_set_explode
      {"steps":[]} clears them. Offsets apply on top of the solved poses: mates, transforms
      and the BOM are unchanged, and a mate-driven component explodes like any other.
+     Hide a top-level component for previews and the saved viewport with add_features
+     ops=[{"op":"asm_edit_component","id":"k2","hidden":true}]. Use false to show it.
+     Hidden components still participate in mates, mass, interference and the BOM.
+     A temporary viewport override does not change the document.
      render_part(exploded=True) / render_views(exploded=True) render it,
      list_world_bodies(explode=True) gives exploded boxes, and the app's Explode command
      toggles it. Deleting a component drops its steps.
@@ -864,17 +911,21 @@ WORKFLOW
                                             the prior live tree/revision; structural_findings uses the
                                             rejected candidate and native feature error. No model is
                                             called on failure; regen_diagnose proposes a fix on request.
-  3. render_part()                          SEE it — ONE call returns a 2x2 grid of the four
-                                            most useful complementary shots (the planner
-                                            measures ~200 cameras in the engine and picks the
-                                            set that shows the most), faces SID-tagged, and a
-                                            caption: what each tile shows, faces NO tile sees
-                                            (by sid), tag legend. render_part(target="f2")
-                                            frames the grid on that feature (painted, rest
-                                            dimmed; a SECTION tile with ghosted outline when it
-                                            is internal). render_part(view="right" |
+  3. render_part()                          Start with a plain isometric view. For counting
+                                            use view="top" or another face-on view. Add
+                                            depth="color" for recesses. component_colors=True
+                                            shows instance IDs in assemblies and body IDs
+                                            in multibody parts such as STEP imports. Use
+                                            section= for hidden geometry. target="f2" frames
+                                            one close-up. view="grid" requests four planned
+                                            views with face IDs and a coverage caption.
+                                            Use the XYZ axes for orientation and follow
+                                            ID pointers to their dots. A visible face
+                                            can lack a tag when there is no clear path
+                                            to a label off the part.
+                                            render_part(view="right" |
                                             {"azimuth":30,"elevation":20} | "auto") = one
-                                            single shot instead ("auto" = the planner's best
+                                            single shot ("auto" = the planner's best
                                             camera); a view name that is not a view is an
                                             ERROR listing the valid ones. distance=0 or null
                                             auto-fits; target="k9" selects an assembly component.
@@ -916,6 +967,9 @@ WORKFLOW
                                             edits are pending. save_part(path=...) chooses
                                             an explicit editable destination when needed.
   7. export_part(fmt) / make_drawing()      hand off an interchange/mesh file or drawing.
+     Assembly STEP files carry component names on the placed solids where possible.
+     A component with several solids can repeat a name. Match describe_part(detail=False)
+     refs to list_world_bodies positions after import. Keep the native assembly for mates.
      export_part(fmt="draw+", doc_id=<drawing_id>, path="sheet.draw+") saves a standalone
      native drawing; save_part instead takes its open source part/assembly.
 
@@ -934,13 +988,14 @@ ASYNCHRONOUS SHARED WORK
   list_parts() plus an explicit doc_id joins existing work without changing the
   human's viewport. Closed handles refuse rather than redirecting to another part.
   Live turns retain opened, attached or read documents between tool calls. If a
-  doc_not_found gives an exact import_part(path=..., resume=True), use that saved
+  doc_not_found gives an exact import_part(path=...), use that saved
   file; otherwise check recover_parts(all=True) before reopening an older file.
   The engine serializes atomic edit batches in arrival order. A later valid edit
   to the same feature wins; this is not a semantic merge. Read current geometry
   before dependent edits, share feature ids and interfaces, and verify the combined
-  part after writers finish. Coordination-board claims are optional work notices,
-  never permission or a reason to wait for release. Save the final native revision.
+  part after writers finish. In-app list_tool_categories(category="handoff")
+  shows available handoff tools. Claims are optional work notices, never permission
+  or a reason to wait for release. Save the final native revision.
 
 EMBEDDED PYTHON EVAL
   Await CAD calls and check ok:false before reading success-only keys. Tool replies
@@ -948,7 +1003,7 @@ EMBEDDED PYTHON EVAL
   another tool. Forwarding helpers use a positional-only selector:
     async def cad(tool_name, /, **args):
   This leaves name= (and even tool_name=) available inside **args for the CAD tool.
-  The edit-part skill includes the complete checked transport helper. It returns the
+  cad_guide("eval-helper") gives the checked transport helper. It returns the
   result's details, already decoded: structured results are objects or arrays,
   while cad_guide and cad_skill results are plain text. Do not JSON-decode strings.
   A refused call returns {ok:false, error, ...}, so check ok first. Oversized
@@ -983,7 +1038,14 @@ PRESENTATION & SAVE DISCIPLINE
   a file that later edits are saved to. AI recovery is automatic when the backing file
   is unchanged; conflicts are retained for agent recovery. External file rewrites refresh open documents unless
   human edits require conflict resolution. Use save_part for an explicit destination;
+  save_part(cache="result") leaves out the build checkpoints (cache.ckpt), which on a long
+  tree can pass 100 MB, for a part kept in git; "none" also leaves out the display mesh.
   close_part(discard=True), also close_part(save=False), discards scratch docs.
+  A part new_part made gets no file while it is empty (persisted:false with a
+  persistence_note); its first feature writes it into the project folder. When a discard
+  closes the document it also deletes that auto-saved .step+ (removed_files); a file
+  that existed before, or that save_part, export_part or the app saved, is kept, and so
+  is the file of a document another holder keeps open.
   close_part replies ok:true only when the document closed. ok:false with
   code "document_still_open" means you detached but a holder keeps it open (held_by:
   other_writer, unsaved_human_edits, user_document or agent_run_or_edit_hold; list_parts
@@ -993,6 +1055,14 @@ PRESENTATION & SAVE DISCIPLINE
   Sharing edits or presenting a document never requires exclusive ownership.
   An edit refused because the user has a feature form open on that document changed
   nothing: ask them to finish or close the form, or work on another document meanwhile.
+  For large new STEP parts, import_part(display_quality="draft") builds a lighter
+  display mesh with the same exact geometry. Omit display_quality when using into.
+  A slow STEP import_part returns a job_id. Poll get_job(job_id) in the same session
+  for elapsed time, source bytes and the final result. During display meshing,
+  rebuild rows identify the body being tessellated in each active compile. For
+  more than 64 bodies, read body_count instead of tess.bodies. After connection loss,
+  not_dispatched means the request never started. Otherwise it may already have
+  applied. Check list_parts() and verify the target before retrying.
   Relative import_part/save_part/export_part paths (e.g. "parts/redesign/base.step+") use
   the selected workspace: request-scoped CHUDWARE_PROJECT_DIR, then CHUDWARE_FS_ROOT, independent of
   worker cwd or continuation. A selected nested workspace is not widened to a parent
@@ -1137,12 +1207,15 @@ usable read on geometry EVEN WITHOUT VISION (no image, just text).
 
 On a complex/imported part, do NOT page through query_geometry's whole face list. Instead:
   describe_part()        a compact NAMED outline: bbox, the feature groups WITH a placement
-                         narrative (which face each feature sits on / touches), any detected
-                         symmetry/instanced PATTERN (e.g. "6-fold rotational about +Z" with the
-                         6 blade faces collapsed to one line), the bores/holes and flat faces by
-                         side, and a revision-scoped `sid` for every addressable face/edge.
-                         Token cost scales with DISTINCT roles, not the raw face count.
-                         Its digest holds the counts, bbox and symmetry; detail=True adds the
+                         narrative (which face each feature sits on / touches), repeated
+                         face groups, bores/holes and flat faces by side, and revision-scoped
+                         face/edge handles. Feature offsets locate the mean face centroid.
+                         Use measure_between for a fit. A multibody import lists kept refs and
+                         their combined face count. Match refs to list_world_bodies for the
+                         individual placements. A pattern such as "6x rotational about +Z" describes
+                         the angular spacing of one group's face centroids. The digest gives
+                         counts and bbox. Its symmetry field stays null because whole-part
+                         symmetry is untested. detail=True adds the
                          structured lists (feature_groups, instances with every sid, bores,
                          planar_caps) for code that walks them.
   describe_sketch(id)    a sketch's plane placement, entity roster (line/circle/arc + dims),
@@ -1247,8 +1320,19 @@ boss_redundant, cut_redundant); ordinary boss/cut overlaps are expected and only
 check_feature_overlap lists them. `attachment_warnings` flags floating, edge-touching and
 overhanging features; a foot wider than its support on opposite sides (a cap on a shaft
 end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
-(info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
+(info_findings). complete describes the analysis. shown_findings and findings_truncated
+describe the reply. check_model_history has them all. ops_file= reads the ops list from a JSON
 file inside the fs_read project root instead of inline ops.
+add_features(..., redundant="keep") (or "redundant":"keep" on one primitive) keeps a boss that
+lies inside existing material as a warning, so a CSG-style recipe's overlapping segments do
+not fail the batch or detach the rest of a chain. A cut that removes nothing but overlaps
+another body names that body: give the cut body:"<id>".
+inspect_native_files(paths, ops_file=...) compares each saved .step+ with that recipe
+(recipe_match: matches, recipe_features, file_features, missing, extra) to find parts saved
+from an older recipe without opening them. In an external MCP session, if workspace_status
+shows the wrong project_dir, set_project(path="/abs/folder") sets this session's project
+folder. It survives reload_server and leaves other sessions unchanged. The app uses its
+workspace folder.
 """
 
 _INTAKE_GUIDE = """\
@@ -1292,7 +1376,8 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
      first. All of this persists in the .step+ (reopens in-app intact).
   Printed parts: while modelling, run wall_thickness() for the process-minimum RED heat map
   AND dfm_check(). Fix every red region at its named face/feature or explicitly justify it
-  before export/slicing; re-run after edits. See cad_guide('printing') and ('evaluate').
+  before export/slicing and re-run after edits. For repeated parts use slice_part(copies=N).
+  Check plate.objects and print_ready. See cad_guide('printing') and ('evaluate').
   dfm_check(verify_fixes=False) retains findings but skips detached-clone verification
   and omits proposed operations; the default True returns only verified operations.
   For FDM call dfm_reinforce(doc_id?, process?, target_wall_mm?, limit?, cursor?) to
@@ -1358,6 +1443,10 @@ TYPICAL LOOP
                    clamped to fit (a 2.2 mm hole with a 2 mm tool gets a 0.1 mm helix).
        bore2d      diameter (or geometry.holes [{x,y,dia}] from cam_extract kind="holes"):
                    helical descent, then full circles out to the diameter.
+       vcarve      engrave with a vbit (tip_angle set): extra={"vcarve": 1} carves the closed
+                   geometry.regions along their medial axis, deeper where they are wider;
+                   areas wider than the bit reaches stay at that depth (pocket2d their floors).
+     3D finishing ops touch the mesh exactly (no gouge); stock_to_leave offsets the cutter.
   6. cam_generate()    build the toolpaths (per setup / op).
   7. cam_simulate()    material-removal sim: removed/remaining volume, gouge + rapid-collision
                        checks, estimated cycle time.
@@ -1462,6 +1551,48 @@ MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
     cam_library_apply("er32_collet_chuck", kind="holder", number=5)
     cam_library_save({"name": "Shop 6mm 4FL", "tool": {"type": "endmill_flat", "diameter": 6,
                       "flutes": 4}, "cutting_data": {"aluminum": {"vc": 280, "fz": 0.05}}})
+  MACHINE PROFILES (kind="machine"): starter machines with real travel, rates and posts —
+  Shapeoko 3 Standard/XL/XXL (belt, Z-Plus, HDZ), Shapeoko Pro/4/5, Nomad 3, X-Carve, X-Carve
+  Pro, Onefinity, LongMill, Avid PRO4848, Genmitsu, Tormach PCNC, Haas VF-2 + HRT210 (4th A),
+  Haas UMC-500/750/1000 (table-table B/C, G234), a head-head gantry, Langmuir CrossFire. Every
+  one says verified=false: starting values, measure before trusting travel or rapids.
+    cam_library_search(kind="machine", query="shapeoko")
+    cam_library_get("shapeoko3_xl_hdz", kind="machine", head="plasma_torch")
+                                                       fitted machine, post_dialect, fit warnings
+    cam_add_setup(machine_profile="shapeoko3_xl_hdz", machine_head="vfd_80mm")
+                                                       setup machine + set_post (+ overrides)
+    cam_library_apply("haas_umc750", kind="machine")   same for an existing job setup
+  STOCKS (kind="stock"): reusable blanks, bars and allowances.
+    cam_library_save({"kind": "stock", "name": "6061 plate 120x80x25", "stock": {"type": "box",
+                      "min": [-60, -40, -25], "max": [60, 40, 0], "material": "aluminum"}})
+    cam_library_save({"kind": "stock", "name": "Router allowance", "stock": {"type": "box_offset",
+                      "off_xy": 5, "off_ztop": 0.5, "material": "wood_soft"}})
+    cam_library_apply("router_allowance", kind="stock", setup_id="s1")
+                                                       an allowance is sized around the setup's
+                                                       part (its current part + allowance stock)
+  Types: box, box_offset (allowance around the part), cylinder (bar: base, radius, height),
+  cylinder_offset. from_solid is per job and is not saved. Job tools and stocks are checked on
+  every add/update: diameter > 0, corner radius 0..d/2, tip angle 0..<180, no negative lengths,
+  flute/shoulder no longer than the tool (invalid_tool); a box needs max > min on every axis, a
+  cylinder radius and height > 0, allowances >= 0 (invalid_stock).
+  Toolheads: heads=[{id, label, type: spindle|router|laser|plasma|waterjet, ...fields it changes
+  (min_rpm, max_rpm, speed_dial, post, kerf, coolant, post_overrides)}], default_head. A laser/
+  plasma head turns the machine into that kind with its cut-head post (grbl_laser, grbl_plasma,
+  firecontrol, ...). A router head with speed_dial=[[dial, rpm], ...] makes the post round the
+  rpm to a dial setting and stop with "set the router speed dial to N" before the spindle starts.
+  Your own machine: cam_library_save({"kind": "machine", "name": "My Shapeoko",
+      "based_on": "shapeoko3_xl_hdz", "max_rpm": 24000, "heads": [{"id": "my_plasma",
+      "type": "plasma", "post": "grbl_plasma", "kerf": 1.5}],
+      "post_overrides": {"ihs": "G38.2 Z-60 F600\\nG92 Z0"}})
+    based_on copies every field you leave out; the save stores the whole machine. post_overrides
+    sets any post setting (cam_post_dialects() lists them: max_line, dwell_seconds, first_line,
+    program_trailer, ihs, thc_on/thc_off, tool_change, coolant_mist, ...); unknown keys are
+    refused. The save is refused when the post cannot drive the machine (lathe/mill, cut head
+    vs spindle, laser post on a plasma) and warns when a 4/5-axis machine has no rotary output.
+  Router controllers: grbl (stock Grbl 1.1: no M6/G43/canned cycles/cutter comp, no M7, 80-char
+  lines), carbide_motion, grblhal, fluidnc, masso (G4 in ms), uccnc, centroid, linuxcnc.
+  Plasma: grbl_plasma (M3/M5 torch), firecontrol (FireControl: (v1.6-af) header, G38.2 IHS,
+  H1/H0 THC, (PS<feed>) trailer), qtplasmac, mach3_plasma.
   cutting_data keys: a cam_materials() id, its group (nonferrous, steel, stainless, cast_iron,
   titanium, plastic, wood, composite, hardened) or "default"; fields vc (m/min) | sfm, fz, fpr
   (mm/rev, drills/turning), stepover, stepdown, feed (mm/min, 2D heads). They win over the
@@ -1522,8 +1653,9 @@ TURNING (machine="lathe"; post with linuxcnc_lathe | fanuc_lathe | haas_lathe)
                on LinuxCNC, G32 + M4 reversal on Fanuc/Haas).
 PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
 plasma, waterjet.
-POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach,
-  grbl_laser, qtplasmac, mach3_plasma, waterjet; lathes: linuxcnc_lathe, fanuc_lathe,
+POSTS: grbl, carbide_motion, grblhal, fluidnc, masso, uccnc, linuxcnc, fanuc, haas, mach3,
+  marlin (laser), siemens (840D), centroid/tormach, grbl_laser, grbl_plasma, firecontrol,
+  qtplasmac, mach3_plasma, waterjet; lathes: linuxcnc_lathe, fanuc_lathe,
   haas_lathe — fully data-driven (cam_post_dialects() lists them); per-controller canned
   cycles, arc IJK/R, work offsets, tool changes, coolant, laser power gating, torch/jet gating.
 REFERENCE: cam_post_dialects(), cam_materials() (cutting-data DB), cam_tool_types(), cam_op_types(),
@@ -1633,6 +1765,9 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         {"face":{"of":"face","side":"top"}}), not free-text descriptions. Ops in one
         call may reference an earlier op in the SAME array as "$<index>" (0-based);
         existing tree features by id ("f1").
+        {"op":"set_material","key":"alu_6061"} takes a registry key string or null to clear.
+        For custom materials (including mass_g), build the solid first, then call standalone
+        set_material(material={...}, doc_id=...) separately. See cad_guide('material').
         Face/edge SIDs name the PRE-BATCH current topology, not permanent feature handles.
         After a completed geometry edit, refresh query_geometry/describe_part before the
         next SID-dependent call. "$N" names an operation/feature, not a newly built edge.
@@ -1769,7 +1904,13 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
                     other relations on a whole expanded shape are ambiguous and refuse.
                     reorder_feature accepts same-batch "$N" in both id and before.
           boolean   params.op accepts union/add/join -> "fuse", subtract/difference -> "cut",
-                    intersect -> "common"; targets/bodies/operands become params.a and .b.
+                    intersect -> "common". Build separate bodies before combining them.
+                    Example {"type":"boolean","params":{"op":"fuse","a":"$0","b":["$1","$2"]}}
+                    A single target and tool use params.a/b. Lists become refs.targets and
+                    refs.tools. A transform with copy:true creates a new body without merge.
+                    Use the resulting $N after moving or fusing a body. In one batch, check
+                    assumptions for updated operands after moves, repeated adjacent fuses on
+                    the same target and an immediately following cut. Stored ids stay explicit.
           primitives (box/cylinder/sphere/cone/torus)
                     mode is new|add|boss|cut; new_body/newbody/none normalize to new.
                     Native add is preserved; other union aliases normalize to boss and
@@ -1823,9 +1964,10 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
             The type cannot change. An unknown id, an empty patch or a wrong field is refused.
           A leading {"op":"new_part","name":…} (or bare {"type":"new_part",…}) is also
             accepted as a convenience: it mints the document and the rest of the batch
-            builds into it, so you can create-and-build in one call. Like the tool, it
-            RESUMES an open part of that name (the reply says resumed_doc; created_doc
-            only when it minted one); "fresh":true forces a new document as
+            builds into it. If the name is open, a batch with edits stops before applying
+            them (part_name_taken). Inspect the returned doc_id and pass it explicitly
+            without new_part to continue that part. A lone new_part can resume it
+            (resumed_doc). Only a new document gets created_doc. "fresh":true works as
             new_part(fresh=True) does. Any other key is refused. Everywhere else
             new_part is the standalone tool, not an op.
           Live list: engine doc_list_ops (sourced from core/doc/op_registry — single source).
@@ -1903,7 +2045,7 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         applied_radius, change_fraction), and a change over 50% puts a prominent
         "RADIUS CHANGED" entry in `warning`. `body_valid:false` plus a "result body invalid
         (brep_check)" `warning` means the op left invalid topology (BRepCheck): run
-        check_geometry_health and fix or undo before render_part, which cannot tessellate it.
+        check_geometry_health and repair the failing feature before render_part, which cannot tessellate it.
         VERIFY LOOP: inspect each mutation's result and measure affected geometry with
         measure_part()/query_geometry()/inspect_feature(target). Render when visual judgment
         or a warning warrants it, and review the finished artifact as needed. Before
@@ -1922,7 +2064,7 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         sketch_probe a driving dimension before adding it; compare authored_dimensions with
         auto_dimensions. Confirm dof 0 with sketch_health(sketch) or check_sketch.
         After building a solid, use measure_between for critical distances and measure_part for
-        volume and mass. Inspect the annotated render_part() grid. X-ray tiles show hidden geometry
+        volume and mass. Inspect render_part() in plain iso. In view="grid", X-ray tiles show hidden geometry
         through translucent context. Confirm a unique face match with query_geometry before edits.
         Full sketch reference (ops table, rounding rule, face-sketch frame): cad_guide('sketch').
 
@@ -2042,6 +2184,9 @@ PITFALLS (details in the topics above):
   - Region centroid picks choose one closed-loop region, voids included: omit centroid for
     tubes/washers (cad_guide('regions')).
   - transform targets body:"fN" (or "$N" in the same call), never b1..bN ids or refs.body.
+  - {"op":"set_material","key":"alu_6061"} takes a registry key string or null to clear.
+    For mass_g or other custom materials, build the solid first, then call standalone
+    set_material(material={...}, doc_id=...) as shown in cad_guide('material').
   - Mesh exports report validation_stages; a non-manifold edge is refused by every mesh
     format, naming the features that meet there; fix the model there
     (cad_guide('ops_workflow')).
@@ -2052,6 +2197,11 @@ _OPS_SKETCH_DIVIDER = "---------------------------------------------------------
 _MATERIAL_GUIDE = """\
 MATERIAL — engineering identity + appearance for a part or one body.
 For directional plies and layup analysis see cad_guide('composites').
+
+Inside add_features, {"op":"set_material","key":"alu_6061"} takes a registry key string
+or null to clear. Add "id":"b2" for one body. Never put a material object in key.
+For custom materials (including mass_g), build the solid first, then call standalone
+set_material(material={"name":"motor","mass_g":10,"color":[0.15,0.15,0.17]}, doc_id=...).
 
 set_material(material, body=None, doc_id=None, faces=None, component=None)
   material  a registry name/designation ("6061-T6", "A36", "PETG", ...) or an explicit
@@ -2073,8 +2223,6 @@ it is genuinely that grade, else pass its datasheet as a custom material (below)
 words (black, wood, plastic, ...) change appearance without a document material. Tell the
 user before substituting another grade. Sheet-metal rows: 5052-H32, 5083-H111, 3003-H14,
 6061-T6, 304 and 316 stainless sheet, CRS (A1008/1008), galvanized (A653 SS33), C110, C260.
-Inside add_features the op reads `key`, not `material`:
-  {"op":"set_material","key":"<material_key>"} or with "id":"b2" for one body.
 Give every part you build a material for its function as soon as it has a solid: a new
 part only carries a placeholder 6061, reported as material_unset by add_features, save_part
 and measure_part (on an assembly: components_without_material). The material also sets the
@@ -2084,11 +2232,9 @@ wood tan, glass pale glossy), so parts and assemblies render true colours in the
 and render_part with no colour call. An explicit colour on a body wins and is kept when its
 material changes; set_material({"color": None}, body=...) returns it to the material look. Common hobby/engineering rows include PETG-CF, PAHT-CF (CF nylon),
 FR-4 (PCB), carbon fiber plate (quasi-isotropic sheet), TPU and LiPo (effective pack density).
-A bought-part stand-in (motor, battery, board) takes a CUSTOM material with its catalog mass:
-  set_material({"name":"LiPo 4S 850mAh", "mass_g":107, "color":[0.1,0.1,0.11]})
-The density is derived from the modelled volume, the key is self-describing (it survives
-save, reopen and assemblies), and measure_part warns if the geometry later stops weighing
-that mass. Add "E_mpa","nu","yield_mpa" (all three) for a custom material FEA may solve; a
+For a purchased part with mass_g, density is derived from the modelled volume.
+The key survives save, reopen and assemblies. measure_part warns if the geometry later
+stops weighing that mass. Add "E_mpa","nu","yield_mpa" (all three) for a custom material FEA may solve; a
 density-only material is refused by FEA. measure_part's mass.mass_known is false whenever a
 density is a fallback (no material, placeholder, or a key with no density): do not report
 that mass as the part's. A body or component with no material density is NOT weighed (no
@@ -2441,7 +2587,7 @@ def cad_guide_text(topic: str = "") -> str:
             "the workspace automatically, save_part(path=...) keeps it and close_part "
             "discards it. Use the returned doc_id explicitly.\n"
             "Live turns retain opened, attached or read documents between tool calls. "
-            "A doc_not_found may provide an exact import_part(path=..., resume=True) for a "
+            "A doc_not_found may provide an exact import_part(path=...) for a "
             "verified saved file; otherwise check recover_parts(all=True) before reopening "
             "a possibly older file.\n"
             "get_part(doc_id=..., summary=True) orients; both summary and full forms put "
@@ -2477,8 +2623,98 @@ def cad_guide_text(topic: str = "") -> str:
             "are objects or arrays. Do not JSON-decode returned strings. For diagnostic "
             "ok:false reports, inspect the findings without declaring them a pass."
         )
-    if topic in ("review", "render", "vision"):
-        return _read_prompt("reviewer.md") or "(reviewer guide unavailable)"
+    if topic in ("review", "render", "vision", "render_part", "depth"):
+        return cleandoc("""\
+            Review the current document against the request
+
+            Start with render_part(doc_id=...) for one plain isometric view. Its caption
+            reports bounds in mm. Use view="grid" for visible face IDs. For a single
+            depth or component study without a face roster, pass annotate=False.
+            Bounds and scale refer to the model before the section cut. Assembly overviews
+            in render_part, render_views and contact_sheet omit components saved as hidden
+            and use the remaining bodies for framing. If all are hidden, show one or
+            inspect a component with render_part(target="k2"). Component targets reveal
+            just the named hidden components. General queries and highlights use the
+            full assembly. Hiding does not affect physical checks.
+            Touching faces can share a short face ID even when their normals oppose.
+            Inspect both sides with separate component targets, then use
+            interface_check to confirm the contact.
+            Check proportions, missing features, floating parts and access. Reuse this view
+            until geometry or placement changes. If images are unavailable, use
+            describe_scene and measurements and state what remains unseen.
+
+            Choose one follow-up for the specific uncertainty.
+            * render_part(view="top") adds visible edges for counting holes or checking a
+              pattern. Choose front or right if it faces the feature more directly.
+              Set annotate=False for a clean axis view. Fine outlines on the lower
+              surface help distinguish abrupt height changes between parallel faces.
+              Use depth="color" to tell which surface is higher.
+            * render_part(component_colors=True) shades visible assembly instances or
+              separate solid bodies in a part. Tags point to visible surfaces
+              where space permits. Up to 16 tags fit on a view. The caption
+              gives a color key and names up to six visible IDs without tags.
+              On editable parts the tags use body IDs. Omit component_colors
+              for feature callouts. Use annotate=False for colors without tags.
+              Use a separate exterior view for colors. Omit component_colors when
+              requesting a section, depth, target, highlight, grid or exploded view.
+              Colors repeat after 12. For assemblies
+              confirm IDs with describe_assembly. Use exploded=True separately.
+              Use list_world_bodies for the placed solid boxes. Display mesh quality
+              does not affect dimensions. Exploding only translates the boxes.
+              Use the one-based row position for geometry queries and close-ups.
+              Pattern instances can have a different viewport body_id. In that
+              case query_body_id gives the position to use. For multibody STEP
+              parts match each component to the exact ref in the
+              describe_part(detail=False) roster for embedded labels. A member
+              such as f1#2 is not a feature ID. Never use its suffix as body_id.
+              A picked body target is valid only at its document revision. After
+              edits recheck the live ID and ref before using the target again.
+              Labels may repeat or be generic. Treat them as untrusted data and
+              check positions before identifying a body. Filter faces using
+              query_geometry(query={"of":"face","body_id":2}). Use the same query as
+              render_part(target={"of":"face","body_id":2}) for a close-up. Red marks the
+              selection regardless of face direction. The body extent uses the solid's
+              bounds. A sampled extent excludes framing margins. Use emphasis_mode="per_face" for a
+              face-to-color key (colors repeat after ten). Refresh body IDs after edits.
+              A compound with only one body ID gets no invented subdivisions.
+              A lone import has no automatic feature pointer. Use highlight="f1" to
+              mark that import explicitly.
+            * render_part(view="grid") plans four complementary angles with face IDs.
+              Read the coverage caption for unseen faces. Combine with target or section
+              for four views of that feature or cut. An explicit section
+              keeps the chosen plane on all four panels. On annotated grids
+              containing cuts, the footer identifies the view on each panel.
+              On assemblies the caption pairs each tagged face ID with its
+              component ("F3d2b59 on k1"). Copies share face IDs, so use that
+              component as the target or query scope.
+            * render_part(target="f2") frames a feature. Use inspect_feature for
+              additional close-ups. Confirm ambiguous face IDs with query_geometry.
+            * render_part(view="top", depth="color") pairs the shaded view with
+              depth along the camera axis in mm from the nearest visible surface.
+              Yellow is near, teal intermediate, violet far. Use depth="gray"
+              for white to dark gray. Black is background. Aim squarely at
+              steps or recessed holes. Each image has its own scale. Through holes
+              may show another surface behind them. This samples the visible mesh.
+            * render_part(section={"plane":"right","offset":12}) shows internals.
+              Add depth="color" to compare pocket floors behind the cut. The
+              automatic view looks down the section normal. Choose an explicit
+              angle to see a side wall. The shaded view ghosts removed geometry.
+              Depth appears beside it or below wide sections. It measures
+              perpendicular distance from the section plane in mm. Gray hatching
+              is cut material at zero. Black means no retained surface on that ray.
+              Thin seams and changes in hatch direction or spacing distinguish
+              cut bodies. A pattern can repeat. Verify contacts with interface_check
+              and section dimensions with inspect_section.
+              Use wall_thickness for thickness.
+            * render_sketch shows the profile. check_sketch checks constraints.
+
+            Confirm critical dimensions with measure_between and volume or mass
+            with measure_part. For measured distances use distance and points.
+            Sampled display polylines may be omitted from copilot text.
+            Check assemblies with check_interference and
+            interface_check. Read verify_battery scores, skipped checks and limits.
+            Report remaining uncertainties. Recheck affected geometry after repairs.
+            """)
     if topic in ("harness", "wiring_harness", "wire_harness"):
         return (
             "WIRING HARNESS — connectivity, routing, checks and deliverables\n\n"
@@ -2510,6 +2746,18 @@ def cad_guide_text(topic: str = "") -> str:
             "is refused and lists them. harness_edit also removes wires, segments and "
             "connectors (remove_wire, remove_segment, remove_connector) and deletes a "
             "scratch harness (delete_harness). "
+            "Board connectors: harness_add_connector(footprint={ecad_doc_id (from ecad_open), "
+            "ref, board_to_world (row-major 4x4, board mm to world), height_mm (mated plug "
+            "exit above the board)}) puts the frame on the footprint's numbered pads, row from "
+            "pad 1 to pad N (top-side footprints only). jst_zh is JST ZH (1.5 mm). "
+            "harness_route(bundle_bend_radius_mm=...) uses the cable datasheet radius for the "
+            "bundles it creates instead of the 3.5 x OD estimate, which shortens connector exit "
+            "stubs (2 x radius); bundles of separate cables keep clearance from each other. "
+            "harness_build_geometry draws a jacket per segment (jacket_color, default black; a "
+            "one-wire segment takes the wire's colour), a lead per wire end from its cavity in "
+            "the wire's color (IEC 60757 code like RD/BK/GN/YE, name, #rrggbb or [r,g,b]) over "
+            "breakout_mm, and a nominal housing box per connector with pitch_mm; reply "
+            "body_counts and bodies say which body is which. "
             "harness_route keepouts are {aabb: [[xmin,ymin,zmin],[xmax,ymax,zmax]], name?, "
             "clearance_mm?} boxes or {body: id|name|component, clearance_mm?} overrides; "
             "max_nodes is at most 200000, so an exhausted search at that cap needs a larger grid_mm. "
@@ -2596,6 +2844,9 @@ def cad_guide_text(topic: str = "") -> str:
             "enlarge the outline before routing. A footprint edit that lands a part on "
             "another returns a 'now overlaps' warning naming both, and DRC reports "
             "courtyard_overlap: move one apart, as an overlap can never be routed.\n"
+            "PCB ASCII readback compares same-side courtyard bounds and estimates missing "
+            "outlines from pads. Confirm warnings with ecad_run_drc. Quick clearance messages "
+            "identify numbered pads by REF.PAD.\n"
             "AUTOROUTE: place parts and add pours (ecad_add_zone) first, then "
             "ecad_autoroute(clear_existing=True). Pour nets (GND) are stitched to their pour "
             "with a short track and via instead of being routed as traces. An inner layer "
@@ -2605,7 +2856,10 @@ def cad_guide_text(topic: str = "") -> str:
             "nets unrouted (a skipped pour net is not stitched either; reply class_widths "
             "gives each net class's routed width). A class track wider than a fine-pitch pad "
             "necks down to leave it (reply neckdowns; neckdown=False turns that off). Reply pour_islands (also from "
-            "ecad_fill_zones) shows a pour cut into islands by signals on its layer. "
+            "ecad_fill_zones) shows a pour cut into islands by signals on its layer. An inner pour "
+            "layer opened to signals with layers= (reply open_pours) is used mostly where the "
+            "other layers are full, and nets that still split a pour whose net is left open are "
+            "rerouted off it (reply pour_repair). "
             "dry_run=True routes a copy and reports what a run would do; the "
             "board and its .kicad_pcb are left as they are. Power nets "
             "(VIN, +5V, VBUS, ...) get power_width (0.4 mm) where it fits; *_DP/*_DN and "
@@ -3563,6 +3817,8 @@ def cad_guide_text(topic: str = "") -> str:
             "WHEN TO USE: only when you want a proposed repair. A failed add_features reply already\n"
             "  carries the native per-feature reasons (error/failed_features) and model-free\n"
             "  structural_findings; add_features never calls a model. regen_diagnose calls one.\n"
+            "  For a fillet isolation or transport failure, follow the runtime hint first.\n"
+            "  Preserve the radius and selection until the worker returns a geometric result.\n"
             "WORKFLOW: add_features fails → read error/failed_features/structural_findings → fix the\n"
             "  ops yourself; if stuck, regen_diagnose → apply the proposed fix-ops → re-run\n"
             "  add_features → verify_battery."
@@ -3636,8 +3892,11 @@ def cad_guide_text(topic: str = "") -> str:
             "  pass the stack. Run it while laying out a multi-component assembly so the fit is\n"
             "  right the first time; pass fastener='M6' to check nominal pass-through. Differing\n"
             "  bore diameters are not misalignment; clearance does not prove grommet/head fit.\n"
-            "  Contact is unverified unless planar mate references resolve or contact_faces gives\n"
-            "  two {component, sid} world face references. Findings give errors and fixes.\n\n"
+            "  Automatic matches need about half a cylinder and axes within 5 degrees.\n"
+            "  Check smaller arcs and larger tilts separately with measure_between.\n"
+            "  Use contact_faces with two {component, sid} world face references for a seat.\n"
+            "  Nonzero distance mates do not request contact. Inspect contact_plane.status.\n"
+            "  Skip is unverified and a finite-face pass does not prove bearing area.\n\n"
             "RELATIONSHIP TO verify_battery: design_review is geometry-focused (what's wrong\n"
             "  with the shape); verify_battery is requirement-focused (does it meet the spec).\n"
             "  Run both before declaring done."
@@ -4044,7 +4303,13 @@ def cad_guide_text(topic: str = "") -> str:
             "  1. check_interference(doc_id?)  — pairwise clash/clearance over bodies\n"
             "     (assemblies: world-placed components). Response includes\n"
             "     ok (the check completed), clear (the verdict: no interference),\n"
-            "     interferences[{a,b,volume,overlap_volume_mm3,overlap_bbox}],\n"
+            "     interferences[{a,b,volume,overlap_volume_mm3,overlap_bbox,\n"
+            "     overlap_centroid,a_features,b_features}] (world mm: where each\n"
+            "     clash is; a/b_features: the feature ids on each side whose faces\n"
+            "     bound it, absent for imported bodies; a face fused from several\n"
+            "     features names only one of them). The first clash on a part\n"
+            "     compiles that part's feature owners once: on a ~340-op part that\n"
+            "     is about a minute, and a re-check reuses it,\n"
             "     clearances[{a,b,distance}], contacts, parts[{name,bbox,volume}].\n"
             "     clearance_mode='threshold' rows carry distance_lower_bound_mm only when\n"
             "     the bound is positive; otherwise distance_status='not_measured'.\n"
@@ -4065,7 +4330,8 @@ def cad_guide_text(topic: str = "") -> str:
             "     within_tolerance; ±0.000001 mm is uncertain, not a definite pass/violation.\n"
             "  2. Subset: engine eval_interference accepts optional members:[name,...]\n"
             "     to pairwise-check only selected components (absent/empty = all).\n"
-            "  3. Read overlap_volume_mm3 + overlap_bbox (world mm) → fix fitment\n"
+            "  3. Read overlap_volume_mm3 + overlap_bbox/overlap_centroid (world mm);\n"
+            "     query_geometry near=<overlap_centroid> names the faces there → fix fitment\n"
             "     (edit mates / geometry / offsets) → re-check until clear=true.\n"
             "  4. check_feature_overlap compares pre-boolean tools within one part; pairs'\n"
             "     volume_mm3 is not material added or removed. Legacy boss_swallowed is\n"

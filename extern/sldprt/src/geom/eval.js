@@ -1,4 +1,7 @@
-/* Geometry evaluation shared by the B-rep readers, the comparison and the STEP writer.
+/* Modified by Chudware: reuse the degree p-1 basis and accumulate B-spline coordinates
+ * without allocating temporary vectors for every control point.
+ *
+ * Geometry evaluation shared by the B-rep readers, the comparison and the STEP writer.
  *
  * Neutral forms (all lengths in metres, directions unit length):
  *   curves   {type:'line', p, d}
@@ -43,30 +46,38 @@ function span(knots,degree,nCtrl,t){
   let a=degree,b=nCtrl;while(b-a>1){const m=(a+b)>>1;if(t<knots[m])b=m;else a=m;}return a;
 }
 /* Nonzero basis functions of degree p on knot span k (The NURBS Book A2.2). */
-function basisFuns(knots,p,k,t){
-  const N=[1],left=[0],right=[0];
-  for(let j=1;j<=p;j++){left[j]=t-knots[k+1-j];right[j]=knots[k+j]-t;let saved=0;
-    for(let r=0;r<j;r++){const temp=N[r]/(right[r+1]+left[j-r]);N[r]=saved+right[r+1]*temp;saved=left[j-r]*temp;}
+function basisFuns(knots,p,k,t,D=null){
+  const N=new Array(p+1);N[0]=1;
+  if(D)D[0]=0;
+  for(let j=1;j<=p;j++){
+    // Before the last update N still holds degree p-1. Each divided term
+    // contributes to the derivative on both sides of the same knot interval.
+    if(D&&j===p){
+      let prev=0;
+      for(let r=0;r<p;r++){
+        const den=knots[k+r+1]-knots[k-p+r+1],next=den?N[r]/den:0;
+        D[r]=p*(prev-next);prev=next;}
+      D[p]=p*prev;}
+    let saved=0;
+    for(let r=0;r<j;r++){
+      const right=knots[k+r+1]-t,left=t-knots[k+1-j+r],temp=N[r]/(right+left);
+      N[r]=saved+right*temp;saved=left*temp;}
     N[j]=saved;}
   return N;
 }
 /* Basis values B and first derivatives D for functions k-p … k. */
 function basis(knots,p,k,t){
-  const B=basisFuns(knots,p,k,t),D=new Array(p+1).fill(0);
-  if(p===0)return {B,D};
-  const M=basisFuns(knots,p-1,k,t); // functions k-p+1 … k of degree p-1
-  for(let j=0;j<=p;j++){const i=k-p+j;let d=0;
-    if(j>=1){const den=knots[i+p]-knots[i];if(den)d+=M[j-1]/den;}
-    if(j<=p-1){const den=knots[i+p+1]-knots[i+1];if(den)d-=M[j]/den;}
-    D[j]=p*d;}
-  return {B,D};
+  const D=new Array(p+1);
+  return {B:basisFuns(knots,p,k,t,D),D};
 }
 function bsplineCurve(c,t){
   const n=c.ctrl.length,k=span(c.knots,c.degree,n,t),{B,D}=basis(c.knots,c.degree,k,t);
-  let P=[0,0,0],dP=[0,0,0],W=0,dW=0;
+  let x=0,y=0,z=0,dx=0,dy=0,dz=0,W=0,dW=0;
   for(let j=0;j<=c.degree;j++){const i=k-c.degree+j,w=c.weights?c.weights[i]:1;
-    P=add(P,mul(c.ctrl[i],B[j]*w));dP=add(dP,mul(c.ctrl[i],D[j]*w));W+=B[j]*w;dW+=D[j]*w;}
-  const p=mul(P,1/W);return {p,d:mul(sub(dP,mul(p,dW)),1/W)};
+    const q=c.ctrl[i],f=B[j]*w,df=D[j]*w;
+    x+=q[0]*f;y+=q[1]*f;z+=q[2]*f;W+=f;
+    dx+=q[0]*df;dy+=q[1]*df;dz+=q[2]*df;dW+=df;}
+  const p=mul([x,y,z],1/W);return {p,d:mul(sub([dx,dy,dz],mul(p,dW)),1/W)};
 }
 /* Past its knot range a B-spline surface carries on along its edge tangent: S(u, v0) + (v - v0)·Sv
  * (head_back's spine charts run up to 2.3 parameter units past an offset's basis edge, and lie
@@ -87,13 +98,15 @@ function bsplineSurface(s,u,v){
 function bsplineCore(s,u,v){
   const nu=s.ctrl.length,nv=s.ctrl[0].length,ku=span(s.ku,s.du,nu,u),kv=span(s.kv,s.dv,nv,v);
   const bu=basis(s.ku,s.du,ku,u),bv=basis(s.kv,s.dv,kv,v);
-  let P=[0,0,0],Pu=[0,0,0],Pv=[0,0,0],W=0,Wu=0,Wv=0;
+  let x=0,y=0,z=0,xu=0,yu=0,zu=0,xv=0,yv=0,zv=0,W=0,Wu=0,Wv=0;
   for(let a=0;a<=s.du;a++)for(let b=0;b<=s.dv;b++){
     const i=ku-s.du+a,j=kv-s.dv+b,w=s.weights?s.weights[i][j]:1,q=s.ctrl[i][j];
     const f=bu.B[a]*bv.B[b]*w,fu=bu.D[a]*bv.B[b]*w,fv=bu.B[a]*bv.D[b]*w;
-    P=add(P,mul(q,f));Pu=add(Pu,mul(q,fu));Pv=add(Pv,mul(q,fv));W+=f;Wu+=fu;Wv+=fv;}
-  const p=mul(P,1/W);
-  return {p,du:mul(sub(Pu,mul(p,Wu)),1/W),dv:mul(sub(Pv,mul(p,Wv)),1/W)};
+    x+=q[0]*f;y+=q[1]*f;z+=q[2]*f;W+=f;
+    xu+=q[0]*fu;yu+=q[1]*fu;zu+=q[2]*fu;Wu+=fu;
+    xv+=q[0]*fv;yv+=q[1]*fv;zv+=q[2]*fv;Wv+=fv;}
+  const p=mul([x,y,z],1/W);
+  return {p,du:mul(sub([xu,yu,zu],mul(p,Wu)),1/W),dv:mul(sub([xv,yv,zv],mul(p,Wv)),1/W)};
 }
 
 /* ---------------- curves ---------------- */

@@ -1,5 +1,5 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 #include <nlohmann/json.hpp>
 
 #include "ecad/dfm.h"
@@ -1155,7 +1155,7 @@ TEST_CASE("KiCad's signal-typed User layers are not copper layers") {
 // testdata/fixtures/ecad/hierarchy: the root shows amp.kicad_sch twice (amp_a, amp_b) and
 // sub/psu.kicad_sch, which shows filt.kicad_sch from its own folder (sub/filt.kicad_sch).
 namespace {
-fs::path hierarchy_fixture() { return fs::path(CHUDWARE_ECAD_FIXTURES) / "hierarchy"; }
+fs::path hierarchy_fixture() { return chudware::source::path("testdata/fixtures/ecad/hierarchy"); }
 
 struct HierarchyCopy {
     fs::path dir = fs::temp_directory_path() /

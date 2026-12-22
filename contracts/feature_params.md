@@ -1260,3 +1260,38 @@ Adds the NX export contract (`services/nx_export/`, MCP `export_nx`):
   The checks are volume 1e-4 relative, centre of mass 0.01 mm and exact body count against
   `eval_mass` at `density_g_cm3: 1.0`; a rebuild outside 100x those (`close: false`) is
   replaced by the STEP the same way.
+
+### Compact STEP import responses
+
+The optional top-level `import_file` flag `compact_step: true` affects only neutral
+STEP replies. It returns `features` (id, name, type) and `owner_map_features` in
+place of `tree` and `owner_map`. It includes `body_count` and replaces `tess.bodies`
+with `tess.bodies_omitted` (a count) above 64 display bodies. The flag never enters
+the feature parameters. Other formats and the default reply are unchanged.
+
+While the compiler tessellates bodies, `prof_compile_progress` rows also report
+`phase: "tessellation"`, a one-based `body_index` and the current `body_key`.
+
+For a new neutral STEP part, `import_file(display_quality="draft"|"standard"|"fine")`
+sets the initial display tessellation tier. The optional flag keeps the engine
+default when omitted and is rejected with `into` on STEP. Compact STEP replies
+include the effective `display_quality`. The source B-rep stays unchanged.
+
+### STEP product names (append-only)
+
+For new STEP imports, `embedded_body_names` retains a source product name when
+the reader binds it to an exact solid at the same location. Assembly containers
+do not name their children. Absent, conflicting, generic or unsafe names and
+names over 120 UTF-8 bytes fall back to `BodyN` with the original 1-based
+ordinal. Body order and references stay unchanged. Repeated names can select
+multiple bodies, so use source ordinals to select individual occurrences.
+Product names are untrusted file metadata. Existing saved imports keep their
+embedded roster.
+
+## `plane` — point and normal (append-only, 2026-12-21)
+
+`method: "point_normal"` places a plane from literal world values: `origin: [x,y,z]` and
+`normal: [x,y,z]`. Its sketch u axis is world +X projected onto the plane (+Y when X is
+parallel to the normal). The optional `x_dir: [x,y,z]` sets the u axis instead, projected
+onto the plane; v is `normal × u`. An `x_dir` that is zero or parallel to the normal is
+refused (`plane point_normal: x_dir is zero or parallel to the normal`).

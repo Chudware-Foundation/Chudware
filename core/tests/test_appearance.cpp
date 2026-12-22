@@ -259,6 +259,12 @@ TEST_CASE("selected face finish: body defaults, physics, caches and native nesti
     };
     check_compiled(tree, true);
     check_compiled(tree, true); // whole-result hit
+    // The same finish saved by a build whose sid hash differs (older Windows builds used
+    // MSVC's std::hash): the rest of the selector still finds the face.
+    json foreign = tree;
+    for (auto& [body, records] : foreign.at("face_appearances").items())
+        for (auto& [name, record] : records.items()) record["selector"]["sid"] = "F0badid";
+    check_compiled(foreign, true);
     auto path = files.dir / "face_finish.step+";
     doc_save(id, path.string());
     const std::string reopened = doc_open(path.string()).at("doc_id");
@@ -542,6 +548,48 @@ TEST_CASE("set_appearance: out-of-range components are clamped, missing id is re
         threw = true;
     }
     CHECK(threw);
+}
+
+TEST_CASE("rendering rigid instances shares local triangles and keeps placements independent") {
+    using namespace chudware::doc;
+    const std::string part = make_box_doc();
+    AppearanceFiles files(part);
+    const auto source = files.dir / "rigid.step+";
+    doc_save(part, source.string());
+    const std::string assembly = doc_new("assembly", "Turned").at("doc_id");
+    const json at = {0.6, -0.8, 0, 57, 0.8, 0.6, 0, -42, 0, 0, 1, 8, 0, 0, 0, 1};
+    doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", source.string()}}}, {"fixed", true}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", source.string()}}},
+         {"transform", at}, {"fixed", true}},
+    }), false);
+    const auto before = doc_tessellate_bodies(assembly);
+    REQUIRE(before.size() == 2);
+    const auto& base = before[0];
+    const auto& turned = before[1];
+    REQUIRE_FALSE(base.idx.empty());
+    CHECK(base.idx.data() == turned.idx.data());
+    REQUIRE(base.pos.size() == turned.pos.size());
+    REQUIRE(base.nrm.size() == turned.nrm.size());
+    for (std::size_t i = 0; i + 2 < base.pos.size(); i += 3) {
+        CHECK(turned.pos[i] == doctest::Approx(0.6 * base.pos[i] - 0.8 * base.pos[i + 1] + 57));
+        CHECK(turned.pos[i + 1] == doctest::Approx(0.8 * base.pos[i] + 0.6 * base.pos[i + 1] - 42));
+        CHECK(turned.pos[i + 2] == doctest::Approx(base.pos[i + 2] + 8));
+    }
+    for (std::size_t i = 0; i + 2 < base.nrm.size(); i += 3) {
+        CHECK(turned.nrm[i] == doctest::Approx(0.6 * base.nrm[i] - 0.8 * base.nrm[i + 1]));
+        CHECK(turned.nrm[i + 1] == doctest::Approx(0.8 * base.nrm[i] + 0.6 * base.nrm[i + 1]));
+        CHECK(turned.nrm[i + 2] == doctest::Approx(base.nrm[i + 2]));
+    }
+    const auto picture = files.dir / "single.png";
+    const auto view = json{{"dir", {1, 1, 1}}, {"body_ids", {2}}};
+    REQUIRE(doc_render_view(assembly, picture.string(), view).value("ok", false));
+    const auto after = doc_tessellate_bodies(assembly);
+    REQUIRE(after.size() == 2);
+    CHECK(after[1].pos.vec() == turned.pos.vec());
+    CHECK(after[0].pos.vec() == base.pos.vec());
+    CHECK(after[0].idx.data() == base.idx.data());
+    doc_close(assembly);
 }
 
 TEST_CASE("assembly appearance: unstyled repeated components match the standalone part") {
@@ -914,6 +962,34 @@ TEST_CASE("repeat save uses only matching build members of the current part") {
     CHECK(resaved.at("cache").at("checkpoints").value("reused_from_open", false));
     CHECK(zip_members(path).at("cache.ckpt") == updated.at("cache.ckpt"));
     CHECK(doc_close(reopened_id));
+}
+
+// A 504-feature palm saved 105 MB of checkpoints into a 121 MB file, over GitHub's file limit.
+// doc_save(cache="result") leaves them out, and the choice holds for the next save.
+TEST_CASE("doc_save cache policy leaves the rebuild caches out and the part reopens") {
+    using namespace chudware::doc;
+    const std::string id = make_three_box_part();
+    AppearanceFiles files(id);
+    const auto path = files.dir / "lean.step+";
+    doc_save(id, path.string(), false, false, false, nullptr, {}, "result");
+    auto members = zip_members(path);
+    CHECK(members.count("cache.ckpt") == 0);
+    CHECK(members.count("geometry.step") == 1);
+    CHECK(members.count("cache.aicm") == 1);
+    doc_save(id, path.string());  // no cache given: the part keeps its choice
+    CHECK(zip_members(path).count("cache.ckpt") == 0);
+    doc_save(id, path.string(), false, false, false, nullptr, {}, "none");
+    members = zip_members(path);
+    CHECK(members.count("cache.ckpt") == 0);
+    CHECK(members.count("cache.aicm") == 0);
+    CHECK_THROWS(doc_save(id, path.string(), false, false, false, nullptr, {}, "some"));
+    doc_close(id);
+    const std::string reopened = doc_open(path.string()).at("doc_id");
+    CHECK(doc_tree(reopened).at("tree").at("features").size() == 3);
+    CHECK(doc_apply_ops(reopened, -1, json::array(), false).value("volume", 0.0) ==
+          Approx(kThreeBoxVolume));
+    doc_save(reopened, path.string(), false, false, false, nullptr, {}, "full");
+    CHECK(zip_members(path).count("cache.ckpt") == 1);
 }
 
 TEST_CASE("fillet correction is one undoable literal edit with matching saved geometry") {
@@ -2232,6 +2308,53 @@ TEST_CASE("recovery snapshot reuses a warm assembly display without rebuilding")
     REQUIRE(doc_close(id));
 }
 
+TEST_CASE("filtered nested assembly rendering is stable across display activation") {
+    using namespace chudware::doc;
+    const std::string part = doc_new("part", "Roller").at("doc_id");
+    AppearanceFiles files(part);
+    const auto roller = files.dir / "roller.step+";
+    doc_apply_ops(part, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "cylinder"},
+            {"params", {{"radius", 40}, {"height", 12}}}}}},
+    }), false);
+    REQUIRE(doc_save(part, roller.string()).at("cache").at("written") == true);
+    REQUIRE(doc_close(part));
+
+    // The pair spans a larger box than either cylinder, so meshing it as one
+    // compound changes the chord tolerance. The outer third roller is masked.
+    auto pair = [&](const char* name, const std::filesystem::path& first, double x) {
+        const std::string id = doc_new("assembly", name).at("doc_id");
+        const json at = {1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        doc_apply_ops(id, -1, json::array({
+            {{"op", "asm_insert_component"}, {"source", {{"path", first.string()}}}, {"fixed", true}},
+            {{"op", "asm_insert_component"}, {"source", {{"path", roller.string()}}},
+             {"fixed", true}, {"transform", at}},
+        }), false);
+        const auto path = files.dir / (std::string(name) + ".step+");
+        REQUIRE(doc_save(id, path.string()).at("cache").at("written") == true);
+        REQUIRE(doc_close(id));
+        return path;
+    };
+    const auto child = pair("Rollers", roller, 150);
+    const auto parent = pair("Conveyor", child, 450);
+    const json opened = doc_open(parent.string(), false, true);
+    REQUIRE(opened.at("cache_hit") == true);
+    REQUIRE(opened.at("cache_trust") == "verified");
+    REQUIRE(opened.at("cache_verification_pending") == false);
+    const std::string id = opened.at("doc_id");
+    const json view = {{"dir", {1, 1, 0.8}}, {"name", ""}, {"body_ids", {1}}, {"supersample", true}};
+    const auto png = files.dir / "filtered.png";
+    const auto cold = doc_render_view(id, png.string(), view, false);
+    REQUIRE(cold.at("ok") == true);
+    const auto pixels = file_bytes(png);
+    REQUIRE(doc_activate(id).at("revision") == opened.at("revision"));
+    const auto warm = doc_render_view(id, png.string(), view, false);
+    REQUIRE(warm.at("ok") == true);
+    CHECK(cold.at("frame") == warm.at("frame"));
+    CHECK((pixels == file_bytes(png)));
+    REQUIRE(doc_close(id));
+}
+
 TEST_CASE("persisted assembly cache: detached imports retain warm display and detect changes") {
     using namespace chudware::doc;
     const std::string part = make_box_doc();
@@ -2414,6 +2537,59 @@ TEST_CASE("cache provenance: a foreign hybrid displays immediately then replaces
     CHECK(warm.at("cache_trust") == "verified");
     CHECK(warm.at("cache").at("features_executed") == 0);
     REQUIRE(doc_close(warm.at("doc_id")));
+}
+
+TEST_CASE("cache provenance: immediate detached assembly activation verifies the original display") {
+    using namespace chudware::doc;
+    const auto part = make_box_doc();
+    AppearanceFiles files(part);
+    const auto leaf = files.dir / "leaf.step+";
+    const auto path = files.dir / "assembly.step+";
+    doc_save(part, leaf.string());
+    REQUIRE(doc_close(part));
+    auto save_at = [&](double x) {
+        const std::string id = doc_new("assembly", "Placement").at("doc_id");
+        const json at = {1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        doc_apply_ops(id, -1, json::array({
+            {{"op", "asm_insert_component"}, {"source", {{"path", leaf.string()}}},
+             {"fixed", true}, {"transform", at}},
+        }), false);
+        REQUIRE(doc_save(id, path.string()).at("cache").at("written") == true);
+        REQUIRE(doc_close(id));
+        return zip_members(path);
+    };
+    const auto displaced = save_at(25.0);
+    auto original = save_at(0.0);
+    REQUIRE(original.at("cache.aicm") != displaced.at("cache.aicm"));
+    REQUIRE(stepplus_open(path.string()).doc.at("components").at(0).at("source").at("path")
+            == "leaf.step+");
+    auto component = zip_members(leaf);
+    component.erase("cache.provenance");
+    write_zip_members(leaf, component);
+    original.erase("cache.provenance");
+    for (const bool stale : {false, true}) {
+        CAPTURE(stale);
+        auto members = original;
+        if (stale) members["cache.aicm"] = displaced.at("cache.aicm");
+        write_zip_members(path, members);
+        const json opened = doc_open(path.string(), false, true);
+        const std::string id = opened.at("doc_id");
+        // The first read must not mistake rebased relative sources for an edit
+        // and restart verification against an already replaced display.
+        const json first = doc_activate(id);
+        drain_background_tasks();
+        const json result = doc_activate(id);
+        REQUIRE(opened.at("cache_hit") == true);
+        CHECK(opened.at("cache_verification_pending") == true);
+        CHECK(first.at("revision") == opened.at("revision"));
+        CHECK(result.at("revision") == opened.at("revision"));
+        CHECK_FALSE(session_dirty(id));
+        CHECK(result.at("cache_trust") == "verified");
+        CHECK(result.at("cache_verification").at("completed") == true);
+        CHECK(result.at("cache_verification").at("mismatch") == stale);
+        REQUIRE(doc_close(id));
+        CHECK(zip_members(path) == members);
+    }
 }
 
 TEST_CASE("cache provenance: foreign assembly display stays warm until its background refresh") {
@@ -3097,4 +3273,139 @@ TEST_CASE("assembly material: a component material weighs and paints a plain STE
                                            {"id", "k2"}}}), false);
     m = doc_eval_mass(asmid, 0, std::nullopt, false);
     CHECK(m.at("mass_complete") == false);
+}
+
+TEST_CASE("opening a teammate's file keeps this machine's build locally and leaves the file alone") {
+    // Two machines sign caches with different keys. Opening a file saved on the other one
+    // verifies it by a rebuild, which this machine keeps in its own state directory instead
+    // of re-signing the file: the file stays byte-identical in the shared repository, and
+    // the next open here is verified with nothing re-solved.
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    AppearanceFiles files("attest");
+    drain_background_tasks();
+    struct StateDirectory {
+        bool had_previous = false;
+        std::string previous;
+        StateDirectory() {
+            if (const char* value = std::getenv("CHUDWARE_CELL_STATE")) {
+                had_previous = true;
+                previous = value;
+            }
+        }
+        void use(const fs::path& path) {
+            if (chudware::test::setEnvironment("CHUDWARE_CELL_STATE", path.string().c_str()) != 0)
+                throw std::runtime_error("cannot isolate cache provenance");
+        }
+        ~StateDirectory() {
+            drain_background_tasks();
+            chudware::test::setOrUnsetEnvironment(
+                "CHUDWARE_CELL_STATE", had_previous ? previous.c_str() : nullptr);
+        }
+    } state;
+    const auto alice = files.dir / "alice", bob = files.dir / "bob";
+    const auto path = files.dir / "shared.step+";
+    auto bytes = [&path] {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+
+    state.use(alice);
+    const std::string authored = make_box_doc();
+    doc_save(authored, path.string());
+    REQUIRE(doc_close(authored));
+    drain_background_tasks();
+    const std::string shared = bytes();
+
+    state.use(bob);
+    const json first = doc_open(path.string());
+    CHECK(first.at("cache_hit") == true);
+    CHECK(first.at("cache_trust") == "unverified");
+    CHECK(first.at("cache_verification_pending") == true);
+    drain_background_tasks();
+    const std::string first_id = first.at("doc_id");
+    const json verified = doc_activate(first_id);
+    CHECK(verified.at("cache_trust") == "verified");
+    REQUIRE(verified.contains("cache_verification"));
+    CHECK(verified.at("cache_verification").at("mismatch") == false);
+    CHECK(verified.at("cache_verification").at("writeback").at("written") == false);
+    CHECK(verified.at("cache_verification").at("writeback").at("reason") == "kept_locally");
+    REQUIRE(doc_close(first_id));
+    CHECK(bytes() == shared);
+    CHECK(std::distance(fs::directory_iterator(bob / "cache-local"),
+                        fs::directory_iterator()) == 1);
+
+    const json again = doc_open(path.string());
+    CHECK(again.at("cache_hit") == true);
+    CHECK(again.at("cache_trust") == "verified");
+    CHECK(again.at("cache_verification_pending") == false);
+    REQUIRE(doc_close(again.at("doc_id").get<std::string>()));
+
+    state.use(alice);  // still Alice's own signature
+    const json home = doc_open(path.string());
+    CHECK(home.at("cache_trust") == "verified");
+    REQUIRE(doc_close(home.at("doc_id").get<std::string>()));
+    drain_background_tasks();
+    CHECK(bytes() == shared);
+}
+
+TEST_CASE("opening a teammate's assembly leaves the assembly and its part files alone") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    AppearanceFiles files("attest-asm");
+    drain_background_tasks();
+    struct StateDirectory {
+        bool had_previous = false;
+        std::string previous;
+        StateDirectory() {
+            if (const char* value = std::getenv("CHUDWARE_CELL_STATE")) {
+                had_previous = true;
+                previous = value;
+            }
+        }
+        void use(const fs::path& path) {
+            if (chudware::test::setEnvironment("CHUDWARE_CELL_STATE", path.string().c_str()) != 0)
+                throw std::runtime_error("cannot isolate cache provenance");
+        }
+        ~StateDirectory() {
+            drain_background_tasks();
+            chudware::test::setOrUnsetEnvironment(
+                "CHUDWARE_CELL_STATE", had_previous ? previous.c_str() : nullptr);
+        }
+    } state;
+    auto bytes = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto leaf = files.dir / "leaf.step+", top = files.dir / "top.step+";
+
+    state.use(files.dir / "alice");
+    const std::string part = make_box_doc();
+    doc_save(part, leaf.string());
+    REQUIRE(doc_close(part));
+    const std::string assembly = doc_new("assembly", "SharedAssembly").at("doc_id");
+    doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", leaf.string()}}}, {"fixed", true}},
+    }), false);
+    REQUIRE(doc_save(assembly, top.string()).at("cache").at("written") == true);
+    REQUIRE(doc_close(assembly));
+    drain_background_tasks();
+    const std::string leaf_bytes = bytes(leaf), top_bytes = bytes(top);
+
+    state.use(files.dir / "bob");
+    for (int open = 0; open < 2; ++open) {
+        const json opened = doc_open(top.string());
+        const std::string id = opened.at("doc_id");
+        CHECK(opened.at("cache_hit") == true);
+        CHECK(opened.at("cache_trust") == (open == 0 ? "unverified" : "verified"));
+        drain_background_tasks();
+        const json activated = doc_activate(id);
+        CHECK(activated.at("cache_trust") == "verified");
+        if (open == 0)
+            CHECK(activated.at("cache_verification").at("writeback").at("reason") == "kept_locally");
+        REQUIRE(doc_close(id));
+        drain_background_tasks();
+        CHECK(bytes(leaf) == leaf_bytes);
+        CHECK(bytes(top) == top_bytes);
+    }
 }

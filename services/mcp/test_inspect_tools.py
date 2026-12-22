@@ -695,6 +695,7 @@ class TestInspectToolsE2E:
         assert os.path.exists(getattr(img, "path", img))
         cs = [p for m, p in calls if m == "doc_render_contact_sheet"]
         assert cs and cs[0].get("views") == ["front", "top", "iso"]
+        assert cs[0]["annotate"] is False
         assert "front" in caption.lower() and "iso" in caption.lower()
 
     def test_render_views_target_framed(
@@ -906,7 +907,7 @@ class TestRenderToolHardening:
         # A camera edge-on to the cut cannot show the hatched face — the caption says so.
         assert "WARNING" in caption
 
-    def test_render_part_section_without_a_view_pins_every_grid_tile_to_the_cut(
+    def test_render_part_section_grid_pins_every_tile_to_the_cut(
             self, monkeypatch, top_face_match, part_bbox, tmp_path):
         self._install_seams(monkeypatch, [top_face_match], part_bbox, tmp_path)
         captured = {}
@@ -917,7 +918,7 @@ class TestRenderToolHardening:
 
         monkeypatch.setattr(ct_render._sp, "plan_shots", stop)
         with pytest.raises(RuntimeError, match="planned"):
-            self._tool("render_part")(doc_id="doc-test", section="top")
+            self._tool("render_part")(doc_id="doc-test", section="top", view="grid")
         pins = captured["pinned"]
         assert captured["k"] == 4 and len(pins) == 4
         for pin in pins:

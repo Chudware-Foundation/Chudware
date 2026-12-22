@@ -683,6 +683,7 @@
    "list_tool_categories",
    "reload_server",
    "restart_engine",
+   "set_project",
    "submit_bug_report",
    "task_list",
    "workspace_doc_events",
@@ -960,7 +961,7 @@
   "fw_status": "Firmware provisioning doctor — call FIRST before any fw_* work.",
   "fw_verify_board": "Firmware↔board co-verification: check the firmware BACK against the PCB before fab and return ERC/DRC-shaped findings.",
   "gear_check": "AGMA spur-gear tooth bending and contact (pitting) stress check.",
-  "get_job": "Poll a background job started by run_cfd_flow/run_fea_*(background=True).",
+  "get_job": "Poll a background job including a long STEP import_part or simulation.",
   "get_part": "Return a part's revision and feature tree at tree.features.",
   "get_reveng_coverage": "Return measured capture coverage against the 11-shot orbit plan.",
   "get_reveng_deviation": "Compute mesh-vs-mesh (or mesh-vs-B-Rep tessellation) deviation (RE-16).",
@@ -1165,7 +1166,7 @@
   "render_ascii": "[EXPERIMENTAL] Single-view silhouette ASCII of a 3D part for non-vision models.",
   "render_board_ascii": "Per-layer ASCII grid of a PCB + net connectivity summary + checks.",
   "render_document": "Render a supported file to downscaled preview PNGs (≤1024 px, <1 MB) + a resource_link.",
-  "render_part": "Render one annotated four-view image with a caption, or pass view for one shot.",
+  "render_part": "Render one plain isometric image and caption by default. Use view=\"grid\" for four views.",
   "render_schematic_ascii": "ASCII grid of an electrical schematic sheet + cell index + checks.",
   "render_sim_ascii": "Deterministic plaintext of a SPICE circuit / deck / sim results.",
   "render_sketch": "Show a 2D sketch in its own plane with entity IDs and solver status.",
@@ -1253,6 +1254,7 @@
   "set_config_suppression": "Suppress (or un-suppress) a feature in a configuration — turn a feature ON/OFF per variant.",
   "set_material": "Set physical material identity (and with it the default look) for a part, body or assembly component.",
   "set_process": "Bind the manufacturing ProcessProfile to the part (persisted in the .step+).",
+  "set_project": "Set this session's project folder when workspace_status shows the wrong one.",
   "set_titleblock": "Fill the drawing's title block. doc_id = drawing_doc_id (either name works). fields is a dict of any of: title, drawn_by, date, material …",
   "set_view": "Move, rescale, reorient, and/or toggle hidden lines for a view.",
   "show_in_app": "Request presentation of an open document without changing the user's focus.",
@@ -1352,7 +1354,7 @@
    "prompt_note": "Add one base/projected view to a make_drawing doc; x/y are sheet mm. Set show_hidden deliberately and use orientation controls only when the canonical directions do not expose the specified feature."
   },
   "add_features": {
-   "prompt_note": "Batch related ops in ONE call. For existing features use minimal edit_feature params/refs patches (cad_guide('edit_part')), preserving untouched values and requerying topology after geometry changes. Read the completed reply's interpreted, per-feature status, changes, overlap and attachment warnings. A status=running reply with job_id is a handoff, not final body_count; wait_job and inspect its result. For costly edits from Eval, use background=True and print job_id immediately; wait_job must be a direct call outside Eval. Cancellation of Eval is not proof the mutation stopped: recover its job or inspect the current revision before retrying. Blind cuts start along the sketch normal; params.flip reverses it. Only a simple blind cut without explicit direction/flip can retry the other side, and only when the first removes no material. A cut into the wrong side does not auto-correct. Display volume/deltas are approximate; missing revision-correct baselines omit deltas. bore_faces_delta counts faces, not holes; body_count is physical solids and logical_member_count compiled entries. sketch_fillet radius is driving and clamps to the valid corner range (op_reports requested_radius/applied_radius); clamped expressions retain the original inside min/max bounds snapshotted from the corner, which later geometry changes can invalidate. Conflicts reject atomically. Open rib/sweep paths are intentional; a revolve may close to the axis. Sketches: relations first (never `fix`), then only critical dimensions; sketch_probe before a driving dimension; auto_define (default on, auto_define=false opts out) fills the rest as auto constraints (authored_dimensions vs auto_dimensions). Use origin/axis.h/axis.v refs, construction sketch_convert references, true arcs/slots and symmetric centerlines; check_sketch (dof 0, not pinned_only) before extruding. op rename relabels a FEATURE by id; no op renames the part — name it in new_part(name=…) and its file in save_part(path=…)."
+   "prompt_note": "Batch related edits. Use cad_guide(topic) for feature keys and 'edit_part' for patches. Requery topology after changes. Pass expect_revision from the prior read, especially for retries. On revision_mismatch reread the part. For costly edits use background=True and call wait_job(job_id) outside Eval. A running job or cancelled Eval may still mutate the part. Inspect its result before retrying. Check assumptions, cut_warnings, effective fillet radii, sketch_readbacks and volume_basis. Primitives use mode new, add or cut (most recent body). Blind cuts follow the sketch normal unless flipped. Author relations and critical dimensions before auto_define fills residual freedom. Check profiles with check_sketch before extruding."
   },
   "add_gdt": {
    "prompt_note": "Declare add_datum/add_datum_target references first; row2 creates a composite frame and datum/material modifiers must match the ledger. Re-check placement with review_drawing and coverage with audit_drawing."
@@ -1448,7 +1450,7 @@
    "prompt_note": "Record a relationship the extractor can't see (e.g. two parts sharing a bore diameter); persisted as origin='ai' in the project overlay."
   },
   "cad_guide": {
-   "prompt_note": "Omit topic for the compact topic index. Request the narrow feature topic ('hole', 'sweep', 'sketch'), 'edit_part' for existing native files, 'feature_history' for insertion/reorder/rollback, or the needed domain. 2D sketch operations such as 'sketch_fully_define' resolve to 'sketch'. Hyphens and underscores are interchangeable. 'overview' and 'ops' contain the full cheatsheet; 'add_features' is the complete mutation reference. The reply is plain text; Eval's tool.cad_guide() result has it, already decoded, in details. A refused call returns {ok:false, error, ...}: check ok first; a reply with status:'running' and a job_id is NOT applied yet: call wait_job(job_id); oversized results are at details._truncated.full_result. If tool.X fails with 'registered but not available', call enable_tools(tools=[...]) first. A truncated text reply includes its complete-result path; the JSON file decodes to the original string."
+   "prompt_note": "Omit topic for the index. Ask for a feature ('hole', 'sketch'), 'edit_part' for native edits, 'feature_history' for rollback or 'review' for inspection. 'ops' and 'overview' are indexes. Use 'add_features' for mutation details or 'ops_full' for the full cheatsheet. Eval returns decoded text in details. Recover truncated text from its JSON file."
   },
   "cad_skill": {
    "prompt_note": "Fetches a pack listed in the [SKILLS] catalog by name — the full procedure, not the one-line summary in your role card. Call it BEFORE the first tool of that workflow (cad_skill(name=\"assembly-merge\") before import_part on foreign CAD, cad_skill(name=\"simulate\") before an FEA release run). path=\"<file>\" reads a resource inside the pack. The reply is plain text; use the already-decoded details of Eval's tool.cad_skill() result directly."
@@ -1573,10 +1575,10 @@
    "prompt_note": "add_features runs a subset per batch; re-scan the tree or features=[...] here. pairs are raw pre-boolean tool intersections, not measured material removal; legacy boss_swallowed does not prove material loss. dead_features means no surviving owned faces, not why. Read complete/unavailable_features/failed_pairs and inspect actual geometry. Separate bodies → check_interference."
   },
   "check_geometry_health": {
-   "prompt_note": "Is this solid actually sound? Reports watertight/manifold plus the COUNTS AND SIDS that justify it (free edges, non-manifold edges, shells, solids, sliver faces, orientation). Run it before an expensive FEA mesh, a CAM toolpath or a STEP/STL export. `self_intersection` is a REAL kernel check now (BOPAlgo_CheckerSI, 20 s per-body budget): a body it flags is NOT sound; checked:false + a reason means it did not finish. A body too slow to check whole gets `partial` (faces_checked of faces, and any interference found among them, which does make it unsound). Body-vs-body overlap is still check_interference. `volume_mm3` is null for a body with no solid. repair/fill_holes/fix_normals/fix_winding are REFUSED here: for a body YOUR features made, fix the feature using the sids it just listed; for an IMPORTED body that arrived broken, call heal_body (a recorded ShapeFix repair)."
+   "prompt_note": "Read-only. Check all bodies or one 1-based body before mass, meshing, CAM or export. Read sound, findings and not_checked. A partial or unchecked self_intersection leaves uncertainty. Use check_interference between bodies. Repair authored features at their source. For defective imports use heal_body."
   },
   "check_interference": {
-   "prompt_note": "Solve mates first on an assembly so placements are real; intra-part tool overlap → check_feature_overlap. Read clear for the verdict: ok=true only means the check completed. Read clearance_status and clearance_tolerance_mm; within_tolerance (±0.000001 mm) is not a definite pass or violation."
+   "prompt_note": "Check solid bodies or solved assembly components. For overlap only set clearance_mode='threshold'. Bounds are not measured gaps. Use 'exact' for minimum gaps and include_coincident=true for contact. members limits checks to pairs inside the selection. Read clear, clearance_status and clearance_tolerance_mm. within_tolerance is inconclusive. ok means completed. Use check_feature_overlap within one body."
   },
   "check_metadata": {
    "prompt_note": "Read this before verify_battery to pick check names and see cost/platform classes — it is the registry of everything the battery can run."
@@ -1700,7 +1702,7 @@
    "prompt_note": "The only way to close fit-critical demands: typed caliper values, not photo reads. Pass run_id so DAG gates never re-ask."
   },
   "contact_sheet": {
-   "prompt_note": "Same planner 2x2 grid as render_part without a view; pass views=[...] only when you need specific named angles (a name that is not a view is an error listing the valid ones). section=\"top\"|{plane,offset}|{origin,normal} cuts every tile on that plane. Failed tiles are reported in the caption."
+   "prompt_note": "Same planner grid as render_part(view='grid'). Pass views=[...] only when you need specific named angles (a name that is not a view is an error listing the valid ones). section=\"top\"|{plane,offset}|{origin,normal} cuts every tile on that plane. Failed tiles are reported in the caption."
   },
   "convert_face_to_sketch": {
    "prompt_note": "Creates a NEW sketch on one planar face; to trace into an open sketch use project_into_sketch. Get face sids from describe_part, then extrude/cut/revolve the regions."
@@ -1737,7 +1739,7 @@
    "prompt_note": "Needs an open ECAD doc (ecad_new_schematic / ecad_new_pcb) first; narrates stored ERC/DRC numbers only — it never re-runs the checks."
   },
   "describe_part": {
-   "prompt_note": "Make this the first read on any part. Face and edge sids are revision-scoped fingerprints, not permanent unique identities; refresh after edits and resolve ambiguity before using one."
+   "prompt_note": "Start with detail=false for an outline. Request detail=true only for structured topology. For body placement use list_world_bodies. Face and edge sids are revision-scoped fingerprints, not permanent unique identities; refresh after edits and resolve ambiguity before using one."
   },
   "describe_project": {
    "prompt_note": "Pass dag_status()['run'] for live status; a bare brief string is only narrated back — describe_project reports runs, dag_plan creates them."
@@ -1857,6 +1859,10 @@
   },
   "ecad_fpga_check": {
    "prompt_note": "Schematic-side (not board) bank/pin checks; pass io= to declare IOSTANDARDs or VCCIO inference is a guess."
+  },
+  "ecad_import_ses": {
+   "prompt_note": "Only for a .ses an external router wrote from ecad_export(kind='dsn'); ecad_autoroute(engine='freerouting') already does that round trip. Pass dsn_path when the .dsn is not beside the .ses. Locked copper stays.",
+   "timeout_s": 180
   },
   "ecad_junction": {
    "prompt_note": "Electrically join crossing/T wires at exact world coordinates. Exact dialect: ecad_junction(x, y, doc_id=''). Do not use it for a visual crossing that should remain separate. Next: ecad_netlist to confirm membership."
@@ -2301,14 +2307,14 @@
    "prompt_note": "Import an acquired CAD artifact_path (from a done scrape job or fetch_cad_model(import_part=False)); afterwards reverse_engineer(source=doc_id) can recover features."
   },
   "import_part": {
-   "prompt_note": "into=doc_id adds an import feature there; omit for a NEW independent doc (resume=False default), even if the source is open. resume=True reuses an open document or binds the existing native file for editing, preserving history. Use the returned doc_id and its feature ids. .sldprt prefers the SW tree; mesh → as_solid=True to sew a solid; an open mesh over 50,000 triangles lands as a mesh reference (import_fidelity='mesh_reference'). Multi-body source: describe_part rosters the bodies, keep_bodies/exclude_bodies (ordinals or names) drop the ones you don't want. On a format/units error confirm the path/extension and the document units first.",
+   "prompt_note": "Paths are project-relative or absolute. Native .step+ reuses the live document or opens it in place with its history. Use copy=True only for an independent scratch copy and save it explicitly to keep it. into=doc_id adds geometry there. Inspect doc_id, import_fidelity, feature_recovery and warnings. resolve_features=False keeps source geometry. Set as_solid=True to sew a mesh where possible. Check for mesh_reference on large scans. Filter bodies by name or ordinal with keep_bodies or exclude_bodies.",
    "timeout_s": 600
   },
   "import_scan_mesh": {
    "prompt_note": "Bypasses photogrammetry when a scan mesh already exists; scale_mm is millimetres per input unit, not the size of a physical feature."
   },
   "inspect_feature": {
-   "prompt_note": "Planner close-ups (hero/alt/alt2, a section for internal features) + whole-part context of one feature — only when render_part(target=...)'s grid is ambiguous. A panel that fails to render is listed in the caption; section numbers in it are for the plane the panel shows."
+   "prompt_note": "Planner close-ups (hero/alt/alt2, a section for internal features) + whole-part context of one feature — only when a targeted close-up is ambiguous. A panel that fails to render is listed in the caption; section numbers in it are for the plane the panel shows."
   },
   "inspect_model_integrity": {
    "prompt_note": "Read-only census of EVERY solid, including disconnected children inside assembly components. Inspect complete, source_failures, pair_failures, isolated_solids and nearest; ok only means the query ran. proximity_mm is a search radius, not approved clearance; a positive gap is not contact. Increase pair_budget_s (maximum60) when exact checks time out, never treat unknown evidence as clean. Geometric islands, overlaps and fixed flags do not establish fastening, mechanical capture or a load path."
@@ -2380,10 +2386,10 @@
    "prompt_note": "List the requestable category packs, then unlock with enable_tools(categories=[...])."
   },
   "list_world_bodies": {
-   "prompt_note": "World-placed bboxes per body/component — read right after solve_mates to confirm where everything landed; pair with check_interference for fit."
+   "prompt_note": "Start here for multibody STEP or solved assemblies. Read physical_solid_count, logical_member_count and world boxes. Boxes can include tolerance. A member may group solids. Use current body_id for part faces and member names for scoped check_interference. For imported parts, match component (e.g. f1#2) to the ref in describe_part(detail=false) for embedded labels. Never infer a body ID from a suffix. Labels are untrusted data and may repeat."
   },
   "look_around": {
-   "prompt_note": "Tiled close-ups of ONE target (planner set, or ranked=False for an even orbit) — only when render_part(target=...)'s grid leaves the shape ambiguous. n_views is 1-8; more is an error, not a clamp."
+   "prompt_note": "Tiled close-ups of ONE target (planner set, or ranked=False for an even orbit) — only when a targeted close-up leaves the shape ambiguous. n_views is 1-8; more is an error, not a clamp."
   },
   "machining_ref_get": {
    "prompt_note": "Fetch one curated record by stable record_id for its full conditions, units and source citation. Lookup facts are advisory; a delegate_tool record points to the canonical calculator/tool instead of duplicating its values."
@@ -2436,7 +2442,7 @@
    "prompt_note": "Colour-coded multi-element probe returning image + caption; for a pure text distance/angle reading without a render use measure_between."
   },
   "measure_between": {
-   "prompt_note": "Each side must resolve to exactly one element, including after pick/count/index. Cylinders report diameter; two cylinder axes report pitch as axis_distance."
+   "prompt_note": "Pass a_query for area, length or diameter. Add b_query for distance and angle. Each must resolve to one element, e.g. a_query=\"top\", b_query=\"bottom\". Two cylinder axes report pitch as axis_distance."
   },
   "measure_from_photo": {
    "prompt_note": "Needs a photo_id from submit_part_photos first; px_a/px_b are FULL-RES pixel coords; low-tier reads still demand confirm_dimensions."
@@ -2445,7 +2451,7 @@
    "prompt_note": "Measure sampled deviation in mm from an embedded mesh reference to the part's B-rep using doc_id and reference id. n_samples controls sampling; alignment defaults to world. Sampled deviation is not an exact comparison."
   },
   "measure_part": {
-   "prompt_note": "Applied materials supply density; a body or component without one is NOT weighed (mass.unweighed, mass_complete:false, warnings name it). density_g_cm3 is an override (steel 7.85, not 7850). body_id selects one physical solid. Inertia is g·mm² about the centre of mass, world-aligned."
+   "prompt_note": "Applied materials supply density; a body or component without one is NOT weighed (mass.unweighed, mass_complete:false, warnings name it). density_g_cm3 is an override (steel 7.85, not 7850). body_id selects one physical solid. Read mass.volume_mm3, mass.mass_g, mass.com (mm) and mass.inertia (g·mm² about the centre of mass, world-aligned). For more bodies set body_offset to mass.bodies_page.next_offset."
   },
   "mfg_approval_inspect": {
    "prompt_note": "Pass exactly one approval_id or proposal_id. A frozen approval read adds active/burned/revoked status; a proposal remains unapproved, and this read cannot create or validate either one."
@@ -2513,7 +2519,7 @@
    "prompt_note": "Components come from FILES: build parts, save_part each, then new_assembly → asm_add_component → asm_mate → solve_mates. An open assembly of exactly that name is RESUMED with its components (reused, component_count); another name (a _v2 too) is a new document whose reply names the open original as earlier_version."
   },
   "new_part": {
-   "prompt_note": "Returns the new doc_id and makes it current — follow with add_features. Iterate on an existing part IN PLACE rather than bumping the name (holster_v2, bracket-rev4): versions live in history (plm_timeline/plm_rollback). A bumped name is a NEW document; its reply names the open original as earlier_version. Use a new name only when the user wants a new file."
+   "prompt_note": "Resumes an open part by name or unique file stem. Check duplicates and use the returned doc_id for add_features. Edit the existing design in place. A version suffix creates a new design. Only use fresh=True to force a separate numbered document."
   },
   "office_convert": {
    "prompt_note": "LibreOffice-headless format bridge (docx/odt/pdf/pptx/odp/xlsx/ods/csv/html/txt). Writes beside the input unless out= is given. Requires LibreOffice on the machine — a converter_missing refusal means it is not installed, not that the file is bad. Conversion is one-way authoring: prefer editing the native format (office_edit_*) and converting LAST, since round-trips can drop format-specific features."
@@ -2772,7 +2778,7 @@
    "prompt_note": "Paged graph for shared edges: face sid and edge between_sids identify neighbors; convex/concave classifies each shared edge. Applies to the last body."
   },
   "query_geometry": {
-   "prompt_note": "Plain-word phrases work for faces AND edges; confirm a pick resolves before referencing it. {of:'face',sid:'...'} is accepted only when the live SID matches that kind; contradictory kinds and extra predicates are refused. Narrow ambiguous matches with pick/near/count/index."
+   "prompt_note": "Use query={\"of\":\"face\",\"side\":\"top\"} or {\"of\":\"edge\",\"parallel\":\"z\"}. Filter by surf, narrow with near, pick, count or index. Keep page_size in 1–100. Only face or edge is valid for of. Find bodies with list_world_bodies, then use query={of:'face',body_id:2}. A live SID must match the requested kind and cannot be combined with other predicates. Requery after edits."
   },
   "read_native_file": {
    "prompt_note": "Read a saved .step+ tree (features with params/refs, components, mates, materials, appearances, meta) without opening it — use this, never unzip/jq. Narrow with sections=[...] / feature_ids / component_ids; embedded BREP and other long strings come back as '<N chars omitted>'. Read-only: to change the file, import_part it and edit the document."
@@ -2814,7 +2820,7 @@
    "timeout_s": 180
   },
   "render_part": {
-   "prompt_note": "Check numbers first. Reuse the grid until geometry changes. If a feature is unclear, frame it with target= or cut through it with section=."
+   "prompt_note": "For assembly or solid body IDs set component_colors=true alone on one exterior view. Turn it off for sections, depth, target, highlight, grid or exploded views. Count with view='top', 'front' or 'right'. Custom view={dir:[x,y,z]} points toward the camera. Use depth='color' for recesses. Combine it with section={plane:'top',offset:12} for depth behind a cut in mm. target frames a feature ID, face SID, component or point. highlight keeps the frame. annotate=false hides labels. Verify dimensions with measure_between. PCB views include 'copper'. See cad_guide('review')."
   },
   "render_schematic_ascii": {
    "prompt_note": "Keep its grid+index output — that is the cell contract apply_ascii_edits(kind='schematic') resolves edits against."
@@ -2832,7 +2838,7 @@
    "prompt_note": "The fixture/load FIGURE an FEA report needs beside its stress plot: fixtures painted magenta, load faces violet, rest desaturated, plus ONE ARROW PER LOAD ENTRY (tip on that entry's face centroid, along its own force vector, scaled to its magnitude) and the resultant burned into a band at the bottom, so two cases on the same faces are different figures. fixtures/load are EXACTLY run_fea_static's dialect and are resolved by the same gates, so pass the identical arguments and draw this BEFORE the solve — a refusal here is the setup error the solver would have raised. Omit view to let the shot planner pick the camera that shows the most of those faces; save_path also writes the embeddable PNG."
   },
   "render_views": {
-   "prompt_note": "Planner set of 7 complementary views (or views=[...] for a fixed drawing set) — heavier than render_part's 4-tile grid; only when four views leave a face unseen."
+   "prompt_note": "Planner set of 7 complementary views (or views=[...] for a fixed drawing set) — heavier than render_part(view='grid'); only when four views leave a face unseen."
   },
   "replan_request": {
    "prompt_note": "Routing dry-run only — reports required approvers, changes nothing; apply with dag_replan once ruled on."
@@ -3074,7 +3080,7 @@
    "prompt_note": "Mutating (writes study, jobs, artifacts). Query topology_capabilities first, then run the same persisted UI study: run_topology_optimization(study=..., doc_id=..., background=True). Poll with get_job/wait_job; stop with sim_cancel. Report computation, convergence and feasibility separately — a finished run is not a converged or feasible one. Inspect the density fields, thresholded surface, actual-domain reanalysis and manufacturing checks; the source CAD stays editable. For printing set print_process and build_plate, read DFAM, then pass print_handoff slice_part arguments with the user's printer. Geometry/DFAM alone are not print-ready: slice_part must validate the G-code."
   },
   "save_part": {
-   "prompt_note": "Native editable part/assembly only (.step+ ZIP); not ISO STEP. A drawing id is refused: use export_part(fmt='draw+', doc_id=<drawing_id>, path=...) for a standalone drawing, or save its open source part to embed drawings. For external manufacturing also export_part(fmt='step', path='...step')."
+   "prompt_note": "Omit path to save a bound native file in place. Check the returned path and warnings. The extension becomes .step+. Never overwrite pending human edits. Save the source part to embed its drawings or use export_part(fmt='draw+', doc_id=<drawing_id>, path=...) for a standalone drawing. Use export_part for interchange. Resolve hidden features before delivery."
   },
   "scad_convert": {
    "prompt_note": "Atomic managed native/SCAD projection only; changed source and unsupported graphs refuse. See cad_guide('scad')."
@@ -3105,6 +3111,9 @@
   },
   "set_process": {
    "prompt_note": "Call once the process is known (FDM default) — its clearance/wall/thread numbers drive later fit-budgeted dims and dfm_check."
+  },
+  "set_project": {
+   "prompt_note": "External MCP sessions only. If workspace_status shows the wrong project_dir, set this session's folder. It survives reload_server and leaves other sessions unchanged. The app uses its workspace folder."
   },
   "set_titleblock": {
    "prompt_note": "Fill title/drawn_by/date/material/finish/scale/rev/sheet/part_number/company; review material must match the source and audit_drawing decides release completeness."

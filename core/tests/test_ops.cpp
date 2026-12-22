@@ -1,3 +1,7 @@
+// OCC_CATCH_SIGNALS below must expand to OCCT's setjmp guard, as it does inside OCCT itself.
+#ifndef _WIN32
+#define OCC_CONVERT_SIGNALS
+#endif
 // Wave 2 milestone verification: the modeling OPERATIONS that turn single profiles
 // into real multi-feature parts — boolean fuse/cut/common (geom/booleans.h) and
 // dress-up fillet/chamfer (geom/dress.h) — composed and round-tripped through the
@@ -14,8 +18,8 @@
 // Case 6 is the payoff: extrude a base block, CUT a through-hole, then FILLET the
 // outer vertical edges — three ops composing into one part with both the hole's
 // cylinder face and the fillet cylinder faces present in the final tessellation.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "util/source_paths.h"
 
 #include <algorithm>
 #include <array>
@@ -25,7 +29,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
-#include <filesystem>
 #include <thread>
 #include <cstdint>
 #include <limits>
@@ -104,6 +107,7 @@ extern char** environ;
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Shell.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Ax3.hxx>
@@ -264,9 +268,8 @@ constexpr double PI = 3.14159265358979323846;
 TEST_CASE("unify_same_domain survives a fillet corner patch beside same-domain faces") {
     TopoDS_Shape patch;
     BRep_Builder builder;
-    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
-                         "fixtures/fillet_corner_patch.brep";
-    REQUIRE(BRepTools::Read(patch, fixture.string().c_str(), builder));
+    const auto fixture = chudware::source::path("core/tests/fixtures/fillet_corner_patch.brep");
+    REQUIRE(BRepTools::Read(patch, fixture.c_str(), builder));
     const auto area = [](const TopoDS_Shape& shape) {
         GProp_GProps props;
         BRepGProp::SurfaceProperties(shape, props);
@@ -281,6 +284,49 @@ TEST_CASE("unify_same_domain survives a fillet corner patch beside same-domain f
     CHECK(patch_kept);
 }
 
+// A boolean that went wrong upstream leaves a BRepCheck-invalid solid. On such a finger
+// part, the next cut's UnifySameDomain merged faces without bound until the kernel killed
+// hostd at its 20 GB limit. An invalid shape is handed back untouched.
+TEST_CASE("cut_unify leaves a result its caller refuses un-unified") {
+    // A flush pocket splits the top face; unify merges the survivors back, a refusal does not.
+    const TopoDS_Shape base = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
+    const TopoDS_Shape tool = BRepPrimAPI_MakeBox(gp_Pnt(2, 2, 5), 2, 2, 5).Shape();
+    int calls = 0;
+    bool warned = true;
+    const TopoDS_Shape refused = geom::cut_unify(base, tool, [&](const TopoDS_Shape&, bool w) {
+        ++calls;
+        warned = w;
+        return false;
+    });
+    const TopoDS_Shape unified = geom::cut_unify(base, tool, [](const TopoDS_Shape&, bool) { return true; });
+    CHECK(calls == 1);
+    CHECK_FALSE(warned);  // a clean cut reports no warnings, so callers can skip their check
+    REQUIRE_FALSE(refused.IsNull());
+    auto faces = [](const TopoDS_Shape& s) {
+        int n = 0;
+        for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) ++n;
+        return n;
+    };
+    CHECK(faces(refused) >= faces(unified));
+}
+
+TEST_CASE("unify_same_domain leaves an invalid solid alone") {
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    BRep_Builder builder;
+    TopoDS_Shell open_shell;
+    builder.MakeShell(open_shell);
+    int kept = 0;
+    for (TopExp_Explorer fx(box, TopAbs_FACE); fx.More(); fx.Next())
+        if (kept++ < 5) builder.Add(open_shell, fx.Current());  // drop one face
+    TopoDS_Solid broken;
+    builder.MakeSolid(broken);
+    builder.Add(broken, open_shell);
+    REQUIRE_FALSE(BRepCheck_Analyzer(broken).IsValid());
+    CHECK(geom::unify_same_domain(broken).IsSame(broken));
+    // a valid shape is still unified (a copy comes back)
+    CHECK_FALSE(geom::unify_same_domain(box).IsNull());
+}
+
 // The servo_lever screw-hole cut: the cut result has a planar face carrying a degenerated
 // edge beside a coplanar face. Merging them made OCCT ask the planar reference face for
 // the degenerated edge's pcurve, which it derives from a 3D curve the edge lacks, and
@@ -288,9 +334,8 @@ TEST_CASE("unify_same_domain survives a fillet corner patch beside same-domain f
 TEST_CASE("unify_same_domain survives a planar face with a degenerated edge") {
     TopoDS_Shape body;
     BRep_Builder builder;
-    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
-                         "fixtures/planar_degenerate_patch.brep";
-    REQUIRE(BRepTools::Read(body, fixture.string().c_str(), builder));
+    const auto fixture = chudware::source::path("core/tests/fixtures/planar_degenerate_patch.brep");
+    REQUIRE(BRepTools::Read(body, fixture.c_str(), builder));
     const auto volume = [](const TopoDS_Shape& shape) {
         GProp_GProps props;
         BRepGProp::VolumeProperties(shape, props);
@@ -308,9 +353,8 @@ TEST_CASE("unify_same_domain survives a planar face with a degenerated edge") {
 TEST_CASE("unify_same_domain keeps reversed coaxial cylinders apart instead of hanging") {
     TopoDS_Shape pair;
     BRep_Builder builder;
-    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
-                         "fixtures/reversed_coaxial_cylinders.brep";
-    REQUIRE(BRepTools::Read(pair, fixture.string().c_str(), builder));
+    const auto fixture = chudware::source::path("core/tests/fixtures/reversed_coaxial_cylinders.brep");
+    REQUIRE(BRepTools::Read(pair, fixture.c_str(), builder));
     CHECK(geom::has_unsafe_merge(pair));
     const auto area = [](const TopoDS_Shape& shape) {
         GProp_GProps props;
@@ -2953,8 +2997,8 @@ SelfCheckOutcome self_check(const TopoDS_Shape& shape, std::chrono::seconds budg
 TopoDS_Shape read_fixture(const char* name) {
     TopoDS_Shape shape;
     BRep_Builder builder;
-    const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures" / name;
-    REQUIRE(BRepTools::Read(shape, path.string().c_str(), builder));
+    const auto path = chudware::source::path(std::string("core/tests/fixtures/") + name);
+    REQUIRE(BRepTools::Read(shape, path.c_str(), builder));
     return shape;
 }
 
@@ -3355,3 +3399,34 @@ TEST_CASE("a fillet is validated on the faces it changes, not on an old fold els
     CHECK(result.probes == 1);
     CHECK(fillet_seconds < std::max(2.0, 4.0 * fuse_seconds));
 }
+
+#ifndef _WIN32
+#include <Standard_ErrorHandler.hxx>
+#include <Standard_Failure.hxx>
+#include <csignal>
+
+// A fault inside an OCCT algorithm (ProjLib_ComputeApprox reading a null approximation in a
+// boolean's face-face intersection) killed hostd on Linux. With OCCT's handler installed it
+// reaches the nearest OCC_CATCH_SIGNALS as a Standard_Failure, and SIGTERM stays ours.
+TEST_CASE("a SIGSEGV inside an OCCT guard becomes a Standard_Failure") {
+    struct sigaction before {}, doctest_segv {}, dfl {};
+    sigaction(SIGTERM, nullptr, &before);
+    // doctest has its own SIGSEGV handler, which install leaves in place; hostd has none.
+    dfl.sa_handler = SIG_DFL;
+    sigaction(SIGSEGV, &dfl, &doctest_segv);
+    geom::install_kernel_signal_handlers();
+    geom::install_kernel_signal_handlers();  // idempotent
+    bool caught = false;
+    try {
+        OCC_CATCH_SIGNALS
+        std::raise(SIGSEGV);
+    } catch (const Standard_Failure&) {
+        caught = true;
+    }
+    sigaction(SIGSEGV, &doctest_segv, nullptr);
+    CHECK(caught);
+    struct sigaction after {};
+    sigaction(SIGTERM, nullptr, &after);
+    CHECK(after.sa_handler == before.sa_handler);
+}
+#endif

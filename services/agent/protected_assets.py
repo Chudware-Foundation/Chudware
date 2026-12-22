@@ -1,16 +1,19 @@
 """Production seam for build-generated prompt and role constants.
 
 Developer source runs intentionally return no compiled assets and keep reading the
-authored files. Nuitka defines ``__compiled__`` in compiled modules; those builds
-must contain the generated top-level ``chudware_protected_assets`` module.
+authored files. Release sidecars (services/packaged.py) must contain the generated
+top-level ``chudware_protected_assets`` module, which their launcher builds in
+(packaging/launcher/sidecar_launcher.c).
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Final
 
+from services.packaged import packaged as packaged_release
 
-_PACKAGED: Final = "__compiled__" in globals()
+
+_PACKAGED: Final = packaged_release()
 
 if _PACKAGED:
     try:

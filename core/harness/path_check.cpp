@@ -280,14 +280,16 @@ nlohmann::json harness_path_check(const nlohmann::json& params, const Scene& sce
         if (!obstacles.has_geometry) break;
         if (i < range_first || i + 1 > range_last) continue;
         const auto nearest = obstacles.bvh.nearest_segment(path[i], path[i + 1], kInf);
-        const int inside_a = obstacles.bvh.first_containing_owner(path[i], obstacles.owner_count());
-        const int inside_b = obstacles.bvh.first_containing_owner(path[i + 1], obstacles.owner_count());
+        const int inside_a = obstacles.containing_owner(path[i]);
+        const int inside_b = obstacles.containing_owner(path[i + 1]);
         const int inside = inside_a >= 0 ? inside_a : inside_b;
-        const double gap = nearest.owner >= 0 ? std::max(0.0, nearest.dist - od / 2) : kInf;
+        // Distances are to an owner's surface: a tube keepout's triangles lie on its centreline.
+        const double nearest_surface = nearest.dist - obstacles.surface_of(nearest.owner);
+        const double gap = nearest.owner >= 0 ? std::max(0.0, nearest_surface - od / 2) : kInf;
         if (inside >= 0) min_gap = 0;
         else min_gap = std::min(min_gap, gap);
 
-        const bool intersects = nearest.owner >= 0 && nearest.dist <= kContactTolerance;
+        const bool intersects = nearest.owner >= 0 && nearest_surface <= kContactTolerance;
         const auto violation = obstacles.bvh.first_within_segment(path[i], path[i + 1],
                                                                   obstacles.thr, obstacles.thr_max);
         if (inside < 0 && !intersects && violation.owner < 0) continue;
@@ -301,7 +303,7 @@ nlohmann::json harness_path_check(const nlohmann::json& params, const Scene& sce
             const auto& hit = intersects ? nearest : violation;
             clearances.push_back({{"index", i}, {"at", point(hit.on_query)},
                                   {"body", owner_id(obstacles, hit.owner)},
-                                  {"distance_mm", std::max(0.0, hit.dist - od / 2)},
+                                  {"distance_mm", std::max(0.0, hit.dist - obstacles.surface_of(hit.owner) - od / 2)},
                                   {"reason", intersects ? "centerline_surface_intersection" : "clearance"}});
         }
     }

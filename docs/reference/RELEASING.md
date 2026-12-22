@@ -132,12 +132,12 @@ jobs must succeed and the release signing key must be available, so browser-imag
 publication must not be routed through this pipeline. The following is the
 configured maintainer procedure, not a claim that public installers are available.
 
-1. Make sure the commit is green: `fast-gate`, `linux-gate` and `windows-gate`,
-   and `macos-build` if the release should include macOS. The release jobs
-   rebuild at the release version (with LTO) and package
-   only after every core and host CTest passes, the same tests those workflows
-   run. To rehearse the whole pipeline, push a prerelease tag (step 2), which
-   the updater never offers to users.
+1. Make sure `fast-gate` (and `packaging-check`, when the commit's changes ran it) is
+   green on the commit, and `macos-build` too if the release should include macOS.
+   Do not wait for `linux-gate` and `windows-gate` first: they take about an hour, and
+   the release jobs rebuild at the release version (with LTO) and run every core and
+   host CTest themselves. To rehearse the whole pipeline, push a prerelease tag
+   (step 2), which the updater never offers to users.
 2. Pick the version. Tags are `v<major>.<minor>.<patch>` with an optional
    prerelease suffix (`v0.3.0-beta.1`). A suffix publishes a GitHub
    prerelease, which the updater never offers to users.
@@ -148,10 +148,29 @@ configured maintainer procedure, not a claim that public installers are availabl
    git push origin v0.3.0
    ```
 
+   At the same moment, start the checkpoint gates on the same commit, unless they have
+   already run there. They cover what the release jobs do not: the Python suites, and on
+   Windows the tests themselves (the Windows release job packages even when tests fail):
+
+   ```bash
+   gh workflow run linux-gate.yml --ref v0.3.0
+   gh workflow run windows-gate.yml --ref v0.3.0
+   ```
+
+   While the T14 builds the release, point the Windows gate at another machine with the
+   repository variable `WINDOWS_GATE_RUNNER_LABEL` ([CI](CI.md#release-build-machines)).
 4. Follow the `release` run under Actions. Nothing is published unless the
-   Linux and Windows builds succeed; the publish job then creates the release in
-   one step, with download and code-signing notes followed by the generated
-   changelog. If the macOS job fails, the release is published without
+   Linux and Windows builds succeed. The publish job first waits for `linux-gate`
+   and `windows-gate` on the tagged commit (`packaging/release_gates.py`): it waits
+   up to two hours while one is still running, stops if neither a run of it passed
+   nor one is running, and goes ahead with a warning if the gate was never started.
+   If a gate failed for a reason unrelated to the release, re-run that gate and then
+   the `release` run's failed jobs; only `publish` runs again. When the builds are good
+   and the release cannot wait for a fix, run `release.yml` by hand with the tag and
+   `skip-checks` ticked (`gh workflow run release.yml -f tag=vX.Y.Z -f skip-checks=true`):
+   it builds again, skips the installer checks and does not wait for the gates. Fix what
+   failed in the next release. The publish job then
+   creates the release in one step, with the notes described in [Release notes](#release-notes). If the macOS job fails, the release is published without
    `Chudware-<v>-macos-arm64.zip` and `update-macos-arm64.json`, its notes say
    so, and the run ends red.
 
@@ -166,16 +185,36 @@ release and use "Re-run failed jobs" within three days, while the Linux and
 Windows build artifacts are retained: only the macOS job and the publish job
 run again.
 
+## Release notes
+
+Release pages stay short: most readers want what changed for them and the download.
+`packaging/release_notes.py` writes the notes in this order:
+
+1. **Highlights:** the "Release note" line of each pull request in the release
+   (`.github/PULL_REQUEST_TEMPLATE.md`), at most six, in merge order. PRs whose note is
+   "None" add nothing, so CI, test and refactor PRs stay out.
+2. **Downloads and code signing,** written by the publish job, ending with the
+   `sha256sum --check --ignore-missing SHA256SUMS` line.
+3. **UI changes: before / after,** collapsed: the Markdown images each PR links from a
+   `pr-media` commit (AGENTS.md, "Show visible changes"), at most four per PR. Absent when
+   no PR in the release links one.
+4. **What's changed (N pull requests),** collapsed: GitHub's generated list, followed by the
+   "Full Changelog" compare link.
+
+Before tagging, skim the merged PRs' release notes. To change the highlights afterwards,
+edit the page: `gh release view <tag> --json body -q .body > notes.md`, edit, then
+`gh release edit <tag> --notes-file notes.md`.
+
 ## What gets published
 
 | Job | Runner | Assets |
 |---|---|---|
 | `linux` | `hunter-pc` (self-hosted, `chudware-linux`), `fedora:44` container | `Chudware-<v>-linux-x86_64.AppImage`, `Chudware.amd64.deb`, `Chudware.x86_64.rpm` |
 | `linux-distros` | `ubuntu-24.04` | none: installs each Linux package on clean Arch, Ubuntu and Fedora containers and builds a part over MCP and in the app window (`packaging/linux/smoke_distros.sh`); `publish` waits for it |
-| `windows` | the owner's Windows machine (self-hosted, `chudware-windows`, or `WINDOWS_RUNNER_LABEL`), or `windows-2025` for Store tags and once [SignPath signing](SIGNING.md) is on | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
-| `windows-installers` | `windows-2025` | none: installs Setup.exe (clicked through, silent, and for a user name with a space) and the MSI on clean machines, checks that setup finished before the installer did, starts and uses the app, and uninstalls it (`packaging/windows/check_installer.ps1`, `installer-check.yml`); `publish` waits for it |
+| `windows` | the owner's Windows machine (self-hosted, `chudware-windows`, or `WINDOWS_RUNNER_LABEL`), or `windows-2025` once [SignPath signing](SIGNING.md) is on | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
+| `windows-installers` | `windows-2025` | none: installs Setup.exe (clicked through, silent, and for a user name with a space) and the MSI on clean machines, checks that setup finished before the installer did, starts and uses the app, and uninstalls it (`packaging/windows/check_installer.ps1`, `installer-check.yml`); `publish` waits for it. Runs only when the installers changed since the last published release (`packaging/windows`, `services/installer`, the sidecar runtime pins, the check itself), or always/never with the repository variable `RELEASE_INSTALLER_CHECKS` (`auto` by default) |
 | `macos` (skipped unless the repository variable `CHUDWARE_RELEASE_MACOS` is `true`; the macOS build is untested) | `macos-15` (Apple silicon) | `Chudware-<v>-macos-arm64.zip` |
-| `publish` | `ubuntu-24.04` | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json` (when the macOS job succeeded), `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS` |
+| `publish` | `ubuntu-24.04`; waits for `linux-gate` and `windows-gate` on the commit | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json` (when the macOS job succeeded), `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS` |
 
 Package versions for prereleases follow each format's rules; `packaging/artifact_names.py`
 is the single source of those names. Each platform job:
@@ -184,13 +223,16 @@ is the single source of those names. Each platform job:
    optimization and `CHUDWARE_VERSION_OVERRIDE=<v>`, against the pinned CEF SDK
    on Linux and Windows (the macOS host has no CEF backend; Store tags build the Windows
    host with [WebView2](../design/webview2.md) instead);
-2. runs the core and host test suites through `scripts/run_release_ctest.py`. The
+2. on Linux and macOS, runs the core and host test suites through
+   `scripts/run_release_ctest.py` (the Windows job builds only the programs it ships, and
+   the Windows gate runs its suites on the tagged commit). The
    tests that build fillets are disabled here: a release build rounds edges only in the
    geometry helper listed in the signed manifest, which a build tree lacks. The gates run
    those tests, and the finished packages must round an edge: Windows with
    `packaging/smoke_sidecars.py`, Linux in the `linux-distros` job;
-3. stages the payload (host, engine, `chudware-hostd`, the Nuitka-compiled
-   `chudware-worker` and `chudware-mcp` sidecars and the trusted OMP extension),
+3. stages the payload (host, engine, `chudware-hostd`, the `chudware-worker` and
+   `chudware-mcp` sidecars with the Python runtime they embed
+   (`packaging/stage_python_runtime.py`) and the trusted OMP extension),
    writes `payload-manifest.v1.json` and signs it with the release key;
 4. seals the payload into the platform package and verifies the result: every
    library resolves inside the bundle, `chudware-hostd --status` reports the

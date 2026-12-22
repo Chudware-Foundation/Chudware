@@ -64,7 +64,7 @@ def _fresh_doc(prefix: str) -> str:
     return r["doc_id"]
 
 
-def _build_stack(dx: float):
+def _build_stack(dx: float, dz: float = 10.0):
     doc = _fresh_doc("stack")
     ops = [
         cb.feat("box", "Bracket", {"length": cb.dim(60), "width": cb.dim(40), "height": cb.dim(10)}),
@@ -72,7 +72,7 @@ def _build_stack(dx: float):
             "type": "bolt_circle", "name": "BC",
             "params": {"diameter": 6, "count": 4, "pcd": 30},
             "refs": {"face": {"of": "face", "side": "top"}}}},
-        cb.feat("transform", "Plate", {"translate": [dx, 0.0, 10.0], "copy": True}),
+        cb.feat("transform", "Plate", {"translate": [dx, 0.0, dz], "copy": True}),
     ]
     r, _ = _call("add_features", {"ops": ops, "doc_id": doc})
     assert r["ok"], r
@@ -218,21 +218,127 @@ def test_servo_clearance_and_mated_contact_faces(tmp_path):
             _call("close_part", {"doc_id": doc})
 
 
+def _contact_faces(doc, components):
+    rows = cb.call("asm_world_bodies", {"doc_id": doc})["bodies"]
+    ids = {row["component"]: i for i, row in enumerate(rows, 1)}
+    faces = []
+    for component, side in zip(components, ("top", "bottom")):
+        matches = cb.call("doc_query", {"doc_id": doc,
+                          "query": {"of": "face", "side": side, "body_id": ids[component]}})["matches"]
+        faces.append({"component": component, "sid": matches[0]["sid"]})
+    return faces
+
+
 def test_contact_requires_references_and_accepts_explicit_faces():
     doc = _build_stack(dx=0.0)
     result, _ = _call("interface_check", {"doc_id": doc, "components": ["f2", "f3"]})
     contact = result["pairs"][0]["checks"]["contact_plane"]
     assert contact["status"] == "skip", contact
-    faces = []
-    for body_id, component, side in ((1, "f2", "top"), (2, "f3", "bottom")):
-        matches = cb.call("doc_query", {"doc_id": doc,
-                          "query": {"of": "face", "side": side, "body_id": body_id}})["matches"]
-        faces.append({"component": component, "sid": matches[0]["sid"]})
+    faces = _contact_faces(doc, ["f2", "f3"])
     result, _ = _call("interface_check", {"doc_id": doc, "components": ["f2", "f3"],
                                           "contact_faces": faces})
     contact = result["pairs"][0]["checks"]["contact_plane"]
     assert contact["status"] == "pass" and contact["reference_source"] == "explicit", contact
     assert contact["gap_mm"] == pytest.approx(0), contact
+
+
+@pytest.mark.parametrize("dx,dz,status,distance", [
+    (50, 10, "pass", 0),  # partial overlap despite distant centroids
+    (60.02, 10, "fail", .02),  # lateral gap smaller than the normal gap tolerance
+    (1000, 10, "fail", 940),
+    (0, 10.02, "skip", .02),  # parallel and within tolerance, but not touching
+])
+def test_explicit_contact_checks_finite_faces(dx, dz, status, distance):
+    doc = _build_stack(dx, dz)
+    faces = _contact_faces(doc, ["f2", "f3"])
+    result, _ = _call("interface_check", {"doc_id": doc, "contact_faces": faces})
+    assert result["ok"], result
+    contact = result["pairs"][0]["checks"]["contact_plane"]
+    assert contact["status"] == status, contact
+    assert contact["face_distance_mm"] == pytest.approx(distance, abs=1e-6)
+    assert contact["gap_mm"] == pytest.approx(dz - 10)
+    if status == "fail":
+        assert result["status"] == "fail", result
+        failure = next(f for f in result["findings"] if f["check"] == "contact_plane")
+        assert failure["severity"] == "fail" and failure["error_mm"] == pytest.approx(distance)
+        assert "tilt" not in failure["fix"]
+
+
+@pytest.mark.parametrize("reply", ["stale", None, {}, {"distance": False}, {"distance": -1},
+                                   {"distance": float("nan")}, {"distance": "0"}])
+def test_unresolved_face_distance_cannot_pass(monkeypatch, reply):
+    doc = _build_stack(dx=0)
+    faces = _contact_faces(doc, ["f2", "f3"])
+    call = cb.call
+
+    def missing_distance(method, params=None, *args, **kwargs):
+        if method == "eval_measure":
+            if reply == "stale":
+                raise cb.CoreError("stale face", code="invalid_op")
+            return reply
+        return call(method, params, *args, **kwargs)
+
+    monkeypatch.setattr(cb, "call", missing_distance)
+    result, _ = _call("interface_check", {"doc_id": doc, "contact_faces": faces})
+    contact = result["pairs"][0]["checks"]["contact_plane"]
+    assert contact["status"] == "skip" and contact["face_distance_mm"] is None, contact
+    assert any(f["check"] == "contact_plane" and f["severity"] == "warn"
+               for f in result["findings"])
+
+
+def _pad_assembly(tmp_path, request):
+    pad = _fresh_doc("pad")
+    request.addfinalizer(lambda: cb.call("doc_close", {"doc_id": pad}))
+    result, _ = _call("add_features", {"doc_id": pad, "ops": [
+        cb.feat("box", "Pad", {"length": 10, "width": 10, "height": 10})]})
+    assert result["ok"], result
+    path = str(tmp_path / "pad.step+")
+    result, _ = _call("save_part", {"doc_id": pad, "path": path})
+    assert result["ok"], result
+    result, _ = _call("new_assembly", {"name": f"pads_{next(_STACK_SEQ)}", "fresh": True})
+    assembly = result["doc_id"]
+    request.addfinalizer(lambda: cb.call("doc_close", {"doc_id": assembly}))
+    result, _ = _call("asm_add_component", {"doc_id": assembly, "path": path, "fixed": True})
+    assert result["ok"], result
+    return assembly, path
+
+
+def test_pattern_contact_uses_live_body_id_for_measurement(tmp_path, request):
+    assembly, _ = _pad_assembly(tmp_path, request)
+    result, _ = _call("add_features", {"doc_id": assembly, "ops": [
+        cb.feat("asm_linear_pattern", "Copies", {"count1": 2, "spacing1": 10},
+                {"components": ["k1"], "dir1": "axis.z"})]})
+    assert result["ok"], result
+    bodies = cb.call("asm_world_bodies", {"doc_id": assembly})["bodies"]
+    assert bodies[1]["body_id"] != 2
+    faces = _contact_faces(assembly, ["k1", "k1#1"])
+    result, _ = _call("interface_check", {"doc_id": assembly, "contact_faces": faces})
+    contact = result["pairs"][0]["checks"]["contact_plane"]
+    assert contact["status"] == "pass" and contact["face_distance_mm"] == pytest.approx(0)
+
+
+@pytest.mark.parametrize("dx,value,status", [(0, 0, "pass"), (100, 0, "skip"), (0, -2, "skip")])
+def test_distance_mate_is_not_a_seat_request(tmp_path, request, dx, value, status):
+    assembly, path = _pad_assembly(tmp_path, request)
+    result, _ = _call("asm_add_component", {"doc_id": assembly, "path": path, "at": [dx, 0, 10]})
+    assert result["ok"], result
+    result, _ = _call("asm_mate", {"doc_id": assembly, "mate_type": "distance",
+                       "value": value, "align": "anti",
+                       "a": {"component": "k1", "query": "top"},
+                       "b": {"component": "k2", "query": "bottom"}})
+    assert result["ok"] and result["converged"], result
+    args = {"doc_id": assembly, "components": ["k1", "k2"]}
+    result, _ = _call("interface_check", args)
+    contact = result["pairs"][0]["checks"]["contact_plane"]
+    assert result["status"] == "pass" and contact["status"] == status, result
+    if dx:
+        assert contact["face_distance_mm"] == pytest.approx(90)
+        assert any(f["severity"] == "warn" for f in result["findings"])
+    if value or dx:
+        faces = _contact_faces(assembly, args["components"])
+        result, _ = _call("interface_check", {**args, "contact_faces": faces})
+        contact = result["pairs"][0]["checks"]["contact_plane"]
+        assert contact["status"] == "fail" and contact["reference_source"] == "explicit"
 
 
 # --- the worked regression: misaligned flagged, corrected passes -------------------------------

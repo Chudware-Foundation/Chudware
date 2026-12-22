@@ -1,5 +1,6 @@
 // Polyhedral-FEA mesher and adaptive-refinement bridge for Chudware.
 #include "sim/mesher.h"
+#include "util/source_paths.h"
 #include "sim/progress.h"
 
 #include "prof/phases.h"
@@ -389,7 +390,7 @@ std::filesystem::path this_module_dir() {
 // Where the advisor's model artifacts live AT RUNTIME.
 //
 // A packaged install has neither a polymesh source checkout nor the build
-// tree's `_deps`, so the configure-time source path compiled into this TU is
+// tree's `_deps`, so the configure-time source path is
 // not an answer on its own — baking it in as the only lookup made the advisor
 // reachable on exactly one machine: the one that built the binary. Resolution
 // order, first hit wins:
@@ -402,7 +403,7 @@ std::filesystem::path this_module_dir() {
 //   stages beside
 //      libchudware, the daemon and the test binaries, and that a release ships
 //      beside the engine. This is the production path.
-//   3. CHUDWARE_POLYMESH_ADVISOR_SOURCE_DIR — the provisioned source checkout.
+//   3. The provisioned source checkout.
 //   Present
 //      only on a machine that has one, which is what makes an unstaged
 //      developer build work; a packaged install simply never finds it.
@@ -443,7 +444,7 @@ ResolvedModelDir resolve_advisor_model_dir() {
     }
   }
 
-  const std::filesystem::path source_dir(CHUDWARE_POLYMESH_ADVISOR_SOURCE_DIR);
+  const std::filesystem::path source_dir(source::advisorDir);
   if (advisor_model_dir_complete(source_dir)) {
     out.dir = source_dir;
     out.revision = CHUDWARE_POLYMESH_MODEL_REVISION;

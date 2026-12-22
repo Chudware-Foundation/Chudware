@@ -11,7 +11,7 @@
 # scripts/prepare_runtime_wheels.py) and never consults a package index.
 #
 # build123d, cadquery-ocp-novtk, vtk and opencv-python-headless are pinned to the earliest
-# releases that publish Python 3.14 wheels. CI and releases use Python 3.13.
+# releases that publish Python 3.14 wheels, the Python CI and releases use.
 build123d==0.11.1
 # The novtk variant (plus cadquery-ocp-proxy) is what pip resolves on these Pythons;
 # scripts/mcp_runtime_audit.py matches the normalized name "cadquery-ocp", which the
@@ -22,7 +22,7 @@ numpy==2.4.6
 scipy==1.17.1
 trimesh==4.12.2
 networkx==3.4.2
-rhino3dm==8.17.0
+rhino3dm==9.2.0
 ezdxf==1.4.4          # MIT — DXF (2D vector) import → planar B-rep (services.formats.formats_dxf)
 olefile==0.47
 pywin32==312; sys_platform == "win32"

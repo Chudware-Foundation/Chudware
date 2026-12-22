@@ -163,10 +163,10 @@ struct PMField {
     bool dimExprRawString = false; // preserve an authored bare string expression
     bool dimValueKnown = true;   // false when an authored string has no resolved result yet
     std::string dimError;        // inline validation error (empty = ok)
-    bool dimTextEntry = false;   // "=" toggle: unit-math / "=expr" text entry instead of the widget
+    bool dimFocusRequested = false; // focus exact entry from the equation shortcut
     bool dimTextDirty = false;   // text not yet parsed, including while the widget has focus
     bool dimTextEditing = false; // active on the last draw (protect the buffer on unit changes)
-    bool dimNumericEditing = false; // ImGui temporary scalar text input
+    double dimDragStart = 0.0;   // canonical value at the start of a deliberate scrub
     bool dimSyncPending = false; // accepted correction awaits an active editor's blur
     bool dimInputIps = false;    // unit system when an uncommitted text edit began
 
@@ -249,6 +249,7 @@ public:
     bool acceptPending() const { return acceptRequested_ || acceptPending_; }
     bool previewPending() const { return previewInFlight_ || dirty_; }
     const std::string& previewError() const { return previewError_; }
+    bool failedPreviewUnchanged() const;
     const std::string& previewWarning() const { return previewWarning_; }
     std::weak_ptr<int> editSessionLifetime() const { return rpcLifetime_; }
 
@@ -330,9 +331,10 @@ public:
     // Feed a resolved viewport pick into the active selector well (called from the selection
     // observer). Returns true if the pick was consumed (an active well accepted it). pickBody/
     // pickTopo are the id-pass identity of the clicked element (0/0 if unknown), stored so the
-    // viewport can highlight every well pick — see collectActiveWellHighlights().
+    // viewport can highlight every well pick — see collectActiveWellHighlights(). A live
+    // viewport pick also supplies the current document for chamfer input-face lookup.
     bool routePick(const nlohmann::json& selector, int pickKind /*render::PickKind*/,
-                   uint32_t pickBody = 0, uint32_t pickTopo = 0);
+                   uint32_t pickBody = 0, uint32_t pickTopo = 0, const AppState* st = nullptr);
 
     // Append (body_id, topo_id, render::PickKind) for every pick in the ACTIVE edge-accepting well
     // that carries a viewport identity. The viewport feeds these into the overlay highlight set so
@@ -399,6 +401,7 @@ public:
     // True when the active selector well accepts origin datum-plane picks (PMSelKinds.plane). The
     // viewport plane picker (SketchMode::drawPlanePicker) only arms while this is true.
     bool activeWellWantsPlane() const;
+    bool pickingPlaneFaceOnly() const { return facesOnly_ && activeWellWantsPlane(); }
 
     // True when the active well is a fillet/chamfer edge well: a FACE pick should expand into ALL of
     // that face's edges (SolidWorks "fillet a whole face"). The selection observer handles the
@@ -617,6 +620,8 @@ private:
     // until the user re-arms by clicking a well chip or a region. Cleared on any well click /
     // setProfilePicks.
     bool suppressWellAutoArm_ = false;
+    bool facesOnly_ = false;
+    bool threadStyleExplicit_ = false;
     // The Edges list row under the cursor; the viewport draws that edge hot.
     int hoverPick_ = -1;
     int hoverShape_ = -1;

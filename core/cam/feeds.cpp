@@ -4,12 +4,14 @@
 // not copyrightable); they are conservative defaults a user is expected to tune.
 #define _USE_MATH_DEFINES  // MSVC needs this before <cmath> for M_PI (mirrors geom/plane.cpp)
 #include "cam/feeds.h"
+#include "util/source_paths.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 
 namespace chudware {
 namespace cam {
@@ -178,10 +180,7 @@ std::filesystem::path resolve_registry_path() {
     // The installed seed, which chudware-hostd exports from its own install directory.
     if (const char* seed = std::getenv("CHUDWARE_BUNDLED_MATERIALS_REGISTRY"); seed && seed[0])
         return fs::path(seed);
-#ifdef CHUDWARE_BUNDLED_MATERIALS_REGISTRY
-    return fs::path(CHUDWARE_BUNDLED_MATERIALS_REGISTRY);  // bundled repo seed (last resort)
-#endif
-    return {};
+    return fs::path(source::materialsRegistry);  // bundled repo seed (last resort)
 }
 }  // namespace
 
@@ -263,9 +262,11 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
     bool hss = (tool.tool_material == "hss" || tool.tool_material == "cobalt");
     double hssf = hss ? mat->hss_factor : 1.0;
     // Spindle limits apply before the feed is derived, so a clamped rpm keeps the chipload.
+    // A hand-dialled router runs only at its dial settings, so the feed follows the nearest one.
     auto clamp_rpm = [&](double rpm) {
         if (mach.max_rpm > 0) rpm = std::min(rpm, mach.max_rpm);
         if (mach.min_rpm > 0) rpm = std::max(rpm, mach.min_rpm);
+        if (const auto* d = nearest_speed_dial(mach, rpm)) rpm = d->second;
         return rpm;
     };
 
@@ -443,25 +444,74 @@ MachineRecord machine_record_from_json(const json& j) {
     r.label = j.value("label", r.id);
     r.post_dialect = j.value("post_dialect", std::string("grbl"));
     r.notes = j.value("notes", std::string());
-    r.machine.kind = machine_kind_from_string(j.value("kind", std::string("mill3")));
-    r.machine.name = r.label;
-    if (j.contains("travel_mm") && j["travel_mm"].is_array() && j["travel_mm"].size() >= 3) {
-        r.machine.travel.x = num(j["travel_mm"][0], 0);
-        r.machine.travel.y = num(j["travel_mm"][1], 0);
-        r.machine.travel.z = num(j["travel_mm"][2], 0);
-    } else if (j.contains("travel")) {
-        r.machine.travel = vec3_from_json(j["travel"]);
-    }
-    r.machine.rapid_xy = num(j.value("rapid_xy_mm_min", j.value("rapid_xy", json(5000.0))), 5000);
-    r.machine.rapid_z = num(j.value("rapid_z_mm_min", j.value("rapid_z", json(3000.0))), 3000);
-    r.machine.max_rpm = num(j.value("max_rpm", json(24000.0)), 24000);
-    r.machine.min_rpm = num(j.value("min_rpm", json(0.0)), 0);
-    r.machine.max_feed = num(j.value("max_feed_mm_min", j.value("max_feed", json(10000.0))), 10000);
-    r.machine.tool_change_s = num(j.value("tool_change_s", json(6.0)), 6.0);
-    r.machine.accel = num(j.value("accel_mm_s2", j.value("accel", json(0.0))), 0);
-    if (j.contains("kinematics") && j["kinematics"].is_object())
-        r.machine.kinematics = Kinematics::from_json(j["kinematics"]);
+    // The record speaks the Machine wire keys too (travel, rapid_xy, ...); the catalog
+    // names (travel_mm, rapid_xy_mm_min, ...) win when both are present.
+    json m = j;
+    m["name"] = r.label;
+    if (j.contains("travel_mm")) m["travel"] = j["travel_mm"];
+    for (const auto& [rec, wire] : {std::pair<const char*, const char*>{"rapid_xy_mm_min", "rapid_xy"},
+                                    {"rapid_z_mm_min", "rapid_z"},
+                                    {"max_feed_mm_min", "max_feed"},
+                                    {"accel_mm_s2", "accel"}})
+        if (j.contains(rec)) m[wire] = j[rec];
+    r.machine = Machine::from_json(m);
+    r.based_on = j.value("based_on", std::string());
+    if (j.contains("heads") && j["heads"].is_array()) r.heads = j["heads"];
+    r.default_head = j.value("default_head", std::string());
+    r.verified = j.value("verified", false);
+    if (j.contains("sources") && j["sources"].is_array()) r.sources = j["sources"];
+    if (j.contains("tags") && j["tags"].is_array()) r.tags = j["tags"];
+    if (j.contains("post_overrides") && j["post_overrides"].is_object()) r.post_overrides = j["post_overrides"];
     return r;
+}
+
+bool valid_head_type(const std::string& t) {
+    return t == "spindle" || t == "router" || t == "laser" || t == "plasma" || t == "waterjet";
+}
+
+MachineRecord machine_record_with_head(const MachineRecord& rec, const std::string& head) {
+    if (!rec.heads.is_array() || rec.heads.empty()) {
+        if (!head.empty())
+            throw std::invalid_argument("machine '" + rec.id + "' has no toolheads (asked for '" + head + "')");
+        return rec;
+    }
+    const std::string want = head.empty() ? rec.default_head : head;
+    const json* h = nullptr;
+    for (const auto& e : rec.heads)
+        if (e.is_object() && (want.empty() || e.value("id", std::string()) == want)) { h = &e; break; }
+    if (!h) {
+        std::string ids;
+        for (const auto& e : rec.heads) ids += (ids.empty() ? "" : ", ") + e.value("id", std::string());
+        throw std::invalid_argument("machine '" + rec.id + "' has no toolhead '" + want + "'; its heads: " + ids);
+    }
+    json j = machine_record_json(rec);
+    for (auto it = h->begin(); it != h->end(); ++it) {
+        const std::string& k = it.key();
+        if (k == "id" || k == "label" || k == "type" || k == "notes") continue;
+        if ((k == "kinematics" || k == "post_overrides") && it->is_object() && j.contains(k) &&
+            j[k].is_object())
+            j[k].merge_patch(*it);
+        else j[k] = *it;
+    }
+    const std::string type = h->value("type", std::string("spindle"));
+    const MachineKind base = rec.machine.kind;
+    const bool base_head = base == MachineKind::Laser || base == MachineKind::Plasma ||
+                           base == MachineKind::Waterjet;
+    if (type == "laser" || type == "plasma" || type == "waterjet") {
+        j["kind"] = type;
+        // A cutting head has no coolant unless the head says so (an M8 there switches
+        // whatever relay is wired to it).
+        for (const char* k : {"has_coolant", "has_flood", "has_mist", "has_through"})
+            if (!h->contains(k)) j[k] = false;
+    }
+    else if (base_head) j["kind"] = "router";  // a spindle on a cutting table makes it a router
+    const std::string hl = h->value("label", h->value("id", std::string()));
+    if (!hl.empty()) j["label"] = rec.label + " - " + hl;
+    const std::string hn = h->value("notes", std::string());
+    if (!hn.empty()) j["notes"] = rec.notes.empty() ? hn : rec.notes + " " + hn;
+    MachineRecord out = machine_record_from_json(j);
+    out.default_head = h->value("id", std::string());
+    return out;
 }
 
 namespace {
@@ -474,22 +524,39 @@ std::filesystem::path resolve_machines_registry_path() {
 }  // namespace
 
 json machine_record_json(const MachineRecord& r) {
-    return json{
+    const Machine& m = r.machine;
+    json j{
         {"id", r.id},
         {"label", r.label},
-        {"kind", to_string(r.machine.kind)},
-        {"travel_mm", json::array({r.machine.travel.x, r.machine.travel.y, r.machine.travel.z})},
-        {"rapid_xy_mm_min", r.machine.rapid_xy},
-        {"rapid_z_mm_min", r.machine.rapid_z},
-        {"max_rpm", r.machine.max_rpm},
-        {"min_rpm", r.machine.min_rpm},
-        {"max_feed_mm_min", r.machine.max_feed},
-        {"tool_change_s", r.machine.tool_change_s},
-        {"accel_mm_s2", r.machine.accel},
+        {"kind", to_string(m.kind)},
+        {"travel_mm", json::array({m.travel.x, m.travel.y, m.travel.z})},
+        {"rapid_xy_mm_min", m.rapid_xy},
+        {"rapid_z_mm_min", m.rapid_z},
+        {"max_rpm", m.max_rpm},
+        {"min_rpm", m.min_rpm},
+        {"max_feed_mm_min", m.max_feed},
+        {"tool_change_s", m.tool_change_s},
+        {"accel_mm_s2", m.accel},
         {"post_dialect", r.post_dialect},
         {"notes", r.notes},
-        {"kinematics", r.machine.kinematics.to_json()},
+        {"has_coolant", m.has_coolant},
+        {"has_flood", m.has_flood},
+        {"has_mist", m.has_mist},
+        {"has_through", m.has_through},
+        {"kerf", m.kerf},
+        {"rotary_axis", m.rotary_axis},
+        {"rotary_center", m.rotary_center},
+        {"kinematics", m.kinematics.to_json()},
+        {"verified", r.verified},
     };
+    if (!m.speed_dial.empty()) j["speed_dial"] = speed_dial_to_json(m.speed_dial);
+    if (!r.based_on.empty()) j["based_on"] = r.based_on;
+    if (r.heads.is_array() && !r.heads.empty()) j["heads"] = r.heads;
+    if (!r.default_head.empty()) j["default_head"] = r.default_head;
+    if (r.sources.is_array() && !r.sources.empty()) j["sources"] = r.sources;
+    if (r.tags.is_array() && !r.tags.empty()) j["tags"] = r.tags;
+    if (r.post_overrides.is_object() && !r.post_overrides.empty()) j["post_overrides"] = r.post_overrides;
+    return j;
 }
 
 MachineDB::MachineDB() : machines_(builtin_machines()) {}

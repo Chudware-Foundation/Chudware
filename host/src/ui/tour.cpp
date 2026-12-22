@@ -48,7 +48,7 @@ const Step kSteps[] = {
 
     {"The File menu",
      "Create, open, import, save and export documents here. Recent files, View options "
-     "(ribbon, panels, light theme, Reset layout), AI Help and About live in this menu too.",
+     "(ribbon, panels, light theme, Reset layout) and searchable help live in this menu too.",
      "title.file", -1, -1,
      {"New part: Ctrl+N. Open: Ctrl+O. Save: Ctrl+S.",
       "Export writes STEP, IGES, STL, 3MF, glTF, DXF and more."}},
@@ -77,18 +77,18 @@ const Step kSteps[] = {
 
     {"Model: more ribbon tabs",
      "The other Model tabs cover the rest of part and assembly design.",
-     "ribbon", ws(WS::Model), AppState::RT_Assembly,
-     {"Assembly: insert components, add mates, check interference and motion.",
-      "Evaluate: measure, section, mass properties and geometry checks.",
+     "ribbon", ws(WS::Model), AppState::RT_Evaluate,
+     {"Evaluate: measure, section, mass properties and geometry checks.",
       "Sheet Metal, Weldments and Surfaces for specialised bodies.",
-      "Appearance: materials, colors and display styles."}},
+      "Appearance: materials, colors and display styles.",
+      "Assembly appears when an assembly is open: components, mates and interference."}},
 
-    {"FeatureManager",
-     "This column lists the document's history: every sketch and feature in build order. "
-     "Select one to highlight it, double-click to edit it, or drag the rollback bar.",
+    {"Explorer and Feature Manager",
+     "This column starts on the Explorer, which shows your project's files. With a part or "
+     "assembly open, the Feature Manager tab lists every sketch and feature in build order.",
      "leftpane", ws(WS::Model), AppState::RT_Features,
-     {"The tabs on top switch to Explorer (files), PropertyManager (the open command's "
-      "options) and Configurations.",
+     {"In the Feature Manager, double-click a feature to edit it, or drag the rollback bar.",
+      "Changes lists files changed since your last checkpoint.",
       "Drag the column's right edge to resize it; the chevron collapses it."}},
 
     {"The 3D viewport",
@@ -106,17 +106,19 @@ const Step kSteps[] = {
       "Annotation: dimensions, GD&T, notes and tables such as the BOM."}},
 
     {"Simulate",
-     "Check a design before you build it: static stress, modal, thermal, fatigue, flow, motion "
-     "and electromagnetics, plus topology optimisation.",
+     "Check a design before you build it. Each study type has its own ribbon tab: Static, Modal, "
+     "Flow, Thermal, Fatigue, Motion, EM, Topology, Piping and Hydraulics.",
      "title.workspaces+ribbon", ws(WS::Simulate), -1,
      {"Create a study, assign materials, add fixtures and loads, mesh, then Run.",
       "Results appear on the model with a color legend."}},
 
     {"Electronics",
-     "Design circuit boards next to the mechanical model: KiCad schematics and PCBs, design "
-     "checks and manufacturing outputs.",
+     "Keep circuit boards next to the mechanical model. Projects are KiCad projects: preview "
+     "them here and edit them in KiCad.",
      "title.workspaces+ribbon", ws(WS::Electronics), -1,
-     {"Schematic and PCB Design tabs follow the open electronics document."}},
+     {"PCB Design: open KiCad, autoroute, run DRC, bring the board into 3D and export "
+      "fabrication files.",
+      "Schematic: run ERC, simulate, and export the netlist, PDF or BOM."}},
 
     {"Manufacture",
      "Turn the model into machine code: set up a job, choose tools, add 2.5D, hole, 3D and "
@@ -125,11 +127,11 @@ const Step kSteps[] = {
      {"The strip under the ribbon shows whether the machine connection is Offline or Live."}},
 
     {"PLM",
-     "Project history and release management for the open project folder: versions, compare, "
-     "planning, issues, releases and Git.",
+     "Project history and release management for the open project folder: Overview, Files, "
+     "History, Releases, Planning and Team.",
      "title.workspaces", ws(WS::PLM), -1,
-     {"Every save and checkpoint becomes a version you can compare and restore.",
-      "PLM has its own guided tour on its start page."}},
+     {"Save a checkpoint on Overview; compare or restore earlier versions in History.",
+      "PLM has its own guided tour in its More... menu."}},
 
     {"Parts Library",
      "Browse standard and catalog parts (fasteners, bearings, profiles and more) and insert "
@@ -137,8 +139,8 @@ const Step kSteps[] = {
      "title.workspaces", ws(WS::PartsLibrary), -1, {}},
 
     {"AI workspace",
-     "A full-size view for longer Copilot sessions: conversations, agent runs and their "
-     "activity in one place.",
+     "A full-size view for longer Copilot work: the run overview, plan, files, sessions and "
+     "usage in one place.",
      "title.workspaces", ws(WS::AI), -1, {}},
 
     {"Reverse Engineering",
@@ -161,9 +163,11 @@ const Step kSteps[] = {
     {"Settings",
      "Make Chudware yours.",
      "title.settings|title.more", -1, -1,
-     {"Appearance: theme, colors and display.",
-      "General: units, files, performance and configurations.",
-      "AI: providers, models and Copilot behavior."}},
+     {"Appearance: theme, glass and motion.",
+      "Document: units, display quality and configurations.",
+      "Workspace and Integrations: the project folder and cloud mirroring.",
+      "AI: providers, models and Copilot behavior.",
+      "Diagnostics: engine status, repair and the profiler."}},
 
     {"Web",
      "Opens a built-in browser over the workspace for docs, vendor catalogs and datasheets. "
@@ -181,7 +185,7 @@ const Step kSteps[] = {
      "statusbar", -1, -1, {}},
 
     {"You're ready",
-     "That's the tour. Start with New Sketch on the Features tab, or open an existing file "
+     "That's the tour. Choose New Part, then New Sketch, or open an existing file "
      "from the File menu.",
      nullptr, ws(WS::Model), AppState::RT_Features,
      {"Restart this tour any time from File > Guided tour."}},

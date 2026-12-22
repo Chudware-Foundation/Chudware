@@ -238,7 +238,7 @@ json tree_of(const Job& job) {
                              {"diameter", t.diameter},
                              {"holder_diameter", t.holder_diameter},
                              {"holder_length", t.holder_length},
-                             {"tool_material", t.tool_material}});
+                             {"tool_material", t.tool_material}, {"detail", t.to_json()}});
     return json{{"id", job.id}, {"name", job.name}, {"units", job.units}, {"post", job.post},
                 {"part", job.part}, {"tools", tools}, {"setups", setups}};
 }
@@ -394,7 +394,8 @@ const std::vector<ParamDoc>& common_params() {
 const std::vector<ParamDoc>& specific_params(OpType t) {
     static const std::vector<ParamDoc> none;
     static const std::vector<ParamDoc> slot = {{"width", "mm", "slot width (default tool diameter; wider is pocketed)"}};
-    static const std::vector<ParamDoc> engrave = {{"width", "mm", "engrave line width"}};
+    static const std::vector<ParamDoc> engrave = {{"width", "mm", "engrave line width"},
+                                                  {"vcarve", "0|1", "V-bit: carve geometry.regions along their medial axis, depth from the local width"}};
     static const std::vector<ParamDoc> chamfer = {{"width", "mm", "chamfer width"},
                                                   {"tip_offset", "mm", "tool tip offset from the edge"}};
     static const std::vector<ParamDoc> bore = {{"diameter", "mm", "finished bore diameter for geometry.points (geometry.holes[i].dia overrides per hole)"}};
@@ -433,7 +434,8 @@ const char* geometry_doc(OpType t) {
         case OpType::Face: return "regions (optional; default the stock top)";
         case OpType::Contour2D: case OpType::Chamfer2D: return "regions (outer + holes) and/or closed contours";
         case OpType::Pocket2D: case OpType::Adaptive2D: return "regions (outer + island holes)";
-        case OpType::Slot: case OpType::Engrave: case OpType::Trace: return "contours (centrelines)";
+        case OpType::Slot: case OpType::Trace: return "contours (centrelines)";
+        case OpType::Engrave: return "contours (centrelines); regions (closed areas) with vcarve";
         case OpType::Bore2D: return "holes [{x, y, dia}] from cam_extract(kind=\"holes\"), or points [[x,y,z]] with `diameter`";
         case OpType::Drill: return "points [[x,y,z]]; axes [[i,j,k]] (one per point) for 5-axis holes";
         case OpType::ThreadMill: return "points [[x,y,z]]";
@@ -552,6 +554,15 @@ OpType op_type_of(const json& opj, OpType fallback) {
     return Operation::from_json(json{{"type", opj["type"]}}).type;  // strict: refuses unknown types
 }
 
+static void check_stock(const Stock& st, const json& op) {
+    const std::string why = stock_problem(st);
+    if (!why.empty()) throw OpError("invalid_stock", why, op);
+}
+static void check_tool(const Tool& t, const json& op) {
+    const std::string why = tool_problem(t);
+    if (!why.empty()) throw OpError("invalid_tool", why, op);
+}
+
 // ── ops vocabulary ──
 void apply_one(CamSession& s, const json& op, json& id_map) {
     std::string kind = op.value("op", std::string());
@@ -570,6 +581,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         if (op.contains("post_options")) job.post_options = op["post_options"];
     } else if (kind == "add_setup") {
         Setup su = op.contains("setup") ? Setup::from_json(op["setup"]) : Setup{};
+        check_stock(su.stock, op);
         if (su.id.empty()) su.id = new_id("setup");
         if (op.contains("ref")) id_map[op["ref"].get<std::string>()] = su.id;
         job.setups.push_back(su);
@@ -578,7 +590,10 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         if (!su) throw OpError("unknown_setup", "no such setup", op);
         if (op.contains("name")) su->name = op["name"].get<std::string>();
         if (op.contains("machine")) su->machine = Machine::from_json(op["machine"]);
-        if (op.contains("stock")) su->stock = Stock::from_json(op["stock"]);
+        if (op.contains("stock")) {
+            su->stock = Stock::from_json(op["stock"]);
+            check_stock(su->stock, op);
+        }
         if (op.contains("wcs")) su->wcs = WCS::from_json(op["wcs"]);
         if (op.contains("workholding")) su->workholding = Workholding::from_json(op["workholding"]);
         if (op.contains("model_bodies")) {
@@ -623,6 +638,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
             su.stock = std::move(st);
         } else {
             su.stock = Stock::from_json(stock_j);
+            check_stock(su.stock, op);
         }
     } else if (kind == "set_wcs") {
         Setup& su = first_or(job, op.value("setup_id", std::string()));
@@ -677,6 +693,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         if (reordered.size() == su.operations.size()) su.operations = reordered;
     } else if (kind == "add_tool") {
         Tool t = Tool::from_json(op.value("tool", json::object()));
+        check_tool(t, op);
         if (op.contains("ref")) id_map[op["ref"].get<std::string>()] = std::to_string(t.number);
         // replace if number exists
         bool repl = false;
@@ -688,7 +705,10 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
             if (e.number == num) {
                 json merged = e.to_json();
                 if (op.contains("tool")) merged.update(op["tool"]);
-                e = Tool::from_json(merged);
+                Tool t = Tool::from_json(merged);
+                t.number = num;
+                check_tool(t, op);
+                e = t;
             }
     } else if (kind == "remove_tool") {
         int num = op.value("number", 0);
@@ -861,12 +881,14 @@ json cam_simulate(const std::string& doc_id, const json& params) {
     return json{{"results", results}};
 }
 
-json cam_post(const std::string& doc_id, const json& params) {
-    std::lock_guard<std::mutex> lk(g_mtx);
-    CamSession& s = must(doc_id);
-    std::string dialect = params.value("dialect", s.job.post);
-    std::string setup_id = params.value("setup_id", std::string());
+// Post options for a call: the job's own post options (the machine profile's controller
+// settings, applied while the job's dialect is used), then the call's `options` over them.
+static PostOptions post_options_for(const Job& job, const std::string& dialect, const json& params) {
     PostOptions po;
+    json overrides = json::object();
+    if (dialect == job.post && job.post_options.is_object() && job.post_options.contains("overrides") &&
+        job.post_options["overrides"].is_object())
+        overrides = job.post_options["overrides"];
     if (params.contains("options")) {
         const json& o = params["options"];
         po.sequence_numbers = o.value("sequence_numbers", po.sequence_numbers);
@@ -876,8 +898,18 @@ json cam_post(const std::string& doc_id, const json& params) {
         po.program_number = o.value("program_number", po.program_number);
         po.multiaxis_mode = o.value("multiaxis_mode", po.multiaxis_mode);
         po.multiaxis_tolerance = o.value("multiaxis_tolerance", po.multiaxis_tolerance);
-        if (o.contains("overrides")) po.overrides = o["overrides"];
+        if (o.contains("overrides") && o["overrides"].is_object()) overrides.merge_patch(o["overrides"]);
     }
+    po.overrides = overrides;
+    return po;
+}
+
+json cam_post(const std::string& doc_id, const json& params) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    CamSession& s = must(doc_id);
+    std::string dialect = params.value("dialect", s.job.post);
+    std::string setup_id = params.value("setup_id", std::string());
+    PostOptions po = post_options_for(s.job, dialect, params);
     // Keep diagnostics paired with cached toolpaths even after an earlier generate/simulate.
     for (Setup& su : s.job.setups) ensure_setup(s, su);
     s.stale = false;
@@ -952,8 +984,7 @@ json cam_post_inline(const json& params) {
     if (params.contains("toolpaths"))
         for (auto& t : params["toolpaths"]) tps.push_back(Toolpath::from_json(t));
     if (job.setups.empty()) throw OpError("invalid_op", "job has no setups", params);
-    PostOptions po;
-    PostResult r = post_setup(job.setups.front(), job.tools, dialect, tps, po);
+    PostResult r = post_setup(job.setups.front(), job.tools, dialect, tps, post_options_for(job, dialect, params));
     return r.to_json();
 }
 
@@ -1122,18 +1153,7 @@ json cam_audit(const std::string& doc_id, const json& params) {
     double post_est = -1;
     // Empty gcode → run the same post path as cam_post in-memory.
     if (gcode.empty()) {
-        PostOptions po;
-        if (params.contains("options")) {
-            const json& o = params["options"];
-            po.sequence_numbers = o.value("sequence_numbers", po.sequence_numbers);
-            po.comments = o.value("comments", po.comments);
-            po.metric = o.value("metric", po.metric);
-            po.program_name = o.value("program_name", po.program_name);
-            po.program_number = o.value("program_number", po.program_number);
-            po.multiaxis_mode = o.value("multiaxis_mode", po.multiaxis_mode);
-            po.multiaxis_tolerance = o.value("multiaxis_tolerance", po.multiaxis_tolerance);
-            if (o.contains("overrides")) po.overrides = o["overrides"];
-        }
+        PostOptions po = post_options_for(s.job, dialect, params);
         if (!setup_id.empty()) {
             Setup* su = find_setup(s.job, setup_id);
             if (!su) throw OpError("unknown_setup", "no such setup", params);

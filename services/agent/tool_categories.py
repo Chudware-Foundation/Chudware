@@ -59,6 +59,8 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         # Named by hostd_unavailable / daemon_draining / overdue-edit guidance. An
         # in-app turn gets a refusal (hostd hosts it); external MCP sessions recover.
         "restart_engine",
+        # Named when workspace_status shows the wrong project folder; same split as above.
+        "set_project",
         "import_part",
         "export_part",
         "export_solidworks",
@@ -282,6 +284,8 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         # Polyhedral-FEA CLI cross-check lane. Advertised here only — the main-chat core
         # stays as-is, since ordinary part work does not release an FEA case every turn.
         "run_fea_convergence",
+        "sim_probe",
+        "sim_report",
         "sim_evidence_packet",
         # verify_packet is the read-back: a packet folder can only be cited once its
         # files are proven to describe the same run (2026-09-06).
@@ -640,6 +644,11 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "stage_set",
         "advisory_dispute",
     ],
+    # MissionDispatch supplies these in-process, outside the external MCP menu.
+    "handoff": [
+        "coordinate_board", "coordinate_progress", "coordinate_claim", "coordinate_release",
+        "delegate",
+    ],
     "delegate": [
         "delegate",
         "ask_user",
@@ -874,6 +883,7 @@ _CATEGORY_DESCS: dict[str, str] = {
     "mfgplan": "Manufacturing plan scratchpad: process, datums, critical dims, DfM, references",
     "reveng": "Reverse engineering: scan/photo/datasheet intake, reconstruct, verify deviation",
     "advisor": "Stage advisory checks and dispute",
+    "handoff": "Specialist delegation, shared work notices and progress",
     "delegate": "Subagents, ask_user, ledger/dag/buildgraph, mission coordination",
     "plm": "Item lifecycle, checkpoints/rollback, release, product-graph queries",
     "fluid": ("Hydraulic circuits (build, size pumps/motors/cylinders and drives, transient "
@@ -1010,7 +1020,10 @@ MAIN_CHAT_MODELING_TOOLS: tuple[str, ...] = (
     "measure_part",
     "measure_between",
     "query_geometry",
-    "inspect_feature",
+    "list_world_bodies",
+    "check_interference",
+    "check_model_history",
+    "verify_battery",
     "check_sketch",
     "sketch_health",
     "check_geometry_health",
@@ -1053,7 +1066,7 @@ class _MenuGroup:
 
 _MENU_GROUPS: tuple[_MenuGroup, ...] = (
     _MenuGroup("session", ("workspace", "shell"), (),
-               "Session helpers, task list, bug report, run_shell, live doc events"),
+               "Session helpers, bug reporting, shell and live document events"),
     _MenuGroup("harness", ("ecad",), ("harness_",),
                "Wire harness connectivity, routing, checks, electrical analysis and formboard"),
     _MenuGroup("files", ("files",), (),
@@ -1256,7 +1269,7 @@ def resolve_tool_requests(tokens: Iterable[str] | None) -> tuple[set[str], list[
                 out |= found
             else:
                 unknown.append(token)
-        elif token in catalog or token in META_TOOLS or token == "delegate":
+        elif token in catalog or token in META_TOOLS or token in CATEGORY_PACKS["handoff"]:
             out.add(token)
         else:
             unknown.append(token)

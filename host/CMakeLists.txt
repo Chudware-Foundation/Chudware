@@ -14,6 +14,8 @@ project(CHUDWARE_Host
         LANGUAGES C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/Ccache.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/CompilePools.cmake")
+chudware_limit_heavy_compiles(src/ui/scenarios_ux_sketch.cpp src/app.cpp src/ui/sketch_mode.cpp)
 
 # MSVC: <windows.h> defines min()/max() macros that clobber std::min, std::max and
 # std::numeric_limits<>::max. core/CMakeLists.txt already suppresses this
@@ -157,6 +159,7 @@ target_include_directories(chudware_host_miniz PUBLIC "${miniz_SOURCE_DIR}" "${m
 # stripped or swapped below for the web target.
 set(CHUDWARE_CORE_SOURCES
   src/main.cpp
+  src/core/product_version.cpp
   src/app.cpp
   src/app_commands.cpp   # ribbon command router + family handlers (extracted from app.cpp)
   src/platform/kicad_launch.cpp
@@ -192,6 +195,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/copilot/pending_stack.cpp      # pinned stack under the live turn: pending steers + queued messages
   src/ui/copilot/panel.cpp              # drawAIPanel host + ai_workspace reuse hooks
   src/ui/settings_modal.cpp
+  src/ui/tool_panel_catalog.cpp
   src/ui/onboarding.cpp       # first-run provider/test/workspace wizard
   src/ui/tour.cpp             # first-run guided spotlight tour
   src/ui/provider_logos.cpp             # provider brand color + badge (Settings -> Providers)
@@ -425,6 +429,7 @@ set_property(SOURCE
   src/ui/copilot/chat_log.cpp
   src/ui/copilot/settings.cpp
   src/ui/settings_modal.cpp
+  src/ui/appearance_common.cpp
   src/ui/property_manager.cpp
   src/ui/command_search.cpp
   src/ui/sim/sim_manager_forms.cpp
@@ -449,9 +454,24 @@ if(EMSCRIPTEN)
   # camera / glad / native IPC / bootstrap are added only on the native branch.
   add_executable(Chudware ${CHUDWARE_WASM_SOURCES})
 else()
-  set(CHUDWARE_NATIVE_SOURCES ${CHUDWARE_CORE_SOURCES})
-  list(APPEND CHUDWARE_NATIVE_SOURCES
-    src/ui/scenarios.cpp   # native screenshot/test scenarios
+  # Schedule the long screenshot scenarios early on a fresh Ninja build.
+  set(CHUDWARE_SCENARIO_SOURCES
+    src/ui/scenarios.cpp
+    src/ui/scenarios_ux.cpp
+    src/ui/scenarios_ux_commands.cpp
+    src/ui/scenarios_ux_properties.cpp
+    src/ui/scenarios_ux_recovery.cpp
+    src/ui/scenarios_ux_sketch.cpp
+    src/ui/scenarios_piping.cpp
+    src/ui/scenarios_simulation.cpp
+    src/ui/scenarios_modeling.cpp
+    src/ui/scenarios_copilot.cpp
+    src/ui/scenarios_agent.cpp
+    src/ui/scenarios_settings.cpp
+    src/ui/scenarios_workspace.cpp)
+  set(CHUDWARE_NATIVE_SOURCES
+    ${CHUDWARE_SCENARIO_SOURCES}
+    ${CHUDWARE_CORE_SOURCES}
     src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
     src/ui/docstall_scenario.cpp  # CHUDWARE_SHOT=docstall open + undo/redo frame stalls
     src/ui/sketchstall_scenario.cpp  # CHUDWARE_SHOT=sketchstall sketch + form-pick frame stalls
@@ -479,6 +499,9 @@ endif()
 
 if(CHUDWARE_LTO AND _chudware_ipo_ok)
   set_property(TARGET Chudware PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
+  if(COMMAND chudware_msvc_lto_large_link)
+    chudware_msvc_lto_large_link(Chudware)
+  endif()
 endif()
 
 
@@ -677,7 +700,7 @@ if(WIN32)
     # past Windows' 1 MB default. 8 MB matches Linux.
     target_link_options(Chudware PRIVATE /STACK:8388608)
     # The real-UI scenarios instantiate enough JSON code to exceed COFF's section limit.
-    set_source_files_properties(src/ui/scenarios.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+    set_source_files_properties(${CHUDWARE_SCENARIO_SOURCES} PROPERTIES COMPILE_OPTIONS /bigobj)
     # MSVC 14.51 (VS 2026): UCRT <cmath> is missing C99 float math declarations in the
     # global namespace; force-include the shim on C++ TUs only (see extern/fix_math.h).
     # Do NOT quote the path inside /FI — under Ninja+MSVC the quotes become part of the
@@ -1030,6 +1053,16 @@ add_test(NAME test_tess_catchup
   COMMAND test_tess_catchup
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end viewport catch-up ---
+
+# The offline catalog is independent of ImGui and the running worker.
+add_executable(test_tool_panel_catalog
+  src/ui/tool_panel_catalog.cpp
+  tests/test_tool_panel_catalog.cpp)
+target_include_directories(test_tool_panel_catalog PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_tool_panel_catalog PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_tool_panel_catalog COMMAND test_tool_panel_catalog)
 
 # --- OMP worker payload parsing: links the REAL omp_descriptors.cpp (no GL /
 # imgui / AppState). Guards sanitized provider descriptors, streamed login URLs,
@@ -1512,12 +1545,17 @@ add_test(NAME test_cam_mirror
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end CAM mirror parsing/timing + simulation-field mesh conversion ---
 
+add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
+target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME test_scalar_probe COMMAND test_scalar_probe)
+
 add_executable(test_sim_topology
   src/ui/sim_topology.cpp
   src/ui/sim_topology_bc.cpp
   tests/test_sim_topology.cpp)
 target_compile_definitions(test_sim_topology PRIVATE CHUDWARE_SIM_TOPOLOGY_MODEL_ONLY=1)
-target_include_directories(test_sim_topology PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(test_sim_topology PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_link_libraries(test_sim_topology PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(test_sim_topology PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

@@ -26,7 +26,7 @@
 #include <miniz.h>
 
 #include "environment_test_support.h"
-#include "doc/session.h"
+#include "doc/op_error.h"
 #include "doc/stepplus.h"
 #include "doc/native_policy.h"
 #include "sim/fea_run.h"

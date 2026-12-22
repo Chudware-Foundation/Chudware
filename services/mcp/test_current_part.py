@@ -125,10 +125,34 @@ def test_missing_touched_part_only_names_a_proven_saved_path(
         cad_common._doc(did)
     hint = exc.value.detail["hint"]
     if state == "saved":
-        assert f"import_part(path={str(path)!r}, resume=True)" in hint
+        assert f"import_part(path={str(path)!r})" in hint
         assert repr(str(path)) in str(exc.value)
     else:
         assert str(path) not in hint
+
+
+def test_reissued_doc_id_does_not_name_the_earlier_parts_file(open_docs, monkeypatch, tmp_path):
+    # Engine run A saved little_mc.step+ as doc-cpp00000004; run B issued that id again to a
+    # new, never-saved palm, and then also ended. The hint must not send the agent to
+    # reopen little_mc.step+ as if it were the palm.
+    path = tmp_path / "little_mc.step+"
+    path.write_text("saved")
+    did = "doc-cpp00000004"
+    start = {"id": "run-a"}
+    monkeypatch.setattr(cad_common.cb, "_engine_start_id", lambda: start["id"])
+    monkeypatch.setattr(cad_common.cb, "active_daemon_mode", lambda: False)
+    cad_common.note_touched_doc(did, row={
+        "doc_id": did, "name": "little_mc", "path": str(path), "revision": 40,
+        "metadata_revision": 2, "saved_revision": 40, "saved_metadata_revision": 2,
+        "dirty": False, "file_stamp": cad_common._file_stamp(str(path))})
+    assert cad_common._known_touched_saved_path(did) == str(path)
+    start["id"] = "run-b"
+    cad_common.note_touched_doc(did, row={"doc_id": did, "name": "palm", "revision": 1,
+                                          "metadata_revision": 0, "dirty": True})
+    assert cad_common._known_touched_saved_path(did) is None
+    with pytest.raises(cad_common.DocRefError) as exc:
+        cad_common._doc(did)
+    assert "little_mc" not in str(exc.value) + exc.value.detail["hint"]
 
 
 def test_sole_open_part_is_adopted(open_docs):

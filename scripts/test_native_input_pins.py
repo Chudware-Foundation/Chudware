@@ -9,6 +9,7 @@ harmless CMake markers stay inside disposable temporary directories.
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -82,6 +83,45 @@ class NativeArchiveTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("SHA-256 mismatch", result.stderr)
             self.assertEqual(header.read_text(), "reviewed inert fixture\n")
+
+    def test_occt_extracts_the_sdk_and_all_staged_dependencies(self):
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            sdk = "opencascade-7.9.3-vc14-64"
+            deps = "3rdparty-vc14-64"
+            files = {
+                f"{sdk}/cmake/OpenCASCADEConfig.cmake": 'set(OpenCASCADE_VERSION "7.9.3")\n',
+                f"{sdk}/inc/nested/example.hxx": "header",
+                f"{sdk}/win64/vc14/lib/TKernel.lib": "import library",
+                f"{sdk}/win64/vc14/bin/TKernel.dll": "runtime",
+                f"{deps}/openvr-1.14/bin/win64/openvr_api.dll": "runtime",
+            }
+            for name in ("jemalloc", "tbb", "freetype", "freeimage", "ffmpeg"):
+                files[f"{deps}/{name}-vc14-64/bin/{name}.dll"] = "runtime"
+            archive_path = directory / "occt-combined.zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                for path, content in files.items():
+                    archive.writestr(path, content)
+                archive.writestr(f"{deps}/vtk-9.4/include/unused.h", "unused")
+                archive.writestr(f"{deps}/qt5.11/bin/unused.dll", "unused")
+
+            # Exercise the production patterns with a pinned offline fixture.
+            cmake = ROOT / "core/cmake"
+            shutil.copy(cmake / "AuthenticatedArchive.cmake", directory)
+            module = directory / "ProvisionOCCT.cmake"
+            digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+            module.write_text(re.sub(r'"[0-9a-f]{64}"', f'"{digest}"',
+                                     (cmake / module.name).read_text(encoding="utf-8")),
+                              encoding="utf-8")
+            install = directory / "authenticated-sdk/occt"
+            install.mkdir(parents=True)
+            (install / "stale.cmake").write_text("stale")
+            result = self.run_cmake(directory,
+                f'set(WIN32 TRUE)\nset(OCCT_ROOT {cmake_quote(directory)})\n'
+                f'include({cmake_quote(module)})\n')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual({f.relative_to(install).as_posix(): f.read_text()
+                              for f in install.rglob("*") if f.is_file()}, files)
 
     def test_reviewed_local_sdk_override_is_explicit_and_not_a_release_bypass(self):
         with tempfile.TemporaryDirectory() as work:
@@ -171,8 +211,11 @@ class NativeArchiveTests(unittest.TestCase):
             # repair a changed file even when its length and timestamp match.
             os.utime(published, (1000000000, 1000000000))
             stamp = published.stat().st_mtime_ns
+            extra = published.with_name("extra.h")
+            extra.write_text("not in the pinned export")
             result = self.run_cmake(directory, script)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(extra.exists())
             self.assertEqual(published.stat().st_mtime_ns, stamp)
             published.write_bytes(header.read_bytes().replace(b"1", b"2"))
             os.utime(published, ns=(stamp, stamp))

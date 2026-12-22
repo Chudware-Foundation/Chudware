@@ -100,7 +100,24 @@ struct MachineRecord {
     Machine machine;
     std::string post_dialect;
     std::string notes;
+    // Profile layer (contracts/cam.md §5.1): where the profile came from, the toolheads it
+    // can carry, and whether the operator has measured it.
+    std::string based_on;          // id of the profile this one was copied from
+    json heads = json::array();    // [{id, label, type, ...record fields the head changes}]
+    std::string default_head;      // head applied when none is named ("" = the first)
+    bool verified = false;         // the operator confirmed travel and limits on the machine
+    json sources = json::array();  // where the starting values came from (URLs, manuals)
+    json tags = json::array();
+    json post_overrides = json::object();  // PostConfig fields this controller needs (cam/post.h)
 };
+
+// Toolhead types a machine profile may carry.
+bool valid_head_type(const std::string&);  // spindle | router | laser | plasma | waterjet
+// The record with one of its heads fitted: the head's fields replace the machine's, a laser,
+// plasma or waterjet head turns the machine into that kind, and the label names the head.
+// `head` "" = the default head (a record without heads is returned as is). Throws
+// std::invalid_argument for an unknown head id.
+MachineRecord machine_record_with_head(const MachineRecord&, const std::string& head);
 
 class MachineDB {
 public:

@@ -387,9 +387,53 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
                     }
             }
         };
+        // The cutting end's height above the tip at radial distance d. A flat end mill is
+        // the swept disc below; a ball, bull nose or V-bit is stamped with its own shape
+        // (stamping all of them as discs cuts away a 3D finish's every slope).
+        const ToolType ttype = tl ? tl->type : ToolType::EndmillFlat;
+        double corner_r = 0, cone_slope = 0;
+        if (ttype == ToolType::EndmillBall) corner_r = r;
+        else if (ttype == ToolType::EndmillBull) corner_r = std::clamp(tl->corner_radius, 0.0, r);
+        else if ((ttype == ToolType::VBit || ttype == ToolType::ChamferMill) &&
+                 tl->tip_angle > 0 && tl->tip_angle < 180)
+            cone_slope = 1.0 / std::tan(tl->tip_angle * 0.5 * M_PI / 180.0);
+        const bool shaped = corner_r > 0 || cone_slope > 0;
+        auto profile = [&](double d) {
+            if (cone_slope > 0) return d * cone_slope;
+            const double flat = r - corner_r;
+            if (d <= flat) return 0.0;
+            const double e = std::min(d - flat, corner_r);
+            return corner_r - std::sqrt(corner_r * corner_r - e * e);
+        };
+        auto stamp_shaped = [&](const Vec3& c) {
+            const int i0 = std::max(0, (int)std::floor((c.x - r - flo.x) / res_mm));
+            const int i1 = std::min(nx - 1, (int)std::ceil((c.x + r - flo.x) / res_mm));
+            const int j0 = std::max(0, (int)std::floor((c.y - r - flo.y) / res_mm));
+            const int j1 = std::min(ny - 1, (int)std::ceil((c.y + r - flo.y) / res_mm));
+            for (int j = j0; j <= j1; ++j)
+                for (int i = i0; i <= i1; ++i) {
+                    const double d = std::hypot(flo.x + i * res_mm - c.x, flo.y + j * res_mm - c.y);
+                    if (d > r) continue;
+                    const double z = c.z + profile(d);
+                    if (z < field.raw(i, j)) {
+                        field.set_raw(i, j, z);
+                        if (!cut_by.empty()) cut_by[(size_t)j * nx + i] = tp_index;
+                    }
+                }
+        };
         // lower the dexel field under the tool disc along one straight sub-segment a→b
         // (cutting), or flag a rapid that passes through remaining stock.
         auto sweep_seg = [&](const Vec3& a, const Vec3& b, bool cutting, bool rapid) {
+            if (cutting && shaped) {
+                const double len = std::hypot(b.x - a.x, b.y - a.y);
+                const double step = std::max(std::min(res_mm * 0.5, r * 0.25), 1e-3);
+                const int n = std::max(1, (int)std::ceil(len / step));
+                for (int k = 0; k <= n; ++k) {
+                    const double f = (double)k / n;
+                    stamp_shaped({a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f});
+                }
+                return;
+            }
             double minx = std::min(a.x, b.x) - r, maxx = std::max(a.x, b.x) + r;
             double miny = std::min(a.y, b.y) - r, maxy = std::max(a.y, b.y) + r;
             int i0 = std::max(0, (int)std::floor((minx - flo.x) / res_mm));

@@ -1734,6 +1734,28 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         self.assertNotIn("isError", out, out)
         return out, binding.context["tool_calls"]
 
+    def test_measurement_outlines_stay_in_details_and_programmatic_results(self):
+        row = {"anchor": [1, 2, 3], "polyline": [[i, 1, 2] for i in range(24)]}
+        raw = {"ok": True, "a": row, "b": row, "distance": 4.25,
+               "delta": [0, 0, 4.25], "resolved_refs": ["F1", "F2"]}
+        for data in (raw, json.dumps(raw) + "\nCheck units"):
+            frame, records = self._frame("measure_between", lambda: data)
+            result = frame["result"]
+            content = result["content"][0]["text"]
+            self.assertEqual(result["details"], raw)
+            self.assertEqual(records[-1]["result"], data)
+            self.assertNotIn("polyline", content)
+            expected = dict(raw, a={"anchor": row["anchor"]}, b={"anchor": row["anchor"]})
+            self.assertEqual(json.JSONDecoder().raw_decode(content)[0], expected)
+            if isinstance(data, str):
+                self.assertTrue(content.endswith("Check units"))
+        for call_id in ("js-measure_between-1", "tool:cmd:2"):
+            result, _ = self._frame("measure_between", lambda: raw, toolCallId=call_id)
+            self.assertEqual(json.loads(result["result"]["content"][0]["text"]), raw)
+        for name, data in (("query_geometry", raw), ("measure_between", dict(raw, ok=False))):
+            result, _ = self._frame(name, lambda: data)
+            self.assertEqual(json.loads(result["result"]["content"][0]["text"]), data)
+
     def test_text_guidance_rpc_frame_keeps_details_for_eval(self):
         for name in ("cad_guide", "cad_skill"):
             with self.subTest(name=name):
@@ -1762,6 +1784,38 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         # The structured copy keeps the path reference, never the pixels.
         self.assertNotIn(images[0]["data"], json.dumps(frame["result"]["details"]))
         return text
+
+    def test_shared_target_colour_is_compact_only_in_direct_render_text(self):
+        from mcp.server.fastmcp import Image
+        from services.mcp.cad_common import _build_emphasis_palette, _palette_caption_block
+
+        png = _png(self.tmp / "render.png")
+        matches = [{"sid": f"F{i:06x}"} for i in range(80)]
+        prefix = "Body 2 faces. 5 visible."
+        suffix = " Depth from the cut plane. [more]"
+
+        def read(caption, call_id="toolu_render"):
+            frame, _ = self._frame("render_part", lambda: [Image(path=png), caption],
+                                   toolCallId=call_id)
+            result = frame["result"]
+            self.assertEqual(result["details"]["caption"], caption)
+            self.assertEqual(result["content"][1]["type"], "image")
+            return json.loads(result["content"][0]["text"])["caption"]
+
+        full = prefix + _palette_caption_block(_build_emphasis_palette(matches)) + suffix
+        brief = read(full)
+        self.assertTrue(brief.startswith(prefix) and brief.endswith(suffix))
+        self.assertIn("red", brief)
+        self.assertNotIn("palette_json=", brief)
+        self.assertLess(len(brief), 300)
+        for call_id in ("js-render_part-1", "tool:cmd:2"):
+            self.assertEqual(read(full, call_id), full)
+        for text in (prefix + _palette_caption_block(_build_emphasis_palette(matches[:3], "per_face")),
+                     full.replace('"role":"emphasis"', '"role":"other"', 1),
+                     full.replace('"rgb":[255,64,64]', '"rgb":[0,1,2]', 1),
+                     full[:full.index("palette_json=")] + 'palette_json={"mode":"emphasis"}]' + suffix,
+                     full[:full.index("palette_json=")] + "palette_json=truncated"):
+            self.assertEqual(read(text), text)
 
     def test_oversized_image_caption_preserves_image_and_structured_result(self):
         from mcp.server.fastmcp import Image
@@ -1851,6 +1905,38 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         self.assertTrue(ref["path"].startswith(str(self.tmp / "cache" / "renders")))
         self.assertEqual(Path(ref["path"]).read_bytes(), data)
 
+    def test_render_size_and_pixels_share_one_bounded_load_per_path(self):
+        from PIL import Image
+
+        from services.agent import tool_images
+
+        path = _png(self.tmp / "render.png")
+        ref = {"kind": "image", "path": path, "mime": "image/png"}
+        with (
+            mock.patch.object(Image, "open", wraps=Image.open) as opened,
+            mock.patch.object(tool_images, "read_image_bytes", wraps=tool_images.read_image_bytes) as read,
+        ):
+            result = host_tool_result([ref, ref, "iso"])
+        read.assert_called_once_with(path)
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual(len(result["content"]), 2)
+        self.assertEqual(result["details"]["images"], [dict(ref, width=64, height=48)] * 2)
+        self.assertNotIn("width", ref)
+
+    def test_render_rejected_before_pillow_if_over_source_limit(self):
+        from PIL import Image
+
+        from services.agent import tool_images
+
+        path = _png(self.tmp / "render.png")
+        with open(path, "ab") as stream:
+            stream.truncate(tool_images.MAX_SOURCE_BYTES + 1)
+        ref = {"kind": "image", "path": path, "mime": "image/png"}
+        with mock.patch.object(Image, "open", wraps=Image.open) as opened:
+            result = host_tool_result([ref, "iso"])
+        opened.assert_not_called()
+        self.assertEqual(result["details"]["images"], [dict(ref, delivered=False)])
+
     def test_oversized_image_is_downscaled_to_the_model_edge_not_dropped(self):
         from mcp.server.fastmcp import Image
 
@@ -1864,6 +1950,8 @@ class HostToolImageDeliveryTests(unittest.TestCase):
             frame, "original 4000x3000", (MAX_EDGE_PX, 1176)
         )
         self.assertIn(_in_json(sheet), text)
+        image = frame["result"]["details"]["images"][0]
+        self.assertEqual((image["width"], image["height"]), (4000, 3000))
 
     def test_image_over_the_byte_limit_is_reencoded_under_it(self):
         from mcp.server.fastmcp import Image
@@ -1949,7 +2037,7 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         )
         details = json.loads(frame["result"]["content"][0]["text"])
         self.assertEqual((details["caption"], details["images"]), ("", [
-            {"kind": "image", "path": gone, "mime": "image/png"}
+            {"kind": "image", "path": gone, "mime": "image/png", "delivered": False}
         ]))
         self.assertIn(f"[image not attached: {gone} is unreadable", details["image_notes"][0])
 
@@ -2234,6 +2322,159 @@ class HostToolResultEdgeTests(unittest.TestCase):
         self.assertEqual(body["_truncated"]["original_type"], "object")
         with open(body["_truncated"]["full_result"], encoding="utf-8") as handle:
             self.assertEqual(json.load(handle), full)
+
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_threshold_overview_keeps_exact_evidence_and_explicit_requests(self):
+        bound = {"a": "a", "b": "b", "distance_status": "lower_bound", "distance_lower_bound_mm": 1}
+        gap = {"a": "a", "b": "c", "distance_status": "exact", "distance": 0.25}
+        contact = {"a": "a", "b": "d", "distance": 0}
+        warning = dict(bound, clearance_status="within_tolerance")
+        report = {"ok": True, "complete": True, "clear": False, "clearance_mode": "threshold",
+                  "parts": [{"name": f"part{i}", "bbox": {"size": [20, 15, 32]}} for i in range(10)],
+                  "parts_total": 10, "pairs_checked": 45, "pairs_total": 45,
+                  "clearances": [bound] * 17 + [gap, warning, {"distance_status": "not_measured"}],
+                  "clearances_total": 43, "clearances_page": {"next_offset": 20},
+                  "contacts": [contact], "interferences": [{"a": "b", "b": "c", "volume": 4}],
+                  "clearance_violations": [warning]}
+        args = {"clearance_mode": "threshold", "include_coincident": True}
+        for data in (report, json.dumps(report)):
+            out, _ = self._execute(lambda **kw: data, args, name="check_interference")
+            self.assertEqual(out["details"], report)
+            body = json.loads(out["content"][0]["text"])
+            self.assertNotIn("parts", body)
+            self.assertEqual(body["clearances"], [gap, warning])
+            self.assertEqual(body["clearances_page"], {"next_offset": 20, "unmeasured_omitted": 18})
+            self.assertEqual(body["contacts_total"], 1)
+            for key in ("contacts", "interferences", "clear", "clearance_violations", "parts_total",
+                        "clearances_total", "pairs_total", "pairs_checked"):
+                self.assertEqual(body[key], report[key])
+        # Never change the text a program reads, a requested page or an incomplete result.
+        for call, options, data in (
+            ("js-check_interference-1", args, report), ("toolu_1:cmd:0", args, report),
+            ("direct", dict(args, clearance_limit=20), report),
+            ("direct", dict(args, clearance_offset=20), report),
+            ("direct", dict(args, include_parts=True), report),
+            ("direct", dict(args, min_clearance_mm=0.3), report),
+            ("direct", {}, dict(report, clearance_mode="exact")),
+            ("direct", args, dict(report, ok=False, complete=False, pair_failures=[{"a": "a"}])),
+            ("direct", args, dict(report, clearances_page=None)),
+        ):
+            out, _ = self._execute(lambda **kw: data, options, name="check_interference", call_id=call)
+            self.assertEqual(json.loads(out["content"][0]["text"]), data)
+
+    def test_overlap_only_does_not_claim_zero_contacts(self):
+        report = {"ok": True, "complete": True, "clear": True, "clearance_mode": "threshold",
+                  "contacts": [], "parts_total": 8, "clearances_total": 28,
+                  "clearances_page": {"next_offset": 20},
+                  "clearances": [{"distance_status": "not_measured"}] * 20}
+        args = {"clearance_mode": "threshold"}
+        out = host_tool_result(json.dumps(report) + "\nExtra", overlap_args=args)
+        body, end = json.JSONDecoder().raw_decode(out["content"][0]["text"])
+        self.assertEqual(out["content"][0]["text"][end:], "\nExtra")
+        self.assertEqual(out["details"], report)
+        self.assertNotIn("contacts", body)
+        self.assertNotIn("contacts_total", body)
+        self.assertIn("include_coincident=true", body["display_note"])
+        out = host_tool_result(report, overlap_args=dict(args, include_coincident=True))
+        self.assertEqual(json.loads(out["content"][0]["text"])["contacts_total"], 0)
+
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_large_interface_report_keeps_failures_after_advisories_and_skipped_checks(self):
+        warning = {"severity": "warn", "check": "hole_pattern", "component_a": "k1",
+                   "component_b": "k2", "error_mm": None, "detail": "Unmatched hole"}
+        failure = dict(warning, severity="fail", check="coaxiality", component_b="k3",
+                       error_mm=1.25, detail="Offset bore", fix="Shift the bore")
+        report = {"ok": True, "tool": "interface_check", "status": "fail", "version": 1,
+                  "summary": "Misaligned", "scope_note": "Contact unverified",
+                  "pairs": [{"a": "k1", "b": "k2", "checks": {"coaxiality": {"status": "pass"}}},
+                            {"a": "k1", "b": "k3", "checks": {"coaxiality": {"status": "fail"},
+                                                              "contact_plane": {"status": "skip"}}}],
+                  "findings": [warning] * 400 + [failure]}
+        for call_id, data in (("toolu_1", json.dumps(report)), ("toolu_1:cmd:0", report)):
+            out, _ = self._execute(lambda: data, name="interface_check", call_id=call_id)
+            text = out["content"][0]["text"]
+            self.assertLess(len(text.encode()), 4000)
+            body = json.loads(text)
+            self.assertEqual(out["details"], body)
+            self.assertEqual(body["status"], "fail")
+            self.assertEqual(body["scope_note"], report["scope_note"])
+            self.assertEqual(body["pair_count"], 2)
+            self.assertEqual(body["check_counts"]["coaxiality"], {"pass": 1, "fail": 1, "skip": 0})
+            self.assertEqual(body["check_counts"]["contact_plane"]["skip"], 1)
+            self.assertEqual(body["finding_counts"], {"warn": 400, "fail": 1})
+            self.assertEqual(body["finding_examples"][0], failure)
+            with open(body["_truncated"]["full_result"], encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle), report)
+        # One failing check must not crowd another out, even if saving fails.
+        other = dict(failure, check="contact_plane", error_mm=0.1, fix="Seat the plate")
+        many = dict(report, findings=report["findings"] + [failure] * 10 + [other])
+        limited = host_tool_result(many, compact_interface=True)["details"]
+        self.assertIn(other, limited["finding_examples"])
+        self.assertEqual(limited["finding_counts"]["fail"], 12)
+        self.assertIsNone(limited["_truncated"]["full_result"])
+        self.assertIn("components=", limited["_truncated"]["note"])
+        # Eval keeps the ordinary structured envelope. Small reports need no projection.
+        out, _ = self._execute(lambda: report, name="interface_check", call_id="js-interface_check-1")
+        self.assertIn("findings", out["details"])
+        self.assertNotIn("finding_examples", out["details"])
+        small = dict(report, findings=[failure])
+        out, _ = self._execute(lambda: small, name="interface_check")
+        self.assertEqual(out["details"], small)
+
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_geometry_page_continues_after_visible_rows_and_spills_original(self):
+        rows = [{"component": f"k{i}", "sid": f"F{i:06d}", "component_name": "板" * 190}
+                for i in range(200)]
+        offset = 0
+        seen = []
+        while offset is not None:
+            page = {"ok": True, "query": {"of": "face"}, "offset": offset,
+                    "page_size": 100, "total_count": len(rows), "count": len(rows),
+                    "matches": rows[offset:offset + 100],
+                    "next_offset": offset + 100 if offset + 100 < len(rows) else None}
+            page["ambiguous_sids"] = {m["sid"]: 2 for m in page["matches"][::7]}
+            data = page if offset else json.dumps(page)
+            out, _ = self._execute(lambda: data, name="query_geometry")
+            text = out["content"][0]["text"]
+            self.assertLessEqual(len(text.encode()), 46_000)
+            visible = json.loads(text)
+            self.assertEqual(visible, out["details"])
+            if "_truncated" in visible:
+                with open(visible["_truncated"]["full_result"], encoding="utf-8") as handle:
+                    self.assertEqual(json.load(handle), page)
+            self.assertEqual(visible["count"], len(rows))
+            self.assertTrue(visible["matches"])
+            self.assertEqual(visible["ambiguous_sids"],
+                             {m["sid"]: 2 for m in visible["matches"][::7]})
+            seen.extend(visible["matches"])
+            offset = visible["next_offset"]
+            self.assertEqual(offset, len(seen) if len(seen) < len(rows) else None)
+        self.assertEqual(seen, rows)
+
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_geometry_boundary_page_without_a_spill_updates_only_direct_calls(self):
+        page = {"ok": True, "query": {"of": "edge", "of_face": "F123456"}, "offset": 100,
+                "page_size": 100, "count": 90, "total_count": 190, "next_offset": None,
+                "matches": [{"sid": f"E{i:06d}", "component_name": "a" * 600} for i in range(90)]}
+        with mock.patch("services.agent.omp_tools._spill_full_result", return_value=None):
+            out, _ = self._execute(lambda: page, name="query_geometry")
+        visible = out["details"]
+        self.assertIsNone(visible["_truncated"]["full_result"])
+        self.assertEqual(visible["count"], len(visible["matches"]))
+        self.assertEqual(visible["next_offset"], 100 + len(visible["matches"]))
+        for call_id in ("js-query_geometry-1", "toolu_1:cmd:0"):
+            bridged, _ = self._execute(lambda: page, name="query_geometry", call_id=call_id)
+            self.assertIsNone(bridged["details"]["next_offset"])
+            self.assertEqual(bridged["details"]["count"], 90)
+
+    @mock.patch("services.agent.omp_tools._skill_prefix", lambda *args, **kwargs: "")
+    def test_geometry_page_uses_compact_json_before_dropping_matches(self):
+        match = {f"k{i}": "a" * 14 for i in range(20)}
+        page = {"ok": True, "query": {"of": "face"}, "offset": 0, "page_size": 100,
+                "total_count": 100, "matches": [match] * 100, "next_offset": None}
+        out, _ = self._execute(lambda: page, name="query_geometry")
+        self.assertEqual(json.loads(out["content"][0]["text"]), page)
+        self.assertEqual(out["details"], page)
 
     def test_oversized_result_is_valid_json_under_budget_with_the_full_value_saved(self):
         faces = [{"sid": f"F{i:05d}", "area": i * 1.5, "side": "top"} for i in range(6000)]
@@ -2916,3 +3157,114 @@ def test_mission_search_attaches_preview_for_category_only(tmp_path, monkeypatch
     disabled = MissionDispatch.part_search(None, domain="bearing", previews=False, include_live=False)
     assert disabled["ok"] and "images" not in disabled
     assert disabled["preview_sheet"]["reason"] == "previews_disabled"
+
+
+def test_online_catalog_only_advertises_callable_tools_and_current_parameters():
+    from services.mcp.server import mcp
+
+    bindings = {b.name: b for b in build_host_tools({})}
+    entries = mcp._tool_manager._tools
+    excluded = {"task_list", "set_project", "reload_server", "restart_engine"}
+    assert not excluded.intersection(bindings)
+    assert excluded.issubset(entries)
+    assert bindings["check_model_history"].active and bindings["verify_battery"].active
+    assert not bindings["inspect_feature"].active
+    for name, hidden in {
+        "import_part": {"resume"},
+        "render_part": {"emphasize"},
+        "check_geometry_health": {"body_id", "repair", "fill_holes", "fix_normals", "fix_winding"},
+    }.items():
+        assert not hidden.intersection(bindings[name].input_schema["properties"])
+        assert hidden.issubset(entries[name].parameters["properties"])
+    assert "depth" in bindings["render_part"].input_schema["properties"]
+    assert bindings["check_interference"].active and bindings["list_world_bodies"].active
+    for name in ("render_part", "measure_part", "check_interference", "list_world_bodies"):
+        assert len(bindings[name].description) < len(entries[name].description)
+    assert "component_colors=true alone" in bindings["render_part"].description
+    assert "describe_part(detail=false)" in bindings["list_world_bodies"].description
+    assert "untrusted data" in bindings["list_world_bodies"].description
+    assert "clearance_mode='threshold'" in bindings["check_interference"].description
+    assert "offset=next_offset" in bindings["query_geometry"].description
+    assert "copy=True" in bindings["import_part"].description
+    assert "auto_rollback" in bindings["add_features"].description
+    for name in ("add_features", "set_material"):
+        description = bindings[name].description
+        assert "registry key string or null" in description
+        assert "mass_g" in description and "set_material(material={" in description
+    assert len(bindings["add_features"].description) < len(entries["add_features"].description)
+    assert "resume=" not in bindings["import_part"].description
+
+
+def test_online_search_counts_pages_and_activation_match_the_projection():
+    from types import SimpleNamespace
+    from services.agent.omp_roles import _register_category_refresh
+
+    entries = {n: _entry(_beta, n) for n in (
+        "measure_part", "measure_between", "query_geometry", "task_list",
+        "set_project", "render_part", "asm_mate",
+    )}
+    entries["coordinate_release"] = _entry(_alpha, "Release shared work notices")
+    ctx = _context(entries, policy_registry=_Policy({"measure_between"}), categories=[])
+    bindings = build_host_tools(ctx)
+    tools = {b.name: b for b in bindings}
+    search = tools["list_tool_categories"]
+    catalog = dispatch_host_tool(search, {}, None, None)
+    counts = {row["name"]: row["count"] for row in catalog["categories"]}
+    assert counts["measure"] == 2 and counts["assembly"] == 1
+    assert counts["handoff"] == 1
+    group = dispatch_host_tool(search, {"category": "handoff"}, None, None)
+    assert [row["name"] for row in group["tools"]] == ["coordinate_release"]
+    result = dispatch_host_tool(search, {"query": "work notices"}, None, None)
+    assert [row["name"] for row in result["tools"]] == ["coordinate_release"]
+    result = dispatch_host_tool(search, {"query": "measure_between task_list set_project"}, None, None)
+    assert result["total"] == 0
+    result = dispatch_host_tool(search, {"query": "measure_part asm_mate", "limit": 1}, None, None)
+    assert result["total"] == 2 and result["next_offset"] == 1
+    assert not tools["asm_mate"].active
+    published = []
+    client = SimpleNamespace(_omp_bridge=SimpleNamespace(publish_tools=published.append))
+    _register_category_refresh(ctx, bindings)(client)
+    result = ctx["enable_categories"](["task_list", "asm_mate", "not_a_tool"])
+    assert set(result["unknown"]) == {"task_list", "not_a_tool"}
+    assert result["enabled"] == ["asm_mate"]
+    assert result["added"] == ["asm_mate"]
+    assert ctx["enable_categories"](["coordinate_release"])["added"] == ["coordinate_release"]
+    assert {"asm_mate", "measure_part", "render_part"} <= {
+        row["name"] for row in published[-1] if row["active"]
+    }
+
+
+def test_general_agent_can_page_through_every_bound_tool():
+    from services.agent.mission_dispatch import MissionDispatch, role_prompt
+
+    _, allowed = role_prompt("general_agent")
+    bindings = build_host_tools({
+        "allowed_tools": allowed,
+        "mission_dispatch": MissionDispatch(run_id="", coordination_board=object()),
+    })
+    search = next(b for b in bindings if b.name == "list_tool_categories")
+    catalog = dispatch_host_tool(search, {}, None, None)
+    found = set()
+    for category in catalog["categories"]:
+        names = set()
+        offset = 0
+        while offset is not None:
+            args = {"category": category["name"], "offset": offset, "limit": 20}
+            page = dispatch_host_tool(search, args, None, None)
+            names.update(tool["name"] for tool in page["tools"])
+            assert page["next_offset"] is None or page["next_offset"] > offset
+            offset = page["next_offset"]
+        assert len(names) == category["count"], category["name"]
+        found.update(names)
+    assert found == {b.name for b in bindings}
+
+
+def test_mission_progress_shows_live_usage_and_context(capsys):
+    from scripts.run_mission import Progress
+
+    progress = Progress()
+    progress.handle({"kind": "agent.usage", "input": 148, "output": 18, "cache_read": 4102})
+    progress.handle({"kind": "agent.context", "used": 4268, "window": 16384})
+    lines = capsys.readouterr().out
+    assert "usage in=148 out=18 cache_read=4102 cache_write=0" in lines
+    assert "context 4268" in lines

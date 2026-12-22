@@ -46,6 +46,8 @@ struct CommandContext {
     bool sheetMetalHasBase = false;
     bool sheetMetalHasBends = false;
     bool sheetMetalHasValidFlat = false;
+    bool modelRebuilding = false;
+    unsigned appearanceBodyId = 0;  // one unambiguous part body, otherwise no target
     // If an older or partially hydrated mirror lacks a status, absence of evidence is not
     // treated as a failed feature. Known-invalid and rolled-back features never set these.
     bool sheetMetalBaseStatusUnknown = false;
@@ -114,6 +116,8 @@ const RibbonCmd* getRibbonCmds(int& count);
 // False for a row that is superseded (a later row has the same tab + cmd_id) or retired. Every
 // surface that lists table rows per tab skips inactive rows; `index` is into getRibbonCmds().
 bool ribbonRowActive(int index);
+// Main action of a fixed split button on this tab. Use it for availability and dispatch.
+const char* ribbonPrimaryCommand(const RibbonCmd& cmd);
 // Unknown ids are Mutate. Adding a command without classifying it can only
 // over-block read-only mode, never silently unlock editing.
 CommandCapability ribbonCommandCapability(const char* cmdId);

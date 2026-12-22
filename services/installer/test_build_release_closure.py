@@ -130,6 +130,32 @@ def test_sidecar_folders_still_refuse_python_source_and_debug_files(
         payload_manifest.reject_forbidden_customer_files(tmp_path)
 
 
+@pytest.mark.parametrize("runtime", ["sidecars/python", "usr/lib/chudware-python"])
+def test_bundled_python_runtime_ships_python_files_but_only_bytecode_of_chudware(
+    tmp_path: Path, runtime: str
+) -> None:
+    # The standard library and installed packages as published, test helpers included.
+    for relative in ("Lib/json/__init__.py", "Lib/__pycache__/os.cpython-314.pyc",
+                     "Lib/site-packages/numpy/testing/__init__.py",
+                     "Lib/site-packages/langchain_core/prompts/base.py",
+                     "Lib/site-packages/playwright/driver/package/cli.js",
+                     "app/services/worker_main.pyc", "app/services/data.json"):
+        path = tmp_path / runtime / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture")
+    payload_manifest.reject_forbidden_customer_files(tmp_path)
+    for relative, refusal in (("app/services/worker_main.py", "source/debug artifact"),
+                              ("app/services/__pycache__/x.pyc", "source/debug artifact"),
+                              ("python314.pdb", "source/debug artifact"),
+                              ("app/services/agent/prompts/system.md", "prompt/role source")):
+        stray = tmp_path / runtime / relative
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_text("fixture")
+        with pytest.raises(payload_manifest.PayloadManifestError, match=refusal):
+            payload_manifest.reject_forbidden_customer_files(tmp_path)
+        stray.unlink()
+
+
 @pytest.mark.parametrize("swap", ["worker_bin", "mcp_bin"])
 def test_both_sidecar_programs_must_share_one_folder(tmp_path: Path, swap: str) -> None:
     runtime = _runtime(tmp_path)
@@ -395,3 +421,44 @@ def test_failed_installer_builder_emits_no_artifact_request(
         "--release-public-key", "disposable",
     ]) == 1
     assert not list(tmp_path.rglob("*.artifact-signing-request.bin"))
+
+
+def test_msi_compiles_beside_the_installer_from_the_finalized_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from services.installer import build_msi
+
+    payload = tmp_path / "Chudware"
+    payload.mkdir()
+    monkeypatch.setattr(
+        build_release, "finalize_prepared_payload",
+        lambda *_args, **_kwargs: {"dist": str(payload), "version": "1.2.3", "key_id": "release-v1"},
+    )
+    def compiled(out, staged_payload, version, _public_key):
+        artifact = out / f"Chudware-Setup-{version}-x86_64.exe"
+        artifact.write_bytes(b"disposable installer fixture")
+        return artifact
+    calls = []
+    def msi(staged_payload, out, *, version, release_public_key, wix):
+        calls.append((staged_payload, out, version, release_public_key, wix))
+        return out / f"Chudware-{version}-x86_64.msi"
+    monkeypatch.setattr(build_release, "compile_installer", compiled)
+    monkeypatch.setattr(build_msi, "build_msi", msi)
+    dist = tmp_path / "dist"
+    assert build_release.main([
+        "--out", str(tmp_path), "--finalize-signing", str(tmp_path / "disposable.sig"),
+        "--release-public-key", "disposable", "--version", "1.2.3",
+        "--msi-out", str(dist), "--wix", "wix.exe",
+    ]) == 0
+    # The MSI still checks the signed manifest against the release's own version.
+    assert calls == [(payload, dist, "1.2.3", "disposable", Path("wix.exe"))]
+    result = json.loads(capsys.readouterr().out)
+    assert result["msi"] == str(dist / "Chudware-1.2.3-x86_64.msi")
+    assert Path(result["installer"]).is_file()
+
+
+def test_msi_build_needs_the_installer_build(tmp_path: Path, capsys) -> None:
+    assert build_release.main([
+        "--out", str(tmp_path), "--payload-only", "--msi-out", str(tmp_path / "dist"),
+    ]) == 1
+    assert "--msi-out" in capsys.readouterr().err

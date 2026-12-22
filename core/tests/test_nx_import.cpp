@@ -15,7 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include "doc/formats.h"
-#include "doc/session.h"
+#include "doc/op_error.h"
 #include "doc/sldprt_native.h"
 #include "util/platform_paths.h"
 

@@ -174,6 +174,33 @@ class OmpEventMapperTests(unittest.TestCase):
         self.assertEqual(len(end["args_digest"]), 16)
         self.assertEqual(len(end["result_digest"]), 16)
 
+    def test_latency_fallback_pairs_execution_frames_only(self):
+        state = RpcFrameState()
+
+        def event(kind, call, **extra):
+            return map_rpc_frame({"type": kind, "toolName": "render_part", "toolCallId": call,
+                                  **extra}, CTX, state)
+
+        with mock.patch("time.monotonic_ns") as clock:
+            clock.return_value = 1_000_000
+            event("toolcall_end", "a", toolCall={"id": "a", "name": "render_part"})
+            clock.return_value = 5_000_000
+            event("tool_execution_start", "a")
+            clock.return_value = 10_000_000
+            event("tool_execution_start", "b")
+            event("tool_execution_start", "a")
+            event("tool_execution_update", "a")
+            clock.return_value = 42_500_000
+            self.assertEqual(event("tool_execution_end", "b")[0][1]["latency_ms"], 32)
+            self.assertEqual(event("tool_execution_end", "a")[0][1]["latency_ms"], 37)
+            self.assertEqual(event("tool_execution_end", "a"), [])
+            self.assertEqual(event("tool_execution_end", "unmatched")[0][1]["latency_ms"], 0)
+            for key, value in (("latency_ms", 0), ("durationMs", 17)):
+                event("tool_execution_start", key)
+                clock.return_value += 80_000_000
+                row = event("tool_execution_end", key, **{key: value})[0][1]
+                self.assertEqual(row["latency_ms"], value)
+
     def test_host_tool_complete_and_cancel_use_final_tool_card(self):
         kind, complete = one(
             {
@@ -369,6 +396,29 @@ class OmpEventMapperTests(unittest.TestCase):
         )
         self.assertEqual((kind, fallback["status"]), ("sub_run", "done"))
         self.assertIn("m2", fallback["purpose"])
+
+    def test_retry_and_failed_prompt_show_provider_detail_without_request_path(self):
+        body = '400 {"error":{"message":"Usage limit reached. Resets at 00:00 UTC."}}'
+        expected = "400 Usage limit reached. Resets at 00:00 UTC."
+        wrapped = (
+            "Retry requires 1800000ms wait, exceeds retry.maxDelayMs (300000ms). "
+            "Original error: " + body + "\nraw-http-request=/tmp/request.json"
+        )
+        _, start = one({"type": "auto_retry_start", "errorMessage": wrapped})
+        _, end = one({"type": "auto_retry_end", "success": False, "finalError": wrapped})
+        [(kind, finished)] = map_rpc_frame({
+            "type": "prompt_result", "status": "error", "sessionSettled": True,
+            "error": {"message": body},
+        }, CTX, RpcFrameState())
+        self.assertEqual(start["error_excerpt"], expected)
+        self.assertEqual((end["status"], end["detail"]), ("fail", expected))
+        self.assertEqual((kind, finished["status"], finished["error_detail"]),
+                         ("run_finished", "failed", expected))
+
+    def test_non_json_retry_preserves_the_reason_without_diagnostic_lines(self):
+        _, end = one({"type": "auto_retry_end", "success": False,
+                      "final_error": "502 {incomplete\nraw-http-request=/tmp/request.json"})
+        self.assertEqual(end["detail"], "502 {incomplete")
 
     def test_unkeyed_compaction_frames_pair_into_one_row_per_compaction(self):
         """Chudcode's real frames carry no id; the end must close its start row."""
@@ -1012,6 +1062,44 @@ class OmpEventMapperTests(unittest.TestCase):
             self.assertEqual(len(sheet["artifacts"]), 8)
             self.assertEqual(sheet["artifacts_omitted"], 3)
             self.assertTrue(all(set(item) == {"path", "kind"} for item in sheet["artifacts"]))
+
+    def test_mixed_render_tracks_actual_attachment_failure_without_rereading(self):
+        from services.agent.omp_tools import host_tool_result
+
+        with tempfile.TemporaryDirectory() as folder:
+            invalid = Path(folder) / "corrupt.png"
+            invalid.write_bytes(b"readable, but not a PNG")
+            valid = Path(folder) / "render.png"
+            Image.new("RGB", (64, 48)).save(valid)
+            refs = [{"kind": "image", "path": str(path), "mime": "image/png"}
+                    for path in (invalid, valid)]
+            result = host_tool_result([*refs, "iso"])
+            self.assertEqual(json.loads(result["content"][0]["text"]), result["details"])
+            self.assertEqual([b["type"] for b in result["content"]], ["text", "image"])
+            # File availability can change before the host tool event is mapped.
+            valid.unlink()
+            with mock.patch.object(tool_images, "read_image_bytes", wraps=tool_images.read_image_bytes) as read:
+                _, row = one({"type": "host_tool_end", "toolName": "render_part",
+                              "toolCallId": "js-render_part-1", "result": result},
+                             context={**CTX, "delegate_session": True})
+            self.assertEqual(row["artifacts"], [
+                {"path": str(invalid), "kind": "image", "delivered": False},
+                {"path": str(valid), "kind": "image"},
+            ])
+            read.assert_not_called()
+
+    def test_withheld_artifact_does_not_hide_a_runtime_image(self):
+        missing = {"kind": "image", "path": "/missing.png"}
+        result = {
+            "details": {"images": [dict(missing, delivered=False)]},
+            "content": [{"type": "image", "mimeType": "image/png", "data": "iVBOR"}],
+        }
+        with mock.patch.object(tool_images, "materialize_block", return_value="/runtime.png"):
+            _, row = one({"type": "tool_execution_end", "toolCallId": "r1", "toolName": "bash",
+                          "result": result, "artifacts": [missing]}, context={})
+        self.assertEqual(row["artifacts"], [
+            dict(missing, delivered=False), {"kind": "image", "path": "/runtime.png"}
+        ])
 
     def test_tool_end_surfaces_returned_images_as_path_refs(self):
         render_end = {

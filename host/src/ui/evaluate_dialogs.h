@@ -58,6 +58,8 @@ struct InterferenceView {
         float overlapRgba[4] = {1, 1, 1, 1};
     };
     std::vector<Pair> pairs;
+    Pair located;
+    int pinnedA = 0, pinnedB = 0;
 };
 
 // Mass Properties viewport value chip (COM + per-plane bending I / polar J). Viewport draws these
@@ -125,6 +127,8 @@ public:
     void dragSectionPlane(AppState& st, int idx, float deltaAlongNormal);
     // True while the Section Properties window is open (viewport enables plane hit-test / drag).
     bool sectionDragActive() const { return sectionOpen_; }
+    // Read-only mirror preview. It has no section handles or selection targets.
+    bool symmetryPlaneView(const AppState& st, SectionPlaneView& out) const;
 
 private:
     void runEval(AppState& st, const std::string& method, const nlohmann::json& extra);
@@ -160,6 +164,7 @@ private:
     std::string modelHistoryBlocker(const AppState& st, bool refine) const;
     void applyModelHistory(AppState& st, bool refine);
     void drawInterference(AppState& st);
+    void runSymmetry(AppState& st);
     void drawSymmetry(AppState& st);
     void drawZebra(AppState& st);
     void drawFieldTool(AppState& st, const std::string& kind);   // draft / thickness / curvature
@@ -226,7 +231,7 @@ private:
     bool showCom_ = true;
     bool showI_ = true;
     bool showJ_ = true;
-    bool showK_ = true;
+    bool showEA_ = true;
     float massBodyAlpha_ = 1.0f;
 
     // Cached design-section results keyed by principal axis index 0..2 (null = not yet).
@@ -264,9 +269,11 @@ private:
     bool massTensorOpen_ = false;              // "Mass inertia tensor" card
     // Symmetry plane: 0 front, 1 top, 2 right.
     int symmetryPlane_ = 0;
+    float symmetryOffset_ = 0.0f;
+    bool showSymmetryPlane_ = true;
 
     // Field-analysis dock params (draft / thickness / curvature).
-    int   draftPull_ = 2;           // 0=X 1=Y 2=Z 3=-Z
+    int   draftPull_ = 2;           // +X, +Y, +Z, -Z, -X, -Y
     float draftAngleDeg_ = 1.0f;
     int   curvatureKind_ = 0;       // 0=mean 1=gaussian 2=max 3=min
     float thicknessRes_ = 0.5f;     // surface measurement spacing (mm)

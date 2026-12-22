@@ -4,7 +4,7 @@ description: 2D sketch discipline — geometric relations first, only critical d
 inject: auto
 triggers:
   keywords: [sketch, profile, constrain, dimension, dof, rectangle, circle sketch, draw a, draw me a]
-  tools: [new_part, check_sketch, sketch_health, sketch_probe, sketch_auto_constrain, render_sketch]
+  tools: [new_part, check_sketch, sketch_health, sketch_probe, sketch_auto_constrain, sketch_fully_define, render_sketch]
   ops: ["sketch_*", "add_feature:sketch"]
   phases: [sketch]
 ---
@@ -33,6 +33,8 @@ Goal: a well-constrained, human-editable sketch — few critical dimensions, man
    in readbacks compare `authored_dimensions` with `auto_dimensions`; findings
    `all_dimensions_auto` (you authored no intent) and `dimension_heavy` (too many authored
    dims) mean redo with relations. Opt out with `auto_define=false` only for staged edits.
+   For an existing loose sketch, use `sketch_fully_define` after authoring intent.
+   Use `sketch_auto_constrain(apply=False)` to preview endpoint stitching only.
 6. Check `sketch_readbacks[i]` after edits for the solver status, dimensions and findings.
    Inspect the profile with `render_sketch(sketch)` before using it. A rejected solve shows
    the authored seed. Resolve any conflicts before trusting its shape.

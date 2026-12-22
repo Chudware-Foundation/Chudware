@@ -317,6 +317,18 @@ ENTRIES: dict[str, dict[str, Any]] = {
         ),
         "timeout_s": fea_timeout_s(FEA_SOLVER_LEGS["run_fea_convergence"]),
     },
+    "sim_probe": {
+        "prompt_note": (
+            "List solver curves before requesting exact series and sample numbers (both 1-based). "
+            "Use fea_probe for spatial samples on a saved VTU."
+        ),
+    },
+    "sim_report": {
+        "prompt_note": (
+            "Export a printable HTML review of a finished study by id or setup and full result. "
+            "Include measured probe rows and unit-labeled plots. Preserve the solver warnings."
+        ),
+    },
     "sim_evidence_packet": {
         "prompt_note": (
             "Write the case folder (inputs/result/provenance/convergence/"

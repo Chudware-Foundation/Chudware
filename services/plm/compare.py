@@ -564,7 +564,8 @@ def _render(cb: Any, doc_id: str, out_path: str, kind: str) -> bool:
         if kind == "drawing":
             r = cb.call("drawing_render_png", {"doc_id": doc_id, "out_path": out_path})
         else:
-            r = cb.call("doc_render_png", {"doc_id": doc_id, "out_path": out_path})
+            r = cb.call("doc_render_png", {"doc_id": doc_id, "out_path": out_path,
+                                           "direction_labels": False})
         return bool(r is None or r.get("ok", True)) and Path(out_path).is_file()
     except Exception:
         return False

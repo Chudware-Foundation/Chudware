@@ -5,7 +5,7 @@
 //
 //     -div(k grad T) = 0   in the body
 //              T = T_fixed  on Dirichlet (fixed-temperature) faces
-//        -k dT/dn = q       on Neumann (heat-flux) faces          [q>0 = INTO body]
+//         k dT/dn = q       on Neumann (heat-flux) faces          [q>0 = INTO body]
 //        -k dT/dn = h (T - T_amb)  on Robin (convection film) faces
 //
 // discretised with the SAME isoparametric shape functions the elastic solver uses, but
@@ -32,16 +32,18 @@
 //     C dT/dt + K T = f(t),    C_ij = ∫_V rho·cp N_i N_j dV
 //
 // integrated with IMPLICIT BACKWARD EULER at a fixed step dt:
-//     (K + C/dt) T^{n+1} = (C/dt) T^n + f(t^{n+1})
+//     (K + C/dt) T^{n+1} = (C/dt) T^n + (1/dt) integral_step f(t) dt
+// Scheduled heat inputs use the exact average of each piecewise-constant
+// schedule over the step. This preserves applied energy. Peak temperatures
+// are sampled at the time nodes and still require time-step refinement.
 // For full-size steps the iteration matrix A = K + C/dt is constant and is
 // factored once; every step is then one back-substitution. When t_end is not an
 // integer multiple of dt, the final shorter step uses its actual duration and
 // its own one-off factorization, preserving the requested end-time energy.
 // Capacitance is LUMPED by default (row-sum for tet4, HRZ diagonal scaling for
 // tet10): a diagonal C keeps A in
-// K's sparsity pattern, and lumped capacitance + backward Euler is unconditionally
-// stable AND monotone (no spurious initial-transient oscillation at large dt), which is
-// the standard choice for conduction. A consistent C is available (lumped=false) for
+// K's sparsity pattern. Backward Euler is unconditionally stable for this linear
+// diffusion problem. A consistent C is available (lumped=false) for
 // accuracy studies. rho·cp arrives VOLUMETRIC in J/(L^3·K) (the glue converts
 // kg/m^3 · J/(kg·K) → J/(mm^3·K)).
 #pragma once
@@ -95,10 +97,9 @@ struct ThermalResult {
 //   convections   : zero or more convection film boundaries
 //   nodes_per_elem: 4 (tet4) or 10 (tet10)
 //
-// The problem is SINGULAR (a floating temperature datum) when there is neither a Dirichlet
-// fixed-temperature node nor any convection face: pure-Neumann steady conduction has no
-// unique solution. That case returns ok=false with an explanatory error (the advisor's
-// precheck lints for it up front). Never throws.
+// Each connected component needs a fixed temperature or a selected exterior
+// convection face. An unanchored component has no unique steady temperature
+// and returns ok=false with an explanatory error. Never throws.
 ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::vector<int>& tets,
                                 double k_cond, const std::vector<int>& fixed_nodes,
                                 const std::vector<double>& fixed_temps,

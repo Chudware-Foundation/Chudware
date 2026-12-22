@@ -10,6 +10,7 @@
 #define _USE_MATH_DEFINES
 #include "doc/asm_disk_cache.h"
 #include "util/portable_ref.h"
+#include "util/sha256.h"
 
 #include <algorithm>
 #include <atomic>
@@ -22,6 +23,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <future>
+#include <vector>
+#include <tuple>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -60,7 +64,7 @@
 #include "doc/formats.h"
 #include "doc/selectors.h"
 #include "doc/stepplus.h"
-#include "doc/session.h"  // OpError
+#include "doc/op_error.h"
 #include "util/expr.h"
 #include "util/resource_governor.h"
 #include "util/sha256.h"
@@ -2076,7 +2080,8 @@ std::string dangling_ref_reason(const json& ref, int i, bool component_loaded) {
 
 AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
                                 const std::optional<chudware::mate::WarmMap>& warm,
-                                const std::optional<chudware::mate::Drag>& drag) {
+                                const std::optional<chudware::mate::Drag>& drag,
+                                double solve_tol) {
     AssemblySourceScope source_scope;
     AssemblyResult res;
 
@@ -2262,7 +2267,7 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
                                     {"fixed", c.value("fixed", false)}, {"suppressed", false}});
     }
     chudware::mate::MateSolveResult solve_res =
-        chudware::mate::solve_mates(solve_components, mates, resolved_geometry, warm, drag);
+        chudware::mate::solve_mates(solve_components, mates, resolved_geometry, warm, drag, solve_tol);
 
     // --- build placed bodies --------------------------------------------
     int ordinal = 0;
@@ -2392,6 +2397,36 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
     return res;
 }
 
+// SHA-256 of a non-native source file's bytes, memoized per (path, size, mtime) so a
+// fingerprint pass reads each unchanged STEP/STL source once per process. "" on error.
+static std::string file_content_sha256(const std::filesystem::path& file, uint64_t size,
+                                       long long mtime) {
+    static std::mutex mu;
+    static std::map<std::tuple<std::string, uint64_t, long long>, std::string> memo;
+    const auto key = std::make_tuple(native_policy::path_utf8(file), size, mtime);
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (const auto it = memo.find(key); it != memo.end()) return it->second;
+    }
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return {};
+    util::Sha256 hash;
+    std::vector<char> buf(1 << 20);
+    uint64_t read = 0;
+    while (in) {
+        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const auto n = static_cast<std::size_t>(in.gcount());
+        hash.update(reinterpret_cast<const uint8_t*>(buf.data()), n);
+        read += n;
+    }
+    if (in.bad() || read != size) return {};
+    std::string digest = hash.finish_hex();
+    std::lock_guard<std::mutex> lk(mu);
+    if (memo.size() > 4096) memo.clear();
+    memo.emplace(key, digest);
+    return digest;
+}
+
 // The spelling a dependency row stores: relative to the assembly's folder, with POSIX
 // separators, whenever the two share a folder ("parts/a.step+", "../parts/a.step+"), so a
 // saved assembly's dependency list still matches after the project folder is copied to
@@ -2434,6 +2469,11 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
             auto ft = std::filesystem::last_write_time(absolute, ec);
             if (!ec) mtime = static_cast<long long>(ft.time_since_epoch().count());
             row->second = {{"path", stored}, {"size", size}, {"mtime", mtime}};
+            const std::string low = lower(stored);
+            if (size > 0 && !ends_with(low, ".step+") && !ends_with(low, ".stepplus")) {
+                const std::string digest = file_content_sha256(absolute, size, mtime);
+                if (!digest.empty()) row->second["sha256"] = digest;
+            }
         }
         fp.push_back(row->second);
     };
@@ -2513,24 +2553,27 @@ json asm_live_component_fingerprints(const json& doc, const std::string& base_di
     return component_fingerprints(doc, base_dir, true);
 }
 
+bool asm_fingerprint_rows_same(const json& now, const json& saved) {
+    if (!now.is_object() || !saved.is_object() ||
+        now.value("path", json()) != saved.value("path", json()))
+        return false;
+    const auto now_hash = now.find("doc_hash");
+    const auto saved_hash = saved.find("doc_hash");
+    if (now_hash != now.end() && saved_hash != saved.end()) return *now_hash == *saved_hash;
+    // Older disk fingerprints may lack hashes. They cannot certify a live
+    // unsaved source, even if the unchanged disk stamp happens to match.
+    if (now.value("live_unsaved", false) || saved.value("live_unsaved", false)) return false;
+    if (now.value("size", json()) != saved.value("size", json())) return false;
+    const auto now_sha = now.find("sha256");
+    const auto saved_sha = saved.find("sha256");
+    if (now_sha != now.end() && saved_sha != saved.end()) return *now_sha == *saved_sha;
+    return now.value("mtime", json()) == saved.value("mtime", json());
+}
+
 static bool fingerprints_match(const json& now, const json& fp) {
     if (!fp.is_array() || now.size() != fp.size()) return false;
-    for (std::size_t i = 0; i < now.size(); ++i) {
-        const json& cur = now[i];
-        const json& saved = fp[i];
-        if (!saved.is_object() || cur.at("path") != saved.value("path", json())) return false;
-        const auto now_hash = cur.find("doc_hash");
-        const auto saved_hash = saved.find("doc_hash");
-        if (now_hash != cur.end() && saved_hash != saved.end()) {
-            if (*now_hash != *saved_hash) return false;
-            continue;
-        }
-        // Older disk fingerprints may lack hashes. They cannot certify a live
-        // unsaved source, even if the unchanged disk stamp happens to match.
-        if (cur.value("live_unsaved", false) || saved.value("live_unsaved", false)) return false;
-        if (cur.at("size") != saved.value("size", json()) ||
-            cur.at("mtime") != saved.value("mtime", json())) return false;
-    }
+    for (std::size_t i = 0; i < now.size(); ++i)
+        if (!asm_fingerprint_rows_same(now[i], fp[i])) return false;
     return true;
 }
 
@@ -2907,8 +2950,14 @@ std::shared_ptr<CompileCache> component_saved_checkpoints(const std::string& abs
 
 std::string component_pick_owner(const json& asm_doc, const std::string& base_dir,
                                  const AsmBodyOut& body, const std::string& kind, int topo_id) {
-    if ((kind != "face" && kind != "edge") || body.shape_local.IsNull() || topo_id < 1)
-        return {};
+    return component_pick_owners(asm_doc, base_dir, body, kind, {topo_id}).front();
+}
+
+std::vector<std::string> component_pick_owners(const json& asm_doc, const std::string& base_dir,
+    const AsmBodyOut& body, const std::string& kind, std::vector<int> topo_ids) {
+    std::vector<std::string> out(topo_ids.size());
+    if ((kind != "face" && kind != "edge") || body.shape_local.IsNull() || topo_ids.empty())
+        return out;
     const bool face = kind == "face";
     const TopAbs_ShapeEnum te = face ? TopAbs_FACE : TopAbs_EDGE;
     // A pattern instance "<cid>#k" is a placed copy of its seed component.
@@ -2918,18 +2967,16 @@ std::string component_pick_owner(const json& asm_doc, const std::string& base_di
         for (const json& c : asm_doc["components"])
             if (c.is_object() && c.value("id", std::string()) == cid)
                 path = component_load_path(c, base_dir, assembly_project_root(asm_doc, base_dir));
-    if (path.empty()) return {};
+    if (path.empty()) return out;
     try {
         const std::string abspath = absolute_source_path(path, base_dir);
         const std::string low = lower(abspath);
-        if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) return {};
+        if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) return out;
         const auto owners = component_owners(abspath);
-        if (!owners || owners->shapes.empty()) return {};
+        if (!owners || owners->shapes.empty()) return out;
 
         TopTools_IndexedMapOfShape picked_map;
         TopExp::MapShapes(body.shape_local, te, picked_map);
-        if (topo_id > picked_map.Extent()) return {};
-        const TopoDS_Shape& picked = picked_map.FindKey(topo_id);
         // shape_local is compound_of(the component's bodies): the body itself for one body,
         // else a compound whose children are the bodies in compile order.
         std::vector<TopoDS_Shape> bodies;
@@ -2939,39 +2986,58 @@ std::string component_pick_owner(const json& asm_doc, const std::string& base_di
             for (TopoDS_Iterator it(body.shape_local); it.More(); it.Next())
                 bodies.push_back(it.Value());
         }
-        if (bodies.size() != owners->shapes.size()) return {};
+        if (bodies.size() != owners->shapes.size()) return out;
         for (std::size_t bi = 0; bi < bodies.size(); ++bi) {
-            TopTools_IndexedMapOfShape local;
-            TopExp::MapShapes(bodies[bi], te, local);
-            const int li = local.FindIndex(picked);
-            if (li == 0) continue;
-            TopTools_IndexedMapOfShape compiled;
-            TopExp::MapShapes(owners->shapes[bi], te, compiled);
-            const double diag = bbox_diag({owners->shapes[bi]});
-            const TopoProbe want = topo_probe(picked, face);
-            int match = 0;
-            if (li <= compiled.Extent() &&
-                same_probe(want, topo_probe(compiled.FindKey(li), face), diag)) {
-                match = li;
-            } else {
-                // Index order disagreed (e.g. a cache written by another compile): accept
-                // only a UNIQUE geometric match.
-                for (int j = 1; j <= compiled.Extent(); ++j) {
-                    if (!same_probe(want, topo_probe(compiled.FindKey(j), face), diag)) continue;
-                    if (match != 0) return {};
-                    match = j;
+            TopTools_IndexedMapOfShape local, compiled;
+            if (bodies.size() > 1) TopExp::MapShapes(bodies[bi], te, local);
+            const auto& om = (face ? owners->faces : owners->edges)[bi];
+            std::vector<std::optional<TopoProbe>> probes;
+            double diag = 0.0;
+            // Compare in the component's local coordinates. A differently ordered
+            // saved B-rep may require a search, so probe compiled geometry lazily.
+            auto matches = [&](int j, const TopoProbe& want) {
+                if (!probes[j]) probes[j] = topo_probe(compiled.FindKey(j), face);
+                return same_probe(want, *probes[j], diag);
+            };
+            for (std::size_t i = 0; i < topo_ids.size(); ++i) {
+                const int id = topo_ids[i];
+                if (id < 1 || id > picked_map.Extent()) continue;
+                const TopoDS_Shape& picked = picked_map.FindKey(id);
+                const int li = bodies.size() == 1 ? id : local.FindIndex(picked);
+                if (li == 0) continue;
+                topo_ids[i] = 0;  // first containing body, even when no owner is known
+                if (om.empty()) continue;
+                if (probes.empty()) {
+                    TopExp::MapShapes(owners->shapes[bi], te, compiled);
+                    diag = bbox_diag({owners->shapes[bi]});
+                    probes.resize(compiled.Extent() + 1);
+                }
+                try {
+                    const TopoProbe want = topo_probe(picked, face);
+                    int match = 0;
+                    if (li <= compiled.Extent() && matches(li, want)) {
+                        match = li;
+                    } else {
+                        // Index order disagreed. Accept only a unique geometric match.
+                        for (int j = 1; j <= compiled.Extent(); ++j) {
+                            if (!matches(j, want)) continue;
+                            if (match != 0) { match = 0; break; }
+                            match = j;
+                        }
+                    }
+                    if (match == 0) continue;
+                    const auto it = om.find(match);
+                    if (it != om.end())
+                        out[i] = it->second.substr(0, it->second.find('#'));  // split piece
+                } catch (...) {
+                    // An unmeasurable pick must not discard the remaining owners.
                 }
             }
-            if (match == 0) return {};
-            const auto& om = (face ? owners->faces : owners->edges)[bi];
-            const auto it = om.find(match);
-            if (it == om.end()) return {};
-            return it->second.substr(0, it->second.find('#'));  // split piece -> its feature
         }
-        return {};
     } catch (...) {
-        return {};  // an unreadable/uncompilable component simply has no owner to report
+        // An unreadable or uncompilable component has no owner to report.
     }
+    return out;
 }
 
 }  // namespace chudware::doc

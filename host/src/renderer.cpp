@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "render/scalar_probe.h"
 
 #include "gl_compat.h"
 #include "core/frame_stats.h"
@@ -450,7 +451,7 @@ UploadView uploadView(const Renderer::PartMesh& p) {
     return {m.positions, m.normals, m.indices, m.edgeLines, m.bbMin, m.bbMax};
 }
 
-// Count uploaded buffer payloads and the two CPU arrays kept for deformation.
+// Count uploaded buffers and CPU arrays kept for deformation and scalar probing.
 // A background tab that cannot fit should never allocate the GL buffers.
 uint64_t meshBufferBytes(const std::vector<Renderer::PartMesh>& parts) {
     uint64_t bytes = 0;
@@ -462,6 +463,10 @@ uint64_t meshBufferBytes(const std::vector<Renderer::PartMesh>& parts) {
         bytes += uint64_t(m.indices.size()) * sizeof(unsigned int);
         if (p.scalar.size() == positions / 3) bytes += uint64_t(p.scalar.size()) * sizeof(float);
         if (!p.disp.empty()) bytes += (positions + p.disp.size()) * sizeof(float);
+        if (!p.scalarName.empty() && p.scalar.size() == positions / 3) {
+            bytes += p.scalar.size() * sizeof(float) + m.indices.size() * sizeof(uint32_t);
+            if (p.disp.empty()) bytes += positions * sizeof(float);
+        }
     }
     return bytes;
 }
@@ -490,6 +495,7 @@ std::array<uint64_t, 2> partContentKey(const std::vector<Renderer::PartMesh>& pa
             key.bytes(r.color, sizeof(r.color));
             key.scalar(r.metallic); key.scalar(r.roughness);
         }
+        key.bytes(p.scalarName.data(), p.scalarName.size());
         key.vector(p.scalar);
         key.scalar(p.scalarMin); key.scalar(p.scalarMax);
         key.vector(p.disp);
@@ -1590,6 +1596,28 @@ void Renderer::setDeformScale(float sc) {
     for (auto& s : subs_) uploadDeformed(s);
 }
 
+bool Renderer::probeScalar(const std::string& field, Vec3 origin, Vec3 direction,
+                           Vec3& point, Vec3& displacement, float& value) const {
+    if (field.empty() || hasBodyOffsets()) return false;
+    auto visible = [&](Vec3 p) {
+        for (int i = 0; i < section_.count; ++i) {
+            const float* n = section_.normals[i];
+            if (dot(p, {n[0], n[1], n[2]}) > section_.offsets[i]) return false;
+        }
+        return true;
+    };
+    render::ScalarHit hit;
+    for (const auto& s : subs_)
+        if (s.visible && s.scalarName == field)
+            render::probeTriangles(s.basePos, s.probeIndices, s.probeValues, s.disp, deformScale_,
+                                   origin, direction, visible, hit);
+    if (!std::isfinite(hit.value)) return false;
+    point = hit.point;
+    displacement = hit.displacement;
+    value = hit.value;
+    return true;
+}
+
 bool Renderer::scalarRange(float& vmin, float& vmax) const {
     for (const auto& s : subs_) {
         if (s.hasScalar) {
@@ -1798,6 +1826,13 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
             s.hasScalar = true;
             s.scalarMin = part.scalarMin;
             s.scalarMax = part.scalarMax;
+            if (!part.scalarName.empty()) {
+                s.scalarName = part.scalarName;
+                s.probeIndices = m.indices;
+                if (movable) s.probeValues = std::move((*movable)[partIndex].scalar);
+                else s.probeValues = part.scalar;
+                if (part.disp.empty()) s.basePos = m.positions;
+            }
         } else {
             glDisableVertexAttribArray(2);
             glVertexAttrib1f(2, std::numeric_limits<float>::quiet_NaN());

@@ -66,6 +66,10 @@ void publishViewportHudRect(float minX, float minY, float maxX, float maxY);
 ViewportHudRect viewportHudRect();
 // Shot-only: park the playhead at a fraction of total time.
 void camDebugSetPlayhead(float frac);
+// Shot-only: select the Job Setup row with library machine `id` (and toolhead) in the picker.
+void camDebugShowMachine(const std::string& id, const std::string& head);
+// Shot-only: open the cutter editor on the first tool ("tool") or the stock editor ("stock").
+void camDebugShowEditor(const std::string& which);
 // Cached stock-box overlay geometry for the selected setup.
 bool camStockBoxVisible();
 const std::vector<float>* camStockBoxSegments();

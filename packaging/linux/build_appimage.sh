@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # packaging/linux/build_appimage.sh — assemble a self-contained AppImage for the Chudware
 # host GUI (binary named chudware).
-# Protected Python services are adjacent compiled sidecars. omp is not bundled.
+# The Python services run in a bundled CPython (usr/lib/chudware-python) that the
+# chudware-worker and chudware-mcp launchers embed (packaging/stage_python_runtime.py).
+# omp is not bundled.
 # The AppImage contains no repository-source runtime or provisioning wheelhouse.
 # Requires production builds and generated protected assets:
 #   python3 packaging/embed_protected_assets.py --source-root . \
@@ -27,9 +29,11 @@
 #   --keep-appdir       retain AppDir after final archive creation
 #
 # Env: CHUDWARE_RELEASE_PYTHON (required) is the absolute interpreter of the release
-# compiler venv (requirements.txt + packaging/requirements-release.txt). When
+# tool venv (requirements.txt + packaging/requirements-release.txt). When
 # CHUDWARE_WHEELHOUSE names a reviewed offline wheelhouse, CHUDWARE_BASE_PYTHON must
-# name the separate base interpreter that authenticates that venv first.
+# name the separate base interpreter that authenticates that venv first, and the bundled
+# runtime installs from that wheelhouse only. CHUDWARE_PYTHON_RUNTIME_ARCHIVE may name an
+# already downloaded copy of the archive packaging/python-runtime.lock.json pins.
 set -euo pipefail
 # Clear startup/loader overrides before the first child process, including the
 # independently trusted base used to inspect the compiler runtime offline.
@@ -47,10 +51,6 @@ KEY_ID="${CHUDWARE_RELEASE_KEY_ID:-}"
 FINALIZE_SIGNATURE=""
 RELEASE_PUBLIC_KEY="${CHUDWARE_RELEASE_PUBLIC_KEY:-}"
 RELEASE_PYTHON="${CHUDWARE_RELEASE_PYTHON:-}"
-# Sidecars unpack once into a per-build cache directory and reuse it. Nuitka's default fresh
-# temp directory per launch is only removed on a clean exit, and MCP clients kill their server,
-# so every session leaked ~1 GB. compiled_entry.py prunes older builds' directories.
-SIDECAR_BUILD_STAMP="$(date -u +%Y%m%d%H%M%S)"
 TRUSTED_BASE="${CHUDWARE_BASE_PYTHON:-${CHUDWARE_CI_BASE_PYTHON:-}}"
 PROTECTED_ASSETS_OUT=""
 BIN=""
@@ -219,80 +219,36 @@ destination.write_text("".join(lines), encoding="utf-8")
     chmod 0644 "$destination"
 }
 
-build_python_sidecar() {
-    local module="$1" destination="$2" name work
-    name="$(basename "$destination")"
-    work="$OUT/.nuitka-$name"
-    rm -rf "$work"
-    mkdir -p "$work"
-    release_python -c 'import nuitka' >/dev/null 2>&1 || {
-        echo "error: Nuitka is missing; install packaging/requirements-release.txt into the release Python" >&2
-        exit 1
-    }
-    echo "==> compiling $name"
-    # pycolmap is a bundled runtime package declared in packaging/requirements-release.txt;
-    # forcing it makes a release Python without it fail here instead of shipping without it.
-    # Both sidecars re-enter compiled_entry as `--module services.sim.job_worker <job_id>`
-    # for background simulation jobs (services/sim/jobs.py), and the topology tool/study
-    # modules back those jobs; forcing them fails the build if any is missing.
-    local -a includes=("--include-module=chudware_protected_assets" "--include-module=services.$module"
-                       "--include-package=omp_rpc"
-                       "--include-package=pycolmap"
-                       "--include-module=services.sim.job_worker"
-                       "--include-module=services.sim.topology"
-                       "--include-module=services.mcp.topology_tools")
-    if [ "$module" = "worker_main" ]; then
-        includes+=(
-            --include-module=services.parts.vendor_parts
-            --include-module=services.deliverables.worker_rpc
-            --include-module=services.parts.worker_rpc
-            --include-module=services.agent.worker_rpc
-            --include-module=services.reveng.worker_rpc
-            --include-module=services.dag.worker_rpc
-            --include-module=services.agent.subagent_rpc
-            --include-module=services.plm.worker_rpc
-            --include-module=services.sim.em.worker_rpc
-            --include-module=services.sim.multiphysics_rpc
-            --include-module=services.sim.topology_worker_rpc
-            --include-module=services.piping.worker_rpc
-            --include-module=services.manufacturing.printers.worker_rpc
-        )
-    fi
-    # Nuitka puts the main script's directory on the import path. Compiling the entry in
-    # place would make services/ a root, so services/mcp would shadow the PyPI `mcp` SDK
-    # (`from mcp.server.fastmcp import FastMCP` then dies at startup). Compile a copy from
-    # an otherwise empty directory instead.
-    mkdir -p "$work/entry"
-    cp "$REPO/services/compiled_entry.py" "$work/entry/compiled_entry.py"
-    # Third-party packages stay bytecode: compiling the whole dependency closure to C
-    # takes hours and protects nothing (packaging/nuitka_bytecode_flags.py).
-    local -a bytecode=()
-    local flag
-    while IFS= read -r flag; do
-        bytecode+=("$flag")
-    done < <("$RELEASE_PYTHON" -I "$REPO/packaging/nuitka_bytecode_flags.py" "$work/metadata")
-    [ "${#bytecode[@]}" -gt 0 ] || { echo "error: no third-party packages found for bytecode mode" >&2; exit 1; }
-    (cd "$REPO" && release_python -m nuitka \
-        --mode=onefile --remove-output \
-        --onefile-tempdir-spec="{CACHE_DIR}/Chudware/sidecars/$name/$SIDECAR_BUILD_STAMP" \
-        --output-dir="$work" --output-filename="$name" \
-        --nofollow-import-to='*.tests' --nofollow-import-to='*.test_*' \
-        "${includes[@]}" "${bytecode[@]}" "$work/entry/compiled_entry.py")
-    [ -x "$work/$name" ] || { echo "error: Nuitka did not produce $work/$name" >&2; exit 1; }
-    cp "$work/$name" "$destination"
-    chmod 0755 "$destination"
-    rm -rf "$work"
+stage_python_runtime() {
+    # One runtime serves both sidecars: the two launchers are the same program, and the
+    # --module argument alone picks what it runs (services/compiled_entry.py).
+    local -a extra=()
+    [ -z "${CHUDWARE_WHEELHOUSE:-}" ] || extra+=(--wheelhouse "$CHUDWARE_WHEELHOUSE")
+    [ -z "${CHUDWARE_PYTHON_RUNTIME_ARCHIVE:-}" ] || extra+=(--archive "$CHUDWARE_PYTHON_RUNTIME_ARCHIVE")
+    "$RELEASE_PYTHON" -I "$REPO/packaging/stage_python_runtime.py" --platform linux-x86_64 \
+        --runtime "$APPDIR/usr/lib/chudware-python" --launcher "$APPDIR/usr/bin/chudware-worker" \
+        --protected-assets "$PROTECTED_ASSETS_OUT/python/chudware_protected_assets.py" \
+        --download-dir "$REPO/build/python-runtime" --version "$VERSION" "${extra[@]}"
+    cp "$APPDIR/usr/bin/chudware-worker" "$APPDIR/usr/bin/chudware-mcp"
+    chmod 0755 "$APPDIR/usr/bin/chudware-worker" "$APPDIR/usr/bin/chudware-mcp"
 }
 
 audit_production_payload() {
-    local root="$1" bad
-    bad="$(find "$root" \( -type l -o -type f \( \
+    # The bundled runtime (usr/lib/chudware-python) is the one place Python files belong:
+    # the standard library and the installed packages as they are published, and Chudware's
+    # own modules as bytecode only, so no Chudware source ships.
+    local root="$1" runtime="$1/usr/lib/chudware-python" bad
+    bad="$(find "$root" -path "$runtime" -prune -o \( -type l -o -type f \( \
         -name '*.py' -o -name '*.pyc' -o -name '*.pyo' -o \( -name '*.ts' ! -path "$root/usr/bin/omp_extension.ts" \) -o -name '*.tsx' \
         -o \( -name '*.js' ! -path "$root/usr/bin/sldprt/*" \) -o -name '*.jsx' -o -name '*.map' -o -name '*.pdb' \
         -o -name 'test_*' -o -name '*_test.*' \) -o -type d \( \
         -name '__pycache__' -o -name 'node_modules' -o -name '.git' -o -name '.github' \
         -o -name '.svn' -o -name '*.dSYM' \) \) -print -quit)"
     [ -z "$bad" ] || { echo "error: forbidden source/debug/repository artifact survived staging: $bad" >&2; exit 1; }
+    [ -d "$runtime/app/services" ] || { echo "error: the bundled runtime has no services modules" >&2; exit 1; }
+    bad="$(find "$runtime" \( -type l -o -name '*.pdb' -o -name '*.dSYM' -o -name '.git' \
+        -o \( -path "$runtime/app/*" \( -name '*.py' -o -name '__pycache__' \) \) \) -print -quit)"
+    [ -z "$bad" ] || { echo "error: forbidden link, source or debug artifact in the bundled runtime: $bad" >&2; exit 1; }
 }
 
 # Learned mesh-advisor runtime (the polymesh ONNX advisor).
@@ -470,6 +426,10 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         if [ -f "$LIBDIR/libchudware_3dm.so" ]; then
             cp "$LIBDIR/libchudware_3dm.so" "$APPDIR/usr/lib/libchudware_3dm.so"
         fi
+        # OpenCAMLib, which the engine links for its 3D CAM toolpaths.
+        if [ -f "$LIBDIR/libocl.so" ]; then
+            cp "$LIBDIR/libocl.so" "$APPDIR/usr/lib/libocl.so"
+        fi
         echo "==> bundled libchudware.so + siblings from $LIBDIR (real engine, not demo mode)"
 
         # Advisor model package + ONNX Runtime, beside the engine that resolves them. Runs
@@ -526,6 +486,7 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         SEEDS=("$LIBCHUDWARE" "$SHAPE_WORKER")
         for s in "$APPDIR/usr/lib/libnglib.so" "$APPDIR/usr/lib/libngcore.so" \
                  "$APPDIR/usr/lib/lib3mf.so" "$APPDIR/usr/lib/libchudware_3dm.so" \
+                 "$APPDIR/usr/lib/libocl.so" \
                  "$APPDIR/usr/bin/chudware-hostd"; do
             [ -e "$s" ] && SEEDS+=("$s")
         done
@@ -617,15 +578,14 @@ except BaseException as e:
         fi
 fi
 
-# Protected Python services are compiled sidecars. Packaged builds never
+# The Python services ship as bytecode in the bundled runtime. Packaged builds never
 # provision from repository source and never fall back to source entrypoints.
 [ -f "$REPO/services/compiled_entry.py" ] || {
     echo "error: services/compiled_entry.py is required for release sidecars" >&2
     exit 1
 }
 generate_protected_assets
-build_python_sidecar worker_main "$APPDIR/usr/bin/chudware-worker"
-build_python_sidecar mcp.server "$APPDIR/usr/bin/chudware-mcp"
+stage_python_runtime
 cp "$REPO/services/agent/omp_extension.ts" "$APPDIR/usr/bin/omp_extension.ts"
 # Native SolidWorks/Parasolid reader, run by omp as Bun (core/doc/sldprt_native.cpp).
 mkdir -p "$APPDIR/usr/bin/sldprt"
@@ -751,12 +711,21 @@ while IFS= read -r -d '' candidate; do
     if file -b "$candidate" | grep -q 'ELF'; then
         ldd_targets+=("$candidate")
     fi
-done < <(find "$APPDIR/usr/bin" "$APPDIR/usr/lib" -type f -print0)
+done < <(find "$APPDIR/usr/bin" "$APPDIR/usr/lib" -path "$APPDIR/usr/lib/chudware-python" -prune -o -type f -print0)
 [ "${#ldd_targets[@]}" -gt 0 ] || { echo "error: staged package contains no ELF binaries" >&2; exit 1; }
 unresolved="$(
     LD_LIBRARY_PATH="$APPDIR/usr/lib:${LD_LIBRARY_PATH:-}" \
         ldd "${ldd_targets[@]}" 2>/dev/null | awk '/not found/{print}'
 )"
+# A package's bundled libraries find each other in their own folder (auditwheel's
+# <package>.libs), where the extension module that loads them looked them up first.
+runtime_libraries=0
+while IFS= read -r -d '' candidate; do
+    runtime_libraries=$((runtime_libraries + 1))
+    unresolved+="$(LD_LIBRARY_PATH="$(dirname "$candidate"):$APPDIR/usr/lib/chudware-python/lib:$APPDIR/usr/lib" \
+        ldd "$candidate" 2>/dev/null | awk -v f="$candidate" '/not found/{print f ": " $0}')"
+done < <(find "$APPDIR/usr/lib/chudware-python" -type f \( -name '*.so' -o -name '*.so.*' \) -print0)
+ldd_targets+=("${runtime_libraries} runtime libraries")
 if [ -n "$unresolved" ]; then
     echo "error: unresolved staged libraries:" >&2
     printf '%s\n' "$unresolved" >&2

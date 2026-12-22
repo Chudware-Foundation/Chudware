@@ -53,6 +53,8 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | nlohmann/json | 3.11.3 | MIT | fetched at build | https://github.com/nlohmann/json |
 | miniz | 3.0.2 | MIT | fetched at build | https://github.com/richgel999/miniz |
 | Clipper2 | 1.5.4 | BSL-1.0 | fetched at build | https://github.com/AngusJohnson/Clipper2 |
+| OpenCAMLib | commit `1a450b7c3d3b` | LGPL-2.1-or-later | fetched at build, compiled unmodified as the shared library `ocl.dll` / `libocl.so` beside the engine; dynamically linked. Corresponding source: the upstream repository at that commit | https://github.com/aewallin/opencamlib |
+| Boost (Polygon, Graph, Math and Foreach headers) | 1.93.0 | BSL-1.0 | upstream release archive fetched at build (SHA-256 pinned); header-only, unmodified | https://github.com/boostorg/boost |
 | doctest | 2.4.11 | MIT | fetched at build; test binaries only, not shipped | https://github.com/doctest/doctest |
 | Polyhedral-FEA (mesher and mesh advisor model) | commit `e14c773d3b332bdade0937de4f3b7def0b530e64` | BSD-3-Clause | fetched at build and statically linked; advisor model files shipped beside the engine | repository URL recorded in `core/cmake/ProvisionPolymesh.cmake` |
 | ONNX Runtime | 1.28.0 | MIT | prebuilt, fetched at build; Windows x64 and Linux x86-64 only | https://github.com/microsoft/onnxruntime |
@@ -66,7 +68,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | stb | commit `2c980bb59875b0d32144a71867fbdebb2f77cd20` | MIT OR Unlicense | fetched at build | https://github.com/nothings/stb |
 | glad (generated OpenGL 3.3 core loader) | glad 2.0.8 | (WTFPL OR CC0-1.0) AND Apache-2.0 | vendored (`extern/glad/`) | https://github.com/Dav1dde/glad |
 | Khronos `KHR/khrplatform.h` | as emitted by glad 2.0.8 | Khronos MIT-style license (text in `extern/glad/LICENSE`) | vendored (`extern/glad/include/KHR/`) | https://github.com/KhronosGroup/EGL-Registry |
-| sldprt (solidworks-converters) | 0.5.0 (commit `b0568c01ae28`) | Apache-2.0 | vendored unmodified (`extern/sldprt/`), bundled as `sldprt/`, run out of process | https://github.com/blussyya/solidworks-converters |
+| sldprt (solidworks-converters) | 0.5.0 (commit `b0568c01ae28`) | Apache-2.0 | vendored with local Parasolid layout and B-spline evaluation changes (`extern/sldprt/SLDPRT_ARTIFACT.lock`), bundled as `sldprt/`, run out of process | https://github.com/blussyya/solidworks-converters |
 | earcut.hpp | not recorded in the vendored file | ISC | vendored (`extern/mapbox/`) | https://github.com/mapbox/earcut.hpp |
 | TweetNaCl | not recorded in the vendored file | LicenseRef-PublicDomain | vendored (`core/util/tweetnacl.{c,h}`) | https://tweetnacl.cr.yp.to/ |
 | Chromium Embedded Framework (CEF) | 149.0.6+g0d0eeb6 | BSD-3-Clause | prebuilt, fetched at build; native desktop builds only | https://bitbucket.org/chromiumembedded/cef |
@@ -90,7 +92,7 @@ installs the official release at image build time.
 
 | Component | Version | License (SPDX) | How incorporated | Upstream |
 |---|---|---|---|---|
-| Oh My Pi (`omp`) | 19.4.9 or newer | MIT | separately installed official executable, separate RPC subprocess; not redistributed | https://github.com/can1357/oh-my-pi |
+| Oh My Pi (`omp`) | 19.8.8 or newer | MIT | separately installed official executable, separate RPC subprocess; not redistributed | https://github.com/can1357/oh-my-pi |
 | omp-rpc | 0.1.0 | MIT | Python SDK built from the immutable hash-pinned upstream source archive in `requirements.txt` | https://github.com/can1357/oh-my-pi |
 
 ## 3. Python runtime packages (`requirements.txt`)
@@ -107,6 +109,7 @@ programs, separately installed models or browser-incompatible features are provi
 
 | Package | Version | License (SPDX) | Basis | Notes |
 |---|---|---|---|---|
+| CPython (python-build-standalone 20261215) | 3.14.11 | PSF-2.0 | repository | The interpreter embedded in the release sidecars on Linux and Windows. Its built-in OpenSSL 3 (Apache-2.0), libffi (MIT), SQLite (public domain), zlib and zlib-ng (Zlib), bzip2 (bzip2-1.0.6), liblzma (0BSD), zstd (BSD-3-Clause), mpdecimal (BSD-2-Clause), expat (MIT), libuuid (BSD-3-Clause), libedit (BSD-3-Clause) and ncurses (X11) texts are in `packaging/licenses/python-runtime/` |
 | build123d | 0.11.1 | Apache-2.0 | metadata | |
 | cadquery-ocp-novtk | 7.9.3.1.1 | Apache-2.0 | metadata | Wheel bundles OCCT libraries under LGPL-2.1-only WITH OCCT-exception-1.0 (per upstream) |
 | ocpsvg | 0.6.0 | Apache-2.0 | repository | |
@@ -114,7 +117,7 @@ programs, separately installed models or browser-incompatible features are provi
 | scipy | 1.17.1 | BSD-3-Clause | PyPI | Binary wheels bundle OpenBLAS and the GCC Fortran runtime (per upstream) |
 | trimesh | 4.12.2 | MIT | metadata | |
 | networkx | 3.4.2 | BSD-3-Clause | metadata | |
-| rhino3dm | 8.17.0 | MIT | repository | |
+| rhino3dm | 9.2.0 | MIT | repository | |
 | ezdxf | 1.4.4 | MIT | metadata | |
 | olefile | 0.47 | BSD-2-Clause | PyPI (BSD) | |
 | pywin32 (Windows only) | 312 | PSF-2.0 | PyPI | |
@@ -166,7 +169,7 @@ and install openEMS/CSXCAD into the user's environment.
 
 | Component | Version | License (SPDX) | How incorporated | Upstream |
 |---|---|---|---|---|
-| Nuitka | 4.1.3 | AGPL-3.0-or-later with the Nuitka Runtime Library Exception 1.0 | release-build tool (`packaging/requirements-release.txt`). The compiler is never shipped; its runtime library is linked into the compiled sidecars under the runtime exception | https://github.com/Nuitka/Nuitka |
+| Nuitka | 4.1.3 | AGPL-3.0-or-later with the Nuitka Runtime Library Exception 1.0 | macOS release-build tool (`packaging/requirements-release.txt`). The compiler is never shipped; its runtime library is linked into the compiled macOS sidecars under the runtime exception | https://github.com/Nuitka/Nuitka |
 | ordered-set | 4.1.0 | MIT | release-build tool | https://github.com/rspeer/ordered-set |
 | zstandard | 0.25.0 | BSD-3-Clause | release-build tool | https://github.com/indygreg/python-zstandard |
 | PyYAML, cryptography | 6.0.3, 50.0.0 | MIT; Apache-2.0 OR BSD-3-Clause | release-build tools | see section 3 |

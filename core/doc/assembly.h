@@ -203,11 +203,13 @@ bool asm_live_fingerprints_match(const nlohmann::json& doc, const std::string& b
 AssemblyResult compile_assembly(const nlohmann::json& doc,
                                 const std::string& base_dir = std::string(),
                                 const std::optional<chudware::mate::WarmMap>& warm = std::nullopt,
-                                const std::optional<chudware::mate::Drag>& drag = std::nullopt);
+                                const std::optional<chudware::mate::Drag>& drag = std::nullopt,
+                                double solve_tol = 1e-9);
 
 // Fingerprints of every non-suppressed component's resolved source file, followed by
-// nested descendants and legacy file-backed imports ([{path, size, mtime, doc_hash?}];
-// native .step+ rows carry their document's stepplus_doc_hash).
+// nested descendants and legacy file-backed imports ([{path, size, mtime, doc_hash?,
+// sha256?}]; native .step+ rows carry their document's stepplus_doc_hash, other files
+// the SHA-256 of their bytes, so a clone on another machine or OS still matches).
 // Written into persisted-geometry cache headers so doc_open detects child appearance
 // and geometry changes even when the containing assembly file has not changed.
 // Missing files fingerprint as size/mtime 0; components without a file source retain
@@ -216,8 +218,14 @@ AssemblyResult compile_assembly(const nlohmann::json& doc,
 nlohmann::json asm_component_fingerprints(const nlohmann::json& doc,
                                           const std::string& base_dir);
 
-// True iff disk fingerprints match fp row for row (order-sensitive): same path,
-// and matching document hashes when both rows carry one, else matching size+mtime.
+// One fingerprint row against its saved counterpart: same path, then matching document
+// hashes when both carry one, else matching content hashes (`sha256`, non-native files),
+// else matching size+mtime (rows saved before content hashes existed). mtime is a local
+// file-clock count that differs per OS and per checkout, so it is only the last resort.
+bool asm_fingerprint_rows_same(const nlohmann::json& now, const nlohmann::json& saved);
+
+// True iff disk fingerprints match fp row for row (order-sensitive), each by
+// asm_fingerprint_rows_same.
 // A build-state rewrite keeps the document hash. Parse mismatches are cache misses.
 bool asm_fingerprints_match(const nlohmann::json& doc, const std::string& base_dir,
                             const nlohmann::json& fp);
@@ -272,5 +280,11 @@ gp_Trsf placed_world_trsf(const AsmBodyOut& body,
 // face|edge, or no confident match exists.
 std::string component_pick_owner(const nlohmann::json& asm_doc, const std::string& base_dir,
                                  const AsmBodyOut& body, const std::string& kind, int topo_id);
+
+// Resolve a query's picks together, reusing local and compiled topology maps. Results
+// correspond to topo_ids in order, including missing owners and repeated selections.
+std::vector<std::string> component_pick_owners(const nlohmann::json& asm_doc,
+    const std::string& base_dir, const AsmBodyOut& body, const std::string& kind,
+    std::vector<int> topo_ids);
 
 }  // namespace chudware::doc

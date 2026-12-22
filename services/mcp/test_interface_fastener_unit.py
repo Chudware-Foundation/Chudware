@@ -1,7 +1,12 @@
-"""Deterministic fastener-stack checks; no live engine or daemon required."""
+"""Deterministic interface and fastener checks without a live engine or daemon."""
+import math
+
 import pytest
 
-from services.mcp.interface_check_tools import _check_fastener_passthrough
+from services.mcp.interface_check_tools import (
+    _check_coaxiality, _check_fastener_passthrough, _check_hole_pattern,
+    _cylinders_from_faces, _interface_cylinders,
+)
 
 
 def _bore(dia, x=0.0, axis=(0.0, 0.0, 1.0)):
@@ -70,3 +75,47 @@ def test_bounded_stack_output_never_claims_complete_pass():
     assert len(result["stacks"]) == 100
     assert result["truncated"] is True
     assert result["status"] == "skip"
+
+
+def test_auto_candidates_ignore_blends_but_reassemble_split_bores():
+    # A unit-radius, unit-height quarter cylinder has centroid coordinates 2/pi.
+    c = 2 / math.pi
+    blend = {"surf": "cylinder", "axis": [0, 0, 1], "axis_point": [0, 0, 0],
+             "radius": 1, "centroid": [c, c, 0], "area_or_len": math.pi / 2,
+             "concavity": "bore", "sid": "inside"}
+    boss = dict(blend, concavity="boss", sid="outside")
+    assert _interface_cylinders([blend, boss]) == ([], [])
+    # An explicit face reference still resolves the quarter-cylinder.
+    assert _cylinders_from_faces([blend])[0][0]["sid"] == "inside"
+    faces = [dict(blend, sid=f"q{i}", centroid=[x, y, 0]) for i, (x, y) in
+             enumerate(((c, c), (c, -c), (-c, c), (-c, -c)))]
+    bores, bosses = _interface_cylinders(faces)
+    assert len(bores) == 1 and not bosses
+    assert bores[0]["centroid"] == (0.0, 0.0, 0.0)
+
+
+def test_crossing_shaft_does_not_steal_bore_from_a_tilted_shaft():
+    bore = _bore(4)
+    cross = dict(_bore(4, axis=(1, 0, 0)), kind="boss")
+    angle = math.radians(2)
+    tilted = dict(cross, axis=(0, math.sin(angle), math.cos(angle)))
+    findings = []
+    result = _check_coaxiality([cross, tilted], [bore], [], [], 0.1, 0.5, findings,
+                               "a", "b", "shafts", "plate")
+    assert len(result["pairs"]) == len(findings) == 1
+    assert result["status"] == "fail"
+    assert result["pairs"][0]["axis_angle_deg"] == pytest.approx(2)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unmatched_inventory_includes_remote_bores_but_only_warns_about_nearby_ones(reverse):
+    plate = {"name": "plate", "id": "a", "bbox": None}
+    tab = {"name": "tab", "id": "b", "bbox": {"min": [-3, -3, 3], "max": [3, 3, 4]}}
+    holes = [_bore(2), _bore(2, x=20), _bore(2, axis=(1, 0, 0))]
+    args = ([], holes, tab, plate) if reverse else (holes, [], plate, tab)
+    findings = []
+    result = _check_hole_pattern(args[0], args[1], .2, .05, findings, args[2], args[3])
+    assert result["status"] == "skip"
+    assert len(result["unmatched_b" if reverse else "unmatched_a"]) == 3
+    assert len(findings) == 1 and findings[0]["severity"] == "warn"
+    assert findings[0]["feature"] == "hole Ø2 at (0.0, 0.0, 0.0)"

@@ -18,13 +18,8 @@ on one development laptop. No single multiplier describes the whole app.
   results with AddressSanitizer, leak detection and UBSan enabled.
   Rebuild the regular targets before the next integration run. Prioritize
   the `mesh_fea`, `sim` and `topopt` suites. Native GUI checks used CEF off.
-* For large load lists, profile `deposit_mechanical_load_list` in
-  `core/sim/fea_run.cpp` with many distinct single-node forces. Each
-  selection still scans mesh coordinates and checks exterior ownership.
-  Investigate sharing work within a single validated load list. Compare
-  individual node sets, resultant forces, moments and peak memory. Include
-  interior nodes, quadratic edge nodes, zero loads and repeated node IDs.
-  This is a profiling lead. No batch optimization has been applied.
+* See [Point-force lists](#point-force-lists) for the shared exterior-node
+  search and checks of nodal forces, resultants, moments and peak memory.
 * For cold jobs, repeat `heavy_mix` on an idle host. The caller's CPU
   timer excludes the isolated fillet worker. A Windows job accounting
   check showed one geometry worker and its console host per fillet, with
@@ -399,6 +394,40 @@ before the grid fix and zero afterwards. A valid planar pick can now
 include a node the old grid missed when the perpendicular tolerance
 exceeded the sample radius. Check selections at the exact tolerance,
 with a large coordinate offset and with the two tolerances set independently.
+
+### Point-force lists
+
+For at least 16 nonzero single-point forces in a load case,
+`deposit_mechanical_load_list` searches the exterior mesh once at the largest
+requested radius. Each point then selects from these candidates at its own
+Euclidean tolerance. The candidate list expires with the load case. Small
+lists and low-memory runs use individual searches. Pressure, normals, curved
+faces, trims and compound selectors keep their own facet tests.
+
+Run the release `test_fea_prepare` executable with
+`--test-case="loads: 1000 independent*" --duration=true`. The fixture applies
+1,000 forces to distinct nodes on a 40 × 24 × 20 mm block with 1 mm cells.
+It checks every nodal force, a resultant of (−5, −3, −5000) N and a moment
+about the origin of (−58440, 98900, −189) N·mm. Doctest includes fixture
+construction. The other `loads:*` cases cover repeated nodes, zero loads,
+interior nodes, quadratic edges, different tolerances and mixed pressure.
+
+These Windows MSVC Release medians cover five pairs of fresh processes with
+alternating build order. The timer surrounds `resolve_mechanical_load_case`
+on a prepared mesh and excludes meshing and solving. Peak working set
+includes the mesh, input loads and runtime. Other builds ran on the host.
+
+| Elements | Point forces | Elapsed before (ms) | Elapsed after (ms) | Peak before (MiB) | Peak after (MiB) |
+|---|---:|---:|---:|---:|---:|
+| 115,200 tet4 | 1,000 | 6,995 | 83 | 19.4 | 19.5 |
+| 11,520 tet10 | 825 | 2,600 | 55 | 17.5 | 17.6 |
+| 19,200 hex8 | 1,000 | 4,555 | 77 | 18.2 | 18.3 |
+
+The hex8 case uses the same block without splitting the cells. The tet10
+case uses all 825 top nodes of a 16 × 12 × 10 mm block, including edge
+midpoints. Both use the tet4 test's load sequence. The node lists, labels,
+force arrays, resultants, moments and deposition notes matched the original
+implementation in every run.
 
 ### Contact and topology optimization
 

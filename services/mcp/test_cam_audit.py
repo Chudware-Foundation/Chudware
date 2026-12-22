@@ -329,25 +329,14 @@ def test_cam_add_setup_machine_profile_haas(monkeypatch):
 
     def fake_call(method, params=None):
         params = dict(params or {})
-        if method == "cam_machines":
+        if method == "cam_library_get":
+            assert params == {"kind": "machine", "id": "haas_vf2", "head": ""}, params
             return {
-                "machines": [
-                    {
-                        "id": "haas_vf2",
-                        "label": "Haas VF-2",
-                        "kind": "mill3",
-                        "travel_mm": [762.0, 406.0, 508.0],
-                        "rapid_xy_mm_min": 12000.0,
-                        "rapid_z_mm_min": 12000.0,
-                        "max_rpm": 8100.0,
-                        "min_rpm": 100.0,
-                        "max_feed_mm_min": 8000.0,
-                        "tool_change_s": 3.5,
-                        "accel_mm_s2": 0.0,
-                        "post_dialect": "haas",
-                        "notes": "",
-                    }
-                ]
+                "id": "haas_vf2", "kind": "machine", "machine_kind": "mill3", "origin": "builtin",
+                "machine": {"kind": "mill3", "name": "Haas VF-2", "travel": [762.0, 406.0, 508.0],
+                            "rapid_xy": 12000.0, "rapid_z": 12000.0, "max_rpm": 8100.0,
+                            "min_rpm": 100.0, "max_feed": 8000.0, "tool_change_s": 3.5},
+                "post_dialect": "haas", "verified": False, "fit": [],
             }
         if method == "cam_apply_ops":
             captured["ops"] = params.get("ops")
@@ -382,6 +371,10 @@ def test_cam_add_setup_machine_profile_haas(monkeypatch):
     assert "post_dialect" not in mach
     assert "notes" not in mach
     assert "id" not in mach
+    # the job posts with the machine's controller
+    assert ops[1] == {"op": "set_post", "post": "haas", "post_options": {"overrides": {}}}, ops
+    assert out["machine_profile"]["post_dialect"] == "haas"
+    assert "machine_note" in out
 
 
 def test_cam_add_setup_machine_profile_bridge_error(monkeypatch):
@@ -390,8 +383,8 @@ def test_cam_add_setup_machine_profile_bridge_error(monkeypatch):
     import asyncio
 
     def fake_call(method, params=None):
-        if method == "cam_machines":
-            raise RuntimeError("engine missing cam_machines")
+        if method == "cam_library_get":
+            raise RuntimeError("unknown_entry: no machine 'haas_vf2'")
         if method == "material_cam_id":
             return {"result": "aluminum"}
         raise AssertionError(f"unexpected {method}")
@@ -412,7 +405,7 @@ def test_cam_add_setup_machine_profile_bridge_error(monkeypatch):
 
     out = asyncio.run(_run())
     assert out.get("ok") is False
-    assert "unavailable" in str(out.get("error", "")).lower() or "cam_machines" in str(out.get("error", ""))
+    assert "unavailable" in str(out.get("error", "")).lower()
 
 
 # --------------------------------------------------------------------------- MCP feeds_speeds wrapper

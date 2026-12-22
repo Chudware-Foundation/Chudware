@@ -27,7 +27,7 @@ from services.agent import request_context as tenancy
 from services.agent.tool_images import (
     ImageUnavailable,
     image_ref,
-    image_refs,
+    image_ref_groups,
     image_result,
     load_model_image,
 )
@@ -169,8 +169,15 @@ class HostToolBinding:
                     prefix_bytes = len((prefix + header).encode("utf-8"))
                 else:
                     prefix_bytes = 0
+                direct = not (_eval_bridged(tool_call_id) or _command_bridged(tool_call_id))
                 result = host_tool_result(
                     raw,
+                    # Command tools also display this result. Eval consumes its raw fields.
+                    compact_interface=self.name == "interface_check" and not _eval_bridged(tool_call_id),
+                    compact_measurement=self.name == "measure_between" and direct,
+                    geometry_page=self.name == "query_geometry" and direct,
+                    compact_render=self.name == "render_part" and direct,
+                    overlap_args=params if self.name == "check_interference" and direct else None,
                     max_bytes=max(_RESULT_MIN_BYTES, _RESULT_TEXT_BYTES - prefix_bytes),
                     spill=lambda value: _spill_full_result(self, value),
                 )
@@ -237,9 +244,83 @@ _TRAILING_NOTE_CHARS = 2000
 _SPILL_KEEP = 100
 
 
+def _render_for_model(value: dict[str, Any]) -> dict[str, Any]:
+    """Keep the single-colour legend in chat and the per-face table in details."""
+    caption = value.get("caption")
+    if not isinstance(caption, str) or value.get("ok") is False:
+        return value
+    before, marker, tail = caption.rpartition(" [palette_json=")
+    if not marker or "Emphasis uses " not in before:
+        return value
+    try:
+        palette, end = json.JSONDecoder().raw_decode(tail)
+    except (ValueError, RecursionError):
+        return value
+    if (not isinstance(palette, dict) or palette.get("mode") != "emphasis"
+            or tail[end:end + 1] != "]"):
+        return value
+    entries = palette.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return value
+    if not all(isinstance(row, dict) and row.get("role") == "emphasis"
+               and row.get("rgb") and row["rgb"] == entries[0]["rgb"] for row in entries):
+        return value
+    return dict(value, caption=before + tail[end + 1:])
+
+
+def _measurement_for_model(value: Any) -> Any:
+    """Keep numeric evidence and references, omit the viewer's sampled outlines."""
+    if not isinstance(value, dict) or value.get("ok") is not True:
+        return value
+    reduced = value
+    for side in ("a", "b"):
+        row = value.get(side)
+        if isinstance(row, dict) and isinstance(row.get("polyline"), list) and "anchor" in row:
+            if reduced is value:
+                reduced = value.copy()
+            reduced[side] = {k: v for k, v in row.items() if k != "polyline"}
+    return reduced
+
+
+def _overlap_for_model(value: Any, args: Mapping[str, Any] | None) -> Any:
+    """A default threshold sweep answers overlap, not every pair's exact distance."""
+    if (not args or args.get("clearance_mode") != "threshold"
+            or set(args) - {"doc_id", "clearance_mode", "include_coincident"}
+            or not isinstance(value, dict) or value.get("ok") is not True
+            or value.get("complete") is not True or value.get("clearance_mode") != "threshold"
+            or not isinstance(value.get("clearances_page"), dict)
+            or not isinstance(value.get("clearances"), list)
+            or not isinstance(value.get("contacts"), list)
+            or "parts_total" not in value or "clearances_total" not in value):
+        return value
+    # Keep every measured gap, clash, contact and tolerance finding. Only the
+    # unmeasured rows of this page and the repeated body inventory cost context.
+    rows = value["clearances"]
+    kept = [r for r in rows if not (
+        isinstance(r, dict) and r.get("distance_status") in ("lower_bound", "not_measured")
+        and "distance" not in r and "clearance_status" not in r)]
+    out = value.copy()
+    out.pop("parts", None)
+    out["clearances"] = kept
+    out["clearances_page"] = dict(value["clearances_page"], unmeasured_omitted=len(rows) - len(kept))
+    out["display_note"] = ("Set clearance_limit for the full page and include_parts=true "
+                           "for body bounds. Use exact mode for measured gaps.")
+    if args.get("include_coincident") or value["contacts"]:
+        out["contacts_total"] = len(value["contacts"])
+    else:
+        out.pop("contacts")
+        out["display_note"] += " Contact was not requested. Use include_coincident=true to check."
+    return out
+
+
 def host_tool_result(
     result: Any,
     *,
+    compact_measurement: bool = False,
+    compact_render: bool = False,
+    compact_interface: bool = False,
+    geometry_page: bool = False,
+    overlap_args: Mapping[str, Any] | None = None,
     max_bytes: int = _RESULT_TEXT_BYTES,
     spill: Callable[[Any], str | None] | None = None,
 ) -> dict[str, Any]:
@@ -272,6 +353,11 @@ def host_tool_result(
     ``render_part``'s list failed). Image notes go in its ``image_notes`` list, so
     the text stays one JSON value for ``json.loads``.
     """
+    def for_model(value: Any) -> Any:
+        if compact_measurement:
+            return _measurement_for_model(value)
+        return _overlap_for_model(value, overlap_args) if overlap_args else value
+
     if isinstance(result, str):
         parsed = _json_text_value(result)
         if parsed is None:
@@ -280,15 +366,23 @@ def host_tool_result(
             return _bounded_result(result, [], [], max_bytes, spill)
         value, trailing = parsed
         safe = _json_safe(value)
-        text = _compact_json_text(result)
+        if compact_interface and len(result) > max_bytes:
+            # Try compact JSON before a spill, without pretty-printing every nested hole.
+            text = json.dumps(safe, ensure_ascii=False, separators=(",", ":")) + trailing
+        else:
+            visible = for_model(safe)
+            text = model_json(visible) + trailing
+            if visible is safe and len(text) >= len(result):
+                text = result
         if _fits(text, max_bytes):
             return {"content": [{"type": "text", "text": text}], "details": safe}
-        return _bounded_result(safe, [trailing], [], max_bytes, spill)
+        return _bounded_result(safe, [trailing.strip()], [], max_bytes, spill,
+                               compact_interface=compact_interface, geometry_page=geometry_page)
     safe = _json_safe(result)
     shaped = image_result(safe)
     if shaped is not None:
         safe = shaped
-    images, notes = _model_image_blocks(safe)
+    images, notes = _model_image_blocks(safe, describe=shaped is not None)
     if (isinstance(safe, dict) and isinstance(safe.get("preview_sheet"), dict)
             and safe.get("images") and not images):
         indices = [row["index"] for row in safe.get("results", [])
@@ -299,13 +393,15 @@ def host_tool_result(
     if shaped is not None and notes:
         shaped["image_notes"] = notes
         notes = []
-    text = "\n".join((model_json(safe), *notes))
+    visible = _render_for_model(safe) if compact_render and shaped is not None else for_model(safe)
+    text = "\n".join((model_json(visible), *notes))
     if _fits(text, max_bytes):
         return {"content": [{"type": "text", "text": text}, *images], "details": safe}
     if (isinstance(safe, dict) and isinstance(safe.get("preview_sheet"), dict)
             and isinstance(safe.get("results"), list) and safe.get("images")):
         return _bounded_part_search(safe, max_bytes, spill)
-    return _bounded_result(safe, notes, images, max_bytes, spill)
+    return _bounded_result(safe, notes, images, max_bytes, spill,
+                           compact_interface=compact_interface, geometry_page=geometry_page)
 
 
 def _bounded_part_search(
@@ -383,11 +479,47 @@ def _json_text_value(text: str) -> tuple[Any, str] | None:
         value, end = json.JSONDecoder().raw_decode(stripped)
     except ValueError:
         return None
-    return value, stripped[end:].strip()
+    return value, stripped[end:]
 
 
 def _fits(text: str, max_bytes: int) -> bool:
     return len(text.encode("utf-8")) <= max_bytes
+
+
+def _interface_for_model(value: Any) -> dict[str, Any] | None:
+    """Count pair checks before sampling findings. Unmatched holes can bury every failure."""
+    if (not isinstance(value, dict) or value.get("ok") is not True
+            or value.get("tool") != "interface_check" or value.get("version") != 1
+            or not isinstance(value.get("pairs"), list) or not isinstance(value.get("findings"), list)):
+        return None
+    checks: dict[str, dict[str, int]] = {}
+    for pair in value["pairs"]:
+        for name, result in pair["checks"].items():
+            counts = checks.setdefault(name, {"pass": 0, "fail": 0, "skip": 0})
+            status = result["status"]
+            counts[status] = counts.get(status, 0) + 1
+
+    by_severity = {"fail": [], "warn": []}
+    for finding in value["findings"]:
+        by_severity[finding["severity"]].append(finding)
+    failures, warnings = by_severity["fail"], by_severity["warn"]
+    # Reserve one example per failing check, then fill by error magnitude. Keep
+    # each record intact, including component IDs, angular detail and fix direction.
+    failures.sort(key=lambda row: abs(row.get("error_mm") or 0), reverse=True)
+    first = {}
+    more = []
+    for row in failures:
+        if row["check"] in first:
+            more.append(row)
+        else:
+            first[row["check"]] = row
+    examples = [*first.values(), *more[:8]][:8] + warnings[:2]
+    return {
+        **{k: v for k, v in value.items() if k not in ("components", "pairs", "findings")},
+        "pair_count": len(value["pairs"]), "check_counts": checks,
+        "finding_counts": {"fail": len(failures), "warn": len(warnings)},
+        "finding_examples": examples,
+    }
 
 
 def _bounded_result(
@@ -396,6 +528,9 @@ def _bounded_result(
     images: list[dict[str, str]],
     max_bytes: int,
     spill: Callable[[Any], str | None] | None,
+    *,
+    compact_interface: bool = False,
+    geometry_page: bool = False,
 ) -> dict[str, Any]:
     """Shorten an over-budget result, preserving plain text as text.
 
@@ -410,6 +545,15 @@ def _bounded_result(
     command and Eval's ``tool.<name>()`` forward ``details`` as the result value, not
     arbitrary envelope metadata.
     """
+    geometry_page = (geometry_page and isinstance(value, dict) and value.get("ok") is True
+                     and isinstance(value.get("matches"), list)
+                     and isinstance(value.get("offset"), int) and "next_offset" in value)
+    if geometry_page:
+        # Nested face descriptors often fit as a whole page without indentation.
+        compact = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        text = "\n".join([compact, *(note for note in notes if note)])
+        if _fits(text, max_bytes):
+            return {"content": [{"type": "text", "text": text}, *images], "details": value}
     full_bytes = len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"))
     path: str | None = None
     if spill is not None:
@@ -436,7 +580,15 @@ def _bounded_result(
         for note in notes
         if note
     ]
-    holder = [json.loads(json.dumps(value, ensure_ascii=False, default=str))]
+    summary = None
+    if compact_interface:
+        try:
+            summary = _interface_for_model(value)
+        except (AttributeError, KeyError, TypeError) as exc:
+            # An unexpected check schema still gets the normal bounded result.
+            _debug_fallback("interface summary", exc)
+    visible = summary if summary is not None else value
+    holder = [json.loads(json.dumps(visible, ensure_ascii=False, default=str))]
     shortened: dict[str, int] = {}
     kept: dict[str, str] = {}
     original_type = (
@@ -446,6 +598,28 @@ def _bounded_result(
     )
     for _round in range(_SHORTEN_ROUNDS):
         body = _with_truncation_marker(holder[0], shortened, full_bytes, max_bytes, path, original_type)
+        if geometry_page and "$.matches" in shortened:
+            # The original cursor would jump over the hidden suffix, even on the last page.
+            shown = len(body["matches"])
+            body["next_offset"] = body["offset"] + shown
+            if "of_face" in (body.get("query") or {}):  # boundary queries count page rows
+                body["count"] = shown
+            if isinstance(body.get("ambiguous_sids"), dict):
+                visible_sids = {m.get("sid") for m in body["matches"] if isinstance(m, dict)}
+                body["ambiguous_sids"] = {sid: n for sid, n in body["ambiguous_sids"].items()
+                                          if sid in visible_sids}
+            body[_TRUNCATED_KEY]["note"] += (
+                " next_offset continues after visible matches. A saved page has its own next_offset."
+            )
+        if summary is not None:
+            marker = body[_TRUNCATED_KEY]
+            marker["omitted"] = {key: len(value[key]) for key in ("components", "pairs", "findings")
+                                 if isinstance(value.get(key), list)}
+            marker["note"] = (
+                "Interface summary with selected examples. Skipped checks remain unverified. "
+                + ("Load all pairs and findings with json.load(open(path)) in eval using full_result."
+                   if path else "Full result unavailable. Narrow the check with components=[id_a, id_b].")
+            )
         text = "\n".join((model_json(body), *tail))
         if _fits(text, max_bytes):
             return {"content": [{"type": "text", "text": text}, *images], "details": body}
@@ -614,7 +788,9 @@ def _command_bridged(tool_call_id: Any) -> bool:
     return isinstance(tool_call_id, str) and ":cmd:" in tool_call_id
 
 
-def _model_image_blocks(safe: Any) -> tuple[list[dict[str, str]], list[str]]:
+def _model_image_blocks(
+    safe: Any, *, describe: bool = False
+) -> tuple[list[dict[str, str]], list[str]]:
     """Image content blocks for every image reference in *safe*, plus model notes.
 
     An image that cannot be loaded is named in a note rather than silently missing,
@@ -623,13 +799,21 @@ def _model_image_blocks(safe: Any) -> tuple[list[dict[str, str]], list[str]]:
     """
     blocks: list[dict[str, str]] = []
     notes: list[str] = []
-    for ref in image_refs(safe):
-        path = ref["path"]
+    for path, refs in image_ref_groups(safe).items():
+        # The JSON-safe result is a private copy. Record the attachment decision
+        # here so the feed need not guess from files that may have changed.
+        for ref in refs:
+            ref.pop("delivered", None)
         try:
             image = load_model_image(path)
         except ImageUnavailable as exc:
+            for ref in refs:
+                ref["delivered"] = False
             notes.append(f"[image not attached: {exc}]")
             continue
+        if describe:
+            for ref in refs:
+                ref["width"], ref["height"] = image.original_size
         blocks.append(image.block())
         if image.reencoded:
             notes.append(image.note(path))
@@ -727,23 +911,6 @@ def _model_json_node(value: Any, depth: int) -> tuple[str, str]:
         return inline, "[\n" + body + "\n" + " " * depth + "]"
     scalar = json.dumps(value, ensure_ascii=False, default=str)
     return scalar, scalar
-
-
-def _compact_json_text(text: str) -> str:
-    """Re-render a tool's JSON text (plus any trailing prose notes) in model form.
-
-    Text that is not a JSON object/array, or that would not get shorter, is returned
-    unchanged — this is a size optimisation, never a content change.
-    """
-    stripped = text.lstrip()
-    if not stripped.startswith(("{", "[")):
-        return text
-    try:
-        value, end = json.JSONDecoder().raw_decode(stripped)
-    except ValueError:
-        return text
-    rendered = model_json(value) + stripped[end:]
-    return rendered if len(rendered) < len(text) else text
 
 
 def _skill_prefix(
@@ -1010,8 +1177,8 @@ def _effective_names(context: Any, available: Sequence[str], *, discover_all: bo
 
         expanded, _unknown = resolve_tool_requests(categories)
         if names is None:
-            from services.agent.tool_categories import MAIN_CHAT_CORE_TOOLS
-            names = list(MAIN_CHAT_CORE_TOOLS)
+            # Loading a category must not drop the unrestricted modeling tools.
+            names = list(available)
             restricted = True
         names = _ordered_unique([*names, *sorted(META_TOOLS), *sorted(expanded)])
     if discover_all:
@@ -1436,10 +1603,25 @@ def _meta_handler(name: str) -> Callable[..., Any] | None:
 
 # --------------------------------------------------------------------------- public API
 
-#: Chudware tools an OMP built-in replaces in this lane, never advertised to it. OMP's
-#: ``todo`` is the task list: its frames feed the Tasks panel, and Settings → "Task
-#: list preference" drives it through the session overlay (``todo.eager``).
-OMP_SUPERSEDED_TOOLS: frozenset[str] = frozenset({"task_list"})
+# OMP owns todo. The app owns the workspace and daemon, and has no MCP supervisor.
+# External clients still have their own lifecycle controls.
+_OMP_EXCLUDED = frozenset({"task_list", "set_project", "restart_engine", "reload_server"})
+
+# Keep the canonical spelling for aliases. Never offer a no-op or a repair flag
+# the diagnostic refuses. Existing MCP callers retain the full signatures.
+_OMP_OMIT_PARAMS = {
+    "import_part": ("resume",),
+    "check_geometry_health": ("body_id", "repair", "fill_holes", "fix_normals", "fix_winding"),
+    "render_part": ("emphasize",),
+}
+
+# For these long references the opening paragraph and curated tool note carry
+# the call contract. Keep examples and recovery in add_features as well.
+_OMP_BRIEF = frozenset({
+    "cad_guide", "new_part", "import_part", "save_part", "check_geometry_health",
+    "sketch_health", "check_sketch", "measure_between", "query_geometry", "add_features",
+    "render_part", "measure_part", "list_world_bodies", "check_interference",
+})
 
 
 def build_host_tools(context: Any) -> list[HostToolBinding]:
@@ -1486,9 +1668,10 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
     if call_records is None:
         call_records = []
     out: list[HostToolBinding] = []
+    summaries: dict[str, str] = {}
     for name in names:
         entry = entries.get(name)
-        if name in AGENT_DENIED_TOOLS or name in OMP_SUPERSEDED_TOOLS:
+        if name in AGENT_DENIED_TOOLS or name in _OMP_EXCLUDED:
             continue
         if not _collision_allowed(name, entry, context):
             continue
@@ -1527,6 +1710,15 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
             if not callable(fn) or inspect.iscoroutinefunction(fn):
                 continue
         description = _entry_description(entry, fn)
+        schema = _entry_schema(entry, fn)
+        if injected is _MISSING:
+            for key in _OMP_OMIT_PARAMS.get(name, ()):
+                if key not in schema.get("required", ()):
+                    schema.get("properties", {}).pop(key, None)
+            if name in _OMP_BRIEF:
+                body, marker, contract = description.partition("\n\nResult: ")
+                paragraphs = 2 if name == "add_features" else 1
+                description = "\n\n".join(body.split("\n\n", paragraphs)[:paragraphs]) + marker + contract
         load_mode = _entry_load_mode(name, entry) if name in selected else "discoverable"
         description = render_tool_description(
             name, description,
@@ -1536,11 +1728,12 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
             from services.agent.role_catalog import format_delegate_specialists
 
             description += "\n\n" + format_delegate_specialists()
+        summaries[name] = description.split("\n", 1)[0].strip()
         out.append(
             HostToolBinding(
                 name=name,
                 description=description,
-                input_schema=_entry_schema(entry, fn),
+                input_schema=schema,
                 load_mode=load_mode,
                 active=name in selected,
                 handler=fn,
@@ -1549,6 +1742,9 @@ def build_host_tools(context: Any) -> list[HostToolBinding]:
                 save_root=save_root,
                 metadata={
                     "registry_entry": entry,
+                    # Reference the same table as it fills with active and inactive
+                    # bindings. Never serialize it into a provider definition.
+                    **({"catalog": summaries} if name in {"list_tool_categories", "enable_tools"} else {}),
                     "tool_call_counts": call_counts,
                     "tool_call_recovery": recovery,
                     "tool_calls": call_records,
@@ -1691,7 +1887,7 @@ def _dispatch_meta(binding: HostToolBinding, args: dict[str, Any]) -> Any:
     if binding.name == "list_tool_categories":
         from services.agent.agent_turn import _tool_category_catalog_result
 
-        return _tool_category_catalog_result(**args)
+        return _tool_category_catalog_result(**args, available=binding.metadata.get("catalog"))
     if binding.name != "enable_tools":
         return _MISSING
     tokens = _enable_tokens(args)
@@ -1713,9 +1909,13 @@ def _dispatch_meta(binding: HostToolBinding, args: dict[str, Any]) -> Any:
     from services.agent.tool_categories import resolve_tool_requests
 
     added, unknown = resolve_tool_requests(tokens)
+    available = binding.metadata.get("catalog")
+    if available is not None:
+        unknown.extend(token for token in tokens if token in added and token not in available)
+        added.intersection_update(available)
     return {
         "ok": True,
-        "enabled": tokens,
+        "enabled": [token for token in tokens if token not in unknown],
         "added": sorted(added),
         "unknown": unknown,
     }
