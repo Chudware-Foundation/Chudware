@@ -297,6 +297,7 @@
       "test_external_open",
       "test_file_portal",
       "test_mcp_clients",
+      "test_runtime_data",
       "test_security",
       "test_updater",
       "test_updater_https",
