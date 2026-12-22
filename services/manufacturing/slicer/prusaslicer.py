@@ -101,8 +101,7 @@ def install_hint() -> str:
     if platform.system() == 'Linux':
         return ('Install stock PrusaSlicer: flatpak remote-add --user --if-not-exists flathub '
                 'https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install --user '
-                '--noninteractive -y flathub com.prusa3d.PrusaSlicer; or run python3 '
-                'scripts/provision_slicer.py --install.')
+                '--noninteractive -y flathub com.prusa3d.PrusaSlicer')
     expected = ('/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer' if platform.system() == 'Darwin' else
                 r'%ProgramFiles%\Prusa3D\PrusaSlicer\prusa-slicer-console.exe')
     return not_ready('PrusaSlicer', f'Install PrusaSlicer 2.9.6 from {_DOWNLOAD} at {expected}.')

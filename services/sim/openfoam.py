@@ -38,8 +38,8 @@ def _require_runner():
         from services.installer.tool_setup import not_ready
 
         raise RuntimeError(
-            not_ready("OpenFOAM", "OpenFOAM is not available. Provision it with "
-                                  "`python -m tools.provision_openfoam --install`.")
+            not_ready("OpenFOAM", "OpenFOAM is not available. Install the conda-forge "
+                                  "`openfoam` package.")
         )
     return runner
 
