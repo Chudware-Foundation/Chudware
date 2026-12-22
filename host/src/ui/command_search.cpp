@@ -50,13 +50,7 @@ bool canCreateDrawing(const AppState& st) {
 bool sketching(const AppState& st) {
     return (st.sketchMode && st.sketchMode->active()) || (st.sketch3dMode && st.sketch3dMode->active());
 }
-bool modelView(const AppState& st) {
-    using WS = AppState::Workspace;
-    return st.showViewport && !st.showWeb && canExportModel(st) &&
-           (st.activeWorkspace == WS::Model || st.activeWorkspace == WS::Simulate ||
-            st.activeWorkspace == WS::Manufacture);
-}
-bool presetView(const AppState& st) { return modelView(st) && !sketching(st); }
+bool presetView(const AppState& st) { return modelViewShown(st) && !sketching(st); }
 bool hasModel(const AppState& st) { return canExportModel(st) && st.docMirror.hasDoc(); }
 bool canStepHistory(const AppState& st) {
     return st.workerStarted && hasModel(st) && !sketching(st) &&
@@ -108,23 +102,23 @@ const Action kActions[] = {
      [](AppState& st) { st.docUndoAsync(); }},
     {"redo", "Redo", "redo", "Feature Manager", "Ctrl+Y", "", canStepHistory, kNoHistory,
      [](AppState& st) { st.docRedoAsync(); }},
-    {"view_fit", "Zoom to Fit", "zoom_fit", "View", "F", "Fit View", modelView, kNeedModel,
+    {"view_fit", "Zoom to Fit", "zoom_fit", "View", "F", "Fit View", modelViewShown, kNeedModel,
      [](AppState& st) { applyViewPreset(st, ViewPreset::ZoomFit); }},
-    {"view_normal", "Normal To", "normal_to", "View Orientation", "", "Look At|Face View",
-     modelView, kNeedModel, normalToView},
-    {"view_iso", "Isometric", "view_cube", "View Orientation", "", "Isometric View|3D View",
+    {"view_normal", "Normal To", "normal_to", "View Orientation", "Ctrl+8", "Look At|Face View",
+     modelViewShown, kNeedModel, normalToView},
+    {"view_iso", "Isometric", "view_cube", "View Orientation", "Ctrl+7", "Isometric View|3D View",
      presetView, kNeedView, [](AppState& st) { applyViewPreset(st, ViewPreset::Isometric); }},
-    {"view_front", "Front View", "orientation", "View Orientation", "", "", presetView, kNeedView,
+    {"view_front", "Front View", "orientation", "View Orientation", "Ctrl+1", "", presetView, kNeedView,
      [](AppState& st) { applyViewPreset(st, ViewPreset::Front); }},
-    {"view_back", "Back View", "orientation", "View Orientation", "", "", presetView, kNeedView,
+    {"view_back", "Back View", "orientation", "View Orientation", "Ctrl+2", "", presetView, kNeedView,
      [](AppState& st) { applyViewPreset(st, ViewPreset::Back); }},
-    {"view_left", "Left View", "orientation", "View Orientation", "", "", presetView, kNeedView,
+    {"view_left", "Left View", "orientation", "View Orientation", "Ctrl+3", "", presetView, kNeedView,
      [](AppState& st) { applyViewPreset(st, ViewPreset::Left); }},
-    {"view_right", "Right View", "orientation", "View Orientation", "", "", presetView, kNeedView,
+    {"view_right", "Right View", "orientation", "View Orientation", "Ctrl+4", "", presetView, kNeedView,
      [](AppState& st) { applyViewPreset(st, ViewPreset::Right); }},
-    {"view_top", "Top View", "orientation", "View Orientation", "", "Plan View", presetView,
+    {"view_top", "Top View", "orientation", "View Orientation", "Ctrl+5", "Plan View", presetView,
      kNeedView, [](AppState& st) { applyViewPreset(st, ViewPreset::Top); }},
-    {"view_bottom", "Bottom View", "orientation", "View Orientation", "", "", presetView, kNeedView,
+    {"view_bottom", "Bottom View", "orientation", "View Orientation", "Ctrl+6", "", presetView, kNeedView,
      [](AppState& st) { applyViewPreset(st, ViewPreset::Bottom); }},
     {"section", "Section View", "section_view", "View", "", "Cutaway", presetView, kNeedView,
      toggleSectionView},

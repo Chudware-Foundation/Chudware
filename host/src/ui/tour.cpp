@@ -56,7 +56,8 @@ const Step kSteps[] = {
     {"Workspaces",
      "Each tab is a workspace for one kind of work on the same document. Switching never closes "
      "anything; the ribbon below changes to that workspace's tools. Let's visit each one.",
-     "title.workspaces", -1, -1, {}},
+     "title.workspaces", -1, -1,
+     {"Alt+1 to Alt+9 switch workspace, in the order of the tabs."}},
 
     {"Model: features",
      "Model is where parts and assemblies are built. The Features tab turns sketches into "
@@ -92,12 +93,14 @@ const Step kSteps[] = {
       "Drag the column's right edge to resize it; the chevron collapses it."}},
 
     {"The 3D viewport",
-     "Your model is drawn here. Click a face, edge or vertex to select it; most commands use "
-     "the current selection.",
+     "Your model is drawn here. Click a face, edge or vertex to select it, or right-click it for "
+     "the commands that use it, such as Sketch, Fillet, Mate and Measure.",
      "viewport", ws(WS::Model), -1,
      {"Middle mouse drag: orbit. Right drag or Ctrl+middle drag: pan.",
       "Scroll wheel: zoom toward the cursor. Shift+middle drag also zooms.",
-      "Double-click the middle button to zoom to fit."}},
+      "Double-click the middle button to zoom to fit.",
+      "Ctrl+1 to Ctrl+7 turn to a standard view; Ctrl+8 faces the selection.",
+      "S opens a small toolbar of common commands at the pointer."}},
 
     {"Drawing",
      "Make 2D engineering drawings from your parts and assemblies.",

@@ -110,7 +110,10 @@ presented and user-opened live documents; use an isolated daemon instance and pr
 paths. `settings_routes` uses private HOME/XDG paths and `CHUDWARE_ENGINE_DAEMON=0`;
 it exercises Quick Settings → Prompts and keyboard/click search navigation across the
 AI tabs and sections, then command search itself (one row per command, arrow keys, refused
-commands), reporting to `scratch/settings_routes_shots/report.json`.
+commands), reporting to `scratch/settings_routes_shots/report.json`. `selection_actions` uses the
+same private paths; it right-clicks a flat face, a curved face, an edge and an assembly component,
+runs the first command of each menu, and presses the Ctrl and Alt number keys, reporting to
+`scratch/selection_actions_shots/report.json`.
 
 `asm_refresh` exercises unsaved component edits through the actual active/background
 assembly meshes, selection preservation and editor deferral. Run both

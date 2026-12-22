@@ -3274,6 +3274,30 @@ void AppState::setComponentHidden(const std::string& id, bool hidden) {
     }
 }
 
+static std::vector<std::pair<std::string, bool>> assemblyComponents(const nlohmann::json& tree) {
+    std::vector<std::pair<std::string, bool>> out;  // id, hidden in the document
+    if (!tree.is_object() || !tree.contains("components") || !tree["components"].is_array()) return out;
+    for (const auto& c : tree["components"])
+        if (c.is_object() && !c.value("suppressed", false))
+            out.emplace_back(c.value("id", std::string()), c.value("hidden", false));
+    return out;
+}
+
+bool AppState::componentIsolated(const std::string& id) const {
+    const auto components = assemblyComponents(docMirror.tree());
+    return components.size() > 1 &&
+           std::all_of(components.begin(), components.end(), [&](const auto& c) {
+               return componentHidden(c.first, c.second) == (c.first != id);
+           });
+}
+
+void AppState::toggleComponentIsolated(const std::string& id) {
+    const bool showAll = componentIsolated(id);
+    for (const auto& c : assemblyComponents(docMirror.tree()))
+        componentHiddenOverrides[c.first] = !showAll && c.first != id;
+    applyDocDrivenVisibility(docMirror.tree());
+}
+
 // Solid Bodies hide/show: push the host-side visibility mask to the renderer (per-slot draw
 // skip) and to the id pass (hidden-body pick skip), keeping both perfectly in sync. Safe to call
 // with no doc loaded (both sinks tolerate empty state).
