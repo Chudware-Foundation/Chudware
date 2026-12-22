@@ -202,6 +202,11 @@ const nlohmann::json* shotItem(const char* label, bool visibleOnly,
             const auto& r = item["rect"];
             if (r[2].get<float>() - r[0].get<float>() < 6.0f ||
                 r[3].get<float>() - r[1].get<float>() < 6.0f) continue;
+            // A tall field showing only a strip at the pane's edge sits under the scroll hint and
+            // never gets the pointer: scroll on until a usable part of it is in view.
+            const auto& full = item["full_rect"];
+            if (full[3].get<float>() - full[1].get<float>() > 60.0f &&
+                r[3].get<float>() - r[1].get<float>() < 24.0f) continue;
         }
         return &item;
     }

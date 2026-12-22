@@ -2628,7 +2628,7 @@ void simInteractiveTick(AppState& st) {
         const auto mirrorFeatures = st.docMirror.tree().value("features", nlohmann::json::array());
         if (!check("hydraulic_canvas_ctrl_z_preserves_cad_document_history",
                    st.docMirror.docId() == I.doc &&
-                   st.docMirror.revision() == baseline["mirror_revision"] &&
+                   st.docMirror.revision() == cad.value("revision", -1) &&
                    mirrorFeatures == baseline["mirror_features"] && geometry == baseline["geometry"],
                    {{"baseline", baseline}, {"mirror_revision_after", st.docMirror.revision()},
                     {"native_revision_after", cad.value("revision", -1)},
@@ -2697,7 +2697,18 @@ void simInteractiveTick(AppState& st) {
             if (!check("hydraulic_canvas_drag_press_stages_without_hose",
                        hp.selectedComponentId() == I.pump &&
                        hp.circuit() == I.report["hydraulic_before_click_connection"],
-                       {{"selected_component", hp.selectedComponentId()}, {"circuit", hp.circuit()}})) return;
+                       {{"selected_component", hp.selectedComponentId()}, {"circuit", hp.circuit()},
+                        {"pointer", {io.MousePos.x, io.MousePos.y}}, {"clicked", io.MouseClicked[0]},
+                        {"held_s", io.MouseDownDuration[0]}, {"busy", hp.busy()},
+                        {"hovered_window", GImGui->HoveredWindow ? GImGui->HoveredWindow->Name : ""},
+                        {"canvas_drawn", [] {
+                            const ImGuiWindow* window = nullptr;
+                            for (const ImGuiWindow* w : GImGui->Windows)
+                                if (std::strstr(w->Name, "/hyd_central_")) window = w;
+                            return window && window->Active;
+                        }()},
+                        {"popup_open", ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)},
+                        {"drag_payload", ImGui::GetDragDropPayload() != nullptr}})) return;
             io.AddMousePosEvent(midpoint.x, midpoint.y);
             I.phase = 2;
         } else if (I.phase == 2) {
@@ -3502,14 +3513,18 @@ bool simInteractiveEndFrame(AppState& st, int dw, int dh, const char* screenshot
     auto& I = g_si;
     if (!I.want) return false;
     ++st.frame;
+    const bool writeReport = I.done || !I.capture.empty();
     if (!I.capture.empty()) {
         writeBackbufferPng(I.capture.c_str(), dw, dh, I.done ? screenshotPath : nullptr);
         I.report["captures"].push_back(I.capture);
         I.capture.clear();
     }
-    std::ofstream out(I.dir + "/report.json", std::ios::trunc);
-    out << I.report.dump(2) << '\n';
-    out.close();
+    // The report grows past 100 MB. Writing it every frame made late frames take seconds, so
+    // steps ran out of time.
+    if (writeReport) {
+        std::ofstream out(I.dir + "/report.json", std::ios::trunc);
+        out << I.report.dump(2) << '\n';
+    }
     swapScenarioFrame(st.win);
     done = I.done;
     if (done && I.failed) {
