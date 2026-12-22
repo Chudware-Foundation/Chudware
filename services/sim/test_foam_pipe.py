@@ -195,8 +195,8 @@ def test_meshed_bend_keeps_every_boundary_and_its_wall_layers(tmp_path):
     assert float(rows[-1].group(2)) > 0.95 * info.layers
 
 
-@pytest.mark.parametrize("bent", [True, False])
-def test_a_fitting_loss_says_it_reads_low_and_by_how_much(tmp_path, monkeypatch, bent):
+@pytest.mark.parametrize("kind", ["bend", "expansion", "straight"])
+def test_a_fitting_loss_says_which_way_it_is_off_and_by_how_much(tmp_path, monkeypatch, kind):
     class Runner:
         def require_sound(self):
             pass
@@ -209,14 +209,16 @@ def test_a_fitting_loss_says_it_reads_low_and_by_how_much(tmp_path, monkeypatch,
         "dp": 0.1, "cells": 1, "iterations": 1, "drift": 0.0, "developed_friction_ratio": 1.0,
         "outlet_recovery_left": 0.0, "y_plus": 40.0, "layer_pct": 99.0,
         "info": fp.PipeCase(1e5, 10.0, 14, True, 43.0, 5, (6.0, 15.0), 1.0, 1.0)})
-    path = _bend(tmp_path / "b.stl") if bent else _straight(tmp_path / "s.stl")
-    out = fp.run_openfoam_pipe(path, IN, BEND_OUT if bent else {"point": [20, 0, 0],
+    path = (_bend(tmp_path / "b.stl") if kind == "bend" else
+            _straight(tmp_path / "s.stl", r2=10.0 if kind == "expansion" else 5.0))
+    out = fp.run_openfoam_pipe(path, IN, BEND_OUT if kind == "bend" else {"point": [20, 0, 0],
                                "normal": [1, 0, 0]}, 1000.0, 1e-3, mean_velocity_ms=10.0)
-    assert ("fitting_loss_reads_low" in out["warnings"]) == bent
-    assert ("fitting_loss_error_pct" in out["accuracy"]) == bent
-    if bent:
-        low, high = out["accuracy"]["fitting_loss_error_pct"]
-        assert low < 0.0 and high <= 0.0 and "LOW" in out["caveats"][0]
-        assert out["accuracy"]["rating"] == "approximate"
-    else:
+    assert ("fitting_loss_reads_low" in out["warnings"]) == (kind == "bend")
+    if kind == "straight":
+        assert "fitting_loss_error_pct" not in out["accuracy"]
         assert out["accuracy"]["rating"] == "verified"
+        return
+    low, high = out["accuracy"]["fitting_loss_error_pct"]
+    assert out["accuracy"]["rating"] == "approximate" and low < 0.0
+    assert (high == 0.0 and "LOW" in out["caveats"][0]) if kind == "bend" else (
+        high > 0.0 and "HIGH" in out["caveats"][0])
