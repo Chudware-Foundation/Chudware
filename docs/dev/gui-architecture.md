@@ -113,7 +113,9 @@ AI tabs and sections, then command search itself (one row per command, arrow key
 commands), reporting to `scratch/settings_routes_shots/report.json`. `selection_actions` uses the
 same private paths; it right-clicks a flat face, a curved face, an edge and an assembly component,
 runs the first command of each menu, and presses the Ctrl and Alt number keys, reporting to
-`scratch/selection_actions_shots/report.json`.
+`scratch/selection_actions_shots/report.json`. `ribbon_choices` does the same for the ribbon's own
+buttons, remembered split buttons and optional tabs, reporting to
+`scratch/ribbon_choices_shots/report.json`.
 
 `asm_refresh` exercises unsaved component edits through the actual active/background
 assembly meshes, selection preservation and editor deferral. Run both

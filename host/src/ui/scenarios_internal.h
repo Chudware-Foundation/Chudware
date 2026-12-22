@@ -150,6 +150,8 @@ void textContrastTick(AppState& st);
 bool textContrastEndFrame(AppState& st, int w, int h, const char* screenshotPath, bool& done);
 void selectionActionsTick(AppState& st);
 bool selectionActionsEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
+void ribbonChoicesTick(AppState& st);
+bool ribbonChoicesEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void settingsRouteTick(AppState& st);
 bool settingsRouteEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 void modelSettingsTick(AppState& st);

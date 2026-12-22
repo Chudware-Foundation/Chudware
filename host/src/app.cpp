@@ -2178,11 +2178,8 @@ static bool cmdMakeDrawing(AppState &st, const std::string &cmd) {
   return false;
 }
 
-// Appearance tab: Display group (cheap — the viewport applies st.displayStyle
-// each frame).
-static constexpr const char *kDisplayCommands[] = {
-    "display_shaded", "display_shaded_edges", "display_hlr", "display_hlv", "display_wireframe"};
-
+// Display styles, from command search (cheap — the viewport applies
+// st.displayStyle each frame).
 static bool cmdDisplayStyle(AppState &st, const std::string &cmd) {
   int ds = -1;
   if (cmd == "display_shaded")
@@ -3962,7 +3959,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // Multi-document: handlers resolve the PropertyManager / SketchMode /
     // EvaluateDialogs of the ACTIVE document through the AppState& they are
     // handed (st.* are re-seated on every tab switch), so no per-call shadowing
-    // locals are needed here anymore. Evaluate > Profiler is global and
+    // locals are needed here anymore. The profiler is global and
     // document-independent.
     if (std::strcmp(cmd_id, "prof_toggle") == 0) {
       st.showProfilerWindow = true;
@@ -3983,6 +3980,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     st.addLog(std::string("[ribbon] ") + cmd_id + " (no PM form yet)");
   };
   ui::setRibbonCallback(dispatchCmd);
+  ui::setRibbonPrefs({&st.settings.ribbonVariants, &st.settings.ribbonHiddenTabs,
+                      [&st] {
+                        // As with view preferences, captures never save.
+                        if (!st.shot) saveSettings(st.settings);
+                      }});
   // C25: expose the same dispatcher to UI widgets (shortcut bar, gesture
   // wheel).
   st.ribbonDispatch = dispatchCmd;
@@ -7850,6 +7852,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "copilot_showcase") == 0 ||
          std::strcmp(shotMode, "settings_routes") == 0 ||
          std::strcmp(shotMode, "selection_actions") == 0 ||
+         std::strcmp(shotMode, "ribbon_choices") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
          std::strcmp(shotMode, "sketchstall") == 0 ||
@@ -8509,9 +8512,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       s_wasInSketch = nowInSketch;
       s_wasInSketch3d = nowInSketch3d;
     }
-    // C40: accent-highlight the armed sketch tool's ribbon button. When the
-    // profiler is running (and no sketch tool is armed) highlight the Profiler
-    // button instead, so its ON state is visible at a glance.
+    // C40: accent-highlight the armed sketch tool's ribbon button.
     const char *activeCmd = st.sketchMode->activeToolCmd();
     // Armed-but-awaiting-pick: "New Sketch" was clicked and we're waiting on a
     // plane/face pick (no sketch tool active yet, so activeToolCmd() above
@@ -8519,11 +8520,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // visible, matching every other armed-tool convention.
     if ((!activeCmd || !*activeCmd) && st.sketchPlanePickActive)
       activeCmd = "sketch_new";
-    if (st.profilerRunning && (!activeCmd || !*activeCmd))
-      activeCmd = "prof_toggle";
-    if (st.ribbonTab == AppState::RT_Appearance && st.displayStyle >= 0 &&
-        st.displayStyle < static_cast<int>(std::size(kDisplayCommands)))
-      activeCmd = kDisplayCommands[st.displayStyle];
     ui::setRibbonActiveCmd(activeCmd);
     // Sketch tab swaps Exit Sketch <-> New Sketch depending on whether a sketch
     // is being edited.

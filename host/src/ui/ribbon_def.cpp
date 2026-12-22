@@ -950,6 +950,34 @@ static const RibbonCmd kCmds[] = {
     { "sk_fully_define",     "Fully Define",      "fully_define",      "Sketch",     "Relations",   false, nullptr, false },
     { "appr_color",          "Edit Color",        "color_picker",      "Appearance", "Appearance",  true,  nullptr, false },
     { "appr_clear",          "Clear",             "refresh",           "Appearance", "Appearance",  true,  nullptr, false },
+
+    // Extrude Cut, Revolve Cut and Chamfer have their own buttons. Both groups are listed whole,
+    // because a replacement row takes its place in the group from its position here.
+    { "extrude_boss",        "Extrude",           "extrude_boss",      "Features",   "3D Body",     true,  nullptr, false },
+    { "extrude_cut",         "Extrude Cut",       "extrude_cut",       "Features",   "3D Body",     true,  nullptr, false },
+    { "revolve_boss",        "Revolve",           "revolve_boss",      "Features",   "3D Body",     true,  nullptr, false },
+    { "revolve_cut",         "Revolve Cut",       "revolve_cut",       "Features",   "3D Body",     true,  nullptr, false },
+    { "sweep_boss",          "Sweep",             "sweep",             "Features",   "3D Body",     true,  nullptr, false },
+    { "sweep_cut",           "Sweep Cut",         "sweep_cut",         "Features",   "3D Body",     false, "sweep_boss", false },
+    { "loft_boss",           "Loft",              "loft",              "Features",   "3D Body",     true,  nullptr, false },
+    { "loft_cut",            "Loft Cut",          "loft_cut",          "Features",   "3D Body",     false, "loft_boss", false },
+    { "fillet",              "Fillet",            "fillet",            "Features",   "Dress-up",    true,  nullptr, false },
+    { "chamfer",             "Chamfer",           "chamfer",           "Features",   "Dress-up",    true,  nullptr, false },
+    { "shell",               "Shell",             "shell",             "Features",   "Dress-up",    true,  nullptr, false },
+    { "draft",               "Draft",             "draft",             "Features",   "Dress-up",    true,  nullptr, false },
+    { "rib",                 "Rib",               "rib",               "Features",   "Dress-up",    false, "draft", false },
+
+    // Sketch: fewer groups leave room for the labels of the everyday edits. Construction joins
+    // Centerline, mirror and patterns join the moves, and the tools used least go last.
+    { "sk_construction",     "Construction",      "construction",      "Sketch",     "Draw",        false, nullptr, false },
+    { "sk_mirror",           "Mirror Entities",   "mirror_ent",        "Sketch",     "Transform",   false, nullptr, false },
+    { "sk_lin_pattern",      "Linear Pattern",    "pattern_lin_ent",   "Sketch",     "Transform",   false, nullptr, false },
+    { "sk_circ_pattern",     "Circular Pattern",  "pattern_circ_ent",  "Sketch",     "Transform",   false, nullptr, false },
+    { "sk_move_entities",    "Move Entities",     "move_ent",          "Sketch",     "Transform",   false, nullptr, false },
+    { "sk_rotate_entities",  "Rotate Entities",   "rotate_ent",        "Sketch",     "Transform",   false, nullptr, false },
+    { "sk_move",             "Point to Point",    "flow_arrow",        "Sketch",     "Transform",   false, nullptr, false },
+    { "sk_text",             "Text",              "text_ent",          "Sketch",     "Insert",      false, nullptr, false },
+    { "sk_airfoil",          "Airfoil",           "airfoil",           "Sketch",     "Insert",      false, nullptr, false },
 };
 // clang-format on
 #undef SIM_NEW_STUDY_ROWS
@@ -968,6 +996,20 @@ static const RetiredRow kRetiredRows[] = {
     // the reason it is unavailable.
     { "Thermal",    "sim_new_thermal" },
     { "Simulation", "sim_new_thermal" },
+    // Display styles: the view toolbar and the right-click View list have them.
+    { "Appearance", "display_shaded" },
+    { "Appearance", "display_shaded_edges" },
+    { "Appearance", "display_hlr" },
+    { "Appearance", "display_hlv" },
+    { "Appearance", "display_wireframe" },
+    // The profiler is a developer tool, opened from Settings > Diagnostics.
+    { "Evaluate", "prof_toggle" },
+    // Pipe networks and hydraulic circuits are drawn on their own canvas and use no reference
+    // geometry of the part.
+    { "Piping", "ref_plane" },     { "Piping", "ref_axis" },
+    { "Piping", "ref_point" },     { "Piping", "ref_csys" },
+    { "Hydraulics", "ref_plane" }, { "Hydraulics", "ref_axis" },
+    { "Hydraulics", "ref_point" }, { "Hydraulics", "ref_csys" },
 };
 
 const RibbonCmd* getRibbonCmds(int& count) {

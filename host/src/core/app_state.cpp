@@ -775,6 +775,12 @@ void loadSettings(Settings& s) {
             flag("equations", s.panelEquations);
             flag("sketch_grid", s.sketchShowGrid);
             flag("sketch_auto_relations", s.sketchAutoRelations);
+            if (const auto it = vp->find("ribbon_variants"); it != vp->end() && it->is_object())
+                for (const auto& [button, cmd] : it->items())
+                    if (cmd.is_string()) s.ribbonVariants[button] = cmd.get<std::string>();
+            if (const auto it = vp->find("ribbon_hidden_tabs"); it != vp->end() && it->is_array())
+                for (const auto& tab : *it)
+                    if (tab.is_string()) s.ribbonHiddenTabs.insert(tab.get<std::string>());
         });
         // Settings-modal progressive disclosure. Absent => false => the modal opens in its
         // readable basic form, which is the whole point of the default.
@@ -1508,6 +1514,8 @@ static void applyGuiOwnedSettings(nlohmann::json& j, const Settings& s) {
         if (s.panelEquations) v["equations"] = true;
         if (s.sketchShowGrid) v["sketch_grid"] = true;
         if (!s.sketchAutoRelations) v["sketch_auto_relations"] = false;
+        if (!s.ribbonVariants.empty()) v["ribbon_variants"] = s.ribbonVariants;
+        if (!s.ribbonHiddenTabs.empty()) v["ribbon_hidden_tabs"] = s.ribbonHiddenTabs;
         if (v.empty()) j.erase("view_prefs");
         else j["view_prefs"] = std::move(v);
     }
