@@ -93,7 +93,7 @@ def resolve_model_and_effort(
     from services.agent.omp_host import byok_provider_env
     from services.agent.preferences import resolve_turn_preferences
     from services.agent.role_models import (
-        CONCRETE_THINKING, _auto_local_provider, get_role_thinking, resolve_role_model,
+        CONCRETE_THINKING, runtime_provider_is_local, get_role_thinking, resolve_role_model,
     )
 
     def param_str(key: str) -> str:
@@ -128,8 +128,8 @@ def resolve_model_and_effort(
             provider, model = str(cfg.get("provider") or ""), str(cfg.get("model") or "")
     elif not provider or not model:
         raise ValueError("An explicit model selection requires both provider and model")
-    if preferences.local_only and not _auto_local_provider(provider, cfg):
-        raise ValueError("This computer only requires a loopback model. Configure a local model in Accounts.")
+    if preferences.local_only and not runtime_provider_is_local(provider, cfg):
+        raise ValueError("Offline and redaction modes allow only a model on this computer. Configure a local model in Accounts.")
     if byok_key is not None and byok_provider_env(provider) is None:
         raise ValueError("byok_unsupported_online")
     return preferences, provider, model, assignment

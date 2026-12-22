@@ -6,6 +6,15 @@ Runtime discovery (`services/agent/omp_runtime.py`) checks an explicit binary or
 
 OMP owns provider authentication, model metadata, session journals, nested agents, memory and compaction. Chudware owns the workspace, CAD registry, document operations, policy, roles, missions, approvals and event presentation. Online tool-internal helpers use `services/agent/providers/omp_provider.py` and `OmpSessionHost.complete_text` with scoped settings and cancellation. The experimental browser deployment has no provider credential route to tenant cells; do not mistake provider setup discovery for a usable online model there. The one exception is a public-demo container (`CHUDWARE_WEB_DEMO=1`, see [web/README.md](../../web/README.md#public-demo-mode)): its actor sandboxes reach only a fixed loopback lane to the front door's model allowlist (free OpenRouter models under the `openrouter` provider over `openai-completions`, capped Claude 5.5 models under the `anthropic` provider over `anthropic-messages`; `services/agent/demo_lane.py`), with a placeholder key and a private `models.yml`; key management and the model probe are refused in every cell.
 
+A project folder may come from anyone, so nothing in it configures the runtime. OMP reads `.env`
+files from the folder it starts in: it starts in Chudware's own folder and switches with `--cwd`.
+The session overlay disables OMP's `native` discovery provider, the only source of project
+`.omp` settings, and repeats the user's own `disabledProviders` because an overlay list replaces
+theirs. For every call of an OMP built-in the extension asks the bridge for the turn's
+`builtin_policy`: Ask and Plan turns, Offline mode and the `DisableAgentShell` policy leave only
+read-only built-ins and a `bash` that accepts nothing but mounted CAD commands
+(`onlyCadCommands`). An unknown built-in, or no answer, is refused.
+
 The provider list, model catalog, sign-in, key and OMP settings calls share one no-session
 service process (`OmpSessionHost._service_client_locked`). OMP refuses to start `--mode rpc`
 without a usable default model ("No default model selected", exit 1), which is every profile

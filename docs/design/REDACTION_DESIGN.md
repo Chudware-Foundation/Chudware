@@ -8,6 +8,11 @@
 > [OMP integration](../dev/omp-integration.md). Audit the actual transport and
 > data boundary before relying on this design for restricted-data handling.
 
+> **Online turns do not use it.** In `redact` mode an online agent turn is allowed only with a
+> model on the same computer (`services/agent/preferences.py`), because this scrub misses names,
+> unitless numbers and coordinates. See
+> [Enterprise deployment](../reference/ENTERPRISE_DEPLOYMENT.md).
+
 This document describes the design for `compliance_mode` and the outbound
 redaction pipeline in `services/agent/redaction.py`.
 

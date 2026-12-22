@@ -39,6 +39,7 @@
 #include "../core/fs_backend.h"
 #include "../core/cpp_core.h"
 #include "engine_backend.h"
+#include "agent/egress.h"
 #include "util/platform_paths.h"
 #include "../renderer.h"
 #include "copilot/copilot.h"  // ui::drawAiSettingsSection (glass-grouped AI tab sections)
@@ -4447,7 +4448,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
                 ImGui::PopStyleColor();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(
-                        "Local only \xe2\x80\x94 ITAR redaction stage must not leave the machine.\n"
+                        "Local only \xe2\x80\x94 the redaction stage must not leave the machine.\n"
                         "Hard-locked to loopback providers; cloud picks are refused.");
             }
 
@@ -4624,7 +4625,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     ImGui::Dummy(ImVec2(0, 6.0f * sc));
 
     // Include the checkbox, its caption and the help chip when deciding how many cells fit.
-    const char* privacyLabel = "Redact sensitive data (local, IP-safe)";
+    const char* privacyLabel = "Redact sensitive data (local model only)";
     const float helpWidth = helpMarkerGap() + helpMarkerWidth();
     const float flagWidth = ImGui::GetTextLineHeight() + ui::metrics::U(2.0f)
                           + ImGui::CalcTextSize(privacyLabel).x + helpWidth
@@ -4654,10 +4655,19 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                               "Attach viewport screenshots so the model can see the part."))
             changed = true;
         ImGui::TableNextColumn();
-        if (sessionFlag("h_offline", "Offline mode (local only)", &settings.offlineMode,
-                              "Refuses any cloud provider. Only a local loopback endpoint is "
-                              "allowed."))
-            changed = true;
+        {
+            const bool forced = chudware::agent::machine_network_locked();
+            bool offline = forced || settings.offlineMode;
+            if (ui::kit::checkbox("h_offline", "Offline mode (local only)", &offline,
+                                  "Chudware contacts this computer only: local models, no updates, "
+                                  "downloads, vendor sites or web pages. Restart Chudware after "
+                                  "changing it.",
+                                  !forced, "Set by your organization.",
+                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x))) {
+                settings.offlineMode = offline;
+                changed = true;
+            }
+        }
 
         ImGui::TableNextColumn();
         sessionFlag("h_thoughts", "Show assistant thoughts", &ui::assistantThoughtsVisible(),
@@ -4673,11 +4683,9 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                              sizeof(settings.complianceMode) - 1);
                 saveSettings(st.settings);
             }
-            helpMarker("Scrubs dimensions, materials, part/drawing numbers, and project "
-                       "ids from outbound cloud traffic and rehydrates replies; images "
-                       "are blocked. Uses your local redaction-role model (Settings -> "
-                       "AI -> Models -> redaction) for a residual pass. Compliance/IP "
-                       "protection for cloud providers.");
+            helpMarker("The Copilot cannot redact what it sends to a cloud model, so while this "
+                       "is on it runs on a local model only. To keep all of Chudware off the "
+                       "network, use Offline mode.");
         }
         if (adv) {
             ImGui::TableNextColumn();
@@ -4911,7 +4919,7 @@ static bool drawVisionRoutingSection(AppState& st, float sc) {
         changed = true;
     helpMarker("When on, a vision model judges the rendered viewport during the review/fix "
                "stages (spatial awareness), while the command model above plans and emits ops "
-               "— the Seek-CAD split. It can be local (ITAR-safe) or a cloud vision model. "
+               "— the Seek-CAD split. It can be a local or a cloud vision model. "
                "When off, the command model handles vision too (if it supports images). "
                "Refused under Offline mode if cloud.");
     dimText("Command model emits ops; this vision model sees the screenshot and drives fixes.");
