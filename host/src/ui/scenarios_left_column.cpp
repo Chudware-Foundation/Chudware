@@ -78,7 +78,7 @@ void leftColumnTick(AppState& st) {
             if (item["label"] == "##lp_tab" &&
                 item["window"].get_ref<const std::string&>().find("##lp_tabstrip") != std::string::npos)
                 tabs.push_back(&item);
-        std::sort(tabs.begin(), tabs.end(), [](const auto* a, const auto* b) {
+        std::sort(tabs.begin(), tabs.end(), [](const nlohmann::json* a, const nlohmann::json* b) {
             return (*a)["rect"][0].get<float>() < (*b)["rect"][0].get<float>();
         });
         return n < tabs.size() ? tabs[n] : nullptr;
@@ -89,7 +89,7 @@ void leftColumnTick(AppState& st) {
         for (const auto& item : ui::audit::observedItems())
             if (item["label"] == "##kit_iconhit" && item["window"] == "FeatureManager##LeftPane")
                 buttons.push_back(&item);
-        std::sort(buttons.begin(), buttons.end(), [](const auto* a, const auto* b) {
+        std::sort(buttons.begin(), buttons.end(), [](const nlohmann::json* a, const nlohmann::json* b) {
             return (*a)["rect"][0].get<float>() > (*b)["rect"][0].get<float>();
         });
         return n < buttons.size() ? buttons[n] : nullptr;
