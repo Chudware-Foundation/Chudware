@@ -39,6 +39,8 @@ DISABLE_AGENT_SHELL = ("DisableAgentShell", "disable_agent_shell")
 COPILOT_RUNTIME_VERSION = ("CopilotRuntimeVersion", "copilot_runtime_version")
 POLICY_FILE = "/etc/chudware/policy.json"
 _RECHECK_S = 2.0
+# Read once: tests of installer code change sys.platform while the audit hook is on.
+_WINDOWS = sys.platform == "win32"
 
 _DEAD_PROXY = ("127.0.0.1", 9)
 _CHILD_ENV = {
@@ -75,7 +77,7 @@ def _policy_value(setting: tuple[str, str]) -> object:
 
     Raises OSError or ValueError when a policy exists but cannot be read."""
     value, key_name = setting
-    if sys.platform == "win32":
+    if _WINDOWS:
         import winreg
 
         try:
