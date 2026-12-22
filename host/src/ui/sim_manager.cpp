@@ -1305,6 +1305,8 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
                        "Could not save the study definition." : rpcError);
     return false;
   }
+  if (sim::adoptStudyRevision(st, st.docMirror.docId(), result) && lastRevision_ == st.docMirror.revision() - 1)
+    lastRevision_ = st.docMirror.revision(); // the list already holds this edit
   if (updatePartMaterial &&
       !applyPartMaterialNow(st, replacement, replacement.materialKey, error)) {
     // Validation is complete, but the shared part-material write was refused. Do not leave
@@ -1319,6 +1321,7 @@ bool SimManager::configureActiveStudy(AppState& st, const nlohmann::json& candid
       st.addLog("[sim] " + error);
       markStudiesStale();
     }
+    (void)sim::adoptStudyRevision(st, st.docMirror.docId(), restored);
     st.markHumanEdit(st.docMirror.docId(),
                      restored.is_object() ? restored.value("revision", result.value("revision", 0))
                                           : result.value("revision", 0));
@@ -1746,6 +1749,8 @@ void SimManager::persist(AppState &st, const std::string &docId, Study &s) {
       return;
     }
     st.markHumanEdit(docId, r.result.value("revision", 0));
+    if (sim::adoptStudyRevision(st, docId, r.result) && lastRevision_ == st.docMirror.revision() - 1)
+      lastRevision_ = st.docMirror.revision(); // the list already holds this edit
     const auto edit = unsavedStudyEdits_.find({docId, studyId});
     if (edit != unsavedStudyEdits_.end() && edit->second == generation)
       unsavedStudyEdits_.erase(edit);
@@ -1894,6 +1899,7 @@ void SimManager::requestNewStudy(AppState &st, StudyType t) {
       deferredCreationRevision_ = revision;
       deferredCreationGeneration_ = generation;
       deferredCreationList_ = res;
+      (void)sim::adoptStudyRevision(st, docId, res);
       return;
     }
     const bool present = studyPresentationGeneration_ == presentation &&
@@ -1906,6 +1912,8 @@ void SimManager::requestNewStudy(AppState &st, StudyType t) {
       st.toast(ui::ToastLevel::Warn, "The study was created, but its list could not be loaded.");
       return;
     }
+    if (sim::adoptStudyRevision(st, docId, res) && lastRevision_ == st.docMirror.revision() - 1)
+      lastRevision_ = st.docMirror.revision(); // the list already holds this edit
     if (present && selectStudyById(st, newId)) {
       st.activeWorkspace = AppState::Workspace::Simulate;
       st.revealSimManager = true;
@@ -1957,6 +1965,8 @@ void SimManager::deleteStudy(AppState &st, int i) {
         sel_ = static_cast<int>(std::distance(studies_.begin(), selected));
       }
       st.markHumanEdit(docId, r.result.value("revision", 0));
+      if (sim::adoptStudyRevision(st, docId, r.result) && lastRevision_ == st.docMirror.revision() - 1)
+        lastRevision_ = st.docMirror.revision(); // the list already holds this edit
     });
     return;
   }
@@ -1980,6 +1990,7 @@ void SimManager::deleteStudy(AppState &st, int i) {
   }
   unsavedStudyEdits_.erase({st.docMirror.docId(), id});
   st.markHumanEdit(st.docMirror.docId(), res.value("revision", 0));
+  (void)sim::adoptStudyRevision(st, st.docMirror.docId(), res);
   if (resultShown_) restoreModelMesh(st);
   else clearResultOverlay(st);
   armedWell_ = -1;
