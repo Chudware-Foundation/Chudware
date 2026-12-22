@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 namespace chudware::sim {
 
 // How far a DELIVERED local element size may sit above the requested one before
@@ -68,6 +70,24 @@ struct MeshGovernorSkippedProbe {
   double remaining_s = 0.0;
   std::string reason;
 };
+
+// How far the mesh departs from the CAD part (mesh_departure.cpp), in mm. The
+// sag of a straight element across a curved face or edge is not counted.
+struct CadDeparture {
+  bool measured = false;
+  double max_mm = 0.0;
+  std::array<double, 3> point{}; // where the largest departure is
+  std::string what;              // "corner", "edge" or "face" of the CAD part
+  double corner_mm = 0.0;
+  double edge_mm = 0.0;
+  double face_mm = 0.0;
+  double limit_mm = 0.0;         // a departure above this is reported
+
+  bool reportable() const { return measured && max_mm > limit_mm; }
+};
+nlohmann::json cad_departure_json(const CadDeparture &departure);
+// One plain sentence for the reader of a result; empty when the mesh fits.
+std::string cad_departure_warning(const CadDeparture &departure);
 
 struct MeshOut {
   std::vector<double> points; // n*3 flat, row-major, millimetres
@@ -137,6 +157,7 @@ struct MeshOut {
   // welded in the solve. 0 = none. The point is one place where it happened.
   double buried_cad_area_mm2 = 0.0;
   std::array<double, 3> buried_cad_point{};
+  CadDeparture departure;
   double min_wall_mm = 0.0;
 
   double aspect_min = 0.0;

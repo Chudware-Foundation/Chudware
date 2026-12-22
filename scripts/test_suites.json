@@ -85,6 +85,7 @@
       "mesh_mechanism",
       "mesh_quality",
       "mesh_sector",
+      "mesh_shape",
       "mesher_advanced",
       "mesher_contact",
       "mesher_thin_parts",

@@ -61,6 +61,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ListOfShape.hxx>
 
+#include "sim/mesh_departure.h"
 #include "sim/mesh_size_band.h"
 #include "sim/solver_threads.h"
 #include "util/resource_governor.h"
@@ -5055,7 +5056,15 @@ bool mesh_background(const LoadedModel &loaded, const MeshOptions &options,
   return true;
 }
 
-bool mesh_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
+void check_departure(const LoadedModel &loaded, MeshOut &out) {
+  if (!loaded.model.cad || loaded.model.cad->empty())
+    return;
+  chudware::prof::phases::PhaseScope phase("shape_check");
+  out.departure = measure_cad_departure(*loaded.model.cad,
+                                        pm::geom::extract_topology(*loaded.model.cad, 24), out);
+}
+
+bool fill_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
                        const MeshProbeBudget &budget, MeshOut &out) {
   if (!options.local_refine.active()) {
     const bool ok = mesh_background(loaded, options, budget, out);
@@ -5133,6 +5142,15 @@ bool mesh_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
   // Downstream solve admission sees this ACTUAL total, including the band.
   // Never substitute the accepted background count or quietly fall back to it.
   return ok;
+}
+
+// Every mesh a study can solve is measured against its CAD part here.
+bool mesh_loaded_model(const LoadedModel &loaded, const MeshOptions &options,
+                       const MeshProbeBudget &budget, MeshOut &out) {
+  if (!fill_loaded_model(loaded, options, budget, out))
+    return false;
+  check_departure(loaded, out);
+  return true;
 }
 
 std::vector<TopoDS_Shape> model_solids(const LoadedModel &loaded) {
@@ -5401,6 +5419,11 @@ bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
       combined.buried_cad_area_mm2 += part.buried_cad_area_mm2;
       combined.buried_cad_point = part.buried_cad_point;
     }
+    if (part.departure.measured &&
+        (!combined.departure.measured ||
+         part.departure.max_mm * combined.departure.limit_mm >
+             combined.departure.max_mm * part.departure.limit_mm))
+      combined.departure = part.departure;
     if (!part.governor_reason.empty() &&
         part.governor_reason != "requested_size_admitted")
       combined.governor_reason = part.governor_reason;
@@ -5669,6 +5692,7 @@ bool AdaptiveMesher::mesh(MeshOut &out, std::string &error) {
       error = out.error;
       return false;
     }
+    check_departure(impl_->loaded, out);
     return true;
   } catch (const std::exception &e) {
     error = "polymesh adaptive mesh failed: " + in_model_units(e.what());
