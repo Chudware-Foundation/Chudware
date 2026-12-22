@@ -4330,16 +4330,15 @@ viewport ID order. The low bit reverses the diagonal and the next bit
 reduces line spacing. Absent IDs use style 0. Styles are local to the image
 and can repeat. The depth panel uses the same styles.
 
+## Modal participation and base-excited response (2026-12-21)
 
-### PCB Manager RF actions
+Worker RPC contract revision 2.10. The wire protocol major remains 2.
 
-`em_pcb_rf` runs on the general services worker. Its request carries `action`,
-`options`, `doc_id` and `base_revision`. Design and analysis use the parameters
-of `ecad_antenna_design` and `ecad_antenna_analyze`. The `design` action previews
-geometry, `place` applies a confirmed design and `analyze` checks the antenna.
-The `line` and `pair` actions use single-ended and differential impedance options.
-The `polish` action accepts `organic` and an optional `net` and `target` in ohms.
-All board actions require a live PCB at the stated revision. Only `place` and
-`polish` can write and persist a board. The result has `ok` and the matching
-analysis payload or an `error`. A successful solve alone does not establish
-that the target impedance was met. Inspect `complete` and `pass`.
+- `sim_run_modal` additionally returns `participation`, three numbers per mode (support motion along
+  X, Y and Z): `φᵀ M r / φᵀ M φ` with the consistent mass matrix and every node, supported ones
+  included. The scale matches `mode_shapes`.
+- `sim_freq_response` requires that array as `participation` and no longer reads `total_mass_kg`.
+  This supersedes the earlier row: a total mass spread evenly over the nodes gave responses that
+  depended on mesh grading. A request without `participation` is refused.
+- `sim_run_fatigue` takes the mean stress as `|lmin + lmax| / 2` times von Mises, always tensile, so
+  a cycle of `-1` to `0` scores the same as `0` to `1`. `crit_sigma_m` is therefore never negative.
