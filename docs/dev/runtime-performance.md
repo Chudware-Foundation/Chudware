@@ -268,6 +268,17 @@ until close, which released the mappings and files. Private memory in the
 color workload remained near 531 MiB. Shared payload bytes and private
 commit measure different resources.
 
+### Large sketches and mate solves
+
+Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots
+column k on row k and does not move rows, so the damping rows come first, in the column order
+chosen for the Jacobian. A closed chain of 284 arcs then factors in 0.7 ms instead of 450 ms,
+and the factor holds 10,000 entries instead of 650,000. Whether each entity is fully defined
+comes from a pivoted QR; singular values are only computed when a pivot is near the threshold.
+
+That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
+and the test corpus gave the same diagnostics, and coordinates within 3e-14.
+
 ### Undo and electronics edits
 
 The following single Windows runs used the same changes, edit order and
