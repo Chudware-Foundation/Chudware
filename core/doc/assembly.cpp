@@ -2244,6 +2244,14 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
             auto lit = loaded.find(cid);
             const json sel_obj = ref.is_object() && ref.contains("selector") ? ref["selector"]
                                                                             : json(nullptr);
+            // A lock holds two components in the relative pose they already have and never
+            // reads the picked geometry, so an edit that removes the picked face or edge
+            // must not release it.
+            const bool component_only = i < 2 && mate.value("type", std::string()) == "lock";
+            if (component_only && lit != loaded.end() && !sel_obj.is_object()) {
+                resolved_geometry[{mid, i}] = chudware::mate::MateGeom{};
+                continue;
+            }
             if (lit == loaded.end() || !sel_obj.is_object()) {
                 dangling[mid].push_back("refs[" + std::to_string(i) + "]");
                 dangling_why[mid].emplace_back(i, dangling_ref_reason(ref, i, lit != loaded.end()));
@@ -2253,6 +2261,10 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
             std::string failure;
             json drift, refreshed;
             if (!selector_to_mategeom(sel_obj, *lit->second, geom, failure, &drift, &refreshed)) {
+                if (component_only) {
+                    resolved_geometry[{mid, i}] = chudware::mate::MateGeom{};
+                    continue;
+                }
                 dangling[mid].push_back("refs[" + std::to_string(i) + "]");
                 static const std::string kReview = "needs review: ";
                 if (failure.compare(0, kReview.size(), kReview) == 0) {
