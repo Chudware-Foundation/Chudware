@@ -326,7 +326,7 @@ set_property(TARGET chudware_prof PROPERTY
 
 # --- libchudware solver ---------------------------------------------------------
 add_library(chudware_solver STATIC
-  solver/nsolve.cpp)
+  solver/nsolve.cpp solver/row_space.cpp)
 target_include_directories(chudware_solver PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_solver PUBLIC Eigen3::Eigen)
 
