@@ -449,7 +449,7 @@ TEST_CASE("doc_apply_ops mesh response opt-out preserves assembly poses and diag
     }), false);
     const std::string component = built.at("id_map").at("$0");
     const json moved = doc_apply_ops(id, built.at("revision").get<long>(), json::array({
-        {{"op", "asm_edit_component"}, {"id", component},
+        {{"op", "asm_edit_component"}, {"id", component}, {"source", source.string()},
          {"transform", {1,0,0,40, 0,1,0,50, 0,0,1,60, 0,0,0,1}}}
     }), false, false);
     CHECK_FALSE(moved.contains("tess"));

@@ -1397,7 +1397,7 @@ void DocumentCompiler::build_transform(const json& feat, const std::string& id, 
     const TopoDS_Shape& body = require_solid(results, eff_id, "body");
 
     Eigen::Vector3d translate(0, 0, 0);
-    if (auto t = opt_vec3(feat, "translate")) translate = *t;
+    if (auto t = opt_vec3(feat, "translate", env)) translate = *t;
 
     const json rotation = feat.value("rotate", json());
     const bool rotation_object = rotation.is_object();
@@ -1406,11 +1406,11 @@ void DocumentCompiler::build_transform(const json& feat, const std::string& id, 
         : feat.contains("angle") ? num_or_expr(feat.at("angle"), env) : 0.0;
     Eigen::Vector3d axis_dir(0, 0, 1);
     if (rotation_object) {
-        if (auto a = opt_vec3(rotation, "axis")) axis_dir = *a;
-    } else if (auto a = opt_vec3(feat, "rotate")) axis_dir = *a;
-    else if (auto a2 = opt_vec3(feat, "axis")) axis_dir = *a2;
+        if (auto a = opt_vec3(rotation, "axis", env)) axis_dir = *a;
+    } else if (auto a = opt_vec3(feat, "rotate", env)) axis_dir = *a;
+    else if (auto a2 = opt_vec3(feat, "axis", env)) axis_dir = *a2;
     Eigen::Vector3d pivot(0, 0, 0);
-    if (auto pv = opt_vec3(feat, "pivot")) pivot = *pv;
+    if (auto pv = opt_vec3(feat, "pivot", env)) pivot = *pv;
 
     // Bug A2 — a zero-motion transform (translate:[0,0,0], no rotation) is a
     // harmless NO-OP that SUCCEEDS: it records the body at its current pose

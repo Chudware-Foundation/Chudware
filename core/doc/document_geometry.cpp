@@ -162,6 +162,14 @@ std::optional<Eigen::Vector3d> opt_vec3(const json& feat, const char* key) {
                            (*it)[2].get<double>());
 }
 
+// The same, where each component may also be an expression or a dim object.
+std::optional<Eigen::Vector3d> opt_vec3(const json& feat, const char* key, const EnvMap& env) {
+    auto it = feat.find(key);
+    if (it == feat.end() || !it->is_array() || it->size() != 3) return std::nullopt;
+    return Eigen::Vector3d(num_or_expr((*it)[0], env), num_or_expr((*it)[1], env),
+                           num_or_expr((*it)[2], env));
+}
+
 // Required [x,y,z] -> Eigen::Vector3d. Throws (-> error status) when missing/malformed.
 Eigen::Vector3d req_vec3(const json& feat, const char* key) {
     auto v = opt_vec3(feat, key);

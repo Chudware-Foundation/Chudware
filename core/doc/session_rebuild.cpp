@@ -2119,6 +2119,12 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
     json assembly_ops;
     if (s.is_assembly()) {
         assembly_ops = input_ops;
+        // "source": "part.step+" is the path written without its object.
+        if (assembly_ops.is_array())
+            for (json& op : assembly_ops)
+                if (op.is_object())
+                    if (const auto source = op.find("source"); source != op.end() && source->is_string())
+                        *source = json{{"path", *source}};
         rebase_rooted_component_sources(s, assembly_ops);
     }
     const json& ops = s.is_assembly() ? assembly_ops : input_ops;
