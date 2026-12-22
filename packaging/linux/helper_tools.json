@@ -214,9 +214,6 @@
     "libredwg": {
       "sources": [
         "libredwg"
-      ],
-      "check": [
-        "bin/dwg2dxf --version"
       ]
     },
     "calculix": {
@@ -225,9 +222,6 @@
         "spooles",
         "openblas",
         "arpack-ng"
-      ],
-      "check": [
-        "bin/ccx -v"
       ],
       "host": [
         "gfortran",
@@ -241,9 +235,6 @@
       "sources": [
         "ngspice"
       ],
-      "check": [
-        "bin/ngspice --version"
-      ],
       "host": [
         "bison",
         "flex"
@@ -256,10 +247,6 @@
         "mbedtls",
         "zlib"
       ],
-      "check": [
-        "bin/git --version",
-        "bin/git ls-remote https://github.com/git/git.git refs/tags/v2.56.1"
-      ],
       "host": [
         "cmake",
         "pkg-config"
@@ -270,10 +257,6 @@
         "openocd",
         "libusb",
         "hidapi"
-      ],
-      "check": [
-        "bin/openocd --version",
-        "bin/openocd -c \"adapter driver dummy; exit\""
       ],
       "host": [
         "cmake",
@@ -289,10 +272,6 @@
         "zlib",
         "dtc",
         "meson"
-      ],
-      "check": [
-        "bin/qemu-system-arm --version",
-        "bin/qemu-system-arm -M help | grep -q mps2-an385"
       ],
       "host": [
         "ninja",
@@ -310,9 +289,6 @@
         "openfoam-thirdparty",
         "zlib"
       ],
-      "check": [
-        ". OpenFOAM-v2412/etc/bashrc; for app in blockMesh snappyHexMesh simpleFoam buoyantSimpleFoam chtMultiRegionFoam foamToVTK; do $app -help >/dev/null || exit 1; done; mpirun --version"
-      ],
       "host": [
         "flex",
         "bison",
@@ -327,9 +303,6 @@
       "sources": [
         "prusa-slicer"
       ],
-      "check": [
-        "bin/prusa-slicer --help"
-      ],
       "host": [
         "cmake",
         "pkg-config",
@@ -337,5 +310,10 @@
         "perl"
       ]
     }
+  },
+  "systems": {
+    "fedora:44": "true",
+    "ubuntu:26.04": "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates",
+    "archlinux:latest": "true"
   }
 }

@@ -35,7 +35,8 @@ Rules:
   `scripts/fetch_cef_*`, `host/cmake/webview2.cmake`, `requirements.txt`, `services/agent/omp_runtime.py`, the
   provisioning descriptors); the row records the pinned version.
 - Releases are one-click and complete (`AGENTS.md`, "Releases"): setup installs every
-  program a shipped feature needs, unmodified, from its own project's official download. The
+  program a shipped feature needs, unmodified, from its own project's official download, or, where
+  there is none it can install, from [Chudware's own build](#linux-builds-made-by-chudware). The
   lock file records each one's version, license, source and SHA-256. Earlier contract text
   that leaves such a program to the user is superseded.
 - Copyleft code is never copied, ported, or reworded into the tree. Functionality also offered by
@@ -220,6 +221,33 @@ The licenses below are those published by each upstream project.
 | picotool 2.3.1 | BSD-3-Clause (the Windows build links libusb, LGPL-2.1-or-later, statically) | writes the UF2 image of an RP2040 / RP2350 build | subprocess, run by the Pico SDK's CMake; setup on Windows and Linux (the official `pico-sdk-tools` builds), else `PATH` |
 | LM Studio, Ollama, vLLM and other OpenAI-compatible servers | each under its own terms | user-run local model servers | external server reached over HTTP; no code incorporated |
 | Gmsh + GetDP, Elmer, Meep | GPL-2.0-or-later | EM solver adapters (`services/sim/em/adapters.py`) | detection only; any execution path must follow the reviewed linkage mode recorded in `license_debt.md` |
+
+### Linux builds made by Chudware
+
+These eight programs have no official Linux build that setup can install without administrator
+rights, so Chudware compiles them from the projects' own sources
+([how](../docs/dev/linux-helper-builds.md)). **Status: planned; none is published or installed by
+setup yet.** The posture is **subprocess**, as in the table above: each is a separate executable
+that Chudware starts, never linked, imported or put inside a Chudware artifact. What differs is who
+hands it out, so these rules come with it:
+
+- Each program is published only together with its `-source.tar`: every source archive that went
+  into it, unchanged, and the pins and scripts that built it. Both stay available for as long as the
+  program can be downloaded.
+- Each package carries the license texts of the program and of everything linked into it, and a list
+  of the sources. GCC's runtime libraries are linked in under the GCC Runtime Library Exception.
+- Versions, addresses and SHA-256 are pinned in `packaging/linux/helper_tools.json`.
+
+| program | license | role | also inside |
+|---|---|---|---|
+| LibreDWG 0.14 | GPL-3.0-or-later | reads DWG files | nothing else |
+| CalculiX 2.24 | GPL-2.0-only | thermal and contact FEA | SPOOLES 2.2 (LicenseRef-PublicDomain, public domain); OpenBLAS 0.3.34 (BSD-3-Clause); ARPACK-NG 3.9.1 (BSD-3-Clause) |
+| ngspice 47 | BSD-3-Clause AND LGPL-2.1-or-later | vendor `.SUBCKT` models | nothing else |
+| Git 2.56.1 | GPL-2.0-only | PLM vault `gc`/`repack` | curl 8.24.0 (curl); Mbed TLS 3.6.8 (Apache-2.0 OR GPL-2.0-or-later); zlib 1.4 (Zlib) |
+| OpenOCD 0.12.0 | GPL-2.0-or-later | firmware debugging | libusb 1.0.30 (LGPL-2.1-or-later); HIDAPI 0.16.0 (GPL-3.0-only OR BSD-3-Clause OR LicenseRef-HIDAPI) |
+| QEMU (`qemu-system-arm`) 11.1.0 | GPL-2.0-only | Arm firmware emulation | GLib 2.90.3 (LGPL-2.1-or-later); PCRE2 10.50 (BSD-3-Clause); libffi 3.8.3 (MIT); zlib 1.4 (Zlib); libfdt from dtc 1.8.1 (GPL-2.0-or-later OR BSD-2-Clause) |
+| OpenFOAM v2412 | GPL-3.0-or-later | accurate CFD and conjugate heat transfer | zlib 1.4 (Zlib); Scotch 6.1.0 (CECILL-C) and Open MPI 4.1.2 (BSD-3-Clause), both from the ThirdParty archive |
+| PrusaSlicer 2.9.6 | AGPL-3.0-only | FFF slicing, command line only | the libraries that `deps/` in its source pins by SHA-256, each license text in the package; its OpenSSL 1.1 is not linked, and the build fails if it is |
 
 ## Model weights and ML data
 

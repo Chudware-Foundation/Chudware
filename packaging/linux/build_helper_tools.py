@@ -3,10 +3,13 @@
 
     build_helper_tools.py fetch [TOOL...]        download the pinned sources and check their SHA-256
     build_helper_tools.py build TOOL [--jobs N]  compile one program and pack it
+    build_helper_tools.py test TOOL              run a real job with it on each supported system
+
+A build that was stopped continues where it was when the same command is run again.
 
 helper_tools.json pins every source. Each program becomes <out>/<tool>-<version>-linux-x86_64.tar.xz
-(program, license texts and the list of its sources) plus a .json with the size and SHA-256 that
-services/installer/tools.lock.json needs. The programs run from any folder, and need nothing
+(program, license texts and the list of its sources), a -source.tar with the exact sources and these
+build scripts, which has to be published next to it, and a .json with the size and SHA-256 of both. The programs run from any folder, and need nothing
 from the system but glibc and what helper_tools.json lists under "system".
 
 Compiling is heavy: see docs/dev/linux-helper-builds.md before starting a build.
@@ -29,6 +32,8 @@ HERE = Path(__file__).resolve().parent
 PINS = json.loads((HERE / "helper_tools.json").read_text(encoding="utf-8"))
 GLIBC = re.compile(r"^(ld-linux-x86-64\.so\.2|lib(c|m|dl|rt|pthread|util|resolv|mvec)\.so\.\d+)$")
 STATIC_RUNTIME = ("libstdc++.a", "libgomp.a", "libgfortran.a", "libquadmath.a")
+CHECK = "check_helper_tool.sh"
+SCRIPTS = ("build_helper_tools.py", "helper_tools.json", CHECK)
 OPENFOAM_APPS = (
     "utilities/mesh/generation/blockMesh", "utilities/mesh/generation/snappyHexMesh",
     "utilities/surface/surfaceFeatureExtract", "utilities/mesh/manipulation/splitMeshRegions",
@@ -81,17 +86,23 @@ def fetch(name: str, folder: Path) -> Path:
 
 
 def unpack(archive: Path, folder: Path) -> Path:
-    """Unpack into an empty folder; return the archive's top folder, or `folder` if it has none."""
-    folder.mkdir(parents=True)
-    with tarfile.open(archive) as tar:
-        tar.extractall(folder, filter="data")
-    entries = list(folder.iterdir())
+    """Unpack once; return the archive's top folder, or `folder` if it has none."""
+    if not folder.is_dir():
+        part = folder.with_name(folder.name + ".part")
+        shutil.rmtree(part, ignore_errors=True)
+        part.mkdir(parents=True)
+        with tarfile.open(archive) as tar:
+            tar.extractall(part, filter="data")
+        part.rename(folder)
+    entries = [path for path in folder.iterdir() if not path.is_symlink()]
     return entries[0] if len(entries) == 1 and entries[0].is_dir() else folder
 
 
 def replace_text(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding="utf-8")
     if old not in text:
+        if new in text:
+            return  # a build that continues has already changed it
         raise BuildError(f"{path}: expected text not found: {old}")
     path.write_text(text.replace(old, new), encoding="utf-8")
 
@@ -108,16 +119,18 @@ class Build:
     def __init__(self, tool: str, work: Path, sources: Path, jobs: int) -> None:
         self.tool, self.jobs, self.sources = tool, jobs, sources
         self.root = work / tool
-        if self.root.exists():
-            raise BuildError(f"{self.root} is left from an earlier build; delete it first")
         self.deps, self.stage = self.root / "deps", self.root / "stage"
+        # The package folder is always filled afresh; finished compile commands are not repeated.
+        shutil.rmtree(self.stage, ignore_errors=True)
         self.stage.mkdir(parents=True)
-        (self.deps / "lib").mkdir(parents=True)
-        self.log = self.root / "build.log"
+        (self.deps / "lib").mkdir(parents=True, exist_ok=True)
+        (self.deps / "include").mkdir(exist_ok=True)
+        self.log, self.done_file = self.root / "build.log", self.root / "done"
+        self.done = set(self.done_file.read_text().split()) if self.done_file.exists() else set()
         self.src = {name: unpack(fetch(name, sources), self.root / "src" / name)
                     for name in needed_sources(tool)}
         self.runtime = self.root / "static-runtime"
-        self.runtime.mkdir()
+        self.runtime.mkdir(exist_ok=True)
         write_script(self.root / "bin/pkg-config",
                      'exec /usr/bin/pkg-config --static "$@"\n')
         pkg = f"{self.deps}/lib/pkgconfig"
@@ -142,10 +155,16 @@ class Build:
                                   capture_output=True, text=True).stdout.strip()
             if not os.path.isabs(path):
                 raise BuildError(f"{name} is missing: install GCC's static runtime packages")
+            (self.runtime / name).unlink(missing_ok=True)
             (self.runtime / name).symlink_to(path)
 
     def run(self, *command: str | Path, cwd: Path, env: dict[str, str] | None = None) -> None:
+        """Run a command, unless an earlier, stopped run of this build already finished it."""
         words = [str(word) for word in command]
+        key = hashlib.sha256(json.dumps([words, str(cwd), env]).encode()).hexdigest()
+        fills_package = any(str(self.stage) in word for word in words)
+        if key in self.done and not fills_package:
+            return
         with self.log.open("a", encoding="utf-8") as log:
             log.write(f"\n$ {' '.join(words)}\n")
             log.flush()
@@ -154,6 +173,8 @@ class Build:
         if code:
             tail = self.log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]
             raise BuildError(f"{words[0]} failed ({code}); log: {self.log}\n" + "\n".join(tail))
+        with self.done_file.open("a") as done:
+            done.write(key + "\n")
 
     def make(self, cwd: Path, *args: str, jobs: int | None = None) -> None:
         self.run("make", f"-j{jobs or self.jobs}", *args, cwd=cwd)
@@ -185,6 +206,9 @@ def build_libredwg(b: Build) -> None:
           "--disable-docs", "--disable-werror", "--without-perl", cwd=src)
     b.make(src)
     b.make(src, "install", f"DESTDIR={b.stage}")
+    sample = b.stage / "share/check"  # for check_helper_tool.sh
+    sample.mkdir(parents=True)
+    shutil.copy(src / "test/test-data/sample_2018.dwg", sample)
 
 
 def build_calculix(b: Build) -> None:
@@ -305,7 +329,7 @@ def build_qemu(b: Build) -> None:
     for header in ("fdt.h", "libfdt.h", "libfdt_env.h"):
         shutil.copy(dtc / "libfdt" / header, b.deps / "include")
     out = b.root / "qemu-build"
-    out.mkdir()
+    out.mkdir(exist_ok=True)
     b.run(b.src["qemu"] / "configure", "--prefix=/", "--target-list=arm-softmmu",
           "--without-default-features", "--enable-system", "--enable-tcg", "--enable-fdt=system",
           "--disable-download", "--disable-docs", "--disable-install-blobs", "--disable-werror",
@@ -319,11 +343,11 @@ def build_qemu(b: Build) -> None:
 def build_openfoam(b: Build) -> None:
     b.zlib()
     version = PINS["sources"]["openfoam"]["version"]
-    home = b.root / "home"
-    home.mkdir()
-    foam = b.src["openfoam"].rename(home / f"OpenFOAM-{version}")
-    third = b.src["openfoam-thirdparty"].rename(home / f"ThirdParty-{version}")
-    b.src |= {"openfoam": foam, "openfoam-thirdparty": third}
+    # OpenFOAM looks for the ThirdParty folder next to itself.
+    foam, third = b.src["openfoam"], b.src["openfoam-thirdparty"]
+    beside = foam.parent / f"ThirdParty-{version}"
+    if not beside.is_symlink():
+        beside.symlink_to(third)
     (foam / "etc/prefs.sh").write_text("export WM_MPLIB=OPENMPI\n", encoding="utf-8")
     # bashrc clears FOAM_EXTRA_*, so they come after it.
     setup = (f'. "{foam}/etc/bashrc" || true\nset -e\nexport WM_NCOMPPROCS={b.jobs}\n'
@@ -341,14 +365,16 @@ def build_openfoam(b: Build) -> None:
     foam_run('cd "$WM_THIRD_PARTY_DIR"\n./makeSCOTCH')
     foam_run("wmake/src/Allmake\nsrc/Allwmake")
     foam_run("".join(f"wmake applications/{app}\n" for app in OPENFOAM_APPS))
-    out = b.stage / foam.name
+    out = b.stage / f"OpenFOAM-{version}"
     out.mkdir()
     for part in ("bin", "etc", "META-INFO"):
         shutil.copytree(foam / part, out / part, symlinks=True)
+    case = "tutorials/incompressible/simpleFoam/pitzDaily"  # for check_helper_tool.sh
+    shutil.copytree(foam / case, out / case)
     built = next(path for path in (foam / "platforms").iterdir() if (path / "bin").is_dir())
     for part in ("bin", "lib"):
         shutil.copytree(built / part, out / "platforms" / built.name / part, symlinks=True)
-    shutil.copytree(third / "platforms", b.stage / third.name / "platforms", symlinks=True,
+    shutil.copytree(third / "platforms", b.stage / beside.name / "platforms", symlinks=True,
                     ignore=shutil.ignore_patterns("*.a", "*.la", "include", "man", "doc"))
 
 
@@ -371,7 +397,11 @@ def build_prusa_slicer(b: Build) -> None:
                                     "/usr/lib64/pkgconfig:/usr/share/pkgconfig"})
     b.run("cmake", "--build", out, "--parallel", str(b.jobs), "--target", "PrusaSlicer", cwd=b.root)
     (b.stage / "bin").mkdir()
-    shutil.copy(out / "src/prusa-slicer", b.stage / "bin")
+    program = b.stage / "bin/prusa-slicer"
+    shutil.copy(out / "src/prusa-slicer", program)
+    # Only the window uses the project's old OpenSSL, whose license conflicts with the AGPL.
+    if b"OpenSSL 1.1" in program.read_bytes():
+        raise BuildError("prusa-slicer contains OpenSSL 1.1, so it may not be handed out")
     shutil.copytree(src / "resources", b.stage / "resources",
                     ignore=shutil.ignore_patterns("localization", "udev", "icons", "fonts"))
 
@@ -489,16 +519,51 @@ def pack(folder: Path, archive: Path) -> dict[str, object]:
     return {"file": archive.name, "size": archive.stat().st_size, "sha256": sha256(archive)}
 
 
-def try_out(tool: str, archive: Path, folder: Path) -> None:
-    """Start the packed program from a folder it was not built in, with a bare environment."""
+def pack_source(tool: str, sources: Path, extra: list[Path], archive: Path) -> dict[str, object]:
+    """Everything needed to build the program again: its exact sources and these scripts."""
+    with tarfile.open(archive, "w", format=tarfile.GNU_FORMAT) as tar:
+        for path in sorted(HERE / name for name in SCRIPTS):
+            tar.add(path, path.name)
+        for name in needed_sources(tool):
+            path = fetch(name, sources)
+            tar.add(path, f"sources/{path.name}")
+        for path in extra:
+            tar.add(path, f"sources/{path.relative_to(sources).as_posix()}")
+    return {"file": archive.name, "size": archive.stat().st_size, "sha256": sha256(archive)}
+
+
+def package_path(tool: str, out: Path) -> Path:
+    version = PINS["sources"][PINS["tools"][tool]["sources"][0]]["version"]
+    return out / f"{tool}-{version}-linux-x86_64.tar.xz"
+
+
+def unpack_package(archive: Path, folder: Path) -> None:
+    shutil.rmtree(folder, ignore_errors=True)
     with tarfile.open(archive) as tar:
         tar.extractall(folder, filter="tar")
-    for command in PINS["tools"][tool]["check"]:
-        done = subprocess.run(["bash", "-c", command], cwd=folder, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=120,
-                              env={"PATH": "/usr/bin:/bin", "HOME": str(folder)})
+
+
+def test_command(engine: str, image: str, setup: str, tool: str, folder: Path) -> list[str]:
+    return [engine, "run", "--rm", "--memory=8g", "--cpus=3", "--security-opt", "label=disable",
+            "-v", f"{folder}:/tool:ro", "-v", f"{HERE / CHECK}:/check.sh:ro", image,
+            "bash", "-c", f"({setup}) > /tmp/setup.log 2>&1 || {{ cat /tmp/setup.log; exit 1; }}; "
+                          f"bash /check.sh {tool} /tool"]
+
+
+def test(tool: str, work: Path, out: Path, engine: str) -> bool:
+    """Give the finished package a real job in a clean container of each supported system."""
+    folder = work / f"{tool}-test"
+    unpack_package(package_path(tool, out), folder)
+    good = True
+    for image, setup in PINS["systems"].items():
+        done = subprocess.run(test_command(engine, image, setup, tool, folder),
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        print(f"{image}: {'OK' if done.returncode == 0 else 'FAILED'}", flush=True)
         if done.returncode:
-            raise BuildError(f"{tool}: `{command}` failed\n{done.stdout}{done.stderr}")
+            print("\n".join((done.stdout + done.stderr).splitlines()[-30:]))
+            good = False
+    shutil.rmtree(folder)
+    return good
 
 
 def build(tool: str, work: Path, sources: Path, out: Path, jobs: int) -> dict[str, object]:
@@ -515,13 +580,17 @@ def build(tool: str, work: Path, sources: Path, out: Path, jobs: int) -> dict[st
     b.link_static_runtime()
     RECIPES[tool](b)
     finish(b)
-    extra = sources / "prusa-slicer-deps"
-    add_licenses(tool, b.src, b.stage, sorted(p for p in extra.rglob("*") if p.is_file())
-                 if tool == "prusa-slicer" else [])
-    version = PINS["sources"][recipe["sources"][0]]["version"]
-    archive = out / f"{tool}-{version}-linux-x86_64.tar.xz"
+    extra = []
+    if tool == "prusa-slicer":
+        extra = sorted(p for p in (sources / "prusa-slicer-deps").rglob("*") if p.is_file())
+    add_licenses(tool, b.src, b.stage, extra)
+    archive = package_path(tool, out)
     result = pack(b.stage, archive)
-    try_out(tool, archive, b.root / "moved")
+    result["source"] = pack_source(tool, sources, extra, out / archive.name.replace(
+        "-linux-x86_64.tar.xz", "-source.tar"))
+    unpack_package(archive, b.root / "moved")
+    b.run("bash", HERE / CHECK, tool, b.root / "moved", cwd=b.root,
+          env={"PATH": "/usr/bin:/bin"})
     archive.with_name(archive.name + ".json").write_text(json.dumps(result, indent=2) + "\n",
                                                          encoding="utf-8")
     return result
@@ -529,7 +598,7 @@ def build(tool: str, work: Path, sources: Path, out: Path, jobs: int) -> dict[st
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--sources", type=Path, required=True, help="folder for source archives")
+    parser.add_argument("--sources", type=Path, default=Path("sources"), help="folder for source archives")
     commands = parser.add_subparsers(dest="command", required=True)
     get = commands.add_parser("fetch")
     get.add_argument("tools", nargs="*", metavar="TOOL")
@@ -538,6 +607,11 @@ def main() -> int:
     one.add_argument("--work", type=Path, required=True, help="folder for compiling")
     one.add_argument("--out", type=Path, required=True, help="folder for the finished archive")
     one.add_argument("--jobs", type=int, choices=(1, 2, 3), default=2)
+    trial = commands.add_parser("test")
+    trial.add_argument("tool", choices=RECIPES)
+    trial.add_argument("--work", type=Path, required=True)
+    trial.add_argument("--out", type=Path, required=True)
+    trial.add_argument("--engine", default="podman", choices=("podman", "docker"))
     args = parser.parse_args()
     try:
         if args.command == "fetch":
@@ -547,6 +621,8 @@ def main() -> int:
             tools = args.tools or list(RECIPES)
             for name in dict.fromkeys(name for tool in tools for name in needed_sources(tool)):
                 print(fetch(name, args.sources), flush=True)
+        elif args.command == "test":
+            return 0 if test(args.tool, args.work.resolve(), args.out.resolve(), args.engine) else 1
         else:
             print(json.dumps(build(args.tool, args.work.resolve(), args.sources.resolve(),
                                    args.out.resolve(), args.jobs)))

@@ -11,34 +11,66 @@ one program at a time. They stay separate programs: nothing here is linked into 
 
 ## Before you start
 
-- **Agree a time with whoever runs the builds and releases.** Never compile these during a
-  release or a gate run.
-- Build on Linux in the same Fedora release that the Linux packages are built in. A program
-  built there needs the same glibc as the app.
+- **Agree a time with whoever runs the builds and releases**, and wait for their go-ahead. Never
+  start a program while a GitHub job is running on the machine (`pgrep -f Runner.Worker` finds
+  one). If a release needs the machine, stop at once: `podman stop -t 10 helper-build`. The same
+  command later continues where the build stopped.
+- Build in the `fedora:44` container that the Linux packages are built in, with rootless podman.
 - Compile one program at a time. `--jobs` goes up to 3, and the script holds the whole build,
-  including projects that ignore the setting, to that many processors at low priority.
-- Keep the source, work and output folders outside the checkout.
-
-Packages to install in the build container:
-
-```bash
-dnf install gcc gcc-c++ gcc-gfortran libstdc++-static libgfortran-static libquadmath-static \
-  make cmake ninja-build pkgconf-pkg-config binutils bison flex flex-devel m4 perl patch diffutils \
-  file which xz bzip2 unzip python3 python3-packaging dbus-devel mesa-libGL-devel mesa-libGLU-devel
-```
+  including projects that ignore the setting, to that many processors at low priority. The
+  container gets at most 8 GB of memory.
+- On `hunter-pc` everything goes in `/home/hunter/chudware-helper-builds`, and stays under 100 GB.
+  Delete a program's folder in `build/` once its output is checked. Keep `sources/` and `output/`.
 
 ## Steps
 
+From a checkout, on the build machine:
+
 ```bash
-python3 packaging/linux/build_helper_tools.py --sources ~/helper-src fetch
-python3 packaging/linux/build_helper_tools.py --sources ~/helper-src \
-  build libredwg --work ~/helper-work --out ~/helper-out --jobs 2
+base=/home/hunter/chudware-helper-builds
+mkdir -p $base/{sources,build,output}
+podman build -t helper-build - <<'EOF'
+FROM fedora:44
+RUN dnf -y install gcc gcc-c++ gcc-gfortran libstdc++-static libgfortran-static \
+    libquadmath-static make cmake ninja-build pkgconf-pkg-config binutils autoconf automake \
+    libtool bison flex flex-devel m4 perl patch diffutils file which xz bzip2 unzip python3 \
+    python3-packaging dbus-devel mesa-libGL-devel mesa-libGLU-devel
+EOF
+pgrep -f Runner.Worker || podman run --rm --name helper-build --memory=8g --memory-swap=8g \
+  --security-opt label=disable -v "$PWD/packaging/linux:/scripts:ro" -v $base:/base helper-build \
+  python3 /scripts/build_helper_tools.py --sources /base/sources \
+  build libredwg --work /base/build --out /base/output --jobs 3
+python3 packaging/linux/build_helper_tools.py test libredwg --work $base/build --out $base/output
 ```
 
-The script stops if a checksum differs, if a license text is missing, or if a program needs a
-library that is neither in its package nor part of glibc. It then unpacks the finished archive
-into another folder and starts the program there. The result is a `.tar.xz` and a `.json` with
-the size and SHA-256.
+`build` stops if a checksum differs, if a license text is missing, or if a program needs a library
+that is neither in its package nor part of glibc. It writes the program's `.tar.xz`, a
+`-source.tar` and a `.json` with the size and SHA-256 of both.
+
+## Running on every supported system
+
+The Linux packages support glibc 2.43 and newer: Fedora 44, Ubuntu 26.04 and current Arch. The
+programs have to run on the same systems. Four things check that:
+
+1. **Libraries.** `build` reads every compiled file and refuses one that needs a library outside
+   its package, a glibc newer than 2.43, or a fixed build folder. GCC's own libraries are linked
+   in. The one exception is OpenFOAM, whose many libraries share the system's C++ library.
+2. **Processors.** Everything is compiled for plain x86-64. OpenBLAS holds code for several
+   processors and picks one when it starts.
+3. **A real job on each system.** `test` unpacks the finished package read-only in a clean
+   container of each system and runs
+   [`check_helper_tool.sh`](../../packaging/linux/check_helper_tool.sh): a loaded cube in
+   CalculiX, a circuit with a code model in ngspice, a DWG drawing converted in LibreDWG, a
+   commit, clone and HTTPS request in Git, a board script in OpenOCD, Arm code in QEMU, a parallel
+   flow case in OpenFOAM and a sliced part in PrusaSlicer. A program that fails on one system is
+   not published. The systems are the ones `smoke_distros.sh` installs the packages on, and a
+   test keeps the two lists the same.
+4. **Inside the app.** Before the pull request that adds them to setup, setup installs them in
+   the packaged app on each of the three systems, and one feature per program is used from there.
+   The app starts programs with its own library folder first, which the containers do not cover.
+
+Containers share the host's kernel and processor, so they cannot show a problem with an older
+processor. OpenOCD with a real probe also needs a check by hand.
 
 ## Order
 
@@ -59,14 +91,24 @@ the weight is a guess from the size of the source.
 If one of them turns out not to be practical, leave it out, keep its entry in the `gaps` list of
 `scripts/release_tools.json`, and say so. Do not replace it with someone else's build.
 
-## After a build
+## Publishing
 
-1. Run the feature that uses the program on a clean Linux install, not only the start check: solve
-   a CalculiX deck, slice a part, run an OpenFOAM case in parallel, run firmware in QEMU, clone
-   over HTTPS, simulate a circuit, read a DWG.
-2. The person in charge of releases publishes the archives **together with every source archive
-   from `fetch`** (and `prusa-slicer-deps/`). The GPL and AGPL require the source to be offered
-   wherever the program is.
-3. In one pull request: add the entries to `services/installer/tools.lock.json`, remove the gaps
-   from `scripts/release_tools.json` and `setUpHere()`, update `contracts/licenses.md`, and make
-   `foam_runner.py` look for OpenFOAM in the tools folder.
+Most of these programs are under the GPL, and PrusaSlicer is under the AGPL. Whoever hands out a
+program built by us also has to hand out its exact source and the scripts that built it.
+
+- Publish the `.tar.xz` and its `-source.tar` **on the same release page, always together**. The
+  `-source.tar` holds every source archive that went into the program, unchanged, and the pins and
+  scripts from `packaging/linux/`. The recipes make their small source changes themselves, so the
+  scripts are the whole record of them.
+- Keep the source up for as long as the program can be downloaded, including for older versions of
+  the app.
+- The program's `licenses/` folder holds every license text and `SOURCES.json`, which names each
+  source, its version, its address and its SHA-256.
+- They stay separate programs that Chudware starts. Nothing in Chudware links to them, imports
+  them or puts them inside its own packages; setup downloads them.
+
+Only the person in charge of releases publishes them. After that, one pull request adds the entries
+to `services/installer/tools.lock.json`, removes the gaps from `scripts/release_tools.json` and
+`setUpHere()`, changes the rows in `contracts/licenses.md` from planned to installed by setup, adds
+the programs to `THIRD_PARTY_NOTICES.md` as handed out by Chudware with their source address, and
+makes `foam_runner.py` look for OpenFOAM in the tools folder.

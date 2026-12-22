@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import sys
 import tarfile
 from pathlib import Path
 
@@ -32,9 +33,10 @@ Version References:
 
 def test_every_program_has_pins_a_recipe_and_a_check():
     assert set(PINS["tools"]) == set(builder.RECIPES)
+    checks = (ROOT / "packaging/linux" / builder.CHECK).read_text(encoding="utf-8")
     used = set()
     for tool, recipe in PINS["tools"].items():
-        assert recipe["check"], tool
+        assert f"\n{tool})\n" in checks, tool
         used |= set(builder.needed_sources(tool))
         assert set(recipe.get("build_only", [])) <= set(recipe["sources"]), tool
     assert used == set(PINS["sources"])
@@ -127,3 +129,62 @@ def test_licenses_are_read_from_a_librarys_own_archive(tmp_path):
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(folder, "lib-1")
     assert builder.archived_licenses(archive) == {"LICENSE.txt": b"terms"}
+
+
+def test_programs_are_tried_on_the_systems_the_packages_are_tested_on():
+    smoke = (ROOT / "packaging/linux/smoke_distros.sh").read_text(encoding="utf-8")
+    assert set(PINS["systems"]) == set(re.findall(r"(?m)^smoke (\S+)", smoke))
+    command = builder.test_command("podman", "fedora:44", "true", "git", ROOT)
+    assert f"{ROOT}:/tool:ro" in " ".join(command) and "--memory=8g" in command
+
+
+def test_a_stopped_build_continues_without_repeating_finished_commands(tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "needed_sources", lambda tool: [])
+    count = tmp_path / "count"
+    count.write_text("")
+
+    def compile_twice():
+        b = builder.Build("git", tmp_path, tmp_path, 1)
+        add = "import sys; open(sys.argv[1], 'a').write('x')"
+        b.run(sys.executable, "-c", add, count, cwd=tmp_path)
+        b.run(sys.executable, "-c", add, b.stage / "program", cwd=tmp_path)
+        return b
+
+    compile_twice()
+    assert (compile_twice().stage / "program").is_file()
+    assert count.read_text() == "x"
+
+
+def test_the_source_bundle_holds_the_sources_and_the_scripts(tmp_path, monkeypatch):
+    kept = tmp_path / "libredwg.tar.xz"
+    kept.write_bytes(b"source")
+    monkeypatch.setattr(builder, "fetch", lambda name, folder: kept)
+    result = builder.pack_source("libredwg", tmp_path, [], tmp_path / "x-source.tar")
+    with tarfile.open(tmp_path / "x-source.tar") as tar:
+        assert set(tar.getnames()) == {*builder.SCRIPTS, "sources/libredwg.tar.xz"}
+    assert result["sha256"] == builder.sha256(tmp_path / "x-source.tar")
+
+
+def test_a_source_is_unpacked_once_and_found_again_beside_a_link(tmp_path):
+    (tmp_path / "tree/demo-1").mkdir(parents=True)
+    archive = tmp_path / "demo.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(tmp_path / "tree/demo-1", "demo-1")
+    top = builder.unpack(archive, tmp_path / "src/demo")
+    (top / "built").touch()
+    try:
+        (top.parent / "beside").symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pass  # Windows without the right to make links
+    assert builder.unpack(archive, tmp_path / "src/demo") == top
+    assert (top / "built").is_file()
+
+
+def test_the_license_ledger_names_every_program_and_library_version():
+    ledger = (ROOT / "contracts/licenses.md").read_text(encoding="utf-8")
+    section = ledger.split("### Linux builds made by Chudware")[1].split("\n## ")[0]
+    for tool, recipe in PINS["tools"].items():
+        for name in set(recipe["sources"]) - set(recipe.get("build_only", [])):
+            if name != "openfoam-thirdparty":  # listed by what is used from it
+                pin = PINS["sources"][name]
+                assert pin["version"] in section and pin["license"] in section, name
