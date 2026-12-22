@@ -87,12 +87,17 @@ def fetch(name: str, folder: Path) -> Path:
 
 def unpack(archive: Path, folder: Path) -> Path:
     """Unpack once; return the archive's top folder, or `folder` if it has none."""
+    def inside(info: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+        if info.issym() and info.linkname.startswith("/"):
+            return None  # QEMU carries one, for an old Mac's X11
+        return tarfile.data_filter(info, path)
+
     if not folder.is_dir():
         part = folder.with_name(folder.name + ".part")
         shutil.rmtree(part, ignore_errors=True)
         part.mkdir(parents=True)
         with tarfile.open(archive) as tar:
-            tar.extractall(part, filter="data")
+            tar.extractall(part, filter=inside)
         part.rename(folder)
     entries = [path for path in folder.iterdir() if not path.is_symlink()]
     return entries[0] if len(entries) == 1 and entries[0].is_dir() else folder
@@ -221,9 +226,11 @@ def build_calculix(b: Build) -> None:
     old_c = "CFLAGS=-O2 -fPIC -std=gnu89 -w"
     b.make(spooles, "global", "CC=gcc", old_c, jobs=1)  # its makefiles update one archive in turn
     b.run("make", "-f", "makeGlobalLib", "CC=gcc", old_c, cwd=spooles / "MT/src")
-    b.make(b.src["openblas"], "libs", "netlib", "NO_SHARED=1", "NO_LAPACKE=1", "NO_CBLAS=1",
-           "USE_OPENMP=1", "NUM_THREADS=64", "TARGET=PRESCOTT", "DYNAMIC_ARCH=1",
-           "DYNAMIC_LIST=HASWELL ZEN SKYLAKEX", f"MAKE_NB_JOBS={b.jobs}", "CC=gcc", "FC=gfortran")
+    for part in ("libs", "netlib"):  # both write one archive, so not in one parallel make
+        b.make(b.src["openblas"], part, "NO_SHARED=1", "NO_LAPACKE=1", "NO_CBLAS=1",
+               "USE_OPENMP=1", "NUM_THREADS=64", "TARGET=PRESCOTT", "DYNAMIC_ARCH=1",
+               "DYNAMIC_LIST=HASWELL ZEN SKYLAKEX", f"MAKE_NB_JOBS={b.jobs}", "CC=gcc",
+               "FC=gfortran")
     blas = b.deps / "lib/libopenblas.a"
     shutil.copy(next(b.src["openblas"].glob("libopenblas*.a")), blas)
     b.cmake(b.src["arpack-ng"], f"-DBLAS_LIBRARIES={blas}", f"-DLAPACK_LIBRARIES={blas}",
@@ -231,7 +238,7 @@ def build_calculix(b: Build) -> None:
     src = next(b.src["calculix"].rglob("Makefile_MT")).parent
     main = f"ccx_{PINS['sources']['calculix']['version']}"
     b.make(src, "-f", "Makefile_MT", f"{main}.o", f"{main}_MT.a", "CC=gcc", "FC=gfortran",
-           f"CFLAGS=-O2 -fopenmp -std=gnu89 -w -I{spooles} -DARCH=\"Linux\" -DSPOOLES -DARPACK "
+           f"CFLAGS=-O2 -fopenmp -std=gnu99 -fpermissive -w -I{spooles} -DARCH=\"Linux\" -DSPOOLES -DARPACK "
            "-DMATRIXSTORAGE -DNETWORKOUT -DUSE_MT=1",
            "FFLAGS=-O2 -fopenmp -cpp -std=legacy -fallow-argument-mismatch -w")
     (b.stage / "bin").mkdir()
@@ -392,6 +399,8 @@ def build_openfoam(b: Build) -> None:
 
 def build_prusa_slicer(b: Build) -> None:
     src, prefix = b.src["prusa-slicer"], b.root / "prusa-deps"
+    replace_text(src / "deps/CMakeLists.txt", "list(APPEND SYSTEM_PROVIDED_PACKAGES ZLIB)",
+                 "# ZLIB is built here too")
     # The project pins its libraries itself, each with a SHA-256. Without the window only these
     # few are not needed.
     b.run("cmake", "-S", src / "deps", "-B", b.root / "deps-build", "-DCMAKE_BUILD_TYPE=Release",
@@ -399,7 +408,8 @@ def build_prusa_slicer(b: Build) -> None:
           f"-DPrusaSlicer_deps_DEP_DOWNLOAD_DIR={b.sources / 'prusa-slicer-deps'}",
           "-DPrusaSlicer_deps_PACKAGE_EXCLUDES=wxWidgets|OpenCSG|z3|Catch2", cwd=b.root)
     b.run("cmake", "--build", b.root / "deps-build", "--parallel", "1", cwd=b.root,
-          env={"CMAKE_BUILD_PARALLEL_LEVEL": str(b.jobs), "MAKEFLAGS": f"-j{b.jobs}"})
+          # -k: one run shows every library that does not build.
+          env={"CMAKE_BUILD_PARALLEL_LEVEL": str(b.jobs), "MAKEFLAGS": f"-k -j{b.jobs}"})
     out = b.root / "slicer-build"
     b.run("cmake", "-S", src, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
           "-DSLIC3R_GUI=OFF", "-DSLIC3R_STATIC=ON", "-DSLIC3R_PCH=OFF", "-DSLIC3R_FHS=OFF",

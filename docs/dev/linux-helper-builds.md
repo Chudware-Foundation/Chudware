@@ -34,7 +34,8 @@ FROM fedora:44
 RUN dnf -y install gcc gcc-c++ gcc-gfortran libstdc++-static libgfortran-static \
     libquadmath-static make cmake ninja-build pkgconf-pkg-config binutils autoconf automake \
     libtool bison flex flex-devel m4 perl patch diffutils file which xz bzip2 unzip python3 \
-    python3-packaging dbus-devel mesa-libGL-devel mesa-libGLU-devel
+    python3-packaging python3-pip python3-setuptools python3-wheel git-core dbus-devel \
+    mesa-libGL-devel mesa-libGLU-devel
 EOF
 pgrep -x Runner.Worker || podman run --rm --name helper-build --memory=8g --memory-swap=8g \
   --security-opt label=disable -v "$PWD/packaging/linux:/scripts:ro" -v $base:/base helper-build \
@@ -84,7 +85,7 @@ has not been built yet.
 | ngspice 47 | 4 min | The starter script tells it where its code models are |
 | OpenOCD 0.12.0 | 1.5 min | Not tried with a real probe |
 | Git 2.56.1 | 2.5 min | HTTPS uses mbedTLS, because OpenSSL's license rules out shipping it linked into Git |
-| CalculiX 2.24 | medium | 1990s C and Fortran with a new compiler |
+| CalculiX 2.24 | 10 min | Most of that is OpenBLAS. Its bending, vibration, buckling and heat results match the formulas |
 | QEMU 11.1.0 | medium | Arm only, no optional parts |
 | PrusaSlicer 2.9.6 | large | Command line only. Its pinned libraries (Boost 1.83, OCCT 7.6.1) are older than the compiler. The least certain of the eight |
 | OpenFOAM v2412 | largest | Only the programs `services/sim/foam_runner.py` needs, with its own OpenMPI. Uses the system's C++ library |
@@ -97,6 +98,14 @@ If one of them turns out not to be practical, leave it out, keep its entry in th
 Most of these programs are under the GPL, and PrusaSlicer is under the AGPL. Whoever hands out a
 program built by us also has to hand out its exact source and the scripts that built it.
 
+- They get a GitHub release of their own, tagged `linux-tools-1`, and marked as a **pre-release**.
+  The updater, `install.sh` and the website read the latest full release, and `release.yml` the
+  newest one that is not a pre-release, so none of them can pick it up. A tag without `v` in front
+  starts no release build.
+- Never replace a published file: the app pins its SHA-256. New versions go to `linux-tools-2`.
+  Never delete one of these releases while a version of the app still downloads from it.
+- The release text says that these are unofficial builds made for Chudware, and links each
+  original project.
 - Publish the `.tar.xz` and its `-source.tar` **on the same release page, always together**. The
   `-source.tar` holds every source archive that went into the program, unchanged, and the pins and
   scripts from `packaging/linux/`. The recipes make their small source changes themselves, so the

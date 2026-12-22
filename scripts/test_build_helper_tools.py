@@ -180,6 +180,17 @@ def test_a_source_is_unpacked_once_and_found_again_beside_a_link(tmp_path):
     assert (top / "built").is_file()
 
 
+def test_a_link_out_of_a_source_is_left_out(tmp_path):
+    archive = tmp_path / "demo.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        folder, link = tarfile.TarInfo("demo-1"), tarfile.TarInfo("demo-1/include")
+        folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+        link.type, link.linkname = tarfile.SYMTYPE, "/opt/X11/include"
+        tar.addfile(folder)
+        tar.addfile(link)
+    assert list(builder.unpack(archive, tmp_path / "src/demo").iterdir()) == []
+
+
 def test_the_license_ledger_names_every_program_and_library_version():
     ledger = (ROOT / "contracts/licenses.md").read_text(encoding="utf-8")
     section = ledger.split("### Linux builds made by Chudware")[1].split("\n## ")[0]
