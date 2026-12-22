@@ -4295,7 +4295,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             // The click resolved to an edge/vertex while a fixture/load well is
             // armed — tell the user instead of silently dropping it.
             st.toast(ui::ToastLevel::Info,
-                     "Fixtures and loads take faces — click a model face");
+                     item.hit.kind == render::PickKind::Edge
+                         ? "That is an edge. Click inside a face."
+                         : "That is a corner. Click inside a face.");
+            simPickConsumed = true; // the tool took the click: leave no stray selection
           }
         }
       } else {

@@ -79,7 +79,7 @@ static int             s_uiHoverFrame = -10;
 // is on screen: the topology ids under the pointer at the time belong to the model before the
 // rebuild.
 struct QueuedPick {
-    bool armed = false, ctrl = false, vertices = true;
+    bool armed = false, ctrl = false, vertices = true, facesOnly = false;
     std::string docId;
     int px = 0, py = 0, vw = 0, vh = 0, radius = 0;
     float yaw = 0, pitch = 0, zoom = 0, pan[3] = {0, 0, 0};
@@ -4846,6 +4846,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                                       viewportRightClick;
             int pickRadius = 0;          // this frame's hover pick, for a click held in s_queuedPick
             bool pickVertices = true;
+            // Simulation setup tools take faces only, so an edge or corner under the pointer
+            // never steals the click from its face.
+            const bool facesOnly = !inAnySketch && st.simManager &&
+                                   !(st.propertyManager && st.propertyManager->active()) &&
+                                   st.simManager->wantsViewportFacePick(st);
             if (imgHovered && (!navigating() || pickingPress) &&
                 !s_lmbDragActive && !originPickHot && !regionPickerHot && !planePickerHot &&
                 !axisPickerHot && !pointPickerHot && !curvePickerHot && !axisSelectHot &&
@@ -4871,7 +4876,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 // radius for the tools that explicitly hunt edges (Convert Entities, edge wells).
                 // pickFinalPreferEdge falls back to the exact-pixel face when nothing thin is in range.
                 const float snapRadius = preferEdge ? 14.0f : 7.0f;
-                ensurePickFresh(false, pickingPress);
+                ensurePickFresh(facesOnly, pickingPress);
                 const render::PickHit previousHover = st.hover;
                 const int radius = (int)(snapRadius * ui::uiScale);
                 pickRadius = radius;
@@ -4880,7 +4885,9 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
                     viewportRightClick ||
                     (sketch && sketch->needsModelPicks());
-                if (sameFramePick)
+                if (facesOnly)
+                    st.hover = st.idPass->pickFinal(px, py, vw, vh);
+                else if (sameFramePick)
                     st.hover = st.idPass->pickFinalPreferEdge(px, py, vw, vh, radius, vertices);
                 else
                     st.hover = st.idPass->pickFinalPreferEdgeAsync(px, py, vw, vh, radius, vertices);
@@ -4907,8 +4914,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     q.pan[1] == st.pan[1] && q.pan[2] == st.pan[2];
                 render::PickHit hit;
                 if (q.docId == st.docMirror.docId() && routedPickActive(st) && sameView) {
-                    ensurePickFresh(false, /*immediate=*/true);
-                    hit = st.idPass->pickFinalPreferEdge(q.px, q.py, vw, vh, q.radius, q.vertices);
+                    ensurePickFresh(q.facesOnly, /*immediate=*/true);
+                    hit = q.facesOnly ? st.idPass->pickFinal(q.px, q.py, vw, vh)
+                                      : st.idPass->pickFinalPreferEdge(q.px, q.py, vw, vh, q.radius,
+                                                                       q.vertices);
                 }
                 if (!hit.valid()) {
                     if (q.docId == st.docMirror.docId() && routedPickActive(st))
@@ -4936,7 +4945,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (st.contextPickActive && st.hover.valid()) addPickContextRef(st, st.hover);
                 if (st.hover.valid() && !st.contextPickActive && pickRadius > 0 &&
                     routedPickActive(st) && syncEngineCallWouldQueue(st)) {
-                    s_queuedPick = {true, io.KeyCtrl, pickVertices, st.docMirror.docId(),
+                    s_queuedPick = {true, io.KeyCtrl, pickVertices, facesOnly, st.docMirror.docId(),
                                     (int)(io.MousePos.x - vr0.x), (int)(io.MousePos.y - vr0.y),
                                     vw, vh, pickRadius, st.yaw, st.pitch, st.zoom,
                                     {st.pan[0], st.pan[1], st.pan[2]}};
@@ -5968,9 +5977,12 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         }
 
         // Wave4: context-cube pick mode banner (mirrors PM selection-well language).
-        if (st.contextPickActive) {
+        // An active simulation setup tool says what a face click does the same way.
+        const std::string simHint = st.simManager && !st.contextPickActive
+                                        ? st.simManager->pickHint(st) : std::string();
+        if (st.contextPickActive || !simHint.empty()) {
             const float s2 = ui::uiScale;
-            const char* hint =
+            const char* hint = !simHint.empty() ? simHint.c_str() :
                 "Pick parts, faces, edges, sketches, or features for chat — Esc to finish";
             ImVec2 ts = ImGui::CalcTextSize(hint);
             float bannerRight = cr1.x;
