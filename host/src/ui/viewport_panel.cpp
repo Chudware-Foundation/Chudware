@@ -1045,7 +1045,8 @@ static bool extrudeSketchPlane(AppState& st, const std::string& fid, Vec3& origi
 
 // The handle of an extrude whose profile is a flat model face. The picked selector already holds
 // that face's centre and outward normal, and the walls it grows usually join the body's own, which
-// leaves no cap pair to measure. A cut goes into the body whichever way flip points.
+// leaves no cap pair to measure. A boss grows along the normal and a cut against it; flip reverses
+// either one.
 static bool extrudeFaceHandle(AppState& st, const std::string& fid, bool flip, double depth,
                               Vec3& axisOut, float anchorOut[3]) {
     const nlohmann::json* feat = findFeature(st.docMirror.tree(), fid);
@@ -1066,7 +1067,7 @@ static bool extrudeFaceHandle(AppState& st, const std::string& fid, bool flip, d
     const nlohmann::json params = feat->value("params", nlohmann::json::object());
     if (params.value("start", std::string("sketch_plane")) != "sketch_plane") return false;
     if (params.value("end", std::string("blind")) == "mid_plane") depth *= 0.5;
-    const float side = flip || params.value("mode", std::string("boss")) == "cut" ? -1.0f : 1.0f;
+    const float side = flip != (params.value("mode", std::string("boss")) == "cut") ? -1.0f : 1.0f;
     axisOut = Vec3(normal.x * side, normal.y * side, normal.z * side);
     anchorOut[0] = centre.x + axisOut.x * (float)depth;
     anchorOut[1] = centre.y + axisOut.y * (float)depth;
