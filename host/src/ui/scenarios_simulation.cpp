@@ -684,8 +684,8 @@ static void saBuildSteps(SimAuditShot& A) {
 
     // ---- Piping: every form; route / solve / spec / BOM through the panel's own buttons ----
     S.push_back(saCmd("piping_network", pipeTab, "sim_piping_new"));
-    S.push_back(saExpanded("piping_network_native_parameters", pipeTab, nullptr, "Edit native parameters",
-                            0, "Hide native parameters"));
+    S.push_back(saExpanded("piping_network_native_parameters", pipeTab, nullptr, "Edit advanced parameters",
+                            0, "Hide advanced parameters"));
     S.push_back(saAction("piping_route", pipeTab, "sim_piping_route",
                          [](AppState& st, ui::SimManager& sm) {
                              const double a[3] = {-400.0, 0.0, 0.0}, b[3] = {400.0, 0.0, 0.0};
@@ -700,17 +700,17 @@ static void saBuildSteps(SimAuditShot& A) {
                          [](AppState& st, ui::SimManager& sm) { return sm.piping().runSpecCheck(st); }, 60.0));
     S.push_back(saAction("piping_bom", pipeTab, "sim_piping_bom",
                          [](AppState& st, ui::SimManager& sm) { return sm.piping().runBom(st); }, 60.0));
-    S.push_back(saExpanded("piping_solve_native_parameters", pipeTab, "sim_piping_solve", "Edit native parameters",
-                            0, "Hide native parameters", "Conditions"));
+    S.push_back(saExpanded("piping_solve_native_parameters", pipeTab, "sim_piping_solve", "Edit advanced parameters",
+                            0, "Hide advanced parameters", "Conditions"));
     S.push_back(saCmd("piping_internal_cfd", pipeTab, "sim_piping_flow"));
-    S.push_back(saExpanded("piping_flow_native_parameters", pipeTab, "sim_piping_flow", "Edit native parameters",
-                            0, "Hide native parameters", "Setup"));
+    S.push_back(saExpanded("piping_flow_native_parameters", pipeTab, "sim_piping_flow", "Edit advanced parameters",
+                            0, "Hide advanced parameters", "Setup"));
     S.push_back(saCmd("piping_vessel", pipeTab, "sim_piping_vessel"));
-    S.push_back(saExpanded("piping_vessel_native_parameters", pipeTab, "sim_piping_vessel", "Edit native parameters",
-                            0, "Hide native parameters", "Setup"));
+    S.push_back(saExpanded("piping_vessel_native_parameters", pipeTab, "sim_piping_vessel", "Edit advanced parameters",
+                            0, "Hide advanced parameters", "Setup"));
     S.push_back(saCmd("piping_duct", pipeTab, "sim_piping_duct"));
-    S.push_back(saExpanded("piping_duct_native_parameters", pipeTab, "sim_piping_duct", "Edit native parameters",
-                            0, "Hide native parameters", "Segments"));
+    S.push_back(saExpanded("piping_duct_native_parameters", pipeTab, "sim_piping_duct", "Edit advanced parameters",
+                            0, "Hide advanced parameters", "Segments"));
 
     // ---- Hydraulics: build the circuit through the panel, then every side form + central view ----
     custom("hyd_circuit", VP, [hydTab](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
@@ -1548,7 +1548,7 @@ static bool siNativeEditor(const char* apply) {
 static bool siPipingEditor() {
     auto& I = g_si;
     ImVec2 point;
-    if (I.pipingEditorOpened || shotItem("Hide native parameters", false) || shotItem("Apply parameters", false)) {
+    if (I.pipingEditorOpened || shotItem("Hide advanced parameters", false) || shotItem("Apply parameters", false)) {
         I.pipingEditorOpened = true;
         return siNativeEditor("Apply parameters");
     }
@@ -1561,7 +1561,7 @@ static bool siPipingEditor() {
             return false;
         }
     }
-    if (siSeek("Edit native parameters", point)) {
+    if (siSeek("Edit advanced parameters", point)) {
         I.pipingEditorOpened = true;
         siGesture(point, point, false, "Open actual piping canonical JSON editor");
     }

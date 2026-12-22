@@ -105,7 +105,8 @@ FITTINGS + MINOR LOSSES: piping_edit draws runs (tees/elbows appear at
   three_k, cv, table). A tee's loss is per path: update_fitting(id=<tee>,
   params={'k_model_run':{'kind':'constant','K':kr},
           'k_model_branch':{'kind':'constant','K':kb}}) -- straight-through K on
-  run_ids[1], branch K on branch_run, each on that pipe's velocity. Never add a
+  each run_ids leg carrying flow away, branch K on branch_run, each on that
+  pipe's velocity. Never add a
   custom fitting as a stand-in for a tee or bend loss: every fitting is a
   piping_bom item. Unknown params keys refuse unknown_param and list the accepted
   keys. piping_fitting_k previews K (tees return paths.run / paths.branch).
