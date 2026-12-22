@@ -65,9 +65,14 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes, masses) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequencies (Hz) of the held part.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
+  An assembly or mixed part: omit material and each body uses the one applied to it (name one
+  body in per_body, without a default, to change only that body), or pass
+  material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid
+  ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
+  or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
@@ -521,8 +526,9 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
   exact numeric fields and an expandable native-parameter editor. Gestures are
   additive conveniences, not substitutes for solver parameters:
     Structural / modal / buckling / contact / fatigue / frequency-response /
-      thermal FEA: drag a model face into a boundary well, or drag a compatible
-      fixture/load/thermal tool onto a face. Boundary chips identify targets;
+      thermal FEA: click a setup tool, then each model face it applies to (click a
+      face again to remove it, Esc to finish), or drag the tool onto a face or a
+      face into a boundary well. Boundary chips identify targets;
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
       and manufacturing controls; the complete native definition stays editable.

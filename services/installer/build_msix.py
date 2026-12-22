@@ -9,11 +9,14 @@ from pathlib import Path, PureWindowsPath
 import re
 import shutil
 from string import Template
+import struct
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote
 from xml.sax.saxutils import escape
 import zipfile
+import zlib
 
 from services.installer import payload_manifest as pm
 
@@ -62,6 +65,45 @@ def stage_store_assets(root: Path) -> list[Path]:
         for theme in ("unplated", "lightunplated"):
             shutil.copy(icon, icon.with_name(f"{icon.stem}_altform-{theme}.png"))
     return sorted(assets.iterdir())
+
+
+def pack(mapping: Path, package: Path) -> None:
+    """Run MakeAppx. It prints two lines per file, so its output is shown only when it fails."""
+    done = subprocess.run([find_sdk_tool("makeappx.exe"), "pack", "/f", mapping, "/p", package, "/no"],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    if done.returncode:
+        print(done.stdout[-8000:], flush=True)
+        done.check_returncode()
+
+
+def check_contents(package: Path, expected: dict[str, str]) -> None:
+    """Check that *package* holds each file of the payload with the SHA-256 it was signed with.
+
+    Every file is unpacked and hashed. zlib and hashlib release the GIL, so threads share the
+    work; reading through ZipFile, 4 KB at a time on one thread, took twice as long as packing.
+    """
+    with zipfile.ZipFile(package) as archive:
+        # MSIX stores OPC part names, including percent-encoded spaces.
+        parts = {unquote(info.filename): info for info in archive.infolist()}
+    # The largest files first, dealt out evenly.
+    order = sorted(expected, key=lambda relative: -parts["Chudware/" + relative].file_size)
+    workers = max(1, min(8, os.cpu_count() or 1))
+
+    def check(mine: list[str]) -> None:
+        with package.open("rb") as stream:
+            for relative in mine:
+                info = parts["Chudware/" + relative]
+                stream.seek(info.header_offset)
+                name, extra = struct.unpack("<26x2H", stream.read(30))
+                stream.seek(name + extra, os.SEEK_CUR)
+                data = stream.read(info.compress_size)
+                if info.compress_type == zipfile.ZIP_DEFLATED:
+                    data = zlib.decompress(data, -zlib.MAX_WBITS, info.file_size)
+                if hashlib.sha256(data).hexdigest() != expected[relative]:
+                    raise pm.PayloadManifestError(f"MSIX content mismatch for {relative}")
+
+    with ThreadPoolExecutor(workers) as pool:
+        list(pool.map(check, (order[start::workers] for start in range(workers))))
 
 
 def build_msix(payload: Path, out: Path, *, version: str, release_public_key: str,
@@ -118,16 +160,9 @@ def build_msix(payload: Path, out: Path, *, version: str, release_public_key: st
         mapping = work / "files.txt"
         mapping.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
         package = work / artifact.name
-        subprocess.run([find_sdk_tool("makeappx.exe"), "pack", "/f", mapping, "/p", package, "/no"],
-                       check=True)
+        pack(mapping, package)
         # Check the bytes that will actually be uploaded, including the two sidecars.
-        with zipfile.ZipFile(package) as archive:
-            # MSIX stores OPC part names, including percent-encoded spaces.
-            parts = {unquote(path): path for path in archive.namelist()}
-            for relative, digest in expected.items():
-                with archive.open(parts["Chudware/" + relative]) as stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                        raise pm.PayloadManifestError(f"MSIX content mismatch for {relative}")
+        check_contents(package, expected)
         package.rename(artifact)
     return artifact
 

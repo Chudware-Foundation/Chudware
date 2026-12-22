@@ -521,7 +521,7 @@ back before it is moved into place. libchudware infers `dwg` from a `.dwg` path 
 | method | params → result |
 |---|---|
 | `export_drawing` / `drawing_export` | `{doc_id, path, format?:"dxf"\|"pdf"\|"svg"\|"dwg"}` → `{path, format, visible, hidden, entities}`. `doc_id` is a **drawing** registry id (from `drawing_new`). Flattens every sheet/view's `visible`+`hidden` polylines (already in absolute sheet-mm) to layers **VISIBLE** (solid) + **HIDDEN** (dashed) and writes the file. `export_failed` when the drawing has no view geometry. |
-| `export_flat_dxf` | `{doc_id, path, format?:"dxf"\|"pdf"\|"dwg"}` → `{path, format, bend_lines, outline_points, flat_area, entities}`. `doc_id` is a **part** doc id. The active sheet-metal part's flat pattern: the blank boundary on layer **OUTLINE** + the bend lines on a SEPARATE layer **BEND** (the key sheet-metal split). Compiles with a FRESH cache so `sm_flat_pattern` repopulates its side-channel (same caveat as `weld_cut_list`); `invalid_op` when the part has no flat pattern (add a Flatten feature first) or is an assembly. |
+| `export_flat_dxf` | `{doc_id, path, format?:"dxf"\|"pdf"\|"dwg"}` → `{path, format, bend_lines, outline_points, flat_area, entities}`. `doc_id` is a **part** doc id. The active sheet-metal part's flat pattern: the blank boundary on layer **OUTLINE** + the bend lines on a SEPARATE layer **BEND** (the key sheet-metal split). Compiles with a FRESH cache so `sm_flat_pattern` repopulates its side-channel (same caveat as `weld_cut_list`); `invalid_op` when the part has no flat pattern (add a Flatten feature first) or is an assembly. The reply also has `units` ("mm"), `viewed_from` (the outward normal of the side the drawing shows) and `bends`: `[{feature_id, direction:"up"\|"down", angle_deg, inner_radius, bend_allowance, line:[[x,y],[x,y]]}]`, "up" folding toward the viewer. BEND carries those centre lines, one per bend (a part saved before they were recorded has its tangent lines and an empty `bends`), and a round hole is a CIRCLE. |
 
 Layer→style: VISIBLE/OUTLINE = white(7)/continuous, HIDDEN = red(1)/dashed (continuous in DWG),
 BEND = green(3)/continuous. The flat-pattern geometry is surfaced on `CompileResult.sheet_metal_flat`
@@ -4351,6 +4351,16 @@ Worker RPC contract revision 2.10. The wire protocol major remains 2.
 - `sim_run_fatigue` takes the mean stress as `|lmin + lmax| / 2` times von Mises, always tensile, so
   a cycle of `-1` to `0` scores the same as `0` to `1`. `crit_sigma_m` is therefore never negative.
 
+## Mixed-material modal studies (2026-12-22, additive)
+
+`sim_run_modal` accepts `material.per_body` with an optional `default`, in the form §30 uses for
+`sim_run_static`; every entry needs `E_mpa`, `nu` and `density_g_cm3`. It also accepts
+`study.interfaces` and `bond_gap_mm`, with `bonded` pairs and a `default` of `bonded` or `free`
+(omitted: `free`). Contact is refused. The reply adds `material` (the effective properties per
+ordinal) and `interfaces.bonded`: `[{a, b, pairs}]`. With fixtures, a body that no chain of bonds
+joins to a held one is refused, and `unjoined_bodies` lists it. MCP `run_fea_modal` bonds
+touching bodies when `per_body` is given without `interfaces`.
+
 ## PCB Manager RF actions
 
 `em_pcb_rf` runs on the general services worker. Its request carries `action`,
@@ -4392,3 +4402,20 @@ boundary sections and response limits there are refused.
   `mass_final_g` when a design was reconstructed). `mass_final_g` counts partly dense elements.
 - The finished job reply of `run_topology_optimization` adds `simulations`, an object keyed by
   simulation name.
+
+## Placed face picks (2026-12-21, additive)
+
+`doc_resolve_pick` with `kind:"face"` may also return `document_selector`: the same face as
+`doc_query` and `doc_face_points` read it, in the placed (world) frame, with a `hint_index`
+that counts across every body of the document. It is present for every assembly face and for
+faces of a part's second and later bodies. `selector` is unchanged: in an assembly it stays in
+the component's own frame, for mates. A simulation boundary stores `document_selector` when it
+is present; the component-local selector would resolve to a face of whichever component sits at
+the origin.
+
+`doc_face_points` replies carry `pick: {body, topo}`, the resolved face in the numbering of
+`doc_resolve_pick` and the display mesh at the current revision.
+
+Touching bodies can have faces with the same centroid and area (stacked plates, a pin in its
+bore). The recorded `normal` and `concavity` then pick the body, and after them the nearest
+`hint_index`.

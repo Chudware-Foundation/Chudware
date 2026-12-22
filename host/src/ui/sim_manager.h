@@ -18,12 +18,15 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "../render/aicm_loader.h"   // render::DocMesh for motion study body-transform cache
+#include "../render/face_samples.h"  // points and normals the setup glyphs stand on
 #include "hydraulic_panel.h"         // hydraulic circuit design / sizing / simulation panel (Hydraulics tab)
 #include "piping_panel.h"            // piping / internal-flow / industrial sizing panel (Piping tab)
 #include "sim_topology.h"            // topology capabilities / settings + results views
@@ -96,6 +99,7 @@ struct SimSel {
     nlohmann::json selector;     // resolved face selector (kind=="face")
     uint32_t pickBody = 0;       // AICM body id (1-based) — 0 = unknown (not highlightable)
     uint32_t pickTopo = 0;       // face topo id (1-based)
+    uint64_t pickMesh = 0;       // pickMeshGen_ those ids were last resolved against
 };
 
 // One selector well's captured face picks (+ a short chip label).
@@ -317,6 +321,7 @@ struct Study {
     // `fixtures`/`loads` above are a read-only mirror of its structural wells for the viewport
     // indicator glyphs; they are never serialized for a topology study.
     nlohmann::json topo;
+    uint64_t topoPickMesh = 0; // mesh generation its picks were matched to
     // Transient (never persisted): last prep/run status line and the runs decorated with the
     // off-draw artifact checks (missing / stale) for the results panel.
     std::string topoStatus;
@@ -521,6 +526,9 @@ public:
     bool centralViewActive() const { return hydraulic_.ownsCentralView(); }
     void drawCentralView(AppState& st) { hydraulic_.drawCentralView(st); }
     void drawViewportHud(AppState& st) { hydraulic_.drawViewToggleHud(st); }
+    // What the next model-face click does ("" while no setup tool takes picks). The viewport shows
+    // it as a banner, so an active tool is visible where the clicks go.
+    std::string pickHint(AppState& st) const;
 
     // ---- scripted-shot helpers (CHUDWARE_SHOT=fea), preserved from the old SimPanel ----
     void configureActive(AppState& st, float density, const std::string& materialKey);
@@ -624,8 +632,10 @@ private:
         SimNode     node  = SimNode::Study;
         int         status = 0;        // 0 ready, 1 optional / not set, 2 needs attention
         std::string issue;             // first problem of that node ("" when ready)
+        std::string value;             // what is set now ("6 modes", "2 faces"), "" = just ready
     };
     std::vector<SetupStep> setupSteps(AppState& st, const Study& s);
+    void goToSetupStep(AppState& st, const Study& s, const SetupStep& step);
     void drawStudyOptions(AppState& st, Study& s);   // Study-node body per study type
     void drawRunPage(AppState& st, Study& s);        // stepper "Run" page (live progress, traces, last run)
     struct RunPageView { std::string studyId; SimNode node = SimNode::Study; bool sawRunning = false; };
@@ -720,9 +730,6 @@ private:
     // Advance the playback frame on the main thread (called from tick()).
     void tickMotion(AppState& st);
 
-    // pick capture: append every currently-selected face into `well`.
-    void captureSelectionInto(AppState& st, SimWell& well);
-
     // Piping / internal flow / vessel / duct panel. Its records live in doc["studies"] next to
     // the FEA studies but are kept out of studies_ (refresh hands them over).
     PipingPanel piping_;
@@ -780,6 +787,19 @@ private:
     // Sync step (tick): keep studies' material keys in step with the part material and normalise
     // setup the forms used to fix up mid-draw (modal studies carry no loads).
     void syncStudies(AppState& st);
+    // Sync step (tick): after a rebuild, ask the engine which displayed face each boundary
+    // selector now names, so the highlight and the glyphs sit on the face the solver loads.
+    void syncPickIdentities(AppState& st);
+    void applyPickIdentity(AppState& st, const std::string& studyId, const nlohmann::json& clean,
+                           uint32_t body, uint32_t topo);
+    // The display mesh behind the glyphs, and the points sampled on it (sampled once per face).
+    std::shared_ptr<const render::DocMesh> glyphMesh(AppState& st) const;
+    mutable std::weak_ptr<render::DocMesh> glyphMesh_;
+    mutable std::unordered_map<uint64_t, render::FaceSamples> glyphPoints_;
+    std::weak_ptr<render::DocMesh> pickMesh_;
+    uint64_t pickMeshGen_ = 0;
+    // Answers for this mesh by selector text; {0, 0} is a face that is gone, null still asked.
+    std::unordered_map<std::string, std::optional<std::pair<uint32_t, uint32_t>>> pickIds_;
     // Shared Run gate behind run() and runBlocker().
     std::string runBlockerFor(AppState& st, const Study& s) const;
     // AppState the manager last ticked/drew with (runUi()/runBlocker() read it; AppState
@@ -1011,6 +1031,27 @@ private:
     // Armed well for viewport picking: -1 none, 0 = fixtures, >=1 = loads[armId-1]. Tied to sel_.
     int armedWell_ = -1;
     static constexpr int kArmFlowDirection = (1 << 20) + 1;
+    static constexpr int kArmTool = (1 << 20) + 2;     // toolLoad_ waits for its first face
+    static constexpr int kArmRoller = (1 << 20) + 3;   // fixtures, held along the face normal only
+
+    // ---- setup tools: click a tool, then faces (or select faces, then the tool) ----
+    // The active tool IS the armed well, so whatever disarms the well also releases the tool.
+    SimLoad toolLoad_;                                          // values of a load without faces yet
+    std::vector<std::pair<uint32_t, uint32_t>> toolFaces_;      // faces the temperature field edits
+    std::string armedTool(const Study& s) const;                // setupTools() token, "" = none
+    SimLoad* armedLoad(Study& s);                               // load the active tool edits, or null
+    void activateTool(AppState& st, const std::string& token);
+    void disarmTool(AppState& st);
+    void takeSelection(AppState& st);                           // selected faces -> the armed well
+    void applyToolFace(AppState& st, Study& s, nlohmann::json selector, uint32_t body,
+                       uint32_t topo, bool toggle);
+    bool stampFixture(AppState& st, Study& s, nlohmann::json& selector, uint32_t body,
+                      uint32_t topo, bool roller);              // false = this face cannot take it
+    SimLoad newToolLoad(AppState& st, const Study& s, const std::string& token) const;
+    void removeLoad(Study& s, int index);
+    void unbindEmptyLoad(Study& s);                             // armed load lost its last face
+    void drawSetupTools(AppState& st, Study& s, bool locked);
+    bool drawLoadFields(AppState& st, const Study& s, SimLoad& ld);
 
     bool running_ = false;          // a run launched by THIS manager is in flight
     int  runningStudy_ = -1;        // index of the study that launched the in-flight run

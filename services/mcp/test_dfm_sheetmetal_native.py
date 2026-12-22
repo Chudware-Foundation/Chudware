@@ -268,3 +268,48 @@ def test_rounded_pocket_corners_are_not_holes():
     row = _hole_edge_row(pocket, drilled, fillet=True)
     assert row["status"] == "warn" and row["metrics"]["holes_checked"] == 1, row
     assert row["regions"][0]["hole_edge_distance_mm"] == pytest.approx(2)
+
+
+def test_every_bend_of_a_cut_tray_is_measured():
+    # A real tray has several bends and is cut afterwards. Both used to stop the check.
+    from services.mcp.dfm_common import DfmContext
+    from services.mcp.dfm_rows_sheetmetal import rows
+
+    doc = cb.call("doc_new", {"kind": "part", "name": "cut_tray", "internal": True})["doc_id"]
+    profile = {"params": {"rules": {"min_flange_length_thickness_factor": 4,
+                                    "min_bend_radius_per_thickness": {"aluminum_6061_t6": 3}},
+                          "rule_sources": {}}}
+
+    def check(name):
+        ctx = DfmContext(doc, "sheet_metal", profile, [0, 0, 1], "default", options={"verify_fixes": False})
+        return rows(ctx, [name])[0]
+
+    def cut(name, entity, plane, offset, depth):
+        done = cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            cb.feat("sketch", f"{name} sketch", {"entities": [entity], "offset": offset}, {"plane": plane}),
+            cb.feat("extrude", name, {"depth": depth, "mode": "cut"}, {"profile": "$0"})]})
+        assert all(s.get("ok") for s in done["rebuild"]["feature_status"]), done
+        return done["id_map"]["$1"]
+
+    try:
+        _base(doc, width=80, height=60)
+        for near in ([0, 30, 1.5], [40, 0, 1.5], [0, -30, 1.5], [-40, 0, 1.5]):
+            added = _flange(doc, near, length=15)
+            assert all(s.get("ok") for s in added["rebuild"]["feature_status"]), added
+        cut("window", {"type": "rectangle", "center": [0, 0], "width": 20, "height": 10},
+            "plane.top", -5, 10)
+        row = check("flange_length")
+        assert row["status"] == "pass", row
+        assert row["metrics"]["bends_checked"] == 4
+        assert row["metrics"]["flange_length_mm"] == pytest.approx(15)
+
+        # Taking the top off every wall leaves no recorded tip: nothing may pass on the old length.
+        top = cut("trim", {"type": "rectangle", "center": [0, 0], "width": 200, "height": 200},
+                  "plane.top", 8, 30)
+        row = check("flange_length")
+        assert row["status"] == "not_evaluated" and "tip" in row["note"], row
+        cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            {"op": "set_suppressed", "id": top, "value": True}]})
+        assert check("flange_length")["status"] == "pass"
+    finally:
+        cb.call("doc_close", {"doc_id": doc})

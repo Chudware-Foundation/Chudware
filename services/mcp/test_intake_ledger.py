@@ -541,6 +541,12 @@ def test_dfm_rejects_invalid_build_direction(minted_documents, direction):
     assert result["ok"] is False and "build_dir" in result["error"], result
 
 
+def test_dfm_build_direction_may_arrive_as_text():
+    from services.mcp.intake_tools import _dfm_build_direction
+
+    assert _dfm_build_direction("[0, 0, -2]") == [0, 0, -1]
+
+
 def test_dfm_fdm_vertical_through_hole_does_not_require_support(minted_documents):
     doc = _part_with_ops(minted_documents, [
         cb.feat("box", "Block", {"length": cb.dim(30), "width": cb.dim(30),

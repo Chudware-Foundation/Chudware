@@ -9317,6 +9317,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         of listed; every touched, failed, warned or rolled-back feature is still listed. A batch with a
         mode:"cut" feature that removes ~no volume or splits the body adds a
         cut_warnings entry: the cut hit the most recent body, which may not be the one meant.
+        `warnings` lists what this batch newly caused, such as a fillet radius reduced to fit.
         A round cut that breaks out through the side of the body is reported there too,
         unless its opening lies inside another box/cylinder cut (a slot's round ends).
         Sketch mutations return sketch_readbacks: read them before further sketch edits.
@@ -9807,6 +9808,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                 for key in ("summary", "hint"):
                                     open_bores[key] = earlier[key] + " | " + open_bores[key]
                             out["cut_warnings"] = open_bores
+                    # Scripts check a reply's top level; a radius the engine had to reduce was
+                    # only in changes.new_warnings and went unseen until the mass was off.
+                    noticed = [f'{f["id"]}: {text}' for f in warning_changes.get("new_warnings", [])
+                               if (text := _without_name_notes(f["warning"]))]
+                    if noticed:
+                        out["warnings"] = noticed
                     try:
                         out["changes"] = _write_diff(
                             before_hist if baseline_current else {}, after_hist,

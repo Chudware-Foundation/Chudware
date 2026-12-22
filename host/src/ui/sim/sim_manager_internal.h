@@ -1158,6 +1158,86 @@ inline bool nativeBoundaryReady(const nlohmann::json &boundary) {
   return !boundary.empty(); // An unresolved document selector, checked by native preparation.
 }
 
+// A load whose faces are a resolved native faceset: edited in the parameters, never by face picks.
+inline bool nativeFacesetLoad(const SimLoad &load) {
+  return load.definition.is_object() &&
+         ((load.definition.contains("faces") && load.definition["faces"].is_object()) ||
+          load.definition.contains("face"));
+}
+
+// One tool of the "Setup tools" card: the condition each clicked face gets.
+struct SetupTool {
+  const char *token, *label, *help;
+};
+
+// Only what the study's solver reads. Modal, frequency response and buckling refuse roller
+// supports; contact (two-block proxy), flow and motion take no face conditions.
+inline std::vector<SetupTool> setupTools(const Study &s, SimNode node) {
+  static const SetupTool kFixture = {"fixture", "Fixture", "Clamp faces in place."};
+  static const SetupTool kRoller = {"roller", "Roller",
+                                    "Hold flat faces along their normal; they stay free to slide. "
+                                    "Also a symmetry plane."};
+  static const SetupTool kForce = {"force", "Force",
+                                   "One total force, shared by the faces you click."};
+  static const SetupTool kPressure = {"pressure", "Pressure", "Uniform pressure on faces."};
+  switch (s.type) {
+  case StudyType::Static:
+  case StudyType::Fatigue:
+    return {kFixture, kRoller, kForce, kPressure};
+  case StudyType::Buckling:
+    return {kFixture, kForce, kPressure};
+  case StudyType::Modal:
+  case StudyType::FreqResponse:
+    return {kFixture};
+  case StudyType::ThermalFea:
+    return {{"temperature", "Fixed temperature", "Hold faces at a temperature."},
+            {"flux", "Heat flux", "Heat flowing into faces."},
+            {"convection", "Convection", "Exchange heat with the surrounding fluid."}};
+  case StudyType::Topology: {
+    std::vector<SetupTool> out;
+    if (node == SimNode::Regions)
+      return {{"preserve", "Preserve", "Keep the material at faces."},
+              {"exclude", "Exclude", "Keep the optimizer out at faces."}};
+    const std::string physics = topology::studyPhysics(s.topo);
+    if (topology::usesStructuralBoundary(physics))
+      out.push_back({"fixture", "Fixture", "Clamp faces in place."});
+    if (topology::usesStructuralLoads(physics)) {
+      out.push_back(kForce);
+      out.push_back(kPressure);
+    }
+    if (topology::usesThermalBoundary(physics)) {
+      out.push_back({"temperature", "Fixed temperature", "Hold faces at a temperature."});
+      out.push_back({"flux", "Heat flux", "Heat flowing into faces."});
+      out.push_back({"power", "Heat power", "Total heat spread over faces."});
+      out.push_back({"convection", "Convection", "Exchange heat with the surrounding fluid."});
+    }
+    if (topology::usesFlowBoundary(physics)) {
+      out.push_back({"inlet", "Inlet", "Faces the fluid enters through."});
+      out.push_back({"outlet", "Outlet", "Faces the fluid leaves through."});
+      out.push_back({"wall", "Wall", "Faces the fluid cannot cross."});
+    }
+    return out;
+  }
+  default:
+    return {};
+  }
+}
+
+// Whether a stored pick is this face: by viewport id, else (agent-authored picks carry none) by
+// the selector without the keys a tool adds.
+inline bool sameFace(const SimSel &pick, const nlohmann::json &selector, uint32_t body,
+                     uint32_t topo) {
+  if (pick.pickBody == body && pick.pickTopo == topo)
+    return true;
+  const auto plain = [](nlohmann::json value) {
+    if (value.is_object())
+      for (const char *key : {"_pick", "temp_c", "dofs"})
+        value.erase(key);
+    return value;
+  };
+  return plain(pick.selector) == plain(selector);
+}
+
 inline bool nativeLoadHasFaces(const SimLoad &load) {
   if (!load.faces.empty()) {
     for (const auto &pick : load.faces.picks)

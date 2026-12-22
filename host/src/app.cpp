@@ -4237,8 +4237,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       if (st.propertyManager && st.propertyManager->active() &&
           st.propertyManager->activeWellWantsBody())
         resolveKind = "body";
+      const bool simPick = st.simManager && st.simManager->wantsViewportFacePick(st);
       std::string sel = st.docMirror.resolvePick(
-          st.worker, item.hit.body_id, resolveKind, item.hit.topo_id, err);
+          st.worker, item.hit.body_id, resolveKind, item.hit.topo_id, err, simPick);
       if (!sel.empty()) {
         item.selector = sel;
         item.pending_resolve = false;
@@ -4294,7 +4295,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             // The click resolved to an edge/vertex while a fixture/load well is
             // armed — tell the user instead of silently dropping it.
             st.toast(ui::ToastLevel::Info,
-                     "Fixtures and loads take faces — click a model face");
+                     item.hit.kind == render::PickKind::Edge
+                         ? "That is an edge. Click inside a face."
+                         : "That is a corner. Click inside a face.");
+            simPickConsumed = true; // the tool took the click: leave no stray selection
           }
         }
       } else {

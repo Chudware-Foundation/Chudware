@@ -596,7 +596,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as "
             "mounted. Compare the first elastic mode to a justified beam/order anchor and across "
             "mesh_fineness presets. Without material= the solve uses the part's set_material "
-            "material (interpreted names it); pass material= only to compare another."
+            "material (interpreted names it); pass material= only to compare another. "
+            'A whole mixed-material head solves in one study: material={"per_body":{"1":"petg",'
+            '"2":"6061-T6"},"default":"steel"} by one-based STEP solid ordinal, bodies that '
+            "touch are bonded, and masses= adds what it carries. Check interfaces.bonded."
         ),
         "timeout_s": _FEA_TIMEOUT_S,
     },

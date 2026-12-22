@@ -24,7 +24,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+
 #include "doc/annot_draw.h"
+#include "doc/drawing.h"
 #include "doc/drawing_session.h"
 #include "doc/export2d.h"
 #include "doc/session.h"
@@ -137,6 +142,33 @@ TEST_CASE("drawing_get carries body + TopExp edge id + doc_query sid on every pr
 
     CHECK(doc::drawing_close(did));
     CHECK(doc::doc_close(src));
+}
+
+TEST_CASE("lines worked out together draw the same views at any scale") {
+    const TopoDS_Shape block = BRepPrimAPI_MakeBox(40.0, 30.0, 20.0).Shape();
+    const TopoDS_Shape ball = BRepPrimAPI_MakeSphere(gp_Pnt(30.0, 10.0, 20.0), 9.0).Shape();
+    const std::vector<TopoDS_Shape> bodies = {BRepAlgoAPI_Cut(block, ball).Shape(), ball};
+    const auto topology = doc::index_source_topology(bodies);
+    const std::vector<std::string> views = {"front", "top", "right", "iso", "back", "left",
+                                            "nowhere"};
+    for (int round = 0; round < 10; ++round) {
+        const auto lines = doc::hide_lines(bodies, views, &topology);
+        REQUIRE(lines.size() == views.size());
+        CHECK(lines.back() == nullptr);
+        for (std::size_t i = 0; i + 1 < views.size(); ++i) {
+            REQUIRE(lines[i]);
+            for (const double scale : {0.5, 2.0})
+                for (const bool hidden : {true, false}) {
+                    const auto view = [&](const doc::ViewLines* ready) {
+                        return doc::project_view(bodies, views[i], scale, {5.0, 7.0}, hidden, "v1",
+                                                 &topology, ready);
+                    };
+                    const json alone = view(nullptr);
+                    CHECK_FALSE(alone["visible"].empty());
+                    CHECK(view(lines[i].get()) == alone);
+                }
+        }
+    }
 }
 
 TEST_CASE("drawing diameter follows its model edge and reports deletion as stale") {
@@ -282,6 +314,22 @@ TEST_CASE("a section view's cut pieces keep the source edge they were cut from")
     }
     CHECK(traced > 0);
     CHECK(cut > 0);
+
+    // Reading the sheet again reuses the cut; an edited part is cut again.
+    const auto lines = [&] {
+        const json sheet = doc::drawing_get(did);
+        const json* v = find_view(sheet, sid_view);
+        return v ? v->at("visible") : json();
+    };
+    const json before = view->at("visible");
+    CHECK(lines() == before);
+    const std::string hole = doc::doc_tree(src).at("tree").at("features").at(1).at("id");
+    doc::doc_apply_ops(src, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", hole}, {"params", {{"radius", dimv(4)}}}}
+    }), false);
+    const json after = lines();
+    CHECK_FALSE(after.empty());
+    CHECK(after != before);
 
     CHECK(doc::drawing_close(did));
     CHECK(doc::doc_close(src));

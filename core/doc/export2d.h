@@ -52,7 +52,8 @@ nlohmann::json export_drawing_selected(const std::string& doc_id, const std::str
 // export_flat_dxf: STATEFUL — the active sheet-metal PART's flat pattern (`doc_id` is a
 // doc-cpp part id) written with the blank OUTLINE, BEND lines, and CUTS holes on SEPARATE
 // layers (the key sheet-metal requirement). Derives the 2D blank from the compiled flat
-// solid. Returns {path, format, bend_lines, outline_points, flat_area, entities}. Port of
+// solid. BEND holds one centre line per bend; round holes are true circles. Returns {path,
+// format, bend_lines, bends, units, viewed_from, outline_points, flat_area, entities}. Port of
 // engine/doc/export2d.py::export_flat_dxf; `fmt` "dxf" | "dwg" | "pdf". Throws OpError when
 // the part has no flat pattern.
 nlohmann::json export_flat_dxf(const std::string& doc_id, const std::string& path,

@@ -480,6 +480,77 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
 #endif
 }
 
+TEST_CASE("bonded faces with different meshes pass on moments as well as forces") {
+    // An off-centre pull on a bonded stack, against the same bar in one piece.
+    const auto pull = [](const Mesh& m, double& tilt,
+                         const std::vector<chudware::sim::BondSpring>& bonds) {
+        std::vector<double> force(m.points.size(), 0);
+        int corner = -1, opposite = -1;
+        for (int i : nodes_at_z(m, 80)) {
+            const double x = m.points[i * 3], y = m.points[i * 3 + 1];
+            if (x > 9.99 && y > 9.99) corner = i;
+            if (x < 0.01 && y < 0.01) opposite = i;
+        }
+        force[corner * 3] = 30;
+        force[corner * 3 + 2] = 100;
+        auto r = chudware::sim::fea_static_solve(m.points, m.tets, kE, kNu, kYield,
+                                                 nodes_at_z(m, 0), force, 4, bonds);
+        REQUIRE_MESSAGE(r.ok, r.error);
+        tilt = r.displacement[opposite * 3];
+        return r;
+    };
+    Mesh whole;
+    add_box(whole, 4, 4, 16, 0, 0, 0, 10, 10, 80);
+    double expected = 0, tilt = 0;
+    CHECK(pull(whole, expected, {}).moment_error_pct < 1e-4);
+
+    Mesh m;
+    add_box(m, 4, 4, 8, 0, 0, 0, 10, 10, 40);
+    add_box(m, 3, 5, 8, 0, 0, 40, 10, 10, 40);
+    ContactCandidateOptions options;
+    options.max_gap_mm = 0.1;
+    options.bonded_pairs = {{1, 2}};
+    const auto joint = fea_contact_candidates(m.points, m.tets, 4, kE, options);
+    REQUIRE(joint.error.empty());
+    const auto bonded = pull(m, tilt, joint.bond_springs);
+    CHECK(bonded.moment_error_pct < 1e-4);
+    CHECK(tilt == doctest::Approx(expected).epsilon(0.05));
+
+    // Tied node to nearest node, the same joint swallows the moment.
+    std::vector<chudware::sim::BondSpring> nearest;
+    for (const auto& s : joint.bonded) nearest.push_back({s.a, s.b, s.k});
+    double stuck = 0;
+    CHECK(pull(m, stuck, nearest).moment_error_pct > 5.0);
+    MESSAGE("tilt mm: one piece " << expected << ", bonded " << tilt << ", nearest node " << stuck);
+}
+
+TEST_CASE("a bond tie does not resist rigid motion, on curved tet10 edges too") {
+    std::vector<double> points{0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10};
+    const int edges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
+    for (int e = 0; e < 6; ++e)
+        for (int c = 0; c < 3; ++c)
+            points.push_back(0.5 * (points[edges[e][0] * 3 + c] + points[edges[e][1] * 3 + c]) +
+                             0.3 * hash01(static_cast<unsigned>(e * 3 + c)));
+    // Beside the element, and too far outside it for the element's own weights.
+    double depth = -0.2;
+    SUBCASE("near") {}
+    SUBCASE("far") { depth = -40.0; }
+    points.insert(points.end(), {2.0, 3.0, depth});
+    const std::vector<int> element{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    std::vector<chudware::sim::BondSpring> springs;
+    chudware::sim::BondTies(points, element, 10).add(10, 0, 1000.0, springs);
+    REQUIRE(springs.size() > 1);
+    double turned = 0, moved = 0;
+    for (const auto& s : springs) {
+        // Rotation about z, and a shift of the tied node alone.
+        const double du = points[s.b * 3 + 1] - points[s.a * 3 + 1];
+        turned += s.k * du * du;
+        if (s.a == 10 || s.b == 10) moved += s.k;
+    }
+    CHECK(std::abs(turned) < 1e-6);
+    CHECK(moved == doctest::Approx(1000.0));
+}
+
 TEST_CASE("contact: concentric plate bushing pin keeps both declared interfaces") {
     Mesh m;
     // Annular plate around a pressed-in sleeve, with the pin's 0.05 mm

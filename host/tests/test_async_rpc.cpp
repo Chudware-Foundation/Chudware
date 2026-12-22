@@ -84,7 +84,7 @@ void test_no_event_call_passes_empty_eventfn_and_completes() {
 
 void test_mesh_reference_reads_do_not_block_interaction() {
     for (const char* method : {"doc_mesh_ref_list", "doc_mesh_ref_mesh",
-                               "ecad_tree", "ecad_kicad_status",
+                               "ecad_tree", "ecad_kicad_status", "doc_face_points",
                                "doc_mesh_ref_add", "doc_mesh_ref_update",
                                "doc_mesh_ref_remove", "doc_tree"}) {
         WorkerClient w;
@@ -108,7 +108,8 @@ void test_mesh_reference_reads_do_not_block_interaction() {
         }
         const std::string name(method);
         const bool isRead = name == "doc_mesh_ref_list" || name == "doc_mesh_ref_mesh" ||
-                            name == "ecad_tree" || name == "ecad_kicad_status";
+                            name == "ecad_tree" || name == "ecad_kicad_status" ||
+                            name == "doc_face_points";
         assert(rpc.busy() && rpc.interactionBusy() == !isRead);
         release.store(true);
         drainUntil(rpc, done);

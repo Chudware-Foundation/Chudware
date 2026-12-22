@@ -226,6 +226,7 @@ set(CHUDWARE_CORE_SOURCES
   src/render/re_points.cpp          # RE-21: sparse point-cloud + camera-frusta overlay (GL)
   src/render/re_points_fixture.cpp  # RE-21: GL-free fixture builder (also linked by ctest)
   src/render/ref_datum_geom.cpp     # GL-free batched datum overlay geometry (also linked by ctest)
+  src/render/face_samples.cpp       # GL-free points and normals on a face (also linked by ctest)
   src/core/selection.cpp
   # --- end C15 ---
   # --- C16: feature tree + doc mirror ---
@@ -968,6 +969,17 @@ add_test(NAME test_ref_datum_geom
   COMMAND test_ref_datum_geom
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end datum batch ---
+
+# Where boundary-condition glyphs stand on a face, and which way each one points.
+add_executable(test_face_samples
+  src/render/face_samples.cpp
+  tests/test_face_samples.cpp)
+target_include_directories(test_face_samples PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_face_samples PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_face_samples COMMAND test_face_samples
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # The viewport's bounded reference-page assembly is GL-free and shared with this test.
 add_executable(test_mesh_reference_data tests/test_mesh_reference_data.cpp)

@@ -57,8 +57,8 @@ closes a requirement:
    (each row carries `vtu_path`) and the reply's `released_leg` names the finest solved
    leg's file — pass that reply to `sim_evidence_packet` and the released field travels
    with the numbers instead of needing a fourth solve.
-2. **Check equilibrium AND connectivity.** Read `reactions.equilibrium_error_pct` before
-   trusting any stress, and `mesh_quality` (aspect_max, jacobian_min, pct_poor,
+2. **Check equilibrium AND connectivity.** Read `reactions.equilibrium_error_pct` and
+   `moment_error_pct` (large = a joint between bodies loses the moment) before trusting any stress, and `mesh_quality` (aspect_max, jacobian_min, pct_poor,
    `connected_components` / `unfixed_components`, `thin_wall_ratio`) before trusting the
    mesh. A static solve refuses a mesh whose components do not all reach a fixture:
    low equilibrium error alone cannot prove connectivity or exclude a mechanism.
@@ -115,7 +115,8 @@ closes a requirement:
 - **Closed-form checks:** `machine_calc` covers beams, columns, welds, press fits, shafts,
   keys, bearings, gears, screws, springs and fatigue, with the equations shown.
 - **Modal/vibration:** modal takes no load; `fixtures=[]` is legitimate free-free and
-  should show six near-zero rigid modes. Frequency response uses `excitation_dir`,
+  should show six near-zero rigid modes. Solve a mixed-material assembly as one study with
+  `material.per_body`; touching bodies are bonded (check `interfaces.bonded`). Frequency response uses `excitation_dir`,
   `base_accel_g`, damping `zeta`, and optional PSD in g²/Hz; it returns acceleration
   amplification, not stress or displacement.
 - **Thermal:** steady and transient `run_fea_thermal` use the real part mesh,

@@ -835,7 +835,7 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
              {"transform", {1,0,0,40, 0,1,0,0, 0,0,1,0, 0,0,0,1}}}
         })},
         {"mates", json::array({
-            {{"id", "m1"}, {"type", "lock"}, {"refs", json::array({
+            {{"id", "m1"}, {"type", "coincident"}, {"align", "aligned"}, {"refs", json::array({
                 {{"component", "fixed"}, {"selector", selector}},
                 {{"component", "moving"}, {"selector", selector}}
             })}}
@@ -1251,6 +1251,50 @@ TEST_CASE("native assembly: a dangling extra mate ref is named in the mate reaso
     std::error_code ec;
     std::filesystem::remove(socket_path, ec);
     std::filesystem::remove(ball_path, ec);
+}
+
+TEST_CASE("native assembly: a lock holds its components after its picked face is gone") {
+    using namespace chudware::doc;
+    const TopoDS_Shape block = BRepPrimAPI_MakeSphere(12.0, 0.0, PI / 2.0).Shape();
+    const json face = mate_surface_selector(block, "sphere");
+    json missing_face = face;
+    missing_face["centroid"] = {1e9, 1e9, 1e9};
+    const auto path = std::filesystem::temp_directory_path() / "chudware_lock_stale_face.brep";
+    REQUIRE(BRepTools::Write(block, path.string().c_str()));
+
+    std::vector<double> pose{1, 0, 0, 40, 0, 1, 0, -5, 0, 0, 1, 7, 0, 0, 0, 1};
+    json assembly{
+        {"schema", "aicad.asm/1"},
+        {"components", json::array({
+            {{"id", "base"}, {"source", {{"path", path.string()}}}, {"fixed", true}},
+            {{"id", "cap"}, {"source", {{"path", path.string()}}}, {"fixed", false},
+             {"transform", pose}}
+        })},
+        {"mates", json::array({
+            {{"id", "hold"}, {"type", "lock"},
+             {"refs", json::array({
+                 {{"component", "base"}, {"selector", face}},
+                 {{"component", "cap"}, {"selector", missing_face}}
+             })}}
+        })}
+    };
+    const AssemblyResult held = compile_assembly(assembly);
+    CHECK(held.converged);
+    CHECK(held.dof == 0);
+    REQUIRE(held.mate_status.size() == 1);
+    CHECK(held.mate_status[0].status == "ok");
+    REQUIRE(held.transforms.at("cap").size() == 16);
+    for (int i = 0; i < 16; ++i)
+        CHECK(held.transforms.at("cap")[i] == doctest::Approx(pose[i]).epsilon(1e-9));
+
+    // A lock to a component that is not there still has nothing to hold.
+    assembly["mates"][0]["refs"][1]["component"] = "ghost";
+    const AssemblyResult ghost = compile_assembly(assembly);
+    REQUIRE(ghost.mate_status.size() == 1);
+    CHECK(ghost.mate_status[0].status == "unresolved");
+
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
 }
 
 TEST_CASE("measure and solid health agree that an internal imprint edge keeps a body closed") {

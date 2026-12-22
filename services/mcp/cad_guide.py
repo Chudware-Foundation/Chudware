@@ -117,9 +117,14 @@ fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(
   (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
   design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
-run_fea_modal(fixtures, material, n_modes, masses) — natural frequencies (Hz) of the held part.
+run_fea_modal(fixtures, material, n_modes, masses, interfaces) — natural frequencies (Hz) of the held part.
   masses=[{"face": q, "mass_g": 72, "at": [x,y,z]}] adds what the part carries (camera, motor,
   battery) as point masses at their centers of mass. Do not fuse a stand-in body into the part.
+  An assembly or mixed part: omit material and each body uses the one applied to it (name one
+  body in per_body, without a default, to change only that body), or pass
+  material={"per_body":{"1":"petg","2":"6061-T6"},"default":"steel"} (one-based STEP solid
+  ordinals). Touching bodies are bonded; read interfaces.bonded to check every joint was found,
+  or name them: interfaces={"bonded":[["arm","horn"]],"default":"free"}.
 
 run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FATIGUE life.
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
@@ -573,8 +578,9 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
   exact numeric fields and an expandable native-parameter editor. Gestures are
   additive conveniences, not substitutes for solver parameters:
     Structural / modal / buckling / contact / fatigue / frequency-response /
-      thermal FEA: drag a model face into a boundary well, or drag a compatible
-      fixture/load/thermal tool onto a face. Boundary chips identify targets;
+      thermal FEA: click a setup tool, then each model face it applies to (click a
+      face again to remove it, Esc to finish), or drag the tool onto a face or a
+      face into a boundary well. Boundary chips identify targets;
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
       and manufacturing controls; the complete native definition stays editable.
@@ -1197,7 +1203,9 @@ GEOMETRY QUERY GRAMMAR (query_geometry, refs.*, at:{...}, FEA fixtures/loads, as
     near           [x,y,z] (+ "count") — the face/edge nearest a point ON it (or at its
                    centroid), measured to the actual geometry: a point on a flange rim picks
                    the rim, not a bolt hole whose centre is closer. On a shared edge of two
-                   faces the face whose centroid is nearer wins.
+                   faces the face whose centroid is nearer wins. Coordinates take variables:
+                   near:["Width/2","Depth/2",0] still names that corner after Width changes;
+                   plain numbers do not move with it.
   Examples:
     {"of":"face","side":"top"}                                the top face
     {"of":"face","surf":"round","pick":"outer"}               the outer cylindrical wall
@@ -3712,7 +3720,8 @@ def cad_guide_text(topic: str = "") -> str:
             "         compensator_bar for a pressure-compensated pump, max_pressure_bar rating\n"
             "       cylinder_linear bore_mm, stroke_mm, rod_mm (0), actuator_type\n"
             "       motor_hydraulic displacement_cc_rev, vol/mech_efficiency (0.95/0.9)\n"
-            "       valve_relief set_pressure_bar (override_bar 10 % of set)\n"
+            "       valve_relief set_pressure_bar (override_bar 10 % of set), rated_flow_lpm,\n"
+            "         response_ms (0 = instant: the run then misses the relief's overshoot)\n"
             "       valve_directional center_condition closed|tandem|open|float, capacity\n"
             "         Kv | Cv | orifice_area_mm2 | rated_flow_lpm + rated_dp_bar\n"
             "       valve_flow_control set_flow_lpm | Kv | Cv; valve_check cracking_pressure_bar\n"
@@ -3727,18 +3736,21 @@ def cad_guide_text(topic: str = "") -> str:
             "  4. SIZE (no circuit needed; component_id + doc_id file the result under\n"
             "     results.sizing.<kind>.<component_id>):\n"
             "     hydraulic_size_cylinder(bore_mm, pressure_bar, stroke_mm, rod_mm=0,\n"
-            "                             velocity_mm_s=50, efficiency=0.95)\n"
+            "                             velocity_mm_s=50, efficiency=0.95, buckling_length_mm)\n"
             "       FORWARD sizing (bore -> force): extend/retract_force_kn, flow_extend_lpm,\n"
-            "       cycle_time_s. For a required force pick d from F = pi/4 d^2 P, confirm.\n"
+            "       cycle_time_s, cap_return_flow_lpm (return line on retract), rod buckling\n"
+            "       safety factor. For a required force pick d from F = pi/4 d^2 P, confirm.\n"
             "     hydraulic_size_motor(torque_nm, speed_rpm, pressure_bar, mech_efficiency=0.9,\n"
             "                          vol_efficiency=0.95, type=gear|vane|piston|orbital)\n"
             "       pressure_bar is the DIFFERENTIAL across the motor. Returns exact\n"
             "       displacement_cc_rev + standard_displacement_cc_rev (catalog step), flow_lpm.\n"
-            "     hydraulic_size_pump(flow_lpm, pressure_bar, efficiency=0.85, speed_rpm=1500)\n"
+            "     hydraulic_size_pump(flow_lpm, pressure_bar, efficiency=0.85, speed_rpm=1500,\n"
+            "                         vol_efficiency=0.95)\n"
             "       Sum the actuator flows that run together -> displacement, shaft kW, torque.\n"
             "  5. pump_drive_size(kind='hydraulic', flow_lpm, pressure_bar, speed_rpm=1500,\n"
-            "                     standard='IEC'|'NEMA', service_factor=1.15, voltage_v=400,\n"
-            "                     phases=3, frequency_hz=50, efficiency_class='IE3')\n"
+            "                     standard='IEC'|'NEMA', service_factor=1.15, phases=3,\n"
+            "                     voltage_v, frequency_hz (IEC 400/50, NEMA 460/60),\n"
+            "                     efficiency_class='IE3')\n"
             "     The electric motor: required_motor_kw, motor_rating_kw (IEC) or\n"
             "     motor_rating_hp (NEMA), poles, sync_speed_rpm, frame, full_load_current_a.\n"
             "     kind='centrifugal' takes flow_m3h + head_m; for a SOLVED piping network use\n"
@@ -3747,28 +3759,35 @@ def cad_guide_text(topic: str = "") -> str:
             "                        fluid={density_kgm3, bulk_modulus_bar, viscosity_cst},\n"
             "                        initial={...}, output_dt_s=0.01, doc_id=None)\n"
             "     Lumped-parameter transient: hose nets are capacitive nodes, orifice valve\n"
-            "     flow, relief override, cylinder/motor dynamics with end stops, polytropic\n"
+            "     flow, relief override, cylinder/motor dynamics with end stops, real-nitrogen\n"
             "     accumulators, energy bookkeeping.\n"
             "       valve_schedule [{'t_s':0.1,'component_id':'c3','position':'a'}]\n"
             "         (a | b | center | 0..1 proportional)\n"
             "       loads {'c4':{'force_n':10000,'mass_kg':200}} / {'c6':{'torque_nm':80}}\n"
             "     Read summary: peak_pressure_bar, relief_open_time_s, cylinders.<id>\n"
             "     stroke_time_s / max_velocity_mms / end_reached, motors.<id> steady_speed_rpm,\n"
-            "     pumps.<id> mean_power_kw, efficiency, heat_kj. Series are cut to <=400 points;\n"
+            "     pumps.<id> mean_power_kw, efficiency, heat_kj. lines.<hose> peak_velocity_m_s,\n"
+            "     friction_loss_bar and surge_bound_bar: water hammer is outside the model, so\n"
+            "     peak_with_surge_bar adds its upper bound. Read the warnings. Series are cut to <=400 points;\n"
             "     series_path is the full-resolution JSON. Refusals name the fix:\n"
             "     unconnected_port, unknown_port, missing_params (missing:['c4.bore_mm']),\n"
-            "     unknown_component, invalid_schedule, no_pressure_source.\n"
+            "     unknown_component, invalid_schedule, no_pressure_source, unknown_param (a\n"
+            "     misspelled key, with the nearest accepted one). Other unread params only warn;\n"
+            "     notes, mpn, manufacturer and the like are free.\n"
             "  7. CHECK: peak_pressure_bar vs the relief set pressure (+ override) and every\n"
             "     rating — `ratings.exceeded` lists components/hoses whose peak node pressure\n"
-            "     passes their max_pressure_bar. Stroke time vs requirement; relief open\n"
+            "     passes their max_pressure_bar, exceeded_with_surge those that pass only\n"
+            "     without water hammer. Stroke time vs requirement; relief open\n"
             "     during a move = wasted power (heat_kj). Fix the circuit, re-simulate.\n"
             "  8. hydraulic_piping_handoff(supply_pressure_bar, flow_lpm, load_pressure_bar)\n"
             "     Rigid tube / hose runs -> the piping 1-D solver for REAL per-line pressure\n"
             "     drops (each hose keeps its bore); losses feed the pump margin\n"
-            "     (margin.pump_margin_solved_bar). Verify: hydraulic_verify_piping(). The\n"
+            "     (margin.per_line.<run>.pump_margin_solved_bar; lines are never summed). Verify: hydraulic_verify_piping(). The\n"
             "     generated network re-solves with piping_solve(source_handoff=...).\n"
             "  9. hydraulic_bom(doc=None, doc_id=None)   BOM lines + missing_mpn summary.\n\n"
-            "MOUNT LOADS: hydraulic_fea_handoff(bore_mm, max_pressure_bar, rod_mm=0, axis=...)\n"
+            "MOUNT LOADS: after hydraulic_simulate, hydraulic_fea_handoff(component_id='c4', axis=...)\n"
+            "  takes the PEAK pressure of each cylinder side; or give bore_mm, rod_mm,\n"
+            "  max_pressure_bar (cap side) and rod_pressure_bar yourself.\n"
             "  -> run_fea_static-ready fea_args per case (extend/retract at max pressure;\n"
             "  axis takes [x,y,z] or 'z'/'-x'/'up'), then hydraulic_verify_fea(handoff,\n"
             "  fea_result) — cad_guide('simulation') CROSS-SIM HANDOFF.\n\n"

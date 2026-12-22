@@ -706,3 +706,15 @@ after a teammate opens it, whatever their OS.
 - Trust is unchanged: the file's own foreign members are never trusted, and only members this
   machine built and signed are. A file with no cache, an unsigned one, or one signed with the
   local key is written back as before; a save always writes the file.
+
+## 46. Saved meshes with empty faces (2026-12-22, additive)
+
+Builds since 2026-12-18 on Linux left the walls of extruded spline profiles without triangles
+and saved that mesh. The geometry in those files is right, so the engine key stays as it is.
+
+- `cache.json` carries `display_mesh: 2`. When it is absent or lower, `cache.aicm` is served
+  only if every `FACE` row, also inside `PROT`, has triangles. A mesh saved with `2` is not
+  examined, so a face no mesher can triangulate does not cost a rebuild on every open.
+- Otherwise the open reports `cache_miss_reason: "mesh_incomplete"`, checked after
+  `display_quality`. A part re-meshes its saved `cache.brep` bodies without running a
+  feature; an assembly rebuilds its display. The write-back of §17 then replaces the mesh.
