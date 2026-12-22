@@ -6,6 +6,7 @@
 
 #include "imgui.h"
 #include "ecad_mirror.h"
+#include "../label_layout.h"
 
 namespace ui {
 
@@ -37,7 +38,7 @@ private:
     void handleNavigation(const EcadCanvasIO& io, const ImVec2& avail);
     void drawGrid(const EcadMirror& doc, const ImVec2& avail);
     void drawSch(const EcadMirror& doc);
-    void drawPcb(const EcadMirror& doc);
+    void drawPcb(const EcadMirror& doc, bool hovered);
     void drawOverlays(const EcadMirror& doc, const std::vector<EcadViolation>& checks);
     bool selected(const char* kind, const std::string& id) const;
     bool sheetFrameGeometry(const EcadMirror& doc, const EcadSheet*& page,
@@ -56,10 +57,8 @@ private:
     std::vector<std::string> selected_;
     std::string highlightedNet_;
     // Reused screen-space scratch keeps labels and violation badges clear of pads.
-    struct OverlayRect { ImVec2 min, max; };
-    std::vector<OverlayRect> pcbOverlayKeepouts_;
+    LabelLayout pcbLabels_;
     std::vector<ImVec2> drcAnchorPts_;
-    std::vector<ImVec2> drcMarkerPts_;
     bool showSheetFrame_ = false;
 
     EcadPt focusLoc_{0, 0};

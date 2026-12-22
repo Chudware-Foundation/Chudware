@@ -271,3 +271,66 @@ TEST_CASE("unsupported inputs are rejected up front") {
     diag.makeCompressed();
     CHECK_FALSE(llt.factorize(diag));
 }
+
+#ifdef CHUDWARE_WITH_CHOLMOD
+#include "sim/cholmod_llt.h"
+
+namespace {
+// A graph with random links has no good elimination order, so a small matrix fills in as
+// much as a very large solid mesh does.
+Eigen::SparseMatrix<double> random_links(int n, int links) {
+    std::mt19937 rng(7);
+    std::uniform_int_distribution<int> pick(0, n - 1);
+    std::vector<Eigen::Triplet<double>> entries;
+    for (int i = 0; i < n; ++i) {
+        entries.emplace_back(i, i, 4.0 * links);
+        for (int k = 0; k < links; ++k) {
+            const int j = pick(rng);
+            if (j == i) continue;
+            entries.emplace_back(i, j, -1.0);
+            entries.emplace_back(j, i, -1.0);
+        }
+    }
+    // Links picked twice add up; the diagonal still dominates every row that matters here.
+    Eigen::SparseMatrix<double> A(n, n);
+    A.setFromTriplets(entries.begin(), entries.end());
+    return A;
+}
+}  // namespace
+
+TEST_CASE("cholmod: a factor past 2^31 entries is analyzed with 64-bit indices, not crashed on") {
+    const auto A = random_links(150000, 5);
+    chudware::sim::CholmodFactor<int> narrow;
+    narrow.analyzePattern(A);
+    REQUIRE(narrow.status() == CHOLMOD_TOO_LARGE);
+    CHECK(narrow.info() != Eigen::Success);
+    narrow.factorize(A);  // read a missing factor before
+    CHECK(narrow.info() != Eigen::Success);
+
+    chudware::sim::CholmodLLT llt;
+    llt.analyzePattern(A);
+    CHECK(llt.uses_wide_indices());
+    CHECK(llt.info() == Eigen::Success);
+    CHECK(llt.cholmod().lnz > 2147483648.0);
+}
+
+TEST_CASE("cholmod: 32-bit and 64-bit factors give the same whole and half solves") {
+    const auto A = random_links(400, 3);
+    const Eigen::VectorXd b = Eigen::VectorXd::LinSpaced(400, -1.0, 2.0);
+    chudware::sim::CholmodFactor<int> narrow;
+    chudware::sim::CholmodFactor<SuiteSparse_long> wide;
+    const auto check = [&](auto& llt) {
+        llt.analyzePattern(A);
+        llt.factorize(A);
+        REQUIRE(llt.info() == Eigen::Success);
+        const Eigen::VectorXd x = llt.solve(b);
+        CHECK((A * x - b).norm() < 1e-12 * b.norm());
+        Eigen::VectorXd half(400), y(400);
+        llt.lower_solve(b.data(), half.data());
+        llt.upper_solve(half.data(), y.data());
+        CHECK((y - x).norm() < 1e-12 * x.norm());
+    };
+    check(narrow);
+    check(wide);
+}
+#endif

@@ -640,6 +640,36 @@ TEST_CASE("op3d: roughing clears the stock around a part, never the part") {
     }
 }
 
+TEST_CASE("op3d: roughing stops at a flat face and does not circle where there is no stock") {
+    OpContext ctx = mill_ctx(6.0);
+    ctx.stock.type = StockType::Box;
+    ctx.stock.min = {-10, -10, 0};   // level with the sides, 1 mm above the top
+    ctx.stock.max = {10, 10, 9};
+    TriMesh box;
+    for (double z : {0.0, 8.0})
+        for (Vec2 c : {Vec2{-10, -10}, Vec2{10, -10}, Vec2{10, 10}, Vec2{-10, 10}}) box.verts.push_back({c.x, c.y, z});
+    box.tris = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}};
+    for (int i = 0; i < 4; ++i) {
+        const int j = (i + 1) % 4;
+        box.tris.push_back({i, j, j + 4});
+        box.tris.push_back({i, j + 4, i + 4});
+    }
+    for (OpType t : {OpType::Pocket3D, OpType::AdaptiveClear3D}) {
+        Operation op;
+        op.type = t;
+        op.heights.top = 9; op.heights.bottom = 0; op.stepover = 1.5; op.stepdown = 3.0;
+        op.geometry["mesh"] = to_json(box);
+        GenResult r = generate(op, ctx);
+        REQUIRE(r.ok);
+        CHECK(min_cut_z(r.path) == doctest::Approx(8));   // the face, then nothing beside the part
+        ctx.stock.max.z = op.heights.top = 8;
+        r = generate(op, ctx);
+        CHECK_FALSE(r.ok);
+        CHECK(r.error.find("nothing to clear") != std::string::npos);
+        ctx.stock.max.z = 9;
+    }
+}
+
 TEST_CASE("pocket: moves between clearing rings go around or over an island") {
     OpContext ctx = mill_ctx(4.0);
     Region reg;

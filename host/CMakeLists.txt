@@ -257,6 +257,7 @@ set(CHUDWARE_CORE_SOURCES
   # --- C18: sketch mode UI ---
   src/ui/sketch_mode.cpp
   src/ui/sketch_model_snap.cpp   # model-geometry inference (vertex / midpoint / center / on-edge) + external-ref binding
+  src/ui/sketch_badge_layout.cpp   # relation badge placement clear of the geometry
   src/ui/sketch_relations_panel.cpp   # Display/Delete Relations panel (sketch_relations_panel.h)
   src/ui/airfoil.cpp   # NACA 4-/5-digit + .dat airfoil profile generator (SketchTool::Airfoil)
   src/ui/sketch3d_mode.cpp   # 3D free-space sketcher (sketch3d features)
@@ -376,7 +377,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/plm/plm_state.cpp   # plmInvalidate/plmEnsureOverview/plmProjectName
   src/ui/plm/versions_tab.cpp # PLM Versions and history commit DAG
   src/ui/plm/plm_compare.cpp # PLM Compare page: rendered geometry diff of two revisions
-  src/ui/plm/plm_quickbar.cpp # embedded per-doc PLM control (status-bar chip + popover)
+  src/ui/plm/plm_quickbar.cpp # per-doc PLM controls (feature-tree badge popover, status-bar presence)
   src/ui/plm/graph_tab.cpp     # PLM Graph tab (cad_graph_get/blast draw-list)
   src/ui/plm/graph_force.cpp    # PLM Graph force-directed layout engine (headless)
   src/ui/plm/graph_changes.cpp  # PLM Graph "what changed since I last looked" (cad_graph_changes + watch overlay)
@@ -1245,6 +1246,20 @@ add_test(NAME test_sketch_model_snap
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end sketch model-geometry inference ---
 
+# --- Sketch relation badge placement: ui/sketch_badge_layout.{h,cpp} (ImVec2 only, no context).
+add_executable(test_sketch_badge_layout
+  tests/test_sketch_badge_layout.cpp
+  src/ui/sketch_badge_layout.cpp)
+target_include_directories(test_sketch_badge_layout PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${imgui_SOURCE_DIR})
+set_target_properties(test_sketch_badge_layout PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_sketch_badge_layout
+  COMMAND test_sketch_badge_layout
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+# --- end sketch relation badge placement ---
+
 # --- CEF metrics spool bound: links the REAL GL/CEF-free filesystem cleanup.
 # Exercises both exact Chromium spool directories without loading libcef or a GL context.
 add_executable(test_cef_spool_reaper
@@ -1546,6 +1561,10 @@ add_test(NAME test_cam_mirror
   COMMAND test_cam_mirror
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end CAM mirror parsing/timing + simulation-field mesh conversion ---
+
+add_executable(test_label_layout tests/test_label_layout.cpp)
+target_include_directories(test_label_layout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${imgui_SOURCE_DIR})
+add_test(NAME test_label_layout COMMAND test_label_layout)
 
 add_executable(test_scalar_probe tests/test_scalar_probe.cpp)
 target_include_directories(test_scalar_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

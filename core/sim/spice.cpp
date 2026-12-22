@@ -310,8 +310,9 @@ struct TranState {
     double v = 0.0;       // previous terminal voltage
     double i = 0.0;       // previous branch/companion current
     double ldidt = 0.0;   // L*di/dt (inductor self term)
-    double vcap = 0.0;    // diode junction-cap previous voltage
-    double icap = 0.0;    // diode junction-cap previous current
+    double icap = 0.0;    // current into the device's first stored charge
+    std::vector<double> q, qi;  // each stored charge of the device, and its current
+    double cap_g = 0.0, cap_i = 0.0;  // the first one's companion in the solved matrix
     double i_at_step = 0.0;                  // current snapshot at stamp time (mutual coupling)
     std::map<std::string, double> mdidt;     // M*di_other/dt per coupled neighbour
 };
@@ -544,38 +545,50 @@ void stamp_linear(const Setup& s, Mna& mna, const json& d, double t,
 // ---- nonlinear device DC stamps (devices.py) -------------------------------------------
 
 // Saturation current at the device temperature (SPICE IS temperature law) — Diode._is_temp.
-double diode_is_temp(const json& d, const json& models, double temp_c) {
-    double IS0 = mp(d, models, "IS", 1e-14);
-    double N = mp(d, models, "N", 1.0);
-    double XTI = mp(d, models, "XTI", 3.0);
-    double tk = temp_c + 273.15, tnomk = kTnomC + 273.15;
-    if (std::abs(tk - tnomk) < 1e-9 || IS0 <= 0.0) return IS0;
-    double ratio = tk / tnomk;
-    double eg_term = kEgSi * kQ / kBoltz;
-    double scale = std::pow(ratio, XTI / N) * std::exp(-(eg_term / N) * (1.0 / tk - 1.0 / tnomk));
-    if (!std::isfinite(scale)) return IS0;
-    return IS0 * scale;
+double saturation_scale(double temp_c, double xti, double eg) {
+    const double tk = temp_c + 273.15, tnom = kTnomC + 273.15;
+    const double scale = std::pow(tk / tnom, xti) *
+                         std::exp(-eg * kQ / kBoltz * (1.0 / tk - 1.0 / tnom));
+    return std::isfinite(scale) ? scale : 1.0;
 }
 
-// (Id, gd) for the diode junction (excluding RS) at diode voltage vd — Diode._linearize.
-void diode_linearize(double vd, double IS, double N, double BV, double gmin, double temp_c,
-                     double& Id, double& gd) {
-    double vt = N * vt_of(temp_c);
-    if (vd > -5 * vt) {
-        double ev = std::exp(std::min(vd / vt, 80.0));
-        Id = IS * (ev - 1.0);
-        gd = IS / vt * ev;
-    } else {
-        Id = -IS;
-        gd = gmin;
-        if (-vd > BV) {
-            double ibrk = IS * (std::exp(std::min((-vd - BV) / vt, 80.0)) - 1.0);
-            Id = -IS - ibrk;
-            gd = IS / vt * std::exp(std::min((-vd - BV) / vt, 80.0));
-        }
-    }
-    gd = std::max(gd, gmin);
+double diode_is_temp(const json& d, const json& models, double temp_c) {
+    const double IS0 = mp(d, models, "IS", 1e-14), N = mp(d, models, "N", 1.0);
+    return IS0 * saturation_scale(temp_c, mp(d, models, "XTI", 3.0) / N,
+                                  mp(d, models, "EG", kEgSi) / N);
 }
+
+// Junction exponential, continued as a straight line above 100 A so that a Newton overshoot
+// neither overflows nor changes the law at any current a circuit can carry.
+void junction(double v, double IS, double nvt, double& i, double& g) {
+    const double limit = nvt * std::log(100.0 / IS + 1.0);
+    const double ev = std::exp(std::max(std::min(v, limit) / nvt, -80.0));
+    g = IS / nvt * ev;
+    i = IS * (ev - 1.0) + (v > limit ? g * (v - limit) : 0.0);
+}
+
+struct DiodeLaw {
+    double IS, nvt, RS;
+    double knee;  // the breakdown exponential is centred here, so I(-BV) = -IBV
+    DiodeLaw(const Setup& s, const json& d)
+        : IS(diode_is_temp(d, s.models, s.temp_c)),
+          nvt(mp(d, s.models, "N", 1.0) * vt_of(s.temp_c)), RS(mp(d, s.models, "RS", 0.0)),
+          knee(1e30) {
+        const double BV = mp(d, s.models, "BV", 1e30);
+        if (BV < 1e29)
+            knee = BV - nvt * std::log1p(std::max(mp(d, s.models, "IBV", 1e-3) / IS, BV / nvt));
+    }
+    void operator()(double vd, double gmin, double& Id, double& gd) const {
+        junction(vd, IS, nvt, Id, gd);
+        if (vd < 0.0 && -vd > knee) {
+            double ib, gb;
+            junction(-vd - knee, IS, nvt, ib, gb);
+            Id -= ib;
+            gd += gb;
+        }
+        gd = std::max(gd, gmin);
+    }
+};
 
 // Keep the terminal companion used in the accepted solve. Re-evaluating
 // the exponential after convergence can give a different branch current from
@@ -585,6 +598,7 @@ struct DiodeStamp {
     double g;
     double ieq;
     bool limited;
+    double cap = 0.0;  // small-signal junction capacitance, set by the AC analysis
 };
 using DiodeStamps = std::map<std::string, DiodeStamp>;
 
@@ -593,48 +607,41 @@ bool diodes_settled(const DiodeStamps& diodes) {
                         [](const auto& entry) { return entry.second.limited; });
 }
 
-// Diode internal junction voltage given the terminal voltage (RS series fold) — Diode._vd.
-double diode_vd(const Setup& s, const json& d, const std::vector<double>& x, double IS, double N,
-                double RS) {
-    const json& nodes = d["nodes"];
-    int a = s.n(nodes[0].get<std::string>()), b = s.n(nodes[1].get<std::string>());
-    double vt = N * vt_of(s.temp_c);
-    double vterm = xat(x, a) - xat(x, b);
-    if (RS <= 0.0) return vterm;
-    // Forward bias bounds both vd and the series drop by vterm. Starting
-    // Newton on the upper side of the root avoids a large first overshoot.
+// Diode internal junction voltage given the terminal voltage (RS series fold).
+double diode_vd(const DiodeLaw& law, double vterm, double gmin) {
+    if (law.RS <= 0.0) return vterm;
+    // The terminal voltage bounds both vd and the series drop. Starting Newton on the far
+    // side of the root avoids a large first overshoot, forward or in breakdown.
     double vd = vterm;
-    if (vterm > 0.0 && IS > 0.0)
-        vd = std::min(vterm, vt * std::log1p(vterm / (RS * IS)));
-    for (int k = 0; k < 20; ++k) {
-        double ev = std::exp(std::min(vd / vt, 80.0));
-        double Id = IS * (ev - 1.0);
-        double gd = IS / vt * ev + s.gmin;
-        double f = vd + RS * Id - vterm;
-        double dfdv = 1.0 + RS * gd;
-        double step = f / dfdv;
+    if (vterm > 0.0)
+        vd = std::min(vterm, law.nvt * std::log1p(vterm / (law.RS * law.IS)));
+    else if (-vterm > law.knee)
+        vd = std::max(vterm, -law.knee - law.nvt * std::log1p((-vterm - law.knee) /
+                                                              (law.RS * law.IS)));
+    for (int k = 0; k < 50; ++k) {
+        double Id, gd;
+        law(vd, gmin, Id, gd);
+        const double step = (vd + law.RS * Id - vterm) / (1.0 + law.RS * gd);
         vd -= step;
-        if (std::abs(step) < 1e-9) break;
+        if (std::abs(step) < 1e-12) break;
     }
     return vd;
 }
 
 void stamp_diode_dc(const Setup& s, Mna& mna, const json& d, const std::vector<double>& x,
                     DiodeStamps& diodes) {
-    double IS = diode_is_temp(d, s.models, s.temp_c);
-    double N = mp(d, s.models, "N", 1.0);
-    double RS = mp(d, s.models, "RS", 0.0);
-    double BV = mp(d, s.models, "BV", 1e30);
+    const DiodeLaw law(s, d);
+    const double RS = law.RS;
     const json& nodes = d["nodes"];
     int a = s.n(nodes[0].get<std::string>()), b = s.n(nodes[1].get<std::string>());
     const auto name = d.value("name", std::string());
-    double vd = diode_vd(s, d, x, IS, N, RS);
+    double vd = diode_vd(law, xat(x, a) - xat(x, b), s.gmin);
     bool limited = false;
     // Limit the *step*, never the final diode law. Clamping the operating
     // point itself to a function of vcrit flattens the forward curve.
-    if (RS <= 0.0 && IS > 0.0) {
-        const double vt = N * vt_of(s.temp_c);
-        const double vcrit = vt * std::log(vt / (std::sqrt(2.0) * IS));
+    if (RS <= 0.0) {
+        const double vt = law.nvt;
+        const double vcrit = vt * std::log(vt / (std::sqrt(2.0) * law.IS));
         const auto previous = diodes.find(name);
         const double base = std::max(vcrit, previous == diodes.end() ? 0.0 : previous->second.vd);
         if (vd > base + 2.0 * vt) {
@@ -643,7 +650,7 @@ void stamp_diode_dc(const Setup& s, Mna& mna, const json& d, const std::vector<d
         }
     }
     double Id, gd;
-    diode_linearize(vd, IS, N, BV, s.gmin, s.temp_c, Id, gd);
+    law(vd, s.gmin, Id, gd);
     double geff = RS > 0 ? gd / (1.0 + RS * gd) : gd;
     double ieq = Id - gd * vd;
     double ieq_eff = RS > 0 ? ieq / (1.0 + RS * gd) : ieq;
@@ -653,56 +660,79 @@ void stamp_diode_dc(const Setup& s, Mna& mna, const json& d, const std::vector<d
     mna.I(a, -ieq_eff); mna.I(b, ieq_eff);
 }
 
-void stamp_bjt_dc(const Setup& s, Mna& mna, const json& d, const std::vector<double>& x) {
-    double IS = mp(d, s.models, "IS", 1e-16);
-    double BF = mp(d, s.models, "BF", 100.0);
-    double BR = mp(d, s.models, "BR", 1.0);
-    double VAF = mp(d, s.models, "VAF", 1e30);
-    double NF = mp(d, s.models, "NF", 1.0);
-    double NR = mp(d, s.models, "NR", 1.0);
-    std::string typ = lower(model_str(d, s.models, "type", "npn"));
-    const json& nodes = d["nodes"];
-    int c = s.n(nodes[0].get<std::string>()), b = s.n(nodes[1].get<std::string>()),
-        e = s.n(nodes[2].get<std::string>());
-    double vt = vt_of(s.temp_c);
-    double sign = typ == "npn" ? 1.0 : -1.0;
-    double vbe = sign * (xat(x, b) - xat(x, e));
-    double vbc = sign * (xat(x, b) - xat(x, c));
-    auto diode = [&](double v, double n, double& i, double& g) {
-        v = std::min(v, 0.95);
-        double ev = std::exp(std::min(v / (n * vt), 80.0));
-        i = IS * (ev - 1.0);
-        g = IS / (n * vt) * ev + s.gmin;
+// Bipolar transistor, the SPICE Gummel-Poon equations: Early effect (VAF, VAR), high-level
+// injection (IKF, IKR) and base leakage (ISE, ISC). Currents flow into the terminals and are
+// written for an NPN; `sign` mirrors them for a PNP.
+struct BjtPoint {
+    int c, b, e;
+    double sign, vbe, vbc, qb, dqb_e, dqb_c;
+    double ibe, gbe, ibc, gbc;       // transport diodes
+    double ic, ic_e, ic_c;           // collector current, d/dvbe, d/dvbc
+    double ib, ib_e, ib_c;
+};
+
+BjtPoint bjt_point(const Setup& s, const json& d, const std::vector<double>& x) {
+    auto param = [&](const char* key, double dflt) { return mp(d, s.models, key, dflt); };
+    auto inverse = [&](const char* key) {  // 0 or absent means "infinite", as in SPICE
+        const double v = param(key, 0.0);
+        return v > 0.0 && v < 1e29 ? 1.0 / v : 0.0;
     };
-    double ibe, gbe, ibc, gbc;
-    diode(vbe, NF, ibe, gbe);
-    diode(vbc, NR, ibc, gbc);
-    double qb = 1.0;
-    if (VAF < 1e29) qb = 1.0 / std::max(1.0 - vbc / VAF, 0.1);
-    double ic = (ibe * qb - ibc) - ibc / BR;
-    double ib = ibe / BF + ibc / BR;
-    double gpi = gbe / BF;
-    double gmu = gbc / BR;
-    double gm = gbe * qb - gbc;
-    double go = 0.0;
-    // Node-referenced small-signal conductances.
-    mna.G(b, b, gpi + gmu); mna.G(b, e, -gpi); mna.G(b, c, -gmu);
-    mna.G(c, b, gm - gmu);  mna.G(c, e, -gm);  mna.G(c, c, gmu + go);
-    mna.G(e, b, -gpi - gm); mna.G(e, e, gpi + gm); mna.G(e, c, go);
-    // Companion RHS: I_eq = I(op) - J @ v(op).
-    double ieq_b = ib - gpi * vbe - gmu * vbc;
-    double ieq_c = ic - gm * vbe + gmu * vbc - go * (sign * (xat(x, c) - xat(x, e)));
-    double ieq_e = -(ieq_b + ieq_c);
-    mna.I(b, -sign * ieq_b);
-    mna.I(c, -sign * ieq_c);
-    mna.I(e, -sign * ieq_e);
+    BjtPoint p{};
+    const json& nodes = d["nodes"];
+    p.c = s.n(nodes[0].get<std::string>());
+    p.b = s.n(nodes[1].get<std::string>());
+    p.e = s.n(nodes[2].get<std::string>());
+    p.sign = lower(model_str(d, s.models, "type", "npn")) == "npn" ? 1.0 : -1.0;
+    p.vbe = p.sign * (xat(x, p.b) - xat(x, p.e));
+    p.vbc = p.sign * (xat(x, p.b) - xat(x, p.c));
+    const double vt = vt_of(s.temp_c);
+    const double XTI = param("XTI", 3.0), EG = param("EG", kEgSi);
+    const double beta = std::pow((s.temp_c + 273.15) / (kTnomC + 273.15), param("XTB", 0.0));
+    const double IS = param("IS", 1e-16) * saturation_scale(s.temp_c, XTI, EG);
+    const double BF = param("BF", 100.0) * beta, BR = param("BR", 1.0) * beta;
+    junction(p.vbe, IS, param("NF", 1.0) * vt, p.ibe, p.gbe);
+    junction(p.vbc, IS, param("NR", 1.0) * vt, p.ibc, p.gbc);
+    double ile = 0.0, gle = 0.0, ilc = 0.0, glc = 0.0;
+    auto leakage = [&](const char* key, double n, double v, double& i, double& g) {
+        const double is = param(key, 0.0) / beta * saturation_scale(s.temp_c, XTI / n, EG / n);
+        if (is > 0.0) junction(v, is, n * vt, i, g);
+    };
+    leakage("ISE", param("NE", 1.5), p.vbe, ile, gle);
+    leakage("ISC", param("NC", 2.0), p.vbc, ilc, glc);
+    const double early_f = inverse("VAF"), early_r = inverse("VAR");
+    const double knee_f = inverse("IKF"), knee_r = inverse("IKR");
+    const double q1 = 1.0 / std::max(1.0 - early_f * p.vbc - early_r * p.vbe, 1e-3);
+    const double root = std::sqrt(std::max(1.0 + 4.0 * (knee_f * p.ibe + knee_r * p.ibc), 1e-6));
+    p.qb = 0.5 * q1 * (1.0 + root);
+    p.dqb_e = q1 * (p.qb * early_r + knee_f * p.gbe / root);
+    p.dqb_c = q1 * (p.qb * early_f + knee_r * p.gbc / root);
+    const double transport = (p.ibe - p.ibc) / p.qb;
+    p.ic = transport - p.ibc / BR - ilc;
+    p.ic_e = (p.gbe - transport * p.dqb_e) / p.qb;
+    p.ic_c = (-p.gbc - transport * p.dqb_c) / p.qb - p.gbc / BR - glc;
+    p.ib = p.ibe / BF + ile + p.ibc / BR + ilc;
+    p.ib_e = p.gbe / BF + gle + s.gmin;
+    p.ib_c = p.gbc / BR + glc + s.gmin;
+    return p;
+}
+
+void stamp_bjt_dc(const Setup& s, Mna& mna, const json& d, const std::vector<double>& x) {
+    const BjtPoint p = bjt_point(s, d, x);
+    auto terminal = [&](int row, double i, double di_e, double di_c) {
+        mna.G(row, p.b, di_e + di_c);
+        mna.G(row, p.e, -di_e);
+        mna.G(row, p.c, -di_c);
+        mna.I(row, -p.sign * (i - di_e * p.vbe - di_c * p.vbc));
+    };
+    terminal(p.c, p.ic, p.ic_e, p.ic_c);
+    terminal(p.b, p.ib, p.ib_e, p.ib_c);
+    terminal(p.e, -p.ic - p.ib, -p.ic_e - p.ib_e, -p.ic_c - p.ib_c);
 }
 
 // MOSFET level-1 bias + conductances (devices.py::Mosfet._bias / _stamp_conductances).
 void mosfet_bias(const Setup& s, const json& d, const std::vector<double>& x,
                  int& dn, int& g, int& sn, double& sign, double& id_, double& gm, double& gds,
                  double& vgs, double& vds) {
-    double VTO = mp(d, s.models, "VTO", 1.0);
     double KP = mp(d, s.models, "KP", 2e-5);
     double LAMBDA = mp(d, s.models, "LAMBDA", 0.0);
     double W = mp(d, s.models, "W", 1e-4);
@@ -716,18 +746,32 @@ void mosfet_bias(const Setup& s, const json& d, const std::vector<double>& x,
     sign = (typ == "nmos" || typ == "n") ? 1.0 : -1.0;
     vgs = sign * (xat(x, g) - xat(x, sn));
     vds = sign * (xat(x, dn) - xat(x, sn));
-    double vth = VTO;
-    if (vgs <= vth) {
-        id_ = 0.0; gm = 0.0; gds = s.gmin;
-    } else if (vds < (vgs - vth)) {  // triode
-        id_ = beta * ((vgs - vth) * vds - 0.5 * vds * vds) * (1 + LAMBDA * vds);
-        gm = beta * vds * (1 + LAMBDA * vds);
-        gds = beta * ((vgs - vth) - vds) * (1 + LAMBDA * vds) + s.gmin;
-    } else {  // saturation
-        id_ = 0.5 * beta * (vgs - vth) * (vgs - vth) * (1 + LAMBDA * vds);
-        gm = beta * (vgs - vth) * (1 + LAMBDA * vds);
-        gds = 0.5 * beta * (vgs - vth) * (vgs - vth) * LAMBDA + s.gmin;
+    // A model card gives the threshold with the device's own sign (PMOS: VTO=-0.8).
+    const double vth = mp(d, s.models, "VTO", sign) * sign;
+    auto channel = [&](double vg, double v, double& i, double& di_g, double& di_v) {
+        const double over = vg - vth, slope = 1.0 + LAMBDA * v;
+        i = di_g = di_v = 0.0;
+        if (over <= 0.0) return;
+        const double u = std::min(v, over);  // saturates at v = over
+        const double square = beta * (over * u - 0.5 * u * u);
+        i = square * slope;
+        di_g = beta * u * slope;
+        di_v = beta * (over - u) * slope + square * LAMBDA;
+    };
+    if (vds >= 0.0) {
+        channel(vgs, vds, id_, gm, gds);
+    } else {  // drain and source change places
+        double i, di_g, di_v;
+        channel(vgs - vds, -vds, i, di_g, di_v);
+        id_ = -i;
+        gm = -di_g;
+        gds = di_g + di_v;
     }
+    // Body diode: bulk is tied to the source, so it conducts when the drain is pulled past it.
+    double i_body, g_body;
+    junction(-vds, mp(d, s.models, "IS", 1e-14), vt_of(s.temp_c), i_body, g_body);
+    id_ -= i_body;
+    gds += g_body + s.gmin;
 }
 
 // Constant Cgs/Cgd/Cds (farads) — devices.py::Mosfet._caps. Absolute CGx overrides CGSO*W.
@@ -809,6 +853,87 @@ void stamp_switch_dc(const Setup& s, Mna& mna, const json& d, const std::vector<
     double vc = xat(x, cp) - xat(x, cn);
     double g = switch_g_of(s, d, vc);
     mna.G(a, a, g); mna.G(b, b, g); mna.G(a, b, -g); mna.G(b, a, -g);
+}
+
+// ---- stored charge ----------------------------------------------------------------------
+// One charge q on node a, balanced on node b, and how it changes with up to two voltages.
+struct ChargeBranch {
+    int a = -1, b = -1;
+    double q = 0.0;
+    struct { int p = -1, n = -1; double c = 0.0; } slope[2];
+};
+
+// SPICE depletion charge: the square-root-like law below FC*VJ, its tangent line above.
+void depletion_charge(double v, double CJ, double VJ, double M, double FC, double& q, double& c) {
+    const double knee = FC * VJ;
+    const double u = std::min(v, knee);
+    c = CJ * std::pow(1.0 - u / VJ, -M);
+    q = CJ * VJ / (1.0 - M) * (1.0 - std::pow(1.0 - u / VJ, 1.0 - M));
+    if (v > knee) {
+        const double growth = c * M / (VJ - knee), over = v - knee;
+        q += c * over + 0.5 * growth * over * over;
+        c += growth * over;
+    }
+}
+
+std::vector<ChargeBranch> stored_charges(const Setup& s, const json& d,
+                                         const std::vector<double>& x) {
+    std::vector<ChargeBranch> out;
+    const std::string kind = d.value("kind", std::string());
+    auto param = [&](const char* key, double dflt) { return mp(d, s.models, key, dflt); };
+    auto add = [&](int a, int b, double q, double c) {
+        ChargeBranch branch;
+        branch.a = a;
+        branch.b = b;
+        branch.q = q;
+        branch.slope[0] = {a, b, c};
+        out.push_back(branch);
+    };
+    if (kind == "D") {
+        const double CJO = param("CJO", 0.0), TT = param("TT", 0.0);
+        if (CJO <= 0.0 && TT <= 0.0) return out;
+        const DiodeLaw law(s, d);
+        const int a = s.n(d["nodes"][0].get<std::string>()), b = s.n(d["nodes"][1].get<std::string>());
+        const double vd = diode_vd(law, xat(x, a) - xat(x, b), s.gmin);
+        double q, c, i, g;
+        depletion_charge(vd, CJO, param("VJ", 1.0), param("M", 0.5), param("FC", 0.5), q, c);
+        law(vd, 0.0, i, g);
+        add(a, b, q + TT * i, (c + TT * g) / (1.0 + law.RS * g));
+    } else if (kind == "Q") {
+        const double CJE = param("CJE", 0.0), CJC = param("CJC", 0.0);
+        const double TF = param("TF", 0.0), TR = param("TR", 0.0), FC = param("FC", 0.5);
+        if (CJE <= 0.0 && CJC <= 0.0 && TF <= 0.0 && TR <= 0.0) return out;
+        const BjtPoint p = bjt_point(s, d, x);
+        double q, c;
+        depletion_charge(p.vbe, CJE, param("VJE", 0.75), param("MJE", 0.33), FC, q, c);
+        add(p.b, p.e, p.sign * (q + TF * p.ibe / p.qb),
+            c + TF * (p.gbe - p.ibe / p.qb * p.dqb_e) / p.qb);
+        out.back().slope[1] = {p.b, p.c, -TF * p.ibe * p.dqb_c / (p.qb * p.qb)};
+        depletion_charge(p.vbc, CJC, param("VJC", 0.75), param("MJC", 0.33), FC, q, c);
+        add(p.b, p.c, p.sign * (q + TR * p.ibc), c + TR * p.gbc);
+    } else if (kind == "M") {
+        double cgs, cgd, cds;
+        mosfet_caps(s, d, cgs, cgd, cds);
+        const int dn = s.n(d["nodes"][0].get<std::string>()), g = s.n(d["nodes"][1].get<std::string>()),
+                  sn = s.n(d["nodes"][2].get<std::string>());
+        const struct { int a, b; double c; } caps[] = {{g, sn, cgs}, {g, dn, cgd}, {dn, sn, cds}};
+        for (const auto& cap : caps)
+            if (cap.c > 0.0) add(cap.a, cap.b, cap.c * (xat(x, cap.a) - xat(x, cap.b)), cap.c);
+    }
+    return out;
+}
+
+// Model parameters the device equations use. Anything else on a card is reported, because a
+// silently dropped parameter is a wrong answer that looks right.
+const std::set<std::string>& used_model_params(const std::string& kind) {
+    static const std::map<std::string, std::set<std::string>> used = {
+        {"D", {"IS", "N", "RS", "BV", "IBV", "CJO", "VJ", "M", "FC", "TT", "XTI", "EG"}},
+        {"Q", {"IS", "BF", "BR", "NF", "NR", "VAF", "VAR", "IKF", "IKR", "ISE", "NE", "ISC", "NC",
+               "CJE", "VJE", "MJE", "CJC", "VJC", "MJC", "FC", "TF", "TR", "XTI", "EG", "XTB"}},
+        {"M", {"LEVEL", "VTO", "KP", "LAMBDA", "W", "L", "CGS", "CGD", "CDS", "CGSO", "CGDO", "IS"}}};
+    static const std::set<std::string> none;
+    const auto it = used.find(kind);
+    return it == used.end() ? none : it->second;
 }
 
 void stamp_nonlinear_dc(const Setup& s, Mna& mna, const json& d, const std::vector<double>& x,
@@ -1920,6 +2045,21 @@ json spice_simulate_impl(const json& circuit, const json& study,
             for (const auto& nm : d["nodes"]) add_raw(nm.get<std::string>());
     if (std::find(raw.begin(), raw.end(), "0") == raw.end()) raw.insert(raw.begin(), "0");
 
+    for (const json& d : devices) {
+        const std::set<std::string>& used = used_model_params(d.value("kind", std::string()));
+        if (used.empty()) continue;
+        const std::string card = device_model_name(d);
+        for (const json* params : {&params_of(d), models.contains(card) ? &models[card] : &empty_obj})
+            for (const auto& [key, value] : params->items())
+                if (value.is_number() && upper(key) != "IC" &&
+                    (!used.count(upper(key)) ||
+                     (upper(key) == "LEVEL" && value.get<double>() != 1.0)))
+                    result["ignored_params"].push_back(d.value("name", std::string()) + "." + key);
+    }
+    if (result.contains("ignored_params"))
+        log("model parameters this solver does not use: " + result["ignored_params"].dump() +
+            " (the ngspice backend does)");
+
     Setup s{{}, 0, 0, {}, devices, models, gmin};
     int idx = 0;
     for (const std::string& nm : raw) s.node_index[nm] = is_ground(nm) ? -1 : idx++;
@@ -2330,12 +2470,11 @@ json spice_simulate_impl(const json& circuit, const json& study,
                     for (int col = 0; col < dim; ++col)
                         if (jac.A[row][col] != 0.0)
                             G(row, col, cd(jac.A[row][col], 0.0));
-                if (kind == "D") {
-                    const double cjo = mp(d, s.models, "CJO", 0.0);
-                    if (cjo > 0.0) {
-                        const cd y(0.0, omega * cjo);
-                        G(a0, a0, y); G(b0, b0, y);
-                        G(a0, b0, -y); G(b0, a0, -y);
+                for (const ChargeBranch& q : stored_charges(s, d, x_op)) {
+                    if (kind == "D") diodes[name].cap = q.slope[0].c;
+                    for (const auto& k : q.slope) {
+                        const cd y(0.0, omega * k.c);
+                        G(q.a, k.p, y); G(q.a, k.n, -y); G(q.b, k.p, -y); G(q.b, k.n, y);
                     }
                 }
             } else if (kind == "M") {
@@ -2401,7 +2540,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                 if (kind == "D") {
                     const auto stamp = diodes.find(name);
                     if (stamp == diodes.end()) break;
-                    y = cd(stamp->second.g, omega * mp(d, s.models, "CJO", 0.0));
+                    y = cd(stamp->second.g, omega * stamp->second.cap);
                 } else if (kind == "R") {
                     y = 1.0 / resistance(d);
                 } else break;
@@ -3000,42 +3139,23 @@ json spice_simulate_impl(const json& circuit, const json& study,
                         }
                     } else if (kind_is_nonlinear(kind)) {
                         stamp_nonlinear_dc(s, mna, d, xw, diodes);
-                        // Diode junction-cap companion (CJO) — Diode.stamp_tran.
-                        if (kind == "D") {
-                            double CJO = mp(d, s.models, "CJO", 0.0);
-                            if (CJO > 0.0) {
-                                int a0 = N_of(d, 0), b0 = N_of(d, 1);
-                                const TranState& h = st[name];
-                                double geq = trap ? 2.0 * CJO / dt : CJO / dt;
-                                double ieq = trap ? geq * h.vcap + h.icap : geq * h.vcap;
-                                mna.G(a0, a0, geq); mna.G(b0, b0, geq);
-                                mna.G(a0, b0, -geq); mna.G(b0, a0, -geq);
-                                mna.I(a0, ieq); mna.I(b0, -ieq);
+                        const std::vector<ChargeBranch> charges = stored_charges(s, d, xw);
+                        TranState& h = st[name];
+                        h.q.resize(charges.size(), 0.0);
+                        h.qi.resize(charges.size(), 0.0);
+                        const double rate = trap ? 2.0 / dt : 1.0 / dt;
+                        for (std::size_t k = 0; k < charges.size(); ++k) {
+                            const ChargeBranch& q = charges[k];
+                            double rest = rate * (q.q - h.q[k]) - (trap ? h.qi[k] : 0.0);
+                            for (const auto& v : q.slope) {
+                                const double g = rate * v.c;
+                                rest -= g * (xat(xw, v.p) - xat(xw, v.n));
+                                mna.G(q.a, v.p, g); mna.G(q.a, v.n, -g);
+                                mna.G(q.b, v.p, -g); mna.G(q.b, v.n, g);
                             }
-                        } else if (kind == "M") {
-                            // Constant Cgs/Cgd/Cds companions (devices.py::Mosfet.stamp_tran).
-                            double cgs = 0.0, cgd = 0.0, cds = 0.0;
-                            mosfet_caps(s, d, cgs, cgd, cds);
-                            if (cgs > 0.0 || cgd > 0.0 || cds > 0.0) {
-                                int dn = N_of(d, 0), g = N_of(d, 1), sn = N_of(d, 2);
-                                TranState& h = st[name];
-                                auto stamp_one = [&](const char* vk, const char* ik,
-                                                     int a, int b, double c) {
-                                    if (c <= 0.0) return;
-                                    double v_prev = h.mdidt.count(vk) ? h.mdidt[vk] : 0.0;
-                                    double i_prev = h.mdidt.count(ik) ? h.mdidt[ik] : 0.0;
-                                    double geq = trap ? 2.0 * c / dt : c / dt;
-                                    double ieq = trap ? geq * v_prev + i_prev : geq * v_prev;
-                                    mna.G(a, a, geq); mna.G(b, b, geq);
-                                    mna.G(a, b, -geq); mna.G(b, a, -geq);
-                                    mna.I(a, ieq); mna.I(b, -ieq);
-                                };
-                                stamp_one("cgs_v", "cgs_i", g, sn, cgs);
-                                stamp_one("cgd_v", "cgd_i", g, dn, cgd);
-                                stamp_one("cds_v", "cds_i", dn, sn, cds);
-                            }
+                            mna.I(q.a, -rest); mna.I(q.b, rest);
+                            if (k == 0) h.cap_g = rate * q.slope[0].c, h.cap_i = rest;
                         }
-
                     } else if (kind == "B") {
                         auto it = b_expr.find(name);
                         if (it != b_expr.end())
@@ -3078,35 +3198,22 @@ json spice_simulate_impl(const json& circuit, const json& study,
                                                      : m / dt * (i_other - i_other_prev);
                         }
                         h.i = i; h.v = v; h.ldidt = ldidt_new;
-                    } else if (kind == "D") {
-                        double CJO = mp(d, s.models, "CJO", 0.0);
-                        if (CJO > 0.0) {
-                            TranState& h = st[name];
-                            double v = xat(xn, N_of(d, 0)) - xat(xn, N_of(d, 1));
-                            double i_new = trap ? 2.0 * CJO / dt * (v - h.vcap) - h.icap
-                                                : CJO / dt * (v - h.vcap);
-                            h.vcap = v; h.icap = i_new;
+                    } else if (kind_is_nonlinear(kind)) {
+                        const std::vector<ChargeBranch> charges = stored_charges(s, d, xn);
+                        TranState& h = st[name];
+                        // The first call only records the operating point: no current yet.
+                        const bool seed = h.q.size() != charges.size();
+                        h.q.resize(charges.size(), 0.0);
+                        h.qi.resize(charges.size(), 0.0);
+                        for (std::size_t k = 0; k < charges.size(); ++k) {
+                            h.qi[k] = seed ? 0.0
+                                           : (trap ? 2.0 : 1.0) / dt * (charges[k].q - h.q[k]) -
+                                                 (trap ? h.qi[k] : 0.0);
+                            h.q[k] = charges[k].q;
                         }
-                    } else if (kind == "M") {
-                        double cgs = 0.0, cgd = 0.0, cds = 0.0;
-                        mosfet_caps(s, d, cgs, cgd, cds);
-                        if (cgs > 0.0 || cgd > 0.0 || cds > 0.0) {
-                            int dn = N_of(d, 0), g = N_of(d, 1), sn = N_of(d, 2);
-                            TranState& h = st[name];
-                            auto upd = [&](const char* vk, const char* ik, int a, int b, double c) {
-                                if (c <= 0.0) return;
-                                double v = xat(xn, a) - xat(xn, b);
-                                double v_prev = h.mdidt.count(vk) ? h.mdidt[vk] : 0.0;
-                                double i_prev = h.mdidt.count(ik) ? h.mdidt[ik] : 0.0;
-                                double i_new = trap ? 2.0 * c / dt * (v - v_prev) - i_prev
-                                                    : c / dt * (v - v_prev);
-                                h.mdidt[vk] = v;
-                                h.mdidt[ik] = i_new;
-                            };
-                            upd("cgs_v", "cgs_i", g, sn, cgs);
-                            upd("cgd_v", "cgd_i", g, dn, cgd);
-                            upd("cds_v", "cds_i", dn, sn, cds);
-                        }
+                        h.icap = seed || charges.empty()
+                                     ? 0.0
+                                     : h.cap_g * (xat(xn, N_of(d, 0)) - xat(xn, N_of(d, 1))) + h.cap_i;
                     } else if (kind == "T") {
                         // Append the port (t,v,i) samples; overwrite the t=0 seed on first real
                         // sample (t_now>0) — TLine.update_state.

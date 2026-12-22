@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -95,6 +96,10 @@ int child(const std::vector<std::string>& args) {
                             nullptr, nullptr, &startup, &process)) return 98;
         const std::string pid = std::to_string(process.dwProcessId);
         return emit(1, pid.data(), pid.size()) ? 0 : 99;
+    }
+    if (mode == "temp") {  // print the temp folder Windows gives this process
+        const std::string temp = std::filesystem::temp_directory_path().u8string();
+        return emit(1, temp.data(), temp.size()) ? 0 : 99;
     }
     if (mode == "has-window") return GetConsoleWindow() ? 1 : 0;
     if (mode == "capture") return run_capture(self({args.at(1)}), "", 60).returncode;
@@ -209,6 +214,14 @@ TEST_CASE("a descendant holding the pipe neither delays the result nor outlives 
     const auto held = run_capture(self({"orphan"}), "", 5);
     CHECK(held.timed_out);
     CHECK(gone(held.stdout_text));
+}
+
+TEST_CASE("a minimal environment still has a writable temp folder") {
+    // Without one Windows answers C:\Windows, which Renode could not write to.
+    const auto folder = std::filesystem::temp_directory_path();
+    const auto result = run_capture(self({"temp"}), folder.u8string(), 60, true);
+    REQUIRE(result.returncode == 0);
+    CHECK(std::filesystem::equivalent(std::filesystem::u8path(result.stdout_text), folder));
 }
 
 TEST_CASE("a parent without a console starts tools without opening a console window") {

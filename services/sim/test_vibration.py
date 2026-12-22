@@ -25,9 +25,7 @@ from ..sim.vibration import (
     _interp_psd,
     evaluate_vibration_spec,
     harmonic_response,
-    lumped_mass_vector,
     miles_response,
-    modal_participation,
     sdof_transmissibility,
 )
 
@@ -43,17 +41,17 @@ def _pct_err(actual: float, expected: float) -> float:
 # SDOF building blocks
 # ---------------------------------------------------------------------------
 
-def _sdof_mode(fn_hz: float, mass_kg: float = 1.0):
+def _sdof_mode(fn_hz: float):
     """A synthetic single-node, single-mode system with unit mode shape along Z.
 
-    gamma = m * 1, gen_mass = m * 1^2  =>  gamma/m = 1 exactly — the classical
+    gamma = m * 1, gen_mass = m * 1^2  =>  participation = 1 exactly, the classical
     SDOF base-excitation problem, so Miles/transmissibility references apply directly.
     """
     return {
         "freqs_hz": [fn_hz],
         "mode_shapes_flat": [0.0, 0.0, 1.0],  # 1 mode * 1 node * 3
         "n_nodes": 1,
-        "total_mass_kg": mass_kg,
+        "participation": [0.0, 0.0, 1.0],
         "excitation_dir": [0.0, 0.0, 1.0],
     }
 
@@ -152,7 +150,7 @@ def test_harmonic_sdof_peak_at_resonance():
                             **_sdof_mode(fn))
     assert out["peak_freq_hz"] == pytest.approx(100.0)
     assert _pct_err(out["peak_accel_g"], 25.0200) < PRECISE
-    assert out["combination"] == "SRSS"
+    assert out["combination"] == "complex modal sum per node"
     assert "Harris" in out["citation"]
 
 
@@ -161,7 +159,7 @@ def test_harmonic_skips_rigid_body_modes():
     out = harmonic_response(
         freqs_hz=[1e-6, 100.0],
         mode_shapes_flat=[0.0, 0.0, 1.0, 0.0, 0.0, 1.0],  # 2 modes * 1 node * 3
-        n_nodes=1, total_mass_kg=1.0, excitation_dir=[0, 0, 1],
+        n_nodes=1, participation=[0, 0, 1, 0, 0, 1], excitation_dir=[0, 0, 1],
         sweep_hz=[100.0], zeta=0.02)
     assert len(out["per_mode"]) == 1
     assert out["per_mode"][0]["freq_hz"] == pytest.approx(100.0)
@@ -191,7 +189,7 @@ def test_default_worker_sweep_captures_exact_modal_resonance():
         "freqs_hz": [frequency],
         "mode_shapes": [0.0, 0.0, 1.0],
         "n_nodes": 1,
-        "total_mass_kg": 1.0,
+        "participation": [0.0, 0.0, 1.0],
         "excitation_dir": [0.0, 0.0, 1.0],
         "zeta": 0.02,
         "base_accel_g": 1.0,
@@ -206,6 +204,8 @@ def test_default_worker_sweep_captures_exact_modal_resonance():
     {"base_accel_g": 0.0},
     {"freqs_hz": [float("nan")]},
     {"excitation_dir": [0.0, 0.0, 0.0]},
+    {"participation": None},
+    {"participation": [0.0, 1.0]},
 ])
 def test_worker_frequency_response_rejects_nonfinite_or_zero_excitation(override):
     from ..sim.multiphysics_rpc import _sim_freq_response
@@ -214,7 +214,7 @@ def test_worker_frequency_response_rejects_nonfinite_or_zero_excitation(override
         "freqs_hz": [100.0],
         "mode_shapes": [0.0, 0.0, 1.0],
         "n_nodes": 1,
-        "total_mass_kg": 1.0,
+        "participation": [0.0, 0.0, 1.0],
         "excitation_dir": [0.0, 0.0, 1.0],
         "sweep_hz": [100.0],
     }
@@ -225,23 +225,76 @@ def test_worker_frequency_response_rejects_nonfinite_or_zero_excitation(override
 
 
 # ---------------------------------------------------------------------------
-# Participation factors
+# Multi-mode response of a real structure, against its closed-form solution
 # ---------------------------------------------------------------------------
 
-def test_participation_orthogonal_direction_is_zero():
-    """A mode purely in Z has zero participation for X base excitation ([2] Sec. 12.3)."""
+def _beam(positions, n_modes):
+    """Clamped-free Euler beam sampled at `positions` (0..1), first mode at 100 Hz."""
     import numpy as np
-    shapes = np.array([[[0.0, 0.0, 1.0]]])  # 1 mode, 1 node, along Z
-    mass = np.array([2.0])
-    gamma, gen_m = modal_participation(shapes, mass, [1.0, 0.0, 0.0])
-    assert gamma[0] == pytest.approx(0.0)
-    assert gen_m[0] == pytest.approx(2.0)
+    from scipy.optimize import brentq
+    fine = np.linspace(0.0, 1.0, 20001)
+    freqs, shapes, factors, first = [], [], [], None
+    for n in range(n_modes):
+        middle = (n + 0.5) * math.pi
+        b = brentq(lambda v: math.cos(v) + 1.0 / math.cosh(v), middle - 0.4, middle + 0.4)
+        first = first or b
+        s = (math.cosh(b) + math.cos(b)) / (math.sinh(b) + math.sin(b))
+
+        def phi(x, b=b, s=s):
+            return np.cosh(b * x) - np.cos(b * x) - s * (np.sinh(b * x) - np.sin(b * x))
+
+        curve = phi(fine)
+        scale = np.abs(curve).max()
+        freqs.append(100.0 * (b / first) ** 2)
+        shape = np.zeros((len(positions), 3))
+        shape[:, 2] = phi(positions) / scale
+        shapes.append(shape)
+        factors += [0.0, 0.0,
+                    scale * np.trapezoid(curve, fine) / np.trapezoid(curve**2, fine)]
+    return {"freqs_hz": freqs, "mode_shapes_flat": np.array(shapes).ravel(),
+            "n_nodes": len(positions), "participation": factors,
+            "excitation_dir": [0.0, 0.0, 1.0]}
 
 
-def test_lumped_mass_totals():
-    m = lumped_mass_vector(10, 5.0)
-    assert m.sum() == pytest.approx(5.0)
-    assert m[0] == pytest.approx(0.5)
+def _shaken_beam_peak(freq):
+    """Largest |w| along an undamped beam whose root moves by 1: solves the ODE directly."""
+    import numpy as np
+    b = 1.8751040687 * math.sqrt(freq / 100.0)
+    c, s, ch, sh = math.cos(b), math.sin(b), math.cosh(b), math.sinh(b)
+    # w = A cos + B sin + C cosh + D sinh: root moves by 1 with no slope; tip has no
+    # bending moment (second derivative) and no shear (third derivative).
+    coef = np.linalg.solve([[1, 0, 1, 0], [0, 1, 0, 1], [-c, -s, ch, sh], [s, -c, sh, ch]],
+                           [1, 0, 0, 0])
+    x = b * np.linspace(0.0, 1.0, 4001)
+    return np.abs(coef @ np.array([np.cos(x), np.sin(x), np.cosh(x), np.sinh(x)])).max()
+
+
+@pytest.mark.parametrize("mesh", ["even", "fine root", "fine tip"])
+def test_harmonic_response_matches_the_shaken_beam_on_any_mesh(mesh):
+    """Between resonances the modes partly cancel, so phase matters; and the answer must
+    not depend on where the nodes are. Both used to be wrong, by up to 4x."""
+    import numpy as np
+    x = np.linspace(0.0, 1.0, 801)
+    x = {"even": x, "fine root": x**2, "fine tip": 1.0 - (1.0 - x) ** 2}[mesh]
+    sweep = [5.0, 20.0, 50.0, 80.0, 130.0, 200.0, 300.0, 450.0, 550.0, 750.0, 1000.0]
+    out = harmonic_response(sweep_hz=sweep, zeta=1e-6, **_beam(x, 8))
+    expected = [_shaken_beam_peak(f) for f in sweep]
+    assert out["accel_g"] == pytest.approx(expected, rel=5e-3)
+
+
+def test_random_response_does_not_depend_on_the_mesh():
+    import numpy as np
+    x = np.linspace(0.0, 1.0, 801)
+    totals = [miles_response(psd_breakpoints=[(10.0, 0.04), (2000.0, 0.04)], zeta=0.02,
+                             **_beam(nodes, 4))["total_grms"]
+              for nodes in (x, x**2, 1.0 - (1.0 - x) ** 2)]
+    assert totals == pytest.approx([totals[0]] * 3, rel=1e-6)
+
+
+def test_motion_across_a_mode_does_not_excite_it():
+    with pytest.raises(ValueError, match="participates"):
+        harmonic_response(sweep_hz=[100.0], **{**_sdof_mode(100.0),
+                                               "excitation_dir": [1.0, 0.0, 0.0]})
 
 
 # ---------------------------------------------------------------------------

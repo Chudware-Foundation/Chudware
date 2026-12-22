@@ -20,6 +20,10 @@ namespace chudware::sim {
 struct FeaModalResult {
     std::vector<double> freqs_hz;     // n_modes, sorted ascending
     std::vector<double> mode_shapes;  // n_modes * n * 3, unit-max-normalized, row-major
+    // n_modes * 3: phi^T M r_axis / phi^T M phi for a unit rigid translation of the WHOLE
+    // body along x, y, z (supports move too), with the consistent mass matrix. This times
+    // the mode shape is the part of a base motion that mode carries. Mesh-independent.
+    std::vector<double> participation;
     int n_modes = 0;
     int n_nodes = 0;
     int n_dof = 0;

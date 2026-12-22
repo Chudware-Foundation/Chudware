@@ -88,6 +88,9 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   Static/contact mesh fill-guard refusal: use a smaller mesh_size_mm and, if necessary,
   lower min_size_mm (MCP sizes are millimetres; CLI -h values are metres). A retry may
   still be under-resolved; examine mesh quality and perform convergence checks.
+  run_fea_convergence: give three sizes, each at least 1.3x finer. converged needs the last
+  change AND discretization_uncertainty.gci_pct (estimated mesh error band) within tol_pct;
+  quote gci_pct with the result. A small equilibrium error does not show mesh accuracy.
   Memory: a fine mesh on a thin part is admitted on its own factorization size when the
   solid-calibrated estimate refuses it; past that it falls back to the slower iterative
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
@@ -115,7 +118,7 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
   Reuses the static stress field, then applies the mean-stress theory (goodman/gerber/
   soderberg/asme/morrow) + Marin endurance correction + Shigley S-N line to report cycles-
   to-failure and a factor of safety. load_type "reversed"|"zero_based"|"ratio" sets the
-  cyclic spectrum. regime="infinite" ⇒ runout (>1e6 cycles). Same FEA backend as run_fea_static.
+  cyclic spectrum; any mean stress is taken as tensile. regime="infinite" ⇒ runout (>1e6 cycles). Same FEA backend as run_fea_static.
   Supply explicit kf >= 1. A kf above 1 requires stress_basis="nominal": only use it
   when the local notch is not already resolved in the FEA field. For a resolved notch,
   explicitly use kf=1 to avoid double-counting. Do not treat a global fatigue peak as
@@ -211,17 +214,17 @@ run_cfd_flow(velocity, aoa, fluid) — LBM wind tunnel over the whole part/assem
   thin part alone) and `converged` / `residual` (a non-converged run is under-iterated, not
   physically zero). For heavy runs pass background=True and poll get_job(job_id).
 
-run_cfd_accurate(velocity, aoa, fluid, preset) — HIGH-FIDELITY OpenFOAM RANS (k-omega SST + prism
+run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-omega SST + prism
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
-  subprocesses (GPL isolation — never linked). The TRUSTWORTHY absolute Cd/Cl path (validated:
-  sphere/cube land in the documented ±10-15%-class experiment bands, see tools/foam_validation.py)
-  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — Chudware's setup installs it on
+  subprocesses (GPL isolation — never linked). Closer than run_cfd_flow's coarse
+  LBM estimate, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
+  12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
   Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
   If absent the tool returns an honest {ok:false} with what to do (on Linux
   `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
-  run_cfd_accurate to certify the chosen design.
+  run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
   Conjugate-heat-transfer variant (buoyant chtMultiRegionFoam) lives at the engine seam:
   engine.sim.openfoam.run_openfoam_tunnel(thermal={enabled, mode:"conjugate", inlet_temp_c,
   solids:[{name, stl_path, kappa_w_mk, power_w}, ...]}) — multi-solid regions with per-solid
@@ -2060,7 +2063,8 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         SKETCH MUTATIONS. Check `sketch_readbacks[]` for the summary, dof and findings
         before editing again. A batch reports up to four sketches and names any omitted ids.
         Use render_sketch(sketch) to see the profile in its own plane. Check the caption
-        for omitted entities or a rejected solve. Auto-definition results arrive in `sketch_definitions[]`
+        for omitted entities or a rejected solve. Use sketch_preview_text for crowded IDs.
+        Auto-definition results arrive in `sketch_definitions[]`
         (notes, dof_before/dof_after, rounded) and parametric/delete ops in `op_reports[]`.
         Relations first, then only critical dimensions (never `fix` your own profile);
         sketch_probe a driving dimension before adding it; compare authored_dimensions with
@@ -2646,6 +2650,14 @@ def cad_guide_text(topic: str = "") -> str:
             describe_scene and measurements and state what remains unseen.
 
             Choose one follow-up for the specific uncertainty.
+            * render_part(view="measure") labels an isometric wireframe, including
+              back edges. Each value gives the full 3D length in mm. Short or crowded
+              edges can use a nearby pointer. Curves show arc length, so a
+              complete circle gives circumference. Counts are edges (a through hole
+              has two rims). Teal dimensions show selected coplanar center distances
+              and tangent gaps on the 0.05 mm grid. Use save_path to keep a PNG. For dense
+              models repeat with measure_page=2 and up as the caption indicates, using
+              a separate filename per sheet. Use measure_between for critical checks.
             * render_part(view="top") adds visible edges for counting holes or checking a
               pattern. Choose front or right if it faces the feature more directly.
               Set annotate=False for a clean axis view. Fine outlines on the lower
@@ -2776,6 +2788,22 @@ def cad_guide_text(topic: str = "") -> str:
             "formboard as required. Formboard drawing-sheet integration is unsupported. "
             "Use cad_skill('harness') for the workflow."
         )
+    if topic in ("antenna", "phased_array", "ecad_antenna_design", "ecad_antenna_analyze"):
+        return (
+            "PCB ANTENNAS AND LINEAR ARRAYS\n"
+            "Preview ecad_antenna_design(kind='patch', freq_hz=2.45e9, array_count=4, "
+            "steer_deg=30, origin_x=40, origin_y=40). Also supports monopole, ifa and pifa. "
+            "Use actual substrate_er, substrate_h_mm and copper_t_mm. Check geometry.bbox_mm "
+            "against free board space. For independent feeds along +X, spacing_mm=0 means "
+            "half a free-space wavelength. Drive net1..netN (default ANT1..ANTN) with the "
+            "listed phases_deg. Inspect grating_lobes_deg. Repeat the design with place=True, "
+            "doc_id and base_revision to add copper. No feed network is synthesized. "
+            "Fill zones, run ecad_run_drc and ecad_run_sicheck, check each feed using "
+            "ecad_check_impedance at freq_ghz. Review intentional IFA shorts. "
+            "ecad_antenna_analyze takes the same design parameters without placement fields. "
+            "Arrays show an ideal normalized pattern and isolated resonance. Only simplified "
+            "single elements can run openEMS here. Null S11 means no simulated match result."
+        )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
                  "autoroute", "ecad_autoroute", "routing", "freerouting", "dsn",
@@ -2783,6 +2811,7 @@ def cad_guide_text(topic: str = "") -> str:
                  "ecad_set_board_specs", "ecad_set_net_class", "impedance", "stackup"):
         return (
             "ECAD / KICAD WORKFLOW\n"
+            "For RF feeds, PCB antennas and linear arrays see cad_guide('antenna').\n"
             "KiCad project, schematic and board files are the documents of record. "
             "Humans edit them in KiCad; agent ecad_* operations save accepted edits "
             "to their bound KiCad files. Open an existing project or file with "
@@ -2797,7 +2826,10 @@ def cad_guide_text(topic: str = "") -> str:
             "board_readback and schematic_readback for findings. "
             "render_part(doc_id=<board id or .kicad_pcb path>) draws the board (top, "
             "bottom, 3D iso and all copper; view='top'|'bottom'|'iso'|'copper' for one "
-            "view; unfilled pours hatched) without KiCad; ecad_plot plots a schematic.\n"
+            "view; unfilled pours hatched) without KiCad. Top and bottom can show "
+            "enlarged examples of repeated pad layouts. Crowded labels are omitted. "
+            "Use render_part(doc_id=<board>, target='U1') for an exact reference's pad "
+            "map, location and nets. Verify each instance separately. ecad_plot plots a schematic.\n"
             "board_from_schematic and ecad_make_board create the sibling KiCad "
             "board by default; if it exists, open it with ecad_open and use "
             "ecad_update_from_sch. pcb_name or pcb_path selects a separate "
@@ -2876,6 +2908,12 @@ def cad_guide_text(topic: str = "") -> str:
             "parallel variants of one board; poll get_job(job_id) instead. "
             "If status is 'running', poll get_job(job_id) until completion before "
             "editing the board or starting the operation again.\n"
+            "After routing, ecad_optimize_traces(organic=True, targets={'RF':50}) uses "
+            "tangent arcs and retunes single-ended widths on RF only. Omit targets to "
+            "smooth the board using declared impedance targets. Organic mode skips known "
+            "pairs and matched groups. Check report.shortened_mm and report.z0, refill "
+            "zones and rerun DRC and impedance checks. A section estimate cannot prove "
+            "return loss at a bend.\n"
             "FREEROUTING: ecad_autoroute(engine='freerouting') hands the board to Freerouting "
             "(set up with Chudware), which finishes dense multi-layer boards the grid router "
             "does not. Plane layers (as above) go to it as power layers it keeps signals off; "

@@ -1020,3 +1020,15 @@ def test_signed_distance_and_equal_offset_keep_axis_and_design_intent():
     assert digest["dimensions"][0]["axis"] == "h"
     assert digest["relation_counts"]["equal_offset"] == 1
     assert "c1 signed_distance=travel = -5 [axis h]" in G._sketch_text(digest)
+
+
+def test_dense_sketch_prioritizes_profile_and_reports_unplaced_ids():
+    from services.mcp.sketch3d_tools import _render_sketch_wireframe
+
+    entities = [{"id": f"guide{i}", "type": "line", "p1": [-30, 0], "p2": [30, 0],
+                 "construction": True} for i in range(51)]
+    entities.append({"id": "profile", "type": "circle", "center": [0, 12], "radius": 5})
+    data, caption = _render_sketch_wireframe({"entities": entities}, "s1")
+    assert data and "Drawn without labels (guide" in caption
+    assert "profile" not in caption.split("Drawn without labels")[1]
+    assert "sketch_preview_text" in caption

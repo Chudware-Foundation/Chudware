@@ -368,13 +368,9 @@ const nlohmann::json* camWarnings(const nlohmann::json& result) {
     return &result["warnings"];
 }
 
+// Whether the engine left an operation out. A warning alone does not mean that.
 bool camIncomplete(const nlohmann::json& result) {
-    if (!result.is_object()) return false;
-    if (result.value("incomplete", false)) return true;
-    if (!result.contains("warnings")) return false;
-    const auto& warnings = result["warnings"];
-    return warnings.is_string() ? !warnings.get_ref<const std::string&>().empty()
-                                : !warnings.empty();
+    return result.is_object() && result.value("incomplete", false);
 }
 
 void drawCamWarning(const nlohmann::json& warning) {
@@ -428,6 +424,7 @@ void adoptPostResult(const nlohmann::json& result, const std::string& dialect,
         return;
     }
     g.gcode = code;
+    g.exportedWarnings = result.value("warnings", nlohmann::json::array());
     g.status = pipeline ? "pipeline done: generated + simulated + posted " + dialect
                         : "posted " + dialect + " (" +
                           std::to_string(result.value("line_count", 0)) + " lines)";
@@ -577,7 +574,7 @@ void doSimulate(AppState& st) {
         g.status = simulationIncomplete(r.result)
                        ? "simulation INCOMPLETE — " + std::to_string(warnings) +
                              " warning(s); review dropped operations"
-                       : "simulated";
+                       : warnings ? "simulated (" + std::to_string(warnings) + " warning)" : "simulated";
         if (g.pipeStage == 2) {
             g.pipeStage = 3;
             doPost(*stp);
@@ -1306,9 +1303,10 @@ void drawCamOutputBody(AppState& st) {
         const float* warn = ui::palette.statusWarn;
         ImGui::TextColored(ImVec4(warn[0], warn[1], warn[2], warn[3]),
                            "INCOMPLETE NC output — exported by explicit confirmation");
+    }
+    if (g.exportedWarnings.is_array()) {
         ImGui::PushTextWrapPos();
-        if (g.exportedWarnings.is_array())
-            for (const auto& warning : g.exportedWarnings) drawCamWarning(warning);
+        for (const auto& warning : g.exportedWarnings) drawCamWarning(warning);
         ImGui::PopTextWrapPos();
     }
     if (!g.audit.empty()) {
@@ -2265,10 +2263,11 @@ void drawSimulationOptions() {
     ImGui::SliderFloat("##cam_sim_resolution", &g.optRes, 0.2f, 2.0f,
                        "Resolution %.1f mm");
     drawSelectedSimEvidence();
-    if (simulationIncomplete(g.sim)) {
+    const bool incomplete = simulationIncomplete(g.sim);
+    if (incomplete || simulationWarningCount(g.sim) > 0) {
         const float* warn = ui::palette.statusWarn;
-        ImGui::TextColored(ImVec4(warn[0], warn[1], warn[2], warn[3]),
-                           "Simulation INCOMPLETE — operations omitted:");
+        ImGui::TextColored(ImVec4(warn[0], warn[1], warn[2], warn[3]), "%s",
+                           incomplete ? "Simulation INCOMPLETE — operations omitted:" : "Warnings:");
         ImGui::PushTextWrapPos();
         if (const auto* warnings = camWarnings(g.sim))
             for (const auto& warning : *warnings) drawCamWarning(warning);
@@ -2402,7 +2401,9 @@ void drawCamTreeBody(AppState& st) {
     const auto reveal = [](const std::string& id) {
         if (g.shownSel == id) return;
         g.shownSel = id;
-        if (!ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);
+        const float top = ImGui::GetWindowPos().y;
+        if (ImGui::GetItemRectMin().y < top || ImGui::GetItemRectMax().y > top + ImGui::GetWindowHeight())
+            ImGui::SetScrollHereY(0.5f);
     };
 
     // ---- Job root ----

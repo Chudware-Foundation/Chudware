@@ -85,3 +85,12 @@ def test_render_part_refuses_a_schematic_with_the_tools_that_draw_it(render_part
             render_part(doc_id=sch.doc_id)
     finally:
         ecad_session.close_session(sch.doc_id)
+
+
+def test_board_target_renders_one_footprint(render_part, board_id):
+    image, caption = render_part(doc_id=board_id, target="J1")
+    with Image.open(image.path) as im:
+        assert im.size == (1280, 960)
+    assert "J1" in caption and "1=SIG, 2=GND, 3=VCC" in caption
+    with pytest.raises(ValueError, match="found 0"):
+        render_part(doc_id=board_id, target="J99")

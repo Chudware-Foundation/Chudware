@@ -1255,7 +1255,7 @@ def _board_render_session(doc_id):
         return _resolve_ecad_session(_ECAD["current_pcb"], "pcb")
 
 
-def _render_board(session, view, save_to, unsupported: dict) -> list:
+def _render_board(session, view, save_to, unsupported: dict, target=None) -> list:
     """render_part on a board: the 2x2 board grid, or one named board view."""
     from services.ecad import board_render  # noqa: PLC0415
     bad = [k for k, v in unsupported.items() if v is not None]
@@ -1273,7 +1273,7 @@ def _render_board(session, view, save_to, unsupported: dict) -> list:
             raise ValueError(
                 f"render_part: unknown board view {view!r}. Board views: "
                 f"{', '.join(board_render.VIEWS)} (omit view for the 2x2 grid of all four).")
-    img, caption = board_render.render_board(session.doc, name)
+    img, caption = board_render.render_board(session.doc, name, target=target)
     stem = "".join(ch if ch.isalnum() or ch in "-_" else "_"
                    for ch in str(session.doc.get("name") or "board"))
     png = render_output_path(f"{stem}-board-{name or 'grid'}", ".png")
@@ -1547,15 +1547,25 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     section: Optional[Union[str, dict]] = None,
                     exploded: bool = False,
                     depth: Optional[Literal["color", "gray"]] = None,
-                    component_colors: bool = False) -> list:
+                    component_colors: bool = False,
+                    measure_page: int = 1) -> list:
         """Render one plain isometric image and caption by default. Use view="grid" for four views.
+
+        view="measure" draws an isometric wireframe including back edges. Each wire
+        shows its 3D length in mm, with a nearby pointer if the number won't fit.
+        Curves show arc length. Counts group equal parallel edges and matching rims.
+        Teal dimensions show selected center distances and tangent gaps around circles.
+        Dense parts split across sheets. Repeat with measure_page=2, 3, ... as indicated.
+        Use this view alone, optionally with save_path, background or display_quality.
 
         Assembly previews omit hidden components. A component target such as "k2"
         reveals that component. For touching faces that share an SID, target one
         component at a time. General queries and highlights inspect the full assembly.
         A PCB board doc_id (or the active board when no part is open) renders top, bottom,
         3D iso and all-copper views; view="top"|"bottom"|"iso"|"copper" gives one. Unfilled
-        pours are hatched (ecad_fill_zones computes them). No KiCad needed.
+        pours are hatched (ecad_fill_zones computes them). Crowded labels are omitted.
+        Use target="U1" with view omitted for that exact reference's pad map, board
+        location and pad nets. No KiCad needed.
 
         In grid mode the planner picks complementary views A–D with face IDs and world axes. Read the
         caption for sections, X-rays, target visibility, the face legend and unseen faces.
@@ -1608,6 +1618,13 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         poses. Mates and the document are unchanged."""
         view = coerce_json_or_repr(view)
         grid = isinstance(view, str) and view.strip().lower() == "grid"
+        measure = isinstance(view, str) and view.strip().lower() == "measure"
+        if measure_page < 1 or (measure_page != 1 and not measure):
+            raise ValueError("render_part: measure_page starts at 1 and requires view='measure'.")
+        if measure and (annotate is False or component_colors or exploded or any(
+                x is not None for x in (target, emphasize, highlight, section, depth))):
+            raise ValueError("render_part: view='measure' requires an annotated wireframe "
+                             "without other overlays, targets or explosions.")
         if component_colors and (grid or exploded or any(x is not None for x in
                 (target, emphasize, highlight, section, depth))):
             raise ValueError("render_part: component_colors requires one exterior "
@@ -1636,10 +1653,10 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         board = _board_render_session(doc_id)
         if board is not None:
             return _render_board(board, view, save_to,
-                                 {"target": target, "emphasize": emphasize,
+                                 {"emphasize": emphasize,
                                   "highlight": highlight, "section": section,
                                   "display_quality": display_quality, "depth": depth,
-                                  "component_colors": component_colors or None})
+                                  "component_colors": component_colors or None}, target=target)
         target, emphasize, highlight = map(_normalize_target, (target, emphasize, highlight))
         if target is not None and emphasize is not None:
             raise ValueError(
@@ -1659,6 +1676,13 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                      "quality": str(coerce_json_or_repr(display_quality)).strip().lower()})
         emp_spec = emphasize if emphasize is not None else target
         with _assembly_display(d, emp_spec, highlight):
+            if measure:
+                from .measure_view import measure_view
+                png = render_output_path(_render_stem(d, "measure"), ".png")
+                caption = measure_view(d, png, _check_views("render_part", ["iso"])[0],
+                                       bg, measure_page)
+                return _with_save_note(_captioned_render(png, d, ["measure"], caption=caption),
+                                       _render_save_note(png, save_to))
             return _part_view(d, view, grid, emp_spec, emphasis_mode, highlight, annotate, bg,
                               save_to, sec, sec_desc, depth, component_colors)
 

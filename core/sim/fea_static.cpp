@@ -10,6 +10,7 @@
 
 #include "sim/fea_static.h"
 #include "sim/fea_element.h"
+#include "sim/tet10_jacobian.h"
 #include "sim/supernodal_llt.h"
 
 #include "prof/phases.h"
@@ -42,7 +43,7 @@
 #include <Eigen/SparseLU>
 
 #ifdef CHUDWARE_WITH_CHOLMOD
-#include <Eigen/CholmodSupport>  // Eigen::CholmodSupernodalLLT (SuiteSparse BLAS3 Cholesky)
+#include "sim/cholmod_llt.h"
 #endif
 #ifdef CHUDWARE_HAVE_OPENMP
 #include <omp.h>
@@ -230,7 +231,7 @@ uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_pe
 #ifdef CHUDWARE_WITH_CHOLMOD
         {
             const Eigen::SparseMatrix<double> lower = graph;
-            Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> chol;
+            CholmodLLT chol;
             choose_cholmod_ordering(chol.cholmod(), 3 * nn);
             chol.analyzePattern(lower);
             if (chol.info() != Eigen::Success) return 0;
@@ -1165,7 +1166,7 @@ struct SupernodalFactorSolver : FactorSolver {
 // supernodes replace a much larger scalar fill structure. CHUDWARE_FEA_SOLVER=ldlt
 // forces the pure-Eigen path; CHUDWARE_FEA_ORDER selects the ordering.
 struct CholmodFactorSolver : FactorSolver {
-    Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> chol;
+    CholmodLLT chol;
     uint64_t pattern_nnz = 0;
     bool analyze(const Eigen::SparseMatrix<double>& K) override {
         choose_cholmod_ordering(chol.cholmod(), static_cast<int>(K.rows()));
@@ -1393,6 +1394,8 @@ struct ContactPair {
     double kt = 0.0;  // tangential stabilization stiffness (k * options.tangential_stabilization)
     double gap0 = 0.0;
     double area = 0.0;
+    double area_b = 0.0;
+    double h = 0.0;  // coarser side's element size, mm
     int group = 0;
     double n[3] = {0.0, 0.0, 1.0};
 };
@@ -1876,6 +1879,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             p.kt = s.k * contact_options.tangential_stabilization;
             p.gap0 = s.gap0_mm;
             p.area = s.area_mm2;
+            p.area_b = s.area_b_mm2;
+            p.h = s.h_mm;
             p.group = s.group;
             p.n[0] = nx / len;
             p.n[1] = ny / len;
@@ -1976,19 +1981,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         } else if (tet10) {
             std::array<Eigen::Vector3d, 10> ep;
             for (int j = 0; j < 10; ++j) ep[j] = node_pt(tets[e * 10 + j]);
-            double sign = 0.0;
-            for (int g = 0; g < 4; ++g) {
-                Eigen::Matrix<double, 6, 30> B;
-                Eigen::Matrix<double, 10, 3> dNxyz;
-                double detJ = 0.0;
-                if (!tet10_B_at(ep, gauss.pt[g][0], gauss.pt[g][1], gauss.pt[g][2], B,
-                                detJ, dNxyz) ||
-                    !std::isfinite(detJ) || (sign != 0.0 && detJ * sign <= 0.0)) {
-                    valid = false;
-                    break;
-                }
-                sign = detJ;
-            }
+            // Integration points alone miss folds near edges and corners.
+            const double* nodes[10];
+            for (int j = 0; j < 10; ++j) nodes[j] = ep[j].data();
+            valid = tet10_jacobian_certified(nodes, 0.0);
         } else {
             std::array<Eigen::Vector3d, 4> ep;
             for (int j = 0; j < 4; ++j) ep[j] = node_pt(tets[e * 4 + j]);
@@ -3750,15 +3746,19 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // a local contact pressure, not a resultant divided by a nominal patch.
     if (contact_mode && contact_report) {
         std::map<int, FeaContactGroup> by_group;
-        // Tributary area is a property of a NODE, not of a pair, and one node can
-        // appear in two pairs: the candidate search runs from both sides of the
-        // interface, so node A's best partner and node B's best partner are two
-        // different pairs that may share an endpoint. Summing per pair therefore
-        // double-counts the patch — measured 105 mm^2 for a 6 x 6 mm seat — so the
-        // area of each (group, node a) is added ONCE. Node `a` is always on the
-        // lower component ordinal (fea_contact.cpp orients every pair in a group
-        // the same way), so this sums exactly one side of the interface.
-        std::set<std::pair<int, int>> area_counted;
+        // Tributary area is a property of a NODE, not of a pair, and one node can appear in
+        // two pairs, so each body's area is summed once per node.
+        // Pressure is a local average, not force over area at one node: with unmatched
+        // meshes several partners load one node and none its neighbour, and a quadratic
+        // face carries nothing at its corners. Per node it was wrong by up to 3x (Hertz
+        // case in test_fea_verification.cpp).
+        struct NodeLoad {
+            double force = 0.0, area = 0.0, h = 0.0;
+            bool active = false;
+        };
+        // Both bodies are measured. Nodes just outside a small pad pair with its edge, so the
+        // larger body alone reports too wide a patch and too low a pressure.
+        std::map<int, std::array<std::map<int, NodeLoad>, 2>> node_load;  // group -> body -> node
         double sum_normal = 0.0, sum_tangential = 0.0;
         int total_active = 0;
         for (std::size_t p = 0; p < pairs.size(); ++p) {
@@ -3771,6 +3771,10 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             FeaContactGroup& g = it->second;
             ++g.candidate_pairs;
+            NodeLoad* sides[2] = {&node_load[cp.group][0][cp.a], &node_load[cp.group][1][cp.b]};
+            sides[0]->area = cp.area;
+            sides[1]->area = cp.area_b;
+            for (NodeLoad* side : sides) side->h = std::max(side->h, cp.h);
             if (contact_active.empty() || !contact_active[p]) continue;
             double du[3];
             double rel_n = 0.0;
@@ -3791,13 +3795,48 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             sum_normal += std::abs(compression);
             sum_tangential += std::sqrt(t2);
-            if (cp.area > 0.0) {
-                g.max_contact_pressure_mpa =
-                    std::max(g.max_contact_pressure_mpa, compression / cp.area);
-                if (area_counted.emplace(cp.group, cp.a).second)
-                    g.contact_area_mm2 += cp.area;
+            for (NodeLoad* side : sides) {
+                side->force += compression;
+                side->active = true;
             }
             g.max_penetration_mm = std::max(g.max_penetration_mm, -gap);
+        }
+        for (const auto& [group, bodies] : node_load)
+          for (const auto& loads : bodies) {
+            FeaContactGroup& g = by_group[group];
+            double patch = 0.0, pressed = 0.0;
+            for (const auto& [node, load] : loads)
+                if (load.active) patch += load.area, pressed += load.force;
+            // Hand-built springs may give no area for node b.
+            if (patch > 0.0 && (g.contact_area_mm2 == 0.0 || patch < g.contact_area_mm2))
+                g.contact_area_mm2 = patch;
+            std::vector<std::pair<double, const std::pair<const int, NodeLoad>*>> by_x;
+            for (const auto& entry : loads)
+                by_x.emplace_back(points[static_cast<std::size_t>(entry.first) * 3], &entry);
+            std::sort(by_x.begin(), by_x.end());
+            double& peak = g.max_contact_pressure_mpa;
+            if (patch > 0.0) peak = std::max(peak, pressed / patch);
+            for (const auto& [x, at] : by_x) {
+                if (at->second.force == 0.0) continue;
+                const double* pi = &points[static_cast<std::size_t>(at->first) * 3];
+                const double radius = 1.5 * at->second.h;
+                double force = 0.0, area = 0.0;
+                if (!(radius > 0.0)) {  // hand-built springs carry no element size
+                    force = at->second.force;
+                    area = at->second.area;
+                }
+                for (auto it = std::lower_bound(by_x.begin(), by_x.end(),
+                                                std::make_pair(x - radius, decltype(at)(nullptr)));
+                     radius > 0.0 && it != by_x.end() && it->first <= x + radius; ++it) {
+                    const double* pj = &points[static_cast<std::size_t>(it->second->first) * 3];
+                    const double weight =
+                        1.0 - std::hypot(pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]) / radius;
+                    if (weight <= 0.0) continue;
+                    force += weight * it->second->second.force;
+                    area += weight * it->second->second.area;
+                }
+                if (area > 0.0) peak = std::max(peak, force / area);
+            }
         }
         contact_report->groups.clear();
         contact_report->groups.reserve(by_group.size());
@@ -3818,8 +3857,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // full symmetric stress tensor (sx,sy,sz,txy,tyz,txz) per node with the SAME
     // vm_count divisor, so every reported field comes from one consistent average.
     //
-    // tet4 and hex8 contribute ONE state to each of their nodes (tet4's stress really is
-    // constant; hex8 keeps its Gauss-point average). tet10 does NOT, and that was a bug:
+    // tet4 contributes ONE state to each of its nodes, because its stress really is
+    // constant. tet10 and hex8 do NOT, and for tet10 that was a bug:
     // a quadratic element's stress varies over the element, so collapsing its 4 Gauss
     // points to a constant before the nodal average smooths the field twice and clips
     // every peak. Measured on the V&V plate-with-a-hole (Kirsch SCF 3.0, at h_eff
@@ -3829,7 +3868,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // solve's far-field stress was right to 6e-4 and its displacements matched ccx to
     // 1e-7. So the 4 Gauss-point tensors are extrapolated to the corner nodes and each
     // mid-edge node takes the mean of its two corners — the C3D10 recovery, see
-    // TET10_GP_AT_CORNER. tet4/hex8 recovery is unchanged.
+    // TET10_GP_AT_CORNER. hex8 is extrapolated for the same reason: its Gauss average
+    // under-read the extreme-fibre stress of a bar 8 elements deep by 13 %
+    // (test_fea_verification.cpp).
     std::vector<double> vm_accum(n_nodes, 0.0);
     std::vector<int> vm_count(n_nodes, 0);
     std::vector<double> sx_accum(n_nodes, 0.0), sy_accum(n_nodes, 0.0), sz_accum(n_nodes, 0.0);
@@ -3874,21 +3915,27 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             Eigen::Matrix<double, 24, 1> ue;
             for (int j = 0; j < 8; ++j)
                 for (int k = 0; k < 3; ++k) ue(j * 3 + k) = u_full[tn[j] * 3 + k];
-            Eigen::Matrix<double, 6, 1> stress_avg = Eigen::Matrix<double, 6, 1>::Zero();
-            int ngp = 0;
+            Eigen::Matrix<double, 6, 8> gp;
             for (int g = 0; g < 8; ++g) {
                 Eigen::Matrix<double, 6, 24> B;
                 double detJ;
                 if (!hex8_B_at(ep, hg_stress.pt[g][0], hg_stress.pt[g][1], hg_stress.pt[g][2],
                                B, detJ))
-                    continue;
-                stress_avg += plastic_stress(e, g, B * ue);
-                ++ngp;
+                    return out;
+                gp.col(g) = plastic_stress(e, g, B * ue);
             }
-            if (ngp == 0) return out;
-            stress_avg /= static_cast<double>(ngp);
-            const NodeStress st = node_state(stress_avg);
-            for (int j = 0; j < 8; ++j) out.n[j] = st;
+            // Trilinear extrapolation of the 2x2x2 points to the corners, which sit at
+            // sqrt(3) in the coordinates where those points are at +-1.
+            for (int j = 0; j < 8; ++j) {
+                Eigen::Matrix<double, 6, 1> corner = Eigen::Matrix<double, 6, 1>::Zero();
+                for (int g = 0; g < 8; ++g) {
+                    double w = 1.0;
+                    for (int k = 0; k < 3; ++k)
+                        w *= 0.5 * (1.0 + std::sqrt(3.0) * HEX_NAT[j][k] * HEX_NAT[g][k]);
+                    corner += w * gp.col(g);
+                }
+                out.n[j] = node_state(corner);
+            }
         } else if (tet10) {
             std::array<Eigen::Vector3d, 10> ep;
             std::array<int, 10> tn;

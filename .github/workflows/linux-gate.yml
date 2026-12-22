@@ -1,7 +1,8 @@
 # The full Linux gate: everything scripts/gate.sh runs (check.py, the OCCT core
-# build, the host GUI build, the WASM smoke, ctest, the hostd smoke, the Python
+# build, the host GUI build, ctest, the hostd smoke, the Python
 # service suites and the headless screenshot smoke), plus the host GUI ctest
 # suite and the gateway, demo and deployment tests, which gate.sh does not run itself.
+# gate.sh's WASM build runs as a second job beside it, since no other stage uses the bundle.
 #
 # Locally gate.sh reports a missing toolchain as SKIP so developers do not have
 # to provision everything. CHUDWARE_GATE_STRICT=1 turns every such SKIP into a
@@ -31,6 +32,16 @@ concurrency:
   group: linux-gate-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  EMSDK_VERSION: 6.0.3
+  # The core and host projects detect ccache via core/cmake/Ccache.cmake.
+  # WASM uses emcc's EM_COMPILER_WRAPPER. EM_CACHE keeps Emscripten's
+  # compiled system libraries.
+  CCACHE_DIR: /ccache
+  CCACHE_COMPILERCHECK: content
+  CCACHE_MAXSIZE: 3G
+  EM_CACHE: /emcache
+
 jobs:
   gate:
     name: Full Linux gate (strict)
@@ -53,15 +64,8 @@ jobs:
     env:
       CHUDWARE_GATE_STRICT: '1'
       CHUDWARE_RUN_MODELING: full
-      EMSDK_VERSION: 6.0.3
-      # The core and host projects detect ccache via core/cmake/Ccache.cmake.
-      # WASM uses emcc's EM_COMPILER_WRAPPER. EM_CACHE keeps Emscripten's
-      # compiled system libraries.
-      CCACHE_DIR: /ccache
-      CCACHE_COMPILERCHECK: content
-      CCACHE_MAXSIZE: 3G
-      EM_COMPILER_WRAPPER: ccache
-      EM_CACHE: /emcache
+      # The wasm job below builds it.
+      CHUDWARE_GATE_WASM: '0'
     steps:
       - name: Free disk space on the host
         run: rm -rf /host/android/* /host/dotnet/* /host/ghc/*
@@ -104,16 +108,6 @@ jobs:
           set -euo pipefail
           cef_root="$(bash scripts/fetch_cef_posix.sh --destination-root "${RUNNER_TEMP}/cef")"
           echo "CEF_ROOT=${cef_root}" >> "$GITHUB_ENV"
-
-      - name: Install emsdk ${{ env.EMSDK_VERSION }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          emsdk="${RUNNER_TEMP}/emsdk"
-          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "${emsdk}"
-          "${emsdk}/emsdk" install "${EMSDK_VERSION}"
-          "${emsdk}/emsdk" activate "${EMSDK_VERSION}"
-          echo "EMSDK=${emsdk}" >> "$GITHUB_ENV"
 
       - name: Provision the service virtualenv
         shell: bash
@@ -185,3 +179,77 @@ jobs:
           "${venv}/bin/python" -m pytest ../demo/tests -q
           # The real-kernel quota cases skip unless CHUDWARE_TEST_QUOTA_PLAN is set.
           "${venv}/bin/python" -m pytest ../deploy/tests -q
+
+  wasm:
+    name: WebAssembly build
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:44
+      options: --init
+      volumes:
+        - /usr/local/lib/android:/host/android
+        - /usr/share/dotnet:/host/dotnet
+        - /opt/ghc:/host/ghc
+    timeout-minutes: 90
+    env:
+      EM_COMPILER_WRAPPER: ccache
+    steps:
+      - name: Free disk space on the host
+        run: rm -rf /host/android/* /host/dotnet/* /host/ghc/*
+
+      - name: Install git
+        run: dnf -y install git
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The build generates the version header from `git describe --tags`.
+          fetch-depth: 0
+
+      - name: Initialize private state and checkout trust
+        run: bash .github/scripts/prepare-linux-ci.sh
+
+      - name: Install system dependencies
+        run: bash .github/scripts/install-fedora-deps.sh
+
+      # The gate's archive has the same paths and seeds the first run.
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /ccache
+            /emcache
+          key: linux-wasm-ccache-${{ env.EMSDK_VERSION }}-${{ github.run_id }}
+          restore-keys: |
+            linux-wasm-ccache-${{ env.EMSDK_VERSION }}-
+            linux-gate-ccache-${{ env.EMSDK_VERSION }}-
+
+      - name: Install emsdk ${{ env.EMSDK_VERSION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          emsdk="${RUNNER_TEMP}/emsdk"
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "${emsdk}"
+          "${emsdk}/emsdk" install "${EMSDK_VERSION}"
+          "${emsdk}/emsdk" activate "${EMSDK_VERSION}"
+          echo "EMSDK=${emsdk}" >> "$GITHUB_ENV"
+
+      - name: Build and stage the browser bundle
+        shell: bash
+        run: CHUDWARE_WEB_APP="${RUNNER_TEMP}/wasm-app" ./build.sh wasm
+
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: ccache --show-stats
+
+      - name: Save the compiler cache
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /ccache
+            /emcache
+          key: linux-wasm-ccache-${{ env.EMSDK_VERSION }}-${{ github.run_id }}

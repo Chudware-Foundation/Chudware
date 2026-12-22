@@ -342,11 +342,17 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                         std::to_string(lmax));
 
         const double amplitude_factor = (lmax - lmin) / 2.0;
-        const double mean_factor = (lmax + lmin) / 2.0;
+        // Von Mises stress has no sign, so nothing here says which side of the part is in
+        // tension when the cycle's mean load is negative. A load of -F cycled 0..1 and a
+        // load of F cycled -1..0 are the same cycle: both get the tensile-mean penalty.
+        const double mean_factor = std::abs((lmax + lmin) / 2.0);
         if (!std::isfinite(amplitude_factor) || !std::isfinite(mean_factor))
             return json{{"ok", false},
                         {"error", "fatigue: load-factor range is not numerically "
                                   "representable"}};
+        if (mean_factor > 0.0)
+            notes.push_back("mean stress is taken as tensile at every node (von Mises stress "
+                            "has no sign), which is conservative where the mean is compressive");
         // ── 3. Per-node mean-stress theories ─────────────────────────────────
         // For each theory track the max equivalent-fully-reversed stress (worst node).
         // Remember the Goodman-critical node for crit_sigma_a / crit_sigma_m.
@@ -379,21 +385,20 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             if (!std::isfinite(sa) || !std::isfinite(sm))
                 return json{{"ok", false},
                             {"error", "fatigue: stress cycle overflowed"}};
-            const double sm_eff = std::max(sm, 0.0);  // compressive mean -> no penalty
 
             double sa_goodman, sa_gerber, sa_soderberg, sa_asme, sa_morrow;
             if (sa <= 0.0) {
                 sa_goodman = sa_gerber = sa_soderberg = sa_asme = sa_morrow = 0.0;
             } else {
                 sa_goodman =
-                    sa_eq_div(sa, 1.0 - sm_eff / Sut, limit_goodman);
+                    sa_eq_div(sa, 1.0 - sm / Sut, limit_goodman);
                 sa_gerber = sa_eq_div(
-                    sa, 1.0 - (sm_eff / Sut) * (sm_eff / Sut),
+                    sa, 1.0 - (sm / Sut) * (sm / Sut),
                     limit_gerber);
                 sa_soderberg =
-                    sa_eq_div(sa, 1.0 - sm_eff / Sy_eff, limit_soderberg);
+                    sa_eq_div(sa, 1.0 - sm / Sy_eff, limit_soderberg);
                 const double asme_rad =
-                    1.0 - (sm_eff / Sy_eff) * (sm_eff / Sy_eff);
+                    1.0 - (sm / Sy_eff) * (sm / Sy_eff);
                 if (asme_rad <= 1e-6) {
                     limit_asme = true;
                     sa_asme = BIG;
@@ -401,7 +406,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                     sa_asme = sa / std::sqrt(asme_rad);
                 }
                 sa_morrow =
-                    sa_eq_div(sa, 1.0 - sm_eff / Sf, limit_morrow);
+                    sa_eq_div(sa, 1.0 - sm / Sf, limit_morrow);
             }
             if (!std::isfinite(sa_goodman) || !std::isfinite(sa_gerber) ||
                 !std::isfinite(sa_soderberg) || !std::isfinite(sa_asme) ||

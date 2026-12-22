@@ -1935,7 +1935,7 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     // by writing the last step to it.)
     if (st.wantM1) {
         ++st.frame;
-        if (!m1Capture.empty()) {
+        if (!m1Capture.empty() && m1Settle == 0) {
             // Mirror the final step to the caller-requested screenshotPath.
             const char* mirror = m1Capture.find("m1_06_reopen") != std::string::npos
                                ? screenshotPath : nullptr;

@@ -248,6 +248,10 @@ RunResult run_capture(const std::vector<std::string>& argv, const std::string& c
         add(L"HOME", directory);
         add(L"PATH", environment_value(L"PATH"));
         add(L"SystemRoot", environment_value(L"SystemRoot"));
+        // Without TEMP/TMP, Windows gives C:\Windows as the temp folder and Renode, which
+        // unpacks into it, dies with access denied.
+        add(L"TEMP", directory);
+        add(L"TMP", directory);
         add(L"TMPDIR", directory);
         environment += L'\0';
     }

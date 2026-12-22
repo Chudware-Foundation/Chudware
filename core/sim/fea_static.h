@@ -295,14 +295,17 @@ struct ContactSpring {
     double k = 0.0;                         // normal penalty stiffness, N/mm
     double gap0_mm = 0.0;                   // initial signed gap along `normal`, mm
     std::array<double, 3> normal{0.0, 0.0, 1.0};  // unit, outward from A toward B
-    double area_mm2 = 0.0;                  // tributary surface area of node a, mm^2
+    double area_mm2 = 0.0;                  // force on node a per unit pressure, mm^2
+    double area_b_mm2 = 0.0;                // the same for node b
+    double h_mm = 0.0;                      // element size of the coarser side here, mm
     int group = 0;                          // body-pair id for aggregate reporting
 };
 
 // Per-body-pair contact aggregate. force_n is the resultant body A pushes onto body B
 // (compression only, so it always opposes penetration); contact_force_n is its
-// magnitude. max_contact_pressure_mpa is the worst per-pair normal force divided by
-// that pair's tributary node area — it is 0.0 when no active pair carried an area.
+// magnitude. max_contact_pressure_mpa is the peak of force over area, both averaged over
+// 1.5 elements of the coarser side and taken on whichever body reads higher: when the two meshes do not match, which node carries a
+// force is arbitrary below that scale. It is 0.0 when no active pair carried an area.
 // contact_area_mm2 is the summed tributary area of the ACTIVE pairs: the contact
 // patch this resultant is spread over, so contact_force_n / contact_area_mm2 is a
 // mean contact pressure. It is 0.0 when nothing is pressed together, and a patch of

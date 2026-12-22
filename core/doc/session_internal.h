@@ -177,6 +177,8 @@ struct ExternalProjectionCache {
     std::map<std::string, std::pair<json, chudware::geom::SketchPlane>> planes;
 };
 
+struct InterferenceMemo;  // session_motion.cpp
+
 struct Session {
     // Per-doc mutex. Locked by DocLock::acquire / require_session; never
     // touched while holding g_registry_mtx (pin-then-lock). Non-copyable/non-movable
@@ -338,6 +340,7 @@ struct Session {
     // explicitly invalidates them even if the same handoff URI is republished.
     std::shared_ptr<AssemblyResult> asm_display_chunks_source;
     chudware::mate::WarmMap asm_warm;
+    std::shared_ptr<InterferenceMemo> interference_memo;  // pairs of the last checks
     bool explode_active = false;
     double explode_factor = 1.0;
     // Agent renders (doc_render_png / _view / _contact_sheet / doc_view_metrics) show the full

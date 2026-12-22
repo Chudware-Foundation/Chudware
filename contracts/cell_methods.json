@@ -1319,6 +1319,11 @@
     "right": "run",
     "scope": "actor"
   },
+  "em_pcb_rf": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
   "em_status": {
     "cell": "allow",
     "right": "read",

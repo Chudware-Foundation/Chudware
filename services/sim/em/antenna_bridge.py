@@ -117,9 +117,7 @@ def analytic_resonance(spec: Union[dict, Any]) -> dict:
             f_est = C0 / (4.0 * l_m * math.sqrt(max(eeff, 1.0)))
             method = "ifa-guided-quarter-wave"
 
-    # Rough match quality: thin antennas on FR-4 typically reach ~-10 dB at band
-    # centre when sized correctly; report a conservative analytic floor.
-    s11_floor_db = -12.0 if kind == "patch" else -10.0
+    # Resonance alone does not determine the input match.
     bw_hz = bw_frac * f_est
 
     return {
@@ -132,7 +130,7 @@ def analytic_resonance(spec: Union[dict, Any]) -> dict:
         "bandwidth_frac": bw_frac,
         "bandwidth_hz": float(bw_hz),
         "bandwidth_mhz": round(bw_hz / 1e6, 3),
-        "s11_est_db": s11_floor_db,
+        "s11_est_db": None,
         "eeff": eeff,
         "substrate_er": er,
         "note": ("analytic closed-form estimate from design equations; "
@@ -238,11 +236,13 @@ def _shape_s11_result(raw: dict, plan: dict, avail: dict) -> dict:
     s11_raw = raw.get("s11")
     freq = np.asarray([] if freq_raw is None else freq_raw, dtype=float)
     s11 = np.asarray([] if s11_raw is None else s11_raw, dtype=complex)
-    if freq.size == 0 or s11.size == 0:
+    if (freq.ndim != 1 or freq.size < 2 or freq.shape != s11.shape
+            or not np.isfinite(freq).all() or not np.isfinite(s11).all()
+            or not np.all(np.diff(freq) > 0) or not np.any(s11)):
         return {
             "ok": False,
             "skipped": False,
-            "reason": "openEMS returned empty S11 spectrum",
+            "reason": "openEMS returned an invalid or empty S11 spectrum",
             "solver": "openems",
             "available": avail,
         }
@@ -252,11 +252,13 @@ def _shape_s11_result(raw: dict, plan: dict, avail: dict) -> dict:
     idx = int(np.argmin(s11_db))
     # -10 dB bandwidth around the minimum.
     below = s11_db <= -10.0
-    if np.any(below):
-        # largest contiguous region containing idx, else span of all below
-        bw_hz = float(freq[below][-1] - freq[below][0]) if below.sum() > 1 else 0.0
-    else:
-        bw_hz = 0.0
+    lo = hi = idx
+    if below[idx]:
+        while lo > 0 and below[lo - 1]:
+            lo -= 1
+        while hi + 1 < freq.size and below[hi + 1]:
+            hi += 1
+    bw_hz = float(freq[hi] - freq[lo])
 
     # Downsample for compact payload.
     n = len(freq)
@@ -416,7 +418,7 @@ def _openems_run_antenna(plan: dict) -> dict:
 
     # Lumped port with edges2grid so the port is meshed (tutorial key detail).
     port = fdtd.AddLumpedPort(
-        1, 50.0, port_start, port_stop, "z", 1.0,
+        1, float((dims.get("feed") or {}).get("target_z0", 50.0)), port_start, port_stop, "z", 1.0,
         priority=5, edges2grid="xy",
     )
 
@@ -445,12 +447,10 @@ def _openems_run_antenna(plan: dict) -> dict:
         ref = np.asarray(port.uf_ref, dtype=complex)
         # Guard NaNs / zeros from under-excited runs.
         inc_abs = np.abs(inc)
-        if not np.isfinite(inc_abs).any() or float(np.nanmax(inc_abs)) < 1e-30:
+        if not np.isfinite(inc_abs).all() or np.any(inc_abs < 1e-30):
             raise RuntimeError(
                 "openEMS port voltages empty/NaN — mesh or excitation failed")
-        inc = np.where(inc_abs < 1e-30, 1e-30, inc)
         s11 = ref / inc
-        s11 = np.where(np.isfinite(s11), s11, 1.0 + 0j)
     finally:
         try:
             os.chdir(prev_cwd)
@@ -517,14 +517,14 @@ def analyze_antenna(
             out["source"] = "fullwave-openems"
         else:
             out["f_res_hz"] = analytic["f_res_hz"]
-            out["s11_min_db"] = analytic.get("s11_est_db")
+            out["s11_min_db"] = None
             out["source"] = "analytic"
             if fw.get("skipped"):
                 out["fullwave_skipped"] = True
                 out["fullwave_skip_reason"] = fw.get("reason")
     else:
         out["f_res_hz"] = analytic["f_res_hz"]
-        out["s11_min_db"] = analytic.get("s11_est_db")
+        out["s11_min_db"] = None
         out["source"] = "analytic"
     out["f_res_ghz"] = round(float(out["f_res_hz"]) / 1e9, 6)
     return out

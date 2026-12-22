@@ -32,7 +32,7 @@ gateway, and more) live in [`contracts/`](../contracts/README.md), not in `docs/
 | [reference/](reference/README.md) | Maintained build, packaging, release and operator runbooks; CAD data-model and file-format references, simulation and reverse-engineering references, and a demo walkthrough with explicit PASS/SKIP limits. |
 | [design/](design/README.md) | Design records and rationale; proposals are not evidence that every capability is shipped. |
 | [manufacturing/](manufacturing/README.md) | Manufacturing design corpus (machine-control gateway, physical twin, metrology, additive, monitoring, turning, cutting, pick-and-place and robot planning) with an as-built map. Physical execution remains hardware-gated. |
-| [simulation/](simulation/) | Simulation credibility/accreditation and learned-optimizer admission programs; the accreditation program is proposed and incomplete, not external approval. |
+| [simulation/](simulation/) | Simulation credibility/accreditation and learned-optimizer admission programs; the accreditation program is proposed and incomplete, not external approval. [SOLVER_VERIFICATION.md](simulation/SOLVER_VERIFICATION.md) states the FEA solvers' assumptions, proves the method converges, links each proof to a test and lists what is not proven. |
 | [vv/](vv/FEA_VV_REPORT.md) | Generated FEA verification and validation report, results JSON and figures from `scripts/vv_fea_crosscheck.py`; read the recorded outcomes and limitations. |
 | [manual/](manual/index.md) | Generated, agent-facing `cad_guide` text, ribbon command inventory and contract summary. Regenerate with `python3 -m tools.manual_gen` (drift check: `--check`); never hand-edit. |
 | [SW_PARITY_SPEC.md](SW_PARITY_SPEC.md) | SolidWorks feature-parity capability and acceptance inventory; `scripts/parity_audit.py` checks its evidence pointers. |
@@ -102,7 +102,8 @@ interface samples with a VTU viewer. Progressive ply failure requires fracture d
   [industrial sizing contract](../contracts/industrial_schema.md). The
   [civil guide](manual/guide-civil.md) covers site and plant tie-ins.
 - Simulation output is not itself proof of validation or accreditation; consult
-  the [credibility program](simulation/ACCREDITATION_PROGRAM.md), the
+  the [solver proofs and limits](simulation/SOLVER_VERIFICATION.md), the
+  [credibility program](simulation/ACCREDITATION_PROGRAM.md), the
   [orbital hardware review plan](simulation/ORBITAL_ANALYSIS.md), the
   [optimizer program](simulation/OPTIMIZER_PROGRAM.md), and the evidence
   for the specific solver and result.

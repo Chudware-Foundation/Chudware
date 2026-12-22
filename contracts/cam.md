@@ -781,5 +781,9 @@ Job tools and stocks are validated by the core whenever an op writes them.
   outline (grown by the cutter diameter; the mesh's box when the stock has no size) less the part
   seen from above. A mesh wound around air (a bare cavity surface) is still cleared inside its
   slices. Before, the inside of every slice was cleared, which for a solid is the part.
+  They also stop at the part's upward flat faces, skip a depth where no stock is left outside the
+  part, and fail with "nothing to clear" when no depth has any.
+- Simulated rapids of ball, bull-nose and V cutters use the tool's profile, not its full diameter.
+- `incomplete` on simulate and post results means an operation was left out. `warnings` alone do not.
 - Clearing rings of `pocket2d` and `adaptive2d` link at depth only where the cutter stays inside
   the region; otherwise they retract over the island between.

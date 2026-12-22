@@ -50,6 +50,7 @@ void ecadSetFileState(const std::string& docId, const std::string& path,
                       bool dirty, bool fileChanged, bool kicadLocked);
 // Switch the active project manager to its KiCad checks view.
 void ecadEditorShowChecks();
+void ecadEditorShowRf();
 void ecadEditorHighlightNet(const std::string& net);
 
 // Pan + zoom the canvas to the first ERC/DRC violation that has a location and flash a marker there

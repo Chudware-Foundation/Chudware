@@ -6,6 +6,8 @@
 // HeightField / mesh-section substrate from heightfield.{h,cpp}. OCCT-free.
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -203,6 +205,27 @@ Region stock_outline(const Stock& stock, const TriMesh& mesh) {
     return r;
 }
 
+// Also stop at the part's own flat faces, or up to a stepdown of stock is left on them.
+void add_flat_levels(std::vector<double>& levels, const TriMesh& mesh, double top, double leave,
+                     double min_area) {
+    if (levels.empty()) return;
+    std::map<long long, double> flats;   // Z in 0.001 mm -> area facing up
+    for (const auto& t : mesh.tris) {
+        const Vec3 &p = mesh.verts[t[0]], &q = mesh.verts[t[1]], &r = mesh.verts[t[2]];
+        const double nz = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+        if (nz > 0 && std::max({p.z, q.z, r.z}) - std::min({p.z, q.z, r.z}) < 1e-6)
+            flats[std::llround(p.z * 1000)] += nz / 2;
+    }
+    const double bottom = levels.back();
+    for (const auto& [mz, area] : flats) {
+        const double z = mz / 1000.0 + leave;
+        if (area < min_area || z >= top - 0.01 || z <= bottom + 0.01) continue;
+        if (std::none_of(levels.begin(), levels.end(), [&](double l) { return std::fabs(l - z) < 0.01; }))
+            levels.push_back(z);
+    }
+    std::sort(levels.begin(), levels.end(), std::greater<double>());
+}
+
 // Z-level roughing: at every depth, clear the stock that is not part and not under it, as a
 // one-level 2D pocket cut by `clear` (gen_pocket2d or gen_adaptive2d).
 GenResult rough_levels(Operation op, const OpContext& ctx, const char* name,
@@ -213,11 +236,13 @@ GenResult rough_levels(Operation op, const OpContext& ctx, const char* name,
     if (!valid_depth_levels(op.heights.top, op.heights.bottom, op.stock_to_leave_axial)) {
         res.ok = false; res.error = "depth_levels: final depth must be below top"; return res;
     }
-    const auto levels = depth_levels(op.heights.top, op.heights.bottom, op.stepdown, op.stock_to_leave_axial);
+    const double r = ctx.tool.effective_radius();
+    auto levels = depth_levels(op.heights.top, op.heights.bottom, op.stepdown, op.stock_to_leave_axial);
     const bool part = encloses_material(mesh);
+    if (part) add_flat_levels(levels, mesh, op.heights.top, op.stock_to_leave_axial, M_PI * r * r);
+    const Region outline = stock_outline(ctx.stock, mesh);
     // The cutter may run past the stock edge, so the edge itself is cut clean.
-    const std::vector<Region> stock =
-        geo::offset_region(stock_outline(ctx.stock, mesh), 2 * ctx.tool.effective_radius());
+    const std::vector<Region> stock = geo::offset_region(outline, 2 * r);
 
     Operation layer = op;
     layer.stock_to_leave_axial = 0;   // already in the levels
@@ -234,6 +259,14 @@ GenResult rough_levels(Operation op, const OpContext& ctx, const char* name,
             for (const auto& loops : waterline_sections(mesh, planes, op.tolerance))
                 shadow = geo::boolean_op(geo::ClipOp::Union, shadow, slice_regions(loops));
             open = geo::boolean_op(geo::ClipOp::Difference, stock, shadow);
+            // Skip what holds no more than the allowance (0.1 mm for a mesh's own error): that is air.
+            std::vector<Region> metal;
+            for (const Region& left : geo::boolean_op(geo::ClipOp::Difference, {outline}, shadow))
+                for (Region& core : geo::offset_region(left, -(op.stock_to_leave / 2 + 0.05)))
+                    metal.push_back(std::move(core));
+            open.erase(std::remove_if(open.begin(), open.end(), [&](const Region& o) {
+                return geo::boolean_op(geo::ClipOp::Intersection, {o}, metal).empty();
+            }), open.end());
         } else {
             open = slice_regions(waterline_sections(mesh, {z}, op.tolerance).front());
         }

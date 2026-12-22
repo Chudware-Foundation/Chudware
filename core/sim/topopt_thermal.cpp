@@ -6,7 +6,7 @@
 
 #include <Eigen/SparseCholesky>
 #ifdef CHUDWARE_WITH_CHOLMOD
-#include <Eigen/CholmodSupport>
+#include "sim/cholmod_llt.h"
 #endif
 
 #include <algorithm>
@@ -74,7 +74,7 @@ void film_matrix(const TetMesh &m, int face, double h, Eigen::Matrix4d &hs) {
 // ── Factor: numeric SPD factorization over the fixed reduced pattern
 struct ThermalSystem::Factor {
 #ifdef CHUDWARE_WITH_CHOLMOD
-  Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>, Eigen::Lower> llt;
+  CholmodLLT llt;
   const char *name() const { return "cholmod_supernodal_llt"; }
 #else
   Eigen::SimplicialLLT<Eigen::SparseMatrix<double>, Eigen::Lower> llt;

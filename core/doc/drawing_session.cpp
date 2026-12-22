@@ -2284,6 +2284,7 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
                         annotation["draw"] = compile_annotation(annotation, units);
                     }
             }
+            place_model_leaders(cached_sheet["views"], units);
             cached_sheet["text_clearance"] = sheet_text_clearance(cached_sheet);
         }
         return frozen;
@@ -2370,6 +2371,7 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
                          {"visible", json::array()}, {"hidden", json::array()},
                          {"annotations", overlay_annotations}, {"bbox", json(nullptr)}});
             sh_out["tables"] = tables_out;
+            place_model_leaders(views_out, units);
             sh_out["views"] = views_out;
             sh_out["text_clearance"] = sheet_text_clearance(sh_out);
             sheets_out.push_back(std::move(sh_out));
@@ -3757,6 +3759,7 @@ json drawing_set_annotation(const std::string& doc_id, const std::string& view_i
     }
 
     json updated = *ann;
+    if (patch.contains("pos")) updated.erase("auto_leader");
     json fields_set = json::array();
     for (auto it = patch.begin(); it != patch.end(); ++it) {
         const std::string& k = it.key();
@@ -4414,6 +4417,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
         const int ci = centre_idx(anchor.cx, anchor.cy);
         const double reach = ci >= 0 ? centres[ci].rmax : anchor.r;
         json ann = new_ann(view, "note", "diameter_dim");
+        ann["auto_leader"] = true;
         ann["a"] = json::array({anchor.cx, anchor.cy});
         ann["b"] = json::array({anchor.cx, anchor.cy});
         ann["center"] = json::array({anchor.cx, anchor.cy});
@@ -4454,6 +4458,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
                 if (centre_idx(px, py) < 0) centres.push_back({px, py, R, {}});
                 const int pci = centre_idx(px, py);
                 json pd = new_ann(view, "note", "diameter_dim");
+                pd["auto_leader"] = true;
                 pd["a"] = json::array({px + R, py});
                 pd["b"] = json::array({px, py});
                 pd["center"] = json::array({px, py});

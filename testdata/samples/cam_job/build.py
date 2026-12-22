@@ -62,6 +62,7 @@ def build_lid(cb) -> dict:
                     "diameter": dim(3.2),
                     "pcd": dim(60.0),
                     "count": 4,
+                    "start_angle": dim(45.0),  # on the axes, two holes would cut the edges
                     "end": "through_all",
                 },
                 "refs": {"face": {"of": "face", "side": "top"}},
@@ -74,7 +75,7 @@ def build_lid(cb) -> dict:
     r = cb.call("doc_apply_ops", {
         "doc_id": doc_id, "revision": rev, "background": False,
         "ops": [
-            {"op": "set_material", "key": "aluminium_6061"},
+            {"op": "set_material", "key": "alu_6061"},
         ],
     })
 
