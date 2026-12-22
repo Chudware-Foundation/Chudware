@@ -39,6 +39,7 @@
 #include "../core/fs_backend.h"
 #include "../core/cpp_core.h"
 #include "engine_backend.h"
+#include "agent/egress.h"
 #include "util/platform_paths.h"
 #include "../renderer.h"
 #include "copilot/copilot.h"  // ui::drawAiSettingsSection (glass-grouped AI tab sections)
@@ -4654,10 +4655,19 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                               "Attach viewport screenshots so the model can see the part."))
             changed = true;
         ImGui::TableNextColumn();
-        if (sessionFlag("h_offline", "Offline mode (local only)", &settings.offlineMode,
-                              "Refuses any cloud provider. Only a local loopback endpoint is "
-                              "allowed."))
-            changed = true;
+        {
+            const bool forced = chudware::agent::machine_network_locked();
+            bool offline = forced || settings.offlineMode;
+            if (ui::kit::checkbox("h_offline", "Offline mode (local only)", &offline,
+                                  "Chudware contacts this computer only: local models, no updates, "
+                                  "downloads, vendor sites or web pages. Restart Chudware after "
+                                  "changing it.",
+                                  !forced, "Set by your organization.",
+                                  ImMax(1.0f, ImGui::GetContentRegionAvail().x))) {
+                settings.offlineMode = offline;
+                changed = true;
+            }
+        }
 
         ImGui::TableNextColumn();
         sessionFlag("h_thoughts", "Show assistant thoughts", &ui::assistantThoughtsVisible(),
@@ -4673,11 +4683,9 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                              sizeof(settings.complianceMode) - 1);
                 saveSettings(st.settings);
             }
-            helpMarker("Scrubs dimensions, materials, part/drawing numbers, and project "
-                       "ids from outbound cloud traffic and rehydrates replies; images "
-                       "are blocked. Uses your local redaction-role model (Settings -> "
-                       "AI -> Models -> redaction) for a residual pass. Compliance/IP "
-                       "protection for cloud providers.");
+            helpMarker("The Copilot cannot redact what it sends to a cloud model, so while this "
+                       "is on it runs on a local model only. To keep all of Chudware off the "
+                       "network, use Offline mode.");
         }
         if (adv) {
             ImGui::TableNextColumn();

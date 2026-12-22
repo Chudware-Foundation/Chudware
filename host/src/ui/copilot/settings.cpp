@@ -6,6 +6,7 @@
 #include "../web_capabilities.h"    // ui::webGapReason — subscription sign-in is not a web path
 #include "../omp_descriptors.h" // ui::parseOmp* — Omp worker payload parsing
 #include "../settings_modal.h"       // SettingsRoute deep links
+#include "agent/egress.h"
 #ifdef __EMSCRIPTEN__
 #include "core/jobs.h"
 #endif
@@ -1144,9 +1145,15 @@ void drawAISettingsBody(AppState& st, bool busy) {
         if (checkFlow(true, "q_vision", "Vision", &s.vision,
                       "Send viewport screenshots so the model can see the part."))
             changed = true;
-        if (checkFlow(false, "q_offline", "Offline (local only)", &s.offlineMode,
-                      "Refuse any cloud provider; only a local endpoint is used."))
+        const bool forced = chudware::agent::machine_network_locked();
+        bool offline = forced || s.offlineMode;
+        if (checkFlow(false, "q_offline", "Offline (local only)", &offline,
+                      forced ? "Set by your organization: Chudware contacts this computer only."
+                             : "Contact this computer only: local models, no updates, downloads "
+                               "or web pages. Restart Chudware after changing it.") && !forced) {
+            s.offlineMode = offline;
             changed = true;
+        }
         checkFlow(false, "q_thoughts", "Show thoughts", &gShowThinking,
                   "Show the assistant's reasoning inline (this session only).");
     }

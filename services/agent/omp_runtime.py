@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from services.net import egress
+
 _LOG = logging.getLogger(__name__)
 
 #: The oldest omp release whose extension API, prompt templates and RPC protocol this
@@ -546,7 +548,7 @@ def _run_exclusive(state: str, action: Callable[[], str]) -> str:
 
 def update_in_background(path: str) -> None:
     """Start ``omp update`` on a daemon thread when the last check is old enough."""
-    if not _update_due():
+    if not _update_due() or egress.locked() or os.environ.get("CHUDWARE_NO_AUTO_SETUP"):
         return
     _start_worker(lambda: _background_update(path))
 

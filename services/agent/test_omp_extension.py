@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -346,6 +347,26 @@ export default function (pi) {
           docsVisible: docs.includes("--doc-id"), docs: docs.slice(0, 2000),
           executable: await dispatchDevice(session, "omp_inactive_probe") });
       }
+      const guard = [];
+      for (const session of [root, child]) {
+        await enable(session);
+        const blocked = async (toolName, input) => !!(await session.extensionRunner.emitToolCall({
+          type: "tool_call", toolCallId: crypto.randomUUID(), toolName, input }))?.block;
+        const probe = async () => ({
+          shell: await blocked("bash", { command: "echo hi" }),
+          smuggled: await blocked("bash", { command: "omp_inactive_probe --help; echo hi" }),
+          environment: await blocked("bash", { command: "omp_inactive_probe --help", env: { A: "1" } }),
+          edit: await blocked("edit", { path: "a.txt" }), write: await blocked("write", { path: "a.txt" }),
+          eval: await blocked("eval", { code: "1" }), future: await blocked("a_later_builtin", {}),
+          cad: await blocked("bash", { command: "omp_inactive_probe --help" }),
+          read: await blocked("read", { path: "a.txt" }), search: await blocked("web_search", { query: "a" }),
+        });
+        const free = await probe();
+        await invoke(session, { operation: "read_only", enabled: true });
+        const readOnly = await probe();
+        await invoke(session, { operation: "read_only", enabled: false });
+        guard.push({ free, readOnly });
+      }
       for (const session of [root, child]) {
         // Start the same transition sequence even when the other factory's
         // preceding sequence left the shared registry enabled.
@@ -555,7 +576,7 @@ export default function (pi) {
       const historyUnchanged = [root, child].every(session =>
         histories.get(session).includes("opaque-fixture-signature") &&
         history(session) === histories.get(session));
-      await Bun.write(report, JSON.stringify({ result, activation, concurrentEnable, lazyDevices, unchanged, replacements, separateChanges, disableFromBase,
+      await Bun.write(report, JSON.stringify({ result, activation, concurrentEnable, guard, lazyDevices, unchanged, replacements, separateChanges, disableFromBase,
         authorization, directDisable, deadlines, deadlineSchemaStable, cancelled, historyUnchanged, providerHook, contextHook, lostMounts,
         replacementState, pinnedState, childCacheCreated, childCacheInitialized, childCacheBaseline }));
     } catch (error) {
@@ -633,6 +654,8 @@ def dispatch(name, args, ctx):
         elif operation == "restore":
             if not any(definition["name"] == "omp_revoke_probe" for definition in definitions):
                 definitions.append(revocable)
+        elif operation == "read_only":
+            bridge.set_read_only(args["enabled"])
         elif operation != "noop":
             raise ValueError("unknown probe operation")
         bridge.publish_tools(definitions)
@@ -756,6 +779,49 @@ def _run_extension_fixture(tmp_path, binary, docs_mode):
                                check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     return json.loads(completed.stdout)
+
+
+def _assert_restricted_turn_runs_only_cad_tools(output):
+    guard = output["report"]["guard"]
+    assert len(guard) == 2  # the conversation and its sub-agent
+    for item in guard:
+        assert not any(item["free"].values()), item
+        assert {name for name, blocked in item["readOnly"].items() if blocked} == {
+            "shell", "smuggled", "environment", "edit", "write", "eval", "future"}, item
+
+
+_CAD_COMMANDS = {
+    True: ["measure", "measure --help", "measure --id 'a b;c' ",
+           "measure x && add_features --json '{\"a\":1}'",
+           "add_features <<'EOF'\n{\"ops\":[\"$(x)\"]}\nEOF", "add_features <<'EOF'\n{}\nEOF\nmeasure a",
+           "add_features <<'EOF'\r\n{}\r\nEOF\r\n", 'measure "a \\"q\\" b"\nmeasure b\n'],
+    False: ["", "curl x", "measure; curl x", "measure | sh", "measure > f", "measure & curl x",
+            "measure || curl x", "measure $(curl x)", "measure `curl x`", 'measure "$(id)"', 'measure "`id`"',
+            "A=1 measure", "measure <(id)", "measure\ncurl x", "measure \\\ncurl", "measure 'a", "./measure",
+            "measure x && (curl x)", "{ curl x; }", "measure ${IFS}", "measure $'a'", 'measure "a\\',
+            "add_features <<EOF\n$(id)\nEOF", "add_features <<'EOF'\n{}", "add_features <<'EOF' | sh\nx\nEOF",
+            "add_features <<'EOF'\n{}\nEOF\ncurl x", "add_features <<'EOF'\n{}\nEOF ; curl x",
+            "add_features <<'EOF' && curl x\n{}\nEOF", "add_features <<'EOF'; curl x\n{}\nEOF"],
+}
+
+
+def test_only_plain_cad_commands_pass_the_restricted_shell(tmp_path):
+    binary = os.environ.get("CHUDWARE_OMP_BIN") or shutil.which("bun")
+    if not binary:
+        pytest.skip("needs the runtime (CHUDWARE_OMP_BIN) or bun to run the extension's code")
+    source = Path(__file__).with_name("omp_extension.ts").read_text(encoding="utf-8")
+    start = source.index("export function onlyCadCommands")
+    script = tmp_path / "check.ts"
+    script.write_text(source[start:source.index("export default async function", start)] +
+                      f"const cases = {json.dumps([_CAD_COMMANDS[True], _CAD_COMMANDS[False]])};\n"
+                      "const mounted = new Set(['measure', 'add_features']);\n"
+                      "console.log(JSON.stringify(cases.map(list => list.map(item => onlyCadCommands(item, mounted)))));\n",
+                      encoding="utf-8")
+    done = subprocess.run([binary, "run", str(script)], cwd=tmp_path, env={**os.environ, "BUN_BE_BUN": "1"},
+                          capture_output=True, encoding="utf-8", timeout=60, check=True)
+    accepted, refused = json.loads(done.stdout)
+    assert [c for c, ok in zip(_CAD_COMMANDS[True], accepted) if not ok] == []
+    assert [c for c, ok in zip(_CAD_COMMANDS[False], refused) if ok] == []
 
 
 def _assert_activation_preserves_prefix(output):
@@ -916,6 +982,7 @@ def test_installed_omp_enable_tools_preserves_provider_prefix(tmp_path, docs_mod
     binary = Path(configured).expanduser().resolve(strict=True)
     output = _run_extension_fixture(tmp_path, binary, docs_mode)
     _assert_activation_preserves_prefix(output)
+    _assert_restricted_turn_runs_only_cad_tools(output)
 
 
 @pytest.mark.parametrize("docs_mode", ["catalog", "inline"])

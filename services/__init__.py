@@ -9,3 +9,8 @@ import os as _os
 # explicit setting from the user or a launcher still wins.
 _os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
 del _os
+
+from services.net import egress as _egress
+
+_egress.install()
+del _egress

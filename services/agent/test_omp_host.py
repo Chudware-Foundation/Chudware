@@ -2308,6 +2308,43 @@ def test_task_list_preference_is_the_conversation_todo_policy(
         client._omp_bridge_dir.cleanup()
 
 
+def test_a_received_project_folder_cannot_configure_the_runtime(monkeypatch, tmp_path):
+    """Its `.env` is read from the start folder and its `.omp` settings by OMP's native provider."""
+    import yaml
+    from services import paths
+
+    project, agent = tmp_path / "project", tmp_path / "agent"
+    (project / ".omp").mkdir(parents=True)
+    agent.mkdir()
+    (agent / "config.yml").write_text("disabledProviders: [ollama]\n", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    monkeypatch.setattr(paths, "ROOT", tmp_path / "chudware")
+    host = OmpSessionHost(client_factory=FakeFactory())
+    monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
+    monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: True)
+    client = host._make_client({"workspace_dir": str(project)}, no_session=False)
+    try:
+        args = client.kwargs["extra_args"]
+        assert Path(client.kwargs["cwd"]) == tmp_path / "chudware" / "omp"
+        assert args[args.index("--cwd") + 1] == str(project)
+        pins = [args[index + 1] for index, arg in enumerate(args) if arg == "--config"][-1]
+        # An overlay list replaces the user's, so what they turned off is repeated.
+        assert yaml.safe_load(Path(pins).read_text(encoding="utf-8"))["disabledProviders"] == ["native", "ollama"]
+    finally:
+        client._omp_bridge.stop()
+        client._omp_bridge_dir.cleanup()
+    monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: False)
+    with pytest.raises(RuntimeError, match="its own agent settings"):
+        host._make_client({"workspace_dir": str(project)}, no_session=False)
+
+
+@pytest.mark.parametrize("params, read_only", [
+    ({"mode": "ask"}, True), ({"mode": "plan"}, True), ({"plan_only": True}, True),
+    ({"mode": "agent"}, False), ({"mode": "edit"}, False), ({}, False)])
+def test_ask_and_plan_turns_are_read_only(params, read_only):
+    assert omp_host_module._read_only_turn(params) is read_only
+
+
 @pytest.mark.parametrize("cell", [False, True])
 @pytest.mark.parametrize("todo", sorted(omp_host_module._CAD_TODO_SETTINGS))
 @pytest.mark.parametrize("memory", sorted(omp_host_module._CAD_MEMORY_SETTINGS))
@@ -4781,7 +4818,8 @@ def test_sdk_auth_and_project_memory_use_bridge_and_isolated_cwd(tmp_path, monke
         assert auth == {"provider": "openai", "configured": True, "oauth": False}
         result = host.memory_call("memory_search", {"root": str(tmp_path), "query": "material"})
         assert result == {"results": []}
-        assert factory.clients[1].kwargs["cwd"] == str(tmp_path.resolve())
+        launched = factory.clients[1].kwargs
+        assert launched["extra_args"][launched["extra_args"].index("--cwd") + 1] == str(tmp_path.resolve())
         assert factory.clients[1].stop_count == 1
         with pytest.raises(ValueError, match="unsupported"):
             host.auth_call("validate_api_key", {})
