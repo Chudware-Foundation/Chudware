@@ -79,3 +79,12 @@ The result adds `bolts`: `verdict`, `headline`, `friction`, `warnings`, `assumpt
 proof_used, bolt_stiffness_n_per_mm, parts_stiffness_n_per_mm, load_share`) and
 `clamped_faces[]` (`group, clamp_tightened_n, clamp_in_service_n, clamp_kept,
 friction_needed_n, friction_available_n, slip_safety_factor`; null where not applicable).
+
+## Amendment 2026-12-22
+
+- Text inputs: `µ` and `μ` mean micro, `²`, `°`, `·` and inch marks are understood, and any other
+  sign that is not part of a known unit is an error. Such signs used to be passed over.
+- `bearing_select` adds the result `static_load_n` (never less than the radial load) and the
+  check `static` against C0.
+- `compression_spring` takes the strength of `stainless_302` wire from ASTM A313/A313M-03 Table 5
+  by diameter instead of one `A / d^m` for every size.

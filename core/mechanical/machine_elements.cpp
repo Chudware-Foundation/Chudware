@@ -320,25 +320,15 @@ json run_bearing(const CalcInputs& in) {
     if (Fr + Fa <= 0.0) throw MechError("give a radial or an axial load");
     if (!(shock >= 1.0)) throw MechError("shock_factor must be at least 1");
     const double turns = 60 * rpm * hours / 1e6;
-    // Equivalent load of a deep-groove ball bearing; e and Y follow Fa/C0 (Shigley Table 11-1, ISO 281).
-    const auto equivalent = [&](double C0) {
-        if (Fa <= 0.0) return Fr;
-        static const double x[] = {0.014, 0.028, 0.056, 0.084, 0.11, 0.17, 0.28, 0.42, 0.56};
-        static const double e[] = {0.19, 0.22, 0.26, 0.28, 0.30, 0.34, 0.38, 0.42, 0.44};
-        static const double Y[] = {2.30, 1.99, 1.71, 1.55, 1.45, 1.31, 1.15, 1.04, 1.00};
-        const double q = std::clamp(Fa / C0, x[0], x[8]);
-        int i = 0;
-        while (i < 7 && q > x[i + 1]) ++i;
-        const double f = (q - x[i]) / (x[i + 1] - x[i]), ee = e[i] + f * (e[i + 1] - e[i]), YY = Y[i] + f * (Y[i + 1] - Y[i]);
-        return Fr > 0.0 && Fa / Fr <= ee ? Fr : std::max(Fr, 0.56 * Fr + YY * Fa);
-    };
+    // Static load of a deep-groove ball bearing: P0 = 0.6 Fr + 0.5 Fa, never less than Fr (ISO 76).
+    const double P0 = std::max(Fr, 0.6 * Fr + 0.5 * Fa) * shock;
     const Row* best = nullptr;
     double P = 0, need = 0, bestP = 0;
     json options = json::array();
     for (const Row& row : rows) {
         if (bore > 0.0 && row.bore != bore) continue;
-        const double p = equivalent(row.C0 * 1000) * shock, c = p * std::cbrt(turns);
-        const bool ok = row.C * 1000 >= c && row.C0 * 1000 >= (Fr * 0.6 + Fa * 0.5) * shock && Fa * shock <= 0.5 * row.C0 * 1000;
+        const double p = deep_groove_load(Fr, Fa, row.C0 * 1000).P * shock, c = p * std::cbrt(turns);
+        const bool ok = row.C * 1000 >= c && row.C0 * 1000 >= P0 && Fa * shock <= 0.5 * row.C0 * 1000;
         if (!best) { P = p; need = c; }
         if (!ok) continue;
         options.push_back({{"bearing", row.id}, {"bore_mm", row.bore}, {"od_mm", row.od}, {"width_mm", row.w},
@@ -349,21 +339,25 @@ json run_bearing(const CalcInputs& in) {
     if (P <= 0.0) { P = std::max(Fr, 0.56 * Fr + Fa) * shock; need = P * std::cbrt(turns); }
     r.result("rating_needed_n", "Dynamic rating C needed", need, "N", "force", "Compare with C in the bearing's datasheet");
     r.result("equivalent_load_n", "Equivalent load", P, "N", "force");
+    r.result("static_load_n", "Static load", P0, "N", "force", "Must stay under C0, or the balls dent the races");
     r.step("Life in turns", "L = 60 n h / 10⁶", "60 x " + fmt(rpm) + " x " + fmt(hours) + " / 10⁶", turns, "million turns", "Shigley Eq. 11-3");
     r.step("Equivalent load", "P = (X Fr + Y Fa) x shock", "Fr = " + fmt(Fr) + ", Fa = " + fmt(Fa) + ", shock " + fmt(shock), P, "N", "Shigley Eq. 11-12");
     r.step("Rating needed", "C = P L^(1/3)", fmt(P) + " x " + fmt(turns) + "^(1/3)", need, "N", "Shigley Eq. 11-3");
+    r.step("Static load", "P0 = max(Fr, 0.6 Fr + 0.5 Fa) x shock", "Fr = " + fmt(Fr) + ", Fa = " + fmt(Fa) + ", shock " + fmt(shock), P0, "N", "ISO 76");
     r.data["options"] = options;
     r.assume("Ratings here are typical catalogue values for deep-groove ball bearings. Confirm C and C0 in the datasheet of the bearing you buy.");
     r.assume("Life is the 90 % life: one bearing in ten may fail sooner. It assumes clean grease and good alignment.");
     if (!best) {
-        r.warn(bore > 0.0 ? "No listed bearing with this bore lasts that long. Use a larger bore, a roller bearing or two bearings."
-                          : "No bearing up to a 50 mm bore lasts that long. Use a roller bearing with C above the rating needed.");
-        return r.finish("bearing_select", in, "Look for a bearing with a dynamic rating C of at least " + fmt(need / 1000, 3) + " kN.");
+        r.warn(bore > 0.0 ? "No listed bearing with this bore lasts that long and carries the static and axial load. Use a larger bore, a roller bearing or two bearings."
+                          : "No bearing up to a 50 mm bore lasts that long and carries the static and axial load. Use a roller bearing with C and C0 above the ratings needed.");
+        return r.finish("bearing_select", in, "Look for a bearing with a dynamic rating C of at least " + fmt(need / 1000, 3) +
+                        " kN and a static rating C0 of at least " + fmt(P0 / 1000, 3) + " kN.");
     }
     const double life = std::pow(best->C * 1000 / bestP, 3) * 1e6 / (60 * rpm);
     r.result_text("bearing", "Smallest that lasts", std::string(best->id) + " (" + fmt(best->bore) + " x " + fmt(best->od) + " x " + fmt(best->w) + " mm)");
     r.result("life_hours", "Its expected life", life, "h", "time");
     r.check("life", "Bearing life", hours, life, "h", 1.0, "Running hours that 90 % of bearings reach.", "Use a larger bearing.");
+    r.check("static", "Balls denting the races", P0, best->C0 * 1000, "N", 1.0, "Too much load at standstill or in a shock leaves dents that make the bearing rough and noisy.", "Use a bearing with a larger static rating C0.");
     if (P > 0.5 * best->C * 1000) r.warn("The load is over half the dynamic rating, where the life formula is no longer reliable.");
     return r.finish("bearing_select", in, "Use a " + std::string(best->id) + " bearing: about " + fmt(life, 3) + " hours of life where " + fmt(hours, 3) + " are wanted.");
 }
@@ -422,11 +416,27 @@ json run_gears(const CalcInputs& in) {
 
 // ---- spring -------------------------------------------------------------------------------------
 
+// Lowest tensile strength of type 302 class 1 spring wire (ASTM A313/A313M-03 Table 5, SI values).
+// No single A/d^m fits it: strength falls much faster in wire over about 2.5 mm.
+double stainless_302_strength(double d) {
+    static const std::pair<double, double> t[] = {  // up to this diameter in mm, MPa
+        {.23, 2240}, {.25, 2205}, {.28, 2190}, {.30, 2180}, {.33, 2165}, {.36, 2150}, {.38, 2135}, {.41, 2125},
+        {.43, 2110}, {.46, 2095}, {.51, 2070}, {.56, 2040}, {.61, 2015}, {.66, 2005}, {.71, 1995}, {.79, 1965},
+        {.86, 1945}, {.94, 1930}, {1.04, 1895}, {1.14, 1875}, {1.27, 1840}, {1.37, 1825}, {1.47, 1800},
+        {1.60, 1780}, {1.78, 1735}, {1.90, 1725}, {2.03, 1695}, {2.21, 1670}, {2.41, 1640}, {2.67, 1600},
+        {2.92, 1565}, {3.17, 1530}, {3.43, 1495}, {3.76, 1450}, {4.11, 1415}, {4.50, 1365}, {4.88, 1335},
+        {5.26, 1295}, {5.72, 1255}, {6.35, 1205}, {7.06, 1160}, {7.77, 1110}, {8.41, 1070}, {9.19, 1035},
+        {10.0, 1000}, {11.12, 965}, {12.70, 930}};
+    for (const auto& row : t)
+        if (d <= row.first + 1e-9) return row.second;
+    return 895;
+}
+
 json run_spring(const CalcInputs& in) {
     struct Wire { const char* id; double A, m, G, allow; };  // Shigley Tables 10-4, 10-5, 10-6 (before set removed)
     static const Wire wires[] = {{"music", 2211, .145, 80000, .45}, {"hard_drawn", 1783, .190, 79000, .45},
                                  {"oil_tempered", 1855, .187, 77200, .50}, {"chrome_silicon", 1974, .108, 77200, .50},
-                                 {"stainless_302", 1867, .146, 69000, .35}};
+                                 {"stainless_302", 0, 0, 69000, .35}};
     const std::string id = in.text("wire");
     const Wire& w = *std::find_if(std::begin(wires), std::end(wires), [&](const Wire& k) { return id == k.id; });
     const double d = positive(in, "wire_diameter_mm"), od = positive(in, "outside_diameter_mm"), F = positive(in, "force_n");
@@ -439,7 +449,7 @@ json run_spring(const CalcInputs& in) {
     const double solid = d * (Na + 2), free_len = in.num("free_length_mm", solid + 1.15 * y);
     if (!(free_len > solid)) throw MechError("free_length_mm is shorter than the coils pressed solid (" + fmt(solid) + " mm)");
     const double KB = (4 * C + 2) / (4 * C - 3), tau = KB * 8 * F * D / (kPi * d * d * d);
-    const double Sut = w.A / std::pow(d, w.m), Ssy = w.allow * Sut, Fs = k * (free_len - solid);
+    const double Sut = w.A > 0 ? w.A / std::pow(d, w.m) : stainless_302_strength(d), Ssy = w.allow * Sut, Fs = k * (free_len - solid);
     CalcReport r;
     r.result("rate_n_per_mm", "Spring rate", k, "N/mm", "");
     r.result("deflection_mm", "Movement at the load", y, "mm", "length");
@@ -449,7 +459,8 @@ json run_spring(const CalcInputs& in) {
     r.result("spring_index", "Spring index D/d", C, "", "", "4 to 12 can be made");
     r.step("Spring rate", "k = d⁴ G / (8 D³ Na)", "d = " + fmt(d) + ", D = " + fmt(D) + ", Na = " + fmt(Na), k, "N/mm", "Shigley Eq. 10-9");
     r.step("Wire stress", "τ = KB 8 F D / (π d³)", "KB = " + fmt(KB), tau, "MPa", "Shigley Eq. 10-7");
-    r.step("Wire strength", "Sut = A / d^m", fmt(w.A) + " / " + fmt(d) + "^" + fmt(w.m), Sut, "MPa", "Shigley Eq. 10-14");
+    if (w.A > 0) r.step("Wire strength", "Sut = A / d^m", fmt(w.A) + " / " + fmt(d) + "^" + fmt(w.m), Sut, "MPa", "Shigley Eq. 10-14");
+    else r.step("Wire strength", "Sut = least strength for this diameter", "d = " + fmt(d) + " mm, coiled wire", Sut, "MPa", "ASTM A313/A313M-03 Table 5");
     const double sf = in.num("safety_factor");
     r.check("stress", "Wire stress at the load", tau, Ssy, "MPa", sf, "Past this the spring takes a set and gets shorter.", "Use thicker wire or a smaller coil.");
     r.check("solid", "Wire stress fully squashed", KB * 8 * Fs * D / (kPi * d * d * d), Ssy, "MPa", 1.0, "Springs get pressed solid by accident; they should survive it.", "Shorten the free length or add coils.", true);

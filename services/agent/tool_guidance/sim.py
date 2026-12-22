@@ -125,9 +125,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "bearing_life": {
         "prompt_note": (
-            "Standalone hand-calc — no document needed. Set X/Y when Fa "
-            "matters (defaults zero the axial term); C must come from a "
-            "datasheet."
+            "Standalone hand-calc — no document needed. With an axial load Fa "
+            "give X and Y, or C0 of a deep-groove ball bearing; otherwise no "
+            "life is returned. C must come from a datasheet."
         ),
     },
     "run_fea_composite": {
