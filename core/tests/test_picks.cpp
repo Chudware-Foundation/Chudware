@@ -1615,6 +1615,9 @@ TEST_CASE("doc_query: a sid or a centroid names one face") {
         CHECK(found.at(0).at("sid") == top.at("sid"));
     }
     CHECK(doc_query(id, {{"of", "face"}, {"sid", "F000000"}}).at("count") == 0);
+    // Beside a written condition the centroid is only readback: four edges run along x.
+    CHECK(doc_query(id, {{"of", "edge"}, {"parallel", "x"}, {"centroid", {0.0, 0.0, 0.0}}})
+              .at("count") == 4);
     doc_close(id);
 }
 

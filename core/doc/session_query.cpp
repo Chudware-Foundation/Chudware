@@ -708,9 +708,15 @@ json doc_query(const std::string& doc_id, const json& query_in) {
             }
         }
     }
-    // A sid, or the centroid of a record without one, names one element. Neither used to
-    // narrow the matches, so a pasted face record meant every face of the document.
-    if (query.is_object() && qp.selectors.is_array()) {
+    // A pasted record names its element by sid, or by centroid when it has no sid; without
+    // this it matched every face of the document. Beside a written condition both are only
+    // readback, as they are for a feature's refs.
+    const auto written = [&] {
+        for (const char* key : {"side", "parallel", "perpendicular", "pick", "near", "index", "count"})
+            if (query.contains(key)) return true;
+        return false;
+    };
+    if (query.is_object() && qp.selectors.is_array() && !written()) {
         const json sid = query.value("sid", json());
         const json at = query.value("centroid", json());
         const auto keep = [&](const auto& named) {
