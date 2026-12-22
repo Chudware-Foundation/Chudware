@@ -316,9 +316,6 @@ TEST_CASE("cut_unify leaves a result its caller refuses un-unified") {
     CHECK(faces(refused) >= faces(unified));
 }
 
-// The shortcuts a chain of primitive cuts and bosses takes must answer exactly what the full
-// kernel passes would: a feature that merges nothing skips the unify, the validity check
-// looks at the new faces only, and the volume is BRepGProp's to the last bit.
 TEST_CASE("a cut that leaves nothing to merge keeps the faces it did not touch") {
     // Two spline walls that meet along an edge: only trying tells whether they merge.
     BRepOffsetAPI_ThruSections loft(Standard_True);
@@ -343,6 +340,9 @@ TEST_CASE("a cut that leaves nothing to merge keeps the faces it did not touch")
     CHECK(kept == 2);  // the walls; the hole goes through both caps
 }
 
+// The shortcuts a chain of primitive cuts and bosses takes must answer exactly what the full
+// kernel passes would: a feature that merges nothing skips the unify, the validity check
+// looks at the new faces only, and the volume is BRepGProp's to the last bit.
 TEST_CASE("shortcuts along a chain of cuts and bosses agree with the full kernel passes") {
     const auto count = [](const TopoDS_Shape& s, TopAbs_ShapeEnum kind) {
         TopTools_IndexedMapOfShape map;
