@@ -728,3 +728,19 @@ def test_project_library_search_and_placement_use_doc_context(tmp_path):
         assert len(placed["doc"]["lib_cache"]["ProjectDevice:R_Small"]["pins"]) == 2
     finally:
         core_bridge.call("ecad_close", {"doc_id": sch["doc_id"]})
+
+
+def test_a_reel_code_does_not_hide_the_library_part(monkeypatch) -> None:
+    from services.mcp import ecad_sch_tools
+    monkeypatch.setattr(ecad_sch_tools, "lib_search", lambda q, strict=False: [
+        {"kind": "symbol", "libid": f"Reg:{name}", "name": name, "score": 100}
+        for name in ("LMR33630ADDA", "LMR33630ARNX", "LM317") if q in name])
+    stub = _StubMCP()
+    ecad_sch_tools.register_ecad_sch_tools(stub)
+    got = _call(stub.tools, "ecad_find_part", query="LMR33630ADDAR")
+    assert [h["libid"] for h in got["hits"]] == ["Reg:LMR33630ADDA"], got
+    assert "packing code" in got["warnings"][0]
+    # Only an exact name counts, and a letter that names a package is not dropped.
+    for other in ("LMR33630BR", "LM317T"):
+        got = _call(stub.tools, "ecad_find_part", query=other)
+        assert not any(h["libid"].startswith("Reg:") for h in got["hits"]), got

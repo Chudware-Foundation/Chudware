@@ -16,12 +16,14 @@
 #include <BRep_Tool.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Pnt.hxx>
 #include <algorithm>
 #include <cmath>
@@ -340,6 +342,23 @@ Polyline wire_to_polyline(const TopoDS_Wire& wire, const Vec3& u, const Vec3& v)
     return pl;
 }
 
+// The full circle a closed wire traces, when every edge lies on the same one.
+bool wire_circle(const TopoDS_Wire& wire, gp_Pnt& centre, double& radius) {
+    double sweep = 0.0;
+    for (BRepTools_WireExplorer wx(wire); wx.More(); wx.Next()) {
+        BRepAdaptor_Curve ac(wx.Current());
+        if (ac.GetType() != GeomAbs_Circle) return false;
+        const gp_Circ c = ac.Circle();
+        if (sweep > 0.0 && (c.Location().Distance(centre) > 1e-6 ||
+                            std::fabs(c.Radius() - radius) > 1e-6))
+            return false;
+        centre = c.Location();
+        radius = c.Radius();
+        sweep += std::fabs(ac.LastParameter() - ac.FirstParameter());
+    }
+    return std::fabs(sweep - 2.0 * M_PI) < 1e-6;
+}
+
 // The broad (largest-area) planar face of the flat solid whose normal is ∥ n_base.
 // Its outer wire is the blank OUTLINE; its inner wires are punched CUTS.
 TopoDS_Face broad_face(const TopoDS_Shape& solid, const Vec3& n_base, double& out_area) {
@@ -567,29 +586,55 @@ json export_flat_dxf(const std::string& doc_id, const std::string& path, const s
 
     TopoDS_Wire outer = BRepTools::OuterWire(bf);
     Polyline outline = wire_to_polyline(outer, u, v);
-    std::vector<Polyline> cuts;
+    std::vector<Polyline> cuts;    // every inner loop, for the PDF
+    std::vector<Polyline> cut_polylines;
+    std::vector<DxfArc> cut_circles;  // round holes, so a shop can drill or tap them
     for (TopExp_Explorer wx(bf, TopAbs_WIRE); wx.More(); wx.Next()) {
         TopoDS_Wire w = TopoDS::Wire(wx.Current());
         if (w.IsSame(outer)) continue;
         Polyline c = wire_to_polyline(w, u, v);
-        if (c.size() >= 2) cuts.push_back(std::move(c));
+        if (c.size() < 2) continue;
+        cuts.push_back(c);
+        gp_Pnt centre;
+        DxfArc hole;
+        if (wire_circle(w, centre, hole.radius)) {
+            hole.layer = "CUTS";
+            hole.center = to_2d(centre, u, v);
+            hole.circle = true;
+            cut_circles.push_back(hole);
+        } else {
+            cut_polylines.push_back(std::move(c));
+        }
     }
     if (outline.size() < 2)
         throw OpError("export_failed",
                       "export_flat_dxf: the flat pattern produced no outline geometry",
                       {{"doc_id", doc_id}});
 
-    // Flat-space bend seam lines -> 2D segments (BEND layer).
+    // One centre line per bend -> 2D segments (BEND layer): the line a press brake is set
+    // to. A part saved before bend centres were recorded has only the two tangent lines.
     std::vector<Polyline> bend_segs;
-    if (flat_rec.contains("bend_lines") && flat_rec["bend_lines"].is_array())
-        for (const auto& seg : flat_rec["bend_lines"]) {
-            if (!seg.is_array() || seg.size() != 2) continue;
-            auto p2 = [&](const json& p) {
-                gp_Pnt gp(p[0].get<double>(), p[1].get<double>(), p[2].get<double>());
-                return to_2d(gp, u, v);
-            };
-            bend_segs.push_back({p2(seg[0]), p2(seg[1])});
+    json bends = json::array();
+    const auto segment = [&](const json& seg) {
+        const auto p2 = [&](const json& p) {
+            return to_2d(gp_Pnt(p[0].get<double>(), p[1].get<double>(), p[2].get<double>()), u, v);
+        };
+        return Polyline{p2(seg[0]), p2(seg[1])};
+    };
+    if (flat_rec.contains("bends") && flat_rec["bends"].is_array() && !flat_rec["bends"].empty()) {
+        for (const auto& bend : flat_rec["bends"]) {
+            bend_segs.push_back(segment(bend.at("line")));
+            bends.push_back({{"feature_id", bend.at("feature_id")},
+                             {"direction", bend.at("up").get<bool>() ? "up" : "down"},
+                             {"angle_deg", bend.at("angle_deg")},
+                             {"inner_radius", bend.at("inner_radius")},
+                             {"bend_allowance", bend.at("bend_allowance")},
+                             {"line", bend_segs.back()}});
         }
+    } else if (flat_rec.contains("bend_lines") && flat_rec["bend_lines"].is_array()) {
+        for (const auto& seg : flat_rec["bend_lines"])
+            if (seg.is_array() && seg.size() == 2) bend_segs.push_back(segment(seg));
+    }
 
     int n_ent = 1 + static_cast<int>(bend_segs.size()) + static_cast<int>(cuts.size());
     std::string out_path;
@@ -601,7 +646,8 @@ json export_flat_dxf(const std::string& doc_id, const std::string& path, const s
             dxf.add_layer("CUTS", 7, "CONTINUOUS");
             dxf.polylines.push_back({"OUTLINE", outline, 0.0, ""});
             for (const auto& s : bend_segs) dxf.polylines.push_back({"BEND", s, 0.0, ""});
-            for (const auto& c : cuts) dxf.polylines.push_back({"CUTS", c, 0.0, ""});
+            for (const auto& c : cut_polylines) dxf.polylines.push_back({"CUTS", c, 0.0, ""});
+            dxf.arcs = cut_circles;
             out_path = fmt == "dwg" ? write_dwg(path, dxf) : write_dxf(path, dxf);
         } else {
             // Outline + cut loops as thick outlines; bend lines thin dashed so they stay
@@ -620,6 +666,7 @@ json export_flat_dxf(const std::string& doc_id, const std::string& path, const s
     }
     return {{"path", out_path}, {"format", fmt},
             {"bend_lines", static_cast<int>(bend_segs.size())},
+            {"bends", bends}, {"units", "mm"}, {"viewed_from", n},
             {"outline_points", static_cast<int>(outline.size())},
             {"flat_area", flat_area}, {"entities", n_ent}};
 }

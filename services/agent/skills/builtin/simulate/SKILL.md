@@ -17,4 +17,6 @@ Start with `cad_skill(name="simulate", path="execution.md")` for study setup, mo
 
 Strength questions ("is it strong enough", "will this hold", "how much does it deflect") are answered by running FEA on the part with real fixtures, loads and material; a hand calculation is the cross-check, not the answer. With no stated load, state an assumed load case and run it.
 
+Use the built-in studies before writing a solver of your own. They take the part's own materials, stay with the document and can be run again by the user; a private script cannot, and the packages it needs (gmsh, scipy) are usually not on the user's computer. For an independent check use a hand calculation, a second mesh size or a different study type. To compare variants, change the driving dimension and run the study again. Write a solver only for physics that no study covers, after checking `cad_guide("simulation")`: say in the report which part was missing, and ask before installing packages.
+
 If not already available, call `enable_tools(tools=["run_fea_static", "run_fea_adaptive", "em_status", "wait_job", "get_job", "sim_cancel", "render_animation", "slice_part", "import_part", "query_geometry", "set_material"])` and wait for it to succeed before using them. Mode and role restrictions still apply.

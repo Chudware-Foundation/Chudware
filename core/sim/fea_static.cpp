@@ -1839,7 +1839,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     }
     for (const BondSpring& s : bond_springs) {
         if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b ||
-            !std::isfinite(s.k) || s.k <= 0.0) {
+            !std::isfinite(s.k) || s.k == 0.0) {
             res.error = "fea_static: invalid bond spring";
             return res;
         }
@@ -2157,7 +2157,6 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         extra_pairs.reserve(bond_springs.size() + pairs.size());
         for (const BondSpring& s : bond_springs) {
             if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b) continue;
-            if (!(std::isfinite(s.k) && s.k > 0.0)) continue;
             extra_pairs.push_back({s.a, s.b});
         }
         for (const ContactPair& cp : pairs) extra_pairs.push_back({cp.a, cp.b});
@@ -2278,7 +2277,6 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             std::size_t n_applied = 0;
             for (const BondSpring& s : bond_springs) {
                 if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b) continue;
-                if (!(std::isfinite(s.k) && s.k > 0.0)) continue;
                 for (int d = 0; d < 3; ++d) {
                     add_entry(bp, kval, s.a, s.a, d, d, s.k);
                     add_entry(bp, kval, s.b, s.b, d, d, s.k);
@@ -2706,7 +2704,6 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes ||
                         s.a == s.b)
                         continue;
-                    if (!(std::isfinite(s.k) && s.k > 0.0)) continue;
                     for (int d = 0; d < 3; ++d) {
                         if (want_tangent) {
                             add_entry(bp, kval, s.a, s.a, d, d, s.k);
@@ -3669,7 +3666,6 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         // of that support's reaction.
         for (const BondSpring& s : bond_springs) {
             if (s.a < 0 || s.a >= n_nodes || s.b < 0 || s.b >= n_nodes || s.a == s.b) continue;
-            if (!(std::isfinite(s.k) && s.k > 0.0)) continue;
             for (int d = 0; d < 3; ++d) {
                 const std::size_t da = static_cast<std::size_t>(s.a) * 3 + d;
                 const std::size_t db = static_cast<std::size_t>(s.b) * 3 + d;
@@ -3736,6 +3732,22 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         }
         res.equilibrium_error_pct =
             std::sqrt(imbalance2) / std::max(std::sqrt(applied2), 1e-9) * 100.0;
+        Eigen::Vector3d support = Eigen::Vector3d::Zero(), low, high;
+        int supports = 0;
+        for (int i = 0; i < n_nodes; ++i) {
+            const Eigen::Vector3d p = Eigen::Map<const Eigen::Vector3d>(&points[static_cast<std::size_t>(i) * 3]);
+            low = i == 0 ? p : Eigen::Vector3d(low.cwiseMin(p));
+            high = i == 0 ? p : Eigen::Vector3d(high.cwiseMax(p));
+            const std::size_t d = static_cast<std::size_t>(i) * 3;
+            if (!fixed_dof[d] && !fixed_dof[d + 1] && !fixed_dof[d + 2]) continue;
+            support += p;
+            ++supports;
+        }
+        support /= std::max(supports, 1);
+        const Eigen::Map<const Eigen::Vector3d> force(applied), moment(m_applied), held(m_reaction);
+        const double scale = std::max((moment - support.cross(force)).norm(),
+                                      0.01 * force.norm() * (high - low).norm());
+        res.moment_error_pct = (moment + held).norm() / std::max(scale, 1e-9) * 100.0;
         prof.mark("reactions");
     }
 

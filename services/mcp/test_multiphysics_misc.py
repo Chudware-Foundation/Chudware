@@ -150,8 +150,9 @@ def test_hydraulic_pump_power_and_torque_hand_calc():
     # T = P / omega, omega = 2*pi*n/60
     t_nm = (p_hyd_kw / eta) * 1000.0 / (2.0 * math.pi * rpm / 60.0)
     assert math.isclose(r["torque_nm"], t_nm, rel_tol=1e-4), r
-    # volumetric: displacement = Q*1000/n (cc/rev); result rounded to 4 dp
-    assert math.isclose(r["displacement_cc_rev"], q_lpm * 1000.0 / rpm, rel_tol=1e-4), r
+    # The pump must displace the delivered flow plus its slip: 30 L/min at 1800 rpm is
+    # 16.667 cc/rev delivered, 17.544 cc/rev at the default 95 % volumetric efficiency.
+    assert math.isclose(r["displacement_cc_rev"], 17.5439, rel_tol=1e-4), r
 
 
 def test_hydraulic_size_tools_mcp_payload_shape():

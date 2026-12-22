@@ -407,14 +407,16 @@ uint64_t cc_fnv1a(const std::string& s, uint64_t seed) {
 }
 
 double VolumeMemo::mass(const TopoDS_Shape& shape) {
-    if (const double* known = known_.Seek(shape)) return *known;
-    if (const double* earlier = prior_ ? prior_->Seek(shape) : nullptr) {
-        known_.Bind(shape, *earlier);
+    if (const double* known = known_.bodies.Seek(shape)) return *known;
+    if (const double* earlier = prior_ ? prior_->bodies.Seek(shape) : nullptr) {
+        known_.bodies.Bind(shape, *earlier);
+        known_.parts.keep(shape, prior_->parts);  // a later compile may change this body
         return *earlier;
     }
-    const double volume = ::geom::exact_volume(shape);
+    const double volume =
+        ::geom::exact_volume(shape, &known_.parts, prior_ ? &prior_->parts : nullptr);
     g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
-    known_.Bind(shape, volume);
+    known_.bodies.Bind(shape, volume);
     return volume;
 }
 
@@ -474,10 +476,11 @@ struct CompileCache {
     // Bounded by count, oldest dropped first; memory only, never persisted.
     std::unordered_map<uint64_t, std::shared_ptr<const CompileCkpt>> branch_snaps;
     std::deque<uint64_t> branch_order;
-    // Exact volumes the last compile measured or looked up, keyed by shape. The next
-    // compile's boolean guards start from them: an appended feature's target is the
-    // previous compile's result, already measured. Memory only, never persisted.
-    NCollection_DataMap<TopoDS_Shape, double> volumes;
+    // Exact volumes the last compile measured or looked up, of bodies and their parts. The
+    // next compile's boolean guards start from them: an appended feature's target is the
+    // previous compile's result, already measured, and its own result shares most faces
+    // with it. Memory only, never persisted.
+    document_detail::VolumeMemo::Known volumes;
 };
 
 namespace {
@@ -1797,7 +1800,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         // Accept the host's canonical {params,refs} shape OR the simplified flat
         // shape, normalizing to flat so the compilers below read either (see
         // normalize_feature above / contracts/doc_schema.md schema convergence).
-        const json feat = normalize_feature(raw);
+        json feat = normalize_feature(raw);
         const std::string id = feat.value("id", std::string("?"));
         const std::string type = feat.value("type", std::string(""));
         progress.feature(_fi + 1, id, type, feat.value("name", std::string()));
@@ -1856,6 +1859,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         // Per-feature compile wrapped so an OCCT/eval throw becomes an error status,
         // never a crash (compile_document never-raises contract).
         try {
+            resolve_near_exprs(feat, env);
             if (type == "scad") {
                 build_scad(raw, id, st);
             } else if (type == "sketch") {
@@ -2307,6 +2311,8 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         const char* v = std::getenv("CHUDWARE_TESS_CACHE");
         return !(v && v[0] == '0' && v[1] == '\0');
     }();
+    // With owners, with_display only chose which saved checkpoints match.
+    if (with_owners) with_display = false;
     CompileCache* bc = (use_cache && tess_cache_on && with_display) ? cache : nullptr;
     std::map<std::tuple<const void*, bool, uint64_t>,
              std::shared_ptr<const CachedBody>> new_body_cache;
@@ -2329,8 +2335,11 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             if (!with_display) {
                 // Components need the same per-body Fine triangulation as the
                 // editable part, but never consume this part's display packet.
-                const auto defl = ::geom::display_deflections(quality, shape);
-                ::geom::mesh_body(shape, defl.lin, defl.ang);
+                // An owner lookup reads exact geometry only.
+                if (!with_owners) {
+                    const auto defl = ::geom::display_deflections(quality, shape);
+                    ::geom::mesh_body(shape, defl.lin, defl.ang);
+                }
                 result.shapes.push_back(shape);
                 note_shape_owners(sid);
                 ++body_num;
@@ -2641,7 +2650,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             // Never publish a rolled-back mesh as the full-doc last_result.
             cache->last_result.reset();
             cache->full_key = 0;
-        } else if (result.ok) {
+        } else if (result.ok && !with_owners) {
             auto stored = std::make_shared<CompileResult>(result);
             for (FeatureStatus& fst : stored->statuses) fst.reused = false;
             stored->features_reused = 0;
@@ -2650,7 +2659,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
             cache->last_result = std::move(stored);
         } else {
             // A failed full compile must not become a full-hit source for a later
-            // repair of the same tree shape.
+            // repair of the same tree shape. An owner lookup has no mesh to serve.
             cache->last_result.reset();
             cache->full_key = 0;
         }
@@ -2732,6 +2741,10 @@ nlohmann::json resolve_pick(const CompileResult& r, int body_id,
         }
     }
     return chudware::doc::make_pick_selector(shape, kind, topo_id, owner, cache);
+}
+
+void resolve_near_exprs(json& query, const json& env) {
+    document_detail::resolve_near_exprs(query, parse_env(env));
 }
 
 nlohmann::json resolve_pick(const json& doc, const json& env, int body_id,

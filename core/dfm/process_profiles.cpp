@@ -258,14 +258,16 @@ void add_rules(const std::string& process, json& params) {
         // Protolabs, How and When to Add Bend Reliefs, 90-degree bends:
         // relief depth = material thickness + inside bend radius.
         add("relief_depth_over_bend_radius_extra", 0.0, "Protolabs How and When to Add Bend Reliefs, 90-degree bend: depth >= t + r + 0 mm");
-        // Fabcon Sheet Metal DFM, Bend Radius Recommendations by Material:
-        // 5052-H32 1t-1.5t and 6061-T6 3t across grain are starting points,
-        // not a guarantee for grain direction, gauge or the actual press brake.
-        // https://fabcon.com/articles/sheet-metal-fabrication/sheet-metal-design-dfm-guide/
+        // Starting points, not a guarantee for grain direction, gauge or the actual brake.
+        // 6061-T6: Fathom, Designing for Sheet Metal, Aluminum Alloys table, 3x thickness.
+        // https://fathommfg.com/app/uploads/2025/12/Designing-for-Sheet-Metal.pdf
+        // 5052: Fictiv, Sheet Metal Specifications, Bending Guidelines, 0.5t to 1.0t; the
+        // upper end is used. https://blog.fictiv.com/specifications/sheet-metal
         add("min_bend_radius_per_thickness",
             {{"aluminum_6061_t6", 3.0}, {"alu_6061", 3.0},
-             {"aluminum_6061_t6_plate_unwelded_min240", 3.0}, {"5052-h32", 1.0}},
-            "Fabcon Sheet Metal DFM, Bend Radius Recommendations by Material: 6061-T6 3t and 5052-H32 1t across grain starting points; confirm gauge, grain and tooling");
+             {"aluminum_6061_t6_plate_unwelded_min240", 3.0},
+             {"5052-h32", 1.0}, {"aluminum_5052_h32_sheet", 1.0}},
+            "6061-T6 3t: Fathom Designing for Sheet Metal, Aluminum Alloys; 5052 1t: Fictiv Sheet Metal Specifications, Bending Guidelines (0.5t to 1.0t); confirm gauge, grain and tooling");
     } else if (process == "injection") {
         // Protolabs Injection Molding Wall Thickness Guidelines: ABS range
         // 0.045-0.140 in, boss/rib 40-60% of wall, draft 1 degree/inch.

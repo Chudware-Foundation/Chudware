@@ -3,11 +3,13 @@
 #define _USE_MATH_DEFINES  // MSVC needs this before <cmath> for M_PI
 #include "hydraulic/handoff.h"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <limits>
 #include <stdexcept>
 
+#include "hydraulic/keys.h"
 #include "hydraulic/schema.h"
 #include "piping/fluid_properties.h"
 #include "piping/schema.h"
@@ -118,6 +120,19 @@ ojson hoses_to_piping(const ojson& hyd_doc, double flow_lpm, double supply_press
                             : ojson::array();
     if (hoses.empty()) {
         return pyutil::jerr("hydraulic circuit has no hoses", "call hydraulic_add_hose first");
+    }
+    if (lines.is_object()) {  // a misspelled override would solve the line at the defaults
+        for (auto it = lines.begin(); it != lines.end(); ++it) {
+            if (std::none_of(hoses.begin(), hoses.end(), [&](const ojson& h) {
+                    return h.value("id", ojson(nullptr)) == it.key();
+                }))
+                return pyutil::jerr("lines." + it.key() + " is not a hose of the circuit",
+                                    "keys of lines are hose ids");
+            keys::Report rep;
+            keys::check_request(it.value(), "lines." + it.key(),
+                                {"id_mm", "length_mm", "flow_lpm"}, rep);
+            if (!rep.refused.empty()) return pyutil::jerr("unknown_param", rep.refused.front());
+        }
     }
     const ojson raw_fluid = py_truthy(fluid) ? fluid : hydraulic_oil();
     ojson fl = piping::resolve_solver_fluid(raw_fluid);
@@ -331,14 +346,15 @@ std::pair<ojson, ojson> verify_piping_envelope(const ojson& handoff,
 }
 
 ojson cylinder_mount_forces(double bore_mm, double rod_mm, double max_pressure_bar,
-                            double efficiency) {
+                            double efficiency, double rod_pressure_bar) {
     const double a_bore = M_PI / 4.0 * std::pow(bore_mm * 1e-3, 2);
     const double a_ann =
         M_PI / 4.0 * (std::pow(bore_mm * 1e-3, 2) - std::pow(rod_mm * 1e-3, 2));
     const double p_pa = max_pressure_bar * 1e5;
     ojson out = ojson::object();
     out["extend_n"] = a_bore * p_pa * efficiency;
-    out["retract_n"] = a_ann * p_pa * efficiency;
+    out["retract_n"] =
+        a_ann * (rod_pressure_bar > 0.0 ? rod_pressure_bar * 1e5 : p_pa) * efficiency;
     return out;
 }
 
@@ -364,27 +380,30 @@ std::vector<double> unit3(const ojson& axis) {
 ojson fea_handoff_envelope(double bore_mm, double rod_mm, double max_pressure_bar,
                            const std::vector<double>& axis, double efficiency,
                            const std::string& load_face, const std::string& fixture_face,
-                           const ojson& doc_id, const ojson& target_doc_id) {
+                           const ojson& doc_id, const ojson& target_doc_id,
+                           double rod_pressure_bar) {
+    const double p_rod = rod_pressure_bar > 0.0 ? rod_pressure_bar : max_pressure_bar;
     const ojson f =
-        cylinder_mount_forces(bore_mm, rod_mm, max_pressure_bar, efficiency);
+        cylinder_mount_forces(bore_mm, rod_mm, max_pressure_bar, efficiency, p_rod);
     ojson ext_vec = ojson::array();
     ojson ret_vec = ojson::array();
     for (double c : axis) {
         ext_vec.push_back(pyround(-c * f["extend_n"].get<double>(), 3));
         ret_vec.push_back(pyround(c * f["retract_n"].get<double>(), 3));
     }
-    const std::string prov = "hydraulic cylinder bore " + py_float(bore_mm) + " mm rod " +
-                             py_float(rod_mm) + " mm at max pressure " +
-                             py_float(max_pressure_bar) + " bar (area x pressure x efficiency " +
-                             py_float(efficiency) + ")";
+    const auto prov = [&](double bar) {
+        return "hydraulic cylinder bore " + py_float(bore_mm) + " mm rod " + py_float(rod_mm) +
+               " mm at max pressure " + py_float(bar) + " bar (area x pressure x efficiency " +
+               py_float(efficiency) + ")";
+    };
     ojson conditions = ojson::array();
     conditions.push_back(sh::condition(
         "mount_force_extend", "force", ext_vec, "N",
-        prov + " - extend, full-bore area, reaction into mount (-axis)", load_face,
+        prov(max_pressure_bar) + " - extend, full-bore area, reaction into mount (-axis)", load_face,
         "extend_max_pressure"));
     conditions.push_back(sh::condition(
         "mount_force_retract", "force", ret_vec, "N",
-        prov + " - retract, annulus area, reaction toward load (+axis)", load_face,
+        prov(p_rod) + " - retract, annulus area, reaction toward load (+axis)", load_face,
         "retract_max_pressure"));
     conditions.push_back(sh::condition(
         "mount_fixture", "fixture", ojson::object({{"type", "fixed"}}), "1",
@@ -400,6 +419,7 @@ ojson fea_handoff_envelope(double bore_mm, double rod_mm, double max_pressure_ba
     digest["bore_mm"] = bore_mm;
     digest["rod_mm"] = rod_mm;
     digest["max_pressure_bar"] = max_pressure_bar;
+    digest["rod_pressure_bar"] = p_rod;
     digest["efficiency"] = efficiency;
     digest["extend_force_n"] = pyround(f["extend_n"].get<double>(), 3);
     digest["retract_force_n"] = pyround(f["retract_n"].get<double>(), 3);
@@ -413,6 +433,7 @@ ojson fea_handoff_envelope(double bore_mm, double rod_mm, double max_pressure_ba
     meta["bore_mm"] = bore_mm;
     meta["rod_mm"] = rod_mm;
     meta["max_pressure_bar"] = max_pressure_bar;
+    meta["rod_pressure_bar"] = p_rod;
     meta["efficiency"] = efficiency;
     return sh::build_handoff(
         "hydraulic_to_fea",
@@ -435,6 +456,7 @@ ojson verify_fea_envelope(const ojson& handoff, double tolerance_pct,
     const double bore = finite_meta("bore_mm", 0.0, true);
     const double rod = finite_meta("rod_mm", 0.0, false);
     const double pressure = finite_meta("max_pressure_bar", 0.0, true);
+    const double rod_pressure = finite_meta("rod_pressure_bar", pressure, false);
     const double efficiency = finite_meta("efficiency", 1.0, false);
 
     ojson checks = ojson::array();
@@ -442,11 +464,11 @@ ojson verify_fea_envelope(const ojson& handoff, double tolerance_pct,
     if (!std::isfinite(bore) || !std::isfinite(rod) ||
         !std::isfinite(pressure) || !std::isfinite(efficiency) ||
         bore <= 0 || rod < 0 || rod >= bore || pressure <= 0 ||
-        efficiency <= 0 || efficiency > 1) {
+        !(rod_pressure > 0) || efficiency <= 0 || efficiency > 1) {
         checks.push_back(sh::check("handoff_metadata", "1", meta, nullptr, nullptr,
                                    tolerance_pct, false));
     } else {
-        const ojson f = cylinder_mount_forces(bore, rod, pressure, efficiency);
+        const ojson f = cylinder_mount_forces(bore, rod, pressure, efficiency, rod_pressure);
         const std::map<std::string, double> want = {
             {"extend_max_pressure", f["extend_n"].get<double>()},
             {"retract_max_pressure", f["retract_n"].get<double>()},
@@ -497,25 +519,24 @@ ojson verify_fea_envelope(const ojson& handoff, double tolerance_pct,
                                            tolerance_pct, false));
                 continue;
             }
-            const double mag = std::sqrt(mag2);
+            double mag = std::sqrt(mag2);
+            // Extending pushes the mount back along -axis, retracting pulls it along +axis: the
+            // component in that direction is compared, so a reversed load fails.
+            double dot = 0.0;
+            if (axis_ok)
+                for (size_t k = 0; k < axis.size(); ++k) dot += axis[k] * vec[k].get<double>();
+            const double cosang = mag > 0 ? std::abs(dot) / mag : 1.0;
+            if (axis_ok) mag = case_s == "extend_max_pressure" ? -dot : dot;
             const double dev =
                 std::abs(mag - expect) / std::max(expect, 1e-9) * 100.0;
             checks.push_back(sh::check("mount_force:" + case_s, "N",
                                        pyround(expect, 3), pyround(mag, 3),
                                        pyround(dev, 3), tolerance_pct,
                                        dev <= tolerance_pct));
-            if (axis_ok && mag > 0) {
-                double dot = 0.0;
-                for (size_t k = 0; k < axis.size(); ++k)
-                    dot += axis[k] * vec[k].get<double>();
-                const double cosang = std::abs(dot) / mag;
-                if (cosang < 0.999) {
-                    warnings.push_back(
-                        case_s +
-                        ": force vector not colinear with cylinder axis (|cos| = " +
-                        fmt_f(cosang, 4) + ")");
-                }
-            }
+            if (axis_ok && cosang < 0.999)
+                warnings.push_back(case_s +
+                                   ": force vector not colinear with cylinder axis (|cos| = " +
+                                   fmt_f(cosang, 4) + ")");
         }
     }
 

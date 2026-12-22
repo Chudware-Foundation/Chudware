@@ -771,6 +771,10 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         the part is folded again. DXF/DWG output separates the
         blank boundary, bend lines and internal cutouts onto OUTLINE, BEND and
         CUTS layers respectively; PDF displays the same geometry without layers.
+        Units are mm. BEND holds one centre line per bend and round holes are true
+        circles. The reply's `bends` gives each line's direction, angle_deg, inner_radius
+        and bend_allowance for the shop's bend notes; "up" folds toward the viewer, who
+        looks at the side the `viewed_from` normal points out of.
         fmt is "dxf" | "dwg" | "pdf"; omitted = the extension of `path`, else dxf. Paths
         follow the same destination rules as export_part.
         """

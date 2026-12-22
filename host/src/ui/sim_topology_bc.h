@@ -164,6 +164,12 @@ bool applyStudyDefinition(nlohmann::json &study,
 
 // ---- run envelope
 // --------------------------------------------------------------------------------
+// Every face selector of the study's wells, "_pick" removed, one entry per distinct face.
+std::vector<nlohmann::json> wellSelectors(const nlohmann::json &study);
+// Stamp the viewport identity of each selector equal to `clean` (0/0 removes it).
+void restampPick(nlohmann::json &study, const nlohmann::json &clean,
+                 std::uint32_t body, std::uint32_t topo);
+
 // Unique document selectors (with "_pick" removed) that must be resolved
 // through doc_face_points for the ACTIVE sections. Pre-resolved facesets are
 // not listed.
