@@ -2867,6 +2867,55 @@ gp_Trsf placed_world_trsf(const AsmBodyOut& body,
     return t;
 }
 
+namespace {
+// Copies of parts at placements that are not quite rigid (a transform typed with six decimals
+// scales the part a little). A new copy per call was a new shape: nothing remembered about the
+// last one, from its mesh to its checked pairs, could be used again.
+struct ScaledCopy {
+    TopoDS_Shape source, copy;
+    gp_Trsf placement;
+    std::uint64_t used = 0;
+};
+constexpr std::size_t kScaledCopyLimit = 128;
+std::mutex g_scaled_mtx;
+std::vector<ScaledCopy> g_scaled_copies;
+std::uint64_t g_scaled_clock = 0;  // protected by g_scaled_mtx
+
+ScaledCopy* find_scaled_copy(const TopoDS_Shape& source, const gp_Trsf& t) {  // under g_scaled_mtx
+    for (ScaledCopy& known : g_scaled_copies) {
+        bool same = known.source.IsEqual(source);
+        for (int row = 1; same && row <= 3; ++row)
+            for (int col = 1; same && col <= 4; ++col)
+                same = known.placement.Value(row, col) == t.Value(row, col);
+        if (same) return &known;
+    }
+    return nullptr;
+}
+
+TopoDS_Shape scaled_copy(const TopoDS_Shape& source, const gp_Trsf& t) {
+    {
+        std::lock_guard<std::mutex> lock(g_scaled_mtx);
+        if (ScaledCopy* known = find_scaled_copy(source, t)) {
+            known->used = ++g_scaled_clock;
+            return known->copy;
+        }
+    }
+    const TopoDS_Shape copy = BRepBuilderAPI_Transform(source, t, true).Shape();
+    std::lock_guard<std::mutex> lock(g_scaled_mtx);
+    if (ScaledCopy* known = find_scaled_copy(source, t)) return known->copy;
+    // A source nobody else holds belongs to a closed or changed part.
+    g_scaled_copies.erase(std::remove_if(g_scaled_copies.begin(), g_scaled_copies.end(),
+        [](const ScaledCopy& c) { return c.source.TShape()->GetRefCount() == 1; }),
+        g_scaled_copies.end());
+    if (g_scaled_copies.size() >= kScaledCopyLimit)
+        g_scaled_copies.erase(std::min_element(
+            g_scaled_copies.begin(), g_scaled_copies.end(),
+            [](const ScaledCopy& a, const ScaledCopy& b) { return a.used < b.used; }));
+    g_scaled_copies.push_back({source, copy, t, ++g_scaled_clock});
+    return copy;
+}
+}  // namespace
+
 TopoDS_Shape placed_world_shape(const AsmBodyOut& body,
                                 const std::optional<Eigen::Vector3d>& explode_offset) {
     gp_Trsf t = placed_world_trsf(body, explode_offset);
@@ -2877,8 +2926,9 @@ TopoDS_Shape placed_world_shape(const AsmBodyOut& body,
     // Moved() location is exact; anything non-rigid (scale/mirror) keeps the copying path.
     if (std::abs(t.ScaleFactor() - 1.0) < 1e-12 && !t.IsNegative())
         return body.shape_local.Moved(TopLoc_Location(t));
-    BRepBuilderAPI_Transform xf(body.shape_local, t, true);
-    return xf.Shape();
+    // An explode offset changes with every step of the slider: not worth keeping.
+    if (explode_offset) return BRepBuilderAPI_Transform(body.shape_local, t, true).Shape();
+    return scaled_copy(body.shape_local, t);
 }
 
 namespace {

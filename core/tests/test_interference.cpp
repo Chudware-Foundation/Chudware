@@ -761,6 +761,36 @@ TEST_CASE("eval_interference: a repeated check recomputes only the pairs that ch
     chudware::doc::doc_close(fresh_id);
 }
 
+TEST_CASE("eval_interference: a repeated check reuses parts at a rounded placement") {
+    IntegrityFixtureFile block{std::filesystem::temp_directory_path() / "rounded_block.brep"};
+    REQUIRE(BRepTools::Write(BRepPrimAPI_MakeBox(10, 10, 10).Shape(), block.path.string().c_str()));
+    // Two decimals of a 45 degree turn: 1% smaller than a rotation leaves the part.
+    const auto at = [](double x) {
+        return json::array({0.70,-0.70,0,x, 0.70,0.70,0,0, 0,0,1,0, 0,0,0,1});
+    };
+    const std::string id = doc_new("assembly", "RoundedPlacement").at("doc_id");
+    json ops = json::array();
+    for (const double x : {0.0, 5.0, 30.0})
+        ops.push_back({{"op", "asm_insert_component"}, {"fixed", true}, {"transform", at(x)},
+                       {"source", {{"path", block.path.string()}}}});
+    const json ids = doc_apply_ops(id, -1, ops, false).at("id_map");
+    json first = doc_eval_interference(id, json::object());
+    REQUIRE_MESSAGE(first.at("complete") == true, first.dump());
+    CHECK(first.at("interferences").size() == 1);
+    CHECK(first.at("pairs_reused") == 0);
+    json again = doc_eval_interference(id, json::object());
+    CHECK(again.at("pairs_reused") == 3);
+    first.erase("pairs_reused");
+    again.erase("pairs_reused");
+    CHECK(again == first);
+    doc_apply_ops(id, -1, json::array({{{"op", "asm_edit_component"}, {"id", ids.at("$1")},
+                                        {"transform", at(-60)}}}), false);
+    const json moved = doc_eval_interference(id, json::object());
+    CHECK(moved.at("pairs_reused") == 1);
+    CHECK(moved.at("interferences").empty());
+    chudware::doc::doc_close(id);
+}
+
 // (2) box + boss + engulfing cut -> doc_eval_feature_overlap must report a boss_swallowed
 // pair (ok:false) and list the boss as a dead feature (the cut removes 100% of its tool
 // volume). Base [0,40]x[0,40]x[0,20]; Boss [15,25]x[15,25]x[15,25] merged in (adds the
