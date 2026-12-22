@@ -1154,7 +1154,10 @@ target_link_libraries(chudware_tolerance PUBLIC nlohmann_json::nlohmann_json)
 
 add_library(chudware_mechanical STATIC
   mechanical/mechanical.cpp
-  mechanical/composite.cpp)
+  mechanical/composite.cpp
+  mechanical/design_calc.cpp
+  mechanical/fasteners.cpp
+  mechanical/machine_elements.cpp)
 target_include_directories(chudware_mechanical PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_mechanical PUBLIC nlohmann_json::nlohmann_json PRIVATE Eigen3::Eigen chudware_materials)
 
@@ -1176,7 +1179,7 @@ set_target_properties(test_tolerance PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME tolerance COMMAND test_tolerance)
 
-add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp)
+add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp tests/test_design_calc.cpp)
 target_link_libraries(test_mechanical PRIVATE chudware_mechanical chudware_source_paths chudware_doctest_main)
 set_target_properties(test_mechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

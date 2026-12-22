@@ -337,6 +337,8 @@ bool routeDocToCpp(const std::string &method, const json &params) {
       "composite_layup",
       "gear_check",
       "bearing_life",
+      "design_calc",
+      "design_calc_list",
       "material_get",
       "material_density",
       "material_resolve_key",
