@@ -108,6 +108,15 @@ class TestBeamSectionProps:
 class TestBeamDeflection:
     """Reference: Shigley §3-4 deflection formulas; Roark Table 3-1."""
 
+    def test_a_load_under_the_wrong_name_is_refused(self):
+        from ...research.calcs.beam import beam
+        dims = dict(section="rect", L_mm=200, E_mpa=200000, b_mm=10, h_mm=20)
+        for load, wrong in (("point", {"w_n_mm": 5}), ("udl", {"F_n": 500}), ("point", {})):
+            r = beam(support="cantilever", load=load, **wrong, **dims)
+            assert r["ok"] is False, (load, wrong, r)
+        short = beam(support="cantilever", load="point", F_n=500, **{**dims, "L_mm": 100})
+        assert any("shear" in n and "shorter" in n for n in short["notes"])
+
     def test_cantilever_point_deflection(self):
         # Reference: Shigley §3-4, Eq. for cantilever end-load.
         # Steel bar: b=10, h=20, L=200, E=200000, F=500
