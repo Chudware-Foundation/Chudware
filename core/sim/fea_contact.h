@@ -102,6 +102,8 @@ struct ContactCandidateSet {
     // Same geometric pairing as contact, but these ties carry all three components
     // of relative displacement, including tension, through the BondSpring kernel.
     std::vector<ContactSpring> bonded;
+    // The springs that carry `bonded` in the solve: see BondTies.
+    std::vector<BondSpring> bond_springs;
     // Dense component ordinal per node (0..n_components-1); -1 for a node no element
     // references. Stable: ordinals follow ascending lowest-node-id per component.
     std::vector<int> component;
@@ -183,6 +185,27 @@ struct ContactCandidateSet {
     double candidate_area_mm2 = 0.0;
     // Non-empty means the mesh could not be interpreted (bad stride, no boundary).
     std::string error;
+};
+
+// Ties a node to the point of ANOTHER body it sits at, not to that body's nearest
+// node. Two nodes a lateral distance d apart turn a tie of stiffness k into a
+// rotational spring k*d^2 to ground, because their relative motion under a rigid
+// rotation is not zero: the joint then swallows the moment it should pass on, while
+// the forces still balance. The point's motion is interpolated from the partner's
+// element, with weights that reproduce the point's position exactly, so a rigid motion
+// stretches nothing and both force and moment cross the joint.
+class BondTies {
+public:
+    BondTies(const std::vector<double>& points, const std::vector<int>& elements,
+             int nodes_per_elem);
+    // Appends the springs that hold `node` to the body of `partner`, its nearest node.
+    void add(int node, int partner, double k, std::vector<BondSpring>& out) const;
+
+private:
+    const std::vector<double>& points_;
+    const std::vector<int>& elements_;
+    int stride_;
+    std::vector<int> first_, incident_;  // elements at each node, CSR
 };
 
 ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,

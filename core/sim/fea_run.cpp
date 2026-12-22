@@ -4071,6 +4071,7 @@ static nlohmann::json fea_run_static_impl(
     ContactCandidateSet contact_set;
     std::vector<int> held_by_contact_only;
     std::vector<BondSpring> bond_springs;
+    std::size_t bond_ties = 0;  // each is one or more bond_springs
     {
         const int n_nodes_i = static_cast<int>(points.size() / 3);
         std::vector<int> comp(static_cast<size_t>(n_nodes_i));
@@ -4221,8 +4222,8 @@ static nlohmann::json fea_run_static_impl(
             };
             describe_interfaces("bonded", contact_set.bonded, contact_opts.bonded_pairs);
             describe_interfaces("contact", contact_set.springs, contact_opts.contact_pairs);
-            for (const auto& s : contact_set.bonded)
-                bond_springs.push_back(BondSpring{s.a, s.b, s.k});
+            bond_ties = contact_set.bonded.size();
+            bond_springs = contact_set.bond_springs;
             if (contact_set.springs.empty() && !interfaces_enabled)
                 return json{
                     {"ok", false},
@@ -4430,6 +4431,7 @@ static nlohmann::json fea_run_static_impl(
                                   points[i * 3 + 2])]
                         .push_back(i);
                 std::set<std::pair<int, int>> tied;
+                const BondTies ties(points, tets, nodes_per_elem);
                 for (int i = 0; i < n_nodes_i; ++i) {
                     const int ci = find(i);
                     const double xi = points[i * 3], yi = points[i * 3 + 1],
@@ -4459,14 +4461,14 @@ static nlohmann::json fea_run_static_impl(
                     for (const auto& kv : best_per_root) {
                         const int best = kv.second.second;
                         if (tied.emplace(std::min(i, best), std::max(i, best)).second)
-                            bond_springs.push_back(
-                                BondSpring{i, best, pair_modulus(i, best) * char_len});
+                            ties.add(i, best, pair_modulus(i, best) * char_len, bond_springs);
                     }
                 }
+                bond_ties = tied.size();
                 notes.push_back(
                     "assembly mesh has " + std::to_string(roots.size()) +
                     " disconnected component(s): " +
-                    std::to_string(bond_springs.size()) +
+                    std::to_string(bond_ties) +
                     " explicit bonded gap tie(s) added (gap <= " +
                     std::to_string(gap_mm) + " mm)");
             } else {
@@ -4640,7 +4642,7 @@ static nlohmann::json fea_run_static_impl(
                 "(max_gap_mm above the gap) or `bond_gap_mm`, fixture the island, "
                 "or re-isolate the study without it";
             if (!bond_springs.empty())
-                message += ". " + std::to_string(bond_springs.size()) +
+                message += ". " + std::to_string(bond_ties) +
                            " explicit bonded gap tie(s) were added and still did not "
                            "reach a fixtured component; raise bond_gap_mm only when that "
                            "contact is physically intended";
@@ -5240,7 +5242,7 @@ static nlohmann::json fea_run_static_impl(
         if (iterative_fallback) msg += fallback_failure_advice;
         if (!bond_springs.empty() && msg.find("singular") != std::string::npos)
             msg += " — the assembly mesh has disconnected part clusters and " +
-                   std::to_string(bond_springs.size()) +
+                   std::to_string(bond_ties) +
                    " explicit bonded gap ties were added, but a loaded part may still not "
                    "reach any fixtured part. Increase bond_gap_mm only when the larger "
                    "bonded-contact region is physically intended.";
@@ -5605,7 +5607,20 @@ static nlohmann::json fea_run_static_impl(
                             {"applied_moment_nmm", r.applied_moment_nmm},
                             {"reaction_moment_nmm", r.reaction_moment_nmm},
                             {"equilibrium_error_pct",
-                             round_nd(r.equilibrium_error_pct, 6)}};
+                             round_nd(r.equilibrium_error_pct, 6)},
+                            {"moment_error_pct", round_nd(r.moment_error_pct, 6)}};
+    if (r.moment_error_pct > 5.0) {
+        char text[320];
+        std::snprintf(text, sizeof text,
+                      "reactions.moment_error_pct is %.1f: the supports do not carry the "
+                      "applied moment, although the forces balance. A joint between bodies "
+                      "is losing it, so stress and deflection from bending or twisting are "
+                      "wrong here. Refine the mesh at the contacting faces and solve again.",
+                      r.moment_error_pct);
+        if (!out.contains("warnings") || !out["warnings"].is_array())
+            out["warnings"] = json::array();
+        out["warnings"].push_back(text);
+    }
     {
         // provenance.solver names the route AND the factorization that produced it.
         const std::string solver_route =

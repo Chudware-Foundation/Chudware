@@ -4749,7 +4749,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         resized against its element budget — plus connected_components /
         unfixed_components and thin_wall_ratio — the wall thickness in element sizes,
         under 1 meaning one element spans the wall), "reactions" (applied vs reaction
-        force/moment plus equilibrium_error_pct — check it before trusting a stress),
+        force/moment plus equilibrium_error_pct and moment_error_pct — check both before
+        trusting a stress; a large moment_error_pct means a joint between bodies loses it),
         "plausibility" ({max_disp_over_bbox_diag, bbox_diag_mm, flag}) and "provenance"
         (engine_build_id, polymesh_commit, solver, mesher, timestamp_utc).
         A mesh whose components do not ALL reach a fixture is REFUSED, not solved: an
