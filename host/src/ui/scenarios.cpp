@@ -7,6 +7,7 @@
 #include "featuredrag_scenario.h"
 #include "ui/feature_tree.h"
 #include "../core/app_state.h"
+#include "../app_commands.h"
 #include "../core/frame_stats.h"
 #include "../renderer.h"
 #include "../render/splat_renderer.h"
@@ -349,10 +350,16 @@ static bool studyShotReady(AppState& st, StudyShot& S, const char* tag, double t
                           S.docId + ")");
         return false;
     }
-    if (st.simManager && !st.rpc.busy()) return true;
+    // Setup commands are refused while the study list reloads (after a new study or part edit),
+    // so an idle engine alone is not enough.
+    const auto context = ui::commandContext(st);
+    if (st.simManager && !st.rpc.busy() && !context.studyListPending &&
+        !context.simCreationPending && context.studyFactsCurrent)
+        return true;
     if (pipingNow() - S.stepStart > timeoutS)
         studyShotFail(S, tag, "engine_busy",
-                      std::string(st.simManager ? "the engine stayed busy" : "no Simulation manager") +
+                      std::string(st.simManager ? "the engine or study list stayed busy"
+                                    : "no Simulation manager") +
                           " for " + std::to_string((int)timeoutS) + " s");
     return false;
 }
@@ -1328,6 +1335,15 @@ void ScenarioRunner::tick(AppState& st) {
                     feaStep = 99; break;
                 }
                 sm.configureActive(st, kDensity, "steel_1018");
+                F.stepStart = pipingNow();
+                feaStep = 102; break;
+            }
+            case 102: {  // The material edits the part, so the study list reloads before the picks
+                if (!studyShotReady(st, F, "fea", kReadyTimeoutS)) {
+                    if (F.failed) feaStep = 99;
+                    break;
+                }
+                ui::SimManager& sm = *st.simManager;
                 // -X / +X end faces by centroid, injected exactly as a viewport click resolves them.
                 struct Face { uint32_t tid = 0; nlohmann::json sel; double cx = 0.0; };
                 Face lo, hi;
