@@ -12,6 +12,7 @@ import os
 import re
 import time
 
+from . import sim_setup as _setup
 from .cad_common import (
     CoreError,
     archive_before_write,
@@ -516,6 +517,7 @@ def _resolve_study_material(
                 "Choose a material carrying that property or pass it explicitly."
             )
         mat[key] = value
+    _setup.check_material_units(mat)
     return mat
 
 
@@ -960,6 +962,30 @@ def _validate_thermal_schedule(schedule, where: str) -> bool:
     return any(abs(scale) > 0.0 for scale in scales)
 
 
+def _picked_face(query):
+    """A pasted face RECORD ({"sid": ...}, a query_geometry match) -> its sid.
+
+    The query grammar treats sid/centroid/normal/... as read-back keys: they narrow nothing,
+    so {"sid": "F58db6d"} matched EVERY face and a fixture written that way clamped the
+    whole part without a word.
+    """
+    if not isinstance(query, dict):
+        return query
+    if isinstance(query.get("sid"), str) and query["sid"].strip():
+        return query["sid"].strip()
+    readback = set(query) & {"centroid", "normal", "axis", "axis_point", "radius",
+                             "area_or_len", "hint_index", "topo", "body"}
+    if readback and not set(query) & {"side", "surf", "parallel", "perpendicular", "pick",
+                                      "near", "index", "count", "body_id", "within",
+                                      "owner_feature"}:
+        raise ValueError(
+            f"{query!r} selects nothing by itself: {sorted(readback)} describe a face but do "
+            "not narrow a query, so it would match every face. Pass the face's sid "
+            '("F58db6d", from query_geometry or describe_part) or a query such as '
+            '{"of":"face","near":[x,y,z],"count":1}.')
+    return query
+
+
 def _sim_face_points(doc_id: str, query) -> list:
     """_resolve_face_points, plus the raw face SID handle a model pastes back from an earlier
     describe_part / query_geometry result.
@@ -969,10 +995,19 @@ def _sim_face_points(doc_id: str, query) -> list:
     needs, by scanning the live roster (cad_common._sid_match). Live 2026-07-28 a model passed
     the real face id "Fb7fb00" it had just been handed and got "the grammar is TOKENS, not
     prose", which teaches nothing about the id it was holding."""
+    body = query.get("body") if isinstance(query, dict) else None
+    query = _picked_face(query)
     if isinstance(query, str):
         s = query.strip()
         if _SID_RE.fullmatch(s):
-            m = _sid_match(doc_id, s)
+            m = None
+            if body is not None:
+                # Two parts touching over the same outline share a sid; the record says whose.
+                same = [f for f in cb.call("doc_query", {
+                    "doc_id": doc_id, "query": {"of": "face"}}).get("matches", [])
+                    if f.get("sid") == s and f.get("body") == body]
+                m = same[0] if len(same) == 1 else None
+            m = m or _sid_match(doc_id, s)
             if m is not None:
                 fp = cb.call("doc_face_points", {"doc_id": doc_id, "selector": m})
                 if not fp.get("points"):
@@ -1711,6 +1746,7 @@ def _build_static_study(
 
     load_specs = _build_load_specs(d, loads, "static FEA")
     _reject_fully_constrained_loads(fixture_sets, load_specs, "static FEA")
+    check = _setup.setup_check(d, fixture_sets, load_specs)
     # Export only after all setup validation and face resolution succeeds.
     step = _tmp(".step")
     cb.call("doc_export_step", {"doc_id": d, "path": step})
@@ -1758,6 +1794,7 @@ def _build_static_study(
         "min_size_mm": min_size_mm,
         "vtu_path": vtu_path,
         "export_system_path": export_system_path,
+        "setup_check": check,
         **advisor,
         "step_path": step,
     }
@@ -2145,6 +2182,20 @@ def _evidence_fields(res: dict) -> dict:
     return {k: res[k] for k in _EVIDENCE_KEYS if res.get(k) is not None}
 
 
+def _setup_fields(ctx: dict, res: dict) -> dict:
+    """The resolved setup, and what its numbers say about this result."""
+    out: dict = {}
+    if isinstance(ctx.get("setup_check"), dict):
+        out["setup_check"] = ctx["setup_check"]
+    note = _setup.balance_note(ctx.get("setup_check"), res.get("reactions"))
+    if note:
+        out["equilibrium_note"] = note
+    warning = _setup.material_warning(ctx.get("material") or {})
+    if warning:
+        out["material_warning"] = warning
+    return out
+
+
 def _collect_static(
     ctx: dict,
     res: dict,
@@ -2203,7 +2254,7 @@ def _collect_static(
     summary = {**summary, **values}
     advisor = res.get("advisor")
     advisor_record = {"advisor": advisor} if isinstance(advisor, dict) else {}
-    evidence = _evidence_fields(res)
+    evidence = {**_evidence_fields(res), **_setup_fields(ctx, res)}
     wall = ((res.get("mesh_quality") or {}).get("underresolved_wall") or {}).get("min_wall_mm")
     if isinstance(wall, (int, float)) and math.isfinite(wall) and wall > 0:
         evidence["doc_geom"] = {"min_wall_mm": wall}
@@ -2228,6 +2279,9 @@ def _collect_static(
         summary["hot_spot_cluster_radius_mm"] = res.get("hot_spot_cluster_radius_mm")
         summary["hot_spot_note"] = ("Unmasked nodal peaks separated by one delivered mesh size; "
                                     "FoS may be capped at 15 and peaks may be singular.")
+        unresolved = _setup.peak_note(spots)
+        if unresolved:
+            evidence["peak_note"] = unresolved
     if "low_fos_regions" in res:
         summary["low_fos_regions"] = low_fos
         summary["low_fos_note"] = ("Lowest unmasked nodal FoS regions; the solver caps "
@@ -2370,8 +2424,9 @@ def _collect_modal(
     notes: list,
     note: Optional[str] = None,
     diagnostics: Optional[dict] = None,
+    all_freqs: Optional[list] = None,
 ) -> dict:
-    """COLLECT stage for a modal solve."""
+    """COLLECT stage for a modal solve. `all_freqs` is every solved frequency of a free part."""
     d = ctx["doc"]
     mat = ctx.get("material") or {}
     if len(freqs) < n_modes:
@@ -2405,6 +2460,10 @@ def _collect_modal(
             "error": "modal solver returned frequencies out of ascending order; refusing "
             "a mode list whose numbering is not the requested lowest-first order.",
         }
+    # A free part spends its first six modes on rigid motion, so "the first n" can hold no
+    # vibration at all; the solve already over-requests, so report the elastic ones too.
+    rigid = _n_rigid_modes(all_freqs or [])
+    elastic = [float(f) for f in all_freqs[rigid:rigid + n_modes]] if all_freqs else None
     modal_meta: dict = {}
     if diagnostics is not None:
         try:
@@ -2434,6 +2493,10 @@ def _collect_modal(
         # mesh_quality / provenance / vtu_path ride the same diagnostics payload; a modal
         # solve carries no `reactions` (there is no applied load to balance).
         modal_meta.update(_evidence_fields(diagnostics))
+    modal_meta.update(_setup_fields(ctx, {}))
+    if elastic is not None:
+        modal_meta["n_rigid_modes"] = rigid
+        modal_meta["elastic_freqs_hz"] = elastic
     sid = _persist_study(
         d,
         {
@@ -2488,17 +2551,23 @@ def _modal_rigid_note(freqs: list) -> Optional[str]:
     )
 
 
-def _merge_default_frequency_sweep(sweep: list, modal_freqs: list) -> list:
-    """Add reportable in-band resonances to the default logarithmic sample grid."""
+def _merge_modes_into_sweep(sweep: list, modal_freqs: list) -> list:
+    """Add every resonance inside the swept band: a peak between two samples is missed whole
+    (at 2% damping it is only a few percent of its frequency wide)."""
+    lo, hi = min(sweep), max(sweep)
     resonances: list[float] = []
     for raw in modal_freqs:
         try:
             frequency = float(raw)
         except (TypeError, ValueError):
             continue
-        if math.isfinite(frequency) and 10.0 <= frequency <= 2000.0:
+        if math.isfinite(frequency) and lo <= frequency <= hi:
             resonances.append(frequency)
     return sorted(set(sweep + resonances))
+
+
+def _log_sweep(lo: float, hi: float, count: int = 200) -> list:
+    return [lo * (hi / lo) ** (i / (count - 1.0)) for i in range(count)]
 
 
 # ------------------------------------------------------- durable job wiring
@@ -2549,13 +2618,13 @@ def _collect_job_modal(st: dict, raw: dict) -> dict:
         }
     n = int(meta.get("n_modes") or 6)
     freqs = list(raw.get("freqs_hz", []))
-    note = None
+    note = all_freqs = None
     if meta.get("free_free"):
         # The subspace widening itself happened in the child (jobs._stage_modal_rpc), so
         # this is the SAME verdict the synchronous path reports, not a weaker one.
-        note = _modal_rigid_note(freqs)
+        note, all_freqs = _modal_rigid_note(freqs), freqs
         freqs = freqs[:n]
-    return _collect_modal(meta, freqs, n, notes, note, raw)
+    return _collect_modal(meta, freqs, n, notes, note, raw, all_freqs)
 
 
 def _collect_job_fatigue(st: dict, raw: dict) -> dict:
@@ -2609,6 +2678,7 @@ def _collect_job_fatigue(st: dict, raw: dict) -> dict:
             "kf": kf,
             "stress_basis": meta.get("stress_basis"),
             "material": mat.get("name", meta.get("material_arg")),
+            **_setup_fields(meta, {}),
         }
     )
     sid = _persist_study(
@@ -2699,8 +2769,8 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
             "(need freqs_hz + mode_shapes + n_nodes)",
         }
     sweep = list(meta.get("sweep_hz") or [])
-    if meta.get("default_sweep"):
-        sweep = _merge_default_frequency_sweep(sweep, freqs)
+    if meta.get("default_sweep") or len(sweep) > 1:
+        sweep = _merge_modes_into_sweep(sweep, freqs)
     zeta = float(meta.get("zeta") or 0.02)
     psd = [tuple(pair) for pair in (meta.get("psd_breakpoints") or [])] or None
     # Lazy import — keeps server module load independent of numpy availability.
@@ -2765,7 +2835,14 @@ def _collect_job_frequency_response(st: dict, raw: dict) -> dict:
         "damping_assumption": f"zeta={zeta} (Q={1.0 / (2.0 * zeta):g}) — "
         "assumed modal damping, not measured",
         "saved_to_study": bool(sid),
+        **_setup_fields(meta, {}),
     }
+    top = max([max(sweep)] + [f for f, _level in (psd or [])])
+    if len(sweep) > 1 and freqs and top > max(freqs):
+        out["band_warning"] = (
+            f"the input reaches {top:g} Hz but the highest of the {len(freqs)} solved modes is "
+            f"{max(freqs):g} Hz. Resonances above it are missing from the peak, the GRMS and any "
+            "verdict; raise n_modes until the last mode is past the band.")
     if not sid:
         out["study_not_saved_reason"] = (
             f"the results could not be written into document {d}; the response numbers are "
@@ -4668,6 +4745,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         from the file: mask==1 gives max_von_mises_mpa, the whole array gives
         max_von_mises_raw_mpa.
 
+        "setup_check" lists the faces, area and force each fixture and load query resolved
+        to, with "warnings" computed from them; read those before quoting a result.
+        "equilibrium_note" appears when the loads cancel (a pressurised bore), where
+        equilibrium_error_pct means nothing. "peak_note" appears when the reported peak is
+        confined to about one element: refine or run_fea_convergence before quoting it.
+
         Release evidence rides BESIDE "summary": "mesh_quality" (aspect/jacobian extremes,
         pct_poor, node/elem counts, order, char_len_mm — the element size the mesher
         DELIVERED, which is not the size you asked for whenever the memory governor
@@ -5563,8 +5646,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         fixtures       : face queries held fixed (base/support) — same syntax as run_fea_modal.
         excitation_dir : base-excitation unit direction [dx,dy,dz]; default [0,0,1] (Z-up axis).
-        sweep_hz       : harmonic sweep points; default 200 log-spaced points, 10–2000 Hz,
-                         plus every finite modal frequency inside that band.
+        sweep_hz       : [low, high] = a band, swept at 200 log-spaced points (default
+                         10–2000 Hz). A longer list is used as given and one value is a
+                         dwell. Every solved mode inside the band is added, so its peak is
+                         never stepped over. "band_warning" says when the band reaches
+                         past the highest solved mode: raise n_modes then.
         zeta           : modal damping ratio (default 0.02 = 2% — an assumption, echoed back).
         base_accel_g   : harmonic base input amplitude in g (default 1.0 = unit sweep).
         psd_breakpoints: [[f_hz, psd_g2_per_hz], ...] random-vibration input (log-log
@@ -5626,8 +5712,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 ]
                 if any(f <= 0.0 for f in sweep):
                     raise ValueError("every sweep_hz frequency must be > 0 Hz.")
+                if len(sweep) == 2 and sweep[0] < sweep[1]:
+                    bc_notes.append(
+                        f"sweep_hz: read [{sweep[0]:g}, {sweep[1]:g}] as a BAND: 200 log-spaced "
+                        "points plus every solved mode inside it. Two samples would miss the "
+                        "resonances between them.")
+                    sweep = sorted({sweep[0], sweep[1], *_log_sweep(*sweep)[1:-1]})
             else:
-                sweep = [10.0 * (2000.0 / 10.0) ** (i / 199.0) for i in range(200)]
+                sweep = _log_sweep(10.0, 2000.0)
             psd = None
             if psd_breakpoints is not None:
                 psd_breakpoints = require_list(
@@ -6118,8 +6210,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     f"{load_case!r}."
                 )
             fixture_sets: list = []
+            fixture_queries: list = []
             for q in fixtures:
-                fixture_sets.extend(_sim_face_points(d, q))
+                found = _sim_face_points(d, q)
+                fixture_sets.extend(found)
+                fixture_queries.extend([q] * len(found))
             if not fixture_sets:
                 return _dumps(
                     {
@@ -6135,6 +6230,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 )
             load_specs = _build_load_specs(d, loads, "fatigue")
             _reject_fully_constrained_loads(fixture_sets, load_specs, "fatigue FEA")
+            for fs, q in zip(fixture_sets, fixture_queries):
+                fs["selector"] = _selector_text(q)
+            check = _setup.setup_check(d, fixture_sets, load_specs)
             if hot_spot is not None:
                 raise ValueError(
                     "hot_spot fatigue requires a location-specific Kf and stress; "
@@ -6208,6 +6306,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "kf": kf,
                 "stress_basis": stress_basis,
                 "load_type": load_type,
+                "setup_check": check,
             }
             _autosave_all_open()
             try:
@@ -6738,6 +6837,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                                      "max_load_factor": max_load_factor}
             )
             out["doc_id"] = ctx["doc"]
+            out.update(_setup_fields(ctx, {}))
             if out.get("ok"):
                 sid = _persist_study(
                     ctx["doc"],

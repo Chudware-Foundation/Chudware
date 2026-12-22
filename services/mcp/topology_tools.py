@@ -39,6 +39,7 @@ from .cad_common import (
     _resolve_material_name,
 )
 from .cad_sim_tools import _require_sim_geometry, _sim_face_points, _started
+from .sim_setup import check_material_units
 
 _KIND = "topology"
 _RPC = "sim_run_topology"
@@ -191,6 +192,10 @@ def _run(study, doc_id, study_id, name, background, notes: list) -> dict:
     physics = settings["physics"]
     topo.require_run_inputs(canonical, physics)
     material = topo.run_material(canonical.get("material"), physics, _named_material, notes)
+    try:
+        check_material_units(material)
+    except ValueError as exc:
+        raise topo.TopologyInputError("invalid_input", str(exc), "study.material") from None
     # Every selector resolves against the live document HERE, before anything is written:
     # the child shares no document table and a bad pick must fail this call, not the job.
     envelope = topo.build_envelope(canonical, settings=settings, material=material,

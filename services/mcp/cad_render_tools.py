@@ -17,6 +17,7 @@ from services.agent.request_context import root_value
 
 from . import cad_viewpoint as _vp
 from . import shot_planner as _sp
+from . import sim_setup as _setup
 from .cad_common import (
     _err,
     _section_vector,
@@ -83,7 +84,9 @@ from .cad_sim_tools import (
     _StudyRefusal,
     _build_load_specs,
     _norm_bc_list,
+    _picked_face,
     _reject_fully_constrained_loads,
+    _selector_text,
     _sim_face_points,
 )
 from .core_bridge import CoreError
@@ -1354,7 +1357,7 @@ def _bc_group(d: str, query, solver_sets: list, label: str) -> dict:
     solver_pts = {tuple(round(float(c), 6) for c in p[:3])
                   for s in solver_sets for p in (s.get("points") or [])
                   if isinstance(p, (list, tuple)) and len(p) >= 3}
-    rsl = _resolve_inspect_target(d, query)
+    rsl = _resolve_inspect_target(d, _picked_face(query))
     matches = [m for m in (rsl.get("matches") or []) if m.get("kind") != "edge"]
     if not matches:
         raise ValueError(
@@ -1393,6 +1396,17 @@ def _sids_areas_text(groups: list) -> str:
     return ", ".join(bits) if bits else "no sid"
 
 
+def _held_text(groups: list, held: list) -> str:
+    """What the fixtures hold: all DOF, or the world axes of each roller/symmetry face."""
+    if not any(held):
+        return "fully fixed, all DOF"
+    return "; ".join(
+        f"{', '.join(g['sids']) or 'face'} held "
+        + (f"in {'/'.join('xyz'[a] for a in axes)} only (roller/symmetry)" if axes
+           else "in all DOF")
+        for g, axes in zip(groups, held))
+
+
 def _entry_anchor(group: dict) -> Optional[list]:
     """Area-weighted centroid of ONE load entry's faces — where its arrow lands.
 
@@ -1416,16 +1430,17 @@ def _entry_anchor(group: dict) -> Optional[list]:
     return [c / wsum for c in num] if wsum > 0.0 else None
 
 
-def _load_resultant(load_specs: list, groups: list) -> tuple:
+def _load_resultant(d: str, load_specs: list, groups: list) -> tuple:
     """(resultant [Fx,Fy,Fz] N, per-load description, per-entry records) for the solver's own
     load payload.
 
     A force load contributes its vector as given. A pressure load contributes
     p[MPa] * area[mm2] = N along the INWARD face normal — what {"face": q, "pressure": p}
-    means to the solver — computed from the face's own area and outward normal so the
-    figure states a real number instead of "some pressure".
+    means to the solver. On a curved face the normal turns, so the net force is integrated
+    over the face's own triangles: a full bore balances to zero, a half bore pushes with
+    p * diameter * length.
 
-    The per-entry records ({vector, mag, anchor, sids}) are what the figure DRAWS: the
+    The per-entry records ({vector, mag, anchor, sids, curved}) are what the figure DRAWS: the
     resultant alone is not the load — four tangential tractions summing to zero are a couple,
     and a figure showing nothing for them is false evidence."""
     total = [0.0, 0.0, 0.0]
@@ -1435,7 +1450,7 @@ def _load_resultant(load_specs: list, groups: list) -> tuple:
     def _entry(vec: list, g: dict) -> None:
         entries.append({"vector": [float(c) for c in vec],
                         "mag": math.sqrt(sum(float(c) * float(c) for c in vec)),
-                        "anchor": _entry_anchor(g), "sids": list(g["sids"])})
+                        "anchor": _entry_anchor(g), "sids": list(g["sids"]), "curved": []})
 
     for spec, g in zip(load_specs, groups):
         if spec.get("type") == "force":
@@ -1447,26 +1462,31 @@ def _load_resultant(load_specs: list, groups: list) -> tuple:
             _entry(f, g)
             continue
         p = float(spec.get("magnitude") or 0.0)
-        area = 0.0
-        vec = [0.0, 0.0, 0.0]
-        for m in g["matches"]:
-            try:
-                a = float(m.get("area_or_len"))
-            except (TypeError, ValueError):
-                continue
-            n = m.get("normal") or m.get("axis")
-            if not isinstance(n, (list, tuple)) or len(n) < 3:
-                continue
-            u = _vnorm(n)
-            area += a
-            for i in range(3):
-                vec[i] -= p * a * u[i]  # pressure pushes INWARD, along -outward normal
+        net = _setup.pressure_net(d, g["matches"], p)
+        area, vec = net["area_mm2"], net["net_n"]
         for i in range(3):
             total[i] += vec[i]
-        terms.append(f"pressure {p:.4g} MPa over {area:.4g} mm2 = "
-                     f"{math.sqrt(sum(c * c for c in vec)):.4g} N inward along the face "
-                     f"normal of {', '.join(g['sids']) or 'the resolved face(s)'}")
+        where = ", ".join(g["sids"]) or "the resolved face(s)"
+        curved = [m for m in g["matches"] if not _setup.is_flat(m)]
+        size = math.sqrt(sum(c * c for c in vec))
+        if not curved:
+            terms.append(f"pressure {p:.4g} MPa over {area:.4g} mm2 = {size:.4g} N "
+                         f"{'inward' if p > 0 else 'outward'} along the face normal of {where}")
+        else:
+            push = "into the surface" if p > 0 else "away from the surface"
+            text = (f"pressure {p:.4g} MPa over {area:.4g} mm2 of {where}, pushing {push} "
+                    f"at every point (p*A = {abs(p) * area:.4g} N)")
+            if net["unresolved"]:
+                text += (f"; net force NOT computed: {', '.join(net['unresolved'])} has no "
+                         "tessellation, so the resultant leaves it out")
+            elif net["balanced"]:
+                text += "; net force about 0 N because it balances around the face"
+            else:
+                text += f"; net force {size:.4g} N"
+            terms.append(text)
         _entry(vec, g)
+        entries[-1]["curved"] = curved
+        entries[-1]["pressure"] = p
     return total, terms, entries
 
 
@@ -2203,11 +2223,15 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         against the largest entry — and the resultant burned into a band at the bottom of
         the frame. This is the figure a report needs beside a stress plot: it shows the
         reader which faces the numbers assumed were bolted down and WHAT was pushed on them,
-        so an axial and a radial case on the same faces are different pictures.
+        so an axial and a radial case on the same faces are different pictures. Pressure on a
+        CURVED face is drawn as short arrows spread over it: in a bore they start inside the
+        hole and end on the wall, pointing outward (+p pushes into the wall all round), and the
+        caption says when the net force is about zero because it balances.
 
         fixtures / load: EXACTLY the run_fea_static dialect, resolved by the same code —
           fixtures = list of face queries held fully fixed, e.g. ["bottom"] or
-            [{"of":"face","side":"bottom","pick":"largest"}] or a face SID ("F58db6d");
+            [{"of":"face","side":"bottom","pick":"largest"}] or a face SID ("F58db6d"), or
+            {"face": q, "dofs": [0]} for a roller/symmetry face;
           load = the mechanical load(s): [{"face":"top","force":[0,0,-500]}] (newtons, world
             XYZ), the polar form [{"face":"top","magnitude":500,"direction":[0,0,-1]}], or
             [{"face":"top","pressure":0.5}] (MPa, inward along the face normal). A single
@@ -2233,7 +2257,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
 
         Returns [image, caption]. The caption carries the legend in words —
         `FIXTURE (magenta): <sids + areas>` and `LOAD (violet): <resultant N, direction,
-        sids + areas>` — plus which of those faces this camera can actually see, so a
+        sids + areas>` — plus SETUP WARNINGS that follow from the numbers (most of the part
+        held, a pin force spread all round its hole) and which faces this camera can see, so a
         non-vision reader (and the document itself) can quote the setup without the picture.
         """
         try:
@@ -2245,7 +2270,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         fix_queries = _norm_bc_list(
             require_list(fixtures, "fixtures",
                          'a list of face queries held fixed, e.g. ["bottom"]'),
-            "fixtures", unwrap_query=True, notes=notes)
+            "fixtures", unwrap_query=True, allow_dofs=True, notes=notes)
+        held = [q["dofs"] if isinstance(q, dict) and "dofs" in q else None for q in fix_queries]
+        fix_queries = [q["face"] if axes else q for q, axes in zip(fix_queries, held)]
         load_entries = _norm_bc_list(
             require_list(load, "load",
                          'a list of {face query + force or pressure}, e.g. '
@@ -2267,9 +2294,17 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         # fixed face. A refusal is re-raised as the argument error it is.
         try:
             fixture_sets = [_sim_face_points(d, q) for q in fix_queries]
+            for sets, axes in zip(fixture_sets, held):
+                if axes:
+                    for one in sets:
+                        one["dofs"] = axes
             load_specs = _build_load_specs(d, load_entries, "study setup")
             _reject_fully_constrained_loads([s for sets in fixture_sets for s in sets],
                                             load_specs, "study setup")
+            for q, sets in zip(fix_queries, fixture_sets):
+                for one in sets:
+                    one["selector"] = _selector_text(q)
+            check = _setup.setup_check(d, [s for sets in fixture_sets for s in sets], load_specs)
         except _StudyRefusal as refusal:
             raise ValueError(refusal.payload.get("error", str(refusal))) from None
         fix_groups = [_bc_group(d, q, sets, "fixture")
@@ -2330,19 +2365,31 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         # pair are different pictures, and a couple that sums to zero still draws its four
         # tractions. The resultant is burned into the frame as well: a PNG lifted out of the
         # tool response into a report carries its own numbers.
-        resultant, terms, entries = _load_resultant(load_specs, load_groups)
+        resultant, terms, entries = _load_resultant(d, load_specs, load_groups)
         mag = math.sqrt(sum(c * c for c in resultant))
         direction = (f"[{resultant[0] / mag:.3f}, {resultant[1] / mag:.3f}, "
                      f"{resultant[2] / mag:.3f}]" if mag > 1e-12
                      else "none (the load entries cancel to a zero resultant)")
         mag_max = max([e["mag"] for e in entries] or [0.0])
-        arrows = [{"at": e["anchor"], "vec": e["vector"], "mag": e["mag"],
-                   "rel": (e["mag"] / mag_max) if mag_max > 1e-12 else 1.0,
-                   "rgb": list(_LOAD_RGB), "label": f"{e['mag']:.4g} N"}
-                  for e in entries if e["anchor"] and e["mag"] > 1e-12]
+        arrows = []
+        for k, e in enumerate(entries):
+            spread = [a for m in e["curved"]
+                      for a in _setup.pressure_arrows(d, m, e["pressure"], view_dir)]
+            if spread:
+                # A pressure on a curved face has no one direction: show it over the face, in
+                # white because the face under the arrows is painted in the load colour.
+                arrows += [{**a, "mag": abs(e["pressure"]), "rgb": [255, 255, 255], "entry": k,
+                            "label": f"{e['pressure']:.4g} MPa" if i == 0 else None}
+                           for i, a in enumerate(spread)]
+            elif e["anchor"] and e["mag"] > 1e-12:
+                arrows.append({"at": e["anchor"], "vec": e["vector"], "mag": e["mag"],
+                               "rel": (e["mag"] / mag_max) if mag_max > 1e-12 else 1.0,
+                               "rgb": list(_LOAD_RGB), "label": f"{e['mag']:.4g} N",
+                               "entry": k})
         per_entry = "; ".join(
             f"{', '.join(e['sids']) or 'face'} {e['mag']:.4g} N "
             f"[{e['vector'][0]:.4g}, {e['vector'][1]:.4g}, {e['vector'][2]:.4g}]"
+            + (f" from {e['pressure']:.4g} MPa" if e["curved"] else "")
             for e in entries[:3])
         banner = [f"LOAD resultant {mag:.4g} N   direction {direction}",
                   f"{len(entries)} entry(ies): {per_entry}"
@@ -2359,20 +2406,30 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         visible = set(emp.get("visible_sids") or [])
         fix_nodes = sum(g["n_points"] for g in fix_groups)
         load_nodes = sum(g["n_points"] for g in load_groups)
+        shown = ann_info.get("arrows") or []
+        on_face = sum(1 for a in shown if entries[a["entry"]]["curved"])
+        shown_single = len(shown) - on_face
         legend = (
             f"Study setup figure. FIXTURE ({_FIXTURE_COLOUR}): {_sids_areas_text(fix_groups)}"
-            f" — fully fixed, all DOF, {fix_nodes} solver sample node(s) across "
+            f" — {_held_text(fix_groups, held)}, {fix_nodes} solver sample node(s) across "
             f"{len(fix_matches)} face(s). "
             f"LOAD ({_LOAD_COLOUR}): resultant {mag:.4g} N, direction {direction}, "
             f"vector [{resultant[0]:.4g}, {resultant[1]:.4g}, {resultant[2]:.4g}] N "
             f"({'; '.join(terms)}); {_sids_areas_text(load_groups)}"
             f" — {load_nodes} solver sample node(s) across {len(load_matches)} face(s). "
-            f"{len(ann_info.get('arrows') or [])} of {len(entries)} load entry(ies) are "
-            f"drawn as a {_LOAD_COLOUR} arrow whose tip sits on that entry's face centroid, "
-            f"aimed along that entry's own force vector and scaled to its magnitude (a "
-            f"vector pointing at the camera becomes a ringed dot/cross), with the resultant "
-            f"burned into the bottom band."
         )
+        if shown_single or not on_face:
+            legend += (
+                f"{shown_single} of {len(entries)} load entry(ies) are "
+                f"drawn as a {_LOAD_COLOUR} arrow whose tip sits on that entry's face centroid, "
+                f"aimed along that entry's own force vector and scaled to its magnitude (a "
+                f"vector pointing at the camera becomes a ringed dot/cross). ")
+        if on_face:
+            legend += (
+                f"Pressure on a curved face is drawn as {on_face} short white arrow(s) "
+                "spread over it, each along the push at that point: positive pressure runs from "
+                "the open side onto the wall, negative pressure away from it. ")
+        legend += "The resultant is burned into the bottom band."
         if not emp.get("target_px"):
             # Name the REAL cause. "no tessellation" was printed for every empty mask,
             # including the ordinary case of a camera that simply faces none of the BC
@@ -2393,6 +2450,9 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                        + (f" NOT visible from here: {', '.join(hidden)} — re-call with"
                           f" view= another direction for a figure that shows them."
                           if hidden else ""))
+        if check["warnings"]:
+            legend += " SETUP WARNINGS: " + " ".join(
+                f"({i}) {w}" for i, w in enumerate(check["warnings"], 1))
         if notes:
             legend += " Input normalization: " + " ".join(str(n) for n in notes)
         return _with_save_note(
