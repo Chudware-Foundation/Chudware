@@ -35,7 +35,7 @@ Gates:
   - release_tools_audit   : every outside program the app looks up is installed by setup
                             (services/installer/tools.lock.json) or a listed gap (AGENTS.md "Releases").
   - ui_shared_audit       : frozen UI vocabulary, icons and font assets agree with their manifest.
-  - pytest_suite_audit    : every Python test file belongs to a named suite.
+  - test_suite_audit      : every Python test file and C++ test belongs to a named suite.
   - build_audit           : nothing makes every build miss the compiler cache (date macros,
                             per-build values in compile flags), and releases still build
                             Release with LTO (docs/dev/fast-builds.md).
@@ -63,15 +63,21 @@ def audit_test_suites() -> int:
         manifest = test_suites.load()
         unowned = [path for path in test_suites.test_files()
                    if test_suites.pytest_suite(path, manifest) is None]
+        native = test_suites.unowned_native_tests(manifest)
     except (OSError, ValueError) as exc:
-        print(f"pytest suite manifest: {exc}")
+        print(f"test suite manifest: {exc}")
         return 1
     if unowned:
         print("Python test files without a suite:")
         for path in unowned:
             print(f"  {path}")
+    if native:
+        print("C++ tests without a suite in scripts/test_suites.json:")
+        for name in native:
+            print(f"  {name}")
+    if unowned or native:
         return 1
-    print("All Python test files have a suite.")
+    print("All Python test files and C++ tests have a suite.")
     return 0
 
 
@@ -88,7 +94,7 @@ GATES = [
     ("release_tools_audit (releases install every program the app uses)", ["scripts/release_tools_audit.py"]),
     ("portable_paths_audit (tracked paths check out on Windows/macOS)", ["scripts/portable_paths_audit.py"]),
     ("ui_shared_audit (shared UI manifest and assets)", ["scripts/verify-ui-shared.py"]),
-    ("pytest_suite_audit (Python test ownership)", audit_test_suites),
+    ("test_suite_audit (test ownership)", audit_test_suites),
     ("build_audit (cache-safe builds, optimized releases)", ["scripts/build_audit.py"]),
 ]
 

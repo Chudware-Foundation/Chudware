@@ -177,6 +177,7 @@
     "agent": [
       "agent",
       "agent_auth",
+      "agent_egress",
       "agent_http",
       "config_secrets"
     ],
