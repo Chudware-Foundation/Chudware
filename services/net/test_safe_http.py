@@ -62,7 +62,7 @@ def server():
                 self.close_connection = True
             self.end_headers()
             if self.path == "/idle":
-                time.sleep(1.0)
+                time.sleep(2.0)
             try:
                 self.wfile.write(payload)
             except (BrokenPipeError, ConnectionResetError):
@@ -209,7 +209,7 @@ def test_response_idle_budget_stops_waiting_and_removes_partial_artifact(public_
     url, seen, _, _ = public_fixture
     destination = tmp_path / "artifact.step"
     with pytest.raises(TimeoutError):
-        http.download(url + "/idle", destination, idle_timeout=0.1)
+        http.download(url + "/idle", destination, idle_timeout=0.5)
     assert seen == ["/idle"]
     assert not destination.exists()
 
