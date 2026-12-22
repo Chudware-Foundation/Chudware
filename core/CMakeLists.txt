@@ -2779,12 +2779,15 @@ if(TARGET test_nsolve)
   endif()
 
   # A production build runs fillets only in a shape-build worker verified against the signed
-  # install manifest, which a build tree does not have. These fillet-building tests run in
-  # developer builds (the gates); a release build reports them as disabled, and the release
-  # rounds an edge with each finished package instead (packaging/smoke_sidecars.py and
+  # install manifest, which a build tree does not have, and reads imported STEP, IGES and BREP
+  # files only there too. These fillet-building and importing tests run in developer builds (the
+  # gates); a release build reports them as disabled, and the release rounds an edge and imports
+  # a file with each finished package instead (packaging/smoke_sidecars.py and
   # packaging/linux/smoke_cold_start.py).
   if(NOT CHUDWARE_DEVELOPER_BUILD)
-    foreach(_needs_worker ops document appearance picks platform_parity)
+    foreach(_needs_worker ops document appearance picks platform_parity foreign_shapes
+            import_roundtrip export_assembly insert_component interference mesh_reference
+            simulate_motion cam_extract)
       if(TEST ${_needs_worker})
         set_tests_properties(${_needs_worker} PROPERTIES DISABLED TRUE)
       endif()
