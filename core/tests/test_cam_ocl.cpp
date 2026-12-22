@@ -323,6 +323,27 @@ TEST_CASE("ocl: contour3d waterline loops are exact where a mesh section gouges"
     CHECK(section_gouge > 0.5);
 }
 
+TEST_CASE("ocl: waterline loops start at the same point and come in the same order every time") {
+    if (!OclSurface::available()) return;
+    TriMesh posts;
+    for (Vec2 at : {Vec2{30, 0}, Vec2{0, 30}, Vec2{-30, 0}, Vec2{0, -30}, Vec2{0, 0}}) {
+        const TriMesh one = sphere_mesh(8, 24, 12);
+        const int first = static_cast<int>(posts.verts.size());
+        for (const Vec3& v : one.verts) posts.verts.push_back({v.x + at.x, v.y + at.y, v.z});
+        for (const auto& t : one.tris) posts.tris.push_back({t[0] + first, t[1] + first, t[2] + first});
+    }
+    auto surf = OclSurface::make(posts, ball_ctx(6).tool);
+    REQUIRE(surf);
+    const auto before = [](const Vec2& a, const Vec2& b) { return a.x != b.x ? a.x < b.x : a.y < b.y; };
+    const std::vector<Path2> loops = surf->waterline(0.0, 0.5);
+    REQUIRE(loops.size() == 5);
+    for (size_t i = 0; i < loops.size(); ++i) {
+        CHECK(!std::any_of(loops[i].begin(), loops[i].end(),
+                           [&](const Vec2& p) { return before(p, loops[i][0]); }));
+        if (i) CHECK(before(loops[i - 1][0], loops[i][0]));
+    }
+}
+
 TEST_CASE("ocl: radial, spiral and scallop finishes stay on a sphere") {
     if (!OclSurface::available()) return;
     const double R = 20, r = 2;
