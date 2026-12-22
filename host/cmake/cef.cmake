@@ -9,20 +9,18 @@
 #   cmake -S host -B host/build-cef -DCHUDWARE_ENABLE_CEF=ON \
 #         -DCEF_ROOT=extern/cef/cef_binary_..._linux64_minimal
 #
-# CEF_ROOT defaults to the checked-out SDK under extern/cef if unset. Its Chromium
-# version must match the Playwright-bundled Chromium (149 — see stealth.py) so
-# cookies interoperate.
+# CEF_ROOT defaults to the checked-out SDK under extern/cef if unset.
 
 if(NOT DEFINED CEF_ROOT OR CEF_ROOT STREQUAL "")
   file(GLOB _cef_candidates "${CMAKE_CURRENT_SOURCE_DIR}/../extern/cef/cef_binary_*")
   if(_cef_candidates)
-    list(GET _cef_candidates 0 CEF_ROOT)
+    list(GET _cef_candidates -1 CEF_ROOT)  # the newest
   endif()
 endif()
 if(NOT CEF_ROOT OR NOT EXISTS "${CEF_ROOT}")
   message(FATAL_ERROR
     "CHUDWARE_ENABLE_CEF=ON but no CEF SDK found. Download a CEF binary distribution "
-    "(Chromium ~149 to match the scraper) into extern/cef/ or pass -DCEF_ROOT=<dir>. "
+    "(scripts/fetch_cef_posix.sh, scripts/fetch_cef_windows.ps1) into extern/cef/ or pass -DCEF_ROOT=<dir>. "
     "See docs/design/cef_webview.md.")
 endif()
 # CEF's cmake macros embed CEF_LIB_* into set_target_properties strings. Windows
@@ -146,6 +144,12 @@ else()
   target_sources(chudware_cef_helper PRIVATE src/ui/widgets/cef/cef_platform_linux.cpp)
 endif()
 set_executable_target_properties(chudware_cef_helper)
+if(MSVC)
+  # Windows gives every console program its own console window, and the browser starts
+  # several helpers. main() stays the entry point.
+  set_target_properties(chudware_cef_helper PROPERTIES WIN32_EXECUTABLE TRUE)
+  target_link_options(chudware_cef_helper PRIVATE /ENTRY:mainCRTStartup)
+endif()
 if(UNIX AND NOT APPLE)
   # CEF's linker flags give the helper an old-style DT_RPATH of "." (the CURRENT
   # directory, searched before LD_LIBRARY_PATH), and CMake adds the build machine's SDK

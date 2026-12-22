@@ -167,6 +167,9 @@ Source: "{#PayloadDir}\{#AdvisorPackage}\ood.json"; DestDir: "{app}\{#AdvisorPac
 Type: files; Name: "{app}\chudware-worker.exe"
 Type: files; Name: "{app}\chudware-mcp.exe"
 Type: filesandordirs; Name: "{app}\sidecars"
+; Browser files that only earlier releases had.
+Type: files; Name: "{app}\libEGL.dll"
+Type: files; Name: "{app}\libGLESv2.dll"
 
 ; The same file types as services/installer/setup_file_assoc.py: .step+ opens in Chudware,
 ; and the interchange formats offer it under "Open with" without taking over their default.

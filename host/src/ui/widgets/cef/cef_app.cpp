@@ -89,7 +89,7 @@ public:
     // plugins, languages, webdriver, deviceMemory cap, WebGL vendor/renderer spoof)
     // at V8-context creation — BEFORE any page script runs, in EVERY frame, with no
     // CDP (so no Runtime.enable automation tell). This is the render-process path;
-    // it fires in-process under --single-process too. Mirrors stealth.INIT_SCRIPT.
+    // it runs in the subprocess helper. Mirrors stealth.INIT_SCRIPT.
     void OnContextCreated(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
                           CefRefPtr<CefV8Context>) override {
         if (!frame) return;
@@ -160,20 +160,9 @@ public:
         // separate-helper layout ("Invalid file descriptor to ICU data
         // received"). Disable it so each subprocess loads resources from disk.
         cmd->AppendSwitch("no-zygote");
-        // SINGLE-PROCESS by default. On this platform (Fedora 44 + this CEF
-        // build) the multi-process helper handshake fails Chromium's subprocess
-        // ICU file-descriptor hand-off ("Invalid file descriptor to ICU data
-        // received"), which crash-loops the GPU + network services so OSR never
-        // paints — the "stuck on Loading" bug. Proven empirically: `Chudware
-        // --cef-shot` renders a correct PNG ONLY in single-process mode; the
-        // multi-process path crash-loops to "GPU process isn't usable. Goodbye."
-        // Single-process ≠ single-thread — Chromium still runs the renderer on
-        // its own threads, so the GL/UI thread is not blocked by page JS; the
-        // only cost is software (SwiftShader) rasterisation, fine for OSR login
-        // pages. Override with CHUDWARE_CEF_SINGLE_PROCESS=0 to test multi-process
-        // once the subprocess ICU hand-off is fixed for this distro.
-        if (const char* sp = std::getenv("CHUDWARE_CEF_SINGLE_PROCESS"); !(sp && sp[0] == '0'))
-            cmd->AppendSwitch("single-process");
+        // Pages, graphics and services run in their own processes. CEF 158 cannot be used
+        // with --single-process: on Windows it ends the whole program when the Web view
+        // opens, and on Linux it sometimes crashes in CefShutdown.
         // ANTI-DETECTION (mirror services/browser/stealth.launch_args): vendor
         // login pages run bot-walls (Cloudflare/Turnstile) that reject anything
         // that looks automated. These flags remove the cheap automation tells:
@@ -195,7 +184,7 @@ public:
         // clipboard bridge (the default headless Ozone clipboard is an in-memory
         // stub) and CRASHED: pasting corrupted the heap ("malloc(): corrupted
         // top size", coredump PID 56925) — the X11 Ozone clipboard path is not
-        // safe in this windowless single-process setup. External paste is
+        // safe in this windowless setup. External paste is
         // bridged at the app layer instead: cef_web_view.cpp intercepts Ctrl+V,
         // reads the host (GLFW/Wayland) clipboard, and injects the text via CDP
         // Input.insertText, bypassing Chromium's clipboard entirely.
@@ -254,14 +243,14 @@ public:
     // a vendor login, or the user re-launching Chudware) rendezvouses a second launch
     // into this instance, CEF's DEFAULT relaunch behavior "creates a new default
     // styled Chrome window" — a brand-new top-level WebContents, i.e. a second
-    // renderer process, which is fatal under --single-process. Returning true here
+    // renderer process, for a window nobody asked for. Returning true here
     // suppresses that default entirely: we never want a second Chrome window in an
     // embedded OSR app. The forwarded command line is dropped (there is nowhere in
     // the embedded UI to honor a new-window request); the live login view keeps its
     // page. This is on the browser-process UI thread.
     bool OnAlreadyRunningAppRelaunch(CefRefPtr<CefCommandLine> /*command_line*/,
                                      const CefString& /*current_directory*/) override {
-        return true;   // handled — do NOT open a new Chrome window (would crash)
+        return true;   // handled — do NOT open a new Chrome window
     }
 
     IMPLEMENT_REFCOUNTING(AiCadApp);

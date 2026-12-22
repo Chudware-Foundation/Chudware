@@ -100,7 +100,7 @@ if /i not "%MODE%"=="app" (
 
   if not exist "%BUILD%\build.ninja" (
     echo [build] configuring host ^(Ninja + MSVC, Release^) ...
-    rem Auto-enable CEF when the Chromium 149 Windows SDK is under extern\cef\
+    rem Auto-enable CEF when the CEF Windows SDK is under extern\cef\
     rem (scripts\fetch_cef_windows.ps1). Forward-slash CEF_ROOT so CEF cmake
     rem macros don't choke on Windows \U path escapes.
     set "CEF_ROOT_CFG="
