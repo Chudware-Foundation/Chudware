@@ -12,7 +12,7 @@ one program at a time. They stay separate programs: nothing here is linked into 
 ## Before you start
 
 - **Agree a time with whoever runs the builds and releases**, and wait for their go-ahead. Never
-  start a program while a GitHub job is running on the machine (`pgrep -f Runner.Worker` finds
+  start a program while a GitHub job is running on the machine (`pgrep -x Runner.Worker` finds
   one). If a release needs the machine, stop at once: `podman stop -t 10 helper-build`. The same
   command later continues where the build stopped.
 - Build in the `fedora:44` container that the Linux packages are built in, with rootless podman.
@@ -36,7 +36,7 @@ RUN dnf -y install gcc gcc-c++ gcc-gfortran libstdc++-static libgfortran-static 
     libtool bison flex flex-devel m4 perl patch diffutils file which xz bzip2 unzip python3 \
     python3-packaging dbus-devel mesa-libGL-devel mesa-libGLU-devel
 EOF
-pgrep -f Runner.Worker || podman run --rm --name helper-build --memory=8g --memory-swap=8g \
+pgrep -x Runner.Worker || podman run --rm --name helper-build --memory=8g --memory-swap=8g \
   --security-opt label=disable -v "$PWD/packaging/linux:/scripts:ro" -v $base:/base helper-build \
   python3 /scripts/build_helper_tools.py --sources /base/sources \
   build libredwg --work /base/build --out /base/output --jobs 3
@@ -74,15 +74,16 @@ processor. OpenOCD with a real probe also needs a check by hand.
 
 ## Order
 
-Quick ones first, so problems with the method show up early. Nothing has been compiled yet, so
-the weight is a guess from the size of the source.
+Quick ones first, so problems with the method show up early. The times are from `hunter-pc` with
+three processors, while other work was running there. A weight instead of a time means the program
+has not been built yet.
 
-| Program | Weight | What could go wrong |
+| Program | Build time | Worth knowing |
 |---|---|---|
-| LibreDWG 0.14 | small | Nothing known; `scripts/provision_libredwg.py` already builds this version |
-| ngspice 47 | small | The starter script tells it where its code models are |
-| OpenOCD 0.12.0 | small | Old C code with a new compiler |
-| Git 2.56.1 | small | HTTPS uses mbedTLS, because OpenSSL's license rules out shipping it linked into Git |
+| LibreDWG 0.14 | 4 min | Only `dwg2dxf` is packed, the one program Chudware starts |
+| ngspice 47 | 4 min | The starter script tells it where its code models are |
+| OpenOCD 0.12.0 | 1.5 min | Not tried with a real probe |
+| Git 2.56.1 | 2.5 min | HTTPS uses mbedTLS, because OpenSSL's license rules out shipping it linked into Git |
 | CalculiX 2.24 | medium | 1990s C and Fortran with a new compiler |
 | QEMU 11.1.0 | medium | Arm only, no optional parts |
 | PrusaSlicer 2.9.6 | large | Command line only. Its pinned libraries (Boost 1.83, OCCT 7.6.1) are older than the compiler. The least certain of the eight |

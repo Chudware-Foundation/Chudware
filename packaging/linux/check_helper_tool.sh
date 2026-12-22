@@ -87,7 +87,7 @@ git)
     "$tool/bin/git" -C project add part
     "$tool/bin/git" -C project -c user.name=check -c user.email=check@localhost commit -qm part
     "$tool/bin/git" clone -q "$work/project" copy
-    cmp project/part copy/part
+    [ "$(cat copy/part)" = part ]
     # HTTPS with the distribution's own certificates.
     "$tool/bin/git" ls-remote https://github.com/git/git.git refs/tags/v2.56.1 | grep -q v2.56.1
     ;;
@@ -95,7 +95,7 @@ openocd)
     "$tool/bin/openocd" --version
     # Finds its own scripts, without a probe.
     "$tool/bin/openocd" -c "adapter driver dummy; transport select jtag" -c "adapter speed 100" \
-        -f target/stm32f4x.cfg -c exit
+        -f target/stm32f4x.cfg -c shutdown
     ;;
 qemu)
     # A Cortex-M3 program that asks the emulator to stop with success.

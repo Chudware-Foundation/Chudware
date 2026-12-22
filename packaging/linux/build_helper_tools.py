@@ -206,6 +206,10 @@ def build_libredwg(b: Build) -> None:
           "--disable-docs", "--disable-werror", "--without-perl", cwd=src)
     b.make(src)
     b.make(src, "install", f"DESTDIR={b.stage}")
+    for path in (b.stage / "bin").iterdir():
+        if path.name != "dwg2dxf":  # the only one Chudware starts
+            path.unlink()
+    shutil.rmtree(b.stage / "share")
     sample = b.stage / "share/check"  # for check_helper_tool.sh
     sample.mkdir(parents=True)
     shutil.copy(src / "test/test-data/sample_2018.dwg", sample)
@@ -239,6 +243,9 @@ def build_calculix(b: Build) -> None:
 
 def build_ngspice(b: Build) -> None:
     src = b.src["ngspice"]
+    # The code models are linked without the LDFLAGS given to configure.
+    replace_text(src / "src/xspice/icm/makedefs.in", "LDFLAGS = -shared\nifeq",
+                 f"LDFLAGS = -shared -L{b.runtime}\nifeq")
     b.run("./configure", "--prefix=/", "--with-x=no", "--with-readline=no", "--enable-xspice",
           "--enable-cider", "--enable-osdi", "--enable-openmp", "--disable-debug", cwd=src)
     b.make(src)
@@ -275,6 +282,7 @@ def build_git(b: Build) -> None:
                "template_dir=share/git-core/templates", "sysconfdir=etc", "NO_OPENSSL=1",
                "NO_PERL=1", "NO_PYTHON=1", "NO_TCLTK=1", "NO_GETTEXT=1", "NO_EXPAT=1", "NO_RUST=1",
                "NO_INSTALL_HARDLINKS=1", "INSTALL_SYMLINKS=1", "SKIP_DASHED_BUILT_INS=1",
+               "CC_LD_DYNPATH=-L",  # not the build folder as a place to look for libraries
                f"ZLIB_PATH={b.deps}", f"CURL_CONFIG={b.deps}/bin/curl-config",
                f"CURL_LDFLAGS={libs}", f"CC={b.env['CC']}",
                f"CFLAGS=-O2 -I{b.deps}/include", f"LDFLAGS=-L{b.deps}/lib"]
@@ -290,6 +298,10 @@ def build_git(b: Build) -> None:
         if link != core:
             link.unlink()
             link.symlink_to(os.path.relpath(core, link.parent))
+    # Git starts these by name, and looks only in this folder and on PATH.
+    for name in ("git-receive-pack", "git-upload-archive", "git-upload-pack"):
+        if not (core.parent / name).is_symlink():
+            (core.parent / name).symlink_to("git")
     write_script(program,
                  'root=$(dirname "$(dirname "$(readlink -f "$0")")")\n'
                  'if [ -z "$GIT_SSL_CAINFO" ]; then\n'
