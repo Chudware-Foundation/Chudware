@@ -529,8 +529,6 @@ static void saBuildSteps(SimAuditShot& A) {
     // ---- Flow ----
     S.push_back(saCmd("flow_new", kSaTabFlow, "sim_new_flow"));
     S.push_back(saCmd("flow_fluid", kSaTabFlow, "sim_fluid"));
-    S.push_back(saExpanded("flow_fluid_palette", kSaTabFlow, "sim_fluid", "Fluid presets"));
-    S.push_back(saExpanded("flow_surface_palette", kSaTabFlow, "sim_fluid", "Surface presets"));
     S.push_back(saCmd("flow_boundaries", kSaTabFlow, "sim_flow_bc"));
     S.push_back(saCmd("flow_resolution", kSaTabFlow, "sim_flow_res"));
     S.push_back(saCmd("flow_complete_parameters", kSaTabFlow, "sim_parameters"));
@@ -3484,7 +3482,8 @@ void simInteractiveTick(AppState& st) {
         I.before = st.simManager->activeStudyDefinition();
         siGo(41); break;
     case 41:
-        if (!siDragItems("-Y", "Drop direction preset", "Drop incoming-flow direction while retaining exact angles")) return;
+        if (!siSeek("-Y", p)) return;
+        siGesture(p, p, false, "Choose the incoming-flow direction while retaining exact angles");
         siNext(); break;
     case 42: {
         const auto definition = st.simManager->activeStudyDefinition();

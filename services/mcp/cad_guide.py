@@ -541,8 +541,8 @@ SIMULATE WORKSPACE (host GUI): every live simulation family has guided setup plu
       exact vectors, magnitudes, materials, mesh and solver controls remain editable.
     Topology: target wells cover all supported physics, preserve/exclude regions
       and manufacturing controls; keys an agent added are kept and stay editable.
-    External flow / thermal CFD: fluid and surface palettes, direction/axis
-      controls and drag-adjustable operating values retain exact custom inputs.
+    External flow / thermal CFD: one field per value; drag it or click to type.
+      Fluid and surface presets fill in values that stay editable.
     Motion: click or drag a mate into a driver, reorder drivers, and edit exact
       sweep/dynamics controls. Driver identity follows the mate, not its row index.
     EM: click/drop waveguide presets or an STL, then edit custom geometry,
