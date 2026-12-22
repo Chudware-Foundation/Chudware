@@ -11,6 +11,7 @@
 #include "geom/booleans.h"
 #include "geom/dress.h"
 #include "geom/features.h"
+#include "geom/minimum_distance.h"
 #include "geom/profile.h"
 #include "geom/profile3d.h"
 #include "geom/self_check.h"
@@ -30,7 +31,6 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepCheck_Status.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
-#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -199,6 +199,7 @@ DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape
     // revolved or offset surface and leave a touching boss as a separate body.
     Bnd_Box tool_box;
     const bool tool_bounded = ::geom::enclosing_box(tool, tool_box);
+    std::optional<::geom::DistanceOperand> tool_parts;
     for (const std::string& id : solid_order) {
         if (consumed.count(id)) continue;
         const TopoDS_Shape& body = require_solid(results, id, "target");
@@ -209,11 +210,14 @@ DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape
         const TopoDS_Shape nearby = tool_bounded ? ::geom::faces_near(body, tool_box) : body;
         bool touching = false;
         if (!nearby.IsNull()) {
-            BRepExtrema_DistShapeShape distance(nearby, tool);
-            if (!distance.IsDone())
+            if (!tool_parts) tool_parts.emplace(tool);
+            try {
+                touching = ::geom::minimum_distance(::geom::DistanceOperand(nearby), *tool_parts) <=
+                           Precision::Confusion();
+            } catch (const std::runtime_error&) {  // no distance found
                 throw std::runtime_error("add: could not determine contact with body '" + id +
                                          "'");
-            touching = distance.Value() <= Precision::Confusion();
+            }
         }
         // The distance is between surfaces, so a boss buried in the body (or the body in the
         // boss) is not touching by it. Classify one point of each shape inside the other's
