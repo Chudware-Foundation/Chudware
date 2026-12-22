@@ -663,7 +663,7 @@ void HydraulicPanel::drawSchematic(AppState& st, float width, float height) {
             cancelGesture();
             canvas_.connectArmed = arm;
         }
-        const char* hint = canvas_.connectArmed ? "Click a port, then another port to connect · Esc to stop"
+        const char* hint = canvas_.connectArmed ? "Click two ports to connect · Esc to stop"
             : canvas_.stepArmed ? "Click a directional valve to add its step · Esc to stop"
             : canvas_.placement.is_object() ? "Click the canvas to place each component · Esc to stop" : nullptr;
         if (hint) {
@@ -1422,8 +1422,10 @@ void HydraulicPanel::drawCentralView(AppState& st) {
                               ImGuiWindowFlags_NoBackground)) {
         drawViewToggle();
         std::string title = circuit_.is_object() ? jstr(circuit_, "name", "Hydraulic circuit") : std::string("Hydraulics");
+        const std::string name = title;
         title += central_ == CentralView::Plots ? " \xc2\xb7 simulation results" : " \xc2\xb7 ISO 1219 schematic";
         ImGui::SameLine(0.0f, 2.0f * kit::padX());
+        if (ImGui::CalcTextSize(title.c_str()).x > ImGui::GetContentRegionAvail().x) title = name;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(kit::elide(title.c_str(), ImGui::GetContentRegionAvail().x).c_str());
         kit::gapRow();

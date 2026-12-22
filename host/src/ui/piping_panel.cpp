@@ -730,9 +730,9 @@ void PipingPanel::persistNetwork(AppState& st) {
 }
 
 void PipingPanel::persistVessel(AppState& st) {
-    const std::string name = "Vessel " + fmtQ(vesselIdMm_, Q::Len, us_) + " ID" +
+    const std::string name = "Vessel " + fmtQ(vesselIdMm_, Q::Len, us_) +
                              (vesselSizeBy_ == 0
-                                  ? " \xc3\x97 " + fmtQ(vesselTtMm_, Q::Len, us_) + " T/T"
+                                  ? " \xc3\x97 " + fmtQ(vesselTtMm_, Q::Len, us_)
                                   : " \xc2\xb7 " + fmtQ(vesselVolM3_, Q::Vol, us_, 3));
     store_.saveRecord(st, vesselSlot_,
                       {{"type", "vessel"}, {"name", name}, {"engine", "cpp-industrial"},

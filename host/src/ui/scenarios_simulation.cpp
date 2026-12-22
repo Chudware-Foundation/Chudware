@@ -337,6 +337,17 @@ static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimMan
             A.inputPoint = shotPoint(*item);
             io.AddMousePosEvent(A.inputPoint.x, A.inputPoint.y);
         } else if (phase == 2 || phase == 3) {
+            if (phase == 2) {
+                // The pane may still be scrolling to what the command selected: press only where
+                // the control still is.
+                const auto* item = shotItem(control.c_str(), true, window);
+                if (!item) item = shotItem(control.c_str());
+                const ImVec2 now = item ? shotPoint(*item) : ImVec2(-1.0f, -1.0f);
+                if (std::fabs(now.x - A.inputPoint.x) > 1.0f || std::fabs(now.y - A.inputPoint.y) > 1.0f) {
+                    A.sub -= 2;
+                    return SaEnter::Again;
+                }
+            }
             io.AddMousePosEvent(A.inputPoint.x, A.inputPoint.y);
             io.AddMouseButtonEvent(0, phase == 2);
         }

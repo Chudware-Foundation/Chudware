@@ -57,14 +57,15 @@ bool drawTable(const Setting& s, const json& value, const kit::FieldOpts& base, 
     bool changed = false;
     kit::FieldOpts head = base;
     head.unit = nullptr;
-    const std::string count = !rows.empty() ? std::to_string(rows.size())
+    const std::string count = !rows.empty() ? std::to_string(rows.size()) + (list ? " value" : " row") +
+                                                  (rows.size() == 1 ? "" : "s")
                               : base.hint && base.hint[0] ? std::string(base.hint) : std::string("None");
     kit::fieldReadout("head", s.label.c_str(), count.c_str(), head);
 
     // Rows span the whole pane, not the value column, so their numbers stay readable. The captions
     // stand above the cells they name; a plain list has its unit there.
     std::vector<std::string> captions = s.columns;
-    if (list && !s.unit.empty()) captions = {kit::unitText(s.unit.c_str())};
+    if (list && !s.unit.empty()) captions = {std::string("In ") + kit::unitText(s.unit.c_str())};
     int first = 0, last = 0;
     kit::listPage("pages", static_cast<int>(rows.size()), &first, &last);
     const float button = ImGui::GetFrameHeight();

@@ -806,7 +806,7 @@ void panelBodyBegin(const char* page) {
     const float footH = f.store->GetFloat(f.footKey, 0.0f);
     const float sp    = ImGui::GetStyle().ItemSpacing.y;
     const float bodyH = ImMax(ImGui::GetContentRegionAvail().y - (footH > 0.0f ? footH + sp : 0.0f),
-                              ImGui::GetFrameHeight() * 4.0f);
+                              ImGui::GetFrameHeight() * 5.0f);
     f.pagePushed = page && page[0];
     if (f.pagePushed) ImGui::PushID(page);
     // Scrollbar lane: the right kChatScrollbarLane is ALWAYS reserved for the pill, so it never
@@ -1124,22 +1124,24 @@ Canvas canvasFrame(const char* id, const ImVec2& size, const char* hint, float k
 
     const bool  hasHint = hint && hint[0];
     const float txtH    = ImGui::GetTextLineHeight();
-    const float stripH  = (hasHint || keyW > 0.0f) ? txtH + padY() * 2.0f : 0.0f;
+    // The hint takes the space left of the key, on a second line when one is too short for it.
+    c.keyX = p1.x - padX() - ImMax(keyW, 0.0f);
+    const float hintR = keyW > 0.0f ? c.keyX - padX() : p1.x - padX();
+    bool        cut   = false;
+    const std::vector<std::string> lines =
+        hasHint ? detail::wrapLines(hint, hintR - (p0.x + padX()), 2, &cut) : std::vector<std::string>();
+    const float stripH  = (hasHint || keyW > 0.0f)
+                              ? txtH * (float)ImMax((int)lines.size(), 1) + padY() * 2.0f : 0.0f;
     c.strip = ImRect(ImVec2(p0.x, p1.y - stripH), p1);
     c.inner = ImRect(ImVec2(p0.x + t, p0.y + t), ImVec2(p1.x - t, p1.y - stripH - (stripH > 0.0f ? t : 0.0f)));
-    c.keyX  = p1.x - padX() - ImMax(keyW, 0.0f);
     if (stripH > 0.0f) {
         c.dl->AddLine(ImVec2(p0.x + t, c.strip.Min.y), ImVec2(p1.x - t, c.strip.Min.y),
                       role(palette.border), t);
         if (hasHint) {
-            // The hint elides into the space left of the key; the full hint shows on hover of
-            // the strip whenever it was cut.
-            const float       hintR = keyW > 0.0f ? c.keyX - padX() : p1.x - padX();
-            const std::string flat  = oneLine(hint);
-            const std::string h     = elide(flat.c_str(), hintR - (p0.x + padX()));
-            c.dl->AddText(ImVec2(p0.x + padX(), c.strip.Min.y + (stripH - txtH) * 0.5f),
-                          role(palette.textDim), h.c_str());
-            if (h != flat && c.hovered && c.strip.Contains(ImGui::GetIO().MousePos)) tooltip(hint);
+            for (size_t i = 0; i < lines.size(); ++i)
+                c.dl->AddText(ImVec2(p0.x + padX(), c.strip.Min.y + padY() + txtH * (float)i),
+                              role(palette.textDim), lines[i].c_str());
+            if (cut && c.hovered && c.strip.Contains(ImGui::GetIO().MousePos)) tooltip(hint);
         }
     }
     ImGui::PopID();
