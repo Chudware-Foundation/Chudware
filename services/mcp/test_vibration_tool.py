@@ -42,9 +42,8 @@ def _fake_cb_call(method: str, params: dict | None = None) -> dict:
         # amplitude -> gamma/m == 1 exactly (SDOF-equivalent, see engine tests).
         return {"ok": True, "freqs_hz": [100.0],
                 "mode_shapes": [0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+                "participation": [0.0, 0.0, 1.0],
                 "n_modes": 1, "n_nodes": 2, "n_dof": 6}
-    if method == "eval_mass":
-        return {"volume_mm3": 127388.5, "mass_g": 1000.0}
     if method == "material_fea_table":
         # cad_common._resolve_material now sources the library from the C++ core
         # (material_fea_table RPC) instead of a Python module — fake one steel entry.

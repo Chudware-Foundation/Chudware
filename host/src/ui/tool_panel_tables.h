@@ -1241,7 +1241,7 @@ static const ToolDesc kToolDescs[] = {
     {"reverse_engineer", "Rebuild an imported solid (STEP/IGES/BREP/STL/...) as an EDITABLE parametric feature tree, verified against the source by boolean …"},
     {"reverse_engineer_product", "Reverse-engineer hand-off (contracts/sourcing.md §2b): when match_model finds NO confident repo match (fallback.how == \"reverse_engineer\") …"},
     {"review_drawing", "Render and inspect a drawing as pixels plus exact sheet-mm metadata."},
-    {"run_cfd_accurate", "HIGH-FIDELITY external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers)."},
+    {"run_cfd_accurate", "Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers)."},
     {"run_cfd_flow", "Wind-tunnel CFD over the current part/assembly (LBM). Returns drag, lift, Cd, Reynolds."},
     {"run_fea_adaptive", "Adaptive linear-static stress FEA for decision-driving peak stresses."},
     {"run_fea_buckling", "Linear eigenvalue buckling on the real CAD mesh using the engine solver."},

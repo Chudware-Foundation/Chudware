@@ -30,7 +30,9 @@ namespace chudware::sim {
 //                      stress. Fully reversed = {-1,1}; zero-based = {0,1};
 //                      ratio R = {R,1}. If absent, derived from legacy keys
 //                      load_type ("reversed"->{-1,1}, "zero_based"->{0,1},
-//                      "ratio"+load_ratio R ->{R,1}). Default {-1,1}.
+//                      "ratio"+load_ratio R ->{R,1}). Default {-1,1}. The mean stress is
+//                      |lmin+lmax|/2 times von Mises, always taken as tensile: von Mises
+//                      has no sign, so {-1,0} is scored exactly like {0,1}.
 //   se_corrected_mpa:  corrected endurance limit Se (host applied Marin). REQUIRED>0
 //                      (falls back to material.endurance_mpa, then 0.5*Sut).
 //   se_base_mpa:       uncorrected Se' (echo only).

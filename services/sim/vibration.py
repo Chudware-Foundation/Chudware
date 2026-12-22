@@ -18,8 +18,9 @@ Harmonic (sine sweep, base excitation):
         a_n(f) = (Gamma_n / m_n) * |T_n(f)| * a_base
 
     where Gamma_n = phi_n^T M r_dir is the participation factor and m_n = phi_n^T M phi_n
-    the generalized (modal) mass (Craig & Kurdila [2], Sec. 12.3). Modes are combined by
-    SRSS — appropriate for well-separated modes.
+    the generalized (modal) mass (Craig & Kurdila [2], Sec. 12.3). The engine returns
+    Gamma_n / m_n from its consistent mass matrix. The total adds the modes to the base
+    motion with their phases, node by node, and reports the largest node.
 
 Random (PSD base input):
     Miles' equation for the RMS acceleration response of a lightly damped SDOF under a
@@ -43,16 +44,14 @@ References
     5th ed., McGraw-Hill. SDOF transmissibility: Ch. 2, Eq. 2.41.
 
 Units: mm / kg / N internally; frequencies Hz; accelerations g; PSD g^2/Hz.
-Density arrives as g/cm^3 (material dict convention) → 1 g/cm^3 = 1e-6 kg/mm^3.
 
 Known limitations (stated honestly in every result payload):
-  * Lumped mass = total mass / n_nodes (equal distribution). Exact total mass; for
-    uniform-density single bodies the participation estimate is reasonable. Consistent-mass
-    recovery is a future seam.
   * Mode shapes are unit-max-normalized, NOT mass-normalized — physical displacement /
     stress amplitudes are NOT recovered (that is the CalculiX *STEADY STATE DYNAMICS
     seam). Response is reported as acceleration amplification only.
-  * SRSS modal combination assumes well-separated modes.
+  * Modes above the solved ones contribute only their static part (harmonic) or nothing
+    (random), so solve modes to well above the highest excitation frequency.
+  * SRSS combination of random modes assumes well-separated modes.
 """
 from __future__ import annotations
 
@@ -61,16 +60,15 @@ from typing import Any, Optional, Sequence
 
 import numpy as np
 
-G_CM3_TO_KG_MM3 = 1e-6
-
 _CITATION_HARMONIC = ("Craig & Kurdila 2006, Fundamentals of Structural Dynamics 2e, "
                       "Sec. 12.3 (modal participation); Harris & Piersol 2002, Harris' "
                       "Shock and Vibration Handbook 5e, Ch. 2 Eq. 2.41 (transmissibility)")
 _CITATION_MILES = ("Steinberg 2000, Vibration Analysis for Electronic Equipment 3e, "
                    "Eq. 6.6 (Miles' equation)")
-_LIMITATIONS = ("Lumped (equal-distribution) nodal mass; unit-max-normalized mode shapes "
-                "(no physical displacement/stress recovery); SRSS combination assumes "
-                "well-separated modes; Miles assumes flat input PSD near each resonance.")
+_LIMITATIONS = ("Acceleration only (no displacement/stress recovery); solve modes to well above "
+                "the highest excitation frequency; random modes are combined by SRSS, which "
+                "assumes they are well separated; Miles assumes flat input PSD near each "
+                "resonance.")
 
 
 # ---------------------------------------------------------------------------
@@ -105,37 +103,19 @@ def _validated_psd_points(
     return points
 
 
-def lumped_mass_vector(n_nodes: int, total_mass_kg: float) -> np.ndarray:
-    """Equal-distribution lumped nodal mass: total mass / n_nodes at every node.
+def _modal_basis(freqs, mode_shapes_flat, n_nodes, participation, excitation_dir):
+    """Validated (shapes, factor per mode, unit direction) for a base motion.
 
-    Correct in total mass; participation weighting ignores local density variation
-    (uniform-density parts — the only current material model — are unaffected in
-    aggregate). See module docstring, limitation 1.
+    ``participation`` is the engine's n_modes*3 array phi^T M r / phi^T M phi, formed with
+    the real mass matrix. It cannot be rebuilt from the mode shapes: nodes are not equal
+    shares of mass, and treating them as such made the answer depend on where the mesh
+    was refined.
     """
-    if isinstance(n_nodes, bool) or int(n_nodes) != n_nodes or n_nodes <= 0:
-        raise ValueError("n_nodes must be a positive integer")
-    total_mass_kg = float(total_mass_kg)
-    if not math.isfinite(total_mass_kg) or total_mass_kg <= 0.0:
-        raise ValueError("total_mass_kg must be finite and positive")
-    return np.full(int(n_nodes), total_mass_kg / int(n_nodes))
-
-
-def modal_participation(
-    mode_shapes: np.ndarray,   # (n_modes, n_nodes, 3)
-    mass_vec: np.ndarray,      # (n_nodes,)
-    excitation_dir: Sequence[float],  # (3,) unit vector
-) -> tuple[np.ndarray, np.ndarray]:
-    """Participation factors Gamma_n and generalized masses for each mode."""
-    shapes = np.asarray(mode_shapes, dtype=float)
-    mass = np.asarray(mass_vec, dtype=float)
-    if shapes.ndim != 3 or shapes.shape[2] != 3:
-        raise ValueError("mode_shapes must have shape (n_modes, n_nodes, 3)")
-    if mass.ndim != 1 or mass.shape[0] != shapes.shape[1]:
-        raise ValueError("mass_vec length must equal the mode-shape node count")
-    if not np.all(np.isfinite(shapes)):
-        raise ValueError("mode_shapes must be finite")
-    if not np.all(np.isfinite(mass)) or np.any(mass <= 0.0):
-        raise ValueError("mass_vec entries must be finite and positive")
+    shapes = _reshape_modes(mode_shapes_flat, len(freqs), n_nodes)
+    factors = np.asarray(participation, dtype=float)
+    if factors.shape != (3 * len(freqs),) or not np.all(np.isfinite(factors)):
+        raise ValueError(
+            "participation must hold three finite factors per mode; re-run the modal solve")
     direction = np.asarray(excitation_dir, dtype=float)
     if direction.shape != (3,) or not np.all(np.isfinite(direction)):
         raise ValueError("excitation_dir must contain three finite components")
@@ -143,10 +123,7 @@ def modal_participation(
     if not math.isfinite(norm) or norm == 0.0:
         raise ValueError("excitation_dir must be a non-zero vector")
     direction = direction / norm
-    projection = shapes @ direction
-    gamma = projection @ mass
-    gen_mass = np.einsum("mnc,mnc,n->m", shapes, shapes, mass)
-    return gamma, gen_mass
+    return shapes, factors.reshape(-1, 3) @ direction, direction
 
 
 def sdof_transmissibility(freq_hz: float, sweep_hz: Sequence[float], zeta: float) -> np.ndarray:
@@ -208,7 +185,7 @@ def harmonic_response(
     freqs_hz: Sequence[float],
     mode_shapes_flat: Sequence[float],
     n_nodes: int,
-    total_mass_kg: float,
+    participation: Sequence[float],
     excitation_dir: Sequence[float],
     sweep_hz: Sequence[float],
     zeta: float = 0.02,
@@ -229,36 +206,35 @@ def harmonic_response(
             or np.any(sweep <= 0.0)):
         raise ValueError("sweep_hz must contain finite positive frequencies")
 
-    shapes = _reshape_modes(mode_shapes_flat, len(freqs), n_nodes)
-    mass = lumped_mass_vector(n_nodes, total_mass_kg)
-    gamma, gen_mass = modal_participation(shapes, mass, excitation_dir)
+    shapes, gamma, direction = _modal_basis(
+        freqs, mode_shapes_flat, n_nodes, participation, excitation_dir)
 
-    total_sq = np.zeros_like(sweep)
-    per_mode: list[dict[str, Any]] = []
-    has_participating_mode = False
-    for n, fn in enumerate(freqs):
-        if fn < 0.5:
-            continue
-        if not math.isfinite(float(gen_mass[n])) or gen_mass[n] <= 0.0:
-            continue
-        amp = abs(float(gamma[n])) / float(gen_mass[n])
-        has_participating_mode = has_participating_mode or amp > 0.0
-        transmissibility = sdof_transmissibility(float(fn), sweep, zeta)
-        response = amp * transmissibility * base_accel_g
-        total_sq += response * response
-        per_mode.append({
-            "mode": n,
-            "freq_hz": float(fn),
-            "gamma_over_m": amp,
-            "peak_accel_g": float(response.max()),
-        })
-    if not per_mode:
+    elastic = [n for n, fn in enumerate(freqs) if fn >= 0.5]  # skip rigid-body modes
+    if not elastic:
         raise ValueError("modal result contains no elastic modes at or above 0.5 Hz")
-    if not has_participating_mode:
+    if not np.any(gamma[elastic]):
         raise ValueError("no elastic mode participates in the requested excitation direction")
-    total = np.sqrt(total_sq)
+    # Relative response of mode n to a unit base acceleration, with its phase. The absolute
+    # acceleration is the base motion plus the modes, so a stiff part follows its base.
+    ratio = sweep[None, :] / freqs[elastic][:, None]
+    relative = gamma[elastic][:, None] * ratio**2 / (1.0 - ratio**2 + 2j * zeta * ratio)
+    basis = shapes[elastic].reshape(len(elastic), -1)
+    base = np.tile(direction, n_nodes)[:, None]
+    total = np.empty_like(sweep)
+    for start in range(0, sweep.size, 32):  # bounds memory on large meshes
+        coef = relative[:, start:start + 32]
+        power = (base + basis.T @ coef.real) ** 2 + (basis.T @ coef.imag) ** 2
+        total[start:start + 32] = np.sqrt(
+            power.reshape(n_nodes, 3, -1).sum(axis=1).max(axis=0))
+    total *= base_accel_g
     if not np.all(np.isfinite(total)):
         raise ValueError("harmonic response produced non-finite acceleration")
+    per_mode: list[dict[str, Any]] = []
+    for n in elastic:
+        amp = abs(float(gamma[n])) * float(np.linalg.norm(shapes[n], axis=1).max())
+        peak = sdof_transmissibility(float(freqs[n]), sweep, zeta).max()
+        per_mode.append({"mode": n, "freq_hz": float(freqs[n]), "gamma_over_m": amp,
+                         "peak_accel_g": amp * float(peak) * base_accel_g})
     peak_idx = int(total.argmax())
     return {
         "sweep_hz": sweep.tolist(),
@@ -269,7 +245,7 @@ def harmonic_response(
         "zeta": zeta,
         "base_accel_g": base_accel_g,
         "method": "modal_superposition_sdof",
-        "combination": "SRSS",
+        "combination": "complex modal sum per node",
         "citation": _CITATION_HARMONIC,
         "limitations": _LIMITATIONS,
     }
@@ -283,7 +259,7 @@ def miles_response(
     freqs_hz: Sequence[float],
     mode_shapes_flat: Sequence[float],
     n_nodes: int,
-    total_mass_kg: float,
+    participation: Sequence[float],
     excitation_dir: Sequence[float],
     psd_breakpoints: Sequence[Sequence[float]],
     zeta: float = 0.02,
@@ -296,23 +272,23 @@ def miles_response(
         raise ValueError("freqs_hz cannot contain negative frequencies")
     zeta = _damping_ratio(zeta)
     points = _validated_psd_points(psd_breakpoints)
-    shapes = _reshape_modes(mode_shapes_flat, len(freqs), n_nodes)
-    mass = lumped_mass_vector(n_nodes, total_mass_kg)
-    gamma, gen_mass = modal_participation(shapes, mass, excitation_dir)
+    shapes, gamma, _ = _modal_basis(
+        freqs, mode_shapes_flat, n_nodes, participation, excitation_dir)
+    size_sq = (shapes**2).sum(axis=2)
 
     quality = 1.0 / (2.0 * zeta)
     per_mode: list[dict[str, Any]] = []
-    total_sq = 0.0
+    total_sq = np.zeros(n_nodes)
     has_participating_mode = False
     for n, fn in enumerate(freqs):
-        if fn < 0.5 or gen_mass[n] <= 0.0:
+        if fn < 0.5:
             continue
         density = _interp_psd(points, float(fn))
-        amp = abs(float(gamma[n])) / float(gen_mass[n])
+        amp = abs(float(gamma[n])) * math.sqrt(float(size_sq[n].max()))
         has_participating_mode = has_participating_mode or amp > 0.0
         grms_sdof = math.sqrt(math.pi / 2.0 * float(fn) * quality * density)
         grms = amp * grms_sdof
-        total_sq += grms * grms
+        total_sq += (float(gamma[n]) * grms_sdof) ** 2 * size_sq[n]
         per_mode.append({
             "mode": n,
             "freq_hz": float(fn),
@@ -326,7 +302,7 @@ def miles_response(
         raise ValueError("modal result contains no elastic modes at or above 0.5 Hz")
     if not has_participating_mode:
         raise ValueError("no elastic mode participates in the requested excitation direction")
-    total_grms = math.sqrt(total_sq)
+    total_grms = math.sqrt(float(total_sq.max()))
     if not math.isfinite(total_grms):
         raise ValueError("Miles response produced a non-finite GRMS value")
     return {

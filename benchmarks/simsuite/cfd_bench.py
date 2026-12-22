@@ -18,7 +18,7 @@ Cases (domain "cfd"):
   foam_case_gen           OpenFOAM aero case generation (deterministic; hashes
                           of two builds must match).
   foam_cht_case_gen       conjugate-heat-transfer case generation.
-  foam_solve_sphere       live coarse simpleFoam solve capped at 150 iterations
+  foam_solve_sphere       live coarse simpleFoam solve to convergence
                           (full mode + foam binaries only; skips otherwise).
 
 Known limitation (recorded in detail fields, not asserted away): flow_run.cpp
@@ -345,19 +345,16 @@ def _bench_foam_solve(quick: bool) -> dict:
         stl = _sphere_stl(50.0)
         setup = time.time() - t0
         t1 = time.time()
-        # max_steps caps simpleFoam's endTime (see foam_case.build_case max_iters)
-        # so this is a bounded smoke solve, not a converged Cd study.
-        res = run_openfoam_tunnel(stl, speed_mps=10.0, preset="coarse",
-                                  max_steps=150)
+        res = run_openfoam_tunnel(stl, speed_mps=10.0, preset="coarse")
         solve = time.time() - t1
-        # A 150-iter capped run is not converged by design, so the result's
-        # converged/diverged flag is informational; ok = finite positive forces.
+        # run_openfoam_tunnel raises on an unconverged run. The error against experiment is
+        # reported, not gated: steady RANS is known to miss a blunt body's drag.
         ok = math.isfinite(res.cd) and res.cd > 0.0 and res.drag_n > 0.0
         return _case("foam_solve_sphere", setup_s=setup, solve_s=solve,
-                     total_s=time.time() - t0, metric=res.cd, ref=None,
+                     total_s=time.time() - t0, metric=res.cd, ref=0.47,
                      status="ok" if ok else "fail",
-                     detail=f"{getattr(runner, 'version_str', '')}; 150-iter capped "
-                            f"coarse RANS (unconverged by design); "
+                     detail=f"{getattr(runner, 'version_str', '')}; converged "
+                            f"coarse RANS; "
                             f"drag {res.drag_n:.3g} N (regression-only)")
     except Exception as exc:
         return _fail("foam_solve_sphere", exc, t0)

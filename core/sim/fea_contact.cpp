@@ -35,6 +35,10 @@ constexpr int kHexFaceCorners[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4},
 struct NodeDir {
     double n[3] = {0.0, 0.0, 0.0};
     double area = 0.0;
+    // Force this node takes per unit pressure. On a quadratic face that is A/3 at each
+    // mid-edge node and nothing at the corners, so `area` (the pairing weight) would
+    // report twice the real pressure at the mid-edge nodes.
+    double pressure_area = 0.0;
 };
 
 struct UnionFind {
@@ -62,7 +66,8 @@ struct UnionFind {
 // interface stays a single direction whatever its triangulation.
 constexpr double kSameDirection = 0.98;
 
-void add_direction(std::vector<NodeDir>& dirs, const double n[3], double area) {
+void add_direction(std::vector<NodeDir>& dirs, const double n[3], double area,
+                   double pressure_area) {
     for (NodeDir& d : dirs) {
         const double len = std::sqrt(d.n[0] * d.n[0] + d.n[1] * d.n[1] + d.n[2] * d.n[2]);
         if (len <= 0.0) continue;
@@ -70,12 +75,14 @@ void add_direction(std::vector<NodeDir>& dirs, const double n[3], double area) {
         if (dot >= kSameDirection) {
             for (int c = 0; c < 3; ++c) d.n[c] += area * n[c];
             d.area += area;
+            d.pressure_area += pressure_area;
             return;
         }
     }
     NodeDir fresh;
     for (int c = 0; c < 3; ++c) fresh.n[c] = area * n[c];
     fresh.area = area;
+    fresh.pressure_area = pressure_area;
     dirs.push_back(fresh);
 }
 
@@ -282,7 +289,8 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
             }
             const double face_h = edge_sum / static_cast<double>(fk);
             for (int i = 0; i < n_fn; ++i) {
-                add_direction(node_dirs[static_cast<std::size_t>(fn[i])], normal, share);
+                add_direction(node_dirs[static_cast<std::size_t>(fn[i])], normal, share,
+                              stride == 10 ? (i < fk ? 0.0 : area / 3.0) : share);
                 node_surface_h[static_cast<std::size_t>(fn[i])] += face_h;
                 ++node_surface_faces[static_cast<std::size_t>(fn[i])];
             }
@@ -460,7 +468,21 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
             s.gap0_mm = gap_used;
             for (int c = 0; c < 3; ++c)
                 s.normal[static_cast<std::size_t>(c)] = flip ? -dir.n[c] : dir.n[c];
-            s.area_mm2 = dir.area;
+            // Looked up per node: `dir` belongs to whichever node found the pair.
+            auto facing_area = [&](int node, double sign) {
+                double facing = 0.0, area = 0.0;
+                for (const NodeDir& nd : node_dirs[static_cast<std::size_t>(node)]) {
+                    const double along = sign * (nd.n[0] * s.normal[0] + nd.n[1] * s.normal[1] +
+                                                 nd.n[2] * s.normal[2]);
+                    if (along > facing) {
+                        facing = along;
+                        area = nd.pressure_area;
+                    }
+                }
+                return area;
+            };
+            s.area_mm2 = facing_area(s.a, 1.0);
+            s.area_b_mm2 = facing_area(s.b, -1.0);
             if (bonded) {
                 s.group = -1;
                 out.bonded.push_back(s);
@@ -504,10 +526,11 @@ ContactCandidateSet fea_contact_candidates(const std::vector<double>& points,
         // `a` is always on the lower component ordinal, so this measures exactly
         // one side of the interface).
         std::set<int> area_counted;
-        for (const ContactSpring& s : out.springs) {
+        for (ContactSpring& s : out.springs) {
             // The COARSER of the two sides governs: it is the side that decides how
             // many pairs land in the closing zone.
-            h_at_pair.push_back(std::max(node_h(s.a), node_h(s.b)));
+            s.h_mm = std::max(node_h(s.a), node_h(s.b));
+            h_at_pair.push_back(s.h_mm);
             gaps.push_back(s.gap0_mm);
             if (area_counted.insert(s.a).second) out.candidate_area_mm2 += s.area_mm2;
         }

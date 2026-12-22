@@ -269,7 +269,7 @@ solver proves, not samples, that this does not happen in any tet10 it accepts.
 The test is one-sided: a badly curved but valid element may be refused; a folded one never
 passes. It covers each element by itself, not two elements overlapping each other.
 
-This proof exposed a real defect. The static and thermal solvers used to check `det J` only at
+This proof exposed a real defect. The static, thermal and modal solvers used to check `det J` only at
 their four integration points, and accepted elements folded near an edge.
 
 **Checked by.** [C++] `elements folded between their integration points are refused`
@@ -351,7 +351,20 @@ need to stay above an excitation frequency.
 
 This needs exact integration (straight elements) and consistent mass, which the solver uses.
 
+**Shaking the supports.** Vibration response uses the same modes. Let the supports move with
+acceleration `a(t)` along the unit rigid motion `r`.
+1. Write the motion as support motion plus relative motion `v`. Then `M v″ + C v′ + K v = −M r a`.
+2. Put `v = Σ φ_i q_i`. Modes are orthogonal, so each `q_i` obeys its own equation,
+   `q_i″ + 2ζω_i q_i′ + ω_i² q_i = −Γ_i a`, with `Γ_i = φ_iᵀM r / φ_iᵀM φ_i`.
+3. For `a = A e^{iωt}` and `ρ = ω/ω_i`, the total acceleration at a point is
+   `A (r + Σ Γ_i φ_i ρ² / (1 − ρ² + 2iζρ))`. The terms are complex: they must be added with their
+   phases, not as magnitudes. ∎
+
+`Γ_i` must use the full mass matrix `M`, supported nodes included. Guessing it from nodal averages
+gave answers up to four times wrong, depending on how the mesh was graded (section 4).
+
 **Checked by.** [C++] `modal: exact 3-D axial mode converges from above at order 2k`
+[C++] `modal: base-motion participation is exact on unevenly refined meshes`
 [algebra] `test_eigenvalue_error_identity`
 
 ### P14. The buckling load is the first one that makes the part unstable
@@ -409,10 +422,16 @@ sink into each other by a small, known amount.
 
 The solver accepts "settled" within a small band (0.1 % of the interface element size and
 0.01 % of the load), so step 3 holds to that band. A body held only by contact needs enough
-touching pairs for step 2; the solver refuses a separated body. Friction is not modelled, and
-convergence of peak contact pressure to Hertz theory has **not** been measured here.
+touching pairs for step 2; the solver refuses a separated body. Friction is not modelled.
 
-**Checked by.** [algebra] `test_strain_energy_is_a_sum_of_two_squares`
+**Reported pressure** is force ÷ area, and the area is where care is needed. On a tet10 face a
+uniform pressure loads only the three mid-edge nodes, a third each, and the corners not at all
+(integrate the quadratic shape functions over a flat triangle). So mid-edge nodes own a third of
+the face each. The peak is averaged over 1.5 element sizes, because a single node's force is
+noise at the mesh scale. Section 4 compares it with Hertz's exact solution for a sphere.
+
+**Checked by.** [C++] `contact: pressure under a sphere approaches the Hertz solution`
+[algebra] `test_strain_energy_is_a_sum_of_two_squares`
 (step 2 rests on P1; contact behaviour itself is covered by
 [`test_fea_contact.cpp`](../../core/tests/test_fea_contact.cpp))
 
@@ -484,9 +503,43 @@ from the solver.
 | Column buckling, against Euler with shear correction | −0.11 % |
 | Constant strain on curved tet10 (P8) | energy error 0.014 % coarse, 0.0005 % fine, order 2.67 |
 
-The NAFEMS targets, loads and material were checked against the versions Abaqus publishes. The plate
-dimensions were entered from memory of the standard definition; compare them with the NAFEMS
-original before quoting these two rows to a reviewer.
+The NAFEMS geometry, supports, loads, material and targets match the published statements of
+[LE1](https://help.autodesk.com/cloudhelp/ENU/Fusion-Simulate/files/GUID-D258911F-A85E-44C3-A510-74585BA992A2.htm)
+and [LE10](https://www.seamplex.com/fino/cases/012-nafems-le10). Those are other vendors' copies;
+the NAFEMS originals were not available.
+
+**Contact against Hertz.** A shallow sphere pressed on a block, elements 0.4 to 0.85 of the contact
+radius. Peak pressure error, with the contact force balancing the load:
+
+| Element | Equal meshes | Sphere finer | Block finer |
+|---|---|---|---|
+| tet4 | +5.4 % | −0.6 % | +3.0 % |
+| tet10 | −10.7 % | −0.9 % | +0.7 % |
+
+**Against other programs and independent solutions.** The CalculiX, waveguide, pipe and laminate rows
+re-run in [`test_independent_references.py`](../../services/sim/test_independent_references.py) (one
+part for CalculiX), circuits in [`test_spice_netlist.cpp`](../../core/tests/test_spice_netlist.cpp),
+fatigue in [`test_fatigue.cpp`](../../core/tests/test_fatigue.cpp), and vibration in
+[`test_vibration.py`](../../services/sim/test_vibration.py). The composite strip was measured once.
+
+| Solver | Reference | Largest difference |
+|---|---|---|
+| Static, tet10 | CalculiX, same mesh, three parts | displacement 0.00003 %; stress 0.3 to 1.1 % rms of the peak |
+| Modal, tet10 | CalculiX, same mesh, three parts, six modes | 0.004 % |
+| Vibration of a shaken beam | Closed form, three gradings | 0.5 % |
+| Fatigue, five mean-stress rules | Hand calculation | none to 6 digits |
+| Circuits: operating points | ngspice 47 | 0.01 % |
+| Circuits: frequency response | ngspice 47 | below 0.01 % |
+| Circuits: switching | ngspice 47 | error falls about 4 times per halved time step; slower where a diode has series resistance |
+| Waveguide cutoffs, 160 cells | Analytic, first 8 modes | rectangular 0.014 %, circular 0.36 % |
+| Looped pipe network | Separate solution of the same equations | 0.005 m³/h, 0.02 kPa |
+| Laminate stiffness and strain | Separate derivation, unsymmetric four-ply | none to 12 digits |
+| 3-D composite strip | Beam theory with layered shear | 16, 5 and 1.4 % on three finer meshes |
+| OpenFOAM drag, sphere at Re 10 000 | Experiment, about 0.47 | 0.33, 0.38, 0.53 on three finer meshes: 30 % low to 12 % high, not settled |
+| OpenFOAM drag, cube at Re 10 000 | Experiment, about 1.05 | 1.70, 1.74, 1.71: 61 to 66 % high, and refining does not help |
+
+At a single hot spot two programs can differ much more than the rms figure: on one bracket the peak
+was 35.0 MPa here and 29.3 in CalculiX. Refining the mesh gave 32 to 35.
 
 **Nearly incompressible material.** Displacement error with the same number of nodes:
 
@@ -501,6 +554,18 @@ verdict that two nearly equal meshes could satisfy (P18); no warning about tet4 
 incompressible material; and a cylinder benchmark that compared total movement with a formula
 for radial movement (it read 3.1 % and now reads 1.2 %, on a cylinder with one clamped end).
 
+Found in the second round, and fixed:
+
+| Where | What was wrong |
+|---|---|
+| Vibration response | Up to 4 times wrong, depending on mesh grading |
+| Contact pressure | Between 68 % low and 93 % high with tet10 |
+| Modal | Accepted folded tet10 elements |
+| Fatigue | A load cycled −1 to 0 got no mean-stress penalty, though it is the same cycle as 0 to 1 |
+| Large models, Linux | A factor past 2³¹ entries (about 1.4 million unknowns in a solid) crashed the program |
+| Circuits | Zener breakdown, transistor gain effects, PNP and PMOS polarity, body diodes and junction capacitance were missing or wrong. Errors ranged from 10 % to several times the right value |
+| Airflow | OpenFOAM drag was described as "trustworthy" and within 10 to 15 % of experiment. It is not |
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
@@ -508,24 +573,32 @@ for radial movement (it read 3.1 % and now reads 1.2 %, on a cylinder with one c
   meshing, face selection and unit conversion are covered by other tests, not by these proofs.
 - **Your inputs** (A6) and whether A1 to A5 describe your part.
 - **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value.
-- **Fatigue life.** It uses material curves with large scatter.
+- **Fatigue life.** The formulas are checked; the material curves they use have large scatter.
 - **Real buckling loads**, which imperfections lower (P14).
 
 How far each solver can be relied on today:
 
 | Solver | Evidence | Use |
 |---|---|---|
-| Static, tet10 | P1 to P10, exact orders, published benchmarks | Design work, with a convergence study and a hand check |
+| Static, tet10 | P1 to P10, exact orders, published benchmarks, CalculiX | Design work, with a convergence study and a hand check |
 | Static, tet4 | Same proofs; converges slowly | Quick looks. Do not size a part in bending with it |
 | Steady and transient heat | P11, P12, exact orders | Design work within A9 |
-| Modal | P13, exact orders | Design work; coarse meshes read high |
+| Modal | P13, exact orders, CalculiX | Design work; coarse meshes read high |
+| Vibration response | P13, shaken-beam closed form | Design work. Include enough modes, and use measured damping |
+| Fatigue | Mean-stress rules checked by hand | Screening. Mean stress is taken as tensile everywhere |
 | Linear buckling | P14, one column benchmark | With a knockdown factor |
 | Plasticity | P15, bar and shear exact solutions | With care; check load increments |
-| Contact | P16, force balance | Load paths yes; peak contact pressure needs an independent check |
+| Contact, no friction | P16, force balance, Hertz | Load paths. Peak pressure was within 11 % with elements smaller than the contact radius; refine until it settles |
 | Pipe flow | Compared with correlations only: straight pipe 2 to 10 % low, one 90° bend loss 65 % high | Estimates. Use published loss data for sizing |
 | External airflow (LBM) | Sphere drag 23 % high; viscosity is limited, so the real Reynolds number is not reached | Comparing shapes only. Not for drag or lift values |
-| OpenFOAM coupling | The sphere benchmark stops at its 150-iteration limit and is refused as unconverged | No accuracy evidence here |
-| SPICE, electromagnetics, piping networks, composites, topology optimisation | Not examined in this work | See their own tests |
+| OpenFOAM external airflow | Sphere and cube against experiment, section 4 | Comparing shapes. Drag of blunt shapes is wrong by tens of percent; streamlined shapes not measured |
+| Circuits (SPICE) | ngspice, section 4 | Design work for the models in the [circuit contract](../../contracts/ecad/sim.md). The time step is yours and is not adapted: halve it and compare. A warning lists model parameters that were ignored |
+| Waveguide modes | Analytic cutoffs | Rectangular guides, design work. Round guides need 160 cells or more |
+| Other electromagnetics (antennas, driven, time domain) | Not examined in this work | See their own tests |
+| Piping networks | Separate solution of a looped network | Design work; fitting losses depend on the K values you choose |
+| Composite layup | Separate derivation | Stiffness and ply stress, design work with your own material data. The built-in cards are illustrative |
+| 3-D composites | Beam theory, one case; delamination by exact cases in its own tests | With a convergence study: one element per ply was 16 % too stiff |
+| Topology optimisation | Only its own tests: gradients against finite differences, closed-form optima | Finding shapes. Re-analyse the final part with tet10 |
 
 ## 6. Using the solvers for real work
 
@@ -558,7 +631,7 @@ model is *validated* by measurement, and a qualified person or authority accepts
 
 Recommended order:
 
-1. **Done here:** code verification for structures and heat.
+1. **Done here:** code verification for structures, heat, vibration and circuits.
 2. **Next, and most valuable:** measure something. One strain-gauged bracket and one heated plate,
    with predictions written down *before* the test and measurement uncertainty stated. Without
    this no reviewer can accept the solver for your use.
@@ -576,8 +649,10 @@ Recommended order:
 cmake --build core/build-occt-linux --target test_fea_verification
 core/build-occt-linux/bin/test_fea_verification
 python -m pytest services/sim/test_solver_proofs.py
+python -m pytest services/sim/test_independent_references.py   # the CalculiX part needs ccx
+python -m tools.foam_validation                                # needs OpenFOAM
 ```
 
-The first program prints every order in section 4. Both are part of the `mesh_fea` test suite.
+The first program prints every order in section 4. The first three are part of the `mesh_fea` test suite.
 A failure here means a solver no longer matches its mathematics. Do not loosen the threshold: find
 the cause.

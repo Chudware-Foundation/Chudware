@@ -755,6 +755,10 @@ target_include_directories(test_supernodal_llt PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_supernodal_llt PRIVATE chudware_sim)
 set_target_properties(test_supernodal_llt PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+if(CHUDWARE_WITH_CHOLMOD AND CHOLMOD_INCLUDE_DIR AND CHOLMOD_LIBRARY)
+  target_compile_definitions(test_supernodal_llt PRIVATE CHUDWARE_WITH_CHOLMOD)
+  target_include_directories(test_supernodal_llt PRIVATE ${CHOLMOD_INCLUDE_DIR})
+endif()
 add_test(NAME supernodal_llt COMMAND test_supernodal_llt)
 
 # Steady-state thermal (heat-conduction) FEA gate — validates the conduction

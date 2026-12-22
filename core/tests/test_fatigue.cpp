@@ -475,6 +475,40 @@ TEST_CASE("zero-based: positive mean -> mean-stress penalty; gerber < goodman") 
     CHECK(gerber < goodman);
 }
 
+TEST_CASE("the same cycle scores the same whichever way the load is written") {
+    // A 1 mm^2 bar at 200 MPa, nu = 0, so the stress is uniform and every theory has a
+    // closed form: sa = sm = 100 MPa over 0..200 MPa.
+    const auto run = [](double force, double lmin, double lmax) {
+        json study = cube_study(json{{"se_corrected_mpa", 300.0},
+                                     {"ultimate_mpa", 800.0},
+                                     {"yield_mpa", 600.0},
+                                     {"lmin", lmin},
+                                     {"lmax", lmax}});
+        study["material"]["nu"] = 0.0;
+        study["loads"] = {{{"type", "pressure"},
+                           {"magnitude", -force},
+                           {"faces", {{"points", {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}},
+                                      {"tol_mm", 0.01}}}}};
+        const json out = fea_run_fatigue(study);
+        REQUIRE_MESSAGE(out.value("ok", false), out.dump());
+        return out;
+    };
+    const double sa = 100.0, sm = 100.0, sut = 800.0, sy = 600.0;
+    const std::map<std::string, double> exact = {
+        {"goodman", sa / (1.0 - sm / sut)},
+        {"gerber", sa / (1.0 - sm * sm / (sut * sut))},
+        {"soderberg", sa / (1.0 - sm / sy)},
+        {"asme", sa / std::sqrt(1.0 - sm * sm / (sy * sy))},
+        {"morrow", sa / (1.0 - sm / (sut + 345.0))}};
+    for (const json& out : {run(200.0, 0.0, 1.0), run(-200.0, -1.0, 0.0),
+                            run(200.0, -1.0, 0.0)}) {
+        CHECK(out["summary"]["crit_sigma_m"].get<double>() == doctest::Approx(sm).epsilon(1e-6));
+        for (const auto& [name, value] : exact)
+            CHECK_MESSAGE(out["summary"]["theories"][name]["sa_eq_mpa"].get<double>() ==
+                              doctest::Approx(value).epsilon(1e-6), name);
+    }
+}
+
 TEST_CASE("legacy load_type fallback: zero_based derives lmin=0,lmax=1") {
     json res = fea_run_fatigue(cube_study(json{{"se_corrected_mpa", 200.0},
                                                {"ultimate_mpa", 440.0},

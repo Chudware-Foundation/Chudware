@@ -231,6 +231,7 @@
   },
   "host": {
     "sketch": [
+      "test_sketch_badge_layout",
       "test_sketch_consumers",
       "test_sketch_model_snap"
     ],
@@ -408,6 +409,7 @@
       "services/mcp/test_fea_thermal_live.py",
       "services/mcp/test_mesh_size_delivery.py",
       "services/mcp/test_vibration_tool.py",
+      "services/sim/test_independent_references.py",
       "services/sim/test_solver_proofs.py",
       "services/sim/test_thermal_transient.py",
       "services/sim/test_thermal_transient_anchors.py",

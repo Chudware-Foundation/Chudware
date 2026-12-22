@@ -168,7 +168,8 @@ struct ActivePatch {
 ActivePatch active_patch(const std::vector<chudware::sim::ContactSpring>& springs,
                          const std::vector<double>& displacement) {
     ActivePatch out;
-    std::set<int> counted;
+    std::set<int> counted, counted_b;
+    double area_b = 0.0;
     for (const auto& s : springs) {
         double rel = 0.0;
         for (int d = 0; d < 3; ++d)
@@ -178,7 +179,9 @@ ActivePatch active_patch(const std::vector<chudware::sim::ContactSpring>& spring
         if (s.gap0_mm + rel >= 0.0) continue;
         ++out.pairs;
         if (counted.insert(s.a).second) out.area_mm2 += s.area_mm2;
+        if (counted_b.insert(s.b).second) area_b += s.area_b_mm2;
     }
+    out.area_mm2 = std::min(out.area_mm2, area_b);
     return out;
 }
 
@@ -638,8 +641,7 @@ TEST_CASE("contact: a coarse interface that funnels the load is refused") {
     CHECK(res.required_interface_size_mm <= 4.0 * gap + 1e-9);
     CHECK(res.reason.find("interface_size_mm") != std::string::npos);
 
-    // And the solve really does produce the artefact the refusal describes: it
-    // converges, it balances, and it prices a 16 mm^2 seat as ten times its area.
+    // The solve converges and balances, but on too few pairs to trust its pressure.
     const int n_nodes = static_cast<int>(m.points.size() / 3);
     std::vector<double> forces(static_cast<std::size_t>(n_nodes) * 3, 0.0);
     const std::vector<int> base = nodes_at_z(m, 0.0);
@@ -659,9 +661,10 @@ TEST_CASE("contact: a coarse interface that funnels the load is refused") {
     const chudware::sim::FeaContactGroup& g = report.groups[0];
     CHECK(g.contact_force_n == doctest::Approx(F).epsilon(0.05));
     CHECK(report.active_pairs < chudware::sim::kContactMinActivePairs);
-    CHECK(g.contact_area_mm2 > 5.0 * pad * pad);
+    // The plate alone would claim 6x this area; the pad's own face bounds it.
+    CHECK(g.contact_area_mm2 == doctest::Approx(pad * pad).epsilon(0.01));
     const double mean_pressure = g.contact_force_n / g.contact_area_mm2;
-    CHECK(mean_pressure < 0.2 * F / (pad * pad));
+    CHECK(mean_pressure == doctest::Approx(F / (pad * pad)).epsilon(0.05));
 
     // The a-posteriori clause refuses on the active set alone, so a geometry whose
     // funnel only shows up after the solve is caught too.
@@ -727,19 +730,16 @@ TEST_CASE("contact: interface_size_mm resolves the same seat into a real patch")
     CHECK(r.reaction_force_n[2] == doctest::Approx(F).epsilon(0.02));
     CHECK(g.contact_force_n == doctest::Approx(F).epsilon(0.05));
 
-    // Pressure is now force over an area the mesh resolved. Node-pair tributary
-    // areas cannot be tighter than the seat itself, nor wider than the seat plus
-    // the one-element lateral band the pairing searches — and the solver's own
-    // number agrees with the active set the displacement field implies.
-    CHECK(g.contact_area_mm2 >= pad * pad);
-    CHECK(g.contact_area_mm2 <=
-          (pad + 2.0 * cand.interface_h_mm) * (pad + 2.0 * cand.interface_h_mm));
+    // The patch cannot exceed the pad's own face (a few of its nodes may stay open), and
+    // the solver's number agrees with the active set the displacement field implies.
+    CHECK(g.contact_area_mm2 <= pad * pad * (1.0 + 1e-9));
+    CHECK(g.contact_area_mm2 > 0.8 * pad * pad);
     const ActivePatch patch = active_patch(cand.springs, r.displacement);
     CHECK(patch.pairs == report.active_pairs);
     CHECK(patch.area_mm2 == doctest::Approx(g.contact_area_mm2).epsilon(1e-9));
     const double mean_pressure = g.contact_force_n / g.contact_area_mm2;
     const double seat_pressure = F / (pad * pad);
-    CHECK(mean_pressure > 0.25 * seat_pressure);
+    CHECK(mean_pressure == doctest::Approx(seat_pressure).epsilon(0.25));
     CHECK(mean_pressure <= g.max_contact_pressure_mpa + 1e-9);
 
     chudware::sim::ContactResolution solved = res;

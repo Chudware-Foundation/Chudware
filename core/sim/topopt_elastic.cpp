@@ -7,7 +7,7 @@
 
 #include <Eigen/SparseCholesky>
 #ifdef CHUDWARE_WITH_CHOLMOD
-#include <Eigen/CholmodSupport>
+#include "sim/cholmod_llt.h"
 #endif
 
 #include <algorithm>
@@ -139,7 +139,7 @@ struct SpdFactor::Impl {
   using Ldlt = Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>, Eigen::Lower,
                                      Eigen::AMDOrdering<int>>;
 #ifdef CHUDWARE_WITH_CHOLMOD
-  using Cholesky = Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>>;
+  using Cholesky = CholmodLLT;
 #else
   using Cholesky = SupernodalLLT;
 #endif
