@@ -11,6 +11,7 @@
 #include "geom/edge_analysis.h"
 #include "geom/face_normal.h"
 #include "geom/fit.h"
+#include "geom/optimal_box.h"
 #include "geom/wall_thickness.h"
 #include "materials/materials.h"
 #include "util/aicm_handoff.h"
@@ -297,8 +298,7 @@ namespace session_detail {
 // TShapes (compile checkpoints and display meshes retain these same shapes).
 double sim_bbox_diag(const TopoDS_Shape& shape) {
     try {
-        Bnd_Box box;
-        BRepBndLib::AddOptimal(shape, box, Standard_False);
+        const Bnd_Box box = ::geom::optimal_box(shape, true);
         if (box.IsVoid()) return 100.0;
         double xmin, ymin, zmin, xmax, ymax, zmax;
         box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
