@@ -7,6 +7,7 @@
 #include "doc/motion_dynamics.h"
 #include "geom/airfoil.h"
 #include "geom/assembly_clearance.h"
+#include "geom/minimum_distance.h"
 #include "mate/mate.h"
 #include "materials/materials.h"
 #include "util/thread_pool.h"
@@ -61,6 +62,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -208,18 +210,6 @@ bool interference_rigid_shape(const TopoDS_Shape& shape) {
 bool interference_same_topology(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     return !a.IsNull() && !b.IsNull() && a.IsPartner(b) &&
            a.Orientation() == b.Orientation();
-}
-
-TopoDS_Shape interference_local_boundary(const TopoDS_Shape& shape) {
-    // Keep every shell, including cavity walls and every solid of a compound.
-    // Only new container topology is allocated; shared geometry is never modified.
-    BRep_Builder builder;
-    TopoDS_Compound boundary;
-    builder.MakeCompound(boundary);
-    const TopoDS_Shape local = shape.Located(TopLoc_Location());
-    for (TopExp_Explorer shell(local, TopAbs_SHELL); shell.More(); shell.Next())
-        builder.Add(boundary, shell.Current());
-    return boundary;
 }
 
 struct InterferenceSolid {
@@ -736,7 +726,7 @@ enum class InterferenceKind { none, interference, clearance, contact };  // none
 // overlap meshes and world-space overlap bounds must be rebuilt at the actual pose.
 struct InterferenceSweepCache {
     struct Member {
-        TopoDS_Shape source, normalized, evaluated, boundary;
+        TopoDS_Shape source, normalized, evaluated;
         Bnd_Box box;
         double volume = 0.0;
         bool valid = false;
@@ -945,7 +935,6 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                                         {"size", {xb - xa, yb - ya, zb - za}}};
                         usable[i] = true;
                         if (cached) {
-                            if (!geometry_reused) cached->boundary.Nullify();
                             cached->evaluated = shape;
                             cached->volume = volume;
                             cached->box = boxes[i];
@@ -979,17 +968,14 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
     json pair_failures = json::array();
     std::size_t pairs_checked = 0;
     std::size_t pairs_reused = 0;
-    // Lazy, per-report boundaries for Evaluate; motion retains local boundaries
-    // alongside its pinned immutable member topology, not alongside a world pose.
-    std::vector<TopoDS_Shape> boundaries(classify_threshold && !sweep_cache ? n : 0);
-    std::vector<std::once_flag> boundary_once(n);
-    auto boundary_at = [&](std::size_t i) {
-        TopoDS_Shape& local = sweep_cache ? sweep_cache->members[i].boundary : boundaries[i];
-        const TopoDS_Shape& shape = members[i].second;
-        std::call_once(boundary_once[i], [&] {
-            if (local.IsNull()) local = interference_local_boundary(shape);
+    // Built only for the members of a pair whose distance is measured.
+    std::vector<std::unique_ptr<const ::geom::DistanceOperand>> operands(n);
+    std::vector<std::once_flag> operand_once(n);
+    auto operand_at = [&](std::size_t i) -> const ::geom::DistanceOperand& {
+        std::call_once(operand_once[i], [&] {
+            operands[i] = std::make_unique<const ::geom::DistanceOperand>(members[i].second);
         });
-        return local.Moved(shape.Location());
+        return *operands[i];
     };
     // Each placed member's conservative solid bounds are shared by all its
     // candidate pairs, but only computed if its aggregate box overlaps another.
@@ -1247,15 +1233,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             try {
                 // For proven-disjoint solids the minimum set distance is on
                 // their boundaries (also for hollow/multi-solid members).
-                // Keep the identical OCCT extrema algorithm and precision;
-                // only its redundant SolidTreatment pass is omitted.
-                BRepExtrema_DistShapeShape distance(
-                    boundary_distance_safe ? boundary_at(i) : members[i].second,
-                    boundary_distance_safe ? boundary_at(j) : members[j].second);
-                if (!distance.IsDone()) {
-                    return fail("distance_failed");
-                }
-                const double value = distance.Value();
+                const double value = ::geom::minimum_distance(operand_at(i), operand_at(j),
+                                                              boundary_distance_safe);
                 if (!std::isfinite(value) || value < 0.0) {
                     return fail("distance_invalid");
                 }
