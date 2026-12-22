@@ -794,6 +794,51 @@ TEST_CASE("eval_interference: a repeated check reuses parts at a rounded placeme
     CHECK(moved.at("pairs_reused") == 1);
     CHECK(moved.at("interferences").empty());
     chudware::doc::doc_close(id);
+
+TEST_CASE("eval_interference: solids whose surfaces never meet are apart or one inside the other") {
+    const auto box = [](double x, double y, double z, double size) {
+        return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), size, size, size).Shape();
+    };
+    // A closed housing with a 20 mm cavity, and a solid block of the same size.
+    const TopoDS_Shape housing =
+        BRepAlgoAPI_Cut(box(0, 0, 0, 30), box(5, 5, 5, 20)).Shape();
+    const struct { const char* name; TopoDS_Shape shape; } parts[] = {
+        {"housing", housing}, {"block", box(100, 0, 0, 30)},
+        // Two loose solids: one in the cavity, one far from everything.
+        {"loose", interference_compound({box(12, 12, 12, 4), box(12, 60, 12, 4)})},
+        // Buried in the block and in the wall of the housing, touching no surface.
+        {"buried", interference_compound({box(112, 12, 12, 4), box(1, 1, 1, 2)})}};
+    std::vector<std::unique_ptr<IntegrityFixtureFile>> files;
+    json ops = json::array();
+    for (const bool reversed : {false, true}) {
+        CAPTURE(reversed);
+        ops = json::array();
+        for (int k = 0; k < 4; ++k) {
+            const auto& part = parts[reversed ? 3 - k : k];
+            files.push_back(std::make_unique<IntegrityFixtureFile>(IntegrityFixtureFile{
+                std::filesystem::temp_directory_path() / (std::string("apart_") + part.name + ".brep")}));
+            REQUIRE(BRepTools::Write(part.shape, files.back()->path.string().c_str()));
+            ops.push_back({{"op", "asm_insert_component"}, {"fixed", true}, {"name", part.name},
+                           {"source", {{"path", files.back()->path.string()}}}});
+        }
+        const std::string id = doc_new("assembly", "Apart").at("doc_id");
+        doc_apply_ops(id, -1, ops, false);
+        for (const char* mode : {"exact", "threshold"}) {
+            CAPTURE(mode);
+            const json report = doc_eval_interference(id, {{"clearance_mode", mode}});
+            REQUIRE_MESSAGE(report.at("complete") == true, report.dump());
+            CHECK(report.at("pairs_checked") == 6);
+            std::map<std::set<std::string>, double> volume;
+            for (const json& row : report.at("interferences"))
+                volume[{row.at("a").get<std::string>(), row.at("b").get<std::string>()}] =
+                    row.at("volume");
+            REQUIRE(volume.size() == 2);
+            CHECK(volume.at({"block", "buried"}) == doctest::Approx(64.0));
+            CHECK(volume.at({"housing", "buried"}) == doctest::Approx(8.0));
+        }
+        chudware::doc::doc_close(id);
+        files.clear();
+    }
 }
 
 // (2) box + boss + engulfing cut -> doc_eval_feature_overlap must report a boss_swallowed
