@@ -10,6 +10,7 @@
 #include "ui_audit.h"
 #include "viewport_panel.h"
 #include "layout.h"
+#include "settings_modal.h"
 #include "../render/id_pass.h"
 #include "firmware/fw_workspace.h"
 #include <imgui_internal.h>
@@ -45,7 +46,8 @@ namespace scenario_detail {
 // engine and panels are idle, settle, run a ui::audit pass (ImGui test-engine item hooks see every
 // item of every window: ID conflicts + horizontally clipped items, plus rendered text that is cut off
 // or drawn over other text; no pointer involved), capture
-// scratch/simaudit/<nn>_<state>.png and rewrite scratch/simaudit/report.json {states:[{name,
+// scratch/simaudit/<nn>_<state>.png, then do the same for the rest of a pane that scrolls, one
+// screenful at a time (<state>_part2, _part3, ...), and rewrite scratch/simaudit/report.json {states:[{name,
 // conflicts, overflows, items_seen, ...}], skipped, totals}. One "simaudit: <state> conflicts=N"
 // line per state; the process exits non-zero when anything was found (or setup failed).
 // CHUDWARE_SIMAUDIT_FRAMES: frames recorded per state (default 4); CHUDWARE_SIMAUDIT_MAX_FRAMES:
@@ -76,6 +78,9 @@ struct SimAuditShot {
     int studyBefore = 0;
     double waitStart = 0.0, subStart = 0.0, t0 = 0.0;
     size_t idx = 0;
+    int part = 0;             // which screenful of the current state's scrolling pane
+    ImGuiID scrolled = 0;     // that pane, and where the state itself had scrolled it to
+    float scrollStart = 0.0f;
     std::string dir, capture, queued, note, asmDoc;
     std::string topoStructId;  // the structural topology study (re-selected after topology_heat_flow)
     bool meshWait = false;  // the current mesh state's preview started (waits for the SimClient)
@@ -283,6 +288,58 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
     return step;
 }
 
+// Real clicks on the named controls, one after the other. "=text" types into the field clicked before
+// it and presses Enter. `window` is where a control that has not been drawn yet is looked for.
+static SaStep saPress(const char* name, std::function<void(AppState&, ui::SimManager&)> open,
+                      std::vector<std::string> controls, const char* window = nullptr) {
+    SaStep s;
+    s.name = name;
+    s.enter = [name, open, controls, window](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+        ui::audit::observedItems();
+        ImGuiIO& io = ImGui::GetIO();
+        if (A.sub == 0) {
+            g_simNavigation = ShotNavigation();
+            if (open) open(st, sm);
+            A.subStart = pipingNow();
+            A.sub = 1;
+            return SaEnter::Again;
+        }
+        constexpr int kPhases = 10;  // the last ones let the press or the entry take effect
+        const size_t at = static_cast<size_t>(A.sub - 1) / kPhases;
+        const int phase = (A.sub - 1) % kPhases;
+        if (at >= controls.size()) return SaEnter::Done;
+        const std::string& control = controls[at];
+        if (control[0] == '=') {
+            if (phase == 0) io.AddInputCharactersUTF8(control.c_str() + 1);
+            else if (phase == 2) io.AddKeyEvent(ImGuiKey_Enter, true);
+            else if (phase == 3) io.AddKeyEvent(ImGuiKey_Enter, false);
+        } else if (phase == 0) {
+            const auto* item = shotItem(control.c_str(), true, window);
+            if (!item) item = shotItem(control.c_str());  // a popup opened by the press before
+            if (!item) {
+                if (pipingNow() - A.subStart > kSaIdleTimeoutS) {
+                    saFail("control_missing", std::string(name) + ": " + control);
+                    return SaEnter::Done;
+                }
+                shotScrollTo(control.c_str(), shotItem(control.c_str(), false) ? nullptr : window);
+                return SaEnter::Again;
+            }
+            A.inputPoint = shotPoint(*item);
+            io.AddMousePosEvent(A.inputPoint.x, A.inputPoint.y);
+        } else if (phase == 2 || phase == 3) {
+            io.AddMousePosEvent(A.inputPoint.x, A.inputPoint.y);
+            io.AddMouseButtonEvent(0, phase == 2);
+        }
+        if (phase == kPhases - 1) {
+            g_simNavigation = ShotNavigation();
+            A.subStart = pipingNow();
+        }
+        ++A.sub;
+        return SaEnter::Again;
+    };
+    return s;
+}
+
 static SaStep saPickCmd(const char* name, int tab, const char* role, const char* cmd) {
     SaStep s;
     s.name = name;
@@ -488,10 +545,11 @@ static void saBuildSteps(SimAuditShot& A) {
            },
            [](AppState& st, ui::SimManager&) { return st.colormapOn; }, 25.0);
     // Every kind of field at once: contact, a material of the study's own and an agent's keys.
-    const auto filled = [&](const char* name, int tab, const char* cmd, nlohmann::json extra) {
-        custom(name, 0, [tab, cmd, extra](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+    const auto edited = [&](const char* name, int tab, const char* cmd,
+                            std::function<void(nlohmann::json&)> edit) {
+        custom(name, 0, [tab, cmd, edit](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
             auto definition = sm.activeStudyDefinition();
-            definition.merge_patch(extra);
+            edit(definition);
             std::string error;
             if (!sm.configureActiveStudy(st, definition, error)) {
                 if (A.sub == 0) { A.sub = 1; A.subStart = pipingNow(); }
@@ -502,12 +560,20 @@ static void saBuildSteps(SimAuditShot& A) {
             return SaEnter::Done;
         });
     };
+    const auto filled = [&](const char* name, int tab, const char* cmd, nlohmann::json extra) {
+        edited(name, tab, cmd, [extra](nlohmann::json& definition) { definition.merge_patch(extra); });
+    };
     const nlohmann::json ownMaterial = {{"name", "Test steel"}, {"E_mpa", 210000.0}, {"nu", 0.3},
         {"density_g_cm3", 7.85}, {"yield_mpa", 250.0}, {"plasticity", {{"enabled", true}}}};
     filled("static_filled_parameters", kSaTabStatic, "sim_parameters",
            {{"contact", {{"enabled", true}, {"max_gap_mm", 0.2}}},
             {"metadata", {{"owner", "agent"}, {"probe_depth_mm", 4.5}, {"checked", true}}}});
     filled("static_filled_material", kSaTabStatic, "sim_material", {{"material", ownMaterial}});
+
+    // The rows that name bodies: one pair glued, one pair touching.
+    filled("static_body_pairs", kSaTabStatic, "sim_parameters",
+           {{"contact", nullptr}, {"interfaces", {{"bonded", nlohmann::json::array({nlohmann::json::array({1, 2})})},
+                              {"contact", nlohmann::json::array({nlohmann::json::array({1, 2})})}}}});
 
     // ---- Modal ----
     S.push_back(saCmd("modal_new", kSaTabModal, "sim_new_modal"));
@@ -531,6 +597,13 @@ static void saBuildSteps(SimAuditShot& A) {
     S.push_back(saPickCmd("thermal_fixed_temp", kSaTabThermal, "min_x", "sim_fixture"));
     S.push_back(saPickCmd("thermal_heat_loads", kSaTabThermal, "max_x", "sim_load_heat"));
     S.push_back(saCmd("thermal_fea_complete_parameters", kSaTabThermal, "sim_parameters"));
+    // Heating over time: a list of times and a heat load that changes in steps.
+    edited("thermal_heat_steps", kSaTabThermal, "sim_parameters", [](nlohmann::json& d) {
+        d["transient"] = {{"t_end_s", 60.0}, {"dt_s", 0.5}, {"t_init_c", 20.0},
+                          {"frame_times_s", {0.0, 12.5, 30.0, 60.0}}};
+        if (d.contains("loads") && d["loads"].is_array() && !d["loads"].empty())
+            d["loads"][0]["schedule"] = {{"points", {{0.0, 1.0}, {12.5, 0.25}, {30.0, 0.0}}}, {"period_s", 0.0}};
+    });
     S.push_back(saCmd("thermal_results", kSaTabThermal, "sim_results"));
     S.push_back(saCmd("thermal_cfd_new", kSaTabThermal, "sim_new_thermal"));
     S.push_back(saCmd("thermal_cfd_boundaries", kSaTabThermal, "sim_flow_bc"));
@@ -551,6 +624,14 @@ static void saBuildSteps(SimAuditShot& A) {
     S.push_back(saCmd("contact_complete_parameters", kSaTabStatic, "sim_parameters"));
     S.push_back(saCmd("freq_response_new", kSaTabModal, "sim_new_freqresp"));
     S.push_back(saCmd("freq_response_complete_parameters", kSaTabModal, "sim_parameters"));
+
+    // Lists as long as measured data: they are shown in pages.
+    edited("freq_response_long_lists", kSaTabModal, "sim_parameters", [](nlohmann::json& d) {
+        d["sweep_hz"] = nlohmann::json::array();
+        for (int i = 0; i < 300; ++i) d["sweep_hz"].push_back(10.0 + 12.345 * i);
+        d["psd_breakpoints"] = nlohmann::json::array();
+        for (int i = 0; i < 25; ++i) d["psd_breakpoints"].push_back({20.0 + 80.0 * i, 0.0125 + 0.001 * i});
+    });
 
     // ---- EM (the first command probes the em_* backend, so it is issued again once answered) ----
     custom("em_eigenmode", 0, [](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
@@ -715,6 +796,17 @@ static void saBuildSteps(SimAuditShot& A) {
     S.push_back(withNote(ui::PipingPanel::Form::Vessel,
                          saExpanded("piping_vessel_advanced_parameters", pipeTab, "sim_piping_vessel",
                                     "Advanced parameters", 0, "Setup")));
+    custom("piping_vessel_nozzles", 0, [](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+        auto setup = sm.piping().setupDefinition(ui::PipingPanel::Form::Vessel);
+        setup["nozzles"] = nlohmann::json::array({
+            {{"name", "Manway"}, {"location", "shell"}, {"outside_diameter_mm", 508.0}, {"wall_mm", 9.53},
+             {"pad_outside_diameter_mm", 812.8}, {"pad_thickness_mm", 12.7}},
+            {{"name", "Steam outlet"}, {"location", "head"}, {"outside_diameter_mm", 114.3}, {"wall_mm", 6.02}}});
+        std::string error;
+        if (!sm.piping().configureSetup(st, ui::PipingPanel::Form::Vessel, setup, error))
+            A.note = "nozzles not saved: " + error;
+        return SaEnter::Done;
+    });
     S.push_back(saCmd("piping_duct", pipeTab, "sim_piping_duct"));
     S.push_back(withNote(ui::PipingPanel::Form::Duct,
                          saExpanded("piping_duct_advanced_parameters", pipeTab, "sim_piping_duct",
@@ -757,6 +849,13 @@ static void saBuildSteps(SimAuditShot& A) {
         return SaEnter::Done;
     }, nullptr, 60.0);
     S.push_back(saCmd("hyd_add_component", hydTab, "sim_hyd_add", VP));
+    S.push_back(saPress("hyd_component_settings", [hydTab](AppState& st, ui::SimManager& sm) {
+        saRun(st, sm, hydTab, "sim_hyd_add");
+        sm.hydraulic().selectComponent3d(sm.hydraulic().componentIdByName("DCV 4/3"));
+    }, {"Other settings"}, "SimulationManager"));
+    S.push_back(saPress("hyd_hose_settings", [hydTab](AppState& st, ui::SimManager& sm) {
+        saRun(st, sm, hydTab, "sim_hyd_add");
+    }, {"Hoses", "Relief return", "More hose settings"}, "SimulationManager"));
     S.push_back(saCmd("hyd_connect", hydTab, "sim_hyd_hose"));
     S.push_back(saAction("hyd_size_cylinder", hydTab, "sim_hyd_size_cyl",
                          [](AppState& st, ui::SimManager& sm) {
@@ -844,7 +943,12 @@ static void saBuildSteps(SimAuditShot& A) {
     S.push_back(saCmd("circuit_transient", -1, "sim_circuit_tran"));
     S.push_back(saExpanded("circuit_transient_parameters", -1, "sim_circuit_tran",
                             "Circuit parameters"));
+    S.push_back(saPress("circuit_named_values", nullptr,
+                        {"/new_name", "=load_resistance", "Add number", "/new_name", "=model", "Add text"},
+                        "SimulationManager"));
     S.push_back(saCmd("simulate_firmware_setup", -1, "sim_firmware_setup"));
+    S.push_back(saPress("simulate_firmware_checks", nullptr,
+                        {"Add check", "Add check", "/checks/1/kind", "Pin period"}, "SimulationManager"));
     S.push_back(saExpanded("simulate_firmware_metadata", -1, "sim_firmware_setup",
                             "Scenario details and electrical links", 0, "GPIO edges"));
     custom("board_thermal_setup", 0, [](AppState& st, ui::SimManager&, SimAuditShot& A) {
@@ -878,6 +982,9 @@ static void saBuildSteps(SimAuditShot& A) {
         A.note = "Real outlined PCB; no powered-result palette or thermal solve fabricated.";
         return SaEnter::Done;
     });
+    S.push_back(saPress("board_thermal_over_time", nullptr,
+                        {"Over time", "/transient/frame_times_s/add", "/transient/frame_times_s/add"},
+                        "SimulationManager"));
     custom("firmware_workspace_interactive_setup", VP, [](AppState& st, ui::SimManager&, SimAuditShot& A) {
         ui::firmware::seedFirmwareShotFixture();
         ui::firmware::openFirmwareEmulationSetup();
@@ -995,6 +1102,13 @@ static void saBuildSteps(SimAuditShot& A) {
         return !st.rpc.busy() && (sm.motionHasResult() || !sm.runUi().running);
     }, 30.0);
     motionStep("motion_playback", "sim_results", VP, nullptr, kSaIdleTimeoutS);
+
+    // The form for a tool's default arguments. Last, because the Settings window stays open.
+    S.push_back(saPress("settings_tool_arguments", [](AppState& st, ui::SimManager&) {
+        st.openSettings = true;
+        st.openSettingsTab = SettingsAiTools;
+    }, {"##tool_filter", "=hydraulic_simulate", "Options", "/new_name", "=duration_s", "Add number",
+        "/new_name", "=solver_note", "Add text"}, "Settings"));
 }
 
 // Part + faces, then the Simulate workspace. Returns once setup is complete (A.setup == 2).
@@ -1051,6 +1165,21 @@ static void saSetup(AppState& st, SimAuditShot& A) {
     A.setup = 2;
     A.waitStart = 0.0;
     A.settle = 8;
+}
+
+// The pane of the current state with the most room that scrolls: a setup column, a popup or the
+// firmware workspace.
+static ImGuiWindow* saScrollPane(const std::string& state) {
+    ImGuiWindow* best = nullptr;
+    for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
+        if (!w->Active || w->Hidden || w->ScrollMax.y <= 1.0f) continue;
+        const ImGuiWindow* root = w->RootWindow ? w->RootWindow : w;
+        const bool popup = (root->Flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Modal)) != 0;
+        const bool firmware = state.rfind("firmware_workspace", 0) == 0;
+        if (!popup && std::strstr(w->Name, firmware ? "irmware" : "SimulationManager") == nullptr) continue;
+        if (!best || w->Size.x * w->Size.y > best->Size.x * best->Size.y) best = w;
+    }
+    return best;
 }
 
 void simAuditTick(AppState& st) {
@@ -1180,20 +1309,22 @@ void simAuditTick(AppState& st) {
             }
             ui::audit::AuditOptions o;
             o.regions = ui::audit::RegionLeftPane | ui::audit::RegionFloating | step.regions;
-            if (st.ribbonTab != A.lastRibbonTab) {  // each ribbon tab is reported once
+            if (A.part == 0 && st.ribbonTab != A.lastRibbonTab) {  // each ribbon tab is reported once
                 o.regions |= ui::audit::RegionRibbon;
                 A.lastRibbonTab = st.ribbonTab;
             }
             o.frames = A.auditFrames;
             o.maxFrames = A.maxFrames;
-            if (!ui::audit::begin(step.name, o)) { saFail("audit", "ui::audit::begin refused " + step.name); return; }
+            const std::string name = step.name + (A.part ? "_part" + std::to_string(A.part + 1) : "");
+            if (!ui::audit::begin(name, o)) { saFail("audit", "ui::audit::begin refused " + name); return; }
             A.stage = 4;
             return;
         }
         case 4: {  // record, then capture the settled state
             nlohmann::json res = ui::audit::lastResult();
+            const std::string name = step.name + (A.part ? "_part" + std::to_string(A.part + 1) : "");
             char file[160];
-            std::snprintf(file, sizeof(file), "%02d_%s.png", A.shotNo + 1, step.name.c_str());
+            std::snprintf(file, sizeof(file), "%02d_%s.png", A.shotNo + 1, name.c_str());
             res["capture"] = A.dir + "/" + file;
             res["ribbon_tab"] = st.ribbonTab;
             if (!A.note.empty()) res["note"] = A.note;
@@ -1206,7 +1337,7 @@ void simAuditTick(AppState& st) {
             A.totalCut += ncut;
             A.totalOverlaps += nover;
             std::printf("simaudit: %s conflicts=%d overflows=%d cut_text=%d text_overlaps=%d items_seen=%d%s%s%s\n",
-                        step.name.c_str(), nc, no, ncut, nover,
+                        name.c_str(), nc, no, ncut, nover,
                         res.value("items_seen", 0), res.value("truncated", false) ? " (capped)" : "",
                         A.note.empty() ? "" : " note: ", A.note.c_str());
             std::fflush(stdout);
@@ -1215,6 +1346,30 @@ void simAuditTick(AppState& st) {
             A.queued = A.dir + "/" + file;
             A.settle = 1;
             ++A.shotNo;
+            A.stage = 5;
+            return;
+        }
+        case 5: {  // the rest of a scrolling pane: from its top down, then back to where it was
+            constexpr int kMaxParts = 16;
+            ImGuiWindow* pane = A.part ? ImGui::FindWindowByID(A.scrolled) : saScrollPane(step.name);
+            if (pane && pane->Active && A.part + 1 < kMaxParts) {
+                float next = pane->Scroll.y + pane->InnerClipRect.GetHeight() * 0.85f;
+                if (A.part == 0) {
+                    A.scrolled = pane->ID;
+                    A.scrollStart = pane->Scroll.y;
+                    if (A.scrollStart > 1.0f) next = 0.0f;
+                }
+                if (next == 0.0f || pane->Scroll.y < pane->ScrollMax.y - 1.0f) {
+                    ImGui::SetScrollY(pane, ImMin(next, pane->ScrollMax.y));
+                    ++A.part;
+                    A.stage = 3;
+                    A.settle = 8;
+                    return;
+                }
+            }
+            if (A.part && pane) ImGui::SetScrollY(pane, A.scrollStart);
+            A.part = 0;
+            A.scrolled = 0;
             ++A.idx;
             A.stage = 0;
             A.waitStart = 0.0;
@@ -1232,7 +1387,7 @@ bool simAuditEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, 
     if (!A.capture.empty() && (!st.rpc.busy() || ++A.captureWait > 120)) {
         std::error_code ec;
         std::filesystem::create_directories(A.dir, ec);
-        const bool last = A.done || A.idx >= A.steps.size();
+        const bool last = A.done || A.idx + 1 >= A.steps.size();
         writeBackbufferPng(A.capture.c_str(), dw, dh, last ? screenshotPath : nullptr);
         A.capture.clear();
         A.captureWait = 0;
