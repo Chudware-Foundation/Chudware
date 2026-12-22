@@ -206,7 +206,9 @@ void SimManager::addJoints(AppState &st, Study &s, bool bolt, const json &found,
     if (bolt)
       for (auto it = list.rbegin(); it != list.rend(); ++it)
         if (textOf(*it, "size", "") == row["size"]) {
-          copyNativeKeys(row, *it, {"grade", "torque_nm", "nut_factor", "preload_n", "washers"});
+          for (const char *key : {"grade", "torque_nm", "nut_factor", "preload_n", "washers"})
+            if (it->contains(key))
+              row[key] = (*it)[key];
           break;
         }
     list.push_back(std::move(row));
