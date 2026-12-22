@@ -804,6 +804,12 @@ published copy, so check them against your own edition of the code.
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
   those code paths unlikely. It does not exclude one. The tests call the solver kernels directly;
   meshing, face selection and unit conversion are covered by other tests, not by these proofs.
+- **The shape of the mesh. Known fault, being fixed.** The proofs hold for the mesh the solver is given,
+  and that mesh can differ from the part: sharp inward corners are partly filled and straight edges can be
+  stepped. On a 30 × 25 × 2 mm plate with a slot and a notch the third natural frequency read 3 % high at
+  the default size and 11 % high at 4.5 mm, against a 0.6 mm mesh; the first was within 2 %. Stress at such
+  a corner has not been measured and must not be relied on. Look at the mesh before you use a result, and
+  repeat the study with a smaller element size.
 - **Your inputs** (A6) and whether A1 to A5 describe your part.
 - **Peak stress at sharp corners, point loads and fixture edges** (A8). It has no finite value.
 - **Fatigue life.** The formulas are checked; the material curves they use have large scatter.
