@@ -3114,7 +3114,7 @@ chudware_apply_test_suites(core)
 # the daemon and the geometry worker. release.yml builds only this target, because in
 # an LTO build every test program is a link-time code generation link of its own
 # (about 45 minutes on the release runner) and the Windows gate runs those tests.
-set(_chudware_shipped_targets chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl)
+set(_chudware_shipped_targets chudware chudware-hostd chudware-shape-build-worker chudware_3dm chudware_ocl polymesh)
 add_custom_target(chudware_release_programs)
 foreach(_chudware_shipped ${_chudware_shipped_targets})
   if(TARGET ${_chudware_shipped})
