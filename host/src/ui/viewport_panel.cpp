@@ -1790,7 +1790,7 @@ static void drawManipArrow(ImDrawList* dl, const ImVec2& c, const ImVec2& tipP, 
     const float sc = ui::uiScale;
     const ImU32 acc  = ui::Palette::toU32(pal.accent);
     const ImU32 accS = ui::Palette::toU32(pal.accentSoft);
-    float rimF[4]; ui::Palette::withAlpha(pal.viewportEdge, rimF, 0.80f);
+    float rimF[4]; ui::Palette::withAlpha(pal.modelEdge, rimF, 0.80f);
     const ImU32 rim = ui::Palette::toU32(rimF);
     const float lw = (dragging ? 3.0f : (hot ? shaftW + 0.6f : shaftW)) * sc;
     const float hl = headLen * sc, hw = headW * sc;
@@ -5472,10 +5472,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const bool hudHot = hudZone.Contains(mp) || s_zoomAreaArmed ||
                 ImGui::IsPopupOpen("##hu_vieworient") || ImGui::IsPopupOpen("##hu_dispstyle") ||
                 ImGui::IsPopupOpen("##hu_hideshow");
-            // Idle floor raised 0.20 -> 0.38 (contrast audit P1): at 0.20 the idle icons landed at
-            // ~25% alpha and vanished over busy/contrasty models. The icon floor and a fixed halo
+            // Idle floor 0.65: lower and the resting icons fade out over the dark canvases and over
+            // busy models. The icon floor and a fixed halo
             // minimum below keep the resting toolbar findable over ANY backdrop.
-            const float targetFade = hudHot ? 1.0f : 0.38f;
+            const float targetFade = hudHot ? 1.0f : 0.65f;
             s_huFade += (targetFade - s_huFade) * std::min(1.0f, io.DeltaTime * 10.0f);
             const float pillA = 0.38f * s_huFade;
             const int iconA = (int)(200.0f * s_huFade + 55.0f);
@@ -6353,8 +6353,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     vdl->AddTriangleFilled(tip, p1, p2, col);
                 }
             }
-            // Hub: canvas-stable dark ink over a light halo disc (was overlayText — near-white in
-            // the dark theme, washed out on the light canvas).
+            // Hub: canvas ink over a canvas-toned halo disc.
             vdl->AddCircleFilled(ImVec2(cx, cy), 2.8f * ts, axHalo);
             vdl->AddCircleFilled(ImVec2(cx, cy), 2.0f * ts,
                                  ui::Palette::toU32(ui::palette.viewportEdge));

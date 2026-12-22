@@ -98,24 +98,6 @@ bool windowButton(const char* id, WinBtn kind, float h, bool maximized) {
 
 namespace ui {
 
-// Glass v2.1: the title bar stays a SOLID chrome band (locked design) but subtly adopts the
-// Global glass group's user tint — mirror of ribbon_chromeTint in widgets/ribbon.cpp.
-static ImVec4 titleBar_chromeTint(const float base[4]) {
-    const ui::GlassStyleResolved& gs = ui::glassStyleResolved(ui::GlassGroup::Global);
-    ImVec4 c(base[0], base[1], base[2], base[3]);
-    if (gs.tintStrength <= 0.001f || gs.tintSat <= 0.001f) return c;
-    float h, sat, v;
-    ImGui::ColorConvertRGBtoHSV(c.x, c.y, c.z, h, sat, v);
-    float tr, tg, tb;
-    ImGui::ColorConvertHSVtoRGB(gs.tintHue / 360.0f, gs.tintSat, v, tr, tg, tb);
-    float m = gs.tintStrength * 0.35f;
-    if (m > 1.0f) m = 1.0f;
-    c.x += (tr - c.x) * m;
-    c.y += (tg - c.y) * m;
-    c.z += (tb - c.z) * m;
-    return c;
-}
-
 // ---- procedural line-art glyphs for the title-bar chips -----------------
 // Vector-drawn with ImDrawList so they stay crisp at any uiScale and adapt to
 // both themes (stroke color = the chip's text color). Consistent stroke width
@@ -671,17 +653,10 @@ struct FilMenuDrawer {
                 saveSettings(st.settings);
             }
             ImGui::Separator();
-            bool isLight = (ui::activeTheme == ui::Theme::Light);
-            if (ImGui::MenuItem("Light theme", nullptr, isLight)) {
-                ui::Theme next = isLight ? ui::Theme::Dark : ui::Theme::Light;
-                ui::applyTheme(next, st.scale);
-                st.settings.theme = (next == ui::Theme::Light) ? "light" : "dark";
-                saveSettings(st.settings);
-                if (st.renderer)
-                    st.renderer->setBackground(
-                        ui::palette.viewportTop[0], ui::palette.viewportTop[1],
-                        ui::palette.viewportTop[2], ui::palette.viewportBottom[0],
-                        ui::palette.viewportBottom[1], ui::palette.viewportBottom[2]);
+            for (ui::Theme theme : ui::kThemes) {
+                const std::string label = std::string(ui::themeLabel(theme)) + " theme";
+                if (ImGui::MenuItem(label.c_str(), nullptr, ui::activeTheme == theme))
+                    ui::selectTheme(st, theme);
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Reset layout")) st.resetLayout = true;
@@ -729,7 +704,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
     hitLayout.clearSpans();  // reset fine-grained spans each frame
 
     // Solid chrome band, subtly following the Global glass tint.
-    ImGui::PushStyleColor(ImGuiCol_MenuBarBg, titleBar_chromeTint(ui::palette.headerBg));
+    ImGui::PushStyleColor(ImGuiCol_MenuBarBg, ImVec4(ui::palette.headerBg[0], ui::palette.headerBg[1], ui::palette.headerBg[2], ui::palette.headerBg[3]));
     if (ImGui::BeginMainMenuBar()) {
         const float winX = ImGui::GetWindowPos().x;  // window origin in screen space
         const float winW = ImGui::GetWindowWidth();

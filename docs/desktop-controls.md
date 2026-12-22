@@ -110,6 +110,8 @@ change the pending color. Use **Apply** to commit it or **Cancel** to discard it
 | --- | --- |
 | Change units or display quality | Settings → Document |
 | Switch, add or delete configurations | The Configurations tab of the left column |
+| Choose the Light, Dark or Scoot Purple theme | Settings → Appearance, or File → View |
+| Make text, icons and panels larger or smaller | Settings → Appearance → UI scale |
 | Choose the workspace folder | Settings → Workspace |
 | Manage Box sync | Settings → Integrations |
 | Check the CAD engine connection, repair the local runtime or open the profiler | Settings → Diagnostics |

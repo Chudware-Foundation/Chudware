@@ -277,21 +277,22 @@ ImU32 col(const float role[4], float a = 1.0f) {
     return ui::Palette::toU32(c);
 }
 
-// Canvas-safe accent ink for strokes/glyphs painted DIRECTLY on the (always light) viewport.
-// The dark theme's accent teal is itself light (Rec.709 lum ~0.69), so hover/selection ink
-// drawn with it reads WORSE than the resting dark ink; darken it toward the on-canvas ink
-// family while keeping the hue. The light theme accent is already dark — passes through.
+float roleLum(const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
+
+// Light sketch ink needs a dark outline where it crosses a part, which is light in every theme.
+bool darkCanvas() { return roleLum(ui::palette.viewportMid) < 0.5f; }
+
+// Canvas-safe accent ink for strokes/glyphs painted DIRECTLY on the viewport. On a light canvas a
+// light accent reads WORSE than the resting ink, so it is darkened there, keeping the hue.
 ImU32 canvasAccent(float a = 1.0f) {
     const float* r = ui::palette.accent;
-    float lum = 0.2126f * r[0] + 0.7152f * r[1] + 0.0722f * r[2];
-    float k = lum > 0.5f ? 0.55f : 1.0f;
+    float k = roleLum(r) > 0.5f && !darkCanvas() ? 0.55f : 1.0f;
     float c[4] = {r[0] * k, r[1] * k, r[2] * k, r[3] * a};
     return ui::Palette::toU32(c);
 }
 
-// Light backing chip behind on-canvas annotation text (dimension labels). Near-invisible over
-// the light canvas (it IS the canvas tone) but keeps the dark ink readable when a label crosses
-// a dark model face — the same rescue the relation badges get from their green chip fill.
+// Backing chip behind on-canvas annotation text (dimension labels). Near-invisible over the
+// canvas (it IS the canvas tone) but keeps the ink readable when a label crosses a model face — the same rescue the relation badges get from their green chip fill.
 void labelChip(ImDrawList* dl, ImVec2 mn, ImVec2 mx) {
     const float s = ui::uiScale;
     dl->AddRectFilled(ImVec2(mn.x - 3.0f * s, mn.y - 1.5f * s),
@@ -3311,8 +3312,8 @@ void SketchMode::drawAirfoilPopup(AppState& st, bool& escHandled) {
         else                     prof = airfoil::fromDatFile(afDatPath_, afChord_, afAoA_);
 
         // ---- live preview ----
-        // Mini canvas: light viewport tone + the sketcher's under-defined blue stroke, so the
-        // preview matches what lands on the real (always light) canvas in both themes.
+        // Mini canvas: viewport tone + the sketcher's under-defined blue stroke, so the preview
+        // matches what lands on the real canvas.
         ImGui::Separator();
         const float pw = 240.0f * ui::uiScale, ph = 90.0f * ui::uiScale;
         ImVec2 org = ImGui::GetCursorScreenPos();
@@ -8152,6 +8153,9 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // addSeg accumulates points into a local vector so the polyline dash phase is continuous.
     // DPI-scaled marker sizes shared by the entity loop (endpoint/center dots, point crosses).
     const float dotR = 3.0f * ui::uiScale, ctrR = 2.5f * ui::uiScale;
+    if (darkCanvas())
+        for (const auto& e : ents_)
+            strokeEntityOutline(dl, e, col(pal.viewportMid, 0.75f), 5.0f * ui::uiScale);
     auto& pts = projectedScratch_;
     for (const auto& e0 : ents_) {
         const auto& e = e0;
@@ -8358,10 +8362,9 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     {
         const ImU32 dimLineCol = col(pal.sketchDimLine, 0.85f);
         const ImU32 dimTextCol = col(pal.sketchInk);
-        // Driven (reference) dims: dimmed CANVAS ink — consoleDim is a panel role and is light
-        // grey in the dark theme, which washed out on the always-light canvas.
+        // Driven (reference) dims: dimmed CANVAS ink, not a panel role.
         const ImU32 dimDrivenCol = col(pal.sketchInk, 0.55f);
-        const ImU32 dimHoverCol = canvasAccent();           // dark enough on the light canvas
+        const ImU32 dimHoverCol = canvasAccent();
         const ImU32 dimErrCol = col(pal.statusErr);         // C50f: conflicting dims/badges in red
         // C50f: is this constraint id one the solver flagged as conflicting? Conflicting dims/badges
         // render in the error color (SolidWorks paints fighting relations red), matching the entity
@@ -8404,6 +8407,12 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                        (c.driven || c.automatic ? dimDrivenCol : dimTextCol);
             DimHit hit; hit.cid = c.id;
             drawDimension(dl, c, lc, tc, false, pu, pv, &hit);
+            if (darkCanvas()) {   // the outline needs the segments the first draw reports
+                for (int s = 0; s < hit.nSeg; ++s)
+                    dl->AddLine(hit.seg[s][0], hit.seg[s][1], col(pal.viewportMid, 0.75f),
+                                4.0f * ui::uiScale);
+                drawDimension(dl, c, lc, tc, false, pu, pv, &hit);
+            }
             drawn.push_back({&c, pu, pv, conflict, hit});
         }
         // Resolve hover from the collected geometry. Prefer a TEXT-box hit over a line hit; among
@@ -11182,7 +11191,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // ---- per-tool cursor badge ----
     // The armed tool's ribbon icon rides below-right of the OS crosshair (the SolidWorks
     // pencil-glyph affordance) so the active tool is always visible at the cursor. SDF draw
-    // with a light canvas-toned halo keeps it AA, uiScale-crisp and readable over geometry.
+    // with a canvas-toned halo keeps it AA, uiScale-crisp and readable over geometry.
     // Drawn last (still clipped to the image) so no sketch ink paints over it.
     if (tool_ != SketchTool::None && imgHovered && !pastePlacing_) {
         const char* cmd = activeToolCmd();
