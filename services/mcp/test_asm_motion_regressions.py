@@ -165,6 +165,16 @@ def test_motion_output_limit_reports_completed_sweep_and_persisted_study():
     assert result["motion_study"]["study_id"] == "s1"
 
 
+def test_a_full_reply_that_is_too_long_becomes_a_digest():
+    pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    frames = [{"i": i, "converged": True, "note": "x" * (asm._MOTION_MAX_REPLY_CHARS // 4),
+               "bodies": [{"component": "k1", "name": "arm", "transform": pose}]} for i in range(5)]
+    result = asm._shape_motion_output({"ok": True, "doc_id": "d", "trajectory": frames}, "full")
+    assert result["ok"] is True and result["trajectory_mode"] == "digest"
+    assert "over" in result["trajectory_digest"]["reason"]
+    assert len(result["trajectory_digest"]["frame_rows"]) == 5
+
+
 def test_motion_study_loop_and_persistence_failure_are_reported(monkeypatch):
     monkeypatch.setattr(asm, "_doc", lambda doc: doc)
     monkeypatch.setattr(asm, "_asm_mates", lambda doc: [
