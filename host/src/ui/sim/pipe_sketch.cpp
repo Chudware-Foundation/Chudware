@@ -551,7 +551,13 @@ bool SketchTool::handle(AppState& st,PipingPanel& panel,MeshCache& mesh,const si
             }
         } else if(tool==PipingPanel::Tool::InsertFitting && pendingFittingOps_.is_null()) {
             fittingHit=hitRun(mesh,vp,io.MousePos,12.0f*ui::uiScale);
-            if(fittingHit.run>=0) fittingHit.point=gridInterior(panel.drawSettings(),mesh,fittingHit);
+            if(fittingHit.run>=0) {
+                // Snap to the grid, then keep the body off the bends and joints either side.
+                const auto& run=mesh.runs[fittingHit.run];
+                const bool flange=panel.drawSettings().insertType=="flange";
+                fittingHit.point=clearOfBends(run,gridInterior(panel.drawSettings(),mesh,fittingHit),
+                                              run.od*(flange?0.3f:0.75f));
+            }
             if(fittingHit.run>=0) { cursor_=fittingHit.point; haveCursor_=true; snap_=Snap::Interior; }
             if(click) {
                 consumed=true;

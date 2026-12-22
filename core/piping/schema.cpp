@@ -2,6 +2,7 @@
 #include "piping/schema.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cctype>
 #include <map>
@@ -459,6 +460,123 @@ std::vector<std::string> validate_piping(const ojson& doc) {
         }
     }
     return errs;
+}
+
+namespace {
+
+using Pt = std::array<double, 3>;
+Pt to_pt(const ojson& p) {
+    Pt out{};
+    for (size_t i = 0; i < 3 && i < p.size(); ++i) out[i] = pyutil::to_double(p[i]);
+    return out;
+}
+Pt origin_of(const ojson& ft) { return to_pt(ft.value("origin", ojson::array())); }
+Pt minus(const Pt& a, const Pt& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+double length(const Pt& a) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
+double angle_deg(const Pt& a, const Pt& b) {
+    const double n = length(a) * length(b);
+    if (n <= 0) return 0.0;
+    const double c = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / n;
+    return std::acos(std::clamp(c, -1.0, 1.0)) * 180.0 / 3.14159265358979323846;
+}
+
+struct RunEnd {
+    const ojson* run;
+    Pt away;  // from the joint into the pipe
+};
+std::vector<RunEnd> run_ends(const ojson& doc, const Pt& p, double tol, bool suppressed) {
+    std::vector<RunEnd> out;
+    for (const auto& run : doc["runs"]) {
+        if (run.value("suppressed", false) != suppressed) continue;
+        const ojson& path = run["path"];
+        if (path.size() < 2) continue;
+        const Pt a = to_pt(path.front()), b = to_pt(path.back());
+        if (length(minus(a, p)) <= tol) out.push_back({&run, minus(to_pt(path[1]), a)});
+        if (length(minus(b, p)) <= tol) out.push_back({&run, minus(to_pt(path[path.size() - 2]), b)});
+    }
+    return out;
+}
+
+}  // namespace
+
+double turn_angle_deg(const ojson& doc, const ojson& at, double tol) {
+    const Pt p = to_pt(at);
+    for (const auto& run : doc["runs"]) {
+        if (run.value("suppressed", false)) continue;
+        const ojson& path = run["path"];
+        for (size_t i = 1; i + 1 < path.size(); ++i) {
+            const Pt v = to_pt(path[i]);
+            if (length(minus(v, p)) <= tol)
+                return angle_deg(minus(v, to_pt(path[i - 1])), minus(to_pt(path[i + 1]), v));
+        }
+    }
+    const auto ends = run_ends(doc, p, tol, false);
+    return ends.size() == 2 ? 180.0 - angle_deg(ends[0].away, ends[1].away) : -1.0;
+}
+
+bool fitting_active(const ojson& doc, const ojson& ft, double tol) {
+    if (ft.value("suppressed", false)) return false;
+    const ojson owner = ft.value("run_id", ojson(nullptr));
+    bool any_suppressed = false;
+    for (const auto& run : doc["runs"]) {
+        if (!run.value("suppressed", false)) continue;
+        any_suppressed = true;
+        if (owner.is_string() && run["id"] == owner) return false;
+    }
+    if (!any_suppressed || ft.value("type", std::string()) != "elbow") return true;
+    if (turn_angle_deg(doc, ft.value("origin", ojson::array()), tol) >= 0) return true;
+    return run_ends(doc, origin_of(ft), tol, true).empty();
+}
+
+std::vector<std::string> joint_warnings(const ojson& doc, double tol) {
+    std::vector<std::string> out;
+    const ojson fittings = doc.value("fittings", ojson::array());
+    std::vector<Pt> seen;
+    for (const auto& run : doc["runs"]) {
+        if (run.value("suppressed", false) || run["path"].empty()) continue;
+        for (const ojson* end : {&run["path"].front(), &run["path"].back()}) {
+            const Pt p = to_pt(*end);
+            if (std::any_of(seen.begin(), seen.end(),
+                            [&](const Pt& q) { return length(minus(p, q)) <= tol; }))
+                continue;
+            seen.push_back(p);
+            const auto ends = run_ends(doc, p, tol, false);
+            if (ends.size() < 2) continue;
+            bool reducer = false;
+            ojson tee = nullptr;
+            for (const auto& ft : fittings) {
+                if (ft.value("suppressed", false) || length(minus(origin_of(ft), p)) > tol)
+                    continue;
+                const std::string type = ft.value("type", std::string());
+                reducer = reducer || type == "reducer";
+                if (type == "tee") tee = ft.value("params", ojson::object());
+            }
+            if (reducer) continue;
+            // At a tee only the two through legs must match; the branch may be smaller.
+            const auto on_header = [&](const ojson& id) {
+                if (ends.size() == 2) return true;
+                const ojson ids = tee.is_object() ? tee.value("run_ids", ojson(nullptr)) : ojson(nullptr);
+                return ids.is_array() && std::find(ids.begin(), ids.end(), id) != ids.end();
+            };
+            const ojson* first = nullptr;
+            for (const auto& e : ends) {
+                const ojson& r = *e.run;
+                // An explicit bore replaces the nominal size.
+                const ojson bore = r.value("bore_mm", ojson(nullptr));
+                if (!on_header(r["id"]) || (bore.is_number() && bore.get<double>() > 0)) continue;
+                if (first == nullptr) {
+                    first = &r;
+                } else if ((*first)["nps"] != r["nps"]) {
+                    out.push_back("runs " + (*first)["id"].get<std::string>() + " (NPS " +
+                                  pyutil::fmt_g((*first)["nps"].get<double>(), 4) + ") and " +
+                                  r["id"].get<std::string>() + " (NPS " +
+                                  pyutil::fmt_g(r["nps"].get<double>(), 4) +
+                                  ") meet with no reducer: add one, or give both the same size");
+                }
+            }
+        }
+    }
+    return out;
 }
 
 }  // namespace chudware::piping

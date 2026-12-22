@@ -12,7 +12,7 @@ Open the Simulate workspace and select the **Piping** ribbon tab. Choose **New N
 
 Choose **Route Pipe**. Set the start and end points and directions by typing them or by picking nozzle faces. Then set the nominal size, schedule, material, and clearance. The router treats every solid body in the model as an obstacle. It returns an orthogonal path with long-radius elbows at each bend, the total length, and the minimum clearance it achieved. If no path exists it says so, and the model is not changed.
 
-For manual layout, **Draw Pipe** places connected runs on a working plane, with grid/pipe snapping and risers; the viewport shows shaded pipes and bends. **Fittings** adds inline fittings and edits their loss coefficient using correlations, constant K, 2-K/3-K or Cv models, with a K(Re) preview. **Compute K from CFD** calculates a curve to inspect and apply; elbows supply their bore automatically, while other fittings need a fluid-volume body or STL and inlet/outlet definitions. Re-solve to colour pipes by pressure or velocity.
+For manual layout, **Draw Pipe** places connected runs on a working plane, with grid/pipe snapping and risers; the viewport shows shaded pipes and bends. Elbows and tees are made for you where a pipe turns or branches. **Fittings** adds valves, reducers, orifices, flanges and custom fittings, and edits their loss coefficient using correlations, constant K, 2-K/3-K or Cv models, with a K(Re) preview. **Compute K from CFD** calculates a curve to inspect and apply; elbows supply their bore automatically, while other fittings need a fluid-volume body or STL and inlet/outlet definitions. Solving colours the pipes by pressure; switch to velocity or off on the results page.
 
 ## Solve, check, and take off material
 
@@ -22,7 +22,7 @@ For manual layout, **Draw Pipe** places connected runs on a working plane, with 
 
 ## Simulate flow through a component
 
-Use **Internal CFD** for a fitting, manifold, or bend where the 1-D loss coefficients are not enough. It runs a lattice-Boltzmann solve through the pipe bore with a velocity inlet and a pressure outlet. It reports the pressure drop, the Reynolds number and flow regime, and a pressure profile along the run, next to the 1-D Darcy estimate for comparison. Read the caveats in the result before you use the number.
+Use **Internal CFD** for a fitting, manifold, or bend where the 1-D loss coefficients are not enough. Pick a pipe run and it solves inside that run, or choose a solid in the model or an STL file as the fluid volume. It runs a lattice-Boltzmann solve through the bore with a velocity inlet and a pressure outlet. It reports the pressure drop, the Reynolds number and flow regime, and a pressure profile along the run, next to the 1-D Darcy estimate for comparison. Read the caveats in the result before you use the number.
 
 ## Size vessels and ducts
 

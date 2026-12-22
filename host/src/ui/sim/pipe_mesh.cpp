@@ -3,14 +3,11 @@
 #include "../../ui_theme.h"
 #include "../../result_ramp.h"
 #include <algorithm>
-#include <array>
 #include <limits>
 #include <unordered_map>
 
 namespace ui::pipescene {
 namespace {
-constexpr float pi=3.14159265358979323846f;
-constexpr int sides=16;
 using json=nlohmann::json;
 const json& array(const json& j,const char* key) {
     static const json empty=json::array();
@@ -22,218 +19,55 @@ float number(const json& j,const char* key,float fallback=0) {
 std::string text(const json& j,const char* key,const char* fallback="") {
     auto it=j.find(key); return it!=j.end() && it->is_string() ? it->get<std::string>() : fallback;
 }
+void put(std::vector<float>& v,Point p) { v.insert(v.end(),{p.x,p.y,p.z}); }
 bool point(const json& j,Point& p) {
     if (!j.is_array() || j.size()!=3) return false;
     for (const auto& x:j) if (!x.is_number()) return false;
     p={j[0].get<float>(),j[1].get<float>(),j[2].get<float>()};
     return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z);
 }
-void put(std::vector<float>& v,Point p) { v.insert(v.end(),{p.x,p.y,p.z}); }
-void triangle(Soup& m,Point a,Point b,Point c,Point na,Point nb,Point nc) {
-    put(m.xyz,a); put(m.xyz,b); put(m.xyz,c);
-    put(m.nrm,na); put(m.nrm,nb); put(m.nrm,nc);
-}
-Point perpendicular(Point axis) {
-    return unit(cross(axis,std::fabs(axis.z)<0.9f ? Point{0,0,1} : Point{0,1,0}));
-}
-void frustum(Soup& m,Point a,Point b,float ra,float rb,bool caps=true) {
-    if (length(b-a)<1e-5f) return;
-    const Point axis=unit(b-a),u=perpendicular(axis),v=cross(axis,u);
-    const float slope=(ra-rb)/length(b-a);
-    for (int i=0;i<sides;++i) {
-        const float t=2*pi*i/sides,s=2*pi*(i+1)/sides;
-        const Point r=u*std::cos(t)+v*std::sin(t),q=u*std::cos(s)+v*std::sin(s);
-        const Point na=unit(r+axis*slope),nb=unit(q+axis*slope);
-        triangle(m,a+r*ra,a+q*ra,b+q*rb,na,nb,nb);
-        triangle(m,a+r*ra,b+q*rb,b+r*rb,na,nb,na);
-        if (caps) {
-            triangle(m,a,a+q*ra,a+r*ra,axis*(-1),axis*(-1),axis*(-1));
-            triangle(m,b,b+r*rb,b+q*rb,axis,axis,axis);
-        }
-    }
-}
-void cylinder(Soup& m,Point o,Point axis,float halfLength,float radius) {
-    frustum(m,o-axis*halfLength,o+axis*halfLength,radius,radius);
-}
-void ring(Soup& m,Point o,Point axis,float major,float minor) {
-    const Point u=perpendicular(axis),v=cross(axis,u);
-    for (int i=0;i<sides;++i) for (int j=0;j<sides;++j) {
-        Point p[4],n[4];
-        const int is[4]={i,i+1,i+1,i},js[4]={j,j,j+1,j+1};
-        for(int k=0;k<4;++k) {
-            const float a=2*pi*is[k]/sides,b=2*pi*js[k]/sides;
-            const Point radial=u*std::cos(a)+v*std::sin(a);
-            n[k]=radial*std::cos(b)+axis*std::sin(b);
-            p[k]=o+radial*major+n[k]*minor;
-        }
-        triangle(m,p[0],p[1],p[2],n[0],n[1],n[2]);
-        triangle(m,p[0],p[2],p[3],n[0],n[2],n[3]);
-    }
-}
-void plate(Soup& m,Point o,Point axis,float outer,float inner,float half) {
-    const Point u=perpendicular(axis),v=cross(axis,u);
-    for(int i=0;i<sides;++i) {
-        const Point r=u*std::cos(2*pi*i/sides)+v*std::sin(2*pi*i/sides);
-        const Point q=u*std::cos(2*pi*(i+1)/sides)+v*std::sin(2*pi*(i+1)/sides);
-        for(int sign:{-1,1}) {
-            Point c=o+axis*(half*sign),n=axis*float(sign);
-            Point p[4]={c+r*inner,c+r*outer,c+q*outer,c+q*inner};
-            if(sign>0) { triangle(m,p[0],p[1],p[2],n,n,n); triangle(m,p[0],p[2],p[3],n,n,n); }
-            else { triangle(m,p[0],p[2],p[1],n,n,n); triangle(m,p[0],p[3],p[2],n,n,n); }
-        }
-        triangle(m,o-axis*half+r*outer,o-axis*half+q*outer,o+axis*half+q*outer,r,q,q);
-        triangle(m,o-axis*half+r*outer,o+axis*half+q*outer,o+axis*half+r*outer,r,q,r);
-    }
-}
-void roundedBlock(Soup& m,Point o,Point axis,Point up,float d) {
-    // Rounded-square cross-section, swept along the pipe: the extra radial harmonics flatten
-    // the sides without adding an unlit box or a second topology representation.
-    const Point u=unit(up-axis*dot(up,axis)),v=cross(axis,u);
-    for(int i=0;i<sides;++i) {
-        const float a=2*pi*i/sides,b=2*pi*(i+1)/sides;
-        auto radial=[&](float t) { return (u*std::cos(t)+v*std::sin(t))*(d*(0.74f-0.08f*std::cos(4*t))); };
-        const Point r=radial(a),q=radial(b),na=unit(r),nb=unit(q);
-        const Point x=o-axis*(d*0.6f),y=o+axis*(d*0.6f);
-        triangle(m,x+r,x+q,y+q,na,nb,nb); triangle(m,x+r,y+q,y+r,na,nb,na);
-        triangle(m,x,x+q,x+r,axis*(-1),axis*(-1),axis*(-1));
-        triangle(m,y,y+r,y+q,axis,axis,axis);
-    }
-}
-float segmentDistance(Point p,Point a,Point b,Point& nearest) {
-    const Point d=b-a; const float dd=dot(d,d);
-    nearest=a+d*(dd>1e-10f ? std::clamp(dot(p-a,d)/dd,0.0f,1.0f) : 0);
-    return length(p-nearest);
-}
+bool isBend(const FittingGeometry& f,const Bend& b) { return f.type=="elbow" && !f.bendCovered && length(f.origin-b.at)<=1.0f; }
 }
 
-float outerDiameter(double nps) {
-    // ASME B36.10M OD (mm); schedule changes the bore, never this outside diameter.
-    static constexpr double sizes[]={0.125,0.25,0.375,0.5,0.75,1,1.25,1.5,2,2.5,3,3.5,4,5,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48};
-    static constexpr float od[]={10.3f,13.7f,17.1f,21.3f,26.7f,33.4f,42.2f,48.3f,60.3f,73.0f,88.9f,101.6f,114.3f,141.3f,168.3f,219.1f,273.0f,323.9f,355.6f,406.4f,457.2f,508.0f,558.8f,609.6f,660.4f,711.2f,762.0f,812.8f,863.6f,914.4f,965.2f,1016.0f,1066.8f,1117.6f,1168.4f,1219.2f};
-    std::size_t best=0;
-    for(std::size_t i=1;i<std::size(sizes);++i) if(std::fabs(sizes[i]-nps)<std::fabs(sizes[best]-nps)) best=i;
-    return od[best];
-}
-void appendRun(Soup& mesh,const std::vector<Point>& path,float od,float bendRadius,std::vector<Point>* rounded) {
-    if(path.size()<2) return;
-    std::vector<Point> local;
-    auto& pts=rounded ? *rounded : local;
-    pts.clear(); pts.reserve(path.size()*9); pts.push_back(path.front());
-    auto desiredTrim=[&](std::size_t i) {
-        if(i==0 || i+1>=path.size()) return 0.0f;
-        const float c=std::clamp(dot(unit(path[i]-path[i-1]),unit(path[i+1]-path[i])),-1.0f,1.0f);
-        return c>-0.999999f ? bendRadius*std::sqrt(std::max(0.0f,(1-c)/(1+c))) : 0.0f;
-    };
-    for(std::size_t i=1;i+1<path.size();++i) {
-        const Point in=unit(path[i]-path[i-1]),out=unit(path[i+1]-path[i]);
-        const float cosine=std::clamp(dot(in,out),-1.0f,1.0f),angle=std::acos(cosine);
-        if(angle<1e-4f || angle>pi-1e-3f) { pts.push_back(path[i]); continue; }
-        const float desired=desiredTrim(i);
-        const float left=length(path[i]-path[i-1]),right=length(path[i+1]-path[i]);
-        const float leftSum=desired+desiredTrim(i-1),rightSum=desired+desiredTrim(i+1);
-        const float trim=std::min({desired,leftSum>left?left*0.98f*desired/leftSum:desired,
-                                          rightSum>right?right*0.98f*desired/rightSum:desired});
-        const float radius=trim/std::tan(angle*0.5f);
-        const Point normal=unit(cross(in,out)),side=unit(cross(normal,in));
-        const Point a=path[i]-in*trim,center=a+side*radius,r0=a-center;
-        const int steps=std::max(2,int(std::ceil(angle/(pi/16))));
-        for(int s=0;s<=steps;++s) {
-            const float theta=angle*s/steps;
-            pts.push_back(center+r0*std::cos(theta)+cross(normal,r0)*std::sin(theta));
-        }
-    }
-    pts.push_back(path.back());
-    // Parallel-transport the ring basis; no twist seams between straights and torus bends.
-    std::array<Point,sides> previous{},previousNormals{};
-    Point u=perpendicular(unit(pts[1]-pts[0]));
-    for(std::size_t k=0;k<pts.size();++k) {
-        const Point tangent=unit(k==0 ? pts[1]-pts[0] : k+1==pts.size() ? pts[k]-pts[k-1] : unit(pts[k]-pts[k-1])+unit(pts[k+1]-pts[k]));
-        u=unit(u-tangent*dot(u,tangent)); const Point v=cross(tangent,u);
-        std::array<Point,sides> current{},normals{};
-        for(int j=0;j<sides;++j) { normals[j]=u*std::cos(2*pi*j/sides)+v*std::sin(2*pi*j/sides); current[j]=pts[k]+normals[j]*(od*0.5f); }
-        for(int j=0;j<sides;++j) {
-            const int q=(j+1)%sides;
-            if(k>0) {
-                triangle(mesh,previous[j],previous[q],current[q],previousNormals[j],previousNormals[q],normals[q]);
-                triangle(mesh,previous[j],current[q],current[j],previousNormals[j],normals[q],normals[j]);
-            }
-            if(k==0) triangle(mesh,pts[k],current[q],current[j],tangent*(-1),tangent*(-1),tangent*(-1));
-            if(k+1==pts.size()) triangle(mesh,pts[k],current[j],current[q],tangent,tangent,tangent);
-        }
-        previous=current; previousNormals=normals;
-    }
-}
-void appendFitting(Soup& mesh,const FittingGeometry& f) {
-    const float d=f.od;
-    const Point o=f.origin,a=unit(f.axis),up=unit(f.branch-a*dot(f.branch,a));
+// Put a fitting on the pipe as drawn: a reducer faces its small end, an elbow inside a run is
+// picked on its arc, and an inline fitting beside a corner follows the bend instead of floating
+// at the sharp corner.
+void MeshCache::seat(FittingGeometry& f) const {
+    const RunGeometry* run=nullptr;
+    for(const auto& r:runs) if(r.id==f.runId) { run=&r; break; }
+    if(!run || f.type=="tee") return;
     if(f.type=="elbow") {
-        if(f.bendCovered) return;
-        const float angle=number(f.params,"angle",90)*pi/180;
-        const float radius=d*(text(f.params,"radius","LR")=="SR"?1:1.5f);
-        const Point n=unit(cross(a,up)),side=unit(cross(n,a));
-        const Point start=o-a*(radius*std::tan(angle*0.5f)),center=start+side*radius;
-        const Point radial=(start-center)*(1/radius);
-        std::array<Point,sides> prev{},prevN{};
-        const int steps=std::max(2,int(std::ceil(angle/(pi/16))));
-        for(int k=0;k<=steps;++k) {
-            const float t=angle*k/steps;
-            const Point r=radial*std::cos(t)+cross(n,radial)*std::sin(t),c=center+r*radius;
-            std::array<Point,sides> cur{},curN{};
-            for(int j=0;j<sides;++j) {
-                const float s=2*pi*j/sides;
-                curN[j]=r*std::cos(s)-n*std::sin(s); cur[j]=c+curN[j]*(d*0.5f);
+        for(std::size_t k=1;f.bendCovered && k+1<run->path.size();++k)
+            if(length(run->path[k]-f.origin)<1e-3f) {
+                f.origin=bendMiddle(run->path[k],unit(run->path[k]-run->path[k-1]),
+                                    unit(run->path[k+1]-run->path[k]),cornerTrim(*run,k));
+                break;
             }
-            if(k>0) for(int j=0;j<sides;++j) {
-                const int q=(j+1)%sides;
-                triangle(mesh,prev[j],prev[q],cur[q],prevN[j],prevN[q],curN[q]);
-                triangle(mesh,prev[j],cur[q],cur[j],prevN[j],curN[q],curN[j]);
-            }
-            prev=cur; prevN=curN;
-        }
-    } else if(f.type=="tee") {
-        cylinder(mesh,o,a,d*0.8f,d*0.54f);
-        cylinder(mesh,o+up*(d*0.45f),up,d*0.45f,f.od2*0.5f);
-        cylinder(mesh,o+up*(d*0.82f),up,d*0.08f,f.od2*0.65f);
-    } else if(f.type=="reducer") {
-        frustum(mesh,o-a*(d*0.65f),o+a*(d*0.65f),d*0.53f,f.od2*0.53f);
-    } else if(f.type=="flange") {
-        plate(mesh,o,a,d*0.95f,d*0.43f,d*0.12f);
-        cylinder(mesh,o,a,d*0.3f,d*0.57f);
-    } else if(f.type=="orifice") {
-        plate(mesh,o,a,d*0.83f,d*0.35f,d*0.045f);
-        cylinder(mesh,o+up*(d*0.86f),up,d*0.18f,d*0.12f);
-    } else if(f.type=="custom") {
-        roundedBlock(mesh,o,a,up,d); plate(mesh,o,a,d*0.92f,d*0.5f,d*0.08f);
-    } else if(f.type=="valve") {
-        const std::string type=text(f.params,"valve_type","gate");
-        const bool quarter=type=="ball" || type=="plug" || type=="butterfly";
-        const bool check=type=="check_swing" || type=="check_lift";
-        if(type=="butterfly") cylinder(mesh,o,a,d*0.2f,d*0.78f);
-        else if(type=="globe" || type=="ball") {
-            frustum(mesh,o-a*(d*0.65f),o,d*0.53f,d*0.82f);
-            frustum(mesh,o,o+a*(d*0.65f),d*0.82f,d*0.53f);
-        } else roundedBlock(mesh,o,a,up,d*0.9f);
-        if(type=="angle") cylinder(mesh,o-up*(d*0.5f),up,d*0.5f,d*0.5f);
-        for(float s:{-1.0f,1.0f}) plate(mesh,o+a*(d*0.65f*s),a,d*0.72f,d*0.43f,d*0.08f);
-        const float bonnetHeight=type=="check_swing"?0.8f:type=="check_lift"?1.3f:1.2f;
-        frustum(mesh,o+up*(d*0.45f),o+up*(d*bonnetHeight),d*0.36f,d*0.22f);
-        if(!check) {
-            cylinder(mesh,o+up*(d*1.4f),up,d*0.25f,d*0.075f);
-            const Point wheel=o+up*(d*1.67f);
-            if(quarter) cylinder(mesh,wheel+a*(d*0.4f),a,d*0.5f,d*0.075f);
-            else {
-                ring(mesh,wheel,up,d*0.52f,d*0.06f);
-                cylinder(mesh,wheel,a,d*0.52f,d*0.035f);
-                cylinder(mesh,wheel,cross(up,a),d*0.52f,d*0.035f);
-            }
-        }
+        return;
     }
+    if(f.type=="reducer") {
+        // `od` is the owner's size, so the cone runs from the owner's end towards the other pipe.
+        if(length(run->path.front()-f.origin)<=1.0f) f.axis=unit(run->path[0]-run->path[1]);
+        return;
+    }
+    float best=std::numeric_limits<float>::max(); Point at=f.origin,axis=f.axis;
+    const auto nearest=[&](const std::vector<Point>& pts) {
+        for(std::size_t k=1;k<pts.size();++k) {
+            Point q; const float d=segmentDistance(f.origin,pts[k-1],pts[k],q);
+            if(d<best) { best=d; at=q; axis=unit(pts[k]-pts[k-1]); }
+        }
+    };
+    nearest(run->rounded);
+    for(const auto& b:bends) if(&runs[b.run[0]]==run || &runs[b.run[1]]==run) nearest(b.arc);
+    if(best>run->bendRadius) return;   // not on this pipe at all: leave it where the document says
+    f.origin=at; f.axis=axis;
+    f.branch=std::fabs(axis.z)<0.9f ? Point{0,0,1} : Point{0,1,0};
 }
 
 void MeshCache::update(PipingPanel& panel) {
     bool geometryChanged=owner!=&panel || networkRevision!=panel.networkRevision();
     if(geometryChanged) {
-        owner=&panel; networkRevision=panel.networkRevision(); runs.clear(); fittings.clear(); mesh.clear(); centerline.clear();
+        owner=&panel; networkRevision=panel.networkRevision(); runs.clear(); fittings.clear(); bends.clear(); mesh.clear(); centerline.clear();
         hoverRun.clear(); hoverFitting.clear();
         for(const auto& r:array(panel.network(),"runs")) {
             if(r.value("suppressed",false)) continue;
@@ -241,8 +75,6 @@ void MeshCache::update(PipingPanel& panel) {
             g.bendRadius=number(r,"bend_radius",g.od*(text(r,"bend_radius")=="SR"?1:1.5f));
             for(const auto& p:array(r,"path")) { Point v; if(point(p,v) && (g.path.empty() || length(v-g.path.back())>1e-5f)) g.path.push_back(v); }
             if(g.path.size()<2) continue;
-            g.first=mesh.xyz.size(); appendRun(mesh,g.path,g.od,g.bendRadius,&g.rounded); g.end=mesh.xyz.size();
-            for(std::size_t k=1;k<g.rounded.size();++k) { put(centerline,g.rounded[k-1]); put(centerline,g.rounded[k]); }
             runs.push_back(std::move(g));
         }
         for(const auto& f:array(panel.network(),"fittings")) {
@@ -264,27 +96,45 @@ void MeshCache::update(PipingPanel& panel) {
             if(!attached && !g.runId.empty()) continue; // suppressed/deleted parent
             if(attached) { g.runId=attached->id; g.od=attached->od; }
             g.branch=std::fabs(g.axis.z)<0.9f ? Point{0,0,1} : Point{0,1,0};
-            if(g.type=="elbow" && attached) {
-                for(std::size_t k=1;k+1<attached->path.size();++k)
-                    if(length(attached->path[k]-g.origin)<1e-3f) g.bendCovered=true;
-                if(!g.bendCovered) {
-                    Point incident[2]; int count=0;
-                    for(const auto& r:runs) {
-                        if(count==2) break;
-                        if(length(r.path.front()-g.origin)<1e-3f) incident[count++]=unit(r.path[1]-r.path.front());
-                        else if(length(r.path.back()-g.origin)<1e-3f) incident[count++]=unit(r.path[r.path.size()-2]-r.path.back());
-                    }
-                    if(count==2) { g.axis=incident[0]*(-1); g.branch=incident[1]; }
-                }
-            }
-            if(g.type=="tee") {
+            if(attached) for(std::size_t k=1;k+1<attached->path.size();++k)
+                if(g.type=="elbow" && length(attached->path[k]-g.origin)<1e-3f) g.bendCovered=true;
+            if(g.type=="tee" && !seatTee(g,runs)) {
                 const std::string branch=text(g.params,"branch_run");
                 for(const auto& r:runs) if(r.id==branch && r.path.size()>1) {
                     g.branch=length(r.path.front()-g.origin)<length(r.path.back()-g.origin) ? unit(r.path[1]-r.path.front()) : unit(r.path[r.path.size()-2]-r.path.back());
                     g.od2=r.od;
                 }
             }
-            g.first=mesh.xyz.size(); appendFitting(mesh,g); g.end=mesh.xyz.size(); fittings.push_back(std::move(g));
+            fittings.push_back(std::move(g));
+        }
+        // Joints first: they decide where every pipe stops.
+        bends=joinRuns(runs,fittings);
+        const auto trace=[&](const std::vector<Point>& pts) {
+            for(std::size_t k=1;k<pts.size();++k) { put(centerline,pts[k-1]); put(centerline,pts[k]); }
+        };
+        for(std::size_t i=0;i<runs.size();++i) {
+            auto& r=runs[i];
+            r.first=mesh.xyz.size(); appendRun(mesh,r,r.od); trace(r.rounded);
+            for(const auto& b:bends) {
+                if(b.run[0]!=int(i)) continue;
+                trace(b.arc);
+                // A corner with no elbow fitting still turns the flow: it is part of the pipe.
+                if(std::none_of(fittings.begin(),fittings.end(),[&](const FittingGeometry& f) { return isBend(f,b); }))
+                    appendBend(mesh,b,runs);
+            }
+            r.end=mesh.xyz.size();
+        }
+        for(auto& f:fittings) {
+            f.first=mesh.xyz.size();
+            const auto bend=std::find_if(bends.begin(),bends.end(),[&](const Bend& b) { return isBend(f,b); });
+            if(bend!=bends.end()) {
+                appendBend(mesh,*bend,runs);
+                f.origin=bend->arc[bend->arc.size()/2];   // picked on the pipe, not at the bare corner
+            } else {
+                seat(f);
+                appendFitting(mesh,f);
+            }
+            f.end=mesh.xyz.size();
         }
         rgb.resize(mesh.xyz.size()); pressureFraction.resize(mesh.xyz.size()/3);
         auto fractions=[&](std::size_t first,std::size_t end,const RunGeometry& run) {
@@ -336,6 +186,9 @@ void MeshCache::update(PipingPanel& panel) {
         if(colorBy==1) { low=std::min({low,r.pressure0,r.pressure1}); high=std::max({high,r.pressure0,r.pressure1}); }
         else { low=std::min(low,r.velocity); high=std::max(high,r.velocity); }
     }
+    // The highlight orange is also a colour of the result ramp, so a coloured network keeps its
+    // values and shows only the hover.
+    const float* selection=colorBy>0 && low<=high ? nullptr : pal.selectionHighlight;
     auto colour=[&](std::size_t first,std::size_t end,const RunGeometry* run,const float* highlight) {
         float c[3];
         for(std::size_t i=first;i<end;i+=3) {
@@ -349,15 +202,15 @@ void MeshCache::update(PipingPanel& panel) {
             std::copy_n(c,3,rgb.begin()+i);
         }
     };
-    for(const auto& r:runs) colour(r.first,r.end,&r,r.id==selectedRun ? pal.selectionHighlight : r.id==hoverRun ? pal.hoverHighlight : nullptr);
+    for(const auto& r:runs) colour(r.first,r.end,&r,r.id==hoverRun ? pal.hoverHighlight : r.id==selectedRun ? selection : nullptr);
     for(const auto& f:fittings) {
         const RunGeometry* r=nullptr; for(const auto& g:runs) if(g.id==f.runId) {r=&g; break;}
-        colour(f.first,f.end,r,f.id==selectedFitting?pal.selectionHighlight:f.id==hoverFitting?pal.hoverHighlight:nullptr);
-        if(f.bendCovered && r && (f.id==selectedFitting || f.id==hoverFitting)) {
-            const float* c=f.id==selectedFitting?pal.selectionHighlight:pal.hoverHighlight;
+        colour(f.first,f.end,r,f.id==hoverFitting?pal.hoverHighlight:f.id==selectedFitting?selection:nullptr);
+        if(f.bendCovered && r && (f.id==hoverFitting || (selection && f.id==selectedFitting))) {
+            const float* c=f.id==hoverFitting?pal.hoverHighlight:selection;
             for(std::size_t i=r->first;i<r->end;i+=3) {
                 const Point p{mesh.xyz[i],mesh.xyz[i+1],mesh.xyz[i+2]};
-                if(length(p-f.origin)<r->bendRadius+r->od) std::copy_n(c,3,rgb.begin()+i);
+                if(length(p-f.origin)<r->bendRadius*0.8f+r->od*0.5f) std::copy_n(c,3,rgb.begin()+i);
             }
         }
     }

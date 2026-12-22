@@ -256,6 +256,7 @@
       "test_ref_datum_geom",
       "test_splat_renderer",
       "test_label_layout",
+      "test_pipe_geom",
       "test_scalar_probe",
       "test_tess_catchup"
     ],

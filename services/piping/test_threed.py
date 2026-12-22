@@ -95,6 +95,40 @@ def test_full_assembly_step_roundtrips():
 
 
 @_needs_kernel
+def test_pipes_stop_at_their_joints():
+    """Two runs meeting at an elbow used to run on through it, and tees and reducers were
+    placed without turning them to their pipes."""
+    from build123d import import_step
+    doc = schema.new_piping()
+    for run in (("r1", [[0, 0, 0], [500, 0, 0]], 2), ("r2", [[500, 0, 0], [500, 0, 400]], 2),
+                ("r3", [[500, 0, 400], [900, 0, 400]], 2), ("r4", [[500, 0, 400], [100, 0, 400]], 2),
+                ("r5", [[900, 0, 400], [1300, 0, 400]], 1)):
+        doc["runs"].append(schema.new_pipe_run(run[0], path=run[1], nps=run[2], schedule="40"))
+    doc["fittings"] += [
+        schema.new_fitting("ft1", "elbow", nps=2, origin=(500, 0, 0), params={"angle": 90, "radius": "LR"}),
+        schema.new_fitting("ft2", "tee", nps=2, origin=(500, 0, 400), params={"branch_nps": 2}),
+        schema.new_fitting("ft3", "reducer", nps=2, nps2=1, origin=(900, 0, 400)),
+        schema.new_fitting("ft4", "valve", nps=2, origin=(250, 0, 0), params={"valve_type": "gate"}),
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        step = os.path.join(d, "joints.step")
+        summary = threed.piping_to_step(doc, step)["summary"]
+        shape = import_step(step)
+    assert summary["n_fittings"] == 4 and not summary["n_skipped"], summary
+    solids = shape.solids()
+    od = 60.3
+    # Nothing is left past the elbow's outside corner.
+    corner = [s for s in solids if s.is_inside((500 + od / 2 - 1, 0, -od / 2 + 1))]
+    assert not corner, "a pipe pokes through the elbow"
+    # The tee's branch leaves downwards, and the reducer narrows towards the NPS 1 pipe.
+    assert any(s.is_inside((500 + od / 2 - 2, 0, 350)) for s in solids)
+    assert max(s.bounding_box().max.X for s in solids) > 1299
+    before = sum(s.is_inside((880, 0, 400 + 26)) for s in solids)
+    after = sum(s.is_inside((920, 0, 400 + 26)) for s in solids)
+    assert before and not after, (before, after)
+
+
+@_needs_kernel
 def test_unresolvable_doc_raises_clean():
     doc = schema.new_piping()
     doc["runs"].append(schema.new_pipe_run(
@@ -114,6 +148,7 @@ def main():
         return
     test_run_sweeps_to_solid()
     test_full_assembly_step_roundtrips()
+    test_pipes_stop_at_their_joints()
     test_unresolvable_doc_raises_clean()
     print("test_threed OK")
 

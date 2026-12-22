@@ -17,13 +17,12 @@ namespace {
 using pyutil::jerr;
 using pyutil::py_repr;
 
-// Schedule aliases fluids does not key directly -> a concrete schedule it does.
+// STD and XS have their own B36.10M tables: they match Sch 40 / 80 only through NPS 10 / 8.
 std::string schedule_alias(const std::string& schedule) {
     std::string up = schedule;
     std::transform(up.begin(), up.end(), up.begin(),
                    [](unsigned char c) { return std::toupper(c); });
-    if (up == "STD") return "40";
-    if (up == "XS") return "80";
+    if (up == "STD" || up == "XS") return up;
     return schedule;
 }
 
@@ -210,6 +209,15 @@ ojson fitting_dims(const std::string& ftype, double nps, const ojson& nps2,
         avail.begin(), avail.end(),
         [&](double a, double b) { return std::abs(a - nps) < std::abs(b - nps); });
     return jerr(reason, "nearest available nps=" + pyutil::py_float(nearest));
+}
+
+ojson reducer_dims(const ojson& nps, const ojson& nps2) {
+    if (!nps.is_number() || !nps2.is_number()) return jerr("reducer needs nps and nps2");
+    const double a = nps.get<double>(), b = nps2.get<double>();
+    const ojson exact = fitting_dims("reducer", std::max(a, b), std::min(a, b));
+    if (exact.value("length", ojson(nullptr)).is_number()) return exact;
+    const ojson same_large_end = fitting_dims("reducer", std::max(a, b));
+    return same_large_end.value("length", ojson(nullptr)).is_number() ? same_large_end : exact;
 }
 
 std::vector<double> available_sizes(const std::string& ftype) {

@@ -25,8 +25,8 @@ from typing import Any
 _DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 _FITTINGS_CSV = os.path.join(_DATA_DIR, "fittings.csv")
 
-# Schedule aliases fluids does not key directly -> a concrete schedule it does.
-_SCHEDULE_ALIAS = {"STD": "40", "XS": "80"}
+# STD and XS have their own tables in fluids: they match Sch 40 / 80 only through NPS 10 / 8.
+_SCHEDULE_ALIAS = {"std": "STD", "xs": "XS"}
 
 
 def _err(reason: str, hint: str | None = None) -> dict:
@@ -71,7 +71,7 @@ def nearest_pipe(nps: float | None = None, schedule: str = "40",
         return _err("fluids library not installed",
                     hint="pip install fluids (MIT) to enable pipe schedule lookup")
 
-    sched = _SCHEDULE_ALIAS.get(str(schedule).upper(), str(schedule))
+    sched = _SCHEDULE_ALIAS.get(str(schedule).lower(), str(schedule))
     kwargs: dict[str, Any] = {"schedule": sched}
     if outer_dia is not None:
         kwargs["Do"] = float(outer_dia) / 1000.0  # mm -> m

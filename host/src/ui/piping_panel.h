@@ -125,6 +125,7 @@ public:
     bool runSolve(AppState& st);
     bool runSpecCheck(AppState& st);
     bool runBom(AppState& st);
+    bool runFlow(AppState& st);
     // Pump drive (pump_drive_size) for the solved duty point or the manual flow/head; stored in
     // the network study as results.pump_drive[<run id>].
     bool runPumpDrive(AppState& st);
@@ -141,6 +142,7 @@ public:
     const nlohmann::json& solveResult() const { return solve_; }
     const nlohmann::json& specResult() const { return spec_; }
     const nlohmann::json& bomResult() const { return bom_; }
+    const nlohmann::json& flowResult() const { return flow_; }
     // CFD calibration uses the current fitting draft; no preliminary persistence is required.
     // Read-only job snapshot for UI diagnostics and scenario failure evidence.
     nlohmann::json fittingCfdState() const;
@@ -216,6 +218,12 @@ private:
     void drawRouteForm(AppState& st);
     void drawFittingsForm(AppState& st);
     void refreshRows() const;
+    // Display name of a run / fitting id ("Run 1", "Gate valve 1"); an unknown fitting id as it is.
+    std::string runText(const std::string& id) const;
+    std::string fittingText(const std::string& id) const;
+    // An engine message with its run and fitting ids replaced by those names.
+    std::string withNames(const std::string& text) const;
+    void drawWarnings(const nlohmann::json& result) const;
     void loadFittingDraft();
     nlohmann::json fittingDefinition() const;
     void tickFittingRequests(AppState& st);
@@ -223,11 +231,13 @@ private:
     void cancelFittingCfd(AppState& st);
     void drawSolveForm(AppState& st);
     void drawSolveResults();
+    void drawSolveSummary() const;
     void drawNetworkLegend(AppState& st);
     void drawSpecForm(AppState& st);
     void drawBomForm(AppState& st);
     void drawFlowForm(AppState& st);
     void drawFlowSetup(AppState& st);
+    void drawFlowPorts(AppState& st);
     void drawVesselForm(AppState& st);
     void drawDuctForm(AppState& st);
     void drawPumpDrive(AppState& st);
@@ -267,7 +277,6 @@ private:
     // 2 vessel, 3 duct system. deleteCurrent() removes it once the inline confirmation is accepted.
     int deleteKind() const;
     void deleteCurrent(AppState& st);
-    bool runFlow(AppState& st);
     bool runVessel(AppState& st);
     bool runDuct(AppState& st);
     void removeRun(AppState& st, int runIndex);
@@ -399,7 +408,7 @@ private:
     Slot flowSlot_;
     std::string flowSlotKey_;      // network|run the flow slot belongs to
     int flowRun_ = -1;
-    int flowSource_ = 0;           // 0 active document solid, 1 STL file
+    int flowSource_ = 0;           // FlowSource: the document solid, an STL file or a run's bore
     std::string flowStl_;
     int flowFluid_ = 0;            // built-in fluid index; countOf(kFluidKeys) = custom
     double flowDensity_ = 1000.0, flowViscosity_ = 1.0e-3;
@@ -474,7 +483,7 @@ private:
     mutable std::string fittingsCount_;
     struct StudyRow { std::string id, title, summary; };
     std::vector<StudyRow> studyRows_;
-    int fittingPalette_ = 3, fittingValve_ = 0, fittingSource_ = 0, fittingQuality_ = 0;
+    int fittingPalette_ = 0, fittingValve_ = 0, fittingSource_ = 0, fittingQuality_ = 0;
     int paletteValve_ = 0, fittingRadius_ = 0, fittingFlangeClass_ = 0, fittingFlangeFace_ = 0;
     double paletteNps2_ = 1, paletteBeta_ = 0.5, paletteK_ = 1, fittingBranchNps_ = 2;
     double fittingAngle_ = 90, fittingNps2_ = 1, fittingBeta_ = 0.5;
@@ -485,6 +494,7 @@ private:
     std::uint64_t fittingDraftRevision_ = 0, previewGeneration_ = 0;
     bool fittingDirty_ = false, previewDirty_ = true, previewInflight_ = false;
     double previewDue_ = 0, cfdPollDue_ = 0, fittingCfdPct_ = 0;
+    double fittingCfdStart_ = 0;   // ImGui time the job was requested
     bool fittingCfdRunning_ = false, fittingCfdCall_ = false, fittingCfdCancel_ = false;
     std::string fittingCfdJob_, fittingCfdTarget_, fittingCfdStage_, fittingCfdError_;
     std::string fittingCfdState_ = "idle";

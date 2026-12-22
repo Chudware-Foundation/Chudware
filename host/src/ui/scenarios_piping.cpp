@@ -35,9 +35,9 @@ namespace scenario_detail {
 // from -X to +X (the engine injects the box as an obstacle through doc_id, so the route has to
 // bend around it), then Solve, ASME B31.3 Spec Check and BOM run through the panel's own button
 // entry points. The network must come back from sim_study_list as a piping_network study holding
-// all three results (so it saves with the .step+). Each panel state is captured to
-// scratch/piping_shots with a JSON report; a failure exits non-zero. State is file-local because
-// the scenario drives only public SimManager / PipingPanel entry points.
+// all three results (so it saves with the .step+), then Internal CFD solves inside the pipe. Each
+// panel state is captured to scratch/piping_shots with a JSON report; a failure exits non-zero.
+// State is file-local because the scenario drives only public SimManager / PipingPanel entry points.
 struct PipingShot {
     bool init = false, want = false, done = false, failed = false;
     int step = 0, settle = 0, captureWait = 0, idleFrames = 0;
@@ -263,6 +263,34 @@ void pipingShotTick(AppState& st) {
             P.report["study_id"] = id;
             std::printf("piping: study %s persisted with solve + spec_check + bom\n", id.c_str());
             std::fflush(stdout);
+            ++P.step;
+            return;
+        }
+        case 11: {  // Internal CFD in the bore of the routed pipe, coarse so the check stays short
+            sm->handleCommand(st, "sim_piping_flow");
+            auto setup = sm->piping().setupDefinition(ui::PipingPanel::Form::Flow);
+            setup["voxel_mm"] = 4.4;
+            std::string err;
+            if (!sm->piping().configureSetup(st, ui::PipingPanel::Form::Flow, setup, err)) {
+                pipingFail("flow_setup", err);
+                return;
+            }
+            launch("sim_piping_flow", &ui::PipingPanel::runFlow, "flow");
+            return;
+        }
+        case 12: {
+            if (sm->piping().busy() || st.rpc.busy()) {
+                if (pipingNow() - P.waitStart > 420.0) pipingFail("flow_timeout", "no answer after 420 s");
+                return;
+            }
+            if (refused("flow")) return;
+            const nlohmann::json& f = sm->piping().flowResult();
+            const double dp = f.value("dp_pa", 0.0), ratio = f.value("cfd_over_one_d", 0.0);
+            std::printf("piping: internal CFD drop %.1f Pa, %.2f x the 1-D estimate\n", dp, ratio);
+            std::fflush(stdout);
+            P.report["flow"] = f;
+            // Coarse bends read high (bend_loss_band); only a wrong bore or port is this far out.
+            if (!(dp > 0) || !(ratio > 0.5 && ratio < 4)) { pipingFail("flow_result", f.dump()); return; }
             P.report["ok"] = true;
             P.done = true;
             P.capture = P.dir + "/piping_05_final.png";
@@ -1450,9 +1478,12 @@ void pipeDrawTick(AppState& st) {
             next(26); return;
         }
         if (button("Quick")) next(261); return;
-    case 261:
-        if (button("Compute K from CFD###compute_k")) { P.cfdStart = pipingNow(); next(27); }
+    case 261: {
+        ImVec2 p;
+        if (P.input.phase == 0 && !siFooterAction("Compute K from CFD", p)) return;
+        if (P.input.click(P.input.phase == 0 ? p : P.input.point)) { P.cfdStart = pipingNow(); next(27); }
         return;
+    }
     case 27: {
         if (pipingNow() - P.cfdStart > 180) {
             pipeDrawFail("cfd_timeout", sm->piping().fittingCfdState().dump()); return;
