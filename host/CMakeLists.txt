@@ -498,6 +498,7 @@ else()
     src/update/updater.cpp
     src/update/windows_update_helper.cpp
     src/update/windows_update_window.cpp
+    src/update/store_update_windows.cpp
     src/update/apply_linux.cpp
     src/update/apply_windows.cpp
     src/update/apply_macos.cpp
@@ -510,6 +511,11 @@ else()
     src/platform/camera_stub.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../extern/glad/src/gl.c)
   add_executable(Chudware ${CHUDWARE_NATIVE_SOURCES})
+  if(MSVC)
+    # The Windows SDK's C++/WinRT headers use coroutines, which MSVC has only in C++20.
+    set_source_files_properties(src/update/store_update_windows.cpp PROPERTIES
+      COMPILE_OPTIONS "/std:c++20")
+  endif()
 endif()
 
 if(CHUDWARE_LTO AND _chudware_ipo_ok)
@@ -662,7 +668,7 @@ else()
   # target name (`ninja ... Chudware`), so only the on-disk filename changes here.
   set_target_properties(Chudware PROPERTIES OUTPUT_NAME "chudware")
   if(WIN32)
-    target_link_libraries(Chudware PRIVATE winhttp bcrypt crypt32 ws2_32)
+    target_link_libraries(Chudware PRIVATE winhttp bcrypt crypt32 ws2_32 windowsapp)  # windowsapp: Store updates
   else()
     find_package(CURL REQUIRED)
     target_link_libraries(Chudware PRIVATE CURL::libcurl)

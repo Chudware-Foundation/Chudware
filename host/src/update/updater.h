@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include "store_update.h"
+
 namespace chudware::update {
 
 enum class State {
@@ -73,6 +75,10 @@ public:
 
     void configure(std::string currentVersion, std::filesystem::path dataDir,
                    std::filesystem::path executablePath);
+    // The Microsoft Store version: the same checks, notice and restart, with the Store doing the
+    // download and the install.
+    void configureStore(std::string currentVersion, std::filesystem::path dataDir,
+                        std::filesystem::path executablePath, StoreApi store);
     // Whether applyStagedBeforeWindow() has a staged update to look at.
     bool hasStagedUpdate() const;
     // Installs a staged update before any window exists, then reopens `document` (may be

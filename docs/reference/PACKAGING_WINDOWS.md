@@ -143,6 +143,16 @@ thousand `.pyc` files could take tens of seconds to start after an install. Add 
 puts loose `.pyc` files back. Fewer files also make the package quicker to build, install and
 update.
 
+The app also tells the user about a Store update instead of waiting for the Store to close it.
+`host/src/update/store_update_windows.cpp` asks the Store at launch and once a day, has it
+download the package, and then offers "Restart to update" in a notice, in the status bar and in
+About. The restart goes through the usual save prompts, the Store installs the package, and
+Windows opens Chudware again with the document that was in front. If the user turned the Store's
+automatic updates off, or the connection is metered, the download waits for that restart. Only a
+copy that the Store installed can do this: a package installed by hand is never offered updates,
+so the Store part can only be tried between two versions that are live in the Store or in a
+private flight.
+
 ### One-time setup
 
 1. Use [free Store enrollment](https://storedeveloper.microsoft.com/) and complete

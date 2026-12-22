@@ -4,6 +4,7 @@
 #include "update/windows_update_helper.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
@@ -915,6 +916,66 @@ void stageOnceTest(const std::string& endpoint, const fs::path& root) {
     updater.stop();
 }
 
+// The Microsoft Store version, with a Store that answers from here.
+void storeUpdateTest(const fs::path& root) {
+    fs::remove_all(root);
+    fs::create_directories(root);
+    std::atomic<int> checks{0};
+    std::atomic<bool> offered{false}, reachable{true}, downloads{true};
+    std::string installedVersion;
+    fs::path installedDocument;
+    chudware::update::StoreApi store;
+    store.check = [&](chudware::update::StoreOffer& offer, std::string& error) {
+        ++checks;
+        offer.available = offered;
+        offer.version = "2.0.0";
+        if (!reachable) error = "no answer";
+        return reachable.load();
+    };
+    store.download = [&](const std::function<void(int)>& percent, const std::function<bool()>&,
+                         std::string& error) {
+        percent(50);
+        if (!downloads) error = "metered";
+        return downloads.load();
+    };
+    store.install = [&](const std::string& version, const fs::path& document, std::string&) {
+        installedVersion = version;
+        installedDocument = document;
+        return true;
+    };
+    Updater updater;
+    updater.configureStore("1.0.0", root, root / "app", store);
+    require(!updater.hasStagedUpdate(), "the Store version has no installer of its own");
+    updater.start();
+    const auto waitFor = [&](State state, int check, const char* message) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (checks < check || updater.snapshot().state != state) {
+            require(std::chrono::steady_clock::now() < deadline, message);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    waitFor(State::Current, 1, "no update must read as up to date");
+    offered = true;
+    downloads = false;
+    updater.requestCheckNow();
+    waitFor(State::Staged, 2, "an update the Store will not download ahead must still be offered");
+    require(updater.snapshot().version == "2.0.0", "the offered version must be shown");
+    reachable = false;
+    updater.requestCheckNow();
+    waitFor(State::Staged, 3, "a failed check must keep the update on offer");
+    reachable = true;
+    downloads = true;
+    updater.requestCheckNow();
+    waitFor(State::Staged, 4, "a downloaded update must be offered");
+    updater.requestRestart(root / "part.step+");
+    updater.stop();
+    require(updater.applyStagedAndRestart() == chudware::update::ApplyResult::Relaunching &&
+                installedVersion == "2.0.0" && installedDocument == root / "part.step+",
+            "the restart must have the Store install the update and reopen the document");
+    fs::remove_all(root);
+    std::cout << "store: offer, refused download, failed check, restart=ok\n";
+}
+
 #if defined(__linux__)
 // An install that did not finish is not repeated at every launch, only when the user asks.
 // "Restart to update" then installs it and replaces this process with the new version.
@@ -946,6 +1007,7 @@ int main(int argc, char** argv) {
     releaseKeyringTests();
     stagedLifecycleTests(fs::temp_directory_path() / "chudware-updater-state-test");
     automaticChecksOffTest(fs::temp_directory_path() / "chudware-updater-off-test");
+    storeUpdateTest(fs::temp_directory_path() / "chudware-updater-store-test");
     if (argc == 5 && std::string(argv[1]) == "--served") {
         servedSecurityTest(argv[2], argv[3], argv[4]);
     } else if (argc == 4 && std::string(argv[1]) == "--check-once") {

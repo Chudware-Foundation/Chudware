@@ -65,12 +65,12 @@ static void drawIcon(ImDrawList* dl, ToastLevel lvl, ImVec2 c, float r, ImU32 co
 }
 
 void toastWithAction(AppState& st, ToastLevel level, std::string msg,
-                     std::string actionLabel, std::function<void(AppState&)> action) {
+                     std::string actionLabel, std::function<void(AppState&)> action, double ttl) {
     Toast t;
     t.level = level;
     t.msg = std::move(msg);
     t.born = 0.0;
-    t.ttl = toastTtl(level) + 6.0;   // longer life so the action stays reachable
+    t.ttl = ttl > 0.0 ? ttl : toastTtl(level) + 6.0;   // longer life so the action stays reachable
     t.actionLabel = std::move(actionLabel);
     t.action = std::move(action);
     std::lock_guard<std::mutex> lk(st.toastsMtx);
