@@ -148,7 +148,7 @@ json defaultParams(const TypeDef& d) {
 
 bool validComponentParams(const std::string& type, const json& params, std::string& error) {
     if (!params.is_object()) {
-        error = "Component parameters must be a JSON object.";
+        error = "This component's settings could not be read.";
         return false;
     }
     const TypeDef* def = typeDef(type);
@@ -160,7 +160,7 @@ bool validComponentParams(const std::string& type, const json& params, std::stri
                            (pd.choices.empty() ? v.is_number() && std::isfinite(v.get<double>())
                             : pd.intChoice ? v.is_number_integer() : v.is_string());
         if (!valid) {
-            error = std::string(pd.key) + " has an invalid native parameter type.";
+            error = std::string(pd.label) + " has the wrong kind of value.";
             return false;
         }
     }
@@ -386,7 +386,6 @@ void HydraulicPanel::adopt(const nlohmann::json& rec) {
     hoLoadPresent_ = jhas(handoffParams_, "load_pressure_bar");
     hoTolPct_ = jnum(handoffParams_, "tolerance_pct", 30.0);
     simulationExtra_ = p;
-    simulationJsonDirty_ = true;
     for (const char* key : {"circuit", "layout3d", "valve_schedule", "loads", "fluid", "initial",
                             "duration_s", "output_dt_s", "piping_handoff"})
         simulationExtra_.erase(key);
@@ -421,7 +420,7 @@ void HydraulicPanel::adopt(const nlohmann::json& rec) {
     endpointComponent_.clear();
     endpointPort_.clear();
     ends_.clear();
-    jsonDrafts_.clear();
+    settingDrafts_.clear();
     hoSeeded_ = p.contains("piping_handoff");
     parametersDirty_ = false;
     startVisible_ = jarr(circuit_, "components").empty();
@@ -498,7 +497,6 @@ void HydraulicPanel::invalidateResults() {
     handoff_ = json();
     pipingOpenReq_ = false;
     parametersDirty_ = true;
-    simulationJsonDirty_ = true;
 }
 
 HydraulicPanel::Snapshot HydraulicPanel::snapshot() const {
@@ -919,7 +917,7 @@ bool HydraulicPanel::addHose(AppState& st, const std::string& netName,
         const int ci = componentIndex(ends[i].first);
         const auto ports = ci >= 0 ? portsOf(jarr(circuit_, "components")[ci]) : std::vector<std::string>{};
         if (ci < 0 || std::find(ports.begin(), ports.end(), ends[i].second) == ports.end()) {
-            setStatus("Choose an existing component and native port for every hose end.", 3);
+            setStatus("Choose a component and a port for every hose end.", 3);
             return false;
         }
         for (std::size_t j = 0; j < i; ++j)
@@ -1282,35 +1280,35 @@ nlohmann::json HydraulicPanel::simulationDefinition() const {
 bool HydraulicPanel::configureSimulation(AppState& st, const json& definition, std::string& error) {
     error.clear();
     if (busy()) error = "Wait for the running request to finish.";
-    else if (!definition.is_object()) error = "Simulation parameters must be a JSON object.";
+    else if (!definition.is_object()) error = "The simulation settings could not be read.";
     else {
         for (const char* key : {"doc", "circuit", "id", "type", "results"})
             if (definition.contains(key)) error = std::string(key) + " is not a simulation setting.";
         for (const char* key : {"loads", "initial"})
             if (definition.contains(key) && !definition[key].is_object())
-                error = std::string(key) + " must be an object.";
+                error = form::labelFromKey(key) + " could not be read.";
         if (definition.contains("fluid") && !definition["fluid"].is_null() &&
             !definition["fluid"].is_object())
-            error = "fluid must be an object or null.";
+            error = "The fluid could not be read.";
         if (definition.contains("fluid") && definition["fluid"].is_object()) {
             const auto& fluid = definition["fluid"];
             for (const char* key : {"density_kgm3", "bulk_modulus_bar", "viscosity_cst"})
                 if (fluid.contains(key) && !fluid[key].is_null() &&
                     (!fluid[key].is_number() || !std::isfinite(fluid[key].get<double>()) ||
                      fluid[key].get<double>() <= 0.0))
-                    error = std::string("fluid.") + key + " must be a finite positive number or null.";
+                    error = "Fluid: " + form::labelFromKey(key) + " must be above zero.";
             if (fluid.contains("air_fraction") && !fluid["air_fraction"].is_null() &&
                 (!fluid["air_fraction"].is_number() || !std::isfinite(fluid["air_fraction"].get<double>()) ||
                  fluid["air_fraction"].get<double>() < 0.0 || fluid["air_fraction"].get<double>() >= 0.2))
-                error = "fluid.air_fraction must be a finite number in [0, 0.2) or null.";
+                error = "Fluid: Air fraction must be from 0 to less than 0.2.";
         }
         for (const char* key : {"duration_s", "output_dt_s", "max_step_s"})
             if (definition.contains(key) &&
                 (!definition[key].is_number() || !std::isfinite(definition[key].get<double>()) ||
                  definition[key].get<double>() <= 0.0))
-                error = std::string(key) + " must be a finite positive number.";
+                error = form::labelFromKey(key) + " must be above zero.";
         if (definition.contains("valve_schedule")) {
-            if (!definition["valve_schedule"].is_array()) error = "valve_schedule must be an array.";
+            if (!definition["valve_schedule"].is_array()) error = "The valve schedule could not be read.";
             else for (const auto& row : definition["valve_schedule"])
                 if (!row.is_object() || !row.contains("t_s") || !row["t_s"].is_number() ||
                     !std::isfinite(row["t_s"].get<double>()) ||
@@ -1318,7 +1316,7 @@ bool HydraulicPanel::configureSimulation(AppState& st, const json& definition, s
                     !row.contains("position") ||
                     !(row["position"].is_string() ||
                       (row["position"].is_number() && std::isfinite(row["position"].get<double>()))))
-                    error = "Each schedule row needs finite t_s, component_id and a string/numeric position.";
+                    error = "Each valve schedule row needs a time, a valve and a position.";
         }
     }
     if (!error.empty()) {
@@ -1359,10 +1357,10 @@ bool HydraulicPanel::configureHose(AppState& st, const std::string& hoseId, cons
     error.clear();
     if (busy()) error = "Wait for the running request to finish.";
     else if (!definition.is_object() || jstr(definition, "id") != hoseId)
-        error = "Keep the existing hose id and enter a JSON object.";
+        error = "This hose could not be read.";
     else if (!definition.contains("connections") || !definition["connections"].is_array() ||
              definition["connections"].size() < 2)
-        error = "A hose needs at least two native port connections.";
+        error = "A hose needs at least two ends.";
     else {
         std::vector<std::pair<std::string, std::string>> seen;
         for (const auto& end : definition["connections"]) {
@@ -1381,9 +1379,7 @@ bool HydraulicPanel::configureHose(AppState& st, const std::string& hoseId, cons
                 const bool length = std::string_view(key) == "length_mm";
                 if (!value.is_number() || !std::isfinite(value.get<double>()) ||
                     (length ? value.get<double>() < 0.0 : value.get<double>() <= 0.0))
-                    error = std::string(key) + (length
-                        ? " must be a finite nonnegative number or null."
-                        : " must be a finite positive number or null.");
+                    error = form::labelFromKey(key) + (length ? " must not be negative." : " must be above zero.");
             }
     }
     if (!error.empty()) {
@@ -1409,7 +1405,7 @@ nlohmann::json HydraulicPanel::handoffDefinition() const {
 bool HydraulicPanel::configureHandoff(AppState& st, const json& definition, std::string& error) {
     error.clear();
     if (busy()) error = "Wait for the running request to finish.";
-    else if (!definition.is_object()) error = "Handoff inputs must be a JSON object.";
+    else if (!definition.is_object()) error = "The handoff settings could not be read.";
     else {
         for (const char* key : {"doc", "circuit", "id", "type", "results"})
             if (definition.contains(key)) error = std::string(key) + " is not a handoff setting.";
@@ -1417,22 +1413,22 @@ bool HydraulicPanel::configureHandoff(AppState& st, const json& definition, std:
             if (definition.contains(key) && !definition[key].is_null() &&
                 (!definition[key].is_number() || !std::isfinite(definition[key].get<double>()) ||
                  definition[key].get<double>() <= 0.0))
-                error = std::string(key) + " must be a finite positive number.";
+                error = form::labelFromKey(key) + " must be above zero.";
         for (const char* key : {"supply_pressure_bar", "flow_lpm"})
             if (!definition.contains(key) || definition[key].is_null())
-                error = std::string(key) + " must be a finite positive number.";
+                error = form::labelFromKey(key) + " must be above zero.";
         if (definition.contains("tolerance_pct") && !definition["tolerance_pct"].is_null() &&
             (!definition["tolerance_pct"].is_number() ||
              !std::isfinite(definition["tolerance_pct"].get<double>()) ||
              definition["tolerance_pct"].get<double>() < 0.0))
-            error = "tolerance_pct must be a finite nonnegative number or null.";
+            error = "Verify tolerance must not be negative.";
         if (definition.contains("lines") && !definition["lines"].is_object())
-            error = "lines must be an object keyed by hose id.";
+            error = "The hose lines could not be read.";
         if (definition.contains("load_pressure_bar") && !definition["load_pressure_bar"].is_null() &&
             (!definition["load_pressure_bar"].is_number() ||
              !std::isfinite(definition["load_pressure_bar"].get<double>()) ||
              definition["load_pressure_bar"].get<double>() < 0.0))
-            error = "load_pressure_bar must be a finite nonnegative number or null.";
+            error = "Load pressure must not be negative.";
     }
     if (!error.empty()) {
         setStatus(error, 3);

@@ -37,7 +37,7 @@
 // view. Document-scoped face drops, run-end drops, presets and duct reordering also work by dragging.
 // Gesture payloads retain their original document/study/network and setup generations.
 // Native fluid aliases and T-over-T_C precedence stay untouched until a structured fluid edit.
-// Native parameter edits apply transactionally; unknown keys survive persistence without capability claims.
+// Setup edits apply transactionally; unknown keys survive persistence without capability claims.
 #pragma once
 
 #include <cstdint>
@@ -104,7 +104,7 @@ public:
     bool routeFacePick(AppState& st, const nlohmann::json& selector, uint32_t body, uint32_t topo);
     bool setRouteFace(AppState& st, int endpoint, const nlohmann::json& selector,
                       uint32_t body, uint32_t topo);
-    // Canonical native setup, also used by the advanced editor and gesture scenarios.
+    // Canonical native setup, also used by the advanced settings and gesture scenarios.
     nlohmann::json setupDefinition(Form form) const;
     bool configureSetup(AppState& st, Form form, const nlohmann::json& definition, std::string& error);
     // ---- run ends (Solve conditions and Internal CFD ports) ----------------------------------
@@ -258,7 +258,7 @@ private:
     void drawPumpDrive(AppState& st);
     // Results page with nothing yet: what to do (the footer carries the Run action).
     void drawNoResult(const char* icon, const char* title, const char* body);
-    void drawNativeEditor(AppState& st);
+    void drawAdvancedSettings(AppState& st);
     void drawRunPorts(AppState& st);
     bool setCondition(AppState& st, const std::string& runId, int end, int kind, double value);
     int nodeCondition(int run, int end, int from = 0) const;
@@ -374,8 +374,7 @@ private:
     std::uint64_t vesselGeneration_ = 0, ductGeneration_ = 0;
     std::uint64_t fluidDisplayGeneration_[2] = {};
     std::string mirroredDocId_;
-    bool nativeEditorOpen_[kFormCount] = {};
-    std::string nativeDraft_[kFormCount], nativeError_[kFormCount];
+    form::Drafts settingDrafts_[kFormCount];
 
     // ---- route form ----
     double start_[3] = {0, 0, 0}, startDir_[3] = {1, 0, 0};

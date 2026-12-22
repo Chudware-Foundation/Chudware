@@ -2838,7 +2838,9 @@ void PipingPanel::draw(AppState& st) {
         case Form::Fittings: drawFittingsForm(st); break;
         case Form::Count: break;
     }
-    if (setupPage && form_ != Form::Route && form_ != Form::Fittings) drawNativeEditor(st);
+    if (setupPage && form_ != Form::Route && form_ != Form::Fittings && form_ != Form::Spec &&
+        form_ != Form::Bom)
+        drawAdvancedSettings(st);
     if (setupPage && setupEdited_ && !busy) invalidateSetup(st, form_);
     ImGui::EndDisabled();
     kit::panelBodyEnd();
@@ -3351,10 +3353,10 @@ void PipingPanel::drawSolveForm(AppState& st) {
             int selection = fluidIdx_;
             if (selection < 0) {
                 selection = (int)fluids.size();
-                fluids.push_back(jstr(jobj(networkParams_, "fluid"), "name", "Native fluid"));
+                fluids.push_back(jstr(jobj(networkParams_, "fluid"), "name", "Other fluid"));
             }
             if (kit::fieldCombo("fluid", "Fluid", &selection, fluids,
-                               kit::FieldOpts().withTip("Native aliases are resolved by the engine; selecting a preset explicitly replaces the fluid.")) &&
+                               kit::FieldOpts().withTip("Choosing a fluid here replaces its properties.")) &&
                 selection >= 0 && selection < countOf(kFluidKeys)) {
                 fluidIdx_ = selection;
                 ++fluidDisplayGeneration_[0];
@@ -3422,8 +3424,8 @@ void PipingPanel::drawSolveForm(AppState& st) {
             if (acceptRunPort(st, droppedRun, droppedEnd))
                 assignBoundaryPort(st, i, droppedRun, droppedEnd);
             if (b.run < 0) {
-                kit::dimText("Native node/XYZ boundary: edit its exact address/value in Native parameters, or pick a run end to assign.");
-                kit::fieldReadout("native_bc", "Address", jstr(b.native, "node", "XYZ address").c_str());
+                kit::dimText("This condition is at a fixed point. Change it under Advanced parameters, or pick a run end instead.");
+                kit::fieldReadout("native_bc", "Position", jstr(b.native, "node", "Point").c_str());
             }
             if (b.run >= 0) {
                 int run = std::clamp(b.run, 0, (int)labels.size() - 1);
@@ -4002,7 +4004,7 @@ void PipingPanel::drawFlowSetup(AppState& st) {
         int selection = flowFluid_;
         if (selection < 0) {
             selection = (int)fluids.size();
-            fluids.push_back(jstr(flowLaunchParams_, "fluid", "Native fluid"));
+            fluids.push_back(jstr(flowLaunchParams_, "fluid", "Other fluid"));
         }
         if (kit::fieldCombo("fluid", "Fluid", &selection, fluids) &&
             selection >= 0 && selection <= countOf(kFluidKeys)) {
@@ -4361,7 +4363,7 @@ void PipingPanel::invalidateSetup(AppState& st, Form f) {
 bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::string& error) {
     error.clear();
     if (busy()) { error = "Wait for the current request before changing setup."; return false; }
-    if (!p.is_object()) { error = "Setup must be a JSON object."; return false; }
+    if (!p.is_object()) { error = "This setup could not be read."; return false; }
     const auto reject = [&](const std::string& text) { error = text; return false; };
     const auto finite = [&](const auto& self, const json& value) -> bool {
         if (value.is_number()) return std::isfinite(value.get<double>());
@@ -4369,7 +4371,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
             for (const auto& child : value) if (!self(self, child)) return false;
         return !value.is_discarded();
     };
-    if (!finite(finite, p)) return reject("All numeric parameters must be finite.");
+    if (!finite(finite, p)) return reject("Every value must be a finite number.");
     const auto number = [](const json& o, const char* key, double low, bool inclusive,
                            bool required = false) {
         if (!o.contains(key) || o[key].is_null()) return !required;
@@ -4389,9 +4391,9 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
             (p.contains("design_temp_c") && !p["design_temp_c"].is_number()))
             return reject("Vessel allowances/density must be nonnegative; efficiency and fill must be in range.");
         if (p.contains("material") && indexOf(kVesselMaterials, countOf(kVesselMaterials), jstr(p, "material")) < 0)
-            return reject("Choose a native vessel material (SA-516-70, SA-240-304/316 or SA-285-C).");
+            return reject("Choose a vessel material (SA-516-70, SA-240-304/316 or SA-285-C).");
         if (p.contains("head_type") && indexOf(kHeadKeys, countOf(kHeadKeys), jstr(p, "head_type")) < 0)
-            return reject("Choose ellipsoidal_2_1, hemispherical or torispherical heads.");
+            return reject("Choose 2:1 elliptical, hemispherical or torispherical heads.");
         if (p.contains("orientation") && jstr(p, "orientation") != "vertical" && jstr(p, "orientation") != "horizontal")
             return reject("Orientation must be vertical or horizontal.");
         vesselTC_ = 40.0; vesselMaterial_ = 0; vesselCaMm_ = 3.0; vesselE_ = 0.85;
@@ -4399,7 +4401,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
         adoptVessel({{"id", vesselSlot_.id}, {"params", p}});
     } else if (f == Form::Duct) {
         if (p.contains("method") && jstr(p, "method") != "equal_friction")
-            return reject("Only the native equal_friction method is supported.");
+            return reject("Only the equal friction method is supported.");
         if (!p.contains("segments") || !p["segments"].is_array() || p["segments"].empty())
             return reject("Add at least one duct segment.");
         if (!number(p, "friction_pa_per_m", 0, false) || !number(p, "max_velocity_ms", 0, false) ||
@@ -4412,7 +4414,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
                    value.is_number_integer() ? value.dump() : std::string();
         };
         for (const auto& s : p["segments"]) {
-            if (!s.is_object()) return reject("Every duct segment must be an object.");
+            if (!s.is_object()) return reject("A duct segment could not be read.");
             const std::string id = idText(s.value("id", json()));
             if (id.empty() || std::find(ids.begin(), ids.end(), id) != ids.end() ||
                 !number(s, "airflow_m3s", 0, false, true) ||
@@ -4425,7 +4427,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
             ids.push_back(id);
             parents.push_back(idText(s.value("parent", json())));
             if (s.contains("parent") && !s["parent"].is_null() && parents.back().empty())
-                return reject("Each parent must be a segment ID or null.");
+                return reject("Choose a listed segment as the parent.");
         }
         for (std::size_t i = 0; i < ids.size(); ++i) {
             std::string parent = parents[i];
@@ -4446,55 +4448,55 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
             const auto& v = jobj(p, port);
             double n[3];
             if (!xyz(v.value("point", json())) || !jvec3(v.value("normal", json()), n) || !normalize3(n))
-                return reject("Each CFD port needs an XYZ point and a nonzero normal.");
+                return reject("The inlet and the outlet each need a point and a direction.");
         }
         const bool hasVelocity = p.contains("mean_velocity_ms") && !p["mean_velocity_ms"].is_null();
         const bool hasFlow = p.contains("flow_m3s") && !p["flow_m3s"].is_null();
         if (hasVelocity == hasFlow ||
             !number(p, "mean_velocity_ms", 0, false, hasVelocity) ||
             !number(p, "flow_m3s", 0, false, hasFlow))
-            return reject("CFD needs exactly one non-null finite positive velocity or flow.");
+            return reject("Enter either a mean velocity or a flow, above zero.");
         const bool custom = p.contains("density_kgm3") && p.contains("viscosity_pas");
         const bool hasDensity = p.contains("density_kgm3") && !p["density_kgm3"].is_null();
         const bool hasViscosity = p.contains("viscosity_pas") && !p["viscosity_pas"].is_null();
         if (hasDensity != hasViscosity || (custom &&
             (!number(p, "density_kgm3", 0, false, true) ||
              !number(p, "viscosity_pas", 0, false, true))))
-            return reject("Custom CFD density and viscosity must both be finite positive numbers.");
+            return reject("A custom fluid needs both density and viscosity, above zero.");
         for (const char* key : {"voxel_mm", "max_steps"})
-            if (!number(p, key, 0, true)) return reject(std::string(key) + " must be nonnegative.");
+            if (!number(p, key, 0, true)) return reject(form::labelFromKey(key) + " must not be negative.");
         for (const char* key : {"voxel_mm", "max_steps", "cells_across", "max_fluid_cells", "tolerance", "roughness_mm"})
             if (p.contains(key) && p[key].is_null())
-                return reject(std::string(key) + " must be numeric when supplied; omit it for the native default.");
+                return reject(form::labelFromKey(key) + " must be a number. Clear it to use the default.");
         if (!number(p, "cells_across", 4, true) || jnum(p, "cells_across", 20) > 128 ||
             !number(p, "max_fluid_cells", 1000, true) ||
             !number(p, "tolerance", 0, false) || jnum(p, "tolerance", 0.001) >= 0.5)
-            return reject("CFD cells_across must be 4-128, max_fluid_cells at least 1000 and tolerance in (0, 0.5).");
+            return reject("Use 4 to 128 cells across the pipe, at least 1000 fluid cells and a tolerance between 0 and 0.5.");
         for (const char* key : {"cells_across", "max_steps"})
             if (p.contains(key) && (!p[key].is_number_integer() || jnum(p, key) > INT_MAX))
-                return reject(std::string(key) + " must be an integer in native range.");
+                return reject(form::labelFromKey(key) + " must be a whole number.");
         if (!number(p, "roughness_mm", 0, true) ||
             (p.contains("temp_c") && !p["temp_c"].is_number()) ||
             (p.contains("pressure_kpa") && !p["pressure_kpa"].is_number()))
-            return reject("CFD temperatures/pressures must be numeric and roughness nonnegative.");
+            return reject("Temperature and pressure must be numbers, and roughness must not be negative.");
         if (p.contains("fluid") && !p["fluid"].is_string())
-            return reject("Use a native fluid name, or a label with explicit density_kgm3 and viscosity_pas.");
+            return reject("Choose a listed fluid, or enter its density and viscosity.");
         if (p.contains("inlet_profile") && jstr(p, "inlet_profile") != "auto" &&
             jstr(p, "inlet_profile") != "developed" && jstr(p, "inlet_profile") != "uniform")
             return reject("Inlet profile must be auto, developed or uniform.");
         if (p.contains("run_id")) {
             const auto& runs = jarr(network_, "runs");
             if (std::none_of(runs.begin(), runs.end(), [&](const json& r) { return jstr(r, "id") == jstr(p, "run_id"); }))
-                return reject("CFD run_id must identify a run in the current network.");
+                return reject("Choose a run of the current network.");
         }
         if (p.contains("network_id") && jstr(p, "network_id") != netSlot_.id)
-            return reject("network_id is owned by the current network.");
+            return reject("This setup belongs to another network.");
         for (const char* key : {"stl_path", "body"})
-            if (p.contains(key) && !p[key].is_string()) return reject(std::string(key) + " must be a string.");
+            if (p.contains(key) && !p[key].is_string()) return reject(form::labelFromKey(key) + " must be text.");
         if (p.contains("doc_id") && jstr(p, "doc_id") != store_.activeDocId(st))
-            return reject("doc_id belongs to the active document.");
+            return reject("This setup belongs to another document.");
         for (const char* key : {"job_id", "progress_path"})
-            if (p.contains(key)) return reject(std::string(key) + " is owned by the running job.");
+            if (p.contains(key)) return reject(form::labelFromKey(key) + " is set by the run itself.");
         json definition = p;
         definition["network_id"] = netSlot_.id;
         definition["source_stl"] = jstr(p, "stl_path");
@@ -4507,7 +4509,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
         if (jstr(network, "schema") != "aicad.piping/1" || jstr(network, "id").empty() ||
             !network.contains("runs") || !network["runs"].is_array() ||
             !network.contains("fittings") || !network["fittings"].is_array())
-            return reject("piping must be an aicad.piping/1 document with ID, runs and fittings.");
+            return reject("The pipe network could not be read.");
         const auto enumValue = [](const json& o, const char* key, const char* const* values, int count) {
             return !o.contains(key) || o[key].is_null() ||
                    (o[key].is_string() && indexOf(values, count, jstr(o, key)) >= 0);
@@ -4520,35 +4522,35 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
         const char* const endTypes[] = {"BW", "SW", "THD", "FLG"};
         const char* const fittingTypes[] = {"elbow", "tee", "reducer", "flange", "valve", "orifice", "custom"};
         if (!enumValue(network, "material", kPipeMaterials, countOf(kPipeMaterials)))
-            return reject("The network material must be a native piping material or null.");
+            return reject("Choose a listed pipe material.");
         for (const char* group : {"design", "spec_inputs", "route_inputs"})
             if (p.contains(group) && !p[group].is_null() && !p[group].is_object())
-                return reject(std::string(group) + " must be an object.");
+                return reject(form::labelFromKey(group) + " could not be read.");
         const auto& routing = jobj(p, "route_inputs");
         for (const char* end : {"start", "end"}) {
             if (routing.contains(end) && !routing[end].is_object())
-                return reject("Route start/end must be native point/direction objects.");
+                return reject("The route start and end could not be read.");
             const auto& endpoint = jobj(routing, end);
             for (const char* key : {"point", "dir"})
                 if (endpoint.contains(key) && !xyz(endpoint[key]))
-                    return reject("Route points/directions must be XYZ vectors.");
+                    return reject("Route points and directions need X, Y and Z.");
         }
         if (!number(routing, "nps", 0, false) || !number(routing, "clearance_mm", 0, true) ||
             !number(routing, "grid_mm", 0, true) ||
             !enumValue(routing, "schedule", kSchedules, countOf(kSchedules)) ||
             !enumValue(routing, "material", kPipeMaterials, countOf(kPipeMaterials)) ||
             (routing.contains("obstacles") && !routing["obstacles"].is_array()))
-            return reject("Route size, schedule/material, clearance/grid and obstacles must be valid native inputs.");
+            return reject("Check the route size, schedule, material, clearance, grid and obstacles.");
         for (const char* key : {"pressure_kpa", "temp_c"})
             if (jobj(p, "design").contains(key) && !jobj(p, "design")[key].is_number())
-                return reject("Design pressure/temperature must be numeric.");
+                return reject("Design pressure and temperature must be numbers.");
         const auto& spec = jobj(p, "spec_inputs");
         for (const char* key : {"corrosion_allowance_mm", "fluid_density_kgm3", "insulation_kgm"})
-            if (!number(spec, key, 0, true)) return reject(std::string(key) + " must be nonnegative.");
+            if (!number(spec, key, 0, true)) return reject(form::labelFromKey(key) + " must not be negative.");
         if (!number(spec, "mill_tolerance_frac", 0, true) || jnum(spec, "mill_tolerance_frac", 0.125) >= 1 ||
             !number(spec, "joint_factor", 0, false) || jnum(spec, "joint_factor", 1) > 1 ||
             !number(p, "max_spool_length_mm", 0, false))
-            return reject("Use mill tolerance in [0,1), joint factor in (0,1] and positive spool length.");
+            return reject("Mill tolerance must be below 1, joint factor above 0 and up to 1, and spool length above zero.");
         std::vector<std::string> fittingIds;
         for (const auto& fitting : network["fittings"]) {
             const std::string id = jstr(fitting, "id");
@@ -4561,14 +4563,14 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
                 !enumValue(fitting, "schedule", kSchedules, countOf(kSchedules)) ||
                 !enumValue(fitting, "material", kPipeMaterials, countOf(kPipeMaterials)) ||
                 (fitting.contains("params") && !fitting["params"].is_object()))
-                return reject("Fittings need unique ft<n> IDs, valid type, XYZ placement/orientation and positive sizes.");
+                return reject("Every fitting needs a type, a position and a size above zero.");
             const auto& settings = jobj(fitting, "params");
             if (jstr(fitting, "type") == "elbow") {
                 const char* const radii[] = {"LR", "SR"};
                 if (!enumValue(settings, "radius", radii, countOf(radii)) ||
                     (settings.contains("angle") && !settings["angle"].is_null() &&
                      (!jhas(settings, "angle") || jnum(settings, "angle") <= 0 || jnum(settings, "angle") >= 180)))
-                    return reject("Elbows need LR/SR radius and a positive angle below 180 degrees.");
+                    return reject("Elbows need a long or short radius and an angle between 0 and 180 degrees.");
             }
             if (jstr(fitting, "type") == "flange") {
                 const char* const faces[] = {"RF", "FF", "RTJ"};
@@ -4576,7 +4578,7 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
                 if (!enumValue(settings, "flange_face", faces, countOf(faces)) ||
                     (!cl.is_null() && cl != 150 && cl != 300 && cl != 600 &&
                      cl != 900 && cl != 1500 && cl != 2500))
-                    return reject("Use a native flange class and RF/FF/RTJ face.");
+                    return reject("Choose a listed flange class and an RF, FF or RTJ face.");
             }
             fittingIds.push_back(id);
         }
@@ -4587,49 +4589,49 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
             if (!validId(id, "r") || !enumValue(r, "schedule", kSchedules, countOf(kSchedules)) ||
                 !enumValue(r, "material", kPipeMaterials, countOf(kPipeMaterials)) ||
                 !enumValue(r, "end_type", endTypes, countOf(endTypes)))
-                return reject("Runs need r<n> IDs and native schedule/material/end types.");
+                return reject("Choose a listed schedule, material and end type for every pipe.");
             if (id.empty() || std::find(ids.begin(), ids.end(), id) != ids.end() ||
                 path.size() < 2 || !number(r, "nps", 0, false, true))
-                return reject("Each pipe run needs a unique ID, positive NPS and at least two XYZ path points.");
+                return reject("Every pipe needs a size above zero and at least two path points.");
             for (std::size_t i = 0; i < path.size(); ++i)
                 if (!xyz(path[i]) || (i > 0 && path[i] == path[i - 1]))
-                    return reject("Run paths must contain XYZ points without zero-length segments.");
+                    return reject("Two path points in a row are at the same place.");
             for (const char* key : {"bend_radius", "bore_mm"})
-                if (!number(r, key, 0, false)) return reject(std::string(key) + " must be positive or null.");
+                if (!number(r, key, 0, false)) return reject(form::labelFromKey(key) + " must be above zero.");
             ids.push_back(id);
         }
-        if (p.contains("boundary") && !p["boundary"].is_array()) return reject("boundary must be an array.");
+        if (p.contains("boundary") && !p["boundary"].is_array()) return reject("The conditions could not be read.");
         for (const auto& b : jarr(p, "boundary")) {
-            if (!b.is_object()) return reject("Every boundary must be an object.");
+            if (!b.is_object()) return reject("A condition could not be read.");
             int count = 0;
             for (const char* key : {"pressure", "head", "demand", "demand_lps", "mass_demand"})
-                if (b.contains(key)) { if (!b[key].is_number()) return reject("Boundary values must be numeric."); ++count; }
-            if (count != 1) return reject("Each boundary must have exactly one condition value.");
+                if (b.contains(key)) { if (!b[key].is_number()) return reject("Condition values must be numbers."); ++count; }
+            if (count != 1) return reject("Each condition needs exactly one value.");
             if (b.contains("run") && (std::find(ids.begin(), ids.end(), jstr(b, "run")) == ids.end() ||
                 (jstr(b, "end") != "start" && jstr(b, "end") != "end")))
-                return reject("Boundary run/end must exist in the current network.");
+                return reject("A condition is on a pipe that no longer exists.");
             if (!b.contains("run") && !b.contains("node") && !xyz(b.value("at", json())))
-                return reject("Boundary requires a run/end, node or XYZ at.");
+                return reject("A condition needs a pipe end or a point.");
         }
         if (p.contains("pumps") && !p["pumps"].is_null() && !p["pumps"].is_array())
-            return reject("pumps must be an array or null.");
+            return reject("The pumps could not be read.");
         if (p.contains("network_type") && jstr(p, "network_type") != "liquid" &&
             jstr(p, "network_type") != "gas" && jstr(p, "network_type") != "compressible")
-            return reject("network_type must be liquid, gas or compressible.");
+            return reject("Choose liquid, gas or compressible flow.");
         if (p.contains("fluid") && !p["fluid"].is_null() && !p["fluid"].is_object())
-            return reject("Fluid must be a native property object or null.");
+            return reject("The fluid could not be read.");
         const auto& fluid = jobj(p, "fluid");
         if (fluid.contains("rho") || fluid.contains("mu")) {
             if (!number(fluid, "rho", 0, false, true) || !number(fluid, "mu", 0, false, true))
-                return reject("Explicit fluid rho and mu must both be finite positive numbers.");
+                return reject("Enter both density and viscosity, above zero.");
         } else {
             const char* temperature = fluid.contains("T") && !fluid["T"].is_null() ? "T" : "T_C";
             if ((fluid.contains(temperature) && !fluid[temperature].is_null() && !fluid[temperature].is_number()) ||
                 !number(fluid, "P", 0, false))
-                return reject("Fluid temperature must be numeric and absolute pressure positive.");
+                return reject("Fluid temperature must be a number and its pressure above zero.");
             const double kelvin = std::strcmp(temperature, "T") == 0 ? jnum(fluid, "T") :
                                   jnum(fluid, "T_C", 20.0) + 273.15;
-            if (!(kelvin > 0.0)) return reject("Fluid absolute temperature must be positive.");
+            if (!(kelvin > 0.0)) return reject("Fluid temperature must be above absolute zero.");
         }
         const auto& oldRuns = jarr(network_, "runs");
         const std::string previousFlow = flowRun_ >= 0 && flowRun_ < (int)oldRuns.size()
@@ -4660,34 +4662,116 @@ bool PipingPanel::configureSetup(AppState& st, Form f, const json& p, std::strin
     return true;
 }
 
-void PipingPanel::drawNativeEditor(AppState& st) {
-    const int index = (int)form_;
-    const bool open = nativeEditorOpen_[index];
-    if (kit::secondaryButton(open ? "Hide native parameters###native_toggle"
-                                 : "Edit native parameters###native_toggle")) {
-        nativeEditorOpen_[index] = !open;
-        if (!open) { nativeDraft_[index] = setupDefinition(form_).dump(2); nativeError_[index].clear(); }
-    }
-    if (!nativeEditorOpen_[index]) return;
-    if (kit::cardBegin("native_parameters", "Native parameters", "settings")) {
-        kit::dimText("Exact native inputs. Known parameters feed the existing engine actions. Unknown keys are retained, not promised solver support.");
-        kit::FieldGroup group("native_fields", "Definition");
-        kit::FieldOpts opts;
-        opts.lines = 8;
-        kit::fieldText("definition", "Definition", &nativeDraft_[index], opts);
-        if (kit::secondaryButton("Apply parameters###native_apply", !busy(), "A request is running.")) {
-            const json p = json::parse(nativeDraft_[index], nullptr, false);
-            if (!configureSetup(st, form_, p, nativeError_[index]) && nativeError_[index].empty())
-                nativeError_[index] = "Enter valid JSON.";
-            if (nativeError_[index].empty()) nativeDraft_[index] = setupDefinition(form_).dump(2);
+// Setup values without a field of their own on the pages above.
+void PipingPanel::drawAdvancedSettings(AppState& st) {
+    const json record = setupDefinition(form_);
+    std::vector<form::Setting> settings;
+    std::vector<std::string> covered;
+    const auto choices = [](const char* const* values, int count, const char* unset) {
+        std::vector<form::Choice> out = {{json(), unset}};
+        for (int i = 0; i < count; ++i) out.push_back({values[i], values[i]});
+        return out;
+    };
+    if (form_ == Form::Vessel) {
+        covered = {"/inner_diameter_mm", "/design_pressure_kpa", "/design_temp_c", "/material",
+                   "/corrosion_allowance_mm", "/joint_efficiency", "/head_type", "/fluid_density_kgm3",
+                   "/fill_fraction", "/orientation", "/volume_m3", "/tan_tan_length_mm"};
+    } else if (form_ == Form::Duct) {
+        covered = {"/method", "/friction_pa_per_m", "/max_velocity_ms", "/air_temp_c", "/roughness_mm"};
+        for (const char* key : {"id", "airflow_m3s", "length_m", "k_fittings", "shape", "aspect_ratio", "parent"})
+            covered.push_back(std::string("/segments/*/") + key);
+    } else if (form_ == Form::Flow) {
+        const char* accuracy = "Accuracy";
+        settings.push_back(form::integer("/cells_across", "Cells across the pipe").in(accuracy)
+                               .range(4, 128).usually(20).tip("More cells follow the flow more closely and take longer."));
+        settings.push_back(form::integer("/max_fluid_cells", "Cell limit").in(accuracy)
+                               .atLeast(1000).empty("Auto").tip("The run is refused rather than exceed this."));
+        settings.push_back(form::number("/tolerance", "Stop when steady to").in(accuracy)
+                               .range(0.0, 0.5).usually(0.001)
+                               .tip("Relative change below which the flow counts as settled."));
+        const char* conditions = "Flow conditions";
+        settings.push_back(form::choice("/inlet_profile", "Inlet profile",
+                                        {{"auto", "Auto"},
+                                         {"developed", "Developed", "As after a long straight pipe."},
+                                         {"uniform", "Uniform", "The same speed over the whole inlet."}})
+                               .in(conditions).usually("auto"));
+        settings.push_back(form::number("/roughness_mm", "Wall roughness", "mm").in(conditions)
+                               .atLeast(0.0).empty("Auto"));
+        settings.push_back(form::number("/temp_c", "Temperature", "degC").in(conditions).usually(20.0)
+                               .tip("Sets the properties of a listed fluid."));
+        settings.push_back(form::number("/pressure_kpa", "Pressure", "kPa").in(conditions).empty("Auto")
+                               .tip("Sets the density of a gas."));
+        covered = {"/inlet/point", "/inlet/normal", "/outlet/point", "/outlet/normal", "/mean_velocity_ms",
+                   "/flow_m3s", "/fluid", "/density_kgm3", "/viscosity_pas", "/voxel_mm", "/max_steps",
+                   "/stl_path", "/source_stl", "/network_id", "/run_id", "/body", "/doc_id"};
+    } else {
+        settings.push_back(form::choice("/network_type", "Flow type",
+                                        {{"liquid", "Liquid"}, {"gas", "Gas"}, {"compressible", "Compressible gas"}})
+                               .in("Network").required());
+        settings.push_back(form::choice("/piping/material", "Material of pipes without their own",
+                                        choices(kPipeMaterials, countOf(kPipeMaterials), "Not set")).in("Network"));
+        settings.push_back(form::number("/fluid/P", "Fluid pressure", "Pa").in("Network").above(0.0)
+                               .empty("Atmospheric").tip("Absolute pressure at which the fluid properties are taken."));
+        // Conditions that agents place at a node or a point instead of a pipe end.
+        const auto& conditions = jarr(record, "boundary");
+        for (std::size_t i = 0; i < conditions.size(); ++i) {
+            if (conditions[i].contains("run")) continue;
+            const std::string path = "/boundary/" + std::to_string(i);
+            const std::string group = "Condition " + std::to_string(i + 1);
+            if (conditions[i].contains("node"))
+                settings.push_back(form::text(path + "/node", "Node").in(group).required());
+            else
+                settings.push_back(form::vector3(path + "/at", "Point", "mm").in(group).required());
+            struct Value { const char *key, *label, *unit; };
+            static const Value kValues[] = {{"pressure", "Pressure", "kPa"}, {"head", "Head", "m"},
+                                            {"demand", "Outflow", "m3/h"}, {"demand_lps", "Outflow", "L/s"},
+                                            {"mass_demand", "Mass outflow", "kg/h"}};
+            for (const auto& value : kValues)
+                if (conditions[i].contains(value.key))
+                    settings.push_back(form::number(path + "/" + value.key, value.label, value.unit)
+                                           .in(group).required());
         }
-        if (kit::secondaryButton("Reload current parameters###native_reload")) {
-            nativeDraft_[index] = setupDefinition(form_).dump(2);
-            nativeError_[index].clear();
+        const auto& runs = jarr(network_, "runs");
+        for (int i = 0; i < (int)runs.size(); ++i) {
+            const std::string path = "/piping/runs/" + std::to_string(i);
+            if (i != selectedRun_) {
+                covered.push_back(path);
+                continue;
+            }
+            const std::string group = "Selected pipe: " + runLabel(runs[i]);
+            settings.push_back(form::number(path + "/nps", "Pipe size (NPS)").in(group).above(0.0).required());
+            settings.push_back(form::choice(path + "/schedule", "Schedule", choices(kSchedules, countOf(kSchedules), "Not set"))
+                                   .in(group));
+            settings.push_back(form::choice(path + "/material", "Material", choices(kPipeMaterials, countOf(kPipeMaterials), "Same as the network"))
+                                   .in(group));
+            settings.push_back(form::choice(path + "/end_type", "Ends",
+                                            {{"BW", "Butt weld"}, {"SW", "Socket weld"}, {"THD", "Threaded"}, {"FLG", "Flanged"}})
+                                   .in(group));
+            settings.push_back(form::number(path + "/bend_radius", "Bend radius", "mm").in(group).above(0.0)
+                                   .empty("Long radius"));
+            settings.push_back(form::number(path + "/bore_mm", "Inside diameter", "mm").in(group).above(0.0)
+                                   .empty("From size and schedule"));
+            settings.push_back(form::table(path + "/path", "Path", {"X (mm)", "Y (mm)", "Z (mm)"}).in(group).required());
+            for (const char* key : {"/id", "/name", "/suppressed"}) covered.push_back(path + key);
         }
-        if (!nativeError_[index].empty()) kit::inlineStatus(nativeError_[index].c_str(), kit::Tone::Err);
+        for (const char* path :
+             {"/piping/schema", "/piping/id", "/piping/name", "/piping/units", "/piping/fittings", "/design/pressure_kpa",
+              "/design/temp_c", "/fluid/name", "/fluid/T", "/fluid/T_C", "/fluid/rho", "/fluid/mu", "/route_inputs",
+              "/max_spool_length_mm", "/spec_inputs/corrosion_allowance_mm", "/spec_inputs/mill_tolerance_frac",
+              "/spec_inputs/joint_factor", "/spec_inputs/fluid_density_kgm3", "/spec_inputs/insulation_kgm",
+              "/boundary/*/run", "/boundary/*/end", "/boundary/*/pressure", "/boundary/*/head", "/boundary/*/demand",
+              "/boundary/*/demand_lps", "/boundary/*/mass_demand"})
+            covered.push_back(path);
     }
-    kit::cardEnd();
+    for (const auto& other : form::otherSettings(record, settings, covered))
+        if (other.kind != form::Kind::Readout) settings.push_back(other);
+    form::drawCard("advanced", "Advanced parameters", "settings", record, settings, settingDrafts_[(int)form_],
+                   [&](const json& candidate, std::string& error) {
+                       return configureSetup(st, form_, candidate, error);
+                   },
+                   sim::formU(us_, busy() ? "Settings can be changed when the current request is finished." : nullptr));
+    if (form_ == Form::Solve && selectedRun_ < 0 && !jarr(network_, "runs").empty())
+        kit::dimText("Select a pipe to change its size, material and path here.");
 }
 
 bool PipingPanel::showsRunEnds() const {

@@ -161,14 +161,13 @@ static SaStep saCmd(const char* name, int tab, const char* cmd, unsigned regions
 }
 
 // Public commands open the form; real pointer input opens the expanded disclosure/palette.
-// Explicit button disclosures supply their real opened label and frame the native JSON field;
-// cards/popovers retain the semantic Openable/Opened proof from their completed-frame annotation.
+// Cards/popovers retain the semantic Openable/Opened proof from their completed-frame annotation.
 static SaStep saExpanded(const char* name, int tab, const char* cmd, const char* title, unsigned regions = 0,
-                  const char* openedTitle = nullptr, const char* setupTitle = nullptr) {
+                  const char* setupTitle = nullptr) {
     SaStep step;
     step.name = name;
     step.regions = regions;
-    step.enter = [name, tab, cmd, title, openedTitle, setupTitle](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+    step.enter = [name, tab, cmd, title, setupTitle](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
         ui::audit::observedItems();
         ImGuiIO& io = ImGui::GetIO();
         if (std::strncmp(name, "firmware_workspace", 18) == 0)
@@ -220,8 +219,7 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
             return SaEnter::Again;
         }
         if (pipingNow() - A.subStart > kSaIdleTimeoutS) {
-            saFail(A.sub == 5 ? "expanded_editor_not_framed" : "expanded_target_missing",
-                   std::string(name) + ": " + (A.sub == 5 ? "native JSON field" : title));
+            saFail("expanded_target_missing", std::string(name) + ": " + title);
             return SaEnter::Done;
         }
         auto annotatedOpen = [&]() {
@@ -242,11 +240,6 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
                 shotScrollTo(setupTitle);
                 return SaEnter::Again;
             }
-            if (const auto* control = openedTitle ? shotItem(openedTitle, false) : nullptr) {
-                A.report["expansions"][name]["control"] = *control;
-                A.sub = 5;
-                return SaEnter::Again;
-            }
             if (annotatedOpen()) return SaEnter::Done;
             if (const auto* item = shotItem(title)) {
                 A.inputPoint = shotPoint(*item);
@@ -254,7 +247,7 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
                 A.sub = 2;
                 return SaEnter::Again;
             }
-            shotScrollTo(openedTitle ? openedTitle : title);
+            shotScrollTo(title);
             return SaEnter::Again;
         }
         if (A.sub == 2) {
@@ -270,38 +263,6 @@ static SaStep saExpanded(const char* name, int tab, const char* cmd, const char*
             io.AddMousePosEvent(A.inputPoint.x, A.inputPoint.y);
             io.AddMouseButtonEvent(0, false);
             A.sub = 4;
-            return SaEnter::Again;
-        }
-        if (A.sub == 5) {
-            const auto* control = shotItem(openedTitle, false);
-            // The observed open disclosure may scroll offscreen while framing its
-            // editor. Retain that proof, but require live field/apply rectangles.
-            if (!control && A.report["expansions"].contains(name))
-                control = &A.report["expansions"][name]["control"];
-            if (!control) { shotScrollTo(openedTitle); return SaEnter::Again; }
-            const auto& parent = (*control)["window"].get_ref<const std::string&>();
-            // The native card can be below the submitted toggle and not drawn yet. Reveal it
-            // before resolving its multiline field; don't accept an open button alone.
-            const auto* apply = shotItem("Apply parameters", false, parent.c_str());
-            if (!apply) { shotScrollTo("Apply parameters", parent.c_str()); return SaEnter::Again; }
-            const auto& owner = (*apply)["window"].get_ref<const std::string&>();
-            const auto* editor = shotItem("##t", false, owner.c_str());
-            if (!editor) { shotScrollTo("Apply parameters", owner.c_str()); return SaEnter::Again; }
-            const auto& full = (*editor)["full_rect"];
-            const auto& clip = (*editor)["clip"];
-            const bool framed = editor->value("visible", false) &&
-                full[0].get<float>() >= clip[0].get<float>() - 1.0f &&
-                full[1].get<float>() >= clip[1].get<float>() - 1.0f &&
-                full[2].get<float>() <= clip[2].get<float>() + 1.0f &&
-                full[3].get<float>() <= clip[3].get<float>() + 1.0f;
-            if (!framed) { shotScrollTo("##t", owner.c_str(), true); return SaEnter::Again; }
-            A.report["expansions"][name] = {{"control", *control}, {"editor", *editor},
-                                           {"apply", *apply}, {"proof", "opened button and fully visible native editor"}};
-            return SaEnter::Done;
-        }
-        if (const auto* control = openedTitle ? shotItem(openedTitle, false) : nullptr) {
-            A.report["expansions"][name]["control"] = *control;
-            A.sub = 5;
             return SaEnter::Again;
         }
         if (annotatedOpen()) return SaEnter::Done;
@@ -701,10 +662,26 @@ static void saBuildSteps(SimAuditShot& A) {
     topoStep("topology_results", nullptr, "sim_results");
     topoStep("topology_compare", nullptr, "sim_topology_compare");
 
+    // These setups have a field for every setting; the card appears once an agent added its own.
+    const auto withNote = [](ui::PipingPanel::Form form, SaStep step) {
+        step.enter = [form, enter = step.enter](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
+            auto setup = sm.piping().setupDefinition(form);
+            std::string error;
+            if (setup.value("review_note", std::string()) != "from an agent") {
+                setup["review_note"] = "from an agent";
+                if (!sm.piping().configureSetup(st, form, setup, error)) {
+                    saFail("piping_agent_note", error);
+                    return SaEnter::Done;
+                }
+            }
+            return enter(st, sm, A);
+        };
+        return step;
+    };
     // ---- Piping: every form; route / solve / spec / BOM through the panel's own buttons ----
     S.push_back(saCmd("piping_network", pipeTab, "sim_piping_new"));
-    S.push_back(saExpanded("piping_network_native_parameters", pipeTab, nullptr, "Edit native parameters",
-                            0, "Hide native parameters"));
+    S.push_back(saExpanded("piping_network_advanced_parameters", pipeTab, nullptr, "Advanced parameters",
+                            0));
     S.push_back(saAction("piping_route", pipeTab, "sim_piping_route",
                          [](AppState& st, ui::SimManager& sm) {
                              const double a[3] = {-400.0, 0.0, 0.0}, b[3] = {400.0, 0.0, 0.0};
@@ -719,17 +696,19 @@ static void saBuildSteps(SimAuditShot& A) {
                          [](AppState& st, ui::SimManager& sm) { return sm.piping().runSpecCheck(st); }, 60.0));
     S.push_back(saAction("piping_bom", pipeTab, "sim_piping_bom",
                          [](AppState& st, ui::SimManager& sm) { return sm.piping().runBom(st); }, 60.0));
-    S.push_back(saExpanded("piping_solve_native_parameters", pipeTab, "sim_piping_solve", "Edit native parameters",
-                            0, "Hide native parameters", "Conditions"));
+    S.push_back(saExpanded("piping_solve_advanced_parameters", pipeTab, "sim_piping_solve", "Advanced parameters",
+                            0, "Conditions"));
     S.push_back(saCmd("piping_internal_cfd", pipeTab, "sim_piping_flow"));
-    S.push_back(saExpanded("piping_flow_native_parameters", pipeTab, "sim_piping_flow", "Edit native parameters",
-                            0, "Hide native parameters", "Setup"));
+    S.push_back(saExpanded("piping_flow_advanced_parameters", pipeTab, "sim_piping_flow", "Advanced parameters",
+                            0, "Setup"));
     S.push_back(saCmd("piping_vessel", pipeTab, "sim_piping_vessel"));
-    S.push_back(saExpanded("piping_vessel_native_parameters", pipeTab, "sim_piping_vessel", "Edit native parameters",
-                            0, "Hide native parameters", "Setup"));
+    S.push_back(withNote(ui::PipingPanel::Form::Vessel,
+                         saExpanded("piping_vessel_advanced_parameters", pipeTab, "sim_piping_vessel",
+                                    "Advanced parameters", 0, "Setup")));
     S.push_back(saCmd("piping_duct", pipeTab, "sim_piping_duct"));
-    S.push_back(saExpanded("piping_duct_native_parameters", pipeTab, "sim_piping_duct", "Edit native parameters",
-                            0, "Hide native parameters", "Segments"));
+    S.push_back(withNote(ui::PipingPanel::Form::Duct,
+                         saExpanded("piping_duct_advanced_parameters", pipeTab, "sim_piping_duct",
+                                    "Advanced parameters", 0, "Segments")));
 
     // ---- Hydraulics: build the circuit through the panel, then every side form + central view ----
     custom("hyd_circuit", VP, [hydTab](AppState& st, ui::SimManager& sm, SimAuditShot& A) {
@@ -821,10 +800,10 @@ static void saBuildSteps(SimAuditShot& A) {
                              sm.hydraulic().openSimulationSetup();
                              return true;
                          }, kSaIdleTimeoutS, VP));
-    S.push_back(saExpanded("hyd_simulate_native_parameters", hydTab, nullptr,
-                            "Advanced simulation parameters", VP));
-    S.push_back(saExpanded("hyd_handoff_native_parameters", hydTab, "sim_hyd_piping",
-                            "Advanced piping handoff parameters", VP));
+    S.push_back(saExpanded("hyd_simulate_advanced_settings", hydTab, nullptr,
+                            "Advanced simulation settings", VP));
+    S.push_back(saExpanded("hyd_handoff_advanced_settings", hydTab, "sim_hyd_piping",
+                            "Advanced handoff settings", VP));
 
     // Author a real native schematic. The CAD manager remains active while its circuit panel
     // targets the separate schematic tab by stable identity; no probe/netlist data is fabricated.
@@ -853,11 +832,11 @@ static void saBuildSteps(SimAuditShot& A) {
     S.push_back(saCmd("circuit_dc_sweep", -1, "sim_circuit_dc"));
     S.push_back(saCmd("circuit_ac_sweep", -1, "sim_circuit_ac"));
     S.push_back(saCmd("circuit_transient", -1, "sim_circuit_tran"));
-    S.push_back(saExpanded("circuit_transient_native_parameters", -1, "sim_circuit_tran",
-                            "Advanced (native parameters)"));
+    S.push_back(saExpanded("circuit_transient_parameters", -1, "sim_circuit_tran",
+                            "Circuit parameters"));
     S.push_back(saCmd("simulate_firmware_setup", -1, "sim_firmware_setup"));
     S.push_back(saExpanded("simulate_firmware_metadata", -1, "sim_firmware_setup",
-                            "Scenario metadata and electrical links", 0, nullptr, "GPIO edges"));
+                            "Scenario details and electrical links", 0, "GPIO edges"));
     custom("board_thermal_setup", 0, [](AppState& st, ui::SimManager&, SimAuditShot& A) {
         if (A.sub == 0) {
             nlohmann::json res, applied;
@@ -897,7 +876,7 @@ static void saBuildSteps(SimAuditShot& A) {
         return SaEnter::Done;
     });
     S.push_back(saExpanded("firmware_workspace_metadata", -1, nullptr,
-                            "Scenario metadata and electrical links", VP));
+                            "Scenario details and electrical links", VP));
 
     // ---- Evaluate dialogs over the Simulate workspace ----
     auto evalStep = [&](const char* name, const char* cmd, const char* pickRole) {
@@ -1251,7 +1230,6 @@ struct SimInteractiveShot {
     bool init = false, want = false, done = false, failed = false;
     bool metadataDuringApply = false, metadataQueued = false;
     bool pipingInputVisited = false;
-    bool nativeEditorLocated = false, pipingEditorOpened = false;
     int step = 0, settle = 0, gesture = 0, phase = 0, textPhase = 0, fidelityCase = 0;
     double started = 0.0, stepStarted = 0.0;
     int partTab = -1;
@@ -1259,7 +1237,7 @@ struct SimInteractiveShot {
     ImVec2 source, target, facePoint;
     ImGuiID sourceItemId = 0;
     render::PickHit face;
-    std::string dir, capture, doc, study, text, pump, tank, mateA, mateB, dragTarget, editorWindow, hose, fixtureSid;
+    std::string dir, capture, doc, study, text, pump, tank, mateA, mateB, dragTarget, hose, fixtureSid;
     nlohmann::json before, edited, report, faceSelector, fidelityBase, terminalFixture, terminalLoad,
                    modalReference, staticReference, staticSetup, dragOrigin, pipeBase;
     std::function<void(AppState&)> afterCapture;
@@ -1292,7 +1270,6 @@ static void siNext() {
     ++I.step;
     I.stepStarted = pipingNow();
     I.pipingInputVisited = false;
-    I.nativeEditorLocated = I.pipingEditorOpened = false;
     g_simNavigation = ShotNavigation();
     I.settle = 3;
 }
@@ -1534,12 +1511,6 @@ static bool siType(const std::string& text, ImVec2 p, bool enter, const char* ac
     return false;
 }
 
-static bool siWriteText(const std::string& text, const char* field, const char* window = nullptr) {
-    ImVec2 p;
-    if (g_si.textPhase == 0 && !siSeek(field, p, window)) return false;
-    return siType(text, p, false, "Focus the parameter text");
-}
-
 // Enters one setting of the settings form; its input is named after the setting's path.
 static bool siSetting(const char* path, const char* value) {
     ImVec2 p;
@@ -1572,13 +1543,6 @@ static bool siReadText(std::string& text, const char* field, const char* window 
     return true;
 }
 
-static bool siReadDraft(nlohmann::json& draft, const char* field, const char* window = nullptr) {
-    std::string text;
-    if (!siReadText(text, field, window)) return false;
-    draft = nlohmann::json::parse(text, nullptr, false);
-    return !draft.is_discarded();
-}
-
 static bool siFocusDraft(const char* field, const char* window = nullptr) {
     ImVec2 point;
     if (!siSeek(field, point, window)) return false;
@@ -1591,27 +1555,12 @@ static void siGo(int step) {
     siNext();
 }
 
-static bool siNativeEditor(const char* apply) {
-    auto& I = g_si;
-    if (!I.nativeEditorLocated) {
-        const auto* item = shotItem(apply, false);
-        if (!item) { shotScrollTo(apply); return false; }
-        I.editorWindow = item->value("window", std::string());
-        I.nativeEditorLocated = true;
-    }
-    ImVec2 point;
-    return siSeek("##t", point, I.editorWindow.c_str());
-}
-
-static bool siPipingEditor() {
+// Returns to the piping form's input page, where its advanced settings are, and opens them.
+static bool siPipingSettings() {
     auto& I = g_si;
     ImVec2 point;
-    if (I.pipingEditorOpened || shotItem("Hide native parameters", false) || shotItem("Apply parameters", false)) {
-        I.pipingEditorOpened = true;
-        return siNativeEditor("Apply parameters");
-    }
     if (!I.pipingInputVisited) {
-        // Pinned page tabs need one real visit, not a click every time an offscreen editor is sought.
+        // Pinned page tabs need one real visit, not a click every time an offscreen card is sought.
         I.pipingInputVisited = true;
         for (const char* tab : {"Conditions", "Setup", "Segments", "Design basis"}) {
             if (!siItem(tab, point)) continue;
@@ -1619,11 +1568,7 @@ static bool siPipingEditor() {
             return false;
         }
     }
-    if (siSeek("Edit native parameters", point)) {
-        I.pipingEditorOpened = true;
-        siGesture(point, point, false, "Open actual piping canonical JSON editor");
-    }
-    return false;
+    return siExpand("Advanced parameters", "Open the advanced piping settings");
 }
 
 static bool siStudy(AppState& st, const std::string& doc, const std::string& id, nlohmann::json& found) {
@@ -1722,7 +1667,7 @@ void simInteractiveTick(AppState& st) {
                         {"actions", nlohmann::json::array()}, {"checks", nlohmann::json::array()},
                         {"skipped", nlohmann::json::array()}, {"not_run", nlohmann::json::array()},
                         {"captures", nlohmann::json::array()},
-                        {"scope", "Bounded isolated real setup gestures and canonical persistence/draft conflicts; numerical native static/modal prose/object/SID/compound, thermal, hydraulic and piping evidence. CFD null/custom-pair cases prove JSON validation/persistence, not 3D CFD execution; not general solver certification"}};
+                        {"scope", "Bounded isolated real setup gestures and canonical persistence/draft conflicts; numerical native static/modal prose/object/SID/compound, thermal, hydraulic and piping evidence. CFD null/custom-pair cases prove setup validation/persistence, not 3D CFD execution; not general solver certification"}};
             const char* daemon = std::getenv("CHUDWARE_ENGINE_DAEMON");
             if (!daemon || daemon[0] != '0') {
                 siFail("isolation_required", "Use CHUDWARE_ENGINE_DAEMON=0 and short isolated XDG directories; this shot must not mutate a running user daemon.");
@@ -2410,8 +2355,8 @@ void simInteractiveTick(AppState& st) {
             break;
         }
         if (!siSeek(modal ? "Linear" : "Quadratic", p)) return;
-        I.metadataDuringApply = I.fidelityCase == 0;
         siGesture(p, p, false, "Choose the element order on the Mesh page");
+        I.metadataDuringApply = I.fidelityCase == 0;
         siGo(143); break;
     }
     case 143: {
@@ -2921,48 +2866,60 @@ void simInteractiveTick(AppState& st) {
     }
     case 201: {
         auto& hp = st.simManager->hydraulic();
-        if (!siExpand("Advanced simulation parameters", "Expand actual hydraulic simulation JSON")) return;
-        if (!siNativeEditor("Apply JSON")) return;
+        // No control can enter these; the check behind the form must refuse an agent's.
         const char* keys[] = {"density_kgm3", "density_kgm3", "density_kgm3", "density_kgm3",
                               "bulk_modulus_bar", "viscosity_cst", "air_fraction"};
+        const char* labels[] = {"Density", "Density", "Density", "Density",
+                                "Bulk modulus", "Viscosity", "Air fraction"};
         const nlohmann::json bad[] = {"bad", true, 0.0, -1.0, "bad", false, 0.2};
         I.before = hp.simulationDefinition();
-        I.edited = I.before;
-        I.edited["fluid"][keys[I.fidelityCase]] = bad[I.fidelityCase];
-        siNext(); break;
-    }
-    case 202:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
-    case 203:
-        if (!siSeek("Apply JSON", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Reject malformed modeled hydraulic fluid through real JSON Apply");
-        siNext(); break;
-    case 204: {
-        auto& hp = st.simManager->hydraulic();
-        const char* keys[] = {"density_kgm3", "density_kgm3", "density_kgm3", "density_kgm3",
-                              "bulk_modulus_bar", "viscosity_cst", "air_fraction"};
-        const std::string error = std::string("fluid.") + keys[I.fidelityCase] +
-            (I.fidelityCase == 6 ? " must be a finite number in [0, 0.2) or null." :
-                                  " must be a finite positive number or null.");
-        if (!siSeek(error.c_str(), p)) return;
-        if (!check("hydraulic_modeled_fluid_invalid_apply_atomic_with_error",
-                   hp.lastError() == error && hp.simulationDefinition() == I.before,
-                   {{"error", hp.lastError()}, {"native_setup", hp.simulationDefinition()},
-                    {"rendered_items", ui::audit::observedItems()}})) return;
-        if (siFocusDraft("##t", I.editorWindow.c_str())) siNext();
-        break;
-    }
-    case 205: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft, "##t", I.editorWindow.c_str())) return;
-        if (!check("hydraulic_invalid_fluid_draft_preserved", draft == I.edited, draft)) return;
-        if (++I.fidelityCase < 7) siGo(201);
-        else {
-            st.simManager->handleCommand(st, "sim_hyd_hose");
-            siGo(210);
+        for (int c = 0; c < 7; ++c) {
+            auto edited = I.before;
+            edited["fluid"][keys[c]] = bad[c];
+            const std::string expected = std::string("Fluid: ") + labels[c] +
+                (c == 6 ? " must be from 0 to less than 0.2." : " must be above zero.");
+            std::string error;
+            const bool accepted = hp.configureSimulation(st, edited, error);
+            if (!check("hydraulic_modeled_fluid_invalid_apply_atomic_with_error",
+                       !accepted && error == expected && hp.lastError() == error &&
+                           hp.simulationDefinition() == I.before,
+                       {{"error", error}, {"native_setup", hp.simulationDefinition()}})) return;
         }
+        siNext(); break;
+    }
+    case 202: {
+        if (!siExpand("Advanced simulation settings", "Open the advanced hydraulic simulation settings")) return;
+        if (siSetting(("/initial/" + I.hose + "/pressure_bar").c_str(), "-5")) siNext();
         break;
+    }
+    case 203: {
+        auto& hp = st.simManager->hydraulic();
+        const auto* refused = shotItem("Undo edit");
+        if (!refused) { shotScrollTo("Undo edit"); return; }
+        if (!check("hydraulic_start_pressure_refused_atomically", hp.simulationDefinition() == I.before,
+                   {{"native_setup", hp.simulationDefinition()},
+                    {"rendered_items", ui::audit::observedItems()}})) return;
+        if (siFocusDraft(("/initial/" + I.hose + "/pressure_bar").c_str())) siNext();
+        break;
+    }
+    case 204: {
+        std::string draft;
+        if (!siReadText(draft, ("/initial/" + I.hose + "/pressure_bar").c_str())) return;
+        if (!check("hydraulic_invalid_draft_preserved", draft == "-5", draft)) return;
+        if (!siSeek("Undo edit", p)) return;
+        siGesture(p, p, false, "Go back to the stored start pressure");
+        siNext(); break;
+    }
+    case 205:
+        if (siSetting("/fluid/native_note", "edited by a person")) siNext();
+        break;
+    case 206: {
+        auto expected = I.before;
+        expected["fluid"]["native_note"] = "edited by a person";
+        const auto current = st.simManager->hydraulic().simulationDefinition();
+        if (!check("hydraulic_unknown_setting_edited_and_rest_untouched", current == expected, current)) return;
+        st.simManager->handleCommand(st, "sim_hyd_hose");
+        siGo(210); break;
     }
     case 210:
     case 217: {
@@ -2998,21 +2955,25 @@ void simInteractiveTick(AppState& st) {
             "Select the same hose to restore positive handoff geometry");
         siNext(); break;
     }
-    case 211: {
-        if (!siExpand("Advanced hose parameters", "Expand original gesture-created hose JSON")) return;
-        if (!siNativeEditor("Apply JSON")) return;
+    case 211:
+        if (!siExpand("Advanced hose settings", "Open the gesture-created hose's advanced settings")) return;
+        if (siSetting("/wall_bulk_modulus_bar", "0")) siNext();
+        break;
+    case 212: {
+        if (!shotItem("Undo edit")) { shotScrollTo("Undo edit"); return; }
+        bool untouched = false;
         for (const auto& hose : st.simManager->hydraulic().circuit()["hoses"])
-            if (hose.value("id", std::string()) == I.hose) I.edited = hose;
-        I.edited["length_mm"] = 0.0;
+            untouched |= hose.value("id", std::string()) == I.hose && !hose.contains("wall_bulk_modulus_bar");
+        if (!check("hydraulic_zero_wall_stiffness_refused", untouched,
+                   st.simManager->hydraulic().circuit()["hoses"])) return;
+        if (!siSeek("Undo edit", p)) return;
+        siGesture(p, p, false, "Go back to a rigid hose wall");
         siNext(); break;
     }
-    case 212:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
     case 213:
-        if (!siSeek("Apply JSON", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply exact zero native hose length");
-        siNext(); break;
+        if (I.textPhase == 0 && !siNth("##v", 0, p)) return;
+        if (siType("0", p, true, "Type a zero length for the gesture-created hose")) siNext();
+        break;
     case 214: {
         auto& hp = st.simManager->hydraulic();
         nlohmann::json stored;
@@ -3054,37 +3015,43 @@ void simInteractiveTick(AppState& st) {
         siNext(); break;
     }
     case 218:
-        if (!siExpand("Advanced hose parameters", "Reopen exact hose JSON")) return;
-        if (!siNativeEditor("Apply JSON")) return;
-        I.edited["length_mm"] = 1000.0;
-        siNext(); break;
-    case 219:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
+        if (I.textPhase == 0 && !siNth("##v", 0, p)) return;
+        if (siType("1000", p, true, "Restore the hose length for the handoff")) siNext();
         break;
-    case 220:
-        if (!siSeek("Apply JSON", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply positive-length handoff geometry without changing endpoints");
-        siNext(); break;
-    case 221:
+    case 219: {
+        bool restored = false;
+        for (const auto& hose : st.simManager->hydraulic().circuit()["hoses"])
+            restored |= hose.value("id", std::string()) == I.hose && hose.value("length_mm", -1.0) == 1000.0;
+        if (!check("hydraulic_hose_length_restored", restored, st.simManager->hydraulic().circuit()["hoses"])) return;
         st.simManager->handleCommand(st, "sim_hyd_piping");
         I.edited = st.simManager->hydraulic().handoffDefinition();
         I.edited["supply_pressure_bar"] = 160.0;
         I.edited["flow_lpm"] = 20.0;
+        I.edited["load_pressure_bar"] = 5.0;
+        I.edited["native_note"] = {{"authored", true}};
+        std::string error;
+        if (!st.simManager->hydraulic().configureHandoff(st, I.edited, error)) {
+            siFail("hydraulic_handoff_fixture", error); return;
+        }
+        siNext(); break;
+    }
+    case 220:
+        if (I.textPhase == 0 && !siNth("##v", 2, p)) return;
+        if (siType("0", p, true, "Type an explicit zero load pressure")) siNext();
+        break;
+    case 221:
+        if (I.textPhase == 0 && !siNth("##v", 3, p)) return;
+        if (siType("0", p, true, "Type a zero verification tolerance")) siNext();
+        break;
+    case 222:
+        if (!siExpand("Advanced handoff settings", "Open the advanced handoff settings")) return;
+        if (siSetting("/default_length_mm", "1200")) siNext();
+        break;
+    case 223:
         I.edited["load_pressure_bar"] = 0.0;
         I.edited["tolerance_pct"] = 0.0;
-        I.edited["native_note"] = {{"authored", true}};
-        siNext(); break;
-    case 222:
-        if (!siExpand("Advanced piping handoff parameters", "Expand exact native handoff parameters")) return;
-        if (!siNativeEditor("Apply JSON")) return;
-        siNext(); break;
-    case 223:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
-    case 224:
-        if (!siSeek("Apply JSON", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply explicit zero load-pressure presence and zero verification tolerance");
-        siNext(); break;
+        I.edited["default_length_mm"] = 1200.0;
+        siGo(225); break;
     case 225: {
         auto& hp = st.simManager->hydraulic();
         nlohmann::json stored;
@@ -3134,7 +3101,6 @@ void simInteractiveTick(AppState& st) {
         siGo(250); break;
     case 250:
         st.simManager->handleCommand(st, "sim_piping_solve");
-        if (!siPipingEditor()) return;
         I.before = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Solve);
         I.edited = I.pipeBase;
         I.edited["network_type"] = I.fidelityCase == 2 ? "gas" : "liquid";
@@ -3150,13 +3116,15 @@ void simInteractiveTick(AppState& st) {
             }
         }
         siNext(); break;
-    case 251:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
-    case 252:
-        if (!siSeek("Apply parameters", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply exact native piping fluid aliases and Celsius/Kelvin precedence");
-        siNext(); break;
+    case 251: {
+        // Which of T and T_C a fluid is written with is an agent's choice; the form shows one temperature.
+        std::string error;
+        if (!st.simManager->piping().configureSetup(st, ui::PipingPanel::Form::Solve, I.edited, error)) {
+            if (pipingNow() - I.stepStarted > 20.0) siFail("piping_fluid_setup", error);
+            return;
+        }
+        siGo(253); break;
+    }
     case 253: {
         auto& pp = st.simManager->piping();
         nlohmann::json stored;
@@ -3263,8 +3231,8 @@ void simInteractiveTick(AppState& st) {
         siGo(270); break;
     }
     case 270: {
-        if (!siPipingEditor()) return;
         auto& pp = st.simManager->piping();
+        if (pp.busy()) return;
         I.before = pp.setupDefinition(ui::PipingPanel::Form::Flow);
         I.edited = I.before;
         const auto& run = pp.network()["runs"][0];
@@ -3287,25 +3255,26 @@ void simInteractiveTick(AppState& st) {
         }
         siNext(); break;
     }
-    case 271:
-        if (siWriteText(I.edited.dump(2), "##t", I.editorWindow.c_str())) siNext();
-        break;
-    case 272:
-        if (!siSeek("Apply parameters", p, I.editorWindow.c_str())) return;
-        siGesture(p, p, false, "Apply real native CFD draft to exercise null rate and paired custom fluid semantics");
-        siNext(); break;
+    case 271: {
+        std::string error;
+        const bool accepted = st.simManager->piping().configureSetup(st, ui::PipingPanel::Form::Flow, I.edited, error);
+        I.report["piping_cfd_setup_reply"] = {{"case", I.fidelityCase}, {"accepted", accepted}, {"error", error}};
+        siGo(273); break;
+    }
     case 273: {
         auto& pp = st.simManager->piping();
         const bool accepted = I.fidelityCase == 3 || I.fidelityCase == 4;
-        const char* error = I.fidelityCase == 0 ? "CFD needs exactly one non-null finite positive velocity or flow." :
-                                                "Custom CFD density and viscosity must both be finite positive numbers.";
-        if (!accepted && !siSeek(error, p)) return;
+        const std::string expected = accepted ? "" :
+            I.fidelityCase == 0 ? "Enter either a mean velocity or a flow, above zero." :
+                                  "A custom fluid needs both density and viscosity, above zero.";
         const auto current = pp.setupDefinition(ui::PipingPanel::Form::Flow);
         if (!check(accepted ? "piping_cfd_paired_custom_or_lone_null_applied" :
                              "piping_cfd_null_rate_or_unpaired_custom_refused_atomically",
-                   accepted ? current == I.edited : current == I.before,
-                   {{"case", I.fidelityCase}, {"draft", I.edited}, {"native_setup", current},
-                    {"rendered_items", ui::audit::observedItems()}})) return;
+                   (accepted ? current == I.edited : current == I.before) &&
+                       I.report["piping_cfd_setup_reply"]["accepted"] == accepted &&
+                       I.report["piping_cfd_setup_reply"]["error"] == expected,
+                   {{"reply", I.report["piping_cfd_setup_reply"]}, {"draft", I.edited},
+                    {"native_setup", current}})) return;
         if (accepted) {
             nlohmann::json listed, persisted;
             std::string error;
@@ -3328,16 +3297,39 @@ void simInteractiveTick(AppState& st) {
             }
             if (!check("piping_cfd_nullable_rate_and_custom_pair_native_persistence", exact, persisted)) return;
         }
-        if (siFocusDraft("##t", I.editorWindow.c_str())) siNext();
+        if (++I.fidelityCase < 6) siGo(270);
+        else siNext();
         break;
     }
-    case 274: {
-        nlohmann::json draft;
-        if (!siReadDraft(draft, "##t", I.editorWindow.c_str())) return;
-        if (!check("piping_cfd_native_editor_retains_exact_draft", draft == I.edited, draft)) return;
-        if (++I.fidelityCase < 6) siGo(270);
-        else siGo(20);
+    case 274:
+        if (!siPipingSettings()) return;
+        I.before = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Flow);
+        siNext(); break;
+    case 275:
+        if (siSetting("/cells_across", "3")) siNext();
         break;
+    case 276: {
+        if (!shotItem("Undo edit")) { shotScrollTo("Undo edit"); return; }
+        const auto current = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Flow);
+        if (!check("piping_cfd_cells_refused_atomically", current == I.before, current)) return;
+        if (siFocusDraft("/cells_across")) siNext();
+        break;
+    }
+    case 277: {
+        std::string draft;
+        if (!siReadText(draft, "/cells_across")) return;
+        if (!check("piping_cfd_refused_draft_preserved", draft == "3", draft)) return;
+        siNext(); break;
+    }
+    case 278:
+        if (siSetting("/cells_across", "24")) siNext();
+        break;
+    case 279: {
+        auto expected = I.before;
+        expected["cells_across"] = 24;
+        const auto current = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Flow);
+        if (!check("piping_cfd_cells_applied_and_rest_untouched", current == expected, current)) return;
+        siGo(20); break;
     }
     case 20:
         st.simManager->handleCommand(st, "sim_piping_route");
