@@ -56,7 +56,9 @@ struct FeaSurface {
 // corner-id key occurs in exactly one tet. Boundary triangles are emitted with
 // OUTWARD winding. nodes_per_elem 4 -> one triangle per boundary face; 10 -> the face
 // is subdivided into 4 sub-triangles using the quadratic mid-edge nodes (smoother
-// surface that carries the curve). Per-vertex normals are area-weighted geometric.
+// surface that carries the curve). Per-vertex normals are area-weighted geometric. A node
+// where two facing sheets touch has no such normal: each triangle there gets its own vertex,
+// so surf_to_vol can name a volume node more than once.
 FeaSurface fea_surface_body(const std::vector<double>& vol_points,
                             const std::vector<int>& tets, int nodes_per_elem);
 
@@ -79,6 +81,12 @@ std::vector<double> map_to_surface(const std::vector<double>& surf_xyz,
 // mesh is pathologically fine — lower mesh_fineness or use draft (order 1) meshing.
 inline constexpr std::size_t kMaxOverlayTris = 1500000;
 
+// The overlay builders below set `why` when they return "": the reason, for overlay_note.
+// The solver note for a finished study that has no result plot.
+inline std::string overlay_note(const std::string& why) {
+    return "No result plot: " + why + ". The numeric results are not affected.";
+}
+
 // Build the static-result overlay AICM and write it to a temp .aicm; returns the
 // absolute path (empty string on any failure — best-effort, never throws).
 // Input stress fields/yield are MPa and displacement fields/coordinates are mm;
@@ -99,7 +107,7 @@ std::string static_overlay(const std::string& step_path,
                            const std::vector<double>& principal1,
                            const std::vector<double>& principal3,
                            const std::vector<double>& max_shear,
-                           double yield_mpa, const nlohmann::json& summary);
+                           double yield_mpa, const nlohmann::json& summary, std::string& why);
 
 // Build the fatigue-result overlay AICM (best-effort, never throws; "" on failure).
 // Carries "fatigue_fos", "life_log10" (dimensionless log10 cycles), and
@@ -110,13 +118,14 @@ std::string fatigue_overlay(const std::string& step_path,
                             const std::vector<int>& tets, int nodes_per_elem,
                             const std::vector<double>& fatigue_fos,
                             const std::vector<double>& life_log10,
-                            const std::vector<double>& von_mises_peak);
+                            const std::vector<double>& von_mises_peak, std::string& why);
 
 // Build a single-mode modal overlay: dimensionless normalized eigenvector
 // amplitude plus DISP(scale_hint). mode_shape is exactly n*3 finite values.
 std::string modal_overlay(const std::string& step_path,
                           const std::vector<double>& vol_points,
                           const std::vector<int>& tets, int nodes_per_elem,
-                          const std::vector<double>& mode_shape, double freq_hz);
+                          const std::vector<double>& mode_shape, double freq_hz,
+                          std::string& why);
 
 }  // namespace chudware::sim

@@ -433,6 +433,52 @@ TEST_CASE("read-only copy from failed history preserves repair and undo") {
     CHECK(redone.at("geometry_state") == "current");
 }
 
+TEST_CASE("editing a part with a failed feature rebuilds only from the failure on") {
+    using namespace chudware::doc;
+    json tree = doc_tree(doc_new("part", "FailedTail").at("doc_id")).at("tree");
+    doc_close(tree.at("id"));
+    for (int i = 0; i < 4; ++i)
+        tree["features"].push_back({{"id", "f" + std::to_string(i + 1)},
+            {"name", "Box" + std::to_string(i + 1)}, {"suppressed", false}, {"type", "box"},
+            {"params", {{"length", 10.0}, {"width", 10.0}, {"height", 10.0},
+                        {"at", json::array({20.0 * i, 0.0, 0.0})}}}, {"refs", json::object()}});
+    tree["features"].push_back({{"id", "f5"}, {"name", "Broken"}, {"suppressed", false},
+        {"type", "fillet"},
+        {"params", {{"radius", 1.0}}},
+        {"refs", {{"edges", json{{"of", "edge"}, {"surf", "round"}}}}}});
+    struct Cleanup {
+        std::filesystem::path file;
+        std::string id;
+        ~Cleanup() {
+            if (!id.empty()) doc_close(id);
+            std::error_code error;
+            std::filesystem::remove(file, error);
+        }
+    } cleanup{std::filesystem::temp_directory_path() / "chudware-failed-tail.step+", {}};
+    stepplus_save(tree, cleanup.file.string(), {});
+    const json opened = doc_open(cleanup.file.string());
+    cleanup.id = opened.at("doc_id");
+    REQUIRE(opened.at("rebuild").at("ok") == false);
+    CHECK(opened.at("rebuild").at("doc_status").at("features_reused") == 0);
+
+    const auto edit = [&](const json& op) {
+        return doc_apply_ops(cleanup.id, -1, json::array({op}), false, false);
+    };
+    // Still broken: the four boxes before the failure are not built again.
+    const json rejected = edit({{"op", "add_feature"}, {"feature", {{"type", "box"},
+        {"params", {{"length", 5.0}, {"width", 5.0}, {"height", 5.0}}}}}});
+    CHECK(rejected.at("rebuild").at("ok") == false);
+    CHECK(rejected.at("cache_trust") == "unverified");
+    CHECK(rejected.at("rebuild").at("doc_status").at("features_reused") == 4);
+    CHECK_THROWS_AS(doc_save(cleanup.id, cleanup.file.string()), OpError);
+
+    const json repaired = edit({{"op", "delete_feature"}, {"id", "f5"}});
+    CHECK(repaired.at("rebuild").at("ok") == true);
+    CHECK(repaired.at("cache_trust") == "verified");
+    CHECK(repaired.at("rebuild").at("doc_status").at("features_reused") == 4);
+    CHECK(repaired.at("volume").get<double>() == doctest::Approx(4000.0));
+}
+
 TEST_CASE("doc_apply_ops mesh response opt-out preserves assembly poses and diagnostics") {
     using namespace chudware::doc;
     const std::string id = doc_new("assembly", "NoTessAssembly").at("doc_id");
@@ -449,7 +495,7 @@ TEST_CASE("doc_apply_ops mesh response opt-out preserves assembly poses and diag
     }), false);
     const std::string component = built.at("id_map").at("$0");
     const json moved = doc_apply_ops(id, built.at("revision").get<long>(), json::array({
-        {{"op", "asm_edit_component"}, {"id", component},
+        {{"op", "asm_edit_component"}, {"id", component}, {"source", source.string()},
          {"transform", {1,0,0,40, 0,1,0,50, 0,0,1,60, 0,0,0,1}}}
     }), false, false);
     CHECK_FALSE(moved.contains("tess"));

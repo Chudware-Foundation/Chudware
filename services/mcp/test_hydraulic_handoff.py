@@ -148,6 +148,39 @@ def test_hoses_to_piping_no_hoses_soft_fails():
     assert not net["ok"] and "no hoses" in net["reason"]
 
 
+def test_piping_handoff_against_hand_calculation():
+    """Units and losses of the solved lines against textbook formulas worked separately."""
+    if not _HAVE_CORE:
+        pytest.skip("libchudware not staged")
+    res = json.loads(_tools()["hydraulic_piping_handoff"](
+        supply_pressure_bar=210.0, flow_lpm=30.0, load_pressure_bar=180.0,
+        lines={"h2": {"id_mm": 10.0, "length_mm": 4000.0, "flow_lpm": 90.0}},
+        doc=json.dumps(_circuit())))
+    assert res["ok"], res
+    start, end = res["boundary"][:2]
+    assert start["pressure"] == pytest.approx(21000.0)   # 210 bar = 21 000 kPa
+    assert end["demand"] == pytest.approx(1.8)           # 30 L/min = 1.8 m3/h
+    # h1, 12.7 mm x 2.5 m at 30 L/min: v = 5e-4 / 1.26677e-4 = 3.9470 m/s, Re = 1569, laminar,
+    # Hagen-Poiseuille 128 mu L Q / (pi d^4) = 54.43 kPa
+    assert res["per_line_dp_kpa"]["r1"] == pytest.approx(54.43, rel=0.005)
+    # h2, 10 mm x 4 m at 90 L/min: v = 19.099 m/s, Re = 5977; Colebrook with 0.046 mm roughness,
+    # iterated: f = 0.04008, dp = f L/d rho v^2/2 = 2543 kPa
+    d, v, eps, f = 0.010, 1.5e-3 / 7.85398e-5, 4.6e-5, 0.03
+    for _ in range(50):
+        f = (-2.0 * math.log10(eps / (3.7 * d) + 2.51 / (870.0 * v * d / 0.0278 * f ** 0.5))) ** -2
+    dp = f * 4.0 / d * 435.0 * v * v / 1000.0
+    assert res["per_line_dp_kpa"]["r2"] == pytest.approx(dp, rel=0.04)
+    assert res["estimates"]["r2"]["dp_kpa"] == pytest.approx(dp, rel=0.04)
+    # margin of h1 = 210 - 180 - 0.544 bar; losses of separate lines are never added up
+    assert res["margin"]["per_line"]["r1"]["pump_margin_solved_bar"] == pytest.approx(
+        29.456, abs=0.005)
+    assert res["margin"]["pump_margin_solved_bar"] is None
+    for bad in ({"h9": {"id_mm": 10.0}}, {"h1": {"flow": 10.0}}):
+        assert json.loads(_tools()["hydraulic_piping_handoff"](
+            supply_pressure_bar=210.0, flow_lpm=30.0, lines=bad,
+            doc=json.dumps(_circuit())))["ok"] is False
+
+
 def test_estimate_line_dp_laminar_hand_calc():
     # Q=10 L/min through 12.7 mm bore, ISO VG32: v = Q/A, laminar check
     est = ht.estimate_line_dp(flow_lpm=10.0, id_mm=12.7, length_mm=1000.0)
@@ -257,6 +290,11 @@ def test_verify_fea_envelope_pass_direction_warning_and_fail():
     v = ht._verify_fea_envelope(env, 0.5)
     assert sh.validate_envelope(v) == []
     assert v["pass"] and len(v["checks"]) == 2 and not v.get("warnings")
+
+    # right size, wrong way: a push into the mount turned into a pull
+    turned = json.loads(json.dumps(env))
+    turned["conditions"][0]["value"] = [-c for c in turned["conditions"][0]["value"]]
+    assert not ht._verify_fea_envelope(turned, 0.5)["pass"]
 
     # corrupt one force → magnitude check fails + colinearity warning
     bad = json.loads(json.dumps(env))

@@ -2536,3 +2536,58 @@ def test_modal_takes_an_exact_mesh_size(two_faces, monkeypatch):
     args = (["a"], _MATERIAL, sim_tools._DEFAULT_FINENESS, False, 0, "d", [])
     assert sim_tools._build_modal_study(*args, mesh_size_mm=2.5)["study"]["target_size_mm"] == 2.5
     assert "target_size_mm" not in sim_tools._build_modal_study(*args)["study"]
+
+
+def test_studies_use_the_material_applied_to_each_body(monkeypatch):
+    def row(body_id, key, source="component_material"):
+        return {"body_id": body_id, "material": {"key": key, "source": source}}
+
+    rows = [row(1, "petg"), row(2, "aluminum_6061_t6")]
+    monkeypatch.setattr(sim_tools.cb, "call", lambda method, params: {
+        "material": {"mixed": True}, "bodies": rows})
+    bodies = [{"body_id": 1, "name": "Arm", "source_ordinals": [2]},
+              {"body_id": 2, "name": "Horn", "source_ordinals": [1, 3]}]
+    notes: list = []
+    assert sim_tools._material_for_doc(None, "d", notes, bodies) == {
+        "per_body": {"2": "petg", "1": "aluminum_6061_t6", "3": "aluminum_6061_t6"}}
+    assert "applied to each body" in notes[0]
+    # Naming one body keeps the applied material on the others.
+    own = {"E_mpa": 1900, "nu": 0.4, "density_g_cm3": 1.1}
+    assert sim_tools._material_for_doc({"per_body": {"2": own}}, "d", notes, bodies) == {
+        "per_body": {"2": own, "1": "aluminum_6061_t6", "3": "aluminum_6061_t6"}}
+    everywhere = {"per_body": {"2": own}, "default": "steel"}
+    assert sim_tools._material_for_doc(everywhere, "d", notes, bodies) == everywhere
+    assert sim_tools._material_for_doc("steel", "d", notes, bodies) == "steel"
+    # A study that takes one material still has to be told which.
+    with pytest.raises(ValueError, match="different materials"):
+        sim_tools._material_for_doc(None, "d", notes)
+    rows[1] = row(2, "aluminum_6061_t6", "default")
+    with pytest.raises(ValueError, match="no material is set on Horn"):
+        sim_tools._material_for_doc(None, "d", notes, bodies)
+
+
+def test_modal_takes_a_material_per_body_and_bonds_what_touches(two_faces, monkeypatch):
+    monkeypatch.setattr(sim_tools, "_doc", lambda doc_id: "d")
+    monkeypatch.setattr(sim_tools, "_require_sim_geometry", lambda d: [
+        {"name": "arm", "source_ordinals": [1]}, {"name": "horn", "source_ordinals": [2]}])
+    monkeypatch.setattr(sim_tools.cb, "call", lambda *a, **k: {"ok": True})
+    light = {"E_mpa": 2100, "nu": 0.37, "density_g_cm3": 1.27}
+    steel = {"E_mpa": 200000, "nu": 0.3, "density_g_cm3": 7.85}
+    notes: list = []
+    args = (["a"], {"per_body": {"1": light}, "default": steel}, sim_tools._DEFAULT_FINENESS,
+            False, 0, "d")
+    study = sim_tools._build_modal_study(*args, notes)["study"]
+    assert study["material"]["per_body"]["1"]["density_g_cm3"] == 1.27
+    assert study["material"]["default"]["density_g_cm3"] > 7
+    assert study["interfaces"] == {"default": "bonded"}
+    assert any("bonded" in note for note in notes)
+    simjobs = sim_tools.simjobs
+    simjobs._validate_material("sim_run_modal", study, ("E_mpa", "nu", "density_g_cm3"))
+
+    named = sim_tools._build_modal_study(
+        *args, [], interfaces={"bonded": [["arm", "horn"]], "default": "free"})["study"]
+    assert named["interfaces"]["bonded"] == [[1, 2]]
+    with pytest.raises(ValueError, match="body 1: .*density"):
+        sim_tools._build_modal_study(
+            ["a"], {"per_body": {"1": {"E_mpa": 2100, "nu": 0.37}, "2": light}},
+            sim_tools._DEFAULT_FINENESS, False, 0, "d", [])

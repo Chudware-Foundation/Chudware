@@ -136,6 +136,13 @@ the package's signed block map. That saves a ~6 s re-hash of the payload in both
 and hostd at every Store launch. A `Full` check, and any copy outside the package, still
 hashes every file.
 
+The runtime's Python bytecode is one file, `sidecars\python\code.bin`, that
+`packaging/launcher/chudware_code.py` imports from (Linux releases use it too). Windows checks
+every file of the package when it is first opened, so a worker that opened more than a
+thousand `.pyc` files could take tens of seconds to start after an install. Add no step that
+puts loose `.pyc` files back. Fewer files also make the package quicker to build, install and
+update.
+
 ### One-time setup
 
 1. Use [free Store enrollment](https://storedeveloper.microsoft.com/) and complete

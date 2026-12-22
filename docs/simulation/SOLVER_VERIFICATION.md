@@ -669,6 +669,59 @@ percent of their error may be the simulation's. Nothing here has been measured o
 | Patch antenna | The feed was cut too deep, leaving about a fifth of the power reflected at best. Bandwidth was understated by half |
 | Checks that proved nothing | Two compared a formula with itself. The antenna "analysis" returned the design target by construction and still does, but now says so |
 
+### Hydraulic circuits and sizing
+
+**What the simulator assumes**, in plain words.
+
+| # | Assumption | It fails when |
+|---|---|---|
+| H1 | Pressure is the same everywhere in a hose at one instant | A valve shuts faster than a pressure wave can run to the end of the line and back. The result gives a separate water-hammer bound and warns |
+| H2 | Hoses cause no friction loss in the simulated pressures | Long or narrow lines. The loss is reported per hose, and the piping handoff computes it properly |
+| H3 | Pump and motor efficiencies are constants | Far from the rated point, and at standstill: a held motor does not creep |
+| H4 | Accumulator gas exchanges no heat after charging | Dwells of minutes |
+| H5 | Oil below about 0 bar absolute forms a cavity | Pressures after the cavity closes are indicative only |
+
+**How it steps through time.** A fourth-order implicit Runge–Kutta scheme (ESDIRK4(3), Kennedy and
+Carpenter 2003) that does not damp real oscillations away. Its coefficients satisfy all eight order
+conditions to rounding. Peaks are taken between the saved samples as well as at them.
+
+"Radau" is a different integrator (scipy) on separately written equations of the same circuit: it checks
+the solution in time, not the component laws.
+
+| Quantity | Reference | Before | Now | Reference value |
+|---|---|---|---|---|
+| Load on trapped oil, 1000 kg: frequency | Closed form | 19.82 Hz | 20.91 Hz | 20.91 Hz |
+| The same: swing left after 20 cycles | Closed form (no damping) | none | 99.9 % | 100 % |
+| Sudden load on an 80/45 mm cylinder: peak | Closed form, worked separately by the reviewer | not run | 191.7 bar | 191.8 bar |
+| Spike, valve shut in 1 ms, 3 t, 2 % air | Radau | **19.5 bar** | 144.9 bar | 145.2 bar |
+| Spike, 10 ms, 1 t, 0.2 % air | Radau | 58.3 bar | 28.9 bar | 27.9 bar |
+| Pump into a closed line, 2 % air | Radau | 130.2 bar | 109.8 bar | 109.9 bar |
+| Relief valve at 4 times its rated flow | Fixed orifice | **280 bar** | 3520 bar | 3520 bar |
+| Relief valve opening in 25 ms: peak | Radau | not modelled | 232.1 bar | 232.1 bar |
+| Water-hammer bound, 24 lines | Method of characteristics | no warning | never exceeded | |
+| Accumulator, 5 L between 150 and 250 bar | NIST nitrogen data | **18.75 L** | 39.7 L | 39.8 L |
+| Rod buckling, 63/36 mm, 800 mm stroke | Euler | not checked | 0.84 | 0.84 |
+| Culvert outlet speed, pipe and box | MSMA chapter 27 examples | 2.89 m/s; refused | 3.74; 4.25 m/s | 3.6; 4.5 m/s |
+| Runoff: travel time, depth, peak flow | TR-55 and NEH 630 examples | the same | 1.530 h, 2.805 in, 2349 ft³/s | 1.53, 2.81, 2356 |
+
+Across 85 random circuits the peak at default settings was within 0.21 % of a run with a much finer step.
+
+Found and fixed. The first four made a system look safer than it is:
+
+| Where | What was wrong |
+|---|---|
+| Pressure spikes | The old scheme erased them, or invented them. Peaks were up to 88 % too low |
+| Relief valves | Passed unlimited flow with almost no pressure rise |
+| Accumulator size | Half of what is needed: ideal gas, constant temperature |
+| Motors and pumps | NEMA motors on 50 Hz were not derated, pump size ignored leakage (5 % small), motor current was up to 11 % low |
+| Load passed to FEA | Any pressure could be typed in, unchecked. It is now the simulated peak of each side |
+| Misspelled settings | Silently ignored. Now refused by name |
+| Parts placed from the library | Their sizes were stored where the simulator did not read them |
+| Energy balance | Compared a number with itself, so it always read 0 % |
+
+**Not checked:** measurements from a real hydraulic circuit (none were used), NEMA frames below 1 hp, and
+culvert headwater against anything better than chart readings (8 % low for a pipe, 5 % high for a box).
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
@@ -705,6 +758,9 @@ How far each solver can be relied on today:
 | Patch, monopole and inverted-F sizes | Separate wave simulation, section 4 | A first prototype, never a final design. Leave copper to trim and room for a matching network, and measure |
 | Antenna arrays | Definition of the array factor | Beam direction. Coupling between elements is ignored |
 | openEMS route (full-wave S-parameters and antenna S11) | **None.** Not installed here, so never run in this work | Do not rely on it until it reproduces a known case. **Chudware ships no full-wave solver**: radiated emissions, vias, connectors and enclosures cannot be simulated |
+| Hydraulic circuits | Closed forms, a separate integrator, a water-hammer solution, section 4 | Design work for pressures, motion and valve-closure spikes within H1 to H5. Give relief valves a `response_ms`, and judge hoses on `peak_with_surge_bar` |
+| Hydraulic sizing | NIST gas data, Euler, EU and maker tables | Choosing the next standard size up. Pass the real pin-to-pin length and gas temperature range |
+| Culverts and runoff | Published worked examples | Design work where it does not refuse; allow 10 % on headwater |
 | Piping networks | Separate solution of a looped network | Design work; fitting losses depend on the K values you choose |
 | Composite layup | Separate derivation | Stiffness and ply stress, design work with your own material data. The built-in cards are illustrative |
 | 3-D composites | Beam theory, one case; delamination by exact cases in its own tests | With a convergence study: one element per ply was 16 % too stiff |
@@ -763,6 +819,7 @@ python -m pytest services/sim/test_independent_references.py   # the CalculiX pa
 python -m tools.foam_validation                                # needs OpenFOAM
 python -m pytest services/ecad/test_impedance.py services/ecad/test_board_em.py services/ecad/test_pdn.py
 python -m pytest services/ecad/test_antenna.py services/sim/em
+python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs CHUDWARE_LIBCHUDWARE
 python benchmarks/electromagnetics/copper_loss.py              # seconds
 python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler
 ```

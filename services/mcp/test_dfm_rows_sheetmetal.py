@@ -124,3 +124,27 @@ def test_hole_to_edge_uses_outer_wire_not_inner_hole(evidence, monkeypatch):
     assert result["check"] == "hole_edge_distance"
     assert result["status"] == "warn"
     assert result["regions"][0]["minimum_mm"] == pytest.approx(3)
+
+
+def test_one_short_flange_among_several_is_named_and_fixed_together(evidence):
+    ctx, record, _ = evidence
+    records = [record, {**record, "feature_id": "f3", "wall_length_mm": 20.0},
+               {**record, "feature_id": "f4", "wall_length_mm": 5.0}]
+    call = sheet.cb.call
+    sheet.cb.call = lambda method, params: ({"records": records} if method == "eval_sheet_metal_bends"
+                                            else call(method, params))
+    try:
+        for fid in ("f3", "f4"):
+            ctx._cache["features"].append({"id": fid, "type": "sm_edge_flange", "params": {}})
+            ctx._cache["faces"].append({**ctx._cache["faces"][0], "sid": f"face-{fid}", "owner_feature": fid})
+        # Later flanges leave f2 and f3 to the tip measurement, which has no tip face here.
+        row = sheet._flange(ctx)
+        assert row["status"] == "fail"
+        assert row["metrics"]["bends_failing"] == 1 and row["metrics"]["bends_unassessed"] == 2
+        assert [r["built_by"] for r in row["regions"]] == [["f4"]]
+        # The radius is read from each surviving bend face, so all three are checked.
+        row = sheet._radius(ctx)
+        assert row["metrics"]["bends_failing"] == 3
+        assert len(row["fix_ops"]) == 1 and len(row["fix_ops"][0]["ops"]) == 3
+    finally:
+        sheet.cb.call = call

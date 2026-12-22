@@ -99,7 +99,7 @@ def _linux_memory():
     # POSIX shm has a name after the publisher closes its fd. Count only
     # objects owned by this benchmark process, including field overlays.
     try:
-        prefix = f"chudware_p{os.getpid()}_"
+        prefix = f"chudware_p{os.getpid()}_packet_"
         sizes = [p.stat().st_size for p in Path("/dev/shm").glob(prefix + "*")]
         result.update(shm_objects=len(sizes), shm_bytes=sum(sizes))
     except OSError:

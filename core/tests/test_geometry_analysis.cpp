@@ -1,10 +1,33 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <cmath>
+
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
+#include <BRep_Builder.hxx>
+#include <Bnd_Box.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Trsf.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <TColgp_Array1OfPnt.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Vec.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
@@ -14,6 +37,7 @@
 #include <gp_Pnt.hxx>
 
 #include "geom/geometry_analysis.h"
+#include "geom/optimal_box.h"
 
 using nlohmann::json;
 
@@ -87,4 +111,74 @@ TEST_CASE("explicit G1 inspection distinguishes sharp corners from fillet tangen
     }
     CHECK(tangent_edges >= 2);
     CHECK(has(result, "non_g1_edge")); // remaining sharp box corners
+}
+
+TEST_CASE("optimal box equals OCCT's for curved, nested, turned and loose geometry") {
+    const auto cut = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+        return TopoDS_Shape(BRepAlgoAPI_Cut(a, b).Shape());
+    };
+    TopoDS_Shape part = BRepPrimAPI_MakeBox(gp_Pnt(-20, -15, -10), 40, 30, 20).Shape();
+    for (int k = 0; k < 4; ++k)  // curved faces well inside the part
+        part = cut(part, BRepPrimAPI_MakeSphere(gp_Pnt(-12 + 8 * k, 0, 0), 3).Shape());
+    part = cut(part, BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(0, 0, 10), gp_Dir(0, 0, 1)), 8, 2).Shape());
+    BRep_Builder builder;
+    TopoDS_Compound all;
+    builder.MakeCompound(all);
+    builder.Add(all, part);
+    builder.Add(all, BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(30, 0, 0), gp_Dir(1, 2, 3)), 9, 3).Shape());
+    builder.Add(all, BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 40, 0), gp_Dir(1, 1, 0)), 6, 0, 11).Shape());
+    TopoDS_Compound loose;  // an edge and a vertex on no face reach furthest
+    builder.MakeCompound(loose);
+    builder.Add(loose, all);
+    builder.Add(loose, BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 70), gp_Dir(1, 0, 1)), 5)).Shape());
+    builder.Add(loose, BRepBuilderAPI_MakeVertex(gp_Pnt(-90, 1, 2)).Shape());
+    // A curved face whose loose edges reach past a slightly larger one.
+    TopoDS_Compound sloppy;
+    builder.MakeCompound(sloppy);
+    const TopoDS_Shape rod = BRepPrimAPI_MakeCylinder(5, 20).Face();
+    for (TopExp_Explorer it(rod, TopAbs_EDGE); it.More(); it.Next())
+        builder.UpdateEdge(TopoDS::Edge(it.Current()), 0.01);
+    builder.Add(sloppy, rod);
+    builder.Add(sloppy, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -0.005), gp_Dir(0, 0, 1)),
+                                                 5.005, 20.01).Face());
+    // Revolved and extruded splines: inside the part, reaching past it, and alone.
+    TColgp_Array1OfPnt poles(1, 4);
+    poles.SetValue(1, gp_Pnt(4, 0, -3));
+    poles.SetValue(2, gp_Pnt(9, 0, -1));
+    poles.SetValue(3, gp_Pnt(1, 0, 1));
+    poles.SetValue(4, gp_Pnt(6, 0, 4));
+    const TopoDS_Shape wave = BRepBuilderAPI_MakeEdge(new Geom_BezierCurve(poles)).Shape();
+    TopoDS_Compound swept;
+    builder.MakeCompound(swept);
+    builder.Add(swept, BRepPrimAPI_MakeRevol(wave, gp_Ax1(gp_Pnt(1, 0, 0), gp_Dir(0, 0.2, 1)), 2.5).Shape());
+    builder.Add(swept, BRepPrimAPI_MakePrism(wave, gp_Vec(1, 7, 2)).Shape());
+    TopoDS_Compound inside;
+    builder.MakeCompound(inside);
+    builder.Add(inside, part);
+    builder.Add(inside, swept);
+    builder.Add(inside, swept.Moved(TopLoc_Location([] {
+        gp_Trsf t;
+        t.SetTranslation(gp_Vec(16, 9, 7));
+        return t;
+    }())));
+    for (const TopoDS_Shape& shape : {TopoDS_Shape(swept), TopoDS_Shape(inside), part, TopoDS_Shape(all), TopoDS_Shape(loose),
+                                      TopoDS_Shape(sloppy)})
+        for (int turn = 0; turn < 6; ++turn)
+            for (const bool tolerance : {false, true}) {
+                CAPTURE(turn);
+                CAPTURE(tolerance);
+                gp_Trsf t;
+                t.SetRotation(gp_Ax1(gp_Pnt(3, 1, 2), gp_Dir(1, 0.3 * turn, 2)), 0.7 * turn);
+                const TopoDS_Shape placed = shape.Moved(TopLoc_Location(t));
+                Bnd_Box expected;
+                BRepBndLib::AddOptimal(placed, expected, Standard_False, tolerance);
+                double e[6], g[6];
+                expected.Get(e[0], e[1], e[2], e[3], e[4], e[5]);
+                ::geom::optimal_box(placed, tolerance).Get(g[0], g[1], g[2], g[3], g[4], g[5]);
+                for (int k = 0; k < 6; ++k) {
+                    if (tolerance) CHECK(g[k] == e[k]);
+                    else CHECK(std::abs(g[k] - e[k]) <= 2e-7);
+                }
+            }
+    CHECK(::geom::optimal_box(TopoDS_Shape(), true).IsVoid());
 }

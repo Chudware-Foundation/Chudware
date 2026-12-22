@@ -792,6 +792,7 @@ void hydraulicsShotTick(AppState& st) {
                 if (id(c.name).empty()) { hydFail("component_missing", c.name); return; }
             std::printf("hydraulics: %zu components added\n", comps.size());
             std::fflush(stdout);
+            sm->hydraulic().selectComponent3d(id("Relief"));
             shoot("hydraulics_01_components.png");
             H.sub = 0;
             ++H.step;
