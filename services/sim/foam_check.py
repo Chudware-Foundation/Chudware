@@ -1,10 +1,14 @@
 """Does an OpenFOAM build compute viscous flow correctly?  Exact-solution check of the build.
 
-A miscompiled OpenFOAM runs, converges and reports nothing unusual while its flow is wrong: the
-conda-forge v2412 package (openfoam-2412-h946d6a9_1) leaves one component of the transposed
-velocity gradient unswapped, so a laminar channel carries 44 % too little flow when its walls
-face z and the right amount when they face y.  Every solver built on the turbulence library adds
-that stress term, so wind tunnel, pipe and heat-transfer results are all affected.
+A miscompiled OpenFOAM runs, converges and reports nothing unusual while its flow is wrong: both
+conda-forge 2412 builds leave one component of the transposed velocity gradient unswapped, so a
+laminar channel carries 44 % too little flow when its walls face z and the right amount when they
+face y.  Every solver built on the turbulence library adds that stress term, so wind tunnel, pipe
+and heat-transfer results are all affected.  Public reports of the build and of the source defect
+behind it:
+
+* https://github.com/conda-forge/openfoam-feedstock/issues/8
+* https://gitlab.com/openfoam/core/openfoam/-/issues/3166
 
 :func:`check_build` solves plane Poiseuille flow, whose mean speed is exact, for all six
 combinations of flow direction and wall direction: each one exercises a different off-diagonal
