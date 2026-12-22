@@ -275,7 +275,7 @@ GenResult rough_levels(Operation op, const OpContext& ctx, const char* name,
         top = z;
         json regions = json::array();
         for (const Region& r : open)
-            if (!geo::pocket_offsets(r, ctx.tool.effective_radius(), op.stepover, op.stock_to_leave).empty())
+            if (!geo::machinable_region(r, ctx.tool.effective_radius(), op.stock_to_leave).empty())
                 regions.push_back(to_json(r));
         if (regions.empty()) continue;
         layer.geometry = json{{"regions", regions}};
