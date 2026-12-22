@@ -13,6 +13,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Wire.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <gp_Pnt.hxx>
 
 #include <chrono>
@@ -266,6 +267,7 @@ private:
     ImportCache import_cache;
     // A volume belongs to its shape, so any earlier compile can supply it.
     VolumeMemo volumes;
+    TopTools_MapOfShape valid_bodies;  // known to pass BRepCheck, see geom::unify_same_domain
 
     struct BodyTargets {
         std::vector<std::string> ids;
@@ -280,6 +282,8 @@ private:
     static std::string solid_mode(const json& feat, const char* fallback);
     std::string cut_target(const json& feat);
     BodyTargets solid_targets(const TopoDS_Shape& tool, const std::string& mode, const json& feat);
+    // Single solids of positive volume, as the `outward` of geom::fuse_unify asks for.
+    bool outward_solids(const TopoDS_Shape& a, const TopoDS_Shape& b);
     std::string body_ref(const json& feat);
     std::pair<std::string, std::string> live_owner_of(const std::string& gone, bool infer_merge = true);
     std::vector<SeedTool> seed_tool_ops(const json& feat, const char* what);

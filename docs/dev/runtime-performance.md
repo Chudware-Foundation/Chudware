@@ -223,6 +223,15 @@ Skipping the merge also skips the copy it made. The copy stored flat-face bounda
 the original leaves to be computed, so on a few parts the mesher picks other diagonals on flat
 faces; vertex and triangle counts do not change.
 
+When faces do have to be merged, the merge copies the body, so the next feature shares no face
+with it. The rebuild therefore remembers which bodies it has already found valid, and before and
+after a merge checks only the faces the step made or may have edited. Closed cavities that no
+step touched are not placed again: checking 17 of them against each other took about a third of
+the rebuild of one tube frame. Extrudes also skip the inside-out test for solids of known
+positive volume, as boxes and cylinders already did. Over 61 parts with many booleans, opening
+with a full rebuild went from 297 s to 262 s, and the tube frame from 36 s to 25 s, with
+identical meshes, volumes and feature statuses.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds

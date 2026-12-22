@@ -179,6 +179,13 @@ static bool point_inside_solids(const TopoDS_Shape& outer, const TopoDS_Shape& i
     return false;
 }
 
+bool DocumentCompiler::outward_solids(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    for (const TopoDS_Shape& s : {a, b})
+        if (s.IsNull() || s.ShapeType() != TopAbs_SOLID || !(volumes.mass_or_zero(s) > 0.0))
+            return false;
+    return true;
+}
+
 DocumentCompiler::BodyTargets DocumentCompiler::solid_targets(const TopoDS_Shape& tool,
         const std::string& mode, const json& feat) {
     BodyTargets targets;
@@ -613,11 +620,11 @@ void DocumentCompiler::build_primitive(const json& feat, const std::string& id, 
                              raw_volume <= vt + vs + tol;
             return sane;
         };
-        // The primitive is outward by construction; the volume tells for the body.
-        const bool outward =
-            target.ShapeType() == TopAbs_SOLID && volumes.mass_or_zero(target) > 0.0;
-        TopoDS_Shape out = (pmode == "cut") ? ::geom::cut_unify(target, solid, accept, outward)
-                                            : ::geom::fuse_unify(target, solid, accept, outward);
+        const bool outward = outward_solids(target, solid);
+        TopoDS_Shape out =
+            (pmode == "cut")
+                ? ::geom::cut_unify(target, solid, accept, outward, &valid_bodies)
+                : ::geom::fuse_unify(target, solid, accept, outward, &valid_bodies);
         if (out.IsNull())
             throw std::runtime_error("primitive boolean " + pmode +
                                      " produced an empty shape");
@@ -629,9 +636,15 @@ void DocumentCompiler::build_primitive(const json& feat, const std::string& id, 
         // operands imply; otherwise refuse the feature instead of carrying a
         // broken body forward. Only a body that was valid before is retried, so the
         // faces the result shares with it need no second look.
-        if ((!sane || (!::geom::valid_except_shared_faces(out, target) &&
-                       !BRepCheck_Analyzer(out).IsValid())) &&
-            BRepCheck_Analyzer(target).IsValid()) {
+        if (sane && !valid_bodies.Contains(out)) {
+            const bool fresh_ok = ::geom::valid_except_shared_faces(out, target);
+            if ((fresh_ok && valid_bodies.Contains(target)) ||
+                (!fresh_ok && BRepCheck_Analyzer(out).IsValid()))
+                valid_bodies.Add(out);
+            else
+                sane = fresh_ok;
+        }
+        if (!sane && BRepCheck_Analyzer(target).IsValid()) {
             auto vol_of = [](const TopoDS_Shape& s) {
                 GProp_GProps g;
                 BRepGProp::VolumeProperties(s, g);
@@ -1496,7 +1509,8 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
         if (tgt_id.empty())
             throw std::runtime_error("extrude cut requires an existing body");
         const TopoDS_Shape& tgt = require_solid(results, tgt_id, "target");
-        TopoDS_Shape out = ::geom::cut_unify(tgt, solid);
+        TopoDS_Shape out =
+            ::geom::cut_unify(tgt, solid, nullptr, outward_solids(tgt, solid), &valid_bodies);
         if (out.IsNull())
             throw std::runtime_error("extrude cut produced an empty shape");
         const double base_mass = volumes.mass(tgt);
@@ -1552,7 +1566,8 @@ void DocumentCompiler::build_extrude(const json& feat, const std::string& id, Fe
         const std::string mtgt = targets.ids.empty() ? std::string() : targets.ids.front();
         if (!mtgt.empty()) {
             const TopoDS_Shape& tgt = targets.shape;
-            TopoDS_Shape out = ::geom::fuse_unify(tgt, solid);
+            TopoDS_Shape out =
+                ::geom::fuse_unify(tgt, solid, nullptr, outward_solids(tgt, solid), &valid_bodies);
             if (out.IsNull())
                 throw std::runtime_error("extrude boss fuse produced an empty shape");
             // Zero-volume boss guard. The OBSERVATION is only "the fused solid
@@ -1801,8 +1816,8 @@ void DocumentCompiler::build_revolve(const json& feat, const std::string& id, Fe
     } else {
         const TopoDS_Shape& target = targets.shape;
         TopoDS_Shape out = (rmode == "cut")
-            ? ::geom::cut_unify(target, tool)
-            : ::geom::fuse_unify(target, tool);
+            ? ::geom::cut_unify(target, tool, nullptr, false, &valid_bodies)
+            : ::geom::fuse_unify(target, tool, nullptr, false, &valid_bodies);
         if (out.IsNull())
             throw std::runtime_error(
                 std::string("revolve boolean ") + rmode + " produced an empty shape");
@@ -2031,8 +2046,9 @@ void DocumentCompiler::build_sweep(const json& feat, const std::string& id, Feat
             }
         }
         if (out.IsNull())
-            out = (smode == "cut") ? ::geom::cut_unify(tgt, solid)
-                                   : ::geom::fuse_unify(tgt, solid);
+            out = (smode == "cut")
+                      ? ::geom::cut_unify(tgt, solid, nullptr, false, &valid_bodies)
+                      : ::geom::fuse_unify(tgt, solid, nullptr, false, &valid_bodies);
         if (out.IsNull())
             throw std::runtime_error(
                 std::string("sweep ") + smode + " produced an empty shape");
@@ -2264,8 +2280,8 @@ void DocumentCompiler::build_boolean(const json& feat, const std::string& id, Fe
             if (!tool_boxes.empty() && !target_box.IsVoid() && !tool_boxes[i].IsVoid() &&
                 target_box.IsOut(tool_boxes[i])) continue;
             const TopoDS_Shape& b = require_solid(results, operands[i], "b");
-            if (op == "fuse")        out = ::geom::fuse_unify(out, b);  // skip unify if no section edges
-            else if (op == "cut")    out = ::geom::cut_unify(out, b);
+            if (op == "fuse")        out = ::geom::fuse_unify(out, b, nullptr, false, &valid_bodies);  // skip unify if no section edges
+            else if (op == "cut")    out = ::geom::cut_unify(out, b, nullptr, false, &valid_bodies);
             else if (op == "common") out = ::geom::common(out, b);
             else throw std::runtime_error(
                 "unknown boolean op '" + op + "'. Boolean ops: fuse, cut, common");
