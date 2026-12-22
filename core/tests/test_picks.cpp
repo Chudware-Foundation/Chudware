@@ -16,6 +16,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <set>
 #include <string>
@@ -1697,4 +1698,86 @@ TEST_CASE("geom query: a written owner_feature outside doc_query is refused") {
     const QueryPicks qp = resolve_geom_query(box, json{{"of", "face"}, {"owner_feature", "f1"}});
     CHECK(qp.faces.empty());
     CHECK(qp.error.find("owner_feature") != std::string::npos);
+}
+
+namespace {
+
+// Every face of `body` resolves back to the number it was picked by.
+void check_faces_round_trip(const std::string& id, int body, int faces) {
+    using namespace chudware::doc;
+    for (int topo = 1; topo <= faces; ++topo) {
+        CAPTURE(body);
+        CAPTURE(topo);
+        const json reply = doc_resolve_pick(id, body, "face", topo);
+        const json& selector =
+            reply.contains("document_selector") ? reply["document_selector"] : reply["selector"];
+        const json pick = doc_face_points(id, selector, 1).at("pick");
+        CHECK(pick.at("body") == body);
+        CHECK(pick.at("topo") == topo);
+    }
+}
+}  // namespace
+
+TEST_CASE("doc_face_points names the face in the viewport's numbering") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "PickedBlock").at("doc_id");
+    const auto add = [&](const char* type, json params) {
+        doc_apply_ops(id, -1, json::array({{{"op", "add_feature"},
+                      {"feature", {{"type", type}, {"params", std::move(params)}}}}}), false);
+    };
+    add("box", {{"length", 60.0}, {"width", 40.0}, {"height", 20.0}, {"centered", false}});
+    check_faces_round_trip(id, 1, 6);
+
+    // A cut renumbers the faces; a selector stored before it still finds its own face.
+    const json stored = doc_query(id, {{"of", "face"}, {"side", "right"}}).at("matches").at(0);
+    const json before = doc_face_points(id, stored, 1).at("pick");
+    add("cylinder", {{"radius", 5.0}, {"height", 40.0}, {"at", {20, 20, -5}},
+                     {"centered", false}, {"mode", "cut"}});
+    check_faces_round_trip(id, 1, 7);
+    const json after = doc_face_points(id, stored, 1).at("pick");
+    const json now = doc_resolve_pick(id, after.at("body"), "face", after.at("topo")).at("selector");
+    CHECK(now.at("centroid").at(0).get<double>() == doctest::Approx(60.0));
+    CHECK(before.at("body") == 1);
+
+    // Two bodies in contact share a face centroid and area; only the index separates them.
+    add("box", {{"length", 60.0}, {"width", 40.0}, {"height", 20.0}, {"at", {60, 0, 0}},
+                {"centered", false}, {"mode", "new"}});
+    check_faces_round_trip(id, 1, 7);
+    check_faces_round_trip(id, 2, 6);
+    doc_close(id);
+}
+
+TEST_CASE("a face picked on a placed component resolves on that component") {
+    using namespace chudware::doc;
+    const std::string part = doc_new("part", "PlacedBlock").at("doc_id");
+    const auto path = std::filesystem::temp_directory_path() / (part + "-placed.step");
+    struct Cleanup {
+        std::filesystem::path path;
+        std::vector<std::string> ids;
+        ~Cleanup() {
+            for (const auto& id : ids) try { doc_close(id); } catch (...) {}
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } cleanup{path, {part}};
+    doc_apply_ops(part, -1, json::array({{{"op", "add_feature"}, {"feature", {{"type", "box"},
+        {"params", {{"length", 20.0}, {"width", 20.0}, {"height", 20.0}, {"centered", false}}}}}}}),
+        false);
+    doc_save(part, path.string());
+
+    const std::string id = doc_new("assembly", "PlacedPair").at("doc_id");
+    cleanup.ids.push_back(id);
+    // The second sits against the first, the third stands clear of both.
+    for (const double x : {0.0, 20.0, 100.0})
+        doc_apply_ops(id, -1, json::array({{{"op", "asm_insert_component"},
+            {"source", {{"path", path.string()}}}, {"fixed", true},
+            {"transform", {1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0,
+                           0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0}}}}), false);
+    for (int body = 1; body <= 3; ++body) check_faces_round_trip(id, body, 6);
+
+    // The plain selector keeps the component's own frame for mates.
+    const json placed = doc_resolve_pick(id, 3, "face", 1);
+    const double local = placed.at("selector").at("centroid").at(0).get<double>();
+    CHECK(placed.at("document_selector").at("centroid").at(0).get<double>() ==
+          doctest::Approx(local + 100.0));
 }

@@ -3790,7 +3790,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             if (face.valid() && face.kind == render::PickKind::Face) {
                 std::string error;
                 const std::string resolved = st.docMirror.resolvePick(st.worker, face.body_id,
-                    "face", face.topo_id, error);
+                    "face", face.topo_id, error, true);
                 auto selector = nlohmann::json::parse(resolved, nullptr, false);
                 if (ui::sim::validFace(selector, face.body_id, face.topo_id)) {
                     s_simFaceDrag.docId = st.docMirror.docId();
@@ -3829,7 +3829,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                         if (face.valid() && face.kind == render::PickKind::Face) {
                             std::string error;
                             auto selector = nlohmann::json::parse(st.docMirror.resolvePick(
-                                st.worker, face.body_id, "face", face.topo_id, error), nullptr, false);
+                                st.worker, face.body_id, "face", face.topo_id, error, true), nullptr, false);
                             if (ui::sim::validFace(selector, face.body_id, face.topo_id))
                                 st.simManager->routeSetupDrop(st,
                                     std::string(static_cast<const char*>(pl->Data), pl->DataSize - 1),

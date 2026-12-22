@@ -297,10 +297,11 @@ public:
     OpsResponse    ingestOpsResponse(const nlohmann::json& res);
 
     // Resolve a viewport pick to a typed selector string.
-    // Returns the selector JSON string, or empty on error (err filled).
+    // Returns the selector JSON string, or empty on error (err filled). `document` asks for the
+    // face as doc_query and the solvers read it: placed in the assembly, not component-local.
     std::string resolvePick(WorkerClient& w, uint32_t body_id,
                             const std::string& kind, uint32_t topo_id,
-                            std::string& err);
+                            std::string& err, bool document = false);
 
     // The unique edge topo_ids bordering a face — for "fillet a whole face" (a face pick expands
     // into the face's edges). Empty on error / no doc.

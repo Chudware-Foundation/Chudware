@@ -3,6 +3,7 @@
 #include "../property_manager.h"
 #include "sim_interaction.h"
 
+#include <cfloat>
 #include <cstdio>
 
 #include "engine_backend.h" // engine::daemonMode — server-owned export paths
@@ -19,6 +20,15 @@ void SimManager::captureSelectionInto(AppState &st, SimWell &well) {
       auto sel = nlohmann::json::parse(it.selector);
       if (sel.value("kind", std::string()) != "face")
         continue;
+      // An ordinary selection keeps the component's own frame; the solver reads the placed face.
+      std::string error;
+      const std::string placed = st.docMirror.resolvePick(st.worker, it.hit.body_id, "face",
+                                                          it.hit.topo_id, error, true);
+      if (placed.empty()) {
+        st.toast(ui::ToastLevel::Warn, error);
+        continue;
+      }
+      sel = nlohmann::json::parse(placed);
       // Stash the viewport identity so the face stays highlightable after
       // save/reopen.
       sel["_pick"] = {{"body", it.hit.body_id}, {"topo", it.hit.topo_id}};
@@ -229,6 +239,86 @@ bool SimManager::routeSetupDrop(AppState& st, const std::string& tool,
   st.revealSimManager = true;
   if (changed) persist(st, s);
   return true;
+}
+
+// ---------------------------------------------------------------- pick identity after a rebuild
+
+void SimManager::applyPickIdentity(AppState &st, const std::string &studyId,
+                                   const nlohmann::json &clean, uint32_t body, uint32_t topo) {
+  for (auto &s : studies_) {
+    if (s.id != studyId)
+      continue;
+    const auto apply = [&](SimWell &well) {
+      for (auto &pick : well.picks) {
+        nlohmann::json selector = pick.selector;
+        selector.erase("_pick");
+        if (selector != clean)
+          continue;
+        pick.pickBody = body;
+        pick.pickTopo = topo;
+      }
+    };
+    apply(s.fixtures);
+    for (auto &load : s.loads)
+      apply(load.faces);
+    if (s.type == StudyType::Topology)
+      topology::restampPick(s.topo, clean, body, topo);
+    if (!body)
+      st.toast(ui::ToastLevel::Warn, "A face used by " + s.name +
+                                         " no longer exists. Remove it and pick the face again.");
+    return;
+  }
+}
+
+void SimManager::syncPickIdentities(AppState &st) {
+  const auto mesh = st.docMeshAnalysisOwner.lock();
+  if (!mesh || sel_ < 0 || sel_ >= (int)studies_.size() || st.rpc.interactionBusy() ||
+      st.committedMeshDocId != st.docMirror.docId() ||
+      st.committedMeshRevision != st.docMirror.revision())
+    return;
+  if (pickMesh_.lock() != mesh) {
+    pickMesh_ = mesh;
+    ++pickMeshGen_;
+  }
+  Study &s = studies_[sel_];
+  std::vector<nlohmann::json> pending;
+  const auto collect = [&](SimWell &well) {
+    for (auto &pick : well.picks) {
+      if (pick.pickMesh == pickMeshGen_)
+        continue;
+      pick.pickMesh = pickMeshGen_;
+      if (!pick.selector.is_object() || pick.selector.value("kind", std::string()) != "face")
+        continue;
+      nlohmann::json clean = pick.selector;
+      clean.erase("_pick");
+      if (std::find(pending.begin(), pending.end(), clean) == pending.end())
+        pending.push_back(std::move(clean));
+    }
+  };
+  if (s.type == StudyType::Topology) {
+    if (s.topoPickMesh != pickMeshGen_)
+      pending = topology::wellSelectors(s.topo);
+    s.topoPickMesh = pickMeshGen_;
+  } else {
+    collect(s.fixtures);
+    for (auto &load : s.loads)
+      collect(load.faces);
+  }
+  for (auto &clean : pending) {
+    nlohmann::json params = {{"doc_id", st.docMirror.docId()}, {"selector", clean}, {"max_n", 1}};
+    st.rpc.call("doc_face_points", std::move(params),
+                [this, &st, studyId = s.id, clean, gen = pickMeshGen_](const core::RpcResult &r) {
+                  if (gen != pickMeshGen_ || !r.result.is_object())
+                    return;
+                  // Only the engine's own refusal means the face is gone.
+                  if (r.result.value("code", std::string()) == "invalid_op")
+                    applyPickIdentity(st, studyId, clean, 0, 0);
+                  else if (r.ok && r.result.contains("pick"))
+                    applyPickIdentity(st, studyId, clean, r.result["pick"].value("body", 0u),
+                                      r.result["pick"].value("topo", 0u));
+                },
+                30000);
+  }
 }
 
 // ---------------------------------------------------------------- previews
@@ -776,6 +866,14 @@ void pushConvection(std::vector<float> &s, const float c[3], const float n[3],
 }
 } // namespace
 
+std::shared_ptr<const render::DocMesh> SimManager::glyphMesh(AppState &st) const {
+  auto mesh = st.docMeshAnalysisOwner.lock();
+  if (!mesh || glyphMesh_.lock() != mesh)
+    glyphPoints_.clear();
+  glyphMesh_ = mesh;
+  return mesh;
+}
+
 void SimManager::collectIndicatorSegments(
     AppState &st, std::vector<float> &loadSegs, std::vector<float> &fixtureSegs,
     std::vector<float> *loadTris, std::vector<float> *fixtureTris) const {
@@ -816,52 +914,38 @@ void SimManager::collectIndicatorSegments(
     c[2] = it->second[5];
     return true;
   };
-  // Distribute up to `grid`x`grid` sample points across a face so a
-  // fixture/load repeats its symbol across the surface (SolidWorks-style)
-  // instead of a single glyph at the centroid. Points live on the face plane
-  // (through centroid c, normal n) and are spread over the face's world AABB,
-  // then pulled 55% toward the centroid so they stay inside
-  // curved/circular/L-shaped faces we can't clip exactly. Missing bbox key ->
-  // just the centroid (mirrors faceCN's guard). `spacing` returns the world gap
-  // between adjacent cells so callers can shrink the glyph to avoid overlap.
-  auto faceGrid = [&](uint32_t body, uint32_t topo, const float c[3],
-                      const float n[3], int grid,
-                      std::vector<std::array<float, 3>> &out, float &spacing) {
-    out.clear();
-    spacing = 0.0f;
-    float e0[3], e1[3], nn[3] = {n[0], n[1], n[2]};
-    vecNorm3(nn);
-    perp3(nn, e0);
-    cross3(nn, e0, e1);
-    uint64_t key = ((uint64_t)body << 32) | topo;
-    auto bit = st.faceBBoxCache.find(key);
-    if (bit == st.faceBBoxCache.end() || grid <= 1) {
-      out.push_back({c[0], c[1], c[2]});
-      return;
-    }
-    const auto &bb = bit->second; // {minX,minY,minZ,maxX,maxY,maxZ}
-    // In-plane half extents = projected bbox size onto each in-plane axis,
-    // shrunk toward centroid.
-    float hu = 0.0f, hw = 0.0f;
+  // The points a face's glyphs stand on, each with the surface normal THERE. Without the display
+  // triangles there is only the face's average, which is right for a flat face alone.
+  const auto mesh = glyphMesh(st);
+  auto facePoints = [&](uint32_t body, uint32_t topo) -> const render::FaceSamples & {
+    const uint64_t key = ((uint64_t)body << 32) | topo;
+    const auto found = glyphPoints_.find(key);
+    if (found != glyphPoints_.end())
+      return found->second;
+    render::FaceSamples samples;
+    float c[3], n[3];
+    if (mesh)
+      samples = render::sampleFace(*mesh, body, topo);
+    if (samples.points.empty() && faceCN(body, topo, c, n))
+      samples.points.push_back({{c[0], c[1], c[2]}, {n[0], n[1], n[2]}, FLT_MAX});
+    return glyphPoints_[key] = std::move(samples);
+  };
+  // Glyph radius: scaled to the model, capped to ~40% of the gap to the next one so neighbours
+  // stay distinct, and to a quarter of the space in front of the face.
+  auto glyphRadius = [&](const render::FaceSamples &f, const render::FaceSample &at) {
+    float r = std::min(L * 0.30f, 0.25f * at.clearance);
+    return f.spacing > 1e-4f ? std::min(r, 0.40f * f.spacing) : r;
+  };
+  // An arrow normal to the surface, on the open side of the face: its head touches the surface
+  // when it pushes and its tail does when it pulls. In a bore it stops short of the axis.
+  auto normalArrow = [&](const render::FaceSample &at, float len, bool push) {
+    len = std::min(len, 0.40f * at.clearance);
+    float dir[3], tail[3];
     for (int k = 0; k < 3; ++k) {
-      float d = (bb[3 + k] - bb[k]);
-      hu += std::fabs(e0[k]) * d;
-      hw += std::fabs(e1[k]) * d;
+      dir[k] = push ? -at.normal[k] : at.normal[k];
+      tail[k] = at.point[k] + (push ? at.normal[k] * len : 0.0f);
     }
-    hu *= 0.55f * 0.5f;
-    hw *= 0.55f * 0.5f;
-    spacing = std::min(2.0f * hu, 2.0f * hw) / (float)std::max(1, grid - 1);
-    for (int j = 0; j < grid; ++j) {
-      float tv =
-          (grid == 1) ? 0.0f : (2.0f * (float)j / (float)(grid - 1) - 1.0f);
-      for (int i = 0; i < grid; ++i) {
-        float su =
-            (grid == 1) ? 0.0f : (2.0f * (float)i / (float)(grid - 1) - 1.0f);
-        out.push_back({c[0] + e0[0] * su * hu + e1[0] * tv * hw,
-                       c[1] + e0[1] * su * hu + e1[1] * tv * hw,
-                       c[2] + e0[2] * su * hu + e1[2] * tv * hw});
-      }
-    }
+    pushArrow3(loadSegs, tail, dir, len, loadTris);
   };
   // ThermalFea reinterprets the wells: fixture faces are a fixed-temperature
   // (Dirichlet) BC and loads are heat flux / convection — so both get thermal
@@ -870,22 +954,13 @@ void SimManager::collectIndicatorSegments(
   for (const auto &p : s.fixtures.picks) {
     if (!p.pickBody || !p.pickTopo)
       continue;
-    float c[3], n[3];
-    if (!faceCN(p.pickBody, p.pickTopo, c, n))
-      continue;
-    std::vector<std::array<float, 3>> pts;
-    float spacing = 0.0f;
-    faceGrid(p.pickBody, p.pickTopo, c, n, 3, pts, spacing);
-    // Glyph radius: scaled to model size but capped to ~40% of the cell gap so
-    // neighbours in the grid stay distinct instead of merging into a blob.
-    float gr = L * 0.30f;
-    if (spacing > 1e-4f)
-      gr = std::min(gr, 0.40f * spacing);
-    for (const auto &pt : pts) {
+    const render::FaceSamples &face = facePoints(p.pickBody, p.pickTopo);
+    for (const auto &at : face.points) {
+      const float gr = glyphRadius(face, at);
       if (thermalFea)
-        pushIsoTemp(fixtureSegs, pt.data(), n, gr);
+        pushIsoTemp(fixtureSegs, at.point.data(), at.normal.data(), gr);
       else
-        pushFixture3(fixtureSegs, fixtureTris, pt.data(), n, gr);
+        pushFixture3(fixtureSegs, fixtureTris, at.point.data(), at.normal.data(), gr);
     }
   }
   // Fatigue with fully-reversed loading swings +/- the load — draw a second,
@@ -915,25 +990,12 @@ void SimManager::collectIndicatorSegments(
       for (const auto &p : ld.faces.picks) {
         if (!p.pickBody || !p.pickTopo)
           continue;
-        float c[3], n[3];
-        if (!faceCN(p.pickBody, p.pickTopo, c, n))
-          continue;
-        std::vector<std::array<float, 3>> pts;
-        float spacing = 0.0f;
-        faceGrid(p.pickBody, p.pickTopo, c, n, 3, pts, spacing);
-        float gr = L * 0.30f;
-        if (spacing > 1e-4f)
-          gr = std::min(gr, 0.40f * spacing);
-        for (const auto &ap : pts) {
-          if (ld.thermalKind == 1) {
-            pushConvection(loadSegs, ap.data(), n, gr);
-          } else { // heat flux into the surface
-            float dir[3] = {-n[0], -n[1], -n[2]};
-            float tail[3] = {ap[0] - dir[0] * L * 0.7f,
-                             ap[1] - dir[1] * L * 0.7f,
-                             ap[2] - dir[2] * L * 0.7f};
-            pushArrow3(loadSegs, tail, dir, L * 0.7f, loadTris);
-          }
+        const render::FaceSamples &face = facePoints(p.pickBody, p.pickTopo);
+        for (const auto &at : face.points) {
+          if (ld.thermalKind == 1)
+            pushConvection(loadSegs, at.point.data(), at.normal.data(), glyphRadius(face, at));
+          else if (std::fabs(ld.fluxWm2) > 1e-12f)
+            normalArrow(at, L * 0.7f, ld.fluxWm2 > 0.0f); // negative flux leaves the part
         }
       }
       continue;
@@ -952,43 +1014,36 @@ void SimManager::collectIndicatorSegments(
     for (const auto &p : ld.faces.picks) {
       if (!p.pickBody || !p.pickTopo)
         continue;
-      float c[3], n[3];
-      if (!faceCN(p.pickBody, p.pickTopo, c, n))
+      // A field of arrows over the face, so the load reads clearly. loadTris is always passed so
+      // every arrowhead is a SOLID 3D cone, never the wireframe fallback.
+      const render::FaceSamples &face = facePoints(p.pickBody, p.pickTopo);
+      if (ld.pressure) {
+        if (std::fabs(ld.pressureMpa) < 1e-9f)
+          continue;
+        for (const auto &at : face.points) {
+          normalArrow(at, Ld, ld.pressureMpa > 0.0f);
+          if (reversed) // the opposite half-cycle
+            normalArrow(at, Ld, ld.pressureMpa < 0.0f);
+        }
         continue;
-      // Distribute the load's arrow across the face (SolidWorks-style field of
-      // arrows) so the load reads clearly instead of a single stalk at the
-      // centroid. loadTris is always passed so every arrowhead is a SOLID 3D
-      // cone, never the wireframe fallback.
-      std::vector<std::array<float, 3>> pts;
-      float spacing = 0.0f;
-      faceGrid(p.pickBody, p.pickTopo, c, n, 3, pts, spacing);
-      for (const auto &ap : pts) {
-        const float *a = ap.data();
-        if (ld.pressure) {
-          // Pressure pushes INTO the face along -normal; arrow tip lands on the
-          // surface.
-          float dir[3] = {-n[0], -n[1], -n[2]};
-          float tail[3] = {a[0] - dir[0] * Ld, a[1] - dir[1] * Ld,
-                           a[2] - dir[2] * Ld};
-          pushArrow3(loadSegs, tail, dir, Ld, loadTris);
-          if (reversed) { // opposite (suction) half-cycle
-            float rd[3] = {n[0], n[1], n[2]};
-            float rt[3] = {a[0] - rd[0] * Ld, a[1] - rd[1] * Ld,
-                           a[2] - rd[2] * Ld};
-            pushArrow3(loadSegs, rt, rd, Ld, loadTris);
-          }
-        } else {
-          float dir[3] = {ld.vec[0], ld.vec[1], ld.vec[2]};
-          float mag =
-              std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-          if (mag < 1e-6f)
-            continue;
-          // force arrow emanates from the face along the vector
-          pushArrow3(loadSegs, a, dir, Ld, loadTris);
-          if (reversed) {
-            float rd[3] = {-dir[0], -dir[1], -dir[2]};
-            pushArrow3(loadSegs, a, rd, Ld, loadTris);
-          }
+      }
+      float dir[3] = {ld.vec[0], ld.vec[1], ld.vec[2]};
+      const float mag = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+      if (mag < 1e-6f)
+        continue;
+      // A force that pushes on the face ends at it, or its arrows would run through the part.
+      float into = 0.0f;
+      for (const auto &at : face.points)
+        into -= (at.normal[0] * dir[0] + at.normal[1] * dir[1] + at.normal[2] * dir[2]) / mag;
+      const bool push = into > 0.5f * (float)face.points.size();
+      for (const auto &at : face.points) {
+        float tail[3];
+        for (int k = 0; k < 3; ++k)
+          tail[k] = at.point[k] - (push ? dir[k] / mag * Ld : 0.0f);
+        pushArrow3(loadSegs, tail, dir, Ld, loadTris);
+        if (reversed) {
+          const float rd[3] = {-dir[0], -dir[1], -dir[2]};
+          pushArrow3(loadSegs, push ? at.point.data() : tail, rd, Ld, loadTris);
         }
       }
     }

@@ -4237,8 +4237,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       if (st.propertyManager && st.propertyManager->active() &&
           st.propertyManager->activeWellWantsBody())
         resolveKind = "body";
+      const bool simPick = st.simManager && st.simManager->wantsViewportFacePick(st);
       std::string sel = st.docMirror.resolvePick(
-          st.worker, item.hit.body_id, resolveKind, item.hit.topo_id, err);
+          st.worker, item.hit.body_id, resolveKind, item.hit.topo_id, err, simPick);
       if (!sel.empty()) {
         item.selector = sel;
         item.pending_resolve = false;

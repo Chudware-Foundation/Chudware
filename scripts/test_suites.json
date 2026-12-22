@@ -245,6 +245,7 @@
       "test_aicm_bounds",
       "test_mesh_reference_data",
       "test_re_points",
+      "test_face_samples",
       "test_ref_datum_geom",
       "test_splat_renderer",
       "test_label_layout",

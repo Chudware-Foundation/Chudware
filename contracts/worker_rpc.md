@@ -4355,3 +4355,16 @@ All board actions require a live PCB at the stated revision. Only `place` and
 `polish` can write and persist a board. The result has `ok` and the matching
 analysis payload or an `error`. A successful solve alone does not establish
 that the target impedance was met. Inspect `complete` and `pass`.
+
+## Placed face picks (2026-12-21, additive)
+
+`doc_resolve_pick` with `kind:"face"` may also return `document_selector`: the same face as
+`doc_query` and `doc_face_points` read it, in the placed (world) frame, with a `hint_index`
+that counts across every body of the document. It is present for every assembly face and for
+faces of a part's second and later bodies. `selector` is unchanged: in an assembly it stays in
+the component's own frame, for mates. A simulation boundary stores `document_selector` when it
+is present; the component-local selector would resolve to a face of whichever component sits at
+the origin.
+
+`doc_face_points` replies carry `pick: {body, topo}`, the resolved face in the numbering of
+`doc_resolve_pick` and the display mesh at the current revision.

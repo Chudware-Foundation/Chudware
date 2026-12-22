@@ -18,12 +18,14 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "../render/aicm_loader.h"   // render::DocMesh for motion study body-transform cache
+#include "../render/face_samples.h"  // points and normals the setup glyphs stand on
 #include "hydraulic_panel.h"         // hydraulic circuit design / sizing / simulation panel (Hydraulics tab)
 #include "piping_panel.h"            // piping / internal-flow / industrial sizing panel (Piping tab)
 #include "sim_topology.h"            // topology capabilities / settings + results views
@@ -96,6 +98,7 @@ struct SimSel {
     nlohmann::json selector;     // resolved face selector (kind=="face")
     uint32_t pickBody = 0;       // AICM body id (1-based) — 0 = unknown (not highlightable)
     uint32_t pickTopo = 0;       // face topo id (1-based)
+    uint64_t pickMesh = 0;       // pickMeshGen_ those ids were last resolved against
 };
 
 // One selector well's captured face picks (+ a short chip label).
@@ -317,6 +320,7 @@ struct Study {
     // `fixtures`/`loads` above are a read-only mirror of its structural wells for the viewport
     // indicator glyphs; they are never serialized for a topology study.
     nlohmann::json topo;
+    uint64_t topoPickMesh = 0; // mesh generation its picks were matched to
     // Transient (never persisted): last prep/run status line and the runs decorated with the
     // off-draw artifact checks (missing / stale) for the results panel.
     std::string topoStatus;
@@ -779,6 +783,17 @@ private:
     // Sync step (tick): keep studies' material keys in step with the part material and normalise
     // setup the forms used to fix up mid-draw (modal studies carry no loads).
     void syncStudies(AppState& st);
+    // Sync step (tick): after a rebuild, ask the engine which displayed face each boundary
+    // selector now names, so the highlight and the glyphs sit on the face the solver loads.
+    void syncPickIdentities(AppState& st);
+    void applyPickIdentity(AppState& st, const std::string& studyId, const nlohmann::json& clean,
+                           uint32_t body, uint32_t topo);
+    // The display mesh behind the glyphs, and the points sampled on it (sampled once per face).
+    std::shared_ptr<const render::DocMesh> glyphMesh(AppState& st) const;
+    mutable std::weak_ptr<render::DocMesh> glyphMesh_;
+    mutable std::unordered_map<uint64_t, render::FaceSamples> glyphPoints_;
+    std::weak_ptr<render::DocMesh> pickMesh_;
+    uint64_t pickMeshGen_ = 0;
     // Shared Run gate behind run() and runBlocker().
     std::string runBlockerFor(AppState& st, const Study& s) const;
     // AppState the manager last ticked/drew with (runUi()/runBlocker() read it; AppState
