@@ -39,6 +39,7 @@ def guarded(monkeypatch):
     monkeypatch.setattr(cb, "_engine_start_id", lambda: start["id"])
     monkeypatch.setattr(C, "note_touched_doc", lambda *a, **k: None)
     monkeypatch.setattr(cb, "_DOC_IDENTITY", {})
+    cb._DOC_RESOLUTION_ROWS.set({})  # rows an earlier test left in this thread
     return fake, start
 
 

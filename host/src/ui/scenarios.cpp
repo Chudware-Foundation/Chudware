@@ -4,6 +4,7 @@
 #include "docstall_scenario.h"
 #include "memsoak_scenario.h"
 #include "sketchstall_scenario.h"
+#include "featuredrag_scenario.h"
 #include "ui/feature_tree.h"
 #include "../core/app_state.h"
 #include "../core/frame_stats.h"
@@ -1640,7 +1641,7 @@ void ScenarioRunner::tick(AppState& st) {
             ui::camDebugShowMachine(spec.substr(0, colon),
                                     colon == std::string::npos ? std::string() : spec.substr(colon + 1));
         }
-        // CHUDWARE_CAM_EDITOR=tool|stock opens the cutter or stock editor instead.
+        // CHUDWARE_CAM_EDITOR=tool|stock|operation|setup opens that editor instead.
         if (const char* which = std::getenv("CHUDWARE_CAM_EDITOR"); which && *which)
             ui::camDebugShowEditor(which);
         // Wave 3: drive a framed sim + adopt toolpaths synchronously so the headless capture
@@ -1862,10 +1863,12 @@ void ScenarioRunner::tick(AppState& st) {
     // ---------- piping / industrial scenario (CHUDWARE_SHOT=piping) ----------
     pipingShotTick(st);
     pipeDrawTick(st);
+    simClickTick(st);
     thicknessShotTick(st);
     ui::memSoakTick(st);
     ui::docStallTick(st);
     ui::sketchStallTick(st);
+    ui::featureDragTick(st);
     modelHistoryTick(st);
     meshReferenceShotTick(st);
 
@@ -2205,6 +2208,10 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     }
 
     // piping scenario: per-step captures; the final one is mirrored to --ui-screenshot.
+    bool simClickBreak = false;
+    if (simClickEndFrame(st, dw, dh, screenshotPath, simClickBreak))
+        return simClickBreak ? FrameAction::Break : FrameAction::Continue;
+
     bool pipeDrawBreak = false;
     if (pipeDrawEndFrame(st, dw, dh, screenshotPath, pipeDrawBreak))
         return pipeDrawBreak ? FrameAction::Break : FrameAction::Continue;
@@ -2226,6 +2233,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool sketchStallBreak = false;
     if (ui::sketchStallEndFrame(st, sketchStallBreak))
         return sketchStallBreak ? FrameAction::Break : FrameAction::Continue;
+    bool featureDragBreak = false;
+    if (ui::featureDragEndFrame(st, dw, dh, featureDragBreak))
+        return featureDragBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool modelHistoryBreak = false;
     if (modelHistoryEndFrame(st, dw, dh, screenshotPath, modelHistoryBreak))

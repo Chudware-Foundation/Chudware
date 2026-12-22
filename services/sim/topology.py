@@ -44,6 +44,9 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 # formulation label come only from the native topology_capabilities() reply.
 
 PHYSICS = ("structural", "thermal", "modal", "buckling", "flow", "thermomechanical", "cht")
+#: One density field, several simulations of the physics above (study.simulations).
+MULTIPHYSICS = "multiphysics"
+STUDY_PHYSICS = PHYSICS + (MULTIPHYSICS,)
 METHODS = ("simp", "ramp", "beso", "level_set")
 
 #: core/sim/topopt_model.cpp uses_structural_boundary / uses_thermal_boundary /
@@ -73,6 +76,17 @@ REQUIRED_MATERIAL = {
 #: Physics whose material elasticity is consumed (an anisotropic library row cannot be
 #: replaced by isotropic defaults for them).
 _ELASTIC_PHYSICS = frozenset({"structural", "buckling", "modal", "thermomechanical"})
+
+#: Response-limit keys of any physics; a multiphysics study holds them per simulation.
+LIMIT_KEYS = ("stress_limit_mpa", "max_displacement_mm", "max_temperature_c",
+              "min_frequency_hz", "min_buckling_factor", "max_pressure_drop_pa")
+
+#: The boundary sections of a study, or of one simulation of a multiphysics study.
+SECTION_KEYS = ("fixtures", "loads", "load_cases", "thermal", "flow")
+
+#: Simulation keys passed to the solver as given.
+_SIMULATION_KEYS = ("name", "physics", "objective", "weight", "limits", "temperature_from",
+                    "pressure_from")
 
 #: CHT advects heat through the optimized fluid, so the fluid's own properties are inputs.
 _CHT_FLUID_KEYS = ("fluid_k_w_mk", "fluid_cp_j_kgk")
@@ -601,7 +615,7 @@ def _norm_flow(raw: Any, where: str = "flow") -> dict:
     return out
 
 
-def _norm_list(study: dict, key: str, fn: Callable) -> None:
+def _norm_list(study: dict, key: str, fn: Callable, at: str = "") -> None:
     if key not in study:
         return
     items = study[key]
@@ -609,9 +623,60 @@ def _norm_list(study: dict, key: str, fn: Callable) -> None:
         del study[key]
         return
     if not isinstance(items, list):
-        raise _invalid(key, f"must be a list, got {type(items).__name__}")
-    study[key] = [fn(item, f"{key}[{i}]") for i, item in enumerate(items)]
+        raise _invalid(f"{at}{key}", f"must be a list, got {type(items).__name__}")
+    study[key] = [fn(item, f"{at}{key}[{i}]") for i, item in enumerate(items)]
 
+
+def _norm_sections(study: dict, notes: list, at: str = "") -> None:
+    """Normalize the boundary sections of a study or of one simulation, in place."""
+    _norm_list(study, "fixtures", _norm_fixture, at)
+    _norm_list(study, "loads", lambda r, w: _norm_load(r, w, notes), at)
+    _norm_list(study, "load_cases", lambda r, w: _norm_case(r, w, notes), at)
+    if study.get("thermal") is not None:
+        study["thermal"] = _norm_thermal(study["thermal"], f"{at}thermal")
+    if study.get("flow") is not None:
+        study["flow"] = _norm_flow(study["flow"], f"{at}flow")
+
+
+def _norm_simulation(raw: Any, where: str, notes: list) -> dict:
+    """One simulation of a multiphysics study: what it solves, its limits and boundaries."""
+    if not isinstance(raw, dict):
+        raise _invalid(where, "each simulation must be {name, physics, objective?, weight?, "
+                              "limits?, material?, temperature_from?, pressure_from?, "
+                              "fixtures?, loads?, load_cases?, thermal?, flow?}")
+    sim = {k: v for k, v in raw.items() if v is not None}
+    name = sim.get("name")
+    if not isinstance(name, str) or not name.strip() or "@" in name or "/" in name:
+        raise _invalid(f"{where}.name", "each simulation needs a name without '@' or '/'; it "
+                                        f"labels its results. Got {name!r}")
+    if sim.get("physics") not in PHYSICS:
+        raise _invalid(f"{where}.physics", f"must be one of {list(PHYSICS)}, got "
+                                           f"{sim.get('physics')!r}")
+    if "weight" in sim and _finite(sim["weight"], f"{where}.weight") < 0.0:
+        raise _invalid(f"{where}.weight", "must be >= 0 (0 = limits only)")
+    limits = sim.get("limits", {})
+    if not isinstance(limits, dict):
+        raise _invalid(f"{where}.limits", f"must be an object of {list(LIMIT_KEYS)}")
+    _reject_unknown(limits, LIMIT_KEYS, f"{where}.limits")
+    for key in LIMIT_KEYS:
+        if key in limits:
+            _finite(limits[key], f"{where}.limits.{key}")
+    if "material" in sim and not isinstance(sim["material"], dict):
+        raise _invalid(f"{where}.material", "must be an object of the properties that differ in "
+                                            "this simulation, e.g. {\"E_mpa\": 90000}")
+    for key in ("temperature_from", "pressure_from"):
+        if key in sim and (not isinstance(sim[key], str) or not sim[key].strip()):
+            raise _invalid(f"{where}.{key}", "must name another simulation")
+    _reject_unknown(sim, (*_SIMULATION_KEYS, "material", *SECTION_KEYS), where)
+    _norm_sections(sim, notes, f"{where}.")
+    return sim
+
+
+def simulations_of(study: Mapping) -> list:
+    """The simulations a run solves: none unless the study is multiphysics."""
+    if (study.get("topology") or {}).get("physics") != MULTIPHYSICS:
+        return []
+    return list(study.get("simulations") or [])
 
 def normalize_study(raw: Any, notes: list) -> dict:
     """The canonical persisted topology study (selectors, GUI-readable).
@@ -648,7 +713,7 @@ def normalize_study(raw: Any, notes: list) -> dict:
     topology = study.get("topology", {})
     if not isinstance(topology, dict):
         raise _invalid("study.topology", "must be an object")
-    for key, vocab in (("physics", PHYSICS), ("method", METHODS)):
+    for key, vocab in (("physics", STUDY_PHYSICS), ("method", METHODS)):
         if key in topology and topology[key] not in vocab:
             raise _invalid(f"topology.{key}", f"must be one of {list(vocab)}, got "
                                               f"{topology[key]!r}")
@@ -668,15 +733,13 @@ def normalize_study(raw: Any, notes: list) -> dict:
             (isinstance(material, str) and material.strip())
             or (isinstance(material, dict) and material)):
         raise _invalid("study.material", "must be a material name or a property object")
-    _norm_list(study, "fixtures", _norm_fixture)
-    _norm_list(study, "loads", lambda r, w: _norm_load(r, w, notes))
-    _norm_list(study, "load_cases", lambda r, w: _norm_case(r, w, notes))
+    _norm_sections(study, notes)
     _norm_list(study, "preserve", _norm_region)
     _norm_list(study, "exclude", _norm_region)
-    if study.get("thermal") is not None:
-        study["thermal"] = _norm_thermal(study["thermal"])
-    if study.get("flow") is not None:
-        study["flow"] = _norm_flow(study["flow"])
+    _norm_list(study, "simulations", lambda r, w: _norm_simulation(r, w, notes))
+    names = [sim["name"] for sim in study.get("simulations") or []]
+    for repeated in sorted({n for n in names if names.count(n) > 1}):
+        raise _invalid("simulations", f"two simulations are named {repeated!r}")
     runs = study.get("runs")
     if runs is not None and not isinstance(runs, list):
         raise _invalid("study.runs", "retained runs must be a list of run records")
@@ -734,21 +797,27 @@ def _canonical_material(props: Mapping, where: str, notes: Optional[list]) -> di
 
 
 def run_material(material: Any, physics: str,
-                 resolve_named: Callable[[str], dict], notes: list) -> dict:
+                 resolve_named: Callable[[str], dict], notes: list, *,
+                 elastic: Optional[bool] = None) -> dict:
     """The strict physical material dict the native run consumes.
 
     ``material`` is a library key (str), or an object whose optional ``key`` names a
     library row that its explicit properties override. Only physical keys
     (:data:`MATERIAL_KEYS`) plus ``name`` are returned; every key the physics needs must be
-    present — nothing is filled from family nominals.
+    present — nothing is filled from family nominals. A multiphysics study requires nothing
+    here (:func:`simulation_materials` checks each simulation); ``elastic`` says whether any
+    of its simulations uses the elastic constants.
     """
+    required = REQUIRED_MATERIAL.get(physics, ())
+    if elastic is None:
+        elastic = physics in _ELASTIC_PHYSICS
     if material is None or material == "" or material == {}:
-        if not REQUIRED_MATERIAL[physics]:
+        if not required:
             return {}  # flow optimizes the fluid domain; its properties live in flow{}
         raise TopologyInputError(
             "missing_material",
             f"physics {physics} needs a material: a library key such as \"6061-T6\" or an "
-            f"object with {list(REQUIRED_MATERIAL[physics]) or ['name']}.", "study.material")
+            f"object with {list(required) or ['name']}.", "study.material")
     base: dict = {}
     overlay: Mapping = {}
     name: Optional[str] = None
@@ -766,7 +835,7 @@ def run_material(material: Any, physics: str,
     else:
         raise _invalid("study.material", "must be a material name or a property object")
     model = overlay.get("constitutive_model", base.get("constitutive_model", "isotropic"))
-    if model != "isotropic" and physics in _ELASTIC_PHYSICS:
+    if model != "isotropic" and elastic:
         raise TopologyInputError(
             "missing_material",
             f"material {name or material!r} has constitutive_model={model!r}; {physics} needs "
@@ -785,7 +854,7 @@ def run_material(material: Any, physics: str,
         elif value <= 0.0:
             raise _invalid(f"material.{key}", "must be > 0")
         out[key] = value
-    missing = [k for k in REQUIRED_MATERIAL[physics] if k not in out]
+    missing = [k for k in required if k not in out]
     if missing:
         raise TopologyInputError(
             "missing_material",
@@ -795,6 +864,43 @@ def run_material(material: Any, physics: str,
             "study.material")
     if name:
         out["name"] = name
+    return out
+
+
+def _simulation_required(sim: Mapping) -> tuple:
+    """Material keys one simulation needs; a coupled temperature needs no conduction."""
+    required = REQUIRED_MATERIAL[sim["physics"]]
+    return tuple(k for k in required if k != "k_w_mk") if sim.get("temperature_from") else required
+
+
+def simulation_materials(study: Mapping, base: Mapping,
+                         resolve_named: Callable[[str], dict], notes: list) -> list:
+    """Per simulation, the properties that replace the study material at its operating point.
+
+    ``material.key`` may name another library row (hot properties, say); density always stays
+    the study's, because the part has one mass.
+    """
+    out = []
+    for i, sim in enumerate(simulations_of(study)):
+        where = f"simulations[{i}].material"
+        given = sim.get("material") or {}
+        if "density_g_cm3" in _canonical_material(given, where, None):
+            raise _invalid(where, "density belongs to the study material: the part has one mass")
+        overlay = run_material(given, MULTIPHYSICS, resolve_named, notes,
+                               elastic=sim["physics"] in _ELASTIC_PHYSICS)
+        overlay = {k: v for k, v in overlay.items() if k not in ("density_g_cm3", "name")}
+        missing = [k for k in _simulation_required(sim) if k not in {**base, **overlay}]
+        if missing:
+            raise TopologyInputError(
+                "missing_material",
+                f"simulation {sim['name']!r} ({sim['physics']}) needs material {missing}: give "
+                "them in the study material, or in this simulation's material when they differ "
+                "at its operating point.", where)
+        out.append(overlay)
+    if study["topology"].get("objective") == "mass" and simulations_of(study) \
+            and "density_g_cm3" not in base:
+        raise TopologyInputError("missing_material", "objective mass needs material "
+                                 "density_g_cm3", "study.material")
     return out
 
 
@@ -816,16 +922,19 @@ def capability_matrix(reply: Any) -> dict:
 def select_combination(caps: dict, topology: dict) -> dict:
     """The native matrix row for the study's method x physics, refusing an unsupported pair."""
     physics, method = topology.get("physics"), topology.get("method")
-    if physics not in PHYSICS:
+    if physics not in STUDY_PHYSICS:
         raise TopologyInputError("invalid_input", f"topology.physics must be one of "
-                                 f"{list(PHYSICS)}, got {physics!r}", "topology.physics")
+                                 f"{list(STUDY_PHYSICS)}, got {physics!r}", "topology.physics")
     if method not in METHODS:
         raise TopologyInputError("invalid_input", f"topology.method must be one of "
                                  f"{list(METHODS)}, got {method!r}", "topology.method")
-    row = next((c for c in caps["combinations"] if isinstance(c, dict)
+    rows = caps["combinations"]
+    if physics == MULTIPHYSICS:
+        rows = (caps.get("multiphysics") or {}).get("combinations") or []
+    row = next((c for c in rows if isinstance(c, dict)
                 and c.get("method") == method and c.get("physics") == physics), None)
     supported_pairs = sorted(f"{c.get('method')}x{c.get('physics')}"
-                             for c in caps["combinations"]
+                             for c in rows
                              if isinstance(c, dict) and c.get("supported") is True
                              and c.get("objectives"))
     if row is None or row.get("supported") is not True or not row.get("objectives"):
@@ -909,10 +1018,10 @@ def require_topology_settings(study: Mapping, combination: Optional[Mapping] = N
     # Native Settings defaults the angle to 45 degrees, including penalty-only studies.
     limits = (combination or {}).get("limits")
     has_limit = any(key in topology and topology[key] is not None
-                    for key in (limits if limits is not None else
-                                ("stress_limit_mpa", "max_displacement_mm",
-                                 "max_temperature_c", "min_frequency_hz",
-                                 "min_buckling_factor", "max_pressure_drop_pa")))
+                    for key in (limits if limits is not None else LIMIT_KEYS))
+    if topology.get("physics") == MULTIPHYSICS:
+        sims = simulations_of(study)  # none at all is refused by require_run_inputs
+        has_limit = not sims or any(sim.get("limits") for sim in sims)
     if topology.get("objective") == "mass" and not has_limit:
         raise TopologyInputError(
             "mass_needs_limit", "Mass minimization needs at least one response limit.",
@@ -930,6 +1039,21 @@ def _any_driving(loads: Iterable[dict]) -> bool:
 
 def require_run_inputs(study: dict, physics: str) -> None:
     """Refuse, naming the field, a setup the physics cannot solve meaningfully."""
+    if physics == MULTIPHYSICS:
+        sims = simulations_of(study)
+        if not sims:
+            raise TopologyInputError(
+                "missing_selection",
+                "physics multiphysics needs simulations:[{name, physics, limits?, fixtures?, "
+                "loads?, thermal?, flow?}, ...], one per operating condition.", "simulations")
+        for i, sim in enumerate(sims):
+            try:
+                require_run_inputs(sim, sim["physics"])
+            except TopologyInputError as exc:
+                raise TopologyInputError(
+                    exc.code, f"simulation {sim['name']!r}: {exc}",
+                    f"simulations[{i}].{exc.field}") from None
+        return
     cases = study.get("load_cases") or []
     if physics in STRUCTURAL_PHYSICS:
         fixtures = list(study.get("fixtures") or [])
@@ -951,7 +1075,7 @@ def require_run_inputs(study: dict, physics: str) -> None:
                     f"physics {physics} needs at least one non-zero load "
                     '(loads:[{faces:["top"], type:"force", vec:[0,0,-500]}]); an unloaded '
                     "domain has an identically zero response.", "loads")
-    if physics in THERMAL_PHYSICS:
+    if physics in THERMAL_PHYSICS and not study.get("temperature_from"):
         thermal = study.get("thermal") or {}
         if not thermal.get("fixtures") and not thermal.get("loads"):
             raise TopologyInputError(
@@ -987,13 +1111,14 @@ def _mesh_options(study: dict) -> dict:
 
 def build_envelope(study: dict, *, settings: dict, material: dict,
                    resolve: Callable[[Any], list], step_path: str, result_dir: str,
-                   notes: list) -> dict:
+                   notes: list, simulation_materials: Iterable[dict] = ()) -> dict:
     """The resolved native run envelope for one canonical study.
 
     ``resolve(selector)`` returns the doc_face_points facesets for one selector; it is
     called once per distinct selector. Sections the physics does not use are kept in the
     persisted study but not sent (the native preparation refuses them); each omission is
-    reported in ``notes``.
+    reported in ``notes``. A multiphysics study sends one entry per simulation, each with
+    its own sections and its row of ``simulation_materials``.
     """
     physics = settings["physics"]
     cache: dict = {}
@@ -1040,10 +1165,71 @@ def build_envelope(study: dict, *, settings: dict, material: dict,
             body["thickness_mm"] = entry["thickness_mm"]
         return labelled(entry, body)
 
-    def omitted(key: str, family: str) -> None:
-        if study.get(key):
-            notes.append(f"{key} is kept in the study but not sent: physics {physics} has no "
+    def omitted(src: dict, physics: str, at: str, key: str, family: str) -> None:
+        if src.get(key):
+            notes.append(f"{at}{key} is kept in the study but not sent: physics {physics} has no "
                          f"{family} boundary")
+
+    def sections(src: dict, physics: str, at: str = "") -> dict:
+        out: dict = {}
+        if physics in STRUCTURAL_PHYSICS:
+            out["fixtures"] = [fixture(e, f"{at}fixtures[{i}]")
+                               for i, e in enumerate(src.get("fixtures") or [])]
+            out["loads"] = [load(e, f"{at}loads[{i}]") for i, e in enumerate(src.get("loads") or [])]
+            cases = []
+            for i, case in enumerate(src.get("load_cases") or []):
+                body: dict = {"loads": [load(e, f"{at}load_cases[{i}].loads[{j}]")
+                                        for j, e in enumerate(case["loads"])]}
+                for key in ("name", "weight"):
+                    if key in case:
+                        body[key] = case[key]
+                if case.get("fixtures"):
+                    body["fixtures"] = [fixture(e, f"{at}load_cases[{i}].fixtures[{j}]")
+                                        for j, e in enumerate(case["fixtures"])]
+                cases.append(body)
+            if cases:
+                out["load_cases"] = cases
+        else:
+            for key in ("fixtures", "loads", "load_cases"):
+                omitted(src, physics, at, key, "structural")
+        if physics in THERMAL_PHYSICS:
+            thermal = src.get("thermal") or {}
+            tenv: dict = {}
+            if "reference_temperature_c" in thermal:
+                tenv["reference_temperature_c"] = thermal["reference_temperature_c"]
+            tenv["fixtures"] = [labelled(e, {"faces": faceset(e, f"{at}thermal.fixtures[{i}]"),
+                                             "temperature_c": e["temperature_c"]})
+                                for i, e in enumerate(thermal.get("fixtures") or [])]
+            tloads = []
+            for i, e in enumerate(thermal.get("loads") or []):
+                body = {"faces": faceset(e, f"{at}thermal.loads[{i}]"), "type": e["type"]}
+                for key in ("magnitude_w_m2", "power_w", "h_w_m2k", "ambient_c"):
+                    if key in e:
+                        body[key] = e[key]
+                tloads.append(labelled(e, body))
+            tenv["loads"] = tloads
+            out["thermal"] = tenv
+        else:
+            omitted(src, physics, at, "thermal", "thermal")
+        if physics in FLOW_PHYSICS:
+            flow = src.get("flow") or {}
+            fenv: dict = {k: flow[k] for k in _FLOW_SCALARS if k in flow}
+            fenv["inlets"] = []
+            for i, e in enumerate(flow.get("inlets") or []):
+                body = {"faces": faceset(e, f"{at}flow.inlets[{i}]"), "velocity_m_s": e["velocity_m_s"]}
+                if "temperature_c" in e:
+                    body["temperature_c"] = e["temperature_c"]
+                fenv["inlets"].append(labelled(e, body))
+            fenv["outlets"] = [labelled(e, {"faces": faceset(e, f"{at}flow.outlets[{i}]"),
+                                            "pressure_pa": e["pressure_pa"]})
+                               for i, e in enumerate(flow.get("outlets") or [])]
+            if flow.get("walls"):
+                fenv["walls"] = [labelled(e, {"faces": faceset(e, f"{at}flow.walls[{i}]")})
+                                 for i, e in enumerate(flow["walls"])]
+            out["flow"] = fenv
+        else:
+            omitted(src, physics, at, "flow", "flow")
+        return out
 
     env: dict = {"name": study["name"], "step_path": step_path, "mesh_order": 1,
                  "material": material, "topology": {**settings, "result_dir": result_dir},
@@ -1051,63 +1237,19 @@ def build_envelope(study: dict, *, settings: dict, material: dict,
     if study.get("build_plate") is not None:
         plate = study["build_plate"]
         env["build_plate"] = labelled(plate, {"faces": faceset(plate, "build_plate")})
-    if physics in STRUCTURAL_PHYSICS:
-        env["fixtures"] = [fixture(e, f"fixtures[{i}]")
-                           for i, e in enumerate(study.get("fixtures") or [])]
-        env["loads"] = [load(e, f"loads[{i}]") for i, e in enumerate(study.get("loads") or [])]
-        cases = []
-        for i, case in enumerate(study.get("load_cases") or []):
-            body: dict = {"loads": [load(e, f"load_cases[{i}].loads[{j}]")
-                                    for j, e in enumerate(case["loads"])]}
-            for key in ("name", "weight"):
-                if key in case:
-                    body[key] = case[key]
-            if case.get("fixtures"):
-                body["fixtures"] = [fixture(e, f"load_cases[{i}].fixtures[{j}]")
-                                    for j, e in enumerate(case["fixtures"])]
-            cases.append(body)
-        if cases:
-            env["load_cases"] = cases
+    if physics == MULTIPHYSICS:
+        for key in SECTION_KEYS:
+            if study.get(key):
+                notes.append(f"{key} is kept in the study but not sent: in a multiphysics study "
+                             "it belongs inside a simulations entry")
+        env["simulations"] = [
+            {**{k: sim[k] for k in _SIMULATION_KEYS if k in sim},
+             **({"material": overlay} if overlay else {}),
+             **sections(sim, sim["physics"], f"simulations[{i}].")}
+            for i, (sim, overlay) in enumerate(zip(simulations_of(study), simulation_materials,
+                                                   strict=True))]
     else:
-        for key in ("fixtures", "loads", "load_cases"):
-            omitted(key, "structural")
-    if physics in THERMAL_PHYSICS:
-        thermal = study.get("thermal") or {}
-        tenv: dict = {}
-        if "reference_temperature_c" in thermal:
-            tenv["reference_temperature_c"] = thermal["reference_temperature_c"]
-        tenv["fixtures"] = [labelled(e, {"faces": faceset(e, f"thermal.fixtures[{i}]"),
-                                         "temperature_c": e["temperature_c"]})
-                            for i, e in enumerate(thermal.get("fixtures") or [])]
-        tloads = []
-        for i, e in enumerate(thermal.get("loads") or []):
-            body = {"faces": faceset(e, f"thermal.loads[{i}]"), "type": e["type"]}
-            for key in ("magnitude_w_m2", "power_w", "h_w_m2k", "ambient_c"):
-                if key in e:
-                    body[key] = e[key]
-            tloads.append(labelled(e, body))
-        tenv["loads"] = tloads
-        env["thermal"] = tenv
-    else:
-        omitted("thermal", "thermal")
-    if physics in FLOW_PHYSICS:
-        flow = study.get("flow") or {}
-        fenv: dict = {k: flow[k] for k in _FLOW_SCALARS if k in flow}
-        fenv["inlets"] = []
-        for i, e in enumerate(flow.get("inlets") or []):
-            body = {"faces": faceset(e, f"flow.inlets[{i}]"), "velocity_m_s": e["velocity_m_s"]}
-            if "temperature_c" in e:
-                body["temperature_c"] = e["temperature_c"]
-            fenv["inlets"].append(labelled(e, body))
-        fenv["outlets"] = [labelled(e, {"faces": faceset(e, f"flow.outlets[{i}]"),
-                                        "pressure_pa": e["pressure_pa"]})
-                           for i, e in enumerate(flow.get("outlets") or [])]
-        if flow.get("walls"):
-            fenv["walls"] = [labelled(e, {"faces": faceset(e, f"flow.walls[{i}]")})
-                             for i, e in enumerate(flow["walls"])]
-        env["flow"] = fenv
-    else:
-        omitted("flow", "flow")
+        env.update(sections(study, physics))
     for key in ("preserve", "exclude"):
         if study.get(key):
             env[key] = [region(e, f"{key}[{i}]") for i, e in enumerate(study[key])]
@@ -1164,50 +1306,36 @@ def _env_geometry(study: dict) -> None:
         raise ValueError("sim_run_topology inline tets index outside the point list")
 
 
-def validate_run_envelope(study: Any) -> None:
-    """Topology-specific input check of the ``core_rpc`` stage (raises ValueError).
-
-    Runs in the parent before any job row exists, against the self-contained envelope
-    the child will hand to the native solver: geometry, tet4 order, vocabulary, server
-    result directory, strict material, section applicability per physics, resolved
-    facesets and BC value shapes. Capability support itself was checked against the
-    native matrix when the envelope was built; the native solver remains the authority.
-    """
-    if not isinstance(study, dict):
-        raise ValueError("sim_run_topology params need a study object")
-    _env_geometry(study)
-    if study.get("mesh_order", 1) != 1:
-        raise ValueError("sim_run_topology meshes tet4 only (mesh_order 1)")
-    topology = study.get("topology")
-    if not isinstance(topology, dict):
-        raise ValueError("sim_run_topology study needs a topology object")
-    physics, method = topology.get("physics"), topology.get("method")
-    if physics not in PHYSICS:
-        raise ValueError(f"sim_run_topology topology.physics must be one of {list(PHYSICS)}")
-    if method not in METHODS:
-        raise ValueError(f"sim_run_topology topology.method must be one of {list(METHODS)}")
-    _env_check(require_topology_settings, study)
-    result_dir = topology.get("result_dir")
-    if not isinstance(result_dir, str) or not os.path.isabs(result_dir) or not os.path.isdir(
-            result_dir):
-        raise ValueError("sim_run_topology topology.result_dir must be the server-allocated "
-                         "absolute run directory")
-    material = study.get("material")
+def _env_material(material: Any, where: str) -> dict:
     if not isinstance(material, dict):
-        raise ValueError("sim_run_topology study needs a physical material object")
+        raise ValueError(f"sim_run_topology {where} must be a physical material object")
     stray = sorted(k for k in material if k not in MATERIAL_KEYS and k != "name")
     if stray:
-        raise ValueError(f"sim_run_topology material carries non-physical keys {stray}")
+        raise ValueError(f"sim_run_topology {where} carries non-physical keys {stray}")
     for key in MATERIAL_KEYS:
         if key in material:
             value = material[key]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(
                     value):
-                raise ValueError(f"sim_run_topology material.{key} must be finite")
-    missing = [k for k in REQUIRED_MATERIAL[physics] if k not in material]
-    if missing:
-        raise ValueError(f"sim_run_topology physics {physics} needs material {missing}")
+                raise ValueError(f"sim_run_topology {where}.{key} must be finite")
+    return material
 
+
+def _env_list(items: Any, where: str, check: Callable[[dict, str], None]) -> list:
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ValueError(f"sim_run_topology {where} must be a list")
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"sim_run_topology {where}[{i}] must be an object")
+        check(item, f"{where}[{i}]")
+    return items
+
+
+def _env_sections(study: dict, physics: str, at: str = "",
+                  external_temperature: bool = False) -> None:
+    """Section applicability and boundary shapes of a study or of one simulation."""
     structural = any(study.get(k) for k in ("fixtures", "load_cases")) or bool(study.get("loads"))
     if structural and physics not in STRUCTURAL_PHYSICS:
         raise ValueError(f"sim_run_topology fixtures/loads/load_cases do not apply to {physics}")
@@ -1219,17 +1347,6 @@ def validate_run_envelope(study: Any) -> None:
         raise ValueError(f"sim_run_topology flow section "
                          f"{'missing for' if physics in FLOW_PHYSICS else 'does not apply to'}"
                          f" {physics}")
-
-    def bc_list(items: Any, where: str, check: Callable[[dict, str], None]) -> list:
-        if items is None:
-            return []
-        if not isinstance(items, list):
-            raise ValueError(f"sim_run_topology {where} must be a list")
-        for i, item in enumerate(items):
-            if not isinstance(item, dict):
-                raise ValueError(f"sim_run_topology {where}[{i}] must be an object")
-            check(item, f"{where}[{i}]")
-        return items
 
     def fixture(item: dict, where: str) -> None:
         _env_faceset(item.get("faces"), where)
@@ -1245,17 +1362,17 @@ def validate_run_envelope(study: Any) -> None:
         else:
             raise ValueError(f"sim_run_topology {where}.type must be force or pressure")
 
-    loads = list(bc_list(study.get("loads"), "loads", load))
-    fixtures = list(bc_list(study.get("fixtures"), "fixtures", fixture))
-    for i, case in enumerate(bc_list(study.get("load_cases"), "load_cases",
+    loads = list(_env_list(study.get("loads"), f"{at}loads", load))
+    fixtures = list(_env_list(study.get("fixtures"), f"{at}fixtures", fixture))
+    for i, case in enumerate(_env_list(study.get("load_cases"), f"{at}load_cases",
                                      lambda c, w: None)):
         if "weight" in case:
-            _env_check(_positive, case["weight"], f"load_cases[{i}].weight")
-        case_loads = bc_list(case.get("loads"), f"load_cases[{i}].loads", load)
+            _env_check(_positive, case["weight"], f"{at}load_cases[{i}].weight")
+        case_loads = _env_list(case.get("loads"), f"{at}load_cases[{i}].loads", load)
         if not case_loads:
-            raise ValueError(f"sim_run_topology load_cases[{i}] has no loads")
+            raise ValueError(f"sim_run_topology {at}load_cases[{i}] has no loads")
         loads.extend(case_loads)
-        fixtures.extend(bc_list(case.get("fixtures"), f"load_cases[{i}].fixtures", fixture))
+        fixtures.extend(_env_list(case.get("fixtures"), f"{at}load_cases[{i}].fixtures", fixture))
     if physics in STRUCTURAL_PHYSICS and not fixtures:
         raise ValueError(f"sim_run_topology physics {physics} needs a structural fixture")
     if physics in LOAD_DRIVEN_PHYSICS and not any(
@@ -1263,27 +1380,6 @@ def validate_run_envelope(study: Any) -> None:
             or (ld.get("type") == "force" and any(ld.get("vector") or ()))
             for ld in loads):
         raise ValueError(f"sim_run_topology physics {physics} needs a non-zero load")
-
-    def region(item: dict, where: str) -> None:
-        if "box_min_mm" in item or "box_max_mm" in item:
-            lo = item.get("box_min_mm")
-            hi = item.get("box_max_mm")
-            _env_check(_vec3, lo, f"{where}.box_min_mm")
-            _env_check(_vec3, hi, f"{where}.box_max_mm")
-            if any(a >= b for a, b in zip(lo, hi)):
-                raise ValueError(f"sim_run_topology {where} box min must be below max")
-        else:
-            _env_faceset(item.get("faces"), where)
-            if "thickness_mm" in item:
-                _env_check(_finite, item["thickness_mm"], f"{where}.thickness_mm")
-
-    bc_list(study.get("preserve"), "preserve", region)
-    bc_list(study.get("exclude"), "exclude", region)
-    if study.get("build_plate") is not None:
-        plate = study["build_plate"]
-        if not isinstance(plate, dict):
-            raise ValueError("sim_run_topology build_plate must be an object")
-        _env_faceset(plate.get("faces"), "build_plate")
 
     if physics in THERMAL_PHYSICS:
         thermal = study["thermal"]
@@ -1305,9 +1401,9 @@ def validate_run_envelope(study: Any) -> None:
             for key in keys:
                 _env_check(_finite, item.get(key), f"{where}.{key}")
 
-        tf = bc_list(thermal.get("fixtures"), "thermal.fixtures", tfix)
-        tl = bc_list(thermal.get("loads"), "thermal.loads", tload)
-        if not tf and not tl:
+        tf = _env_list(thermal.get("fixtures"), f"{at}thermal.fixtures", tfix)
+        tl = _env_list(thermal.get("loads"), f"{at}thermal.loads", tload)
+        if not tf and not tl and not external_temperature:
             raise ValueError(f"sim_run_topology physics {physics} needs thermal fixtures or "
                              "loads")
     if physics in FLOW_PHYSICS:
@@ -1317,7 +1413,7 @@ def validate_run_envelope(study: Any) -> None:
         need = ["viscosity_pa_s", "density_kg_m3"] + (
             list(_CHT_FLUID_KEYS) if physics == "cht" else [])
         for key in need:
-            _env_check(_positive, flow.get(key), f"flow.{key}")
+            _env_check(_positive, flow.get(key), f"{at}flow.{key}")
 
         def inlet(item: dict, where: str) -> None:
             _env_faceset(item.get("faces"), where)
@@ -1327,12 +1423,91 @@ def validate_run_envelope(study: Any) -> None:
             _env_faceset(item.get("faces"), where)
             _env_check(_finite, item.get("pressure_pa"), f"{where}.pressure_pa")
 
-        if not bc_list(flow.get("inlets"), "flow.inlets", inlet):
+        if not _env_list(flow.get("inlets"), f"{at}flow.inlets", inlet):
             raise ValueError("sim_run_topology flow needs at least one inlet")
-        if not bc_list(flow.get("outlets"), "flow.outlets", outlet):
+        if not _env_list(flow.get("outlets"), f"{at}flow.outlets", outlet):
             raise ValueError("sim_run_topology flow needs at least one outlet")
-        bc_list(flow.get("walls"), "flow.walls",
+        _env_list(flow.get("walls"), f"{at}flow.walls",
                 lambda item, where: _env_faceset(item.get("faces"), where))
+
+
+def _env_simulations(study: dict, material: dict) -> None:
+    sims = study.get("simulations")
+    if any(study.get(key) for key in SECTION_KEYS):
+        raise ValueError(f"sim_run_topology {list(SECTION_KEYS)} belong inside a simulations "
+                         "entry of a multiphysics study")
+    if not isinstance(sims, list) or not sims:
+        raise ValueError("sim_run_topology physics multiphysics needs simulations")
+    for i, sim in enumerate(sims):
+        at = f"simulations[{i}]"
+        if not isinstance(sim, dict) or sim.get("physics") not in PHYSICS:
+            raise ValueError(f"sim_run_topology {at}.physics must be one of {list(PHYSICS)}")
+        overlay = _env_material(sim.get("material", {}), f"{at}.material")
+        missing = [k for k in _simulation_required(sim) if k not in {**material, **overlay}]
+        if missing:
+            raise ValueError(f"sim_run_topology {at} ({sim['physics']}) needs material {missing}")
+        _env_sections(sim, sim["physics"], f"{at}.", bool(sim.get("temperature_from")))
+
+
+def validate_run_envelope(study: Any) -> None:
+    """Topology-specific input check of the ``core_rpc`` stage (raises ValueError).
+
+    Runs in the parent before any job row exists, against the self-contained envelope
+    the child will hand to the native solver: geometry, tet4 order, vocabulary, server
+    result directory, strict material, section applicability per physics, resolved
+    facesets and BC value shapes. Capability support itself was checked against the
+    native matrix when the envelope was built; the native solver remains the authority.
+    """
+    if not isinstance(study, dict):
+        raise ValueError("sim_run_topology params need a study object")
+    _env_geometry(study)
+    if study.get("mesh_order", 1) != 1:
+        raise ValueError("sim_run_topology meshes tet4 only (mesh_order 1)")
+    topology = study.get("topology")
+    if not isinstance(topology, dict):
+        raise ValueError("sim_run_topology study needs a topology object")
+    physics, method = topology.get("physics"), topology.get("method")
+    if physics not in STUDY_PHYSICS:
+        raise ValueError(
+            f"sim_run_topology topology.physics must be one of {list(STUDY_PHYSICS)}")
+    if method not in METHODS:
+        raise ValueError(f"sim_run_topology topology.method must be one of {list(METHODS)}")
+    _env_check(require_topology_settings, study)
+    result_dir = topology.get("result_dir")
+    if not isinstance(result_dir, str) or not os.path.isabs(result_dir) or not os.path.isdir(
+            result_dir):
+        raise ValueError("sim_run_topology topology.result_dir must be the server-allocated "
+                         "absolute run directory")
+    material = _env_material(study.get("material"), "material")
+    missing = [k for k in REQUIRED_MATERIAL.get(physics, ()) if k not in material]
+    if missing:
+        raise ValueError(f"sim_run_topology physics {physics} needs material {missing}")
+
+    if physics == MULTIPHYSICS:
+        _env_simulations(study, material)
+    else:
+        _env_sections(study, physics)
+
+    def region(item: dict, where: str) -> None:
+        if "box_min_mm" in item or "box_max_mm" in item:
+            lo = item.get("box_min_mm")
+            hi = item.get("box_max_mm")
+            _env_check(_vec3, lo, f"{where}.box_min_mm")
+            _env_check(_vec3, hi, f"{where}.box_max_mm")
+            if any(a >= b for a, b in zip(lo, hi)):
+                raise ValueError(f"sim_run_topology {where} box min must be below max")
+        else:
+            _env_faceset(item.get("faces"), where)
+            if "thickness_mm" in item:
+                _env_check(_finite, item["thickness_mm"], f"{where}.thickness_mm")
+
+    _env_list(study.get("preserve"), "preserve", region)
+    _env_list(study.get("exclude"), "exclude", region)
+    if study.get("build_plate") is not None:
+        plate = study["build_plate"]
+        if not isinstance(plate, dict):
+            raise ValueError("sim_run_topology build_plate must be an object")
+        _env_faceset(plate.get("faces"), "build_plate")
 
 
 # ---------------------------------------------------------------- artifact directories
@@ -1828,6 +2003,37 @@ def unfinished_result(native: Optional[Mapping], *, state: str, error: str,
         out.get("manufacturing"),
         "the run was cancelled before it completed" if state == "cancelled"
         else "the run failed before it completed")
+    return out
+
+
+def _limit_label(name: str) -> str:
+    """"max_von_mises@hot fire/case 2" -> "max_von_mises/case 2" (the simulation is the key)."""
+    response, _, scope = name.partition("@")
+    case = scope.partition("/")[2]
+    return f"{response}/{case}" if case else response
+
+
+def simulations_digest(result: Mapping) -> dict:
+    """Every simulation's objective and limits, keyed by simulation name.
+
+    Objects rather than lists: a long job reply shortens its lists, and a limit that fell off
+    the end would read as a limit that holds.
+    """
+    out: dict = {}
+    for sim in result.get("simulations") or []:
+        after = {c["name"]: c for c in sim.get("reanalysis_constraints") or []}
+        out[sim["name"]] = {
+            "physics": sim.get("physics"), "objective": sim.get("objective"),
+            "units": sim.get("objective_units"), "start": sim.get("objective_baseline"),
+            "final": sim.get("objective_final"),
+            "reconstructed": sim.get("objective_reanalysis"),
+            "limits": {
+                _limit_label(c["name"]): {
+                    "limit": c.get("limit"), "units": c.get("units"), "final": c.get("value"),
+                    "satisfied": c.get("satisfied"),
+                    "reconstructed": after.get(c["name"], {}).get("value"),
+                    "reconstructed_satisfied": after.get(c["name"], {}).get("satisfied")}
+                for c in sim.get("constraints") or []}}
     return out
 
 

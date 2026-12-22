@@ -2,6 +2,7 @@
 #include "../core/app_state.h"
 #include "../core/frame_stats.h"
 #include "../renderer.h"
+#include "camera_anim.h"
 #include "evaluate_dialogs.h"
 #include "sim_manager.h"
 #include "ui_audit.h"
@@ -1073,7 +1074,8 @@ bool hydraulicsShotEndFrame(AppState& st, int dw, int dh, const char* screenshot
     HydraulicsShot& H = g_hyd;
     if (!H.want) return false;
     ++st.frame;
-    if (!H.capture.empty() && (!st.rpc.busy() || ++H.captureWait > 600)) {
+    // The 3D view frames the circuit with a timed tween, so fast frames can reach here before it ends.
+    if (!H.capture.empty() && !ui::cameraAnimating() && (!st.rpc.busy() || ++H.captureWait > 600)) {
         std::error_code ec;
         std::filesystem::create_directories(H.dir, ec);
         if (H.view3d && !H.failed && H.capture.find("3d_01_") != std::string::npos) {

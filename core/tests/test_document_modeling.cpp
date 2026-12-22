@@ -2341,6 +2341,37 @@ TEST_CASE("extrude face: a cut goes into the body, and a query names the face") 
     }
 }
 
+TEST_CASE("extrude face: a cut from a floor with material above it goes into the floor") {
+    // A 6 mm slot open to +x, leaving 7 mm of floor and 7 mm of roof.
+    const json slot = {{"id", "f2"}, {"type", "box"}, {"length", 20.0}, {"width", 30.0},
+                       {"height", 6.0}, {"centered", true}, {"mode", "cut"},
+                       {"at", {10.0, 0.0, 0.0}}};
+    const json floor = json::array({picked_face("f2", {10, 0, -3}, {0, 0, 1})});
+
+    // 8 mm reaches through the floor one way and into the roof the other.
+    const auto cut = compile_faces({slot, face_extrude(
+        "f3", floor, {{"mode", "cut"}, {"depth", 8.0}})});
+    CHECK(sound_volume(cut, "f3") == doctest::Approx(20400.0 - 600.0 * 7.0));
+
+    const auto flipped = compile_faces({slot, face_extrude(
+        "f3", floor, {{"mode", "cut"}, {"depth", 8.0}, {"flip", true}})});
+    CHECK(sound_volume(flipped, "f3") == doctest::Approx(20400.0 - 600.0 * 2.0));
+}
+
+TEST_CASE("extrude face: draft, thin and two-direction cuts go into the body") {
+    const json top = json::array({picked_face("f1", {0, 0, 10}, {0, 0, 1})});
+    const auto removed = [&](json params) {
+        params["mode"] = "cut";
+        params["depth"] = 5.0;
+        return 24000.0 - sound_volume(compile_faces({face_extrude("f2", top, params)}), "f2");
+    };
+    CHECK(removed({{"draft", 45.0}}) ==
+          doctest::Approx(5.0 / 6.0 * (1200.0 + 4.0 * 35.0 * 25.0 + 600.0)));
+    CHECK(removed({{"thin", true}, {"thin_thickness", 2.0}}) ==
+          doctest::Approx(5.0 * (1200.0 - 36.0 * 26.0)));
+    CHECK(removed({{"end2", "blind"}, {"depth2", 2.0}}) == doctest::Approx(1200.0 * 5.0));
+}
+
 TEST_CASE("extrude face: holes, draft, thin walls and separate bodies follow the face") {
     const json bore = {{"id", "f2"}, {"type", "cylinder"}, {"mode", "cut"}, {"radius", 5.0},
                        {"height", 40.0}, {"centered", true}};

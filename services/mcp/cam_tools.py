@@ -278,7 +278,8 @@ def _resolve_tool_type(value: Any) -> str:
 #     kind="STOCK"    -> [bbox, holes, mesh, points, stock]  case alone changed the answer
 # The consequence is milder than a wrong tool (a caller reading ["regions"] gets a KeyError
 # rather than bad geometry), but it is the same defect, so it gets the same treatment.
-_EXTRACT_KINDS = ("all", "stock", "mesh", "section", "sections", "pockets", "holes", "profile")
+_EXTRACT_KINDS = ("all", "stock", "mesh", "section", "sections", "pockets", "holes", "profile",
+                  "walls", "wrap")
 _EXTRACT_KIND_ALIASES = {
     "pocket": "pockets", "cavities": "pockets",
     "regions": "section", "region": "section", "slice": "section",
@@ -958,10 +959,13 @@ def register_cam_tools(mcp: FastMCP) -> None:
                     deflection: float = 0.1) -> str:
         """Extract CAM geometry FROM THE CAM JOB'S PART (the part bound by cam_new_job, else the
         current part), or from a `path` to a STEP/IGES/BREP/STL or a Chudware .step+ document.
-        kind: all | stock | mesh | section (at z) | sections (at z_levels) | pockets | holes | profile.
+        kind: all | stock | mesh | section (at z) | sections (at z_levels) | pockets | holes | profile
+        | walls | wrap.
         "pockets" gives each enclosed pocket open to +Z as a region plus its floor `z` (use it as
         heights.bottom). "holes" describes round bores. Only "points" and holes with
         top_accessible=true have a clear vertical bore from +Z. Check tool and fixture clearance.
+        "walls" gives rails of slanted walls for swarf; "wrap" gives outlines unrolled from the
+        largest cylinder about X (radius, contours, depth) for rotary_wrap.
         An unknown kind is REJECTED rather than silently answered with the "all" payload
         (which carries no `regions` and no `profile`); plain equivalents are mapped
         (regions -> section, levels|waterline -> sections, drill_points -> holes).

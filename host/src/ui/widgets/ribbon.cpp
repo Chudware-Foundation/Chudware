@@ -597,10 +597,10 @@ struct TabGroupOrder {
     int                count;
 };
 // Manufacture: the machining workflow, left to right. Job -> operation families (2.5D / Holes /
-// 3D / Turning / Cutting) -> Output (Generate / Simulate / Post G-code — what the user is actually
+// 3D / Multi-axis / Turning / Cutting) -> Sheet -> Output (Generate / Simulate / Post G-code — what the user is actually
 // after) -> Reference last, because ref geometry is a helper, not a step toward G-code.
 static const char* const kManufactureGroupOrder[] = {
-    "Job", "2.5D", "Holes", "3D", "Turning", "Cutting", "Output", "Reference",
+    "Job", "2.5D", "Holes", "3D", "Multi-axis", "Turning", "Cutting", "Sheet", "Output", "Reference",
 };
 // Simulate study tabs (standard §7): Study -> Setup -> Boundaries -> Mesh -> Run -> Results ->
 // Reference. A tab simply has no group where one does not apply (Modal: no loads, Motion: no mesh).
@@ -1080,6 +1080,12 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"display_wireframe",   "Show the model as a wireframe."},
         // --- Manufacture (CAM): job setup, operation families, output ---
         {"cam_new_job",       "Start an empty CAM job for the active part."},
+        {"cam_open_job",      "Open a saved CAM job (.cam+)."},
+        {"cam_save_job",      "Save the CAM job to its .cam+ file."},
+        {"cam_save_job_as",   "Save the CAM job to a new .cam+ file."},
+        {"cam_auto_program",  "Program the open part in one step: setup, cutters, operations and G-code."},
+        {"cam_undo",          "Undo the last CAM job edit."},
+        {"cam_redo",          "Redo the last undone CAM job edit."},
         {"cam_extract",       "Build a CAM job from the part: stock, setup, and candidate features."},
         {"cam_add_setup",     "Add a machining setup — work offset, orientation, and safe heights."},
         {"cam_set_stock",     "Define the raw stock the toolpaths cut away from."},
@@ -1088,6 +1094,9 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"cam_op_contour",    "Profile around a contour, one side of the selected geometry."},
         {"cam_op_chamfer",    "Break a sharp edge with a chamfer tool along the contour."},
         {"cam_op_engrave",    "Trace text or curves at a single depth with a V or engraving bit."},
+        {"cam_op_vcarve",     "Carve closed shapes with a V bit, deeper where they are wider."},
+        {"cam_op_trace",      "Follow the part's outlines with the cutter centered on the line."},
+        {"cam_op_bore",       "Mill holes too large to drill in a helical spiral."},
         {"cam_op_pocket",     "Clear a closed pocket down to depth with stepover passes."},
         {"cam_op_adaptive",   "High-efficiency adaptive clearing with constant tool engagement."},
         {"cam_op_slot",       "Cut a slot along its centerline in stepped-down passes."},
@@ -1097,11 +1106,28 @@ static const char* ribbon_tipFor(const char* cmd_id) {
         {"cam_op_waterline3d","3D finish in constant-Z levels — best on steep walls."},
         {"cam_op_scallop3d",  "3D finish at constant scallop height over blended surfaces."},
         {"cam_op_pocket3d",   "Rough a 3D cavity level by level down to the surface."},
+        {"cam_op_adaptive3d", "Rough a 3D shape with constant tool engagement."},
+        {"cam_op_pencil3d",   "3D cleanup pass along inside corners a larger cutter left."},
+        {"cam_op_radial3d",   "3D finish in passes that radiate from the center."},
+        {"cam_op_spiral3d",   "3D finish in one spiral from the center outward."},
+        {"cam_op_rotary4",    "Mill all the way around the part on a rotary axis."},
+        {"cam_op_rotary_wrap","Wrap a flat pattern around a cylinder on a rotary axis."},
+        {"cam_op_swarf",      "Finish slanted walls with the side of the cutter (5-axis)."},
+        {"cam_op_multiaxis",  "Finish surfaces with the tool tilted to follow them (5-axis)."},
         {"cam_op_turn_rough", "Rough a turned profile in stepped depth-of-cut passes."},
         {"cam_op_turn_finish","Finish pass along the turned profile to final size."},
         {"cam_op_turn_face",  "Face the end of the bar stock square."},
         {"cam_op_turn_part",  "Part the finished piece off the bar."},
-        {"cam_op_laser",      "2D laser, plasma, or waterjet cut along the selected contours."},
+        {"cam_op_turn_groove","Cut a groove into the turned part."},
+        {"cam_op_turn_thread","Cut a thread on the lathe."},
+        {"cam_op_turn_drill", "Drill along the spindle axis on the lathe."},
+        {"cam_op_laser",      "Cut the part's outline and holes from sheet with a laser."},
+        {"cam_op_plasma",     "Cut the part's outline and holes from sheet with a plasma torch."},
+        {"cam_op_waterjet",   "Cut the part's outline and holes from sheet with a waterjet."},
+        {"cam_sheet_cut",     "Unfold the sheet-metal part and cut its flat blank."},
+        {"cam_nest",          "Pack several parts onto sheets and cut them."},
+        {"cam_bend_plan",     "Work out the press-brake bend order, back gauge and force."},
+        {"cam_setup_sheet",   "Save a printable setup sheet for the machine operator."},
         {"cam_op_probe",      "Probe a feature to set the work offset before cutting."},
         {"cam_generate",      "Generate toolpaths for every operation in the job."},
         {"cam_simulate",      "Run the material-removal simulation over the generated toolpaths."},

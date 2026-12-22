@@ -52,6 +52,18 @@
 //   box_min_mm:[3], box_max_mm:[3]} ], "exclude":  [ same as preserve ],
 //   "build_plate": {label?, nodes:[int]} // resolved design-domain bed face
 // }
+//
+// Several simulations of one design (topology.physics "multiphysics"): the
+// top level holds only the shared design (topology, material, preserve,
+// exclude, build_plate) and "simulations":[{ name, physics (one of the seven),
+//   objective?, weight? (>= 0, default 1), limits?:{that physics' response
+//   limits}, material?:{keys that differ at this operating point},
+//   temperature_from?:"<thermal|cht simulation>",
+//   pressure_from?:"<flow|cht simulation>",
+//   fixtures?, load_cases?, thermal?, flow? }].
+// Each entry becomes its own immutable Problem on the same mesh; the elements
+// every entry needs solid (supports, loads) or fluid (ports) are merged into
+// the one shared design. See topopt_multiphysics.h.
 // Thermal/flow node sets select exterior triangles whose three corners are all
 // in the set.
 #pragma once
@@ -127,7 +139,8 @@ enum class PhysicsKind {
   Buckling,
   Flow,
   Thermomechanical,
-  Cht
+  Cht,
+  Multiphysics // several simulations of one shared design
 };
 enum class Method { Simp, Ramp, Beso, LevelSet };
 enum class ObjectiveKind {
@@ -137,7 +150,9 @@ enum class ObjectiveKind {
   Frequency,
   BucklingFactor,
   Dissipation,
-  MeanTemperature
+  MeanTemperature,
+  WeightedSum, // multiphysics: sum of weighted, baseline-relative objectives
+  WorstCase    // multiphysics: smooth maximum of the same terms
 };
 enum class ObjectiveSense { Minimize, Maximize };
 // Phase whose volume `volume_fraction` budgets: solid for solid physics, fluid
@@ -229,6 +244,17 @@ struct Settings {
 // topology_capabilities()).
 Settings parse_settings(const nlohmann::json &topology,
                         bool has_build_plate = false);
+// The `topology` object of one entry of a multiphysics study: its physics,
+// objective and limits plus the shared method, interpolation and threshold.
+// ModelError on a malformed entry or one with a composite physics/objective.
+nlohmann::json simulation_topology(const nlohmann::json &shared_topology,
+                                   const nlohmann::json &simulation);
+// The shared material overlaid with the entry's own keys. density_g_cm3 is
+// refused in an entry ("invalid_material"): the part has one mass.
+nlohmann::json simulation_material(const nlohmann::json &shared_material,
+                                   const nlohmann::json &simulation);
+// The entry's name; required, unique within a study, without '@' or '/'.
+std::string simulation_name(const nlohmann::json &simulation, int index);
 
 // ── Material
 // ────────────────────────────────────────────────────────────────────────
@@ -660,6 +686,7 @@ struct FlowSpec {
   std::vector<FlowOutletSpec> outlets;
   std::vector<NodeSet> walls;
 };
+struct SimulationSpec;
 struct ProblemSpec {
   Settings settings;
   MaterialInput material;
@@ -669,12 +696,30 @@ struct ProblemSpec {
   std::optional<FlowSpec> flow;
   std::optional<NodeSet> build_plate;
   std::vector<RegionSpec> preserve, exclude;
+  // Thermomechanical entry of a multiphysics study: the field is solved by
+  // another simulation, so its own thermal section only sets the reference.
+  bool external_temperature = false, external_pressure = false;
+  std::vector<SimulationSpec> simulations; // multiphysics only
+};
+struct SimulationSpec {
+  std::string name;
+  double weight = 1.0;
+  std::string temperature_from, pressure_from; // simulation names, or empty
+  ProblemSpec spec;
 };
 ProblemSpec parse_problem_spec(const nlohmann::json &normalized);
 
 struct ResponseLimits { // SI
   std::optional<double> stress_pa, displacement_m, temperature_k, frequency_hz,
       buckling_factor, pressure_drop_pa;
+};
+
+struct Problem;
+struct Simulation {
+  std::string name;
+  double weight = 1.0;
+  int temperature_from = -1, pressure_from = -1; // index in simulations
+  std::shared_ptr<const Problem> problem;
 };
 
 struct Problem {
@@ -692,6 +737,8 @@ struct Problem {
   std::optional<StructuralBoundary> structural; // iff uses_structural_boundary
   std::optional<ThermalBoundary> thermal;       // iff uses_thermal_boundary
   std::optional<FlowBoundary> flow;             // iff uses_flow_boundary
+  bool external_temperature = false, external_pressure = false;
+  std::vector<Simulation> simulations; // multiphysics only, declared order
   ElementRoles roles;
   std::vector<std::uint16_t> node_ownership; // N, NodeOwnershipBit
   DesignMap design;
@@ -758,9 +805,33 @@ struct Evaluation {
   bool derivatives = false;
 };
 
+// Fields of the last evaluation, for another simulation of the same design to
+// use, with the exact adjoint back to the shared density. Valid until the
+// owning evaluator evaluates again.
+class FieldSource {
+public:
+  virtual ~FieldSource() = default;
+  virtual const Problem &source_problem() const = 0;
+  virtual bool has_temperature() const = 0;
+  virtual bool has_pressure() const = 0;
+  virtual void source_temperature_k(Eigen::VectorXd &out) const = 0; // N
+  virtual void source_pressure_pa(Eigen::VectorXd &out) const = 0;   // N
+  // grad += dJ/drho through the fields, for dJ/dT and dJ/dp (N entries, or
+  // empty when J does not depend on that field).
+  virtual void add_source_gradient(const Eigen::VectorXd &dj_dtemperature,
+                                   const Eigen::VectorXd &dj_dpressure,
+                                   Eigen::VectorXd &grad,
+                                   const std::atomic<bool> *cancel) const = 0;
+};
+
 class Physics {
 public:
   virtual ~Physics() = default;
+  // Non-null for evaluators whose fields other simulations can use.
+  virtual const FieldSource *field_source() const { return nullptr; }
+  // Use the objective normalization of `design` (same study, another mesh), so
+  // composite objectives stay comparable. No effect on single-physics ones.
+  virtual void adopt_normalization(const Physics &design) { (void)design; }
   virtual PhysicsKind kind() const = 0;
   // Exact formulation label, e.g. "tet4 linear elasticity, weighted compliance,
   // adjoint".

@@ -470,6 +470,7 @@ endif()
 # unit-tested headless (test_cam). A separate OCCT extraction adapter (geom layer)
 # feeds live-part geometry into operations for the product. See contracts/cam.md.
 add_library(chudware_cam STATIC
+  cam/auto_op.cpp
   cam/model.cpp
   cam/geometry.cpp
   cam/feeds.cpp
@@ -805,7 +806,8 @@ add_executable(test_cam
   tests/test_cam_library.cpp
   tests/test_cam_machines.cpp
   tests/test_cam_ocl.cpp
-  tests/test_cam_editors.cpp)
+  tests/test_cam_editors.cpp
+  tests/test_cam_auto_op.cpp)
 target_link_libraries(test_cam PRIVATE chudware_cam chudware_source_paths chudware_doctest_main)
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -2942,6 +2944,7 @@ target_sources(chudware_sim PRIVATE
   sim/topopt_flow.cpp
   sim/topopt_cht.cpp
   sim/topopt_thermomechanical.cpp
+  sim/topopt_multiphysics.cpp
   sim/topopt_optimizer.cpp
   sim/topopt_manufacturing.cpp)
 target_link_libraries(chudware_sim PUBLIC chudware_aicm)
@@ -3000,6 +3003,13 @@ target_link_libraries(test_topopt_thermomechanical PRIVATE chudware_sim)
 set_target_properties(test_topopt_thermomechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME topopt_thermomechanical COMMAND test_topopt_thermomechanical)
+
+add_executable(test_topopt_multiphysics tests/test_topopt_multiphysics.cpp)
+target_include_directories(test_topopt_multiphysics PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_topopt_multiphysics PRIVATE chudware_sim)
+set_target_properties(test_topopt_multiphysics PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME topopt_multiphysics COMMAND test_topopt_multiphysics)
 
 add_executable(test_topopt_optimizer tests/test_topopt_optimizer.cpp)
 target_include_directories(test_topopt_optimizer PRIVATE ${doctest_SOURCE_DIR})

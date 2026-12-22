@@ -1303,8 +1303,13 @@ void drawLeftPane(AppState& st,
         }
         // Match drawWindowPillScrollbarV's phantom-overflow tolerance so the gutter indent is only
         // reserved when a real bar actually shows (was: any sub-px overflow reserved the gutter).
-        s_bodyScrolled = ImGui::GetScrollMaxY() >
-                         (ImGui::GetStyle().WindowPadding.y + 4.0f * S);   // next frame's indent balance
+        // Once reserved, the gutter stays until the content fits with room to spare: the indent
+        // moves every row sideways (and can wrap a line that decides whether it is needed).
+        if (ImGui::GetScrollMaxY() > ImGui::GetStyle().WindowPadding.y + 4.0f * S)
+            s_bodyScrolled = true;   // next frame's indent balance
+        else if (ImGui::GetCursorPosY() + 3.0f * ImGui::GetTextLineHeightWithSpacing() <
+                 ImGui::GetWindowHeight())
+            s_bodyScrolled = false;
         // Republish the FM column's ACTUAL content bottom (header + rows), overriding the full-window
         // height stamped above — so the orientation triad only dodges right when the tree really
         // reaches its row; otherwise the triad anchors at the far-left, underneath the column.

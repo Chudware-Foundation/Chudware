@@ -319,6 +319,8 @@ set(CHUDWARE_CORE_SOURCES
   # --- CAM (computer-aided machining) workspace: toolpaths / post / sim ---
   src/ui/cam/cam_mirror.cpp
   src/ui/cam/cam_panel.cpp
+  src/ui/cam/cam_inspector.cpp
+  src/ui/cam/cam_dialogs.cpp
   # --- end CAM ---
   # --- Manufacture: device / run / approval operator surfaces (mfg_* lane mirror) ---
   src/ui/manufacture/mfg_mirror.cpp
@@ -461,11 +463,13 @@ else()
   set(CHUDWARE_SCENARIO_SOURCES
     src/ui/scenarios.cpp
     src/ui/scenarios_ux.cpp
+    src/ui/scenarios_ux_cam.cpp
     src/ui/scenarios_ux_commands.cpp
     src/ui/scenarios_ux_properties.cpp
     src/ui/scenarios_ux_recovery.cpp
     src/ui/scenarios_ux_sketch.cpp
     src/ui/scenarios_piping.cpp
+    src/ui/scenarios_simclick.cpp
     src/ui/scenarios_simulation.cpp
     src/ui/scenarios_modeling.cpp
     src/ui/scenarios_copilot.cpp
@@ -481,6 +485,7 @@ else()
     src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
     src/ui/docstall_scenario.cpp  # CHUDWARE_SHOT=docstall open + undo/redo frame stalls
     src/ui/sketchstall_scenario.cpp  # CHUDWARE_SHOT=sketchstall sketch + form-pick frame stalls
+    src/ui/featuredrag_scenario.cpp  # CHUDWARE_SHOT=featuredrag extrude-arrow drag smoothness
     ../core/util/randombytes.cpp
     ../core/util/tweetnacl.c
     ../core/security/integrity.cpp

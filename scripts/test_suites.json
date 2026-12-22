@@ -110,6 +110,7 @@
       "topopt_elastic",
       "topopt_flow",
       "topopt_model",
+      "topopt_multiphysics",
       "topopt_optimizer",
       "topopt_run",
       "topopt_spectral",

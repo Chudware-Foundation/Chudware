@@ -1267,8 +1267,9 @@ bool ecadAiDesign(AppState &st, const std::string &request) {
   return true;
 }
 
-// One-click "AI Board": NL request -> AI designs a schematic -> a board is
-// created, populated from the schematic's netlist (real footprints + pads +
+// Scripted "AI Board" flow (CHUDWARE_ECAD_KIND=aiboard): NL request -> AI
+// designs a schematic -> a board is created, populated from the schematic's
+// netlist (real footprints + pads +
 // bound nets), given an auto-sized rectangular outline, and autorouted. The
 // finished board is loaded into the ECAD editor. Each step is a blocking worker
 // RPC mirroring ecadAiDesign's shape; every ops-response is adopted into the
@@ -3979,17 +3980,18 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     st.addLog(std::string("[ribbon] ") + cmd_id + " (no PM form yet)");
   };
   ui::setRibbonCallback(dispatchCmd);
-  ui::setRibbonPrefs({&st.settings.ribbonVariants, &st.settings.ribbonHiddenTabs,
-                      [&st] {
-                        // As with view preferences, captures never save.
-                        if (!st.shot) saveSettings(st.settings);
-                      }});
   // C25: expose the same dispatcher to UI widgets (shortcut bar, gesture
   // wheel).
   st.ribbonDispatch = dispatchCmd;
 
   loadSettings(st.settings);
   startup_trace::mark("settings loaded");
+  // After loadSettings: this drops saved ribbon choices whose command has left its menu.
+  ui::setRibbonPrefs({&st.settings.ribbonVariants, &st.settings.ribbonHiddenTabs,
+                      [&st] {
+                        // As with view preferences, captures never save.
+                        if (!st.shot) saveSettings(st.settings);
+                      }});
   st.orthographic =
       st.settings
           .orthographic; // live projection mode mirrors the persisted setting
@@ -7848,6 +7850,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "parts_catalog") == 0 ||
          std::strcmp(shotMode, "simaudit") == 0 ||
          std::strcmp(shotMode, "pipedraw") == 0 ||
+         std::strcmp(shotMode, "simclick") == 0 ||
          std::strcmp(shotMode, "hydraulics3d") == 0 ||
          std::strcmp(shotMode, "chat_inline") == 0 ||
          std::strcmp(shotMode, "text_contrast") == 0 ||
@@ -7861,6 +7864,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
          std::strcmp(shotMode, "sketchstall") == 0 ||
+         std::strcmp(shotMode, "featuredrag") == 0 ||
          std::strcmp(shotMode, "frameperf") == 0);
     if (!pointerShot) {
       core::framestats::Scope timing("scenario");
@@ -7943,6 +7947,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::Scope timing("imgui_new_frame");
       ImGui::NewFrame();
     }
+    ui::holdStartupTourKeyboard();
 #ifndef __EMSCRIPTEN__
     if (io.WantSaveIniSettings) {
       io.WantSaveIniSettings = false;
@@ -8014,12 +8019,16 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           !hydraulicsOwnsUndo &&
           !(st.propertyManager && st.propertyManager->active()) &&
           activeCad && (io.KeyCtrl || io.KeySuper)) {
-        if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        // An open CAM job owns undo in its workspace, not the part it machines.
+        const bool camJob = ui::camOwnsUndo(st);
+        const bool z = ImGui::IsKeyPressed(ImGuiKey_Z, false);
+        const bool redo = (z && io.KeyShift) || ImGui::IsKeyPressed(ImGuiKey_Y, false);
+        if (camJob && (z || redo)) {
+          ui::camUndoRedo(st, redo);
+        } else if (redo) {
           st.docRedoAsync();
-        } else if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        } else if (z) {
           st.docUndoAsync();
-        } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
-          st.docRedoAsync();
         }
       }
       // While the in-app browser overlay owns the screen it is the "text
@@ -9127,10 +9136,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       st.ecadAiGo = false;
       ecadAiDesign(st, st.ecadAiRequest);
     } // Wave P
-    if (st.ecadAiBoardGo) {
-      st.ecadAiBoardGo = false;
-      ecadAiBoard(st, st.ecadAiRequest);
-    } // Wave U
     if (st.ecadSimGo) {
       st.ecadSimGo = false;
       const std::string source = std::move(st.ecadSimRequestedDocId);

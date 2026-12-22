@@ -50,16 +50,9 @@ json treeResponse(int revision, double rapidXY, double rapidZ) {
                     {"type", "pocket2d"},
                     {"tool_number", 7},
                     {"suppressed", true},
-                    {"stepover", 1.25},
-                    {"stepdown", 2.5},
-                    {"stock_to_leave", 0.35},
-                    {"feed", 640.0},
-                    {"rpm", 12345.0},
-                    {"heights", {
-                        {"top", 0.75},
-                        {"bottom", -8.5},
-                        {"clearance", 18.0},
-                        {"retract", 4.25}
+                    {"detail", {
+                        {"stepover", 1.25}, {"feed", 640.0}, {"rpm", 12345.0},
+                        {"heights", {{"top", 0.75}, {"bottom", -8.5}}}
                     }}
                 }})}
             }})}
@@ -93,15 +86,10 @@ void testTreeReloadResetsMachineAndLoadsOperationValues() {
     CHECK(op.type == "pocket2d");
     CHECK(op.tool_number == 7);
     CHECK(op.suppressed);
-    CHECK(near(op.stepover, 1.25));
-    CHECK(near(op.stepdown, 2.5));
-    CHECK(near(op.stock_leave, 0.35));
-    CHECK(near(op.feed, 640.0));
-    CHECK(near(op.rpm, 12345.0));
-    CHECK(near(op.top, 0.75));
-    CHECK(near(op.bottom, -8.5));
-    CHECK(near(op.clearance, 18.0));
-    CHECK(near(op.retract, 4.25));
+    CHECK(near(op.detail["stepover"], 1.25));
+    CHECK(near(op.detail["feed"], 640.0));
+    CHECK(near(op.detail["rpm"], 12345.0));
+    CHECK(near(op.detail["heights"]["bottom"], -8.5));
 
     // A newly loaded tree is authoritative: it must accept the replacement machine rather than
     // retaining the first setup's non-default values.

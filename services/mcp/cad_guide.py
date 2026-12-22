@@ -417,6 +417,31 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
     modal + density_g_cm3; thermal/cht k_w_mk; thermomechanical E_mpa, nu, k_w_mk,
     alpha_per_k; flow none (fluid properties live in flow{}).
 
+  Several simulations, one design (topology.physics "multiphysics"; simp/ramp; model tools
+  only: the GUI opens such a study and its results but cannot edit or run it):
+    study.simulations [{name, physics (any of the seven), objective?, weight? >= 0 (1; 0 =
+      limits only), limits?{the limit keys above}, material?{only what differs, such as a
+      hot E_mpa; never density}, fixtures?, loads?, load_cases?, thermal?, flow?,
+      temperature_from?, pressure_from?}]. topology{}, material, preserve, exclude and
+      build_plate stay at the top and are shared; volume_fraction budgets SOLID. Every
+      limit of every simulation is a constraint on the same material layout.
+    Objectives: mass (needs a limit in some simulation) | weighted_sum (default; sum of
+      weight x objective relative to the start) | worst_case (smooth maximum of those).
+    Coupling, thermomechanical only: temperature_from names a thermal or cht simulation,
+      pressure_from a flow or cht one. The gradient carries both back through their source.
+      Fluid pressure pushes on the walls inside the design domain; load a wall outside it
+      with an ordinary pressure load.
+    Results: `simulations` by name (objective and each limit, optimized and re-solved on
+      the reconstructed part). Read reanalysis per limit: it can fail where the relaxed
+      design passed. Limits that conflict end infeasible with the violated one named.
+    Rocket chambers and other printed hot parts: one simulation each for wall heat, hot-fire
+      stress (temperature_from the heat one, hot E_mpa), proof pressure and vibration, with
+      objective mass and volume_fraction 1. Preserve the gas-side wall. Combustion gas and
+      engine coolant are far outside flow/cht (Re <= 1): give them as thermal flux or
+      convection loads with a correlated film coefficient, plus pressure loads. Creep,
+      plasticity, fatigue and burn-through are NOT modelled; the result is a concept to
+      verify, never a hot-fire clearance.
+
   Setup by physics (sections a physics does not use stay saved but are not sent):
     structural / buckling / thermomechanical: fixtures [{faces, dofs?:[0,1,2]}] (no dofs =
       all) and loads {faces, type:"force", vec:[N,N,N]} | {faces, type:"pressure",
@@ -468,6 +493,9 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
     fields are re-evaluated at the FINAL design (summary.fields_at); summary carries baseline
     vs final objective, volume fraction and mass, max_constraint_violation,
     convergence_criterion and iterations. Report units: mm, N, MPa, C, W, Pa, Hz, g.
+    summary.mass_final_g and volume_fraction_final count partly dense elements; quote
+    summary.mass_reconstructed_g, the thresholded part. When the two differ much the design
+    is grey: raise projection_beta (8 to 16), refine the mesh or shorten the filter radius.
     Thresholded actual-domain reanalysis: a completed design is cut at density_threshold
     into a closed surface plus conforming clipped tets, the study's ORIGINAL selectors are
     resolved again on that new mesh, and the physics is solved once on it (solid physics:
@@ -529,6 +557,7 @@ TOPOLOGY OPTIMIZATION (study type "topology"; Simulate workspace → Topology ri
       flow → heat coupling.
     thermomechanical: one-way steady coupling (temperature drives thermal strain), linear
       elastic.
+    multiphysics: steady one-way couplings; film coefficients do not follow the design.
     All physics are linear and small-strain: no contact, plasticity, geometric nonlinearity,
       post-buckling or design-dependent convection.
     The output is a mesh surface plus fields, NOT a reconstructed parametric CAD feature
@@ -1498,11 +1527,13 @@ MULTI-AXIS (mill4 / mill5 setups)
   5-axis drilling: drill with geometry.points + geometry.axes (one unit axis per hole, pointing
     out of the material); heights are measured along each hole axis from its point.
   rotary_wrap: 2D contours on the unrolled cylinder (x along part X, y = arc length at
-    extra.wrap_radius); heights radial from that surface.
+    extra.wrap_radius); heights radial from that surface. cam_extract(kind='wrap') reads both
+    off the part's largest cylinder about X.
   rotary4: mesh machined about part X; extra.strategy finish|rough (extra.stock_radius),
     extra.pattern lines|spiral; stepover sets the angular step.
   swarf: geometry.rails [{bottom:[...], top:[...]}] (matching points = wall rulings);
-    comp_side left|right of travel; explicit stepdown splits tall walls.
+    comp_side left|right of travel; explicit stepdown splits tall walls. cam_extract(kind='walls')
+    gives the rails of a part's slanted walls (cut them with comp_side='left').
   multiaxis_finish: ball mill over a mesh; extra.axis_mode normal|toward_point|away_from_point|
     fixed (+ lead_deg, axis_point, axis, max_tilt_deg). Shank/holder contact tilts the axis
     toward +Z; unreachable points are skipped and reported.

@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import signal
 import time
 
 from .cad_common import (
@@ -3248,6 +3249,13 @@ def _thread_job_status(job: dict) -> dict:
 def _thread_job_cancel(job: dict) -> dict:
     """sim_cancel for an in-process job: there is no solver process of its own to kill."""
     job_id, state = job["job_id"], job["state"]
+    pid = job["progress"].get("solver_pid")
+    if state == simjobs.RUNNING and pid:
+        # A driver that waits on one outside program: the process is still held by its
+        # Popen, so the pid cannot have been reused.
+        job["progress"]["cancelled"] = True
+        os.kill(pid, signal.SIGTERM)
+        return {"ok": True, "job_id": job_id, "state": simjobs.CANCELLED, "pid": pid}
     out = {
         "ok": False,
         "job_id": job_id,

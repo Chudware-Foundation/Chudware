@@ -224,12 +224,22 @@ json tree_of(const Job& job) {
             // the real per-op WCS instead of assuming the setup's.
             if (o.wcs) op["wcs"] = o.wcs->to_json();
             if (!o.extra.empty()) op["extra"] = o.extra;
+            // Every parameter for an editor; the geometry (a mesh can be megabytes) is counted.
+            json detail = o.to_json();
+            json geometry = json::object();
+            for (auto it = o.geometry.begin(); it != o.geometry.end(); ++it)
+                geometry[it.key()] = it.key() == "mesh" && it->is_object()
+                                         ? json(it->value("tris", json::array()).size() / 3)
+                                     : it->is_array() ? json(it->size()) : *it;
+            detail["geometry"] = std::move(geometry);
+            op["detail"] = std::move(detail);
             ops.push_back(std::move(op));
         }
         setups.push_back(json{{"id", su.id}, {"name", su.name},
                               {"machine", to_string(su.machine.kind)},
                               {"machine_detail", su.machine.to_json()},
                               {"stock", su.stock.to_json()}, {"wcs", su.wcs.to_json()},
+                              {"workholding", su.workholding.to_json()},
                               {"operations", ops}});
     }
     json tools = json::array();
@@ -782,6 +792,7 @@ json cam_redo(const std::string& doc_id) {
     push_history(s.undo, s.job);
     s.job = Job::from_json(s.redo.back().job);
     s.redo.pop_back();
+    s.revision += 1;
     s.dirty = true;
     s.cache.clear(); s.generation_warnings.clear(); s.stale = true;
     return json{{"revision", s.revision}, {"tree", tree_of(s.job)}};

@@ -1301,6 +1301,6 @@ refused (`plane point_normal: x_dir is zero or parallel to the normal`).
 `refs.profile` accepts flat faces of the model, as `{"kind":"face"}` selectors or geometry queries
 (`{"of":"face","side":"top"}`). The face, with its holes, is the profile and its outward normal the
 direction, exactly as for a sketch drawn on it: a boss grows away from the body and a blind cut goes
-into it. A cut without `body` cuts the body that owns the face. Several faces must belong to one body,
+into it (with no `dir`, a cut starts against the face's normal, and `flip` reverses it). A cut without `body` cuts the body that owns the face. Several faces must belong to one body,
 lie in one plane and face the same way. Refused by name: a curved face, and a list that mixes faces
 with sketch regions.

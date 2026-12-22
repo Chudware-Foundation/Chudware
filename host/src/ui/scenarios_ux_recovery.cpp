@@ -1497,6 +1497,7 @@ void UxQualityFrame::workspace() {
         uxRegressionDone("boolean_editor", 0); return;
     }
     default:
+        if (s.step >= 6000) { manufacture(); return; }
         uxCheck("unexpected_step", false, {{"step", s.step}});
         return;
     }
