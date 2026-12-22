@@ -1448,6 +1448,7 @@ if(CHUDWARE_WITH_OCCT)
     geom/profile.cpp
     geom/profile3d.cpp
     geom/booleans.cpp
+    geom/exact_volume.cpp
     geom/op_history.cpp
     util/process_isolation.cpp
     geom/blend_sweep.cpp

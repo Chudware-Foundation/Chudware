@@ -76,8 +76,10 @@ extern char** environ;
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
-#include <gp_Elips.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_MapOfShape.hxx>
+#include <gp_Elips.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -126,6 +128,7 @@ extern char** environ;
 
 #include "geom/aicm.h"
 #include "geom/booleans.h"
+#include "geom/exact_volume.h"
 #include "geom/dress.h"
 #include "geom/op_history.h"
 #include "geom/self_check.h"
@@ -340,9 +343,51 @@ TEST_CASE("a cut that leaves nothing to merge keeps the faces it did not touch")
     CHECK(kept == 2);  // the walls; the hole goes through both caps
 }
 
+TEST_CASE("an edited body is measured from the faces it kept, with the same result") {
+    // A box, a cylinder, a cone and a torus face, plus the spline wall of a loft.
+    TopoDS_Shape body = BRepPrimAPI_MakeBox(gp_Pnt(300, -40, 7), 60, 50, 40).Shape();
+    body = geom::cut(body, BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(320, -20, 6), gp::DZ()), 9, 4, 50).Shape());
+    body = geom::cut(body, BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(320, -20, 47), gp::DZ()), 12, 3).Shape());
+    BRepOffsetAPI_ThruSections loft(Standard_True);
+    for (const double z : {5.0, 20.0, 50.0}) {
+        const gp_Ax2 at(gp_Pnt(345 + z / 10, -5, z), gp::DZ());
+        loft.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(
+            gp_Elips(at, 9 - z / 10, 3 - z / 25)).Edge()).Wire());
+    }
+    loft.Build();
+    body = geom::cut(body, loft.Shape());
+
+    const auto occt = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        return doctest::Approx(props.Mass()).epsilon(1e-13);
+    };
+    geom::VolumeParts before;
+    CHECK(geom::exact_volume(body, &before) == occt(body));
+    CHECK(before.integrated() > 30);
+    const int all = before.integrated();
+    CHECK(geom::exact_volume(body, &before) == geom::exact_volume(body));
+    CHECK(before.integrated() == all);
+
+    // A hole through two faces, away from their outline: its wall is new, and one edge in each.
+    const TopoDS_Shape edited =
+        geom::cut(body, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(305, 5, 6), gp::DZ()), 2, 50).Shape());
+    const double fresh = geom::exact_volume(edited);
+    CHECK(fresh == occt(edited));
+    geom::VolumeParts after;
+    CHECK(geom::exact_volume(edited, &after, &before) == fresh);  // bit for bit
+    CHECK(after.integrated() == 6);
+
+    // The same parts, moved: nothing is taken from the old place.
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(500, 0, 0));
+    const TopoDS_Shape moved = edited.Moved(TopLoc_Location(shift));
+    CHECK(geom::exact_volume(moved, nullptr, &after) == occt(moved));
+}
+
 // The shortcuts a chain of primitive cuts and bosses takes must answer exactly what the full
 // kernel passes would: a feature that merges nothing skips the unify, the validity check
-// looks at the new faces only, and the volume is BRepGProp's to the last bit.
+// looks at the new faces only, and the volume is BRepGProp's but for rounding.
 TEST_CASE("shortcuts along a chain of cuts and bosses agree with the full kernel passes") {
     const auto count = [](const TopoDS_Shape& s, TopAbs_ShapeEnum kind) {
         TopTools_IndexedMapOfShape map;
@@ -367,7 +412,7 @@ TEST_CASE("shortcuts along a chain of cuts and bosses agree with the full kernel
     const auto check_volume = [](const TopoDS_Shape& s) {
         GProp_GProps props;
         BRepGProp::VolumeProperties(s, props);
-        CHECK(geom::exact_volume(s) == props.Mass());  // bit for bit
+        CHECK(geom::exact_volume(s) == doctest::Approx(props.Mass()).epsilon(1e-13));
     };
 
     TopoDS_Shape body = BRepPrimAPI_MakeBox(120, 80, 10).Shape();

@@ -82,10 +82,6 @@ bool enclosing_box(const TopoDS_Shape& shape, Bnd_Box& box);
 // The faces of `shape` that may reach into `box`, as a compound; null when none can.
 TopoDS_Shape faces_near(const TopoDS_Shape& shape, const Bnd_Box& box);
 
-// BRepGProp::VolumeProperties(shape).Mass() to the last bit, with the faces of a large shape
-// integrated on the shared pool.
-double exact_volume(const TopoDS_Shape& shape);
-
 // Merge co-planar/co-cylindrical adjacent faces sharing a domain into single faces
 // (ShapeUpgrade_UnifySameDomain). build123d runs this in its `.clean()` after every
 // boolean, so a combine/mirror that welds two flush blocks reports ONE merged face

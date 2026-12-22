@@ -8,9 +8,6 @@
 #include <BRepCheck_Solid.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepGProp.hxx>
-#include <BRepGProp_Domain.hxx>
-#include <BRepGProp_Face.hxx>
-#include <BRepGProp_Vinert.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepTools_History.hxx>
@@ -771,60 +768,6 @@ TopoDS_Shape faces_near(const TopoDS_Shape& shape, const Bnd_Box& box) {
         any = true;
     }
     return any ? TopoDS_Shape(nearby) : TopoDS_Shape();
-}
-
-double exact_volume(const TopoDS_Shape& shape) {
-    // Below this many faces the workers cost more than they save.
-    constexpr int kMinFaces = 48;
-    std::vector<TopoDS_Face> faces;
-    gp_XYZ centre(0, 0, 0);
-    int vertices = 0;
-    bool plain = !chudware::pool::in_forked_child();
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); plain && ex.More(); ex.Next()) {
-        const TopoDS_Face& face = TopoDS::Face(ex.Current());
-        TopLoc_Location loc;
-        if (BRep_Tool::Surface(face, loc).IsNull()) plain = false;
-        if (face.Orientation() == TopAbs_FORWARD || face.Orientation() == TopAbs_REVERSED)
-            faces.push_back(face);
-    }
-    for (TopExp_Explorer ex(shape, TopAbs_VERTEX); plain && ex.More(); ex.Next(), ++vertices)
-        centre += BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())).XYZ();
-    if (!plain || !vertices || static_cast<int>(faces.size()) < kMinFaces) {
-        GProp_GProps props;
-        BRepGProp::VolumeProperties(shape, props);
-        return props.Mass();
-    }
-    // BRepGProp's own integral: each face against the mean vertex, summed in face order, so
-    // the result is the same to the last bit.
-    centre /= vertices;
-    std::vector<double> part(faces.size());
-    std::atomic<bool> failed{false};
-    chudware::pool::shared().parallel_for(static_cast<int>(faces.size()), [&](int i) {
-        try {
-            BRepGProp_Vinert integral;
-            integral.SetLocation(gp_Pnt(centre));
-            BRepGProp_Face surface;
-            surface.Load(faces[i]);
-            if (faces[i].NbChildren() == 0) {
-                integral.Perform(surface);
-            } else {
-                BRepGProp_Domain boundary;
-                boundary.Init(faces[i]);
-                integral.Perform(surface, boundary);
-            }
-            part[i] = integral.Mass();
-        } catch (...) {
-            failed = true;
-        }
-    });
-    if (failed) {  // let the caller see the kernel's own exception
-        GProp_GProps props;
-        BRepGProp::VolumeProperties(shape, props);
-        return props.Mass();
-    }
-    double volume = 0.0;
-    for (const double v : part) volume += v;
-    return volume;
 }
 
 void install_kernel_signal_handlers() {

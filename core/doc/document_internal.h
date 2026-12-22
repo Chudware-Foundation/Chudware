@@ -3,6 +3,7 @@
 // Private to the feature compiler. The document API and snapshots exposed to
 // callers remain in document.h.
 #include "doc/document.h"
+#include "geom/exact_volume.h"
 #include "geom/plane.h"
 #include "geom/sheetmetal.h"
 #include "sketch/sketch3d.h"
@@ -172,22 +173,27 @@ inline constexpr std::chrono::seconds kDressValidityBudget{20};
 // inverted-solid check and the cut warnings; the integral walks every face each time.
 class VolumeMemo {
 public:
-    // `prior`: the volumes an earlier compile kept (CompileCache::volumes), or null.
-    explicit VolumeMemo(const NCollection_DataMap<TopoDS_Shape, double>* prior = nullptr)
-        : prior_(prior) {}
+    // Volumes of bodies, and what they are made of.
+    struct Known {
+        NCollection_DataMap<TopoDS_Shape, double> bodies;
+        ::geom::VolumeParts parts;
+    };
+
+    // `prior`: what an earlier compile kept (CompileCache::volumes), or null.
+    explicit VolumeMemo(const Known* prior = nullptr) : prior_(prior) {}
 
     double mass(const TopoDS_Shape& shape);
     // The volume if this memo already measured `shape`, else null; never integrates.
-    const double* known(const TopoDS_Shape& shape) const { return known_.Seek(shape); }
+    const double* known(const TopoDS_Shape& shape) const { return known_.bodies.Seek(shape); }
     double mass_or_zero(const TopoDS_Shape& shape);
 
     // Everything this compile measured or looked up, for the next compile to start from.
-    NCollection_DataMap<TopoDS_Shape, double> take() { return std::move(known_); }
+    Known take() { return std::move(known_); }
 
 private:
-    // Keyed by geometry, location and orientation; holding the shape keeps the key valid.
-    NCollection_DataMap<TopoDS_Shape, double> known_;
-    const NCollection_DataMap<TopoDS_Shape, double>* prior_;
+    // Bodies by geometry, location and orientation; holding the shape keeps the key valid.
+    Known known_;
+    const Known* prior_;
 };
 
 // The lifetime of this state is exactly one compile_document call, including

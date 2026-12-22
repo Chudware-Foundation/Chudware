@@ -407,14 +407,16 @@ uint64_t cc_fnv1a(const std::string& s, uint64_t seed) {
 }
 
 double VolumeMemo::mass(const TopoDS_Shape& shape) {
-    if (const double* known = known_.Seek(shape)) return *known;
-    if (const double* earlier = prior_ ? prior_->Seek(shape) : nullptr) {
-        known_.Bind(shape, *earlier);
+    if (const double* known = known_.bodies.Seek(shape)) return *known;
+    if (const double* earlier = prior_ ? prior_->bodies.Seek(shape) : nullptr) {
+        known_.bodies.Bind(shape, *earlier);
+        known_.parts.keep(shape, prior_->parts);  // a later compile may change this body
         return *earlier;
     }
-    const double volume = ::geom::exact_volume(shape);
+    const double volume =
+        ::geom::exact_volume(shape, &known_.parts, prior_ ? &prior_->parts : nullptr);
     g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
-    known_.Bind(shape, volume);
+    known_.bodies.Bind(shape, volume);
     return volume;
 }
 
@@ -474,10 +476,11 @@ struct CompileCache {
     // Bounded by count, oldest dropped first; memory only, never persisted.
     std::unordered_map<uint64_t, std::shared_ptr<const CompileCkpt>> branch_snaps;
     std::deque<uint64_t> branch_order;
-    // Exact volumes the last compile measured or looked up, keyed by shape. The next
-    // compile's boolean guards start from them: an appended feature's target is the
-    // previous compile's result, already measured. Memory only, never persisted.
-    NCollection_DataMap<TopoDS_Shape, double> volumes;
+    // Exact volumes the last compile measured or looked up, of bodies and their parts. The
+    // next compile's boolean guards start from them: an appended feature's target is the
+    // previous compile's result, already measured, and its own result shares most faces
+    // with it. Memory only, never persisted.
+    document_detail::VolumeMemo::Known volumes;
 };
 
 namespace {

@@ -8,6 +8,7 @@
 #include "doc/scad_projection.h"
 #include "doc/validate.h"
 #include "geom/aicm.h"
+#include "geom/exact_volume.h"
 #include "util/aicm_handoff.h"
 #include "util/expr.h"
 #include "util/process_isolation.h"
@@ -1667,11 +1668,7 @@ const json& exact_geometry_stats(const CompileResult& r,
             continue;
         }
         try {
-            GProp_GProps props;
-            BRepGProp::VolumeProperties(shape, props, /*OnlyClosed=*/Standard_False,
-                                        /*SkipShared=*/Standard_False,
-                                        /*UseTriangulation=*/Standard_False);
-            volume += props.Mass();
+            volume += ::geom::exact_volume(shape);
         } catch (const Standard_Failure&) {
             // A body OCCT cannot integrate contributes no volume; its faces still count.
         }
