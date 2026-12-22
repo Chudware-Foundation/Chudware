@@ -2867,6 +2867,10 @@ add_test(NAME cam_processes COMMAND test_cam_processes)
 # by fea_static_solve_contact's active-set loop. Appended as target_sources so the
 # chudware_sim source list above is untouched.
 target_sources(chudware_sim PRIVATE sim/fea_contact.cpp)
+# sim/fea_bolts.cpp puts preloaded bolts into that study, sized by the calculators' own
+# thread and grade tables so the two cannot disagree about a bolt.
+target_sources(chudware_sim PRIVATE sim/fea_bolts.cpp)
+target_link_libraries(chudware_sim PRIVATE chudware_mechanical)
 # sim/fea_selection.cpp is the BC-selection half: does one fixture/load selector's
 # resolved node set span a declared contact pair? It lives in chudware_sim (not with
 # its fea_run call site in chudware_mesh) so the contact gates can exercise the

@@ -1,0 +1,345 @@
+// core/sim/fea_bolts.cpp — see fea_bolts.h.
+#include "sim/fea_bolts.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <optional>
+
+#include "mechanical/fasteners.h"
+#include "sim/remote_point.h"
+
+namespace chudware::sim {
+namespace {
+
+using nlohmann::json;
+constexpr double kPi = 3.14159265358979323846;
+// Every seat node couples to every other, so a fine mesh is thinned to this many per seat.
+constexpr std::size_t kSeatNodes = 150;
+
+std::string num(double v) { return mechanical::fmt(v, 4); }
+
+std::string at_text(const Eigen::Vector3d& p) {
+    return "[" + num(p.x()) + ", " + num(p.y()) + ", " + num(p.z()) + "]";
+}
+
+bool read_point(const json& bolt, const char* key, Eigen::Vector3d& out) {
+    if (!bolt.contains(key) || !bolt[key].is_array() || bolt[key].size() != 3) return false;
+    for (int i = 0; i < 3; ++i) {
+        if (!bolt[key][static_cast<std::size_t>(i)].is_number()) return false;
+        out[i] = bolt[key][static_cast<std::size_t>(i)].get<double>();
+    }
+    return out.allFinite();
+}
+
+// Spreads kSeatNodes over the seat (farthest point first) and gives each dropped node's area
+// to the kept node nearest to it.
+void thin(const std::vector<double>& points, std::vector<int>& nodes, std::vector<double>& area) {
+    if (nodes.size() <= kSeatNodes) return;
+    std::vector<double> dist(nodes.size(), std::numeric_limits<double>::infinity());
+    std::vector<std::size_t> nearest(nodes.size(), 0), kept;
+    std::size_t next = 0;
+    while (kept.size() < kSeatNodes) {
+        const Eigen::Vector3d p = RemotePoint::node(points, nodes[next]);
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            const double r = (RemotePoint::node(points, nodes[i]) - p).squaredNorm();
+            if (r < dist[i]) {
+                dist[i] = r;
+                nearest[i] = kept.size();
+            }
+        }
+        kept.push_back(next);
+        next = static_cast<std::size_t>(std::max_element(dist.begin(), dist.end()) - dist.begin());
+    }
+    std::vector<int> n;
+    std::vector<double> a(kept.size(), 0.0);
+    for (std::size_t k : kept) n.push_back(nodes[k]);
+    for (std::size_t i = 0; i < nodes.size(); ++i) a[nearest[i]] += area[i];
+    nodes = std::move(n);
+    area = std::move(a);
+}
+
+std::optional<RemotePoint> tie(const std::vector<double>& points, const std::unordered_set<int>& set,
+                               const FaceWeights& weights) {
+    if (set.size() < 3) return std::nullopt;
+    const std::vector<double> w = weights(set);
+    std::vector<int> nodes;
+    std::vector<double> area;
+    for (int nid : set)
+        if (w[static_cast<std::size_t>(nid)] > 0.0) nodes.push_back(nid);
+    std::sort(nodes.begin(), nodes.end());  // the set's own order is not reproducible
+    for (int nid : nodes) area.push_back(w[static_cast<std::size_t>(nid)]);
+    thin(points, nodes, area);
+    return RemotePoint::build(points, nodes, area);
+}
+
+// Force pressing each body pair together, and the friction force in every contact spring.
+std::map<int, double> clamps(const std::vector<ContactSpring>& springs, const std::vector<double>& u, double grip_ratio,
+                             std::vector<std::array<double, 3>>& grip) {
+    std::map<int, double> clamp;
+    grip.assign(springs.size(), {0.0, 0.0, 0.0});
+    for (std::size_t p = 0; p < springs.size(); ++p) {
+        const ContactSpring& s = springs[p];
+        double du[3], along = 0.0;
+        for (std::size_t c = 0; c < 3; ++c) {
+            du[c] = u[static_cast<std::size_t>(s.b) * 3 + c] - u[static_cast<std::size_t>(s.a) * 3 + c];
+            along += s.normal[c] * du[c];
+        }
+        double& total = clamp[s.group];
+        if (s.gap0_mm + along >= 0.0) continue;  // open here
+        total -= s.k * (s.gap0_mm + along);
+        for (std::size_t c = 0; c < 3; ++c) grip[p][c] = s.k * grip_ratio * (du[c] - along * s.normal[c]);
+    }
+    return clamp;
+}
+
+}  // namespace
+
+bool parse_bolts(const json& bolts, std::vector<BoltSpec>& out, std::string& error) {
+    out.clear();
+    if (bolts.is_null()) return true;
+    if (!bolts.is_array() || bolts.empty() || bolts.size() > 200) {
+        error = "bolts must be a list of 1 to 200 bolts";
+        return false;
+    }
+    static const std::vector<std::string> known = {"head", "nut", "size", "grade", "preload_n", "torque_nm",
+                                                   "nut_factor", "tapped", "engagement_mm", "washers", "name"};
+    for (std::size_t i = 0; i < bolts.size(); ++i) {
+        const json& b = bolts[i];
+        const std::string who = "bolt " + std::to_string(i + 1);
+        const auto fail = [&](const std::string& why) {
+            error = who + ": " + why;
+            return false;
+        };
+        if (!b.is_object()) return fail("must be an object");
+        for (auto it = b.begin(); it != b.end(); ++it)
+            if (std::find(known.begin(), known.end(), it.key()) == known.end())
+                return fail("unknown field '" + it.key() + "'");
+        BoltSpec s;
+        if (!read_point(b, "head", s.head) || !read_point(b, "nut", s.nut))
+            return fail("needs head and nut, each a point [x, y, z] in mm on the bolt axis: the centre of the hole on "
+                        "the face under the head, and on the face under the nut (or where the tapped thread starts)");
+        try {
+            const mechanical::ThreadSize t = mechanical::find_thread(b.value("size", std::string()));
+            s.grade = b.value("grade", std::string(t.inch ? "SAE5" : "8.8"));
+            const mechanical::BoltGrade g = mechanical::find_grade(s.grade, t.d);
+            s.name = b.value("name", who);
+            s.size = t.name;
+            s.tapped = b.value("tapped", false);
+            const bool washers = b.value("washers", true);
+            s.d = t.d;
+            s.area = t.tensile_area();
+            s.proof = g.proof;
+            s.seat_radius = 0.5 * (washers ? std::min(t.washer_od, t.bearing_d + 1.6 * t.washer_t) : t.bearing_d);
+            s.engagement = b.value("engagement_mm", 1.5 * t.d);
+            const double between = (s.nut - s.head).norm();
+            if (!(between > 0.2 * t.d)) return fail("head and nut are at the same place");
+            if (between > 60.0 * t.d) return fail("head and nut are more than 60 bolt diameters apart; coordinates are in mm");
+            if (s.tapped && !(s.engagement > 0.0)) return fail("engagement_mm must be above zero");
+            const double washer = washers ? t.washer_t : 0.0;
+            const double grip = between + (s.tapped ? washer + 0.5 * t.d : 2.0 * washer);
+            const double length = mechanical::standard_bolt_length(
+                grip + (s.tapped ? t.d : t.nut_height + 2.0 * t.pitch), t.inch);
+            s.k_axial = mechanical::bolt_stiffness(t, g.E, grip, length - t.thread_length(length));
+            // Sideways the shank is a short beam held square at both ends, bending plus shear.
+            const double EI = g.E * kPi * std::pow(t.d, 4) / 64.0;
+            const double shear = 12.0 * EI / (0.9 * (g.E / 2.6) * t.shank_area() * grip * grip);
+            s.k_side = 12.0 * EI / (std::pow(grip, 3) * (1.0 + shear));
+            if (b.contains("preload_n") && b.contains("torque_nm")) return fail("give preload_n or torque_nm, not both");
+            const double K = b.value("nut_factor", 0.20);
+            if (!(K > 0.03) || K > 0.6) return fail("nut_factor must be between 0.03 and 0.6");
+            s.preload = b.contains("torque_nm") ? b["torque_nm"].get<double>() * 1000.0 / (K * t.d)
+                                                : b.value("preload_n", 0.75 * s.area * s.proof);
+        } catch (const mechanical::MechError& e) {
+            return fail(e.what());
+        } catch (const json::exception& e) {
+            return fail(e.what());
+        }
+        if (!std::isfinite(s.preload) || !(s.preload > 0.0)) return fail("the preload must be above zero");
+        out.push_back(std::move(s));
+    }
+    return true;
+}
+
+bool seat_bolt(const BoltSpec& spec, const std::vector<double>& points, const FaceWeights& weights, FeaBolt& out,
+               std::string& error) {
+    const Eigen::Vector3d axis = (spec.nut - spec.head).normalized();
+    const int n = static_cast<int>(points.size() / 3);
+    const double tol = 0.05 * spec.d;
+    // The face under a head or nut: a disc square to the bolt. A mesh too coarse to fit whole
+    // faces inside the washer uses the next ones out.
+    const auto disc = [&](const Eigen::Vector3d& centre) -> std::optional<RemotePoint> {
+        for (double grow : {1.0, 1.25, 1.5, 2.0}) {
+            std::unordered_set<int> set;
+            for (int i = 0; i < n; ++i) {
+                const Eigen::Vector3d r = RemotePoint::node(points, i) - centre;
+                const double along = r.dot(axis);
+                if (std::abs(along) <= tol && (r - along * axis).norm() <= grow * spec.seat_radius + 1e-6) set.insert(i);
+            }
+            if (auto rp = tie(points, set, weights)) return rp;
+        }
+        return std::nullopt;
+    };
+    const auto wall = [&]() -> std::optional<RemotePoint> {
+        std::unordered_set<int> set;
+        for (int i = 0; i < n; ++i) {
+            const Eigen::Vector3d r = RemotePoint::node(points, i) - spec.nut;
+            const double along = r.dot(axis), radius = (r - along * axis).norm();
+            if (along >= -tol && along <= spec.engagement + tol && radius >= 0.38 * spec.d && radius <= 0.6 * spec.d)
+                set.insert(i);
+        }
+        return tie(points, set, weights);
+    };
+    const auto missing = [&](const char* what, const Eigen::Vector3d& at) {
+        error = spec.name + ": no part surface square to the bolt was found under the " + what + " at " + at_text(at) +
+                ". Give the centre of the hole on that outside face, in mm, or use a mesh size of about " +
+                num(spec.seat_radius / 2.0) + " mm";
+        return false;
+    };
+    const auto H = disc(spec.head);
+    if (!H) return missing("head", spec.head);
+    const auto N = spec.tapped ? wall() : disc(spec.nut);
+    if (!N) {
+        if (!spec.tapped) return missing("nut", spec.nut);
+        error = spec.name + ": no threaded hole wall was found from " + at_text(spec.nut) + " onwards, " +
+                num(0.38 * spec.d) + " to " + num(0.6 * spec.d) +
+                " mm from the axis. Model the tapped hole at its drill size, and give nut as the point on the axis "
+                "where the thread starts";
+        return false;
+    }
+    const Eigen::Vector3d nut_at = spec.nut + (spec.tapped ? 0.5 * std::min(spec.engagement, spec.d) : 0.0) * axis;
+    // Side forces are taken at one point, the middle of the grip, so the pair makes no couple.
+    const Eigen::Vector3d middle = 0.5 * (spec.head + nut_at);
+    const Eigen::Vector3d side1 = axis.unitOrthogonal(), side2 = axis.cross(side1);
+    out = FeaBolt{};
+    out.force_n = spec.preload;
+    out.k_side = spec.k_side;
+    const auto add = [&](const RemotePoint& rp, double sign, const Eigen::Vector3d& end) {
+        for (std::size_t i = 0; i < rp.nodes.size(); ++i) {
+            out.nodes.push_back(rp.nodes[i]);
+            const Eigen::Vector3d rows[3] = {sign * (rp.follow(points, i, end).transpose() * axis),
+                                             sign * (rp.follow(points, i, middle).transpose() * side1),
+                                             sign * (rp.follow(points, i, middle).transpose() * side2)};
+            for (std::size_t r = 0; r < 3; ++r) out.rows[r].push_back({rows[r].x(), rows[r].y(), rows[r].z()});
+        }
+    };
+    add(*H, -1.0, spec.head);
+    add(*N, 1.0, nut_at);
+    return true;
+}
+
+FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa, double nu,
+                             double yield_mpa, const std::vector<int>& fixed_nodes,
+                             const std::vector<double>& nodal_forces, int nodes_per_elem,
+                             const std::vector<BondSpring>& bond_springs,
+                             const std::vector<ContactSpring>& contact_springs, FeaContactOptions options,
+                             const std::vector<BoltSpec>& specs, std::vector<FeaBolt> bolts, double friction,
+                             FeaContactReport& tightened, FeaContactReport& loaded, json& report,
+                             const SimCancelToken& cancel_token, const FeaMaterials& materials) {
+    options.tangential_stabilization = 1.0;  // clamped faces grip; the need for it is checked below
+    const auto solve = [&](const std::vector<double>& forces, FeaContactReport& state) {
+        return fea_static_solve_contact(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, forces, nodes_per_elem,
+                                        bond_springs, contact_springs, options, state, cancel_token, materials, bolts);
+    };
+    FeaStaticResult first = solve(std::vector<double>(nodal_forces.size(), 0.0), tightened);
+    loaded = tightened;
+    if (!first.ok) {
+        first.error += " (while tightening the bolts, before the working loads)";
+        return first;
+    }
+    if (!tightened.converged) return first;
+    std::vector<double> squash;
+    for (std::size_t i = 0; i < bolts.size(); ++i) {
+        const double e = bolts[i].stretch(first.displacement, 0);  // under zero: the parts got thinner
+        squash.push_back(-e);
+        bolts[i].k_axial = specs[i].k_axial;
+        bolts[i].force_n = specs[i].preload - specs[i].k_axial * e;
+    }
+    const bool has_load = std::any_of(nodal_forces.begin(), nodal_forces.end(), [](double f) { return f != 0.0; });
+    FeaStaticResult last = has_load ? solve(nodal_forces, loaded) : first;
+    if (!last.ok) {
+        last.error += " (with the bolts tight and the working loads on: the load may have pulled the joint fully open. "
+                      "Raise the preload, or use larger or more bolts)";
+        return last;
+    }
+
+    std::vector<std::array<double, 3>> grip0, grip1;
+    const auto clamp0 = clamps(contact_springs, first.displacement, options.tangential_stabilization, grip0);
+    const auto clamp1 = clamps(contact_springs, last.displacement, options.tangential_stabilization, grip1);
+    std::map<int, double> friction_needed;  // beyond the squeeze-out grip tightening alone sets up
+    for (std::size_t p = 0; p < contact_springs.size(); ++p)
+        friction_needed[contact_springs[p].group] +=
+            std::sqrt(std::pow(grip1[p][0] - grip0[p][0], 2) + std::pow(grip1[p][1] - grip0[p][1], 2) +
+                      std::pow(grip1[p][2] - grip0[p][2], 2));
+
+    json rows = json::array(), faces = json::array(), warnings = json::array();
+    std::string verdict = "pass";
+    const auto lower = [&](const char* to) {
+        if (verdict != "fail") verdict = to;
+    };
+    double worst_proof = 0.0;
+    for (std::size_t i = 0; i < bolts.size(); ++i) {
+        const BoltSpec& s = specs[i];
+        const double tension = bolts[i].force_n + bolts[i].k_axial * bolts[i].stretch(last.displacement, 0);
+        const double side = s.k_side * std::hypot(bolts[i].stretch(last.displacement, 1) - bolts[i].stretch(first.displacement, 1),
+                                                  bolts[i].stretch(last.displacement, 2) - bolts[i].stretch(first.displacement, 2));
+        const double proof_load = s.area * s.proof, used = tension / proof_load;
+        const double parts = squash[i] > 0.0 ? s.preload / squash[i] : 0.0;
+        json row = {{"name", s.name}, {"size", s.size}, {"grade", s.grade}, {"preload_n", s.preload},
+                    {"bolt_force_n", tension}, {"added_by_load_n", tension - s.preload}, {"side_force_n", side},
+                    {"bolt_stress_mpa", tension / s.area}, {"proof_load_n", proof_load}, {"proof_used", used},
+                    {"bolt_stiffness_n_per_mm", s.k_axial}, {"parts_stiffness_n_per_mm", parts},
+                    {"load_share", parts > 0.0 ? json(s.k_axial / (s.k_axial + parts)) : json(nullptr)}};
+        rows.push_back(std::move(row));
+        worst_proof = std::max(worst_proof, used);
+        if (used > 1.0) {
+            lower("fail");
+            warnings.push_back(s.name + " is pulled past its proof load and would stretch for good. Use a larger or stronger bolt, or more bolts.");
+        } else if (used > 0.95) {
+            lower("marginal");
+        }
+    }
+    double least_kept = 1.0, least_slip = std::numeric_limits<double>::infinity();
+    for (const auto& [group, before] : clamp0) {
+        const double after = clamp1.at(group);
+        if (!(std::max(before, after) > 0.0)) continue;  // never touch
+        const double need = friction_needed[group], have = friction * after;
+        const double slip = need > 1e-3 * friction * std::max(before, after) ? have / need : std::numeric_limits<double>::infinity();
+        faces.push_back({{"group", group}, {"clamp_tightened_n", before}, {"clamp_in_service_n", after},
+                         {"clamp_kept", before > 0.0 ? json(after / before) : json(nullptr)}, {"friction_needed_n", need}, {"friction_available_n", have},
+                         {"slip_safety_factor", std::isfinite(slip) ? json(slip) : json(nullptr)}});
+        if (before > 0.0) least_kept = std::min(least_kept, after / before);
+        least_slip = std::min(least_slip, slip);
+    }
+    if (least_kept < 0.05) {
+        lower("fail");
+        warnings.push_back("The joint opens under this load: almost no clamp is left. Raise the preload or use larger or more bolts.");
+    } else if (least_kept < 0.25) {
+        lower("marginal");
+        warnings.push_back("Less than a quarter of the clamp is left under load. Preload scatter could open this joint.");
+    }
+    if (least_slip < 1.0) {
+        lower("fail");
+        warnings.push_back("The parts would slide: friction cannot hold this sideways load, so the stresses here, which assume "
+                           "they grip, do not apply. Raise the preload, add bolts, or add dowel pins.");
+    } else if (least_slip < 1.5) {
+        lower("marginal");
+    }
+    std::string line = verdict == "pass" ? "The bolted joint holds." : verdict == "marginal" ? "The bolted joint holds with little margin."
+                                                                                              : "The bolted joint is not strong enough.";
+    line += " The hardest-worked bolt uses " + num(100.0 * worst_proof) + " % of its proof load, " +
+            num(100.0 * std::max(0.0, least_kept)) + " % of the clamp is left";
+    if (std::isfinite(least_slip)) line += ", and the slip safety factor is " + num(least_slip);
+    report = {{"verdict", verdict}, {"headline", line + "."}, {"friction", friction}, {"bolts", rows},
+              {"clamped_faces", faces}, {"warnings", warnings},
+              {"assumptions",
+               {"Each bolt is a spring between its head and nut seats, tightened first and loaded second.",
+                "Results are for the preload given. Real preload varies by about 30 % with a torque wrench; the "
+                "bolted_joint calculator checks the loosest and tightest bolt.",
+                "Stress right under a head or nut is spread over the washer, not resolved."}}};
+    return last;
+}
+
+}  // namespace chudware::sim

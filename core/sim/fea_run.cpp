@@ -67,6 +67,7 @@
 #include <gp_Pnt2d.hxx>
 
 #include "sim/engine_build_id.h"
+#include "sim/fea_bolts.h"
 #include "sim/fea_contact.h"
 #include "sim/fea_buckling.h"
 #include "sim/fea_prepare.h"
@@ -2811,8 +2812,11 @@ json validate_mechanical_boundary_conditions(const json& study) {
     if (json failure = validate_mechanical_fixture_list(fixtures, kContext);
         !failure.is_null())
         return failure;
-    return validate_mechanical_load_list(
-        study.contains("loads") ? study["loads"] : kAbsent, kContext);
+    const json& loads = study.contains("loads") ? study["loads"] : kAbsent;
+    // Tightening the bolts is a load case of its own.
+    if (study.contains("bolts") && (loads.is_null() || (loads.is_array() && loads.empty())))
+        return nullptr;
+    return validate_mechanical_load_list(loads, kContext);
 }
 
 // Only plain Euclidean point selectors share the same exterior-node test.
@@ -3182,6 +3186,7 @@ json cad_contact_preflight(const json& study) {
     const bool enabled = study.contains("contact") && study["contact"].is_object() &&
                          study["contact"].value("enabled", true);
     if (!enabled && !study.contains("interfaces")) return nullptr;
+    if (study.contains("bolts")) return nullptr;  // bolts hold what contact alone cannot
     ContactCandidateOptions options;
     std::string error;
     if (!contact_interface_policy(study, enabled, options, error))
@@ -3673,6 +3678,28 @@ static nlohmann::json fea_run_static_impl(
                                   "indicator is meaningless once the material yields. "
                                   "Converge the mesh elastically, then re-solve that "
                                   "mesh with plasticity at an explicit mesh_size_mm."}};
+    }
+    std::vector<BoltSpec> bolt_specs;
+    double bolt_friction = 0.15;
+    if (study.contains("bolts")) {
+        std::string error;
+        if (!parse_bolts(study["bolts"], bolt_specs, error))
+            return json{{"ok", false}, {"error", "fea_static: " + error}};
+        if (!study.contains("contact") || !study["contact"].is_object() ||
+            !study["contact"].value("enabled", true))
+            return json{{"ok", false},
+                        {"error", "fea_static: bolts clamp separate parts together, so the study "
+                                  "needs contact between them ({\"contact\":{\"max_gap_mm\":0.1}})"}};
+        if (material_input.contains("plasticity") && !material_input["plasticity"].is_null())
+            return json{{"ok", false},
+                        {"error", "fea_static: bolts cannot be combined with material.plasticity"}};
+        if (study.contains("bolt_friction")) {
+            const json& mu = study["bolt_friction"];
+            bolt_friction = mu.is_number() ? mu.get<double>() : -1.0;
+            if (!(bolt_friction > 0.0) || bolt_friction > 1.0)
+                return json{{"ok", false},
+                            {"error", "fea_static: bolt_friction must be above 0 and at most 1"}};
+        }
     }
     if (json failure = validate_mechanical_boundary_conditions(study); !failure.is_null())
         return failure;
@@ -4667,7 +4694,24 @@ static nlohmann::json fea_run_static_impl(
             return failure;
         }
     }
-    if (contact_enabled && !held_by_contact_only.empty()) {
+    std::vector<FeaBolt> bolts;
+    if (!bolt_specs.empty() && !contact_enabled)
+        return json{{"ok", false},
+                    {"error", "fea_static: the bolted parts do not touch, so there is nothing to clamp"},
+                    {"notes", notes}};
+    for (const BoltSpec& spec : bolt_specs) {
+        const auto face_weights = [&](const std::unordered_set<int>& nodes) {
+            std::vector<double> w(points.size() / 3, 0.0), nw(points.size(), 0.0);
+            std::string fold;
+            accumulate_face_weights(points, tets, nodes_per_elem, nodes, w, nw, fold);
+            return w;
+        };
+        std::string error;
+        bolts.emplace_back();
+        if (!seat_bolt(spec, points, face_weights, bolts.back(), error))
+            return json{{"ok", false}, {"error", "fea_static: " + error}, {"notes", notes}};
+    }
+    if (contact_enabled && bolts.empty() && !held_by_contact_only.empty()) {
         std::vector<std::array<double, 3>> component_loads(contact_set.n_components);
         std::vector<bool> bonded_component(contact_set.n_components, false);
         for (std::size_t node = 0; node < contact_set.component.size(); ++node) {
@@ -4830,6 +4874,10 @@ static nlohmann::json fea_run_static_impl(
             for (const auto& s : bond_springs) coupled.push_back({s.a, s.b});
             if (contact_enabled)
                 for (const auto& s : contact_set.springs) coupled.push_back({s.a, s.b});
+            for (const FeaBolt& b : bolts)
+                for (std::size_t i = 0; i < b.nodes.size(); ++i)
+                    for (std::size_t j = i + 1; j < b.nodes.size(); ++j)
+                        coupled.push_back({b.nodes[i], b.nodes[j]});
             const uint64_t storage = fea_direct_storage_bytes(tets, nodes_per_elem,
                                                               points.size() / 3, coupled);
             if (storage > 0) {
@@ -5016,6 +5064,7 @@ static nlohmann::json fea_run_static_impl(
                                     {"area_mm2", s.area_mm2},
                                     {"group", s.group}});
         dump["contact_springs"] = std::move(contacts);
+        if (!bolts.empty()) dump["bolts"] = study["bolts"];
         std::error_code ec;
         const auto fs_path = std::filesystem::u8path(path);
         if (fs_path.has_parent_path())
@@ -5039,7 +5088,8 @@ static nlohmann::json fea_run_static_impl(
                         " (mm / N / MPa; fixed_nodes pins all 3 DOFs per entry, "
                         "roller_dofs pins one DOF node*3+axis)");
     }
-    FeaContactReport contact_report;
+    FeaContactReport contact_report, tightened_report;
+    json bolt_report;
     chudware::sim::FeaPlasticReport plastic_report;
     // Three routes, ONE kernel: the plastic one subsumes contact (its active-set loop
     // runs inside each load increment), so an elastic-plastic contact study is a
@@ -5053,6 +5103,12 @@ static nlohmann::json fea_run_static_impl(
                                   : std::vector<chudware::sim::ContactSpring>{},
                   contact_solver_opts, plasticity, contact_report, plastic_report,
                   job.token(), element_materials)
+            : !bolts.empty()
+            ? solve_bolted(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
+                           nodes_per_elem, bond_springs, contact_set.springs,
+                           contact_solver_opts, bolt_specs, bolts, bolt_friction,
+                           tightened_report, contact_report, bolt_report, job.token(),
+                           element_materials)
             : (contact_enabled
                    ? fea_static_solve_contact(points, tets, E_mpa, nu, yield_mpa,
                                               fixed_nodes, nodal_forces, nodes_per_elem,
@@ -5198,8 +5254,14 @@ static nlohmann::json fea_run_static_impl(
         const double applied_n = std::sqrt(applied[0] * applied[0] +
                                            applied[1] * applied[1] +
                                            applied[2] * applied[2]);
-        fea_contact_resolution_load_path(contact_resolution, applied_n, total_force,
-                                         !held_by_contact_only.empty());
+        if (bolts.empty()) {
+            fea_contact_resolution_load_path(contact_resolution, applied_n, total_force,
+                                             !held_by_contact_only.empty());
+        } else {  // the bolts share the load, so there is no fraction to judge
+            contact_resolution.applied_load_n = applied_n;
+            contact_resolution.carried_load_n = total_force;
+            contact_resolution.contact_carries_load = total_force > 0.0;
+        }
         if (!contact_resolution.load_path_note.empty())
             notes.push_back("contact load path: " + contact_resolution.load_path_note);
     }
@@ -5293,6 +5355,7 @@ static nlohmann::json fea_run_static_impl(
                   {"error", "fea_static: " + contact_resolution.reason},
                   {"contact", contact_json()},
                   {"notes", notes}};
+        if (!bolt_report.is_null()) fail["bolts"] = bolt_report;
         if (plastic_enabled) fail["plasticity"] = plasticity_json();
         fail["provenance"] = solver_provenance();
         return fail;
@@ -5577,6 +5640,7 @@ static nlohmann::json fea_run_static_impl(
     // Contact rides BESIDE summary/reactions/mesh_quality, like every other evidence
     // block: the equilibrium check and the contact resultants have to be read together.
     if (contact_enabled || interfaces_enabled) out["contact"] = contact_json();
+    if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (contact_enabled && contact_resolution.closed_fit_pairs > 0)
         out["summary"]["contact_resolution_note"] =
             "Clearance was not resolved; the bearing pressure distribution is "
