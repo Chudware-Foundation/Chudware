@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import tempfile
 from pathlib import Path
 
@@ -244,6 +245,24 @@ def test_laminar_plate_friction_matches_blasius():
 
     exact = 1.328 / math.sqrt(1e4) + 2.67 / 1e4 ** 0.875
     assert friction(1e4, 1.0) == pytest.approx(exact, rel=0.05)
+
+
+def test_solver_starts_from_a_moving_stream(tmp_path):
+    """potentialFoam used to leave the air almost at rest: it was given no potential field, and
+    the one it derived let the stream leak out through the open sides."""
+    r = get_runner()
+    if r is None or not r.available():
+        pytest.skip("OpenFOAM is not installed")
+    from benchmarks.openfoam.flat_plate import write_plate
+
+    write_plate(tmp_path, 1e4, 1.0)
+    control = tmp_path / "system" / "controlDict"
+    control.write_text(re.sub(r"writeFormat\s+\w+", "writeFormat ascii", control.read_text()))
+    r.run(str(tmp_path), "blockMesh")
+    r.run(str(tmp_path), "potentialFoam")
+    field = (tmp_path / "0" / "U").read_text().split("internalField")[1].split("boundaryField")[0]
+    speeds = [float(v) for v in re.findall(r"^\((\S+) ", field, re.M)]
+    assert sorted(speeds)[len(speeds) // 2] == pytest.approx(1.0, abs=0.02)
 
 
 # ---------------------------------------------------------------------------

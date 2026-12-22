@@ -118,8 +118,9 @@ class FoamRunner(ABC):
     def require_sound(self) -> None:
         """Refuse a build that gets an exact flow wrong, and use the next one found instead.
 
-        One published package compiled the transpose of the velocity gradient wrongly: friction
-        on walls facing z came out wrong while all residuals converged.
+        Any build can fail: it depends on the compiler and its flags whether OpenFOAM's in-place
+        transpose of the velocity gradient is right, and when it is wrong the residuals still
+        converge (https://github.com/conda-forge/openfoam-feedstock/issues/8, OpenFOAM #3166).
         """
         while not self._sound and self.available():
             try:

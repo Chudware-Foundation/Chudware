@@ -7,9 +7,13 @@
 it unpacks the official openfoam.com v2412 packages, pinned by SHA-256 in tools.lock.json, into
 Chudware's tools folder. No administrator rights and no package manager are needed.
 
-Do not use the conda-forge package openfoam-2412-h946d6a9_1: it is compiled wrongly and gives
-wrong forces and heat transfer without any sign of trouble. Any build found, wherever it came
-from, must first reproduce an exact flow (services/sim/foam_check.py), and is refused if not.
+Any build found, wherever it came from, must first reproduce an exact flow
+(services/sim/foam_check.py) and is refused if it does not. OpenFOAM transposes the velocity
+gradient in place through pointers declared as never overlapping, so some compilers and flags
+get the viscous stress wrong with no sign of trouble; both conda-forge 2412 builds do:
+
+    https://github.com/conda-forge/openfoam-feedstock/issues/8
+    https://gitlab.com/openfoam/core/openfoam/-/issues/3166
 
 OpenFOAM is GPL and always runs as a separate process.
 """

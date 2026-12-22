@@ -601,7 +601,7 @@ def _write_fv_solution(case: Path) -> None:
         "        tolerance 1e-9;\n        relTol 0.05;\n    }\n"
         "    \"(U|k|omega)\"\n    {\n        solver smoothSolver;\n"
         "        smoother symGaussSeidel;\n        tolerance 1e-10;\n        relTol 0.1;\n    }\n}\n\n"
-        "potentialFlow { nNonOrthogonalCorrectors 5; }\n\n"
+        "potentialFlow { nNonOrthogonalCorrectors 5; PhiRefCell 0; PhiRefValue 0; }\n\n"
         "SIMPLE\n{\n    nNonOrthogonalCorrectors 0;\n    consistent yes;\n"
         "    residualControl\n    {\n        p 1e-6;\n        U 1e-6;\n"
         "        \"(k|omega)\" 1e-6;\n    }\n}\n\n"
@@ -638,6 +638,14 @@ def _write_fields(case: Path, u, k0, omega0) -> None:
        "dimensions      [0 2 -2 0 0 0 0];\ninternalField   uniform 0;\n\n"
        "boundaryField\n{\n"
        "    \"(inlet|outlet|sides)\" { type freestreamPressure; freestreamValue uniform 0; value uniform 0; }\n"
+       "    part    { type zeroGradient; }\n" + _PROC + "}\n")
+    # Potential of the initial flow. Left to itself potentialFoam copies the pressure's fixed
+    # value to every open face, which lets the stream leak straight out again: the field then
+    # starts near rest instead of at the stream speed.
+    _w(z / "Phi", _header("volScalarField", "Phi", "0") +
+       "dimensions      [0 2 -1 0 0 0 0];\ninternalField   uniform 0;\n\n"
+       "boundaryField\n{\n"
+       "    \"(inlet|outlet|sides)\" { type zeroGradient; }\n"
        "    part    { type zeroGradient; }\n" + _PROC + "}\n")
     _write_turbulence_fields(z, k0, omega0, "0")
 
