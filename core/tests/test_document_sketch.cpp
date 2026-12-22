@@ -445,6 +445,58 @@ TEST_CASE("a sketch offset given as an expression is read from the document's eq
     doc_close(id);
 }
 
+TEST_CASE("a near pick written with variables follows them when the part is resized") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "NearExpression").at("doc_id");
+    const json corner{{"of", "edge"}, {"parallel", "z"}, {"count", 1},
+                      {"near", json::array({"L/2", {{"expr", "W/2"}}, 0})}};
+    const auto dim = [](const char* expr) { return json{{"value", 0}, {"expr", expr}}; };
+    const auto fillet = [](const json& edge) {
+        return json{{"op", "add_feature"}, {"feature", {{"type", "fillet"},
+            {"params", {{"radius", 2.0}}}, {"refs", {{"edges", json::array({edge})}}}}}};
+    };
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "eq_set"}, {"name", "L"}, {"expr", "20"}},
+        {{"op", "eq_set"}, {"name", "W"}, {"expr", "10"}},
+        {{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", dim("L")}, {"width", dim("W")}, {"height", 8.0},
+                        {"mode", "new"}}}}}}}), false);
+    // Reading a query takes the same form as storing one.
+    const json before = doc_query(id, corner);
+    REQUIRE(before.at("count") == 1);
+    CHECK(before.at("matches")[0].at("centroid")[0].get<double>() == doctest::Approx(10.0));
+
+    const json built = doc_apply_ops(id, -1, json::array({fillet(corner)}), false);
+    const std::string blend = built.at("id_map").at("$0");
+    const auto round_x = [&] {
+        const json q = doc_query(id, json{{"of", "face"}, {"surf", "cylinder"}});
+        REQUIRE(q.at("count") == 1);
+        const json c = q.at("matches")[0].at("centroid");
+        CHECK(c[1].get<double>() > 0.0);
+        return c[0].get<double>();
+    };
+    CHECK(round_x() == doctest::Approx(9.3).epsilon(0.02));
+    doc_apply_ops(id, -1, json::array({{{"op", "eq_set"}, {"name", "L"}, {"expr", "60"}}}), false);
+    CHECK(round_x() == doctest::Approx(29.3).epsilon(0.02));
+    // Only an evaluated pick can move to the opposite corner.
+    json mirrored = corner;
+    mirrored["near"][0] = "side*L/2";
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "eq_set"}, {"name", "side"}, {"expr", "1"}},
+        {{"op", "edit_feature"}, {"id", blend}, {"refs", {{"edges", json::array({mirrored})}}}}}), false);
+    CHECK(round_x() == doctest::Approx(29.3).epsilon(0.02));
+    doc_apply_ops(id, -1, json::array({{{"op", "eq_set"}, {"name", "side"}, {"expr", "-1"}}}), false);
+    CHECK(round_x() == doctest::Approx(-29.3).epsilon(0.02));
+
+    // The variable name is what the reader needs when one is missing.
+    json unknown = corner;
+    unknown["near"][0] = "Lenght/2";
+    std::string error;
+    try { doc_query(id, unknown); } catch (const std::exception& e) { error = e.what(); }
+    CHECK(error.find("Lenght") != std::string::npos);
+    doc_close(id);
+}
+
 TEST_CASE("dogfood: query plane is the historical back face and an unresolved plane errors") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "DogfoodBackPlane").at("doc_id");

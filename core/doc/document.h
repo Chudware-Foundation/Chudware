@@ -386,6 +386,9 @@ PushPullPlan plan_push_pull(const nlohmann::json& doc, const nlohmann::json& env
 // Port of engine/doc/session.py::resolve_pick.
 nlohmann::json resolve_pick(const nlohmann::json& doc, const nlohmann::json& env,
                             int body_id, const std::string& kind, int topo_id);
+// Evaluate expressions in a geometry query's `near` point against the document's variables.
+// Throws on one that does not evaluate (contracts/selectors.md section 7).
+void resolve_near_exprs(nlohmann::json& query, const nlohmann::json& env);
 // Overload over an already-compiled document (an open session's cached CompileResult) so a pick
 // resolves without recompiling the whole feature tree on every click.
 struct PickCache;

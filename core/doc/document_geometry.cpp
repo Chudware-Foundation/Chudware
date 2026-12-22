@@ -153,6 +153,32 @@ double num_or_expr(const json& v, const EnvMap& env) {
     throw std::runtime_error("param is neither a number, expression, nor a dim object");
 }
 
+// Replace expressions in every geometry query's `near` point with their values, so a
+// position pick follows the variables that move the geometry it names.
+void resolve_near_exprs(json& value, const EnvMap& env) {
+    if (value.is_array()) {
+        for (json& item : value) resolve_near_exprs(item, env);
+        return;
+    }
+    if (!value.is_object()) return;
+    const bool query = is_geom_query(value);
+    for (auto it = value.begin(); it != value.end(); ++it) {
+        if (!query || it.key() != "near" || !it->is_array()) {
+            resolve_near_exprs(*it, env);
+            continue;
+        }
+        for (json& coord : *it) {
+            if (coord.is_number()) continue;
+            try {
+                coord = num_or_expr(coord, env);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("geom query: 'near' coordinate " + coord.dump() + ": " +
+                                         e.what());
+            }
+        }
+    }
+}
+
 // Optional [x,y,z] -> Eigen::Vector3d. Returns nullopt when the key is absent or
 // not a 3-array (caller supplies a default direction).
 std::optional<Eigen::Vector3d> opt_vec3(const json& feat, const char* key) {

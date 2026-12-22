@@ -1194,7 +1194,9 @@ GEOMETRY QUERY GRAMMAR (query_geometry, refs.*, at:{...}, FEA fixtures/loads, as
     near           [x,y,z] (+ "count") — the face/edge nearest a point ON it (or at its
                    centroid), measured to the actual geometry: a point on a flange rim picks
                    the rim, not a bolt hole whose centre is closer. On a shared edge of two
-                   faces the face whose centroid is nearer wins.
+                   faces the face whose centroid is nearer wins. Coordinates take variables:
+                   near:["Width/2","Depth/2",0] still names that corner after Width changes;
+                   plain numbers do not move with it.
   Examples:
     {"of":"face","side":"top"}                                the top face
     {"of":"face","surf":"round","pick":"outer"}               the outer cylindrical wall

@@ -595,6 +595,11 @@ json doc_query(const std::string& doc_id, const json& query_in) {
         admitted = &admitted_set;
     }
     QueryCache& cache = measurements_for_solve(s).queries;
+    try {
+        resolve_near_exprs(query, env_from_doc(s.doc));
+    } catch (const std::exception& e) {
+        throw OpError("invalid_op", e.what());
+    }
     QueryPicks qp = resolve_geom_query(shape, query, admitted, true, &cache);
     if (!qp.error.empty())
         throw OpError("invalid_op", qp.error);

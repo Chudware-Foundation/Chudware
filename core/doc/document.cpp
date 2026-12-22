@@ -1797,7 +1797,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         // Accept the host's canonical {params,refs} shape OR the simplified flat
         // shape, normalizing to flat so the compilers below read either (see
         // normalize_feature above / contracts/doc_schema.md schema convergence).
-        const json feat = normalize_feature(raw);
+        json feat = normalize_feature(raw);
         const std::string id = feat.value("id", std::string("?"));
         const std::string type = feat.value("type", std::string(""));
         progress.feature(_fi + 1, id, type, feat.value("name", std::string()));
@@ -1856,6 +1856,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         // Per-feature compile wrapped so an OCCT/eval throw becomes an error status,
         // never a crash (compile_document never-raises contract).
         try {
+            resolve_near_exprs(feat, env);
             if (type == "scad") {
                 build_scad(raw, id, st);
             } else if (type == "sketch") {
@@ -2732,6 +2733,10 @@ nlohmann::json resolve_pick(const CompileResult& r, int body_id,
         }
     }
     return chudware::doc::make_pick_selector(shape, kind, topo_id, owner, cache);
+}
+
+void resolve_near_exprs(json& query, const json& env) {
+    document_detail::resolve_near_exprs(query, parse_env(env));
 }
 
 nlohmann::json resolve_pick(const json& doc, const json& env, int body_id,

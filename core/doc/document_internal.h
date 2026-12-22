@@ -399,6 +399,7 @@ json normalize_feature(const json& raw);
 
 TopoDS_Wire start_closed_path_at(const TopoDS_Wire& wire, const gp_Pnt& p, double tol);
 double num_or_expr(const json& v, const EnvMap& env);
+void resolve_near_exprs(json& value, const EnvMap& env);
 std::optional<Eigen::Vector3d> opt_vec3(const json& feat, const char* key);
 Eigen::Vector3d req_vec3(const json& feat, const char* key);
 chudware::geom::SketchPlane plane_from_name(const std::string& name);
