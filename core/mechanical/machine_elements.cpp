@@ -328,7 +328,9 @@ json run_bearing(const CalcInputs& in) {
     for (const Row& row : rows) {
         if (bore > 0.0 && row.bore != bore) continue;
         const double p = deep_groove_load(Fr, Fa, row.C0 * 1000).P * shock, c = p * std::cbrt(turns);
-        const bool ok = row.C * 1000 >= c && row.C0 * 1000 >= P0 && Fa * shock <= 0.5 * row.C0 * 1000;
+        // Pure axial load a deep-groove bearing takes: half of C0, a quarter in the light 60 series and small bores (SKF).
+        const double axial = (row.bore <= 12 || row.id[1] == '0' ? 0.25 : 0.5) * row.C0 * 1000;
+        const bool ok = row.C * 1000 >= c && row.C0 * 1000 >= P0 && Fa * shock <= axial;
         if (!best) { P = p; need = c; }
         if (!ok) continue;
         options.push_back({{"bearing", row.id}, {"bore_mm", row.bore}, {"od_mm", row.od}, {"width_mm", row.w},

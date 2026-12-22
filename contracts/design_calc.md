@@ -88,3 +88,5 @@ friction_needed_n, friction_available_n, slip_safety_factor`; null where not app
   check `static` against C0.
 - `compression_spring` takes the strength of `stainless_302` wire from ASTM A313/A313M-03 Table 5
   by diameter instead of one `A / d^m` for every size.
+- `bearing_select` limits the load along the shaft to C0/4 in the 60 series and in bores up to 12 mm,
+  C0/2 otherwise.

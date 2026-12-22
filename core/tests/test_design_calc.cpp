@@ -48,6 +48,13 @@ double step(const json& r, const std::string& title) {
 
 }  // namespace
 
+TEST_CASE("light ball bearings take less load along the shaft") {
+    // 6206 (C0 11.2 kN) takes half of C0 along the shaft, 6006 (8.3 kN) only a quarter.
+    const json thrust = run("bearing_select", {{"radial_n", 100}, {"axial_n", 2500}, {"bore_mm", 30}, {"life_hours", 10}, {"shock_factor", 1}});
+    REQUIRE(thrust["data"]["options"].size() == 1);
+    CHECK(thrust["data"]["options"][0]["bearing"] == "6206");
+}
+
 TEST_CASE("threads: stress areas match the standards' tables") {
     CHECK(find_thread("M6").tensile_area() == Approx(20.1).epsilon(0.003));
     CHECK(find_thread("m12").tensile_area() == Approx(84.3).epsilon(0.003));
