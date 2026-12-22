@@ -1687,18 +1687,99 @@ bool WorkerBridge::transportReady() const {
 
 bool WorkerBridge::childAlive() {
 #ifdef _WIN32
-    return process_ && WaitForSingleObject(process_, 0) == WAIT_TIMEOUT;
+    if (!process_) return false;
+    if (WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) return true;
+    DWORD code = 0;
+    if (GetExitCodeProcess(process_, &code)) childExit_ = "exit code " + std::to_string(code);
+    return false;
 #else
     if (process_ < 0) return false;
     std::lock_guard<std::mutex> identityLock(workerIdentityMutex);
-    const pid_t reaped = ::waitpid(process_, nullptr, WNOHANG);
+    int status = 0;
+    const pid_t reaped = ::waitpid(process_, &status, WNOHANG);
     if (reaped == process_ || (reaped < 0 && errno == ECHILD)) {
+        if (reaped == process_)
+            childExit_ = WIFSIGNALED(status) ? "signal " + std::to_string(WTERMSIG(status))
+                                             : "exit code " + std::to_string(WEXITSTATUS(status));
         process_ = -1;
         livePid_.store(-1, std::memory_order_release);
         return false;
     }
     return true;
 #endif
+}
+
+namespace {
+// A child that answered and lived this long has started properly; its loss is a first one again.
+constexpr auto kWorkerSteady = std::chrono::seconds(30);
+constexpr int kMaxRestartDelayS = 60;
+
+// Between delayed restarts, a call that is not a plain read may start the worker this often.
+constexpr auto kUserStartGap = std::chrono::seconds(5);
+
+// Reads the GUI repeats by itself (ai_roles_get, omp_models_list, plm_item_list, ...), several a
+// second between them. They never start a worker ahead of its delay. Anything else counts as
+// something the user asked for; kUserStartGap bounds it, so a poll missing here cannot spin.
+bool isBackgroundRead(const std::string& method) {
+    static constexpr const char* words[] = {
+        "get", "list", "status", "state", "info", "stats", "usage", "accounts", "poll",
+        "activity", "baseline", "catalog", "preview", "warm", "snapshot", "presence", "overview",
+        "history", "timeline", "changes", "caps", "thumbnail", "thumbnails",
+    };
+    for (std::size_t at = 0; at <= method.size();) {
+        const std::size_t end = std::min(method.find('_', at), method.size());
+        for (const char* word : words)
+            if (method.compare(at, end - at, word) == 0) return true;
+        at = end + 1;
+    }
+    return false;
+}
+}  // namespace
+
+bool WorkerBridge::startAllowed(bool userAction, json& result, std::string& err) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= nextStart_) return true;
+    if (userAction && now >= nextUserStart_) {
+        nextUserStart_ = now + kUserStartGap;
+        return true;
+    }
+    const auto next = userAction ? std::min(nextStart_, nextUserStart_) : nextStart_;
+    const auto wait = std::chrono::duration_cast<std::chrono::seconds>(next - now).count() + 1;
+    // The same text every time: the GUI drops repeats of a message by comparing it.
+    err = "The background worker keeps stopping" +
+          (childExit_.empty() ? std::string() : " (" + childExit_ + ")") +
+          ". Chudware will keep trying to restart it.";
+    result = json{{"code", "worker_restart_delayed"}, {"message", err}, {"retry_after_s", wait}};
+    return false;
+}
+
+std::string WorkerBridge::noteChildLost(const std::string& reason) {
+    // The pipe closes just before the process is gone; wait briefly for its exit code.
+    for (int i = 0; i < 20 && childAlive(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const auto now = std::chrono::steady_clock::now();
+    if (childAnswered_ && now - childStarted_ >= kWorkerSteady) quickLosses_ = 0;
+    ++quickLosses_;
+    const std::string& cause = childExit_.empty() ? reason : childExit_;
+    // The first loss is replaced at once. From the second in a row: 1, 2, 4 ... 60 s.
+    int delay = 0;
+    if (quickLosses_ >= 2) delay = std::min(kMaxRestartDelayS, 1 << std::min(quickLosses_ - 2, 6));
+    nextStart_ = now + std::chrono::seconds(delay);
+    if (quickLosses_ > 2 && cause == loggedLoss_) return {};
+    loggedLoss_ = cause;
+    std::string loss = reason + (childExit_.empty() ? "" : ", " + childExit_);
+    if (quickLosses_ >= 2) loss += "; it keeps stopping, so restarts are now delayed";
+    return loss;
+}
+
+void WorkerBridge::noteChildSteady() {
+    childAnswered_ = true;
+    if (quickLosses_ == 0 || std::chrono::steady_clock::now() - childStarted_ < kWorkerSteady) return;
+    if (quickLosses_ >= 2)
+        log().line("worker_bridge: %s worker is up again after stopping %d times in a row",
+                   laneName(), quickLosses_);
+    quickLosses_ = 0;
+    nextStart_ = {};
 }
 
 void WorkerBridge::terminateInFlightChild() {
@@ -2180,9 +2261,13 @@ bool WorkerBridge::spawn(std::string& err) {
     pendingActivityId_ = -1;
     discardingLine_ = false;
     running_ = true;
-    log().line("worker_bridge: spawned %s services.worker_main pid=%d launcher=%s repo=%s",
-               laneName(), static_cast<int>(pid),
-               workerBin_.c_str(), repo_.c_str());
+    childStarted_ = std::chrono::steady_clock::now();
+    childAnswered_ = false;
+    childExit_.clear();
+    if (quickLosses_ < 2)
+        log().line("worker_bridge: spawned %s services.worker_main pid=%d launcher=%s repo=%s",
+                   laneName(), static_cast<int>(pid),
+                   workerBin_.c_str(), repo_.c_str());
     return true;
 }
 
@@ -2567,6 +2652,7 @@ bool WorkerBridge::callOnce(const std::string& method, const json& params, json&
         // even if that census's response was malformed. Never consume this reply
         // for the timed-out probe or replace a live lane because of its deadline.
         pendingActivityId_ = -1;
+        noteChildSteady();
         if (j.value("ok", false)) {
             result = j.contains("result") ? std::move(j["result"]) : json::object();
             return true;
@@ -2660,7 +2746,8 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
         return false;
     }
 
-    // Child died (write fail/EOF) → reap + respawn once, then fail.
+    // Child died (write fail/EOF) → reap + respawn once, then fail. A child that keeps dying is
+    // respawned after a growing delay instead (startAllowed).
     // Timeouts and method-level errors do NOT respawn, and neither does an agent turn
     // the worker had already received: a turn is not idempotent. Replaying it on the
     // fresh worker started the same prompt as a SECOND run in a new OMP session
@@ -2668,9 +2755,15 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
     // ran 23 min unwatched, edited the user's firmware repo and pushed it; the GUI
     // later listed it as an "external" conversation, c223). The conversation resumes
     // from its persisted session when the user sends "continue".
+    // While a failing worker's restarts are delayed, a user action may still start it, once.
+    bool userStart = !isBackgroundRead(method);
     for (int attempt = 0; attempt < 2; ++attempt) {
         std::string attemptErr;
         result = json::object();
+        if (!running_) {
+            if (!startAllowed(userStart, result, err)) return false;
+            userStart = false;
+        }
 
         // The authenticated side channel must be known before an online turn
         // starts. Otherwise stdio would be occupied by an uncancellable call.
@@ -2681,8 +2774,9 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
                 err = std::move(attemptErr);
                 return false;
             }
-            log().line("worker_bridge: child lost before %s; %s", method.c_str(),
-                       attempt == 0 ? "respawning once" : "giving up");
+            if (const std::string loss = noteChildLost(attemptErr); !loss.empty())
+                log().line("worker_bridge: %s child lost before %s (%s)", laneName(),
+                           method.c_str(), loss.c_str());
             reap();
             err = std::move(attemptErr);
             if (attempt == 1 || stopping_.load(std::memory_order_acquire)) return false;
@@ -2716,10 +2810,11 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
         }
         // A partial write may already have delivered the prompt. Never replay a turn.
         const bool replayable = !longAgentTurn;
-        log().line("worker_bridge: child lost during %s (%s); %s", method.c_str(),
-                   attemptErr.c_str(),
-                   !replayable ? "turn not replayed"
-                               : attempt == 0 ? "respawning once" : "giving up");
+        const std::string loss = noteChildLost(attemptErr);
+        if (!replayable || !loss.empty())
+            log().line("worker_bridge: %s child lost during %s (%s)%s", laneName(), method.c_str(),
+                       loss.empty() ? attemptErr.c_str() : loss.c_str(),
+                       replayable ? "" : "; turn not replayed");
         reap();
         if (!replayable) {
             const long long oomKillsAfter = oomKillsBefore >= 0 ? cgroupOomKills() : -1;
@@ -2745,7 +2840,7 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
         }
         err = std::move(attemptErr);
         if (attempt == 1 || stopping_.load(std::memory_order_acquire)) return false;
-        // loop: respawn inside fetchControlInfo/callOnce
+        // loop: respawn inside fetchControlInfo/callOnce, unless restarts are now delayed
     }
     return false;
 }

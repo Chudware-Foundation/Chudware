@@ -24,7 +24,7 @@ def _topology_dfam(params: dict, emit) -> dict:
         except (ValueError, OSError) as exc:
             raise topo.TopologyInputError("invalid_result", f"Cannot read result.json: {exc}") from None
         if not isinstance(result, dict) or result.get("method") not in topo.METHODS \
-                or result.get("physics") not in topo.PHYSICS \
+                or result.get("physics") not in topo.STUDY_PHYSICS \
                 or not isinstance(result.get("topology"), dict) \
                 or not isinstance(result.get("manufacturing"), dict) \
                 or not isinstance(result.get("artifacts"), dict):

@@ -1,7 +1,5 @@
 // Chudware UI theme implementation.
-// Two named palettes: Dark (original dark brand chrome) and Light (SolidWorks-style). The ACCENT
-// pair is not part of either palette: it is a user-owned brand role installed over both by
-// setAccentColors, so the same orange/blue reads identically in dark and light.
+// Two named palettes: Light (SolidWorks-style) and Dark. Each owns its accent pair.
 // applyTheme(Theme, scale) populates both ui::palette and ImGuiStyle from the chosen set.
 // Panels read ONLY ui::palette — never hardcode color literals.
 #include "ui_theme.h"
@@ -46,20 +44,27 @@ static void set4(float dst[4], float r, float g, float b, float a = 1.0f) {
 }
 static ImVec4 fromRole(const float f[4]) { return ImVec4(f[0],f[1],f[2],f[3]); }
 
-// =========================================================================
-// Accent roles (user-owned, shared by both palettes)
-// =========================================================================
-const float kDefaultAccentPrimary[3]   = {0.949f, 0.510f, 0.086f};   // #F28216 orange
-const float kDefaultAccentSecondary[3] = {0.000f, 0.471f, 0.843f};   // #0078D7 blue
+const char* themeId(Theme t) {
+    return t == Theme::Light ? "light" : "dark";
+}
+const char* themeLabel(Theme t) {
+    return t == Theme::Light ? "Light" : "Dark";
+}
+Theme themeFromId(const std::string& id) {
+    for (Theme t : kThemes)
+        if (id == themeId(t)) return t;
+    return Theme::Dark;
+}
 
-// The LIVE pair, seeded from the defaults above (ordered init inside this TU, so the copy is
-// well-defined) and overwritten in place by setAccentColors. fillDark/fillLight read this and
-// never a literal: they re-run on every theme toggle and would otherwise silently revert the
-// user's colors to whichever hue the theme happened to be authored with.
-static float gAccentPrimary[3]   = {kDefaultAccentPrimary[0], kDefaultAccentPrimary[1],
-                                    kDefaultAccentPrimary[2]};
-static float gAccentSecondary[3] = {kDefaultAccentSecondary[0], kDefaultAccentSecondary[1],
-                                    kDefaultAccentSecondary[2]};
+// =========================================================================
+// Accent roles (each theme's own pair: PRIMARY is what an operation produced, SECONDARY the
+// direction / annotation cue)
+// =========================================================================
+static constexpr float kDarkAccentPrimary[3]   = {0.655f, 0.435f, 1.000f};   // #A76FFF purple
+static constexpr float kDarkAccentSecondary[3] = {0.400f, 0.690f, 1.000f};   // #66B0FF sky
+// The brand orange, deep enough to read as text on white (4.5:1).
+static constexpr float kLightAccentPrimary[3]   = {0.757f, 0.341f, 0.000f};  // #C15700
+static constexpr float kLightAccentSecondary[3] = {0.000f, 0.400f, 0.720f};  // #0066B8
 
 // Hue-preserving darken for the *Dim members. 0.70 reproduces the hand-authored Dim literals both
 // palettes used to carry (teal 0.665x, SW blue 0.75x) to within one 8-bit step — and unlike those,
@@ -67,9 +72,7 @@ static float gAccentSecondary[3] = {kDefaultAccentSecondary[0], kDefaultAccentSe
 // lockstep" the only way to recolor the app.
 static constexpr float kAccentDimScale = 0.70f;
 
-// Per-theme wash alphas for the accent families and every accent-DERIVED role. Only the alphas
-// differ between palettes — the hue is the user's, identically in both — so this is the whole of
-// what a theme still gets to say about the accent. Recoloring the app is now two RGB triples.
+// Per-theme wash alphas for the accent families and every accent-DERIVED role.
 struct AccentAlphas {
     float soft, mid;          // accentSoft / accentMid (and their accent2 twins)
     float selection, hover;   // selection + hover face washes
@@ -91,16 +94,15 @@ static void fillAccentFamily(float base[4], float dim[4], float soft[4], float m
     set4(mid,  rgb[0], rgb[1], rgb[2], midA);
 }
 
-// Install an accent pair into a palette. Shared by fillDark/fillLight and setAccentColors, so the
-// two families plus their derived washes are authored ONCE instead of eight literals per theme.
+// Install an accent pair into a palette, so the two families plus their derived washes are
+// authored ONCE instead of eight literals per theme.
 static void applyAccents(Palette& p, const float pri[3], const float sec[3],
                          const AccentAlphas& a) {
     fillAccentFamily(p.accent,  p.accentDim,  p.accentSoft,  p.accentMid,  pri, a.soft, a.mid);
     fillAccentFamily(p.accent2, p.accent2Dim, p.accent2Soft, p.accent2Mid, sec, a.soft, a.mid);
     // These five ARE the accent, just at a different wash weight — they used to repeat the accent
     // literal verbatim, which is why they silently stopped matching whenever one of them was tuned.
-    // A user who picks orange expects the selection glow, the row hover and the HUD pill edge
-    // orange too. (Roles that merely HAPPENED to equal the old accent — statusOk/consoleOk, which
+    // (Roles that merely HAPPENED to equal the old accent — statusOk/consoleOk, which
     // mean SUCCESS, and the SolidWorks-blue datum-plane outline — are deliberately not here.)
     set4(p.selectionHighlight, pri[0], pri[1], pri[2], a.selection);
     set4(p.hoverHighlight,     pri[0], pri[1], pri[2], a.hover);
@@ -109,10 +111,7 @@ static void applyAccents(Palette& p, const float pri[3], const float sec[3],
     set4(p.treeHover,          pri[0], pri[1], pri[2], a.treeHover);
 }
 
-// The ImGuiCol slots that resolve from the accent. Owned here rather than inlined into
-// applyTheme's enum-ordered block, because setAccentColors has to re-point exactly these at
-// runtime: while they lived inline, a live recolor left every checkmark, header, resize grip and
-// tab-hover on the PREVIOUS accent until the user toggled the theme.
+// The ImGuiCol slots that resolve from the accent.
 static void applyAccentStyleColors() {
     ImVec4* c = ImGui::GetStyle().Colors;
     const Palette& p = palette;
@@ -137,8 +136,7 @@ static void applyAccentStyleColors() {
 }
 
 // =========================================================================
-// Dark palette (the original dark chrome, byte-for-byte where possible; accent comes from the
-// live user pair, so nothing in here names a brand hue)
+// Dark palette (the original dark chrome, byte-for-byte where possible)
 // =========================================================================
 static void fillDark(Palette& p) {
     // chrome
@@ -156,8 +154,8 @@ static void fillDark(Palette& p) {
     set4(p.textDim,       0.620f,0.660f,0.720f, 1);   // brighter on glass rows over viewport bleed
     set4(p.textDisabled,  0.471f,0.502f,0.549f, 1);
     // accent + accent2 families and every accent-derived wash (selection/hover/overlay border/
-    // chip/tree hover). Colors come from the LIVE user pair, never a literal.
-    applyAccents(p, gAccentPrimary, gAccentSecondary, kDarkAccentAlphas);
+    // chip/tree hover).
+    applyAccents(p, kDarkAccentPrimary, kDarkAccentSecondary, kDarkAccentAlphas);
     // interactive
     set4(p.button,        0.149f,0.176f,0.220f, 1);
     set4(p.buttonHovered, 0.184f,0.224f,0.275f, 1);
@@ -166,16 +164,16 @@ static void fillDark(Palette& p) {
     set4(p.frameBg,       0.129f,0.149f,0.184f, 1);
     set4(p.frameBgHovered,0.165f,0.192f,0.235f, 1);
     set4(p.frameBgActive, 0.192f,0.224f,0.271f, 1);
-    // viewport — C25: light studio gradient in BOTH themes (SolidWorks look)
-    set4(p.viewportTop,   0.957f,0.965f,0.976f, 1);   // #F4F6F9
-    set4(p.viewportMid,   0.851f,0.867f,0.894f, 1);   // #D9DDE4
-    set4(p.viewportBottom,0.933f,0.941f,0.953f, 1);   // #EEF0F3 floor glow
-    set4(p.viewportEdge,  0.090f,0.100f,0.120f, 1);
+    // viewport: dark studio
+    set4(p.viewportTop,   0.165f,0.184f,0.224f, 1);
+    set4(p.viewportMid,   0.110f,0.125f,0.157f, 1);
+    set4(p.viewportBottom,0.141f,0.161f,0.196f, 1);   // floor glow
+    set4(p.viewportEdge,  0.860f,0.890f,0.940f, 1);
     set4(p.partDefault,   0.776f,0.792f,0.847f, 1);   // #C6CAD8
-    set4(p.groundShadow,  0.200f,0.220f,0.260f, 0.35f);
+    set4(p.groundShadow,  0.000f,0.000f,0.000f, 0.45f);
     set4(p.overlayBg,     0.039f,0.055f,0.075f, 0.843f);
     set4(p.overlayText,   0.886f,0.906f,0.941f, 0.941f);
-    // datum planes (light-blue, SolidWorks look — viewport is light in both themes)
+    // datum planes (light-blue, SolidWorks look)
     set4(p.planeFill,    0.380f,0.620f,0.910f, 0.140f);   // C25: 0.085 was imperceptible
     set4(p.planeOutline, 0.290f,0.540f,0.870f, 0.700f);
     // C24 orientation-triad axes
@@ -199,14 +197,15 @@ static void fillDark(Palette& p) {
     set4(p.camStock,   0.55f,0.60f,0.68f, 0.50f);
     set4(p.camTool,    0.95f,0.80f,0.25f, 0.90f);
     set4(p.sketchUnder, 0.337f,0.612f,0.960f, 1);
-    set4(p.sketchGrid,  0.520f,0.560f,0.620f, 0.18f);
-    // C40: dark sketch ink — the viewport canvas is light in both themes.
-    set4(p.sketchInk,     0.090f,0.100f,0.125f, 1);
-    set4(p.sketchDimLine, 0.165f,0.184f,0.220f, 1);
-    // C41: relation-badge chips (light green fill + darker green border; glyph = sketchInk).
-    set4(p.sketchRelBg,     0.550f,0.780f,0.550f, 0.90f);
-    set4(p.sketchRelBorder, 0.300f,0.520f,0.300f, 1);
-    // C49: inference ink (dashed alignment lines + snap markers) — amber on the light canvas.
+    set4(p.sketchGrid,  0.620f,0.660f,0.720f, 0.18f);
+    // C40: light sketch ink on the dark viewport.
+    set4(p.sketchInk,     0.930f,0.945f,0.970f, 1);
+    set4(p.sketchDimLine, 0.760f,0.800f,0.860f, 1);
+    set4(p.sketchExternal, 0.960f,0.560f,0.800f, 1);   // pink: violet is the selection accent
+    // C41: relation-badge chips (dark green fill + lighter green border; glyph = sketchInk).
+    set4(p.sketchRelBg,     0.140f,0.300f,0.170f, 0.92f);
+    set4(p.sketchRelBorder, 0.380f,0.640f,0.400f, 1);
+    // C49: inference ink (dashed alignment lines + snap markers).
     set4(p.sketchInfer,     0.950f,0.650f,0.200f, 0.85f);
     // status
     set4(p.statusOk,   0.459f,0.859f,0.549f, 1);    // success green (was the accent literal)
@@ -259,7 +258,7 @@ static void fillDark(Palette& p) {
 }
 
 // =========================================================================
-// Light palette (SolidWorks-style: near-white chrome, slate text; accent from the user pair)
+// Light palette (SolidWorks-style: near-white chrome, slate text)
 // =========================================================================
 static void fillLight(Palette& p) {
     // SolidWorks-ish neutral palette:
@@ -268,7 +267,7 @@ static void fillLight(Palette& p) {
     //   window bg:         #F5F5F5
     //   header / menu:     #E8E8E8
     //   text:              #1E2329 (near-black slate)
-    //   selection:         the user's PRIMARY accent (orange out of the box)
+    //   selection:         the theme's primary accent (orange)
     //   datum planes:      #4A8ADE (a CAD convention, independent of the accent)
 
     // chrome
@@ -285,8 +284,7 @@ static void fillLight(Palette& p) {
     set4(p.text,          0.118f,0.137f,0.196f, 1);   // #1E2332 slate
     set4(p.textDim,       0.357f,0.384f,0.439f, 1);   // secondary grey (a touch darker = more legible)
     set4(p.textDisabled,  0.561f,0.580f,0.612f, 1);   // disabled (slightly stronger than before)
-    // accent + accent2: same live user pair as the dark palette, at the lighter wash alphas.
-    applyAccents(p, gAccentPrimary, gAccentSecondary, kLightAccentAlphas);
+    applyAccents(p, kLightAccentPrimary, kLightAccentSecondary, kLightAccentAlphas);
     // interactive
     set4(p.button,        0.922f,0.922f,0.922f, 1);
     set4(p.buttonHovered, 0.831f,0.886f,0.969f, 1);   // light-blue tint
@@ -295,7 +293,7 @@ static void fillLight(Palette& p) {
     set4(p.frameBg,       0.949f,0.949f,0.949f, 1);
     set4(p.frameBgHovered,0.878f,0.918f,0.980f, 1);
     set4(p.frameBgActive, 0.800f,0.867f,0.961f, 1);
-    // viewport — C25: same light studio gradient as dark theme (SolidWorks look)
+    // viewport — C25: light studio gradient (SolidWorks look)
     set4(p.viewportTop,   0.957f,0.965f,0.976f, 1);   // #F4F6F9
     set4(p.viewportMid,   0.851f,0.867f,0.894f, 1);   // #D9DDE4
     set4(p.viewportBottom,0.933f,0.941f,0.953f, 1);   // #EEF0F3 floor glow
@@ -304,7 +302,7 @@ static void fillLight(Palette& p) {
     set4(p.groundShadow,  0.200f,0.220f,0.260f, 0.35f);
     set4(p.overlayBg,     0.961f,0.961f,0.961f, 0.882f);
     set4(p.overlayText,   0.118f,0.137f,0.196f, 0.941f);
-    // datum planes (same light-blue as dark theme — viewport gradient is identical)
+    // datum planes (same light-blue as dark theme)
     set4(p.planeFill,    0.380f,0.620f,0.910f, 0.140f);   // C25: 0.090 was imperceptible
     // planeOutline is the SolidWorks datum-plane blue, NOT the accent — it only looked like the
     // accent while the light accent happened to be SW blue. Pinned to the dark palette's value so
@@ -333,22 +331,22 @@ static void fillLight(Palette& p) {
     // C18 sketch mode (SW blue under-defined, darker grid on the light studio)
     set4(p.sketchUnder, 0.000f,0.471f,0.843f, 1);
     set4(p.sketchGrid,  0.420f,0.447f,0.502f, 0.22f);
-    // C40: dark sketch ink (same in both themes — the canvas is always light).
+    // C40: dark sketch ink on the light viewport.
     set4(p.sketchInk,     0.090f,0.100f,0.125f, 1);
     set4(p.sketchDimLine, 0.165f,0.184f,0.220f, 1);
-    // C41: relation-badge chips (same in both themes — drawn on the light canvas).
+    // C41: relation-badge chips (light green fill + darker green border; glyph = sketchInk).
     set4(p.sketchRelBg,     0.550f,0.780f,0.550f, 0.90f);
     set4(p.sketchRelBorder, 0.300f,0.520f,0.300f, 1);
-    // C49: inference ink (same in both themes — drawn on the light canvas).
+    // C49: inference ink.
     set4(p.sketchInfer,     0.950f,0.650f,0.200f, 0.85f);
     // status
     set4(p.statusOk,   0.039f,0.573f,0.176f, 1);    // #0A9230 green
-    set4(p.statusWarn, 0.784f,0.549f,0.000f, 1);    // #C88C00 amber
+    set4(p.statusWarn, 0.588f,0.388f,0.000f, 1);    // #966300 amber, dark enough for text
     set4(p.statusErr,  0.831f,0.118f,0.094f, 1);    // #D41E18 red
     // console (light bg console — keep text readable)
     set4(p.consoleDefault,0.118f,0.137f,0.196f,1);
     set4(p.consoleOk,   0.039f,0.573f,0.176f, 1);
-    set4(p.consoleWarn, 0.784f,0.549f,0.000f, 1);
+    set4(p.consoleWarn, 0.588f,0.388f,0.000f, 1);
     set4(p.consoleErr,  0.831f,0.118f,0.094f, 1);
     set4(p.consoleDim,  0.420f,0.447f,0.502f, 1);
     // code/diff
@@ -389,6 +387,13 @@ static void fillLight(Palette& p) {
     set4(p.controlBorder,  0.560f, 0.590f, 0.660f, 0.55f);  // soft grey-blue control edge
 }
 
+Palette themePalette(Theme t) {
+    Palette p;
+    if (t == Theme::Light) fillLight(p);
+    else                   fillDark(p);
+    return p;
+}
+
 // =========================================================================
 // Apply: fill ImGuiStyle from the chosen theme, then update ui::palette
 // =========================================================================
@@ -397,10 +402,7 @@ void applyTheme(Theme t, float scale) {
     uiScale     = scale;   // expose the content scale to custom-drawn widgets (ribbon, etc.)
 
     // Step 1: fill the palette struct
-    if (t == Theme::Light)
-        fillLight(palette);
-    else
-        fillDark(palette);
+    palette = themePalette(t);
 
     // Step 2: set ImGuiStyle. Reset first so runtime toggles and repair calls are
     // idempotent; otherwise ScaleAllSizes and any roles not explicitly overwritten
@@ -504,24 +506,10 @@ void applyTheme(Theme t, float scale) {
 
     if (scale != 1.0f) s.ScaleAllSizes(scale);
 
-    // The ribbon tiles bake the accent pair into their pixels. A theme toggle re-runs the fill
-    // with the LIVE user pair, so re-derive the atlas from the same pair — never from the theme
-    // default, which would quietly discard a custom accent on every dark/light switch. No-ops
-    // before loadIcons has decoded an atlas (the very first applyTheme at startup).
-    recolorIconAtlas(gAccentPrimary, gAccentSecondary);
-}
-
-void setAccentColors(const float primary[3], const float secondary[3]) {
-    for (int i = 0; i < 3; ++i) {
-        gAccentPrimary[i]   = primary[i];
-        gAccentSecondary[i] = secondary[i];
-    }
-    // Only the accent-owned roles are touched: re-running the whole theme fill here would reset
-    // every unrelated chrome role and, at DPI != 100%, re-scale ImGuiStyle a second time.
-    applyAccents(palette, gAccentPrimary, gAccentSecondary,
-                 (activeTheme == Theme::Light) ? kLightAccentAlphas : kDarkAccentAlphas);
-    applyAccentStyleColors();
-    recolorIconAtlas(gAccentPrimary, gAccentSecondary);
+    // The ribbon tiles bake the accent pair into their pixels, so they are retinted with the theme.
+    // Before loadIcons has decoded an atlas (the first applyTheme at startup) this only records the
+    // pair, which loadIcons replays.
+    recolorIconAtlas(palette.accent, palette.accent2);
 }
 
 // =========================================================================
@@ -944,14 +932,12 @@ GlassConfig        gGlassConfig;
 GlassStyleResolved gGlassResolved[(size_t)GlassGroup::Count];
 
 bool sameGlassStyle(const GlassStyle& a, const GlassStyle& b) {
-    return a.tintHue == b.tintHue && a.tintSat == b.tintSat &&
-           a.tintStrength == b.tintStrength && a.glassLevel == b.glassLevel &&
+    return a.glassLevel == b.glassLevel &&
            a.opacityMul == b.opacityMul && a.rounding == b.rounding &&
            a.textContrastBoost == b.textContrastBoost && a.dynamicColor == b.dynamicColor;
 }
 
 float clampF(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
-float wrapHue(float h) { h = std::fmod(h, 360.f); return h < 0.f ? h + 360.f : h; }
 }  // namespace
 
 // =========================================================================
@@ -1063,9 +1049,6 @@ void setGlassConfig(const GlassConfig& cfg) {
     {
         const GlassStyle& s = cfg.group[(size_t)GlassGroup::Global];
         GlassStyleResolved& r = gGlassResolved[(size_t)GlassGroup::Global];
-        r.tintHue           = s.tintHue      < 0.f ? 210.f : wrapHue(s.tintHue);
-        r.tintSat           = s.tintSat      < 0.f ? 0.f   : clampF(s.tintSat, 0.f, 1.f);
-        r.tintStrength      = s.tintStrength < 0.f ? 0.f   : clampF(s.tintStrength, 0.f, 1.f);
         r.glassLevel        = (s.glassLevel >= 0 && s.glassLevel <= 3) ? s.glassLevel : -1;
         r.opacityMul        = s.opacityMul < 0.f ? 1.f  : clampF(s.opacityMul, 0.25f, 2.f);
         r.rounding          = s.rounding   < 0.f ? -1.f : clampF(s.rounding, 0.f, 24.f);
@@ -1078,9 +1061,6 @@ void setGlassConfig(const GlassConfig& cfg) {
     for (size_t gi = 1; gi < (size_t)GlassGroup::Count; ++gi) {
         const GlassStyle& s = cfg.group[gi];
         GlassStyleResolved& r = gGlassResolved[gi];
-        r.tintHue           = s.tintHue      < 0.f ? g0.tintHue      : wrapHue(s.tintHue);
-        r.tintSat           = s.tintSat      < 0.f ? g0.tintSat      : clampF(s.tintSat, 0.f, 1.f);
-        r.tintStrength      = s.tintStrength < 0.f ? g0.tintStrength : clampF(s.tintStrength, 0.f, 1.f);
         r.glassLevel        = (s.glassLevel >= 0 && s.glassLevel <= 3) ? s.glassLevel : g0.glassLevel;
         r.opacityMul        = s.opacityMul < 0.f ? g0.opacityMul : clampF(s.opacityMul, 0.25f, 2.f);
         r.rounding          = s.rounding   < 0.f ? g0.rounding   : clampF(s.rounding, 0.f, 24.f);
@@ -1180,12 +1160,11 @@ const AdaptiveSurface& adaptivePanel(ImGuiID id, const ImRect& rect, GlassGroup 
     if (st.lastFrame == frame) return st.cur;   // cache fallback as well as live surfaces
     st.lastFrame = frame;
 
-    // Dark theme: panes, pinned columns and dialogs follow the THEME, not the backdrop. The
-    // viewport keeps its light studio gradient in both themes (C25), so a sampled surface came
-    // back light with dark ink inside dark chrome (mixed theme, theme-colored frames reading as
-    // black blocks), and a stale sample from a viewport hidden behind PLM/AI/CAM bodies left
-    // those panes light or their ink dark-on-dark. Only HUD chips drawn ON the viewport adapt.
-    if (activeTheme == Theme::Dark && group != GlassGroup::Hud) {
+    // Panes, pinned columns and dialogs follow the THEME, not the backdrop: a sampled surface came
+    // back light inside dark chrome, a stale sample from a hidden viewport left panes with the wrong
+    // ink, and in light the columns dissolved into the studio gradient. Only HUD chips drawn ON the
+    // viewport adapt.
+    if (group != GlassGroup::Hud) {
         st.lum    = -1.f;   // a later switch to light snaps to its first live sample
         st.dynHue = -1.f;
         st.dynSat = st.dynVar = 0.f;
@@ -1336,7 +1315,7 @@ void glassPanel(ImDrawList* dl, const ImRect& rect, GlassLevel level, float roun
         dl->AddRectFilled(mn, mx, ImGui::ColorConvertFloat4ToU32(tint), r);
     } else {
         // Layered fallback when no live backdrop (first frame / hidden viewport), and the theme
-        // glass for themeTone surfaces (dark theme panes must not show the light backdrop).
+        // glass for themeTone surfaces (panes must not show the viewport).
         glassBackground(dl, mn, mx, rDp, alpha * std::min(1.f, rs.opacityMul));
         ImVec4 tint = surf.tint;
         tint.w = tintAlpha * 0.5f * rs.opacityMul * alpha;
@@ -1349,7 +1328,7 @@ void glassPanel(ImDrawList* dl, const ImRect& rect, GlassLevel level, float roun
     const float hairline = 1.f * s;
     const float strokeW  = 1.5f * s;
     const float inset    = r * 0.6f;
-    const bool  dark     = (activeTheme == Theme::Dark);
+    const bool  dark     = (activeTheme != Theme::Light);
 
     const float hiA = dark ? 0.11f : 0.14f;
     const float lineY = mn.y + strokeW;
@@ -1372,7 +1351,7 @@ void glassPanel(ImDrawList* dl, const ImRect& rect, GlassLevel level, float roun
 }
 
 void pinnedColumnSurface(ImDrawList* dl, const ImRect& rect, GlassGroup group) {
-    if (activeTheme != Theme::Dark || !dl || rect.GetWidth() <= 0.f || rect.GetHeight() <= 0.f)
+    if (!dl || rect.GetWidth() <= 0.f || rect.GetHeight() <= 0.f)
         return;
     // Same bubble radius rule as the column windows: the group's rounding knob (applied inside
     // glassPanel) wins, else the 12 dp column default.

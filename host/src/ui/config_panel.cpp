@@ -157,13 +157,6 @@ void ConfigPanel::drawBody(AppState& st) {
     if (cacheValid_ && cacheRevision_ != st.docMirror.revision()) cacheValid_ = false;
     if (!cacheValid_) refresh(st);
 
-    // ---- header ----
-    ImGui::PushFont(st.fonts.medium);
-    ImGui::TextColored(accentCol, "Configurations");
-    ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::TextColored(dimCol, "(%d)", (int)names_.size());
-
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(dimCol, "Saved in this document. Select a row to inspect overrides. "
                                "Edit values in Design Table.");

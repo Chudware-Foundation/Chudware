@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <unordered_set>
+#include <utility>
 
 #include "imgui.h"
 #include "imgui_internal.h"   // GetWindowDockNode + DockNodeBeginAmendTabBar (tab-bar "+" New file)
@@ -47,6 +48,7 @@
 #include "sim/sim_interaction.h"
 #include "sim/sim_scene.h"
 #include "evaluate_dialogs.h"  // Measure/Mass viewport overlays + body alpha
+#include "widgets/ribbon.h"    // command availability for the right-click menu
 #include "../app_commands.h"
 #include "appearance_common.h"  // W1-B (item 9): shared MaterialPreset table + appearance picker
 #include "drawing_panel.h"  // DRAWINGS: 2D sheet renderer for a Drawing tab
@@ -748,7 +750,7 @@ struct SimulationFaceDrag {
     std::string docId;
     nlohmann::json selector;
     render::PickHit hit;
-    long revision = -1;
+    uint64_t mesh = 0;  // Renderer::meshGeneration() the face was picked on
 };
 static SimulationFaceDrag s_simFaceDrag;
 
@@ -826,7 +828,6 @@ struct DimDrag {
     double      oldValue = 0.0;       // value before the drag
     double      curValue = 0.0;       // current applied value
     double      lastApplied = 1e30;   // last value actually sent (skip dup samples)
-    double      lastFireT = -1e9;     // last time a drag sample fired a preview (rate throttle)
     bool        clamped  = false;     // last sample hit the min/range clamp
     ImVec2      pressPos = {0, 0};    // screen pos at press (drag origin)
     float       dsx = 0, dsy = 0;     // unit screen-space drag direction (value grows along this)
@@ -1052,6 +1053,38 @@ static bool extrudeSketchPlane(AppState& st, const std::string& fid, Vec3& origi
     return false;
 }
 
+// The handle of an extrude whose profile is a flat model face. The picked selector already holds
+// that face's centre and outward normal, and the walls it grows usually join the body's own, which
+// leaves no cap pair to measure. A boss grows along the normal and a cut against it; flip reverses
+// either one.
+static bool extrudeFaceHandle(AppState& st, const std::string& fid, bool flip, double depth,
+                              Vec3& axisOut, float anchorOut[3]) {
+    const nlohmann::json* feat = findFeature(st.docMirror.tree(), fid);
+    if (!feat || !feat->contains("refs") || !(*feat)["refs"].is_object()) return false;
+    const nlohmann::json profile = (*feat)["refs"].value("profile", nlohmann::json());
+    const nlohmann::json face = profile.is_array() && !profile.empty() ? profile.front() : profile;
+    if (!face.is_object() || face.value("kind", std::string()) != "face") return false;
+    const auto vec = [&](const char* key, Vec3& out) {
+        const auto v = face.find(key);
+        if (v == face.end() || !v->is_array() || v->size() != 3) return false;
+        for (const auto& e : *v)
+            if (!e.is_number()) return false;
+        out = Vec3((*v)[0].get<float>(), (*v)[1].get<float>(), (*v)[2].get<float>());
+        return true;
+    };
+    Vec3 centre, normal;
+    if (!vec("centroid", centre) || !vec("axis", normal)) return false;
+    const nlohmann::json params = feat->value("params", nlohmann::json::object());
+    if (params.value("start", std::string("sketch_plane")) != "sketch_plane") return false;
+    if (params.value("end", std::string("blind")) == "mid_plane") depth *= 0.5;
+    const float side = flip != (params.value("mode", std::string("boss")) == "cut") ? -1.0f : 1.0f;
+    axisOut = Vec3(normal.x * side, normal.y * side, normal.z * side);
+    anchorOut[0] = centre.x + axisOut.x * (float)depth;
+    anchorOut[1] = centre.y + axisOut.y * (float)depth;
+    anchorOut[2] = centre.z + axisOut.z * (float)depth;
+    return true;
+}
+
 static bool extrudeAxisHandle(AppState& st, const std::string& fid, bool flip, double depth,
                               Vec3& axisOut, float anchorOut[3]) {
     const auto& om = st.docMirror.ownerMap();
@@ -1125,6 +1158,212 @@ static bool extrudeAxisHandle(AppState& st, const std::string& fid, bool flip, d
     anchorOut[0] = farCap.c.x; anchorOut[1] = farCap.c.y; anchorOut[2] = farCap.c.z;
     return true;
 
+}
+
+// ---- live extrude depth ---------------------------------------------------------------------
+// The engine needs a full rebuild for every new depth. Until its mesh arrives the cap of the mesh
+// on screen is slid to the depth in the form, so the solid follows the pointer on every frame and
+// the exact result replaces a picture that already looks like it.
+struct DepthPreview {
+    std::string docId, featureId;
+    uint64_t generation = 0;      // renderer mesh the caps below belong to
+    bool tried = false;           // looked for its caps; once per mesh is enough
+    bool valid = false;           // caps found and their vertex weights on the GPU
+    bool midPlane = false;        // both caps move, half the depth each
+    double meshSigned = 0.0;      // depth of the mesh on screen; negative when reversed
+    Vec3 grow;                    // way the feature grows while "Reverse direction" is off
+    Vec3 cap;                     // a point on the cap the depth arrow sits on (mesh position)
+    float moved = 0.0f;           // how far that cap is drawn from its mesh position, along grow
+};
+static DepthPreview s_depth;
+
+// The depth and side the user wants now: the open form's, else the document's (a form just
+// accepted or cancelled while its mesh still loads). False when there is no plain number.
+static bool wantedDepth(AppState& st, const std::string& fid, double& depth, bool& flip) {
+    const auto* pm = st.propertyManager;
+    if (pm && pm->active() && pm->targetId() == fid) {
+        flip = false;
+        pm->dragGetCheck("flip", flip);
+        return pm->dragGetDim("depth", depth);
+    }
+    const nlohmann::json* feat = findFeature(st.docMirror.tree(), fid);
+    if (!feat || !feat->contains("params") || !(*feat)["params"].is_object()) return false;
+    const auto& params = (*feat)["params"];
+    bool expr = false;
+    flip = params.value("flip", false);
+    return dimParamValue(params, "depth", depth, expr);
+}
+
+// Find the caps of an extrude in the mesh on screen. Needs the tree and the mesh in step.
+static bool findDepthCaps(AppState& st, const std::string& fid, DepthPreview& out) {
+    const nlohmann::json* feat = findFeature(st.docMirror.tree(), fid);
+    if (!feat || feat->value("type", std::string()) != "extrude" || !feat->contains("params") ||
+        !(*feat)["params"].is_object())
+        return false;
+    const auto& params = (*feat)["params"];
+    const std::string end = params.value("end", std::string("blind"));
+    out.midPlane = end == "mid_plane" || params.value("mid_plane", false);
+    if (end != "blind" && !out.midPlane) return false;
+    double depth = 0.0;
+    bool expr = false;
+    if (!dimParamValue(params, "depth", depth, expr) || depth <= 0.0) return false;
+    const bool flip = params.value("flip", false);
+    out.meshSigned = flip ? -depth : depth;
+
+    // The caps lie parallel to the sketch, one depth away from it (half of it each way for a
+    // mid-plane extrude). This also finds the floor of a cut, which has no opposite cap.
+    Vec3 origin, normal;
+    if (extrudeSketchPlane(st, fid, origin, normal)) {
+        const float want = static_cast<float>(out.midPlane ? depth * 0.5 : depth);
+        const float tol = 1e-3f * std::max(1.0f, want) + 1e-3f;
+        bool above = false, below = false;
+        Vec3 capAbove, capBelow;
+        const auto& owners = st.docMirror.ownerMap();
+        const auto owned = owners.find(fid);
+        if (owned == owners.end()) return false;
+        for (const auto& bf : owned->second.faces) {
+            const auto it = st.faceNormalCache.find(((uint64_t)bf.first << 32) | (uint64_t)bf.second);
+            if (it == st.faceNormalCache.end()) continue;
+            const auto& v = it->second;  // {nx,ny,nz, cx,cy,cz}
+            const Vec3 n(v[0], v[1], v[2]), c(v[3], v[4], v[5]);
+            const float len = length(n);
+            if (len < 1e-6f || std::fabs(dot(n, normal)) < 0.999f * len) continue;
+            const float h = dot(c - origin, normal);
+            if (std::fabs(h - want) <= tol) { above = true; capAbove = c; }
+            else if (std::fabs(h + want) <= tol) { below = true; capBelow = c; }
+        }
+        // A second direction of the same depth leaves two candidates, and only one of them moves.
+        if (above && below && !out.midPlane) return false;
+        if (above || below) {
+            const bool up = above && !(out.midPlane && flip && below);
+            out.cap = up ? capAbove : capBelow;
+            out.grow = normal * ((up ? 1.0f : -1.0f) * (flip ? -1.0f : 1.0f));
+            return true;
+        }
+    }
+    if (out.midPlane) return false;
+    // A start offset moves both caps off the sketch plane: match them as a pair instead.
+    Vec3 axis;
+    float anchor[3];
+    if (!extrudeAxisHandle(st, fid, flip, depth, axis, anchor)) return false;
+    out.cap = Vec3(anchor[0], anchor[1], anchor[2]);
+    out.grow = axis * (flip ? -1.0f : 1.0f);
+    return true;
+}
+
+// Weight every vertex and edge point that lies on a cap: 1 on the arrow's cap, -1 on the opposite
+// cap of a mid-plane extrude. Walls and holes that end on the cap share its points and stretch.
+static bool uploadDepthWeights(AppState& st, const DepthPreview& d) {
+    const auto mesh = st.docMeshAnalysisOwner.lock();
+    const auto& owners = st.docMirror.ownerMap();
+    const auto owned = owners.find(d.featureId);
+    if (!mesh || owned == owners.end()) return false;
+    const float level = dot(d.cap, d.grow);
+    const float opposite = level - static_cast<float>(d.meshSigned);
+    const float tol = 1e-3f * std::max(1.0f, static_cast<float>(std::fabs(d.meshSigned))) + 1e-3f;
+    struct Key {
+        long long x, y, z;
+        bool operator==(const Key& o) const { return x == o.x && y == o.y && z == o.z; }
+    };
+    struct Hash {
+        size_t operator()(const Key& k) const {
+            return static_cast<size_t>(k.x * 73856093LL ^ k.y * 19349663LL ^ k.z * 83492791LL);
+        }
+    };
+    const auto key = [](const float* p) {
+        return Key{std::llround(p[0] * 1e3), std::llround(p[1] * 1e3), std::llround(p[2] * 1e3)};
+    };
+    // Which cap plane a point is on, before anything is looked up.
+    const auto side = [&](const float* p) {
+        const float h = p[0] * d.grow.x + p[1] * d.grow.y + p[2] * d.grow.z;
+        if (std::fabs(h - level) <= tol) return 1.0f;
+        return d.midPlane && std::fabs(h - opposite) <= tol ? -1.0f : 0.0f;
+    };
+    const render::BodyMesh* moving = nullptr;
+    std::unordered_set<Key, Hash> points;
+    for (const auto& body : mesh->bodies) {
+        std::unordered_set<uint32_t> faces;
+        for (const auto& bf : owned->second.faces)
+            if (bf.first == body.body_id) faces.insert(bf.second);
+        if (faces.empty()) continue;
+        const size_t before = points.size();
+        for (const auto& range : body.faces) {
+            if (range.surf_type != 0 || !faces.count(range.face_id)) continue;
+            const size_t first = size_t(range.first_tri) * 3;
+            const size_t last = first + size_t(range.tri_count) * 3;
+            if (last == first || last > body.idx.size()) continue;
+            // A cap is a flat face with all its corners on one of the planes; a wall reaches from
+            // one to the other.
+            const float on = side(&body.pos[size_t(body.idx[first]) * 3]);
+            bool cap = on != 0.0f;
+            for (size_t i = first; cap && i < last; ++i)
+                cap = side(&body.pos[size_t(body.idx[i]) * 3]) == on;
+            for (size_t i = first; cap && i < last; ++i)
+                points.insert(key(&body.pos[size_t(body.idx[i]) * 3]));
+        }
+        if (points.size() == before) continue;
+        if (moving) return false;   // caps on two bodies: leave those to the engine
+        moving = &body;
+    }
+    if (!moving) return false;
+    const auto weigh = [&](const std::vector<float>& xyz) {
+        std::vector<float> weights(xyz.size() / 3, 0.0f);
+        for (size_t i = 0; i < weights.size(); ++i) {
+            const float w = side(&xyz[i * 3]);
+            if (w != 0.0f && points.count(key(&xyz[i * 3]))) weights[i] = w;
+        }
+        return weights;
+    };
+    st.renderer->setFaceDrag(moving->body_id, weigh(moving->pos), weigh(moving->edgeLines));
+    return true;
+}
+
+static void updateDepthPreview(AppState& st) {
+    Renderer& renderer = *st.renderer;
+    DepthPreview& d = s_depth;
+    const auto* pm = st.propertyManager;
+    const std::string open = pm && pm->hasPreviewTarget() ? pm->targetId() : std::string();
+    if (d.docId != st.docMirror.docId() || !st.hasDocMesh || (!open.empty() && open != d.featureId)) {
+        renderer.clearFaceDrag();
+        d = DepthPreview{};
+        d.docId = st.docMirror.docId();
+        d.featureId = open;
+    }
+    if (d.featureId.empty() || !st.hasDocMesh) return;
+    const bool inStep = st.committedMeshDocId == d.docId &&
+                        st.committedMeshRevision == st.docMirror.revision();
+    if (d.generation != renderer.meshGeneration()) {
+        DepthPreview fresh;
+        fresh.docId = d.docId;
+        // With the form closed and its last mesh here there is nothing left to bridge.
+        if (!open.empty() || !inStep) fresh.featureId = d.featureId;
+        fresh.generation = renderer.meshGeneration();
+        d = std::move(fresh);
+        if (d.featureId.empty()) return;
+    }
+    // Get ready while the tree matches the mesh: by the time the form moves on, the next preview
+    // may already have replaced the tree.
+    if (inStep && !std::exchange(d.tried, true))
+        d.valid = findDepthCaps(st, d.featureId, d) && uploadDepthWeights(st, d);
+    if (!d.valid) return;
+
+    double depth = 0.0;
+    bool flip = false;
+    float moved = 0.0f;
+    // A depth the engine refused is not one to show.
+    const bool refused = !open.empty() && !pm->previewError().empty();
+    const bool sameEnd = open.empty() || pm->comboChoice("end") == (d.midPlane ? "mid_plane" : "blind");
+    if (!refused && sameEnd && wantedDepth(st, d.featureId, depth, flip) && depth > 0.0) {
+        double target = flip ? -depth : depth;
+        // Mid-plane has no sides. Otherwise a cap dragged through the sketch plane waits there:
+        // the solid on the other side is a different one, and only the engine has it.
+        if (d.midPlane) target = std::copysign(depth, d.meshSigned);
+        else if (target * d.meshSigned < 0.0) target = std::copysign(0.1, d.meshSigned);
+        moved = static_cast<float>((target - d.meshSigned) * (d.midPlane ? 0.5 : 1.0));
+    }
+    if (std::fabs(moved) < 1e-4f) moved = 0.0f;
+    d.moved = moved;
+    renderer.setFaceDragOffset(d.grow * moved);
 }
 
 // Build the draggable-dimension list for the selected feature, reusing the PM-form field table to
@@ -1231,7 +1470,16 @@ static std::vector<DimCandidate> dimCandidates(AppState& st, const std::string& 
                 if (st.propertyManager->dragGetCheck("flip", pmFlip)) flip = pmFlip;
             }
             Vec3 axis; float capAnchor[3];
-            if (extrudeAxisHandle(st, fid, flip, val, axis, capAnchor)) {
+            if (s_depth.valid && s_depth.featureId == fid) {
+                // Sit on the cap as it is drawn, and start a drag from the depth it shows.
+                bool wantFlip = flip;
+                wantedDepth(st, fid, c.value, wantFlip);
+                const Vec3 cap = s_depth.cap + s_depth.grow * s_depth.moved;
+                c.dirW = s_depth.grow * (flip ? -1.0f : 1.0f);
+                c.anchor[0] = cap.x; c.anchor[1] = cap.y; c.anchor[2] = cap.z;
+                extrudeAnchored = true;
+            } else if (extrudeFaceHandle(st, fid, flip, val, axis, capAnchor) ||
+                       extrudeAxisHandle(st, fid, flip, val, axis, capAnchor)) {
                 c.dirW = axis;
                 c.anchor[0] = capAnchor[0];
                 c.anchor[1] = capAnchor[1];
@@ -1767,7 +2015,7 @@ static void drawManipArrow(ImDrawList* dl, const ImVec2& c, const ImVec2& tipP, 
     const float sc = ui::uiScale;
     const ImU32 acc  = ui::Palette::toU32(pal.accent);
     const ImU32 accS = ui::Palette::toU32(pal.accentSoft);
-    float rimF[4]; ui::Palette::withAlpha(pal.viewportEdge, rimF, 0.80f);
+    float rimF[4]; ui::Palette::withAlpha(pal.modelEdge, rimF, 0.80f);
     const ImU32 rim = ui::Palette::toU32(rimF);
     const float lw = (dragging ? 3.0f : (hot ? shaftW + 0.6f : shaftW)) * sc;
     const float hl = headLen * sc, hw = headW * sc;
@@ -2163,6 +2411,12 @@ static const nlohmann::json* asmComponentByOrdinal(AppState& st, uint32_t bodyId
     return ui::featureTreeAssemblyComponent(st.docMirror.tree(), bodyId);
 }
 
+// Whether a resolved face selector (contracts/selectors.md) names a flat face.
+static bool selectorIsPlane(const std::string& selector) {
+    const auto j = nlohmann::json::parse(selector, nullptr, false);
+    return j.is_object() && j.value("surf", std::string()) == "plane";
+}
+
 // Component world origin (the translation of its row-major 16-float transform). Falls back to the
 // cached body bbox centre, then origin. transform[3],[7],[11] are tx,ty,tz (row-major).
 static Vec3 asmComponentOrigin(AppState& st, const nlohmann::json* comp, uint32_t bodyId) {
@@ -2462,6 +2716,21 @@ static bool dimHandleGeometry(AppState& st, const Renderer& renderer, const ImVe
 // independent edit_feature/checkpoint sample+cancel helpers were removed with that rework — the PM
 // owns the live preview and the single OK/Cancel commit, so there is no separate doc op to manage.)
 
+void toggleSectionView(AppState& st) { s_sectionTool.toggle(st); }
+
+bool modelViewShown(const AppState& st) {
+    using WS = AppState::Workspace;
+    return st.showViewport && !st.showWeb && st.activeTab >= 0 && !st.activeTabIsDrawing() &&
+           !st.activeTabIsEcad() &&
+           (st.activeWorkspace == WS::Model || st.activeWorkspace == WS::Manufacture ||
+            (st.activeWorkspace == WS::Simulate &&
+             !(st.simManager && st.simManager->centralViewActive())));
+}
+
+void normalToView(AppState& st) {
+    normalToSelectionOrNearestAxis(st, st.sketchMode && st.sketchMode->active());
+}
+
 void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
     // Check the session's document before any input, cancel, or outside-viewport commit path.
     if ((s_pp.active || !s_pp.checkpoint.empty()) &&
@@ -2728,7 +2997,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         if (chatEdge > cr0.x && chatEdge < hudRight) hudRight = chatEdge;
         const float hudLeft = std::max(cr0.x, ui::overlayColumnEdge(0)) + huMargin;
         const float huRoom = hudRight - huMargin - hudLeft - 2.0f * huPadX;
-        constexpr int huCount = 8;
+        constexpr int huCount = 9;
         const int huCols = std::clamp((int)((huRoom + huGap) / (huBtn + huGap)), 1, huCount);
         const int huRows = (huCount + huCols - 1) / huCols;
         const float huWidth = huCols * huBtn + (huCols - 1) * huGap + 2.0f * huPadX;
@@ -3116,8 +3385,14 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         const std::string& previewTarget =
             pmPreviewing ? st.propertyManager->targetId() : s_emptyPreviewTarget;
         const uint64_t previewHidden = viewportSetHash(st.hiddenFeatures);
-        if (s_previewDoc != viewportDocId || s_previewRevision != viewportRevision ||
-            s_previewTarget != previewTarget || s_previewHidden != previewHidden) {
+        // Face ids belong to one mesh: keep the old set until the mesh of this revision is on
+        // screen, or the wrong faces turn translucent for a few frames on every preview.
+        const bool meshBehind = !previewTarget.empty() && s_previewTarget == previewTarget &&
+                                s_previewDoc == viewportDocId && s_previewHidden == previewHidden &&
+                                st.committedMeshRevision != viewportRevision;
+        if (!meshBehind &&
+            (s_previewDoc != viewportDocId || s_previewRevision != viewportRevision ||
+             s_previewTarget != previewTarget || s_previewHidden != previewHidden)) {
             s_previewDoc = viewportDocId;
             s_previewRevision = viewportRevision;
             s_previewTarget = previewTarget;
@@ -3136,6 +3411,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 renderer.clearPreviewIsolation();
             }
         }
+        updateDepthPreview(st);
         // W2 full-bleed viewport: frame the part in the CLEAR region (clr0..clr1: between the pinned
         // columns, below the doc-tab band) via an asymmetric-frustum lens shift plus a zoom=1 fit
         // scale — NOT by moving pan_, so the published cam_.mvp/halfHeight (and thus the id-pass
@@ -3787,8 +4063,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             !s_viewSelector.active() && !tabModelLoading(st) && !st.colormapOn &&
             !st.simManager->runUi().running && ImGui::GetTopMostPopupModal() == nullptr;
         const bool simGestures = simGesturesAllowed && !st.rpc.interactionBusy();
-        if (!simGestures || s_simFaceDrag.docId != st.docMirror.docId() ||
-            s_simFaceDrag.revision != static_cast<long>(st.docMirror.revision()) ||
+        // A held face outlives short engine calls and study saves: neither changes the model.
+        if (!simGesturesAllowed || s_simFaceDrag.docId != st.docMirror.docId() ||
+            s_simFaceDrag.mesh != renderer.meshGeneration() ||
+            st.committedMeshDocId != st.docMirror.docId() ||
+            st.committedMeshRevision != st.docMirror.revision() ||
             (!sceneToolArmed && ImGui::IsKeyPressed(ImGuiKey_Escape)))
             s_simFaceDrag = {};
         if (simGestures && imgHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
@@ -3804,7 +4083,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 auto selector = nlohmann::json::parse(resolved, nullptr, false);
                 if (ui::sim::validFace(selector, face.body_id, face.topo_id)) {
                     s_simFaceDrag.docId = st.docMirror.docId();
-                    s_simFaceDrag.revision = static_cast<long>(st.docMirror.revision());
+                    s_simFaceDrag.mesh = renderer.meshGeneration();
                     s_simFaceDrag.selector = std::move(selector);
                     s_simFaceDrag.hit = face;
                 }
@@ -3870,10 +4149,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 ui::anim::requestFramesAt(60.0f);   // keep looking for the settle
             }
         }
-        if (simGestures && s_simFaceDrag.hit.valid())
+        if (s_simFaceDrag.hit.valid())
             ui::sim::faceDragSource(s_simFaceDrag.docId, s_simFaceDrag.selector,
                 s_simFaceDrag.hit.body_id, s_simFaceDrag.hit.topo_id, "Model face");
-        const bool simFaceOwnsDrag = simGestures && s_simFaceDrag.hit.valid() &&
+        const bool simFaceOwnsDrag = s_simFaceDrag.hit.valid() &&
                                      ImGui::IsMouseDown(ImGuiMouseButton_Left);
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) s_simFaceDrag = {};
         // Tab-switch loading state: while the ACTIVE part/asm tab's async activation + mesh load
@@ -4351,26 +4630,18 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                         if (newVal < lo)    { newVal = lo;    s_dim.clamped = true; }
                     }
                     s_dim.curValue = newVal;
-                    // Throttle: push to the PM field (which fires a live-preview rebuild) only when
-                    // the value moved enough to matter (angles a touch coarser) AND at most ~20 Hz.
-                    // Each field write backdates the PM debounce to rebuild immediately; on the shared
-                    // daemon an unthrottled drag machine-guns edit_feature rebuilds (one-in-flight only
-                    // bounds concurrency, not rate), so a slow rebuild stacks into multi-second stalls.
-                    // A flip toggle bypasses the rate gate (direction must feel instant); the release
-                    // always pushes the final value (below), so the committed depth is never throttled off.
-                    const double nowT = ImGui::GetTime();
-                    double thresh = s_dim.angle ? 0.25 : 0.05;
+                    // Push every change to the PM field, so the form, the live cap and the pointer
+                    // agree on each frame. The PropertyManager paces the rebuilds this asks for.
+                    double thresh = s_dim.angle ? 0.25 : 0.01;
                     bool flipChanged = s_dim.autoFlip && (s_dim.curFlip != s_dim.lastFlipApplied);
                     bool moved  = std::fabs(newVal - s_dim.lastApplied) >= thresh;
-                    bool rateOk = (nowT - s_dim.lastFireT) >= 0.05;   // ~20 previews/sec ceiling
-                    if (flipChanged || (moved && rateOk)) {
+                    if (flipChanged || moved) {
                         bool ok = st.propertyManager->dragSetDim(s_dim.param, newVal);
                         if (ok && s_dim.autoFlip)
                             st.propertyManager->dragSetCheck(s_dim.flipKey, s_dim.curFlip);
                         if (ok) {
                             s_dim.lastApplied = newVal;
                             s_dim.lastFlipApplied = s_dim.curFlip;
-                            s_dim.lastFireT = nowT;
                         }
                     }
                 }
@@ -4574,7 +4845,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         if (st.showViewport && !io.WantTextInput) {
             bool noModal = !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
             if (noModal) {
-                if (io.KeyCtrl && !inSketch) {
+                if (io.KeyCtrl && !io.KeyAlt && !inSketch) {
                     // Ctrl+1..7 = view presets (not in sketch).
                     if      (ImGui::IsKeyPressed(ImGuiKey_1)) applyViewPreset(st, ViewPreset::Front);
                     else if (ImGui::IsKeyPressed(ImGuiKey_2)) applyViewPreset(st, ViewPreset::Back);
@@ -4585,7 +4856,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     else if (ImGui::IsKeyPressed(ImGuiKey_7)) applyViewPreset(st, ViewPreset::Isometric);
                 }
                 // Ctrl+8 = Normal To — allowed in AND out of sketch (item 1).
-                if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_8))
+                if (io.KeyCtrl && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_8))
                     normalToSelectionOrNearestAxis(st, inSketch);
                 if (ImGui::IsKeyChordPressed(ImGuiKey_F) && (!inSketch || !sketch->entityDragActive()))
                     applyViewPreset(st, ViewPreset::ZoomFit);
@@ -5039,7 +5310,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
 
         // ---- 'S' shortcut bar ----
         const auto shortcutContext = inSketch3d ? ShortcutContext::Sketch3d
-            : inSketch ? ShortcutContext::Sketch2d : ShortcutContext::Model;
+            : inSketch ? ShortcutContext::Sketch2d
+            : docIsAssembly(st) ? ShortcutContext::Assembly : ShortcutContext::Model;
         s_shortcutBar.update(st, imgHovered, shortcutContext, cr0, cr1);
         s_shortcutBar.draw(st, shortcutContext);
 
@@ -5130,6 +5402,14 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
 
         ui::pushContextMenuStyle();
         if (ImGui::BeginPopup("##vp_ctx")) {
+            // The commands that act on the picked topology come first. One that does not apply is
+            // left out. A command that reads the pick waits the moment it takes to resolve.
+            const auto pickCommand = [&](const char* cmd, const char* label, bool ready = true) {
+                const ui::CommandAvailability can = ui::ribbonCommandAvailability(cmd);
+                if (!can.visible || !can.enabled) return;
+                if (ImGui::MenuItem(label, nullptr, false, ready) && st.ribbonDispatch)
+                    st.ribbonDispatch(cmd);
+            };
             // ---- ITEM 8: selection-dependent entries ----
             if (vpHasComp) {
                 ImGui::PushStyleColor(ImGuiCol_Text,
@@ -5137,6 +5417,13 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                            ui::palette.textDim[2], 1.0f));
                 ImGui::TextUnformatted(vpCompName.c_str());
                 ImGui::PopStyleColor();
+                if (ribbonCommandAvailability("asm_mate").enabled && ImGui::MenuItem("Mate"))
+                    st.requestEditComponentMates = vpCompId;
+                if (ImGui::MenuItem(st.componentIsolated(vpCompId) ? "Exit Isolate" : "Isolate"))
+                    st.toggleComponentIsolated(vpCompId);
+                if (ImGui::MenuItem(vpCompHidden ? "Show Component" : "Hide Component"))
+                    st.setComponentHidden(vpCompId, !vpCompHidden);
+                ImGui::Separator();
                 const bool pathOk = !vpCompAbsPath.empty();
                 if (!pathOk) ImGui::BeginDisabled();
                 // ITEM 11: Open Part must open a focused tab. openComponentPart dedups by path
@@ -5150,15 +5437,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (ImGui::MenuItem("Edit Model"))
                     st.enterComponentEdit(vpCompId, vpCompAbsPath);
                 if (!pathOk) ImGui::EndDisabled();
-                if (ImGui::MenuItem("Edit Mates"))
-                    st.requestEditComponentMates = vpCompId;
                 if (ImGui::MenuItem("Add to AI context")) addComponentContextRef(st, vpCompId, vpCompName);
                 if (vpHasTopoSel && (vpHasFace || vpHasEdge) &&
                     ImGui::MenuItem(vpHasFace ? "Add Face to AI context" : "Add Edge to AI context"))
                     addPickContextRef(st, st.selection.items().back().hit);
-                if (ImGui::MenuItem(vpCompHidden ? "Show Component" : "Hide Component")) {
-                    st.setComponentHidden(vpCompId, !vpCompHidden);
-                }
                 ImGui::Separator();
             }
 
@@ -5172,6 +5454,23 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 else
                     ImGui::TextUnformatted(vpHasFace ? "Face" : (vpHasEdge ? "Edge" : "Body"));
                 ImGui::PopStyleColor();
+
+                const core::SelItem& picked = st.selection.items().back();
+                const bool resolved = !picked.pending_resolve;
+                if (vpHasFace) {
+                    // These need a flat face; the resolved selector names the surface.
+                    if (!resolved || selectorIsPlane(picked.selector)) {
+                        pickCommand("sketch_new", "Sketch", resolved);
+                        pickCommand("extrude_boss", "Extrude", resolved);
+                    }
+                    if (ImGui::MenuItem("Normal To", "Ctrl+8"))
+                        normalToSelectionOrNearestAxis(st, inSketch);
+                } else if (vpHasEdge) {
+                    pickCommand("fillet", "Fillet", resolved);
+                    pickCommand("chamfer", "Chamfer", resolved);
+                }
+                pickCommand("eval_measure", "Measure");
+                ImGui::Separator();
 
                 // Edit owning feature when we know it.
                 if (!st.selectedFeatureId.empty() && st.propertyManager) {
@@ -5238,23 +5537,6 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             }
 
             // Empty-space / always-available view commands.
-            if (ImGui::BeginMenu("View Orientation")) {
-                struct { const char* lbl; ViewPreset p; } prows[] = {
-                    {"Front",    ViewPreset::Front},
-                    {"Back",     ViewPreset::Back},
-                    {"Left",     ViewPreset::Left},
-                    {"Right",    ViewPreset::Right},
-                    {"Top",      ViewPreset::Top},
-                    {"Bottom",   ViewPreset::Bottom},
-                    {"Isometric",ViewPreset::Isometric},
-                };
-                for (const auto& r : prows)
-                    if (ImGui::MenuItem(r.lbl)) applyViewPreset(st, r.p);
-                ImGui::Separator();
-                if (ImGui::MenuItem("Normal To (Ctrl+8)"))
-                    normalToSelectionOrNearestAxis(st, inSketch);
-                ImGui::EndMenu();
-            }
             if (ImGui::MenuItem("Zoom to Fit (F)"))   applyViewPreset(st, ViewPreset::ZoomFit);
             {
                 bool hasSelection = !st.selection.empty();
@@ -5266,8 +5548,25 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 s_zoomAreaArmed    = true;
                 s_zoomAreaDragging = false;
             }
-            if (ImGui::BeginMenu("Display Style")) {
-                struct { const char* lbl; int val; } drows[] = {
+            if (ImGui::MenuItem("Section View", nullptr, s_sectionTool.active()))
+                s_sectionTool.toggle(st);
+            // The heads-up toolbar's three lists in one level: no submenu opens another.
+            if (ImGui::BeginMenu("View")) {
+                static constexpr struct { const char* lbl; const char* keys; ViewPreset p; } prows[] = {
+                    {"Front",     "Ctrl+1", ViewPreset::Front},
+                    {"Back",      "Ctrl+2", ViewPreset::Back},
+                    {"Left",      "Ctrl+3", ViewPreset::Left},
+                    {"Right",     "Ctrl+4", ViewPreset::Right},
+                    {"Top",       "Ctrl+5", ViewPreset::Top},
+                    {"Bottom",    "Ctrl+6", ViewPreset::Bottom},
+                    {"Isometric", "Ctrl+7", ViewPreset::Isometric},
+                };
+                for (const auto& r : prows)
+                    if (ImGui::MenuItem(r.lbl, r.keys)) applyViewPreset(st, r.p);
+                if (ImGui::MenuItem("Normal To", "Ctrl+8"))
+                    normalToSelectionOrNearestAxis(st, inSketch);
+                ImGui::SeparatorText("Display Style");
+                static constexpr struct { const char* lbl; int val; } drows[] = {
                     {"Shaded",                0},
                     {"Shaded with Edges",     1},
                     {"Hidden Lines Removed",  2},
@@ -5280,12 +5579,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                         renderer.setDisplayStyle(static_cast<DisplayStyle>(dr.val));
                     }
                 }
-                ImGui::EndMenu();
-            }
-            if (ImGui::MenuItem("Section View", nullptr, s_sectionTool.active()))
-                s_sectionTool.toggle(st);
-            // Hide/show references — empty-space menu and always available.
-            if (ImGui::BeginMenu("Hide / Show")) {
+                ImGui::SeparatorText("Hide / Show");
                 bool allPlanes = st.planeVisEff[0] && st.planeVisEff[1] && st.planeVisEff[2];
                 if (ImGui::MenuItem("Reference Planes", nullptr, allPlanes)) {
                     bool nv = !allPlanes;
@@ -5299,6 +5593,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 bool anyBodyHidden = false;
                 for (uint8_t v : st.bodyVisible) if (!v) { anyBodyHidden = true; break; }
                 if (anyBodyHidden && ImGui::MenuItem("Show All Bodies")) {
+                    for (auto& component : st.componentHiddenOverrides) component.second = false;
                     std::fill(st.bodyVisible.begin(), st.bodyVisible.end(), (uint8_t)1);
                     st.applyBodyVisibility();
                 }
@@ -5415,7 +5710,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // ---- C25 W3-J: heads-up view toolbar (SolidWorks-style, fully functional) ----
         // Top-right row-only glass pills; fades when idle so the central workspace stays clear.
         // Groups: [zoom-fit | zoom-area | pan | rotate] [view-orientation ▾] [display-style ▾]
-        //         [hide/show ▾] [section]
+        //         [hide/show ▾] [section | measure]
         if (!inSketch && hudStripUsable) {
             const auto& hpal = ui::palette;
             ImDrawList* hdl = ImGui::GetWindowDrawList();
@@ -5433,10 +5728,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const bool hudHot = hudZone.Contains(mp) || s_zoomAreaArmed ||
                 ImGui::IsPopupOpen("##hu_vieworient") || ImGui::IsPopupOpen("##hu_dispstyle") ||
                 ImGui::IsPopupOpen("##hu_hideshow");
-            // Idle floor raised 0.20 -> 0.38 (contrast audit P1): at 0.20 the idle icons landed at
-            // ~25% alpha and vanished over busy/contrasty models. The icon floor and a fixed halo
+            // Idle floor 0.65: lower and the resting icons fade out over the dark canvases and over
+            // busy models. The icon floor and a fixed halo
             // minimum below keep the resting toolbar findable over ANY backdrop.
-            const float targetFade = hudHot ? 1.0f : 0.38f;
+            const float targetFade = hudHot ? 1.0f : 0.65f;
             s_huFade += (targetFade - s_huFade) * std::min(1.0f, io.DeltaTime * 10.0f);
             const float pillA = 0.38f * s_huFade;
             const int iconA = (int)(200.0f * s_huFade + 55.0f);
@@ -5681,6 +5976,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             // [7] Section view toggle
             if (huBtn(7, "section_view", "Section View", s_sectionTool.active()))
                 s_sectionTool.toggle(st);
+            // [8] Measure the selection, or whatever is picked next
+            if (huBtn(8, "measure", "Measure",
+                      st.evaluateDialogs && st.evaluateDialogs->openWindowKind() == "measure") &&
+                st.ribbonDispatch)
+                st.ribbonDispatch("eval_measure");
 
             ImGui::PopID();
 
@@ -5803,10 +6103,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const float e = ui::overlayColumnEdge(1);
                 if (e > cr0.x + ts.x + 60.0f * s2 && e < cr1.x) pickRight = e;
             }
-            // Below the heads-up toolbar row (btn 22 + pad 2*2 + inset 6) when that row is drawn,
-            // else at the top inset — the two used to stack on the same corner and the readout
-            // ghosted the toolbar icons.
-            ImVec2 p1(pickRight - 8 * s2, cr0.y + (inSketch ? 8.0f : 40.0f) * s2);
+            // Below the heads-up toolbar when it is drawn, else at the top inset: the two share a
+            // corner, and the readout must not cover the toolbar's icons.
+            ImVec2 p1(pickRight - 8 * s2, !inSketch && hudStripUsable
+                                              ? huTop + huHeight + 6.0f * s2
+                                              : cr0.y + (inSketch ? 8.0f : 40.0f) * s2);
             ImVec2 p0(p1.x - ts.x - 14.0f * s2, p1.y);
             ImVec2 p1b(p1.x, p1.y + ts.y + 8.0f * s2);
             const ui::AdaptiveSurface& pickSurf =
@@ -6311,8 +6612,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     vdl->AddTriangleFilled(tip, p1, p2, col);
                 }
             }
-            // Hub: canvas-stable dark ink over a light halo disc (was overlayText — near-white in
-            // the dark theme, washed out on the light canvas).
+            // Hub: canvas ink over a canvas-toned halo disc.
             vdl->AddCircleFilled(ImVec2(cx, cy), 2.8f * ts, axHalo);
             vdl->AddCircleFilled(ImVec2(cx, cy), 2.0f * ts,
                                  ui::Palette::toU32(ui::palette.viewportEdge));

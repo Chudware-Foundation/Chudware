@@ -3,7 +3,14 @@
 #include <BOPAlgo_PaveFiller.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepCheck_ListIteratorOfListOfStatus.hxx>
+#include <BRepCheck_Shell.hxx>
+#include <BRepCheck_Solid.hxx>
+#include <BRep_Builder.hxx>
 #include <BRepGProp.hxx>
+#include <BRepGProp_Domain.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRepGProp_Vinert.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepTools_History.hxx>
@@ -45,10 +52,14 @@
 #include <signal.h>
 #endif
 #include <TopTools_ListOfShape.hxx>
+#include <TopTools_MapOfShape.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS.hxx>
 #include <gp_Lin.hxx>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 #include "geom/op_history.h"
@@ -114,7 +125,8 @@ bool want_run_parallel_list(const TopTools_ListOfShape& args,
 
 // Run a two-operand boolean in (optionally) parallel deferred form.
 template <class Op>
-TopoDS_Shape run_pair(const TopoDS_Shape& a, const TopoDS_Shape& b, bool* warned = nullptr) {
+TopoDS_Shape run_pair(const TopoDS_Shape& a, const TopoDS_Shape& b, bool* warned = nullptr,
+                      bool outward = false) {
     if (a.IsNull()) return TopoDS_Shape();
     TopTools_ListOfShape args, tls;
     args.Append(a);
@@ -124,6 +136,7 @@ TopoDS_Shape run_pair(const TopoDS_Shape& a, const TopoDS_Shape& b, bool* warned
     op.SetTools(tls);
     op.SetRunParallel(want_run_parallel(a, b) ? Standard_True : Standard_False);
     op.SetNonDestructive(Standard_True);  // never mutate cached argument TShapes (see above)
+    if (outward) op.SetCheckInverted(Standard_False);
     op.Build();
     if (!op.IsDone()) return TopoDS_Shape();
     if (warned) *warned = op.HasWarnings();
@@ -141,7 +154,8 @@ TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     return fuse_unify(a, b, BooleanAccept());
 }
 
-TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept) {
+TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept,
+                        bool outward) {
     // Run fuse with the deferred API so we can inspect SectionEdges
     // before paying for UnifySameDomain (no-op / expensive walk when disjoint).
     if (b.IsNull()) return a;
@@ -154,6 +168,7 @@ TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const Bool
     op.SetTools(tls);
     op.SetRunParallel(want_run_parallel(a, b) ? Standard_True : Standard_False);
     op.SetNonDestructive(Standard_True);
+    if (outward) op.SetCheckInverted(Standard_False);
     op.Build();
     if (!op.IsDone()) return TopoDS_Shape();
     if (op_history_recording()) op_history_record(op.History());
@@ -214,13 +229,14 @@ TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     return cut_unify(a, b, BooleanAccept());
 }
 
-TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept) {
+TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b, const BooleanAccept& accept,
+                      bool outward) {
     // A cut tool flush with an existing face (a pocket floor level with a step, a slot
     // through a wall joint) leaves the survivors of that face split along the tool's
     // boundary; build123d's BuildPart subtract runs clean() for the same reason.
     if (b.IsNull()) return a;
     bool warned = false;
-    const TopoDS_Shape out = run_pair<BRepAlgoAPI_Cut>(a, b, &warned);
+    const TopoDS_Shape out = run_pair<BRepAlgoAPI_Cut>(a, b, &warned, outward);
     if (out.IsNull() || (accept && !accept(out, warned))) return out;
     return unify_same_domain(out);
 }
@@ -382,8 +398,134 @@ bool has_unsafe_merge(const TopoDS_Shape& input) {
     return found;
 }
 
+namespace {
+
+// Whether UnifySameDomain could join two faces that share an edge. Exact for planes and
+// cylinders, which are nearly every face of a machined part; any other pair may join. The
+// tolerances are far looser than the algorithm's own (1e-7 mm, 1e-12 rad), so rounding here
+// can only answer "may".
+bool faces_may_join(const TopoDS_Face& a, const TopoDS_Face& b) {
+    constexpr double kAngular = 1e-6, kLinear = 1e-4;
+    TopLoc_Location la, lb;
+    Handle(Geom_Surface) sa = BRep_Tool::Surface(a, la), sb = BRep_Tool::Surface(b, lb);
+    if (sa.IsNull() || sb.IsNull() || (sa == sb && la == lb)) return true;
+    if (auto trimmed = Handle(Geom_RectangularTrimmedSurface)::DownCast(sa))
+        sa = trimmed->BasisSurface();
+    if (auto trimmed = Handle(Geom_RectangularTrimmedSurface)::DownCast(sb))
+        sb = trimmed->BasisSurface();
+    const auto plane_a = Handle(Geom_Plane)::DownCast(sa);
+    const auto plane_b = Handle(Geom_Plane)::DownCast(sb);
+    const auto cyl_a = Handle(Geom_CylindricalSurface)::DownCast(sa);
+    const auto cyl_b = Handle(Geom_CylindricalSurface)::DownCast(sb);
+    if (!plane_a.IsNull() && !plane_b.IsNull()) {
+        const gp_Pln pa = plane_a->Pln().Transformed(la.Transformation());
+        const gp_Pln pb = plane_b->Pln().Transformed(lb.Transformation());
+        return pa.Axis().Direction().IsParallel(pb.Axis().Direction(), kAngular) &&
+               pa.Distance(pb.Location()) < kLinear;
+    }
+    if (!cyl_a.IsNull() && !cyl_b.IsNull()) {
+        const gp_Cylinder ca = cyl_a->Cylinder().Transformed(la.Transformation());
+        const gp_Cylinder cb = cyl_b->Cylinder().Transformed(lb.Transformation());
+        return std::abs(ca.Radius() - cb.Radius()) < kLinear &&
+               ca.Axis().Direction().IsParallel(cb.Axis().Direction(), kAngular) &&
+               gp_Lin(ca.Axis()).Distance(cb.Location()) < kLinear;
+    }
+    return !((!plane_a.IsNull() && !cyl_b.IsNull()) || (!cyl_a.IsNull() && !plane_b.IsNull()));
+}
+
+// Whether UnifySameDomain could join two edges that meet at a vertex no other edge uses.
+// Exact for lines and circles; the tolerances are loose as in faces_may_join.
+bool edges_may_join(const TopoDS_Edge& a, const TopoDS_Edge& b) {
+    constexpr double kAngular = 1e-6, kLinear = 1e-4;
+    double first, last;
+    TopLoc_Location la, lb;
+    Handle(Geom_Curve) ca = BRep_Tool::Curve(a, la, first, last);
+    Handle(Geom_Curve) cb = BRep_Tool::Curve(b, lb, first, last);
+    if (ca.IsNull() || cb.IsNull()) return true;
+    if (auto trimmed = Handle(Geom_TrimmedCurve)::DownCast(ca)) ca = trimmed->BasisCurve();
+    if (auto trimmed = Handle(Geom_TrimmedCurve)::DownCast(cb)) cb = trimmed->BasisCurve();
+    const auto line_a = Handle(Geom_Line)::DownCast(ca), line_b = Handle(Geom_Line)::DownCast(cb);
+    const auto circ_a = Handle(Geom_Circle)::DownCast(ca);
+    const auto circ_b = Handle(Geom_Circle)::DownCast(cb);
+    if (!line_a.IsNull() && !line_b.IsNull())
+        return line_a->Lin().Direction().Transformed(la.Transformation()).IsParallel(
+            line_b->Lin().Direction().Transformed(lb.Transformation()), kAngular);
+    if (!circ_a.IsNull() && !circ_b.IsNull())
+        return circ_a->Location().Transformed(la.Transformation()).Distance(
+                   circ_b->Location().Transformed(lb.Transformation())) < kLinear;
+    return !((!line_a.IsNull() && !circ_b.IsNull()) || (!circ_a.IsNull() && !line_b.IsNull()));
+}
+
+}  // namespace
+
+bool nothing_to_unify(const TopoDS_Shape& s) {
+    // UnifySameDomain joins faces only across an edge that exactly two faces use, and edges
+    // only at a vertex that exactly two edges use.
+    TopTools_IndexedDataMapOfShapeListOfShape users;
+    TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, users);
+    for (int i = 1; i <= users.Extent(); ++i) {
+        const TopTools_ListOfShape& faces = users(i);
+        if (faces.Extent() != 2 || faces.First().IsSame(faces.Last())) continue;
+        if (faces_may_join(TopoDS::Face(faces.First()), TopoDS::Face(faces.Last()))) return false;
+    }
+    users.Clear();
+    TopExp::MapShapesAndUniqueAncestors(s, TopAbs_VERTEX, TopAbs_EDGE, users);
+    for (int i = 1; i <= users.Extent(); ++i) {
+        const TopTools_ListOfShape& edges = users(i);
+        if (edges.Extent() != 2) continue;
+        if (edges_may_join(TopoDS::Edge(edges.First()), TopoDS::Edge(edges.Last()))) return false;
+    }
+    return true;
+}
+
+bool valid_except_shared_faces(const TopoDS_Shape& result, const TopoDS_Shape& target) {
+    if (result.IsNull() || target.IsNull()) return false;
+    try {
+        TopTools_MapOfShape shared;
+        for (TopExp_Explorer ex(target, TopAbs_FACE); ex.More(); ex.Next()) shared.Add(ex.Current());
+        BRep_Builder builder;
+        TopoDS_Compound fresh;
+        builder.MakeCompound(fresh);
+        // The checks BRepCheck_Analyzer makes above the faces, solid by solid.
+        const auto solid_ok = [&](const TopoDS_Shape& solid) {
+            Handle(BRepCheck_Solid) whole = new BRepCheck_Solid(TopoDS::Solid(solid));
+            if (whole->Status().First() != BRepCheck_NoError) return false;
+            for (TopoDS_Iterator shells(solid); shells.More(); shells.Next()) {
+                const TopoDS_Shape& shell = shells.Value();
+                if (shell.ShapeType() != TopAbs_SHELL) return false;
+                Handle(BRepCheck_Shell) check = new BRepCheck_Shell(TopoDS::Shell(shell));
+                check->InContext(solid);
+                if (check->Status().First() != BRepCheck_NoError) return false;
+                for (BRepCheck_ListIteratorOfListOfStatus st(check->StatusOnShape(solid)); st.More();
+                     st.Next())
+                    if (st.Value() != BRepCheck_NoError) return false;
+                for (TopoDS_Iterator faces(shell); faces.More(); faces.Next()) {
+                    if (faces.Value().ShapeType() != TopAbs_FACE) return false;
+                    if (!shared.Contains(faces.Value())) builder.Add(fresh, faces.Value());
+                }
+            }
+            return true;
+        };
+        if (result.ShapeType() == TopAbs_SOLID) {
+            if (!solid_ok(result)) return false;
+        } else if (result.ShapeType() == TopAbs_COMPOUND) {
+            for (TopoDS_Iterator solids(result); solids.More(); solids.Next())
+                if (solids.Value().ShapeType() != TopAbs_SOLID || !solid_ok(solids.Value()))
+                    return false;
+        } else {
+            return false;
+        }
+        return BRepCheck_Analyzer(fresh).IsValid();
+    } catch (const Standard_Failure&) {
+        return false;
+    }
+}
+
 TopoDS_Shape unify_same_domain(const TopoDS_Shape& s) {
     if (s.IsNull()) return s;
+    // Most features leave nothing to merge. Returning the shape itself then also lets the next
+    // feature share its untouched faces instead of a fresh copy of every one.
+    if (nothing_to_unify(s)) return s;
     // On an invalid solid (a boolean that went wrong upstream) UnifySameDomain can loop
     // merging faces without bound: a cut on a BRepCheck-invalid finger part grew hostd to
     // the 20 GB scope limit and the kernel killed it, taking every open document with it.
@@ -609,6 +751,74 @@ bool enclosing_box(const TopoDS_Shape& shape, Bnd_Box& box) {
         tolerance = std::max(tolerance, BRep_Tool::Tolerance(vertex));
     }
     return grow(box, tolerance + Precision::Confusion());
+}
+
+TopoDS_Shape faces_near(const TopoDS_Shape& shape, const Bnd_Box& box) {
+    TopoDS_Compound nearby;
+    BRep_Builder builder;
+    builder.MakeCompound(nearby);
+    bool any = false;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        Bnd_Box face_box;
+        if (enclosing_box(ex.Current(), face_box) && face_box.IsOut(box)) continue;
+        builder.Add(nearby, ex.Current());
+        any = true;
+    }
+    return any ? TopoDS_Shape(nearby) : TopoDS_Shape();
+}
+
+double exact_volume(const TopoDS_Shape& shape) {
+    // Below this many faces the workers cost more than they save.
+    constexpr int kMinFaces = 48;
+    std::vector<TopoDS_Face> faces;
+    gp_XYZ centre(0, 0, 0);
+    int vertices = 0;
+    bool plain = !chudware::pool::in_forked_child();
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); plain && ex.More(); ex.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(ex.Current());
+        TopLoc_Location loc;
+        if (BRep_Tool::Surface(face, loc).IsNull()) plain = false;
+        if (face.Orientation() == TopAbs_FORWARD || face.Orientation() == TopAbs_REVERSED)
+            faces.push_back(face);
+    }
+    for (TopExp_Explorer ex(shape, TopAbs_VERTEX); plain && ex.More(); ex.Next(), ++vertices)
+        centre += BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())).XYZ();
+    if (!plain || !vertices || static_cast<int>(faces.size()) < kMinFaces) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        return props.Mass();
+    }
+    // BRepGProp's own integral: each face against the mean vertex, summed in face order, so
+    // the result is the same to the last bit.
+    centre /= vertices;
+    std::vector<double> part(faces.size());
+    std::atomic<bool> failed{false};
+    chudware::pool::shared().parallel_for(static_cast<int>(faces.size()), [&](int i) {
+        try {
+            BRepGProp_Vinert integral;
+            integral.SetLocation(gp_Pnt(centre));
+            BRepGProp_Face surface;
+            surface.Load(faces[i]);
+            if (faces[i].NbChildren() == 0) {
+                integral.Perform(surface);
+            } else {
+                BRepGProp_Domain boundary;
+                boundary.Init(faces[i]);
+                integral.Perform(surface, boundary);
+            }
+            part[i] = integral.Mass();
+        } catch (...) {
+            failed = true;
+        }
+    });
+    if (failed) {  // let the caller see the kernel's own exception
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        return props.Mass();
+    }
+    double volume = 0.0;
+    for (const double v : part) volume += v;
+    return volume;
 }
 
 void install_kernel_signal_handlers() {

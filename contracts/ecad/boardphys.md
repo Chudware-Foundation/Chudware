@@ -210,6 +210,8 @@ Field semantics (per net entry):
   double-counted in `cells`).
 - Model scope (v1): DC resistive only; arc tracks ignored; one net per entry (the
   return path is its own entry, typically `GND`).
+- Amendment (2026-12-22, no change to the fields): arc tracks are meshed as chords within 1 um of
+  the arc. Resistances are for copper at 20 C.
 
 ## 4. KiCad STEP sidecar — contract revision 2
 

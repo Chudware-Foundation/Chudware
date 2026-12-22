@@ -590,6 +590,108 @@ TEST_CASE("op3d: waterline + roughing + scallop + spiral produce paths") {
     }
 }
 
+namespace {
+// Points along the path as the cutter really moves, arcs included.
+std::vector<Vec3> path_points(const Toolpath& tp) {
+    std::vector<Vec3> out;
+    if (tp.moves.empty()) return out;
+    Vec3 at = tp.moves.front().to;
+    for (const auto& m : tp.moves) {
+        const double r = std::hypot(at.x - m.center.x, at.y - m.center.y);
+        const double a0 = std::atan2(at.y - m.center.y, at.x - m.center.x);
+        double sweep = std::atan2(m.to.y - m.center.y, m.to.x - m.center.x) - a0;
+        if (m.ccw && sweep <= 0) sweep += 2 * M_PI;
+        if (!m.ccw && sweep >= 0) sweep -= 2 * M_PI;
+        for (int i = 1; i <= 40; ++i) {
+            const double t = i / 40.0, z = at.z + (m.to.z - at.z) * t;
+            if (m.kind == MoveKind::Arc)
+                out.push_back({m.center.x + r * std::cos(a0 + sweep * t), m.center.y + r * std::sin(a0 + sweep * t), z});
+            else
+                out.push_back({at.x + (m.to.x - at.x) * t, at.y + (m.to.y - at.y) * t, z});
+        }
+        at = m.to;
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE("op3d: roughing clears the stock around a part, never the part") {
+    OpContext ctx = mill_ctx(6.0);
+    ctx.stock.type = StockType::Box;
+    ctx.stock.min = {-15, -15, 0};
+    ctx.stock.max = {15, 15, 8};
+    for (OpType t : {OpType::Pocket3D, OpType::AdaptiveClear3D}) {
+        Operation op;
+        op.type = t;
+        op.heights.top = 8; op.heights.bottom = 0; op.stepover = 1.5; op.stepdown = 2.0;
+        op.geometry["mesh"] = to_json(pyramid_mesh(10.0, 8.0));   // half width 10 at Z0, 0 at Z8
+        GenResult r = generate(op, ctx);
+        REQUIRE(r.ok);
+        CHECK(r.path.cut_length > 100);
+        CHECK(min_cut_z(r.path) == doctest::Approx(0));
+        double gouge = 0;
+        for (const Vec3& p : path_points(r.path)) {
+            if (p.z > 8) continue;
+            const double half = 10.0 * (8.0 - p.z) / 8.0;   // the flat end against the wall
+            const double dx = std::max(0.0, std::fabs(p.x) - half), dy = std::max(0.0, std::fabs(p.y) - half);
+            gouge = std::max(gouge, 3.0 - std::hypot(dx, dy));
+        }
+        CHECK(gouge < 0.1);
+    }
+}
+
+TEST_CASE("op3d: roughing stops at a flat face and does not circle where there is no stock") {
+    OpContext ctx = mill_ctx(6.0);
+    ctx.stock.type = StockType::Box;
+    ctx.stock.min = {-10, -10, 0};   // level with the sides, 1 mm above the top
+    ctx.stock.max = {10, 10, 9};
+    TriMesh box;
+    for (double z : {0.0, 8.0})
+        for (Vec2 c : {Vec2{-10, -10}, Vec2{10, -10}, Vec2{10, 10}, Vec2{-10, 10}}) box.verts.push_back({c.x, c.y, z});
+    box.tris = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}};
+    for (int i = 0; i < 4; ++i) {
+        const int j = (i + 1) % 4;
+        box.tris.push_back({i, j, j + 4});
+        box.tris.push_back({i, j + 4, i + 4});
+    }
+    for (OpType t : {OpType::Pocket3D, OpType::AdaptiveClear3D}) {
+        Operation op;
+        op.type = t;
+        op.heights.top = 9; op.heights.bottom = 0; op.stepover = 1.5; op.stepdown = 3.0;
+        op.geometry["mesh"] = to_json(box);
+        GenResult r = generate(op, ctx);
+        REQUIRE(r.ok);
+        CHECK(min_cut_z(r.path) == doctest::Approx(8));   // the face, then nothing beside the part
+        ctx.stock.max.z = op.heights.top = 8;
+        r = generate(op, ctx);
+        CHECK_FALSE(r.ok);
+        CHECK(r.error.find("nothing to clear") != std::string::npos);
+        ctx.stock.max.z = 9;
+    }
+}
+
+TEST_CASE("pocket: moves between clearing rings go around or over an island") {
+    OpContext ctx = mill_ctx(4.0);
+    Region reg;
+    reg.outer = {{0, 0}, {60, 0}, {60, 30}, {0, 30}};
+    reg.holes = {{{15, 12}, {15, 18}, {45, 18}, {45, 12}}};
+    for (OpType t : {OpType::Pocket2D, OpType::Adaptive2D}) {
+        Operation op;
+        op.type = t;
+        op.heights.top = 0; op.heights.bottom = -4; op.stepover = 1.5; op.stepdown = 4.0;
+        op.geometry["regions"] = json::array({to_json(reg)});
+        GenResult r = generate(op, ctx);
+        REQUIRE(r.ok);
+        double gouge = 0;
+        for (const Vec3& p : path_points(r.path)) {
+            if (p.z > -0.01) continue;
+            const double dx = std::max(0.0, std::fabs(p.x - 30) - 15), dy = std::max(0.0, std::fabs(p.y - 15) - 3);
+            gouge = std::max(gouge, 2.0 - std::hypot(dx, dy));
+        }
+        CHECK(gouge < 0.1);
+    }
+}
+
 TEST_CASE("turn: finish follows the profile radii") {
     OpContext ctx;
     ctx.machine.kind = MachineKind::Lathe;
@@ -1173,6 +1275,34 @@ TEST_CASE("sim: a ramp cuts to the lowest pass of the tool disc in either direct
         CHECK(r.remaining.height_at(4, 2) == doctest::Approx(-2));
         CHECK(r.remaining.height_at(4, 2.5) == doctest::Approx(0));
         std::swap(tp.moves[0].to, tp.moves[1].to);
+    }
+}
+
+TEST_CASE("sim: a ball or V cutter lifting out of its own groove is not a collision") {
+    Setup su;
+    su.stock.type = StockType::Box;
+    su.stock.min = {-20, -10, -10};
+    su.stock.max = {20, 10, 0};
+    for (ToolType type : {ToolType::EndmillBall, ToolType::VBit}) {
+        ToolLibrary lib;
+        Tool t;
+        t.number = 1; t.type = type; t.diameter = 6; t.tip_angle = 90;
+        lib.tools = {t};
+        auto run = [&](MoveKind lift, double liftX) {
+            Toolpath tp;
+            tp.op_id = "op1"; tp.tool_number = 1;
+            auto move = [&](MoveKind k, double x, double z) {
+                Move m; m.kind = k; m.to = {x, 0, z}; m.feed = 500; tp.moves.push_back(m);
+            };
+            move(MoveKind::Rapid, -10, 5);
+            move(MoveKind::Plunge, -10, -1);
+            move(MoveKind::Cut, 10, -1);
+            move(lift, liftX, liftX > 10 ? -1 : 5);
+            SimOptions so; so.check_rapid = true;
+            return simulate_setup(su, lib, {tp}, TriMesh{}, so);
+        };
+        CHECK(run(MoveKind::Rapid, 10).rapid_collisions == 0);
+        CHECK(run(MoveKind::Rapid, 16).rapid_collisions > 0);   // on through uncut stock
     }
 }
 

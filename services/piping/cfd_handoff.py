@@ -477,13 +477,13 @@ def verify_pressure_drop(
                 f"run_id {run_id!r} not found in solve links",
                 hint=f"available: {[lk.get('id') for lk in links]}",
             )
-        dp_1d_kpa = float(target_links[0].get("dp_kpa", 0.0))
+        dp_1d_kpa = abs(float(target_links[0].get("dp_kpa", 0.0)))  # negative = reverse flow
     else:
         # Total network drop: sum all link dp_kpa (conservative: worst-case path)
         dp_1d_kpa = float(sum(abs(lk.get("dp_kpa", 0.0)) for lk in links))
 
     if dp_1d_kpa <= 0.0:
-        warnings.append("1D pressure drop is zero or negative — result may be trivial")
+        warnings.append("1D pressure drop is zero — result may be trivial")
 
     # ── 3D CFD pressure drop ──────────────────────────────────────────────────
     # run_cfd_flow reports drag_n (N) and frontal_area_mm2 (mm²).

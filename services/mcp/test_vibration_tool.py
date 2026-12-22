@@ -23,6 +23,7 @@ if _REPO_ROOT not in sys.path:
 
 import pytest
 
+from services.mcp import cad_common
 from services.mcp import cad_tools
 from services.mcp import cad_sim_tools  # run_fea_* tools live here now
 
@@ -60,6 +61,9 @@ def freq_tool(monkeypatch):
     from mcp.server.fastmcp import FastMCP
 
     monkeypatch.setattr(cad_tools.cb, "call", _fake_cb_call)
+    # The material table is filled once per process: keep the fake one out of later tests.
+    monkeypatch.setattr(cad_common, "_MATERIALS", {})
+    monkeypatch.setattr(cad_common, "_MATERIAL_ALIASES", {})
     monkeypatch.setattr(cad_sim_tools, "_doc", lambda doc_id: "doc-test")
     monkeypatch.setattr(cad_sim_tools, "_resolve_face_points",
                         lambda d, q: [{"points": [[0.0, 0.0, 0.0]], "tol_mm": 1.0}])

@@ -22,7 +22,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Run before export or slicing; uses the process bound by set_process "
             "unless you pass process=. For FDM it measures walls, overhangs, "
             "bridges, support (incl. trapped), holes, internal voids, bed adhesion "
-            "and bed fit (printer=); rows name faces/features to fix."
+            "and bed fit (printer=); rows name faces/features to fix. For metal "
+            "printing use process='dmls' with supplier=, material= and every "
+            "size that must fit in critical_dims=."
         ),
     },
     "dfm_reinforce": {

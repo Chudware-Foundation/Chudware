@@ -210,6 +210,19 @@ Editing the last box had similar latency in the two runs. The middle edit rebuil
 more of the checkpoint tables even though it executes only one feature.
 The file size was 26.5 MiB in both runs. Each retained all 1,000 checkpoints.
 
+### Long chains of cuts and bosses
+
+Every box or cylinder feature used to re-check, re-merge and re-measure the whole body, so a
+part made of a few hundred of them cost the square of its length. A feature now checks only
+the faces it made, skips the face merge when no two neighbouring faces could join, and looks
+for contact only near the tool. A forearm frame with 220 primitives rebuilds in 8.5 s instead
+of 21.5 s, with the same volume to the last bit. Over 300 real parts rebuilt from their
+features, the total went from 448 s to 408 s with identical volumes and feature statuses.
+
+Skipping the merge also skips the copy it made. The copy stored flat-face boundary curves that
+the original leaves to be computed, so on a few parts the mesher picks other diagonals on flat
+faces; vertex and triangle counts do not change.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds
@@ -236,6 +249,11 @@ the full archive. The Windows publisher can map its own large temporary
 files read-only. This reduces private memory even when the mapped pages
 still count toward the working set.
 
+A part that fails to rebuild is remembered like one that loads, until its file changes
+or an assembly is opened or explicitly rebuilt. Those try again, because a feature can
+also fail on a time limit. In a robot arm of 27 components, one failing fillet had made
+every mate solve take 22 s; a solve now takes 15 ms.
+
 The archive still contained a redundant copy of the display. In one further
 paired run (`84f97e3fb45` and `518429cac396`), moving the archive entry and
 publishing directly from its bytes cut the sampled private increase on save
@@ -254,6 +272,17 @@ can still have more than one publication. All revisions remained readable
 until close, which released the mappings and files. Private memory in the
 color workload remained near 531 MiB. Shared payload bytes and private
 commit measure different resources.
+
+### Large sketches and mate solves
+
+Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots
+column k on row k and does not move rows, so the damping rows come first, in the column order
+chosen for the Jacobian. A closed chain of 284 arcs then factors in 0.7 ms instead of 450 ms,
+and the factor holds 10,000 entries instead of 650,000. Whether each entity is fully defined
+comes from a pivoted QR; singular values are only computed when a pivot is near the threshold.
+
+That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
+and the test corpus gave the same diagnostics, and coordinates within 3e-14.
 
 ### Undo and electronics edits
 

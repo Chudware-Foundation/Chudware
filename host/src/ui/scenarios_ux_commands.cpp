@@ -439,6 +439,7 @@ void UxQualityFrame::modeling() {
         uxNext(261, 0); return;
     case 261:
         if (!idle() || std::abs(value("length") - 12.0) > 1e-6) return;
+        if (pipingNow() - s.stepStart < 0.6) return;   // the line waits for the form to settle
         if (!uxEnsurePmStatus("preview_up_to_date_rendered", "Preview up to date")) return;
         if (!uxCheck("real_preview_before_rejection", pm()->active(), {{"feature", current()}})) return;
         uxNext(27); return;

@@ -78,6 +78,9 @@ bool uxExtrudeFixture(AppState& st, bool surface);
 bool uxSheetFixture(AppState& st, SheetFixture fixture);
 bool uxContext(AppState& st, const char* name,
                std::initializer_list<std::pair<const char*, bool>> expected);
+const nlohmann::json* uxRibbonItem(const char* cmd);
+const nlohmann::json* uxRibbonDropItem(const char* cmd);
+const nlohmann::json* uxRibbonPopupRow(const char* cmd, const char* primitive);
 bool uxHoverUnavailable(const char* check);
 bool uxCheckShortcutRendered(AppState& st, const char* name, int index, const char* command);
 bool uxClickShortcut(int index, const char* context);
@@ -104,6 +107,7 @@ private:
     void sketchAndStudies();
     void featureRecovery();
     void workspace();
+    void manufacture();
 };
 
 }  // namespace scenario_detail

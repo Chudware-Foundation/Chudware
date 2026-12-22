@@ -87,3 +87,10 @@ def test_resolution_row_is_used_once(monkeypatch):
     assert bridge._take_resolution_row("d") is None
     bridge.remember_resolution_rows([{"doc_id": "d", "busy": True, "revision": 4}])
     assert bridge._take_resolution_row("d") is None
+
+
+def test_a_script_waits_longer_for_its_solve_than_a_direct_call():
+    direct = common._inline_budget_s()
+    with common.script_call_scope(True):
+        assert common._inline_budget_s() >= 240.0 > direct
+    assert common._inline_budget_s() == direct

@@ -10986,7 +10986,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 if not rollback_hidden_features(tree):
                     return _dumps({"ok": False, "reason": "no_bodies_empty_document",
                                    "doc_id": d,
-                                   "content": "Save refused: document has no bodies, studies or mesh references."})
+                                   "content": "Save refused: document has no bodies, studies or mesh references. "
+                                              "If an add_features batch was just rejected, nothing from it was kept: "
+                                              "fix the failed feature and resend the whole batch, then save."})
             # K3: canonicalise the caller-supplied path so any '..' traversal sequences are
             # fully resolved before we pass them to the engine.  This means the caller sees
             # exactly where the file will be written (no hidden navigation).

@@ -1620,3 +1620,366 @@ TEST_CASE("edit: unknown fitting params refuse by name and list accepted keys") 
         result));
     CHECK(result["reason"] == "invalid_k_model");
 }
+
+// ── joints, sizes and regimes: hand-calculated regressions ───────────────────
+// NPS 2 Sch 40: ID 52.48 mm, area 2.16311e-3 m². Water at rho 1000, mu 0.001.
+
+static const ojson kWater = ojson::parse(R"({"rho":1000.0,"mu":0.001})");
+static ojson edit_ok(const ojson& piping, const ojson& ops) {
+    ojson r;
+    REQUIRE(call("piping_edit", ojson{{"piping", piping}, {"ops", ops}}, r));
+    REQUIRE_MESSAGE(r["ok"] == true, r.dump());
+    return r;
+}
+static ojson add_run_op(const char* path, double nps) {
+    return ojson{{"op", "add_run"}, {"path", ojson::parse(path)}, {"nps", nps}, {"schedule", "40"}};
+}
+static ojson bom_of(const ojson& piping) {
+    ojson r;
+    REQUIRE(call("piping_bom", ojson{{"piping", piping}}, r));
+    REQUIRE_MESSAGE(r["ok"] == true, r.dump());
+    return r;
+}
+static const ojson* by_type(const ojson& fittings, const std::string& type) {
+    for (const auto& f : fittings) if (f["type"] == type) return &f;
+    return nullptr;
+}
+static bool warns(const ojson& reply, const std::string& text) {
+    for (const auto& w : reply["warnings"])
+        if (w.is_string() && w.get<std::string>().find(text) != std::string::npos) return true;
+    return false;
+}
+static double fitting_dp(const ojson& doc, const ojson& solved, const std::string& type) {
+    double dp = 0.0;
+    const ojson rep = pressure_drop_report(doc, solved);
+    for (const auto& seg : rep["segments"])
+        for (const auto& b : seg["breakdown"])
+            if (b["item"] == type) dp += b["dp_kpa"].get<double>();
+    return dp;
+}
+static ojson flow_bc(double q_m3h, const ojson& from, const ojson& to) {
+    return ojson::array({ojson{{"at", from}, {"pressure", 300}}, ojson{{"at", to}, {"demand", q_m3h}}});
+}
+static double preview_k(ojson fitting, double re) {
+    ojson r;
+    REQUIRE(call("piping_fitting_k", ojson{{"fitting", fitting}, {"nps", 2}, {"reynolds", re}}, r));
+    REQUIRE_MESSAGE(r["ok"] == true, r.dump());
+    return r["K"].get<double>();
+}
+
+TEST_CASE("catalog: STD is 9.53 mm wall above NPS 10 and XS is 12.70 mm above NPS 8") {
+    const auto wall = [](double nps, const char* s) { return nearest_pipe(nps, s)["wall"].get<double>(); };
+    CHECK(wall(10, "STD") == doctest::Approx(9.27));   // = Sch 40
+    CHECK(wall(12, "STD") == doctest::Approx(9.53));   // Sch 40 is 10.31
+    CHECK(wall(24, "std") == doctest::Approx(9.53));   // Sch 40 is 17.48
+    CHECK(wall(8, "XS") == doctest::Approx(12.70));    // = Sch 80
+    CHECK(wall(24, "XS") == doctest::Approx(12.70));   // Sch 80 is 30.96
+    CHECK(nearest_pipe(24, "STD")["inner_dia"].get<double>() == doctest::Approx(610.0 - 2 * 9.53));
+    CHECK(nearest_pipe(24, "STD")["schedule"] == "STD");
+}
+
+TEST_CASE("solve: every flow converges across pipe, elbow and loop networks") {
+    ojson straight = new_piping("s"), elbow = new_piping("e"), loop = new_piping("l");
+    straight["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[2000,0,0]]"), 2));
+    elbow["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[1000,0,0],[1000,1000,0]]"), 2));
+    elbow["fittings"].push_back(new_fitting("ft1", "elbow", 2, ojson::parse("[1000,0,0]"), "40", "E",
+                                            ojson{{"angle", 90}, {"radius", "LR"}}));
+    loop["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[2000,0,0]]"), 2));
+    loop["runs"].push_back(new_pipe_run("r2", ojson::parse("[[0,0,0],[0,1000,0],[2000,1000,0],[2000,0,0]]"), 2));
+    for (const ojson* doc : {&straight, &elbow, &loop}) {
+        int failed = 0;
+        for (int i = 1; i <= 160; ++i) {
+            const ojson r = solve(*doc, ojson::array({ojson{{"node", "n0"}, {"pressure", 300}},
+                                                      ojson{{"node", "n1"}, {"demand", 0.25 * i}}}), kWater);
+            if (!r["converged"].get<bool>() || r["max_imbalance_m3h"].get<double>() > 1e-4 * 0.25 * i) ++failed;
+        }
+        CHECK(failed == 0);
+    }
+}
+
+TEST_CASE("solve: reducer K is on the small bore, by direction, whichever pipe owns it") {
+    // 3x2 Sch 40, 20 m³/h: v2 = 0.0055556 / 2.16311e-3 = 2.5683 m/s, rho·v2²/2 = 3.2982 kPa.
+    // beta = 52.48/77.92, L = 88.9 mm, half angle atan(12.72/88.9) = 8.142 deg.
+    // Contraction (Rennels): 0.01498 + 0.701·f(0.0207) = 0.0295 -> 0.097 kPa.
+    // Enlargement (Crane): 2.6·sin(8.142)·(1 - 0.4536)² = 0.1099 -> 0.3626 kPa.
+    const ojson a = ojson::parse("[0,0,0]"), b = ojson::parse("[2000,0,0]");
+    for (int variant = 0; variant < 3; ++variant) {
+        ojson doc = new_piping("red");
+        auto r1 = new_pipe_run("r1", ojson::parse("[[0,0,0],[1000,0,0]]"), 3);
+        auto r2 = new_pipe_run("r2", ojson::parse("[[1000,0,0],[2000,0,0]]"), 2);
+        doc["runs"] = variant == 2 ? ojson::array({r2, r1}) : ojson::array({r1, r2});
+        auto ft = new_fitting("ft1", "reducer", 3, ojson::parse("[1000,0,0]"));
+        ft["nps2"] = 2;
+        if (variant < 2) ft["run_id"] = variant == 0 ? "r1" : "r2";  // variant 2: no owner
+        doc["fittings"].push_back(ft);
+        const ojson down = solve(doc, flow_bc(20, a, b), kWater), up = solve(doc, flow_bc(20, b, a), kWater);
+        REQUIRE_MESSAGE(down["ok"] == true, down.dump());
+        REQUIRE_MESSAGE(up["ok"] == true, up.dump());
+        CHECK(fitting_dp(doc, down, "reducer") == doctest::Approx(0.0973).epsilon(0.03).scale(0));
+        CHECK(fitting_dp(doc, up, "reducer") == doctest::Approx(0.3626).epsilon(0.005).scale(0));
+    }
+    // Nominal sizes written small first give the same joint.
+    CHECK(reducer_dims(2, 3)["length"] == reducer_dims(3, 2)["length"]);
+    CHECK(reducer_dims(4, 2)["length"] == fitting_dims("reducer", 4, 3)["length"]);
+}
+
+TEST_CASE("edit: a size change keeps the bend kind and resizes tees and reducers") {
+    const auto line = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[2000,0,0],[2000,2000,0]]", 2)}));
+    CHECK(line["piping"]["runs"][0]["bend_radius"].get<double>() == doctest::Approx(76.2));
+    const auto big = edit_ok(line["piping"], ojson::parse(R"([{"op":"set_run","id":"r1","nps":4}])"));
+    CHECK(big["piping"]["runs"][0]["bend_radius"].get<double>() == doctest::Approx(152.4));  // LR, B16.9
+    CHECK((*by_type(big["piping"]["fittings"], "elbow"))["params"]["radius"] == "LR");
+    const auto one = edit_ok(line["piping"], ojson::parse(R"([{"op":"set_run","id":"r1","nps":1}])"));
+    CHECK((*by_type(one["piping"]["fittings"], "elbow"))["params"]["radius"] == "LR");
+    const auto again = edit_ok(one["piping"], ojson::array({add_run_op("[[2000,2000,0],[4000,2000,0]]", 1)}));
+    for (const auto& ft : again["piping"]["fittings"]) CHECK(ft["params"]["radius"] == "LR");  // 38.1 mm is LR
+
+    // 4" header, 2" branch: a 4x4x2 tee, centre-to-end 104.65 mm.
+    const auto tee = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[4000,0,0]]", 4),
+                                                    add_run_op("[[2000,0,0],[2000,2000,0]]", 2)}));
+    const ojson* t = by_type(tee["piping"]["fittings"], "tee");
+    REQUIRE(t != nullptr);
+    CHECK((*t)["nps"] == 4);
+    CHECK((*t)["params"]["branch_nps"] == 2);
+    CHECK(tee["warnings"].empty());
+    const ojson b = bom_of(tee["piping"]);
+    const ojson* item = nullptr;
+    for (const auto& i : b["items"]) if (i["kind"] == "tee") item = &i;
+    REQUIRE(item != nullptr);
+    CHECK((*item)["nps"] == 4);
+    CHECK((*item)["branch_nps"] == 2);
+    CHECK(b["line_list"][0]["cut_length_mm"].get<double>() == doctest::Approx(2000 - 104.65).epsilon(1e-4));
+    const std::string branch = (*t)["params"]["branch_run"].get<std::string>();
+    const auto equal = edit_ok(tee["piping"], ojson::array({ojson{{"op", "set_run"}, {"id", branch}, {"nps", 4}}}));
+    CHECK_FALSE((*by_type(equal["piping"]["fittings"], "tee"))["params"].contains("branch_nps"));
+
+    // A reducer resizes the valve downstream of it, and follows its downstream pipe.
+    const auto valve = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[4000,0,0]]", 3),
+        ojson::parse(R"({"op":"add_fitting","type":"valve","at":[3000,0,0],"params":{"valve_type":"gate"}})"),
+        ojson::parse(R"({"op":"add_fitting","type":"reducer","at":[1000,0,0],"nps2":2})")}));
+    CHECK((*by_type(valve["piping"]["fittings"], "valve"))["nps"] == 2);
+    CHECK(valve["piping"]["runs"][1]["bend_radius"].get<double>() == doctest::Approx(76.2));
+    const auto smaller = edit_ok(valve["piping"], ojson::parse(R"([{"op":"set_run","id":"r2","nps":1.5}])"));
+    CHECK((*by_type(smaller["piping"]["fittings"], "reducer"))["nps2"] == 1.5);
+}
+
+TEST_CASE("edit: pipe ends that land on another pipe connect to it") {
+    const auto two = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[4000,0,0]]", 2),
+                                                    add_run_op("[[2000,3000,0],[2000,1000,0]]", 2)}));
+    CHECK(two["piping"]["fittings"].empty());
+    // Move the free end onto the middle of r1, 0.4 mm off its axis: split + tee on the axis.
+    const auto onto = edit_ok(two["piping"], ojson::parse(R"([{"op":"move_vertex","run_id":"r2","index":1,"point":[2000,0.4,0]}])"));
+    CHECK(onto["piping"]["runs"].size() == 3);
+    REQUIRE(by_type(onto["piping"]["fittings"], "tee") != nullptr);
+    CHECK((*by_type(onto["piping"]["fittings"], "tee"))["origin"] == ojson::parse("[2000.0,0.0,0.0]"));
+    // ...and near its end: snaps to the end and makes the elbow.
+    const auto end = edit_ok(two["piping"], ojson::parse(R"([{"op":"move_vertex","run_id":"r2","index":1,"point":[4000.3,0.4,0]}])"));
+    CHECK(end["piping"]["runs"].size() == 2);
+    CHECK(end["piping"]["runs"][1]["path"][1] == ojson::parse("[4000.0,0.0,0.0]"));
+    CHECK(by_type(end["piping"]["fittings"], "elbow") != nullptr);
+
+    // A new run drawn across an existing free end picks it up.
+    const auto over = edit_ok(two["piping"], ojson::array({add_run_op("[[0,1000,0],[4000,1000,0]]", 2)}));
+    CHECK(over["piping"]["runs"].size() == 4);
+    REQUIRE(by_type(over["piping"]["fittings"], "tee") != nullptr);
+    CHECK((*by_type(over["piping"]["fittings"], "tee"))["params"]["branch_run"] == "r2");
+    // Across a joint that already has two pipes it stays separate and says so.
+    const auto corner = edit_ok(end["piping"], ojson::array({add_run_op("[[4000,-1000,0],[4000,0,0],[5000,1000,0]]", 2)}));
+    CHECK(warns(corner, "without connecting"));
+}
+
+TEST_CASE("edit: inline fittings travel with a moved vertex") {
+    const auto doc = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[1000,0,0]]", 2),
+        ojson::parse(R"({"op":"add_fitting","type":"valve","at":[500,0,0],"params":{"valve_type":"ball"}})"),
+        ojson::parse(R"({"op":"add_fitting","type":"flange","at":[1000,0,0]})")}));
+    for (const auto& [to, mid] : {std::pair{"[2000,0,0]", "[1000.0,0.0,0.0]"}, std::pair{"[0,500,0]", "[0.0,250.0,0.0]"},
+                                  std::pair{"[500,0,0]", "[250.0,0.0,0.0]"}}) {
+        const auto r = edit_ok(doc["piping"], ojson::array({ojson{{"op", "move_vertex"}, {"run_id", "r1"},
+                                                                  {"index", 1}, {"point", ojson::parse(to)}}}));
+        const auto at = (*by_type(r["piping"]["fittings"], "valve"))["origin"], want = ojson::parse(mid);
+        for (int i = 0; i < 3; ++i) CHECK(at[i].get<double>() == doctest::Approx(want[i].get<double>()));
+        CHECK((*by_type(r["piping"]["fittings"], "flange"))["origin"] == r["piping"]["runs"][0]["path"][1]);
+    }
+}
+
+TEST_CASE("elbow: angle follows the pipe and both legs share the bend radius") {
+    const auto legs = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[1000,0,0]]", 2),
+                                                     add_run_op("[[1000,0,0],[1000,1000,0]]", 2)}));
+    // SR on either leg: 2/3 of 76.2 = 50.8 mm on both, and on the elbow.
+    for (const char* id : {"r1", "r2"}) {
+        const auto r = edit_ok(legs["piping"], ojson::array({ojson{{"op", "set_run"}, {"id", id}, {"bend_radius", "SR"}}}));
+        for (const auto& run : r["piping"]["runs"]) CHECK(run["bend_radius"].get<double>() == doctest::Approx(50.8));
+        CHECK(r["piping"]["fittings"][0]["params"]["radius"] == "SR");
+    }
+    const auto r = edit_ok(legs["piping"], ojson::parse(R"([{"op":"update_fitting","id":"ft1","params":{"angle":30}}])"));
+    CHECK(r["piping"]["fittings"][0]["params"]["angle"].get<double>() == doctest::Approx(90));
+    CHECK(warns(r, "its angle follows the pipe"));
+
+    // A document that says 30 deg on a 90 deg corner is solved and counted at 90.
+    ojson wrong = legs["piping"];
+    wrong["fittings"][0]["params"]["angle"] = 30;
+    const auto bc = flow_bc(10, ojson::parse("[0,0,0]"), ojson::parse("[1000,1000,0]"));
+    const auto good = solve(legs["piping"], bc, kWater), fixed = solve(wrong, bc, kWater);
+    CHECK(fitting_dp(wrong, fixed, "elbow") == doctest::Approx(fitting_dp(legs["piping"], good, "elbow")));
+    CHECK(warns(fixed, "does not match the 90 deg turn"));
+    const auto bom = bom_of(wrong);
+    CHECK(warns(bom, "does not match the 90 deg turn"));
+    CHECK(bom["line_list"][0]["cut_length_mm"].get<double>() == doctest::Approx(1000 - 76.2).epsilon(1e-4));
+
+    // An explicit 300 mm sweep is taken out of both legs and weighed: 300·pi/2 = 471.2 mm.
+    ojson swept = legs["piping"];
+    swept["fittings"][0]["params"]["radius_mm"] = 300;
+    const auto sb = bom_of(swept);
+    CHECK(sb["line_list"][0]["cut_length_mm"].get<double>() == doctest::Approx(700).epsilon(1e-4));
+    const ojson* e = nullptr;
+    for (const auto& i : sb["items"]) if (i["kind"] == "elbow") e = &i;
+    REQUIRE(e != nullptr);
+    CHECK((*e)["radius_mm"] == 300.0);
+    CHECK((*e)["unit_mass_kg"].get<double>() == doctest::Approx(5.44 * 0.4712).epsilon(0.005).scale(0));
+}
+
+TEST_CASE("solve: a corner without an elbow fitting still loses pressure") {
+    const auto bc = flow_bc(10, ojson::parse("[0,0,0]"), ojson::parse("[1000,1000,0]"));
+    const auto legs = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[1000,0,0]]", 2),
+                                                     add_run_op("[[1000,0,0],[1000,1000,0]]", 2)}))["piping"];
+    const auto single = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[1000,0,0],[1000,1000,0]]", 2)}))["piping"];
+    const double with_elbow = fitting_dp(legs, solve(legs, bc, kWater), "elbow");
+    // Rennels K ~ 0.267 on rho·v²/2 = 0.8246 kPa.
+    CHECK(with_elbow == doctest::Approx(0.267 * 0.8246).epsilon(0.02).scale(0));
+    for (ojson bare : {legs, single}) {
+        bare["fittings"] = ojson::array();
+        const auto r = solve(bare, bc, kWater);
+        REQUIRE(r["ok"] == true);
+        // Swept at 76.2 mm (r/D 1.45) against the fitting's 1.5 D.
+        CHECK(fitting_dp(bare, r, "bend") == doctest::Approx(with_elbow).epsilon(0.03).scale(0));
+        CHECK(warns(bom_of(bare), "no elbow fitting"));
+    }
+}
+
+TEST_CASE("tee: the through loss sits on the leg that carries flow away") {
+    const auto doc = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[4000,0,0]]", 2),
+                                                    add_run_op("[[2000,0,0],[2000,2000,0]]", 2)}))["piping"];
+    const ojson tee = *by_type(doc["fittings"], "tee");
+    const auto k_of = [&](const ojson& solved, const ojson& id) {
+        for (const auto& l : solved["links"]) if (l["id"] == id) return l["k_total"].get<double>();
+        return -1.0;
+    };
+    // Crane: fT = 0.0190 for this bore; run 20·fT = 0.379, branch 60·fT = 1.138.
+    const ojson ends[] = {ojson::parse("[0,0,0]"), ojson::parse("[4000,0,0]")};
+    const ojson ids = tee["params"]["run_ids"];
+    for (int from : {0, 1}) {
+        const auto r = solve(doc, ojson::array({ojson{{"at", ends[from]}, {"pressure", 300}},
+                                                ojson{{"at", ends[1 - from]}, {"demand", 10}},
+                                                ojson{{"at", ojson::parse("[2000,2000,0]")}, {"demand", 10}}}), kWater);
+        REQUIRE(r["ok"] == true);
+        for (const auto& l : r["links"]) {
+            const bool feeds = l["id"] != tee["params"]["branch_run"] &&
+                               std::abs(std::abs(l["flow_m3h"].get<double>()) - 20.0) < 0.01;
+            const double want = l["id"] == tee["params"]["branch_run"] ? 1.138 : feeds ? 0.0 : 0.379;
+            CHECK(k_of(r, l["id"]) == doctest::Approx(want).epsilon(0.01).scale(want > 0 ? 0 : 1));
+        }
+    }
+}
+
+TEST_CASE("fitting_k: laminar elbows follow Hooper 2-K and join the turbulent curve without a step") {
+    const ojson lr = ojson::parse(R"({"type":"elbow","params":{"angle":90,"radius":"LR"}})");
+    const ojson sr = ojson::parse(R"({"type":"elbow","params":{"angle":90,"radius":"SR"}})");
+    const ojson half = ojson::parse(R"({"type":"elbow","params":{"angle":45,"radius":"LR"}})");
+    // 1 + 1/D_in = 1 + 25.4/52.48 = 1.48399
+    CHECK(preview_k(lr, 1000) == doctest::Approx(0.8 + 0.20 * 1.48399).epsilon(1e-4));
+    CHECK(preview_k(lr, 2000) == doctest::Approx(0.4 + 0.20 * 1.48399).epsilon(1e-4));
+    CHECK(preview_k(sr, 1000) == doctest::Approx(0.8 + 0.25 * 1.48399).epsilon(1e-4));
+    CHECK(preview_k(half, 1000) == doctest::Approx(0.5 + 0.15 * 1.48399).epsilon(1e-4));
+    for (double re : {2100.0, 4000.0})
+        CHECK(preview_k(lr, re - 1) == doctest::Approx(preview_k(lr, re + 1)).epsilon(0.002).scale(0));
+    CHECK(preview_k(lr, 1e5) == doctest::Approx(0.2575).epsilon(0.001).scale(0));  // unchanged
+}
+
+TEST_CASE("solve: more pressure always gives more flow through transition") {
+    double last = 0.0;
+    for (int i = 1; i <= 60; ++i) {
+        const auto r = solve(single_pipe_doc(), ojson::array({ojson{{"node", "n0"}, {"pressure", 0.0005 * i}},
+                                                              ojson{{"node", "n1"}, {"pressure", 0}}}), kWater);
+        REQUIRE(r["converged"] == true);
+        const double q = r["links"][0]["flow_m3h"].get<double>();
+        CHECK(q > last);
+        last = q;
+    }
+    CHECK(last > 0.6);  // well past Re 4000
+}
+
+TEST_CASE("solve: impossible pressures, choked gas and size steps are warned about") {
+    ojson line = new_piping("long");
+    line["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[500000,0,0]]"), 2));
+    const auto r = solve(line, flow_bc(20, ojson::parse("[0,0,0]"), ojson::parse("[500000,0,0]")), kWater);
+    CHECK(r["nodes"][1]["pressure_kpa"].get<double>() < -101.325);
+    CHECK(warns(r, "below absolute zero"));
+
+    ojson stub = new_piping("gas");
+    stub["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[1000,0,0]]"), 2));
+    const auto gas = [&](double p_out) {
+        return solve(stub, ojson::array({ojson{{"node", "n0"}, {"pressure_abs", 1000}},
+                                         ojson{{"node", "n1"}, {"pressure_abs", p_out}}}),
+                     ojson::parse(R"({"name":"air","T":293.15,"P":1000000})"), nullptr, "gas");
+    };
+    CHECK(gas(101.325)["links"][0]["outlet_mach"].get<double>() > 1.0);
+    CHECK(warns(gas(101.325), "choked"));
+    const auto quick = gas(900);
+    CHECK_FALSE(warns(quick, "choked"));
+    CHECK(warns(quick, "above 0.3"));
+    CHECK(gas(999.9)["warnings"].empty());
+
+    const auto step = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[1000,0,0]]", 4),
+                                                     add_run_op("[[1000,0,0],[2000,0,0]]", 2)}));
+    CHECK(warns(step, "meet with no reducer"));
+    CHECK(warns(bom_of(step["piping"]), "meet with no reducer"));
+    CHECK(warns(solve(step["piping"], flow_bc(5, ojson::parse("[0,0,0]"), ojson::parse("[2000,0,0]")), kWater),
+                "meet with no reducer"));
+}
+
+TEST_CASE("bom: valves are valves, suppressed pipe takes its elbow with it, reducers read both ways") {
+    ojson doc = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[4000,0,0]]", 2),
+        ojson::parse(R"({"op":"add_fitting","type":"valve","at":[1000,0,0],"params":{"valve_type":"gate"}})"),
+        ojson::parse(R"({"op":"add_fitting","type":"valve","at":[2000,0,0],"params":{"valve_type":"gate"}})"),
+        ojson::parse(R"({"op":"add_fitting","type":"valve","at":[3000,0,0],"params":{"valve_type":"ball"}})")}))["piping"];
+    const auto b = bom_of(doc);
+    CHECK(b["items"].size() == 3);  // pipe, 2 gate, 1 ball
+    for (const auto& i : b["items"]) {
+        if (i["kind"] != "valve") continue;
+        CHECK(i["qty"] == (i["valve_type"] == "gate" ? 2 : 1));
+        CHECK(i["mass_kg"].is_null());
+        CHECK_FALSE(i.contains("flange_class"));
+    }
+    CHECK(b["totals"]["shop_welds"] == 0);
+    CHECK(b["line_list"][0]["cut_length_mm"] == 4000.0);
+    CHECK(warns(b, "no catalogued dimensions"));
+
+    for (const char* id : {"r1", "r2"}) {
+        const auto off = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[1000,0,0]]", 2),
+            add_run_op("[[1000,0,0],[1000,1000,0]]", 2),
+            ojson{{"op", "set_run"}, {"id", id}, {"suppressed", true}}}))["piping"];
+        const auto s = bom_of(off);
+        CHECK(s["items"].size() == 1);
+        CHECK(s["totals"]["shop_welds"] == 0);
+        CHECK(s["line_list"][0]["cut_length_mm"] == 1000.0);
+    }
+
+    const auto up = bom_of(edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[4000,0,0]]", 2),
+        ojson::parse(R"({"op":"add_fitting","type":"reducer","at":[2000,0,0],"nps2":3})")}))["piping"]);
+    const ojson* red = nullptr;
+    for (const auto& i : up["items"]) if (i["kind"] == "reducer") red = &i;
+    REQUIRE(red != nullptr);
+    CHECK((*red)["mass_kg"].is_number());
+    CHECK(up["line_list"][0]["cut_length_mm"].get<double>() == doctest::Approx(2000 - 88.9 / 2).epsilon(1e-4));
+}
+
+TEST_CASE("cfd: verification compares loss sizes whichever way the run was drawn") {
+    const auto cfd = ojson::parse(R"({"ok":true,"drag_n":0.357,"frontal_area_mm2":1000.0})");
+    for (double dp : {0.357, -0.357}) {
+        const ojson solved = {{"ok", true}, {"links", ojson::array({ojson{{"id", "r1"}, {"dp_kpa", dp}}})}};
+        const auto r = verify_pressure_drop(solved, cfd, 20.0, "r1");
+        CHECK(r["ok"] == true);
+        CHECK(r["dp_1d_kpa"].get<double>() == doctest::Approx(0.357));
+        CHECK(r["deviation_pct"].get<double>() == doctest::Approx(0.0));
+    }
+}

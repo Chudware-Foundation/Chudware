@@ -178,6 +178,14 @@
 // command-search activation across the AI tabs and sections, checking rendered section windows.
 // Use private HOME/XDG paths and CHUDWARE_ENGINE_DAEMON=0; failures exit non-zero and write
 // scratch/settings_routes_shots/report.json with observed items/windows.
+// CHUDWARE_SHOT=selection_actions right-clicks a face, an edge and an assembly component, and
+// checks each menu, the Measure button, the S bar and the Ctrl/Alt+number keys; report.json is in
+// scratch/selection_actions_shots. Use private HOME/XDG paths and CHUDWARE_ENGINE_DAEMON=0.
+// CHUDWARE_SHOT=ribbon_choices clicks Chamfer, picks a Rectangle variant, and hides and restores a
+// tab, checking what the saved settings read back; CHUDWARE_WIN_SIZE sets the ribbon's width.
+// report.json is in scratch/ribbon_choices_shots; same private paths as selection_actions.
+// CHUDWARE_SHOT=left_column opens Configurations, Equations, Measure and the sketch relations in
+// the left column, with a form over them; report.json is in scratch/left_column_shots, same paths.
 // CHUDWARE_SHOT=model_settings requires APPDATA=$PWD/scratch/model_settings_private,
 // CHUDWARE_SESSIONS_DIR=$APPDATA/sessions and CHUDWARE_ENGINE_DAEMON=0. It exercises model
 // assignments, simulated provider sign-out with explicit synthetic catalog rows, private-config
@@ -296,6 +304,13 @@ private:
     int apStep = 0, apSettle = 0;
     std::string apSavePath, apCapture;
     bool apDirReady = false;
+
+    // ---------- guided tour scenario (CHUDWARE_SHOT=startup_tour) ----------
+    // Opens every tour step in turn and captures each to scratch/startup_tour_shots.
+    void runStartupTour(AppState& st);
+    bool stInit = false, stWant = false, stDone = false;
+    int stStep = 0, stSettle = 0;
+    std::string stSavePath, stCapture;
 
     // ---------- first-run onboarding scenario (CHUDWARE_SHOT=onboarding) ----------
     // Forces each wizard step open explicitly, independent of ambient completed_version, and
