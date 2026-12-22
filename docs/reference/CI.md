@@ -14,7 +14,7 @@ the complete application image through its own Fedora-based Dockerfile.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux and Windows with the audit packages pinned in `requirements.txt`. |
-| `linux-gate.yml` | Manual, at a checkpoint and with each release tag | Runs the strict Linux gate in Fedora 44. It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
+| `linux-gate.yml` | Manual, at a checkpoint and with each release tag | Runs the strict Linux gate in Fedora 44, as three jobs side by side (`core`, `python` and `app`, the parts of `CHUDWARE_GATE_PART` in `scripts/gate.sh`). It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
 | `windows-gate.yml` | Manual, at a checkpoint and with each release tag | Builds `windows-occt` without LTO and the GUI with CEF and WebView2. Runs all native tests and the Python files in `sim,platform,mesh_fea,geom`, and calls `packaging-check.yml`. |
 | `packaging-check.yml` | Pull requests and pushes to `master` that change `packaging/`, `services/installer/`, `build.bat` or `release.yml`; called by `windows-gate.yml`; manual | A few minutes on hosted runners: the packaging scripts' tests (`pytest packaging`) on Linux, which build real `.deb` and `.rpm` files from a fixture AppDir, and on Windows, and `Setup.exe`, the MSI and the Store package compiled around fixtures. Catches release-packaging breakage on the pull request instead of two hours into a release. |
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
@@ -122,7 +122,7 @@ The core and host CMake projects compile through ccache whenever it is
 installed (`core/cmake/Ccache.cmake`); MSVC targets use `/Z7`, not `/Zi`, so
 their objects are cacheable. `linux-gate.yml` restores the newest
 `linux-gate-ccache-*` entry (ccache plus Emscripten's `EM_CACHE`) before the
-gate. Only `master` saves a new archive, including after a failed gate.
+gate. Only the `app` part on `master` saves a new archive, including after a failed gate.
 Pull requests reuse the shared cache and recompile their own changes on
 subsequent pushes. This leaves more space for both platforms' shared caches.
 

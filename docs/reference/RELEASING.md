@@ -134,7 +134,8 @@ configured maintainer procedure, not a claim that public installers are availabl
 
 1. Make sure `fast-gate` (and `packaging-check`, when the commit's changes ran it) is
    green on the commit, and `macos-build` too if the release should include macOS.
-   Do not wait for `linux-gate` and `windows-gate` first: they take about an hour, and
+   Do not wait for `linux-gate` and `windows-gate` first: running them before the
+   release instead of beside it adds their whole length to it, and
    the release jobs rebuild at the release version (with LTO) and run every core and
    host CTest themselves. To rehearse the whole pipeline, push a prerelease tag
    (step 2), which the updater never offers to users.
