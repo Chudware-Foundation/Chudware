@@ -671,7 +671,8 @@ void SimManager::drawElectronicsPanel(AppState &st) {
     kit::cardEnd();
     if (kit::cardBegin("probe_setup", "Probes", "spec_check")) {
       // Also the drop target for the palette's probes and parts.
-      if (kit::secondaryButton("Probe schematic selection###probe_drop")) {
+      if (kit::secondaryButton("Probe schematic selection###probe_drop", !el_.palettePending,
+                               "The circuit is still being read.")) {
         std::vector<std::string> nets, refs;
         ui::ecadSchematicSelection(el_.docId, nets, refs);
         std::vector<std::string> found;
