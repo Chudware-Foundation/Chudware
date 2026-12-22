@@ -7,6 +7,13 @@ part of the window at a time and visits every workspace. Use **Next** and **Back
 the Right and Left arrow keys. **Skip tour** or Esc closes it at any step. To see it
 again, choose **File → Guided tour**.
 
+## Find a command
+
+Press **Ctrl+P**, or choose **Search** in the title bar, and type a name. Results include ribbon
+commands, file and view actions such as Save, Undo and Isometric, and settings. SolidWorks names
+work too: "extruded cut" finds Extrude Cut. Choose with the arrow keys and press **Enter**. A grayed
+result cannot run yet; pressing Enter on it shows why.
+
 ## Keep your place while modeling
 
 Completing a sketch entity keeps the current view. Use **Zoom to Fit** or press

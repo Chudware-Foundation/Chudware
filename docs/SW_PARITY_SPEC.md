@@ -572,7 +572,7 @@ and high-DPI ribbon arithmetic.
 | Heads-up toolbar — navigation bar | Floating nav bar above viewport | **partial** | 8-button pill; no Previous View / 3D Drawing View |
 | Heads-up — 'S' shortcut bar | Context-aware quick commands | done | shortcut_bar.cpp 6 cmds/mode |
 | Heads-up — customizable 'S' bar | Drag commands in/out | **missing** | hardcoded arrays |
-| Command search | Search box jumps to commands | **missing** | no widget |
+| Command search | Search box jumps to commands | done | command_search.cpp; Ctrl+P |
 | Keyboard — standard shortcuts | F/Ctrl+1-8/S/Space/Ctrl+Z/Y/Del/Esc | done | viewport_panel + app.cpp + shortcut_bar |
 | Keyboard — customizable bindings | Tools>Customize>Keyboard | **missing** | hardcoded |
 | Rollback bar — keyboard Ctrl+Up/Down | Step rollback bar | **partial** | Ctrl+Up/Down reorders features, not rollback bar |

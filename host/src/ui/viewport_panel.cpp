@@ -2452,6 +2452,12 @@ static bool dimHandleGeometry(AppState& st, const Renderer& renderer, const ImVe
 // independent edit_feature/checkpoint sample+cancel helpers were removed with that rework — the PM
 // owns the live preview and the single OK/Cancel commit, so there is no separate doc op to manage.)
 
+void toggleSectionView(AppState& st) { s_sectionTool.toggle(st); }
+
+void normalToView(AppState& st) {
+    normalToSelectionOrNearestAxis(st, st.sketchMode && st.sketchMode->active());
+}
+
 void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
     // Check the session's document before any input, cancel, or outside-viewport commit path.
     if ((s_pp.active || !s_pp.checkpoint.empty()) &&

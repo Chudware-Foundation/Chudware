@@ -39,6 +39,10 @@ void claimViewportHoverFace(uint32_t bodyId, uint32_t faceId);
 // false before the viewport has drawn.
 bool viewportClearRect(ImVec2& outMin, ImVec2& outMax);
 
+// View actions for other surfaces (command search): the same ones the viewport's own menu runs.
+void toggleSectionView(AppState& st);
+void normalToView(AppState& st);
+
 // Whether the active model tab needs a loading overlay over its empty viewport.
 bool tabModelLoading(const AppState& st);
 
