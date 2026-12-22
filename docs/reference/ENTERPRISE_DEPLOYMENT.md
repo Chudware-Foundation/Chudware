@@ -124,8 +124,9 @@ separate machine or virtual machine.
 Chudware does not encrypt documents, chats or crash dumps, all of which can contain design
 data. Use full-disk encryption with a validated module, and include these folders in your
 retention and disposal rules. `%APPDATA%` can roam to a server; exclude `Chudware` if it does.
-Provider keys are protected with Windows DPAPI; on Linux they are in a file only the user can
-read.
+Keys in Chudware's settings are protected with Windows DPAPI when Windows offers it, and are plain
+text otherwise and on Linux. Provider sign-ins are kept by the Copilot runtime in its own folder.
+Treat both folders as holding credentials.
 
 Access control, marking, audit logging and multi-factor sign-in come from the operating system
 and your file storage, not from Chudware.

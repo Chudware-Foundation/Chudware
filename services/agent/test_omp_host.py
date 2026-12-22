@@ -38,6 +38,7 @@ class FakeBridge:
         self.policy = {}
         self.operations = []
         self.keyless_providers = []
+        self.read_only = []
     def start(self):
         return self
     def info(self):
@@ -46,6 +47,8 @@ class FakeBridge:
         self.definitions = list(definitions)
     def publish_keyless_providers(self, providers):
         self.keyless_providers = list(providers)
+    def set_read_only(self, read_only):
+        self.read_only.append(read_only)
     def wait_tools(self, *, timeout):
         return None
     def call(self, operation, arguments, *, timeout, cancel_event=None):
@@ -2343,6 +2346,18 @@ def test_a_received_project_folder_cannot_configure_the_runtime(monkeypatch, tmp
     ({"mode": "agent"}, False), ({"mode": "edit"}, False), ({}, False)])
 def test_ask_and_plan_turns_are_read_only(params, read_only):
     assert omp_host_module._read_only_turn(params) is read_only
+
+
+def test_every_turn_tells_the_bridge_whether_it_is_read_only():
+    factory = FakeFactory()
+    host = OmpSessionHost(client_factory=factory)
+    try:
+        for number, mode in enumerate(("ask", "agent", "plan")):
+            result, _ = run(host, "modes", f"modes-{number}", mode=mode)
+            assert result["ok"], result
+        assert [client._omp_bridge.read_only for client in factory.clients] == [[True, False, True]]
+    finally:
+        host.shutdown()
 
 
 @pytest.mark.parametrize("cell", [False, True])

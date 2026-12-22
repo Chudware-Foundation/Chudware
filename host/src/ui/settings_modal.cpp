@@ -4448,7 +4448,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
                 ImGui::PopStyleColor();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(
-                        "Local only \xe2\x80\x94 ITAR redaction stage must not leave the machine.\n"
+                        "Local only \xe2\x80\x94 the redaction stage must not leave the machine.\n"
                         "Hard-locked to loopback providers; cloud picks are refused.");
             }
 
@@ -4625,7 +4625,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     ImGui::Dummy(ImVec2(0, 6.0f * sc));
 
     // Include the checkbox, its caption and the help chip when deciding how many cells fit.
-    const char* privacyLabel = "Redact sensitive data (local, IP-safe)";
+    const char* privacyLabel = "Redact sensitive data (local model only)";
     const float helpWidth = helpMarkerGap() + helpMarkerWidth();
     const float flagWidth = ImGui::GetTextLineHeight() + ui::metrics::U(2.0f)
                           + ImGui::CalcTextSize(privacyLabel).x + helpWidth
@@ -4919,7 +4919,7 @@ static bool drawVisionRoutingSection(AppState& st, float sc) {
         changed = true;
     helpMarker("When on, a vision model judges the rendered viewport during the review/fix "
                "stages (spatial awareness), while the command model above plans and emits ops "
-               "— the Seek-CAD split. It can be local (ITAR-safe) or a cloud vision model. "
+               "— the Seek-CAD split. It can be a local or a cloud vision model. "
                "When off, the command model handles vision too (if it supports images). "
                "Refused under Offline mode if cloud.");
     dimText("Command model emits ops; this vision model sees the screenshot and drives fixes.");
