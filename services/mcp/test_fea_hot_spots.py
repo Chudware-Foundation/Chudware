@@ -88,6 +88,15 @@ def test_probe_interpolates_actual_vtu_and_rejects_outside(tmp_path, monkeypatch
     assert result["fields"]["factor_of_safety"] == pytest.approx(4)
     with pytest.raises(ValueError, match="outside"):
         fea_probe.probe_vtu(str(path), [3, 3, 3])
+    points = [[0.1, 0.2, 0.3], [0, 0, 0], [0.5, 0.25, 0]]
+    reads = []
+    read = pv.read
+    monkeypatch.setattr(pv, "read", lambda p: reads.append(p) or read(p))
+    together = fea_probe.probe_vtu_points(str(path), points)
+    assert len(reads) == 1
+    assert together == [fea_probe.probe_vtu(str(path), p) for p in points]
+    with pytest.raises(ValueError, match=r"\[3\.0, 3\.0, 3\.0\] is outside"):
+        fea_probe.probe_vtu_points(str(path), [points[0], [3, 3, 3]])
     region = fea_probe.probe_region(str(path), region={"min_mm": [-0.1, -0.1, -0.1],
                                                        "max_mm": [1.1, 1.1, 0.1]})
     assert region["n_nodes"] == 3
@@ -175,8 +184,9 @@ def test_probe_selects_stored_study_and_multiple_points(monkeypatch):
     monkeypatch.setattr(fea_probe, "_doc", lambda doc: doc or "d")
     monkeypatch.setattr(fea_probe.cb, "call", lambda *args: {
         "studies": [{"id": "study-1", "name": "one", "vtu_path": "/tmp/result.vtu"}]})
-    monkeypatch.setattr(fea_probe, "probe_vtu", lambda path, point: {
-        "ok": True, "vtu_path": path, "point_mm": point, "fields": {"von_mises_mpa": 5}})
+    monkeypatch.setattr(fea_probe, "probe_vtu_points", lambda path, points: [{
+        "ok": True, "vtu_path": path, "point_mm": point, "fields": {"von_mises_mpa": 5}}
+        for point in points])
     out = json.loads(registrar.fea_probe(study="one", points=[[0, 0, 0], [1, 0, 0]]))
     assert out["study_id"] == "study-1" and len(out["samples"]) == 2
     error = json.loads(registrar.fea_probe(study="missing", point_mm=[0, 0, 0]))
