@@ -92,3 +92,6 @@ friction_needed_n, friction_available_n, slip_safety_factor`; null where not app
   tightens the bolt counts in every bolt check; fatigue strength is also limited by thread size;
   `strip` uses the softer of bolt and part. `max_torque_nm` is the torque at which an average bolt
   yields, not a target.
+- `fatigue` takes `loading` (`bending`, the default, or `axial`). `bearing_select` limits the axial load
+  to C0/4 in the 60 series and in bores up to 12 mm, C0/2 otherwise.
+- `gear_pair` adds the check `wear` for steel gears; other materials say that wear is not checked.

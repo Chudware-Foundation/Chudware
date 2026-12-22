@@ -146,6 +146,25 @@ TEST_CASE("bolt group: forces balance the load and the worst bolt is found") {
     CHECK(step(run("bolted_joint", in), "Pull on the worst bolt") == Approx(pull).epsilon(1e-3));
 }
 
+TEST_CASE("limits of bearings, fatigue loading and spring wire") {
+    // 6206 (C0 11.2 kN) takes half of C0 along the shaft, 6006 (8.3 kN) only a quarter.
+    const json thrust = run("bearing_select", {{"radial_n", 100}, {"axial_n", 2500}, {"bore_mm", 30}, {"life_hours", 10}, {"shock_factor", 1}});
+    REQUIRE(thrust["data"]["options"].size() == 1);
+    CHECK(thrust["data"]["options"][0]["bearing"] == "6206");
+    // Shigley: axial kc = 0.85 and kb = 1. A 20 mm part has kb = 1.24 x 20^-0.107 = 0.900.
+    json part = {{"max_stress_mpa", 100}, {"min_stress_mpa", -100}, {"size_mm", 20}};
+    const double bent = result(run("fatigue", part), "fatigue_factor");
+    part["loading"] = "axial";
+    CHECK(result(run("fatigue", part), "fatigue_factor") / bent == Approx(0.85 / 0.900).epsilon(2e-3));
+    part["size_mm"] = 200;  // no size effect in pull and push
+    CHECK(result(run("fatigue", part), "fatigue_factor") / bent == Approx(0.85 / 0.900).epsilon(2e-3));
+    // Aluminum never runs forever.
+    const json alu = run("fatigue", {{"max_stress_mpa", 20}, {"min_stress_mpa", -20}, {"material", "aluminum_6061_t6"}});
+    CHECK(alu["headline"].get<std::string>().find("not forever") != std::string::npos);
+    const json thick = run("compression_spring", {{"wire", "music"}, {"wire_diameter_mm", 10}, {"outside_diameter_mm", 80}, {"force_n", 100}, {"active_coils", 6}});
+    CHECK(thick["warnings"].dump().find("it is a guess") != std::string::npos);
+}
+
 TEST_CASE("bolted joint: the limits that must not be flattered") {
     const json base = {{"size", "M12"}, {"count", 1}, {"tension_n", 10000}, {"top_thickness_mm", 15}, {"bottom_thickness_mm", 15}};
     const json r = run("bolted_joint", base);

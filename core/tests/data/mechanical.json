@@ -156,7 +156,12 @@
       "p_exponent": 3.0,
       "X": 1.0,
       "Y": 0.0,
-      "load_basis": "radial load only"
+      "load_basis": "radial load only",
+      "notes": [
+        "Static load is not checked. Give C0 of a deep-groove ball bearing to have it checked; dents from a shock or a load at standstill end a bearing early.",
+        "This is the 90 % life: one bearing in ten fails sooner. It assumes clean, sufficient lubrication, good alignment, a speed under the bearing's limit and enough load to keep the balls or rollers turning (often about 1 % of C)."
+      ],
+      "static_safety_factor": null
     }
   },
   {
@@ -182,7 +187,12 @@
       "p_exponent": 3.3333333333333335,
       "X": 0.4,
       "Y": 1.5,
-      "load_basis": "X and Y as given; X*Fr + Y*Fa = 7750 N is less than Fr, so P = Fr"
+      "load_basis": "X and Y as given; X*Fr + Y*Fa = 7750 N is less than Fr, so P = Fr",
+      "notes": [
+        "Static load is not checked. Give C0 of a deep-groove ball bearing to have it checked; dents from a shock or a load at standstill end a bearing early.",
+        "This is the 90 % life: one bearing in ten fails sooner. It assumes clean, sufficient lubrication, good alignment, a speed under the bearing's limit and enough load to keep the balls or rollers turning (often about 1 % of C)."
+      ],
+      "static_safety_factor": null
     }
   },
   {
@@ -203,7 +213,13 @@
       "p_exponent": 3.0,
       "X": 1.0,
       "Y": 0.0,
-      "load_basis": "radial load only"
+      "load_basis": "radial load only",
+      "notes": [
+        "Speed was not given, so the hours are for 1000 rpm.",
+        "Static load is not checked. Give C0 of a deep-groove ball bearing to have it checked; dents from a shock or a load at standstill end a bearing early.",
+        "This is the 90 % life: one bearing in ten fails sooner. It assumes clean, sufficient lubrication, good alignment, a speed under the bearing's limit and enough load to keep the balls or rollers turning (often about 1 % of C)."
+      ],
+      "static_safety_factor": null
     }
   },
   {

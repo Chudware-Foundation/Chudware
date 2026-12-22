@@ -199,6 +199,21 @@ json bearing_life(const json& params) {
     if (n_rpm <= 0)
         throw MechError("Shaft speed n_rpm must be positive.");
     const double L10h = 1000000.0 / (60.0 * n_rpm) * L10_mrev;
+    json notes = json::array(), static_factor;
+    if (!given("n_rpm")) notes.push_back("Speed was not given, so the hours are for 1000 rpm.");
+    if (P > 0.5 * C)
+        notes.push_back("The load is over half of C, where the life formula is no longer reliable and gives too long a life.");
+    if (btype == "ball" && C0 > 0) {
+        static_factor = C0 / std::max(Fr, 0.6 * Fr + 0.5 * Fa);  // ISO 76, deep-groove ball bearing
+        if (static_factor.get<double>() < 1.0)
+            notes.push_back("The static load is over C0: the balls dent the races. Do not use this bearing at this load.");
+    } else {
+        notes.push_back("Static load is not checked. Give C0 of a deep-groove ball bearing to have it checked; dents from a "
+                        "shock or a load at standstill end a bearing early.");
+    }
+    notes.push_back("This is the 90 % life: one bearing in ten fails sooner. It assumes clean, sufficient lubrication, good "
+                    "alignment, a speed under the bearing's limit and enough load to keep the balls or rollers turning "
+                    "(often about 1 % of C).");
 
     return {
         {"L10_million_rev", L10_mrev},
@@ -209,6 +224,8 @@ json bearing_life(const json& params) {
         {"load_basis", basis},
         {"p_exponent", p},
         {"bearing_designation", designation},
+        {"static_safety_factor", static_factor},
+        {"notes", notes},
         {"disclaimer", kDisclaimer},
     };
 }

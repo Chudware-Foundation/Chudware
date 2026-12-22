@@ -222,8 +222,9 @@ def register_mechanical_tools(mcp: FastMCP) -> None:
                 Y are then computed from Fa/C0 (ISO 281).
 
         Returns JSON {ok, L10_million_rev, L10h_hours, P_equiv_N, X, Y, load_basis, p_exponent,
-                      bearing_designation, disclaimer}. load_basis says how the axial load was
-        counted; P_equiv_N is never less than Fr.
+                      bearing_designation, static_safety_factor, notes, disclaimer}. load_basis
+        says how the axial load was counted; P_equiv_N is never less than Fr. static_safety_factor
+        (C0 over the static load) is null without C0; notes say what was not checked.
 
         Reference: ISO 281:2007 (life equation); Shigley's Mechanical Engineering Design,
         10th ed., Ch. 11 (Budynas & Nisbett). Formula is published in open textbooks;

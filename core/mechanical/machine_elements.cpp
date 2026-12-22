@@ -328,7 +328,9 @@ json run_bearing(const CalcInputs& in) {
     for (const Row& row : rows) {
         if (bore > 0.0 && row.bore != bore) continue;
         const double p = deep_groove_load(Fr, Fa, row.C0 * 1000).P * shock, c = p * std::cbrt(turns);
-        const bool ok = row.C * 1000 >= c && row.C0 * 1000 >= P0 && Fa * shock <= 0.5 * row.C0 * 1000;
+        // Pure axial load a deep-groove bearing takes: half of C0, a quarter in the light 60 series and small bores (SKF).
+        const double axial = (row.bore <= 12 || row.id[1] == '0' ? 0.25 : 0.5) * row.C0 * 1000;
+        const bool ok = row.C * 1000 >= c && row.C0 * 1000 >= P0 && Fa * shock <= axial;
         if (!best) { P = p; need = c; }
         if (!ok) continue;
         options.push_back({{"bearing", row.id}, {"bore_mm", row.bore}, {"od_mm", row.od}, {"width_mm", row.w},
@@ -347,6 +349,7 @@ json run_bearing(const CalcInputs& in) {
     r.data["options"] = options;
     r.assume("Ratings here are typical catalogue values for deep-groove ball bearings. Confirm C and C0 in the datasheet of the bearing you buy.");
     r.assume("Life is the 90 % life: one bearing in ten may fail sooner. It assumes clean grease and good alignment.");
+    r.assume("The speed limit and the least load that keeps the balls rolling (about 1 % of C) are not checked. See the datasheet.");
     if (!best) {
         r.warn(bore > 0.0 ? "No listed bearing with this bore lasts that long and carries the static and axial load. Use a larger bore, a roller bearing or two bearings."
                           : "No bearing up to a 50 mm bore lasts that long and carries the static and axial load. Use a roller bearing with C and C0 above the ratings needed.");
@@ -443,10 +446,11 @@ double stainless_302_strength(double d) {
 }
 
 json run_spring(const CalcInputs& in) {
-    struct Wire { const char* id; double A, m, G, allow; };  // Shigley Tables 10-4, 10-5, 10-6 (before set removed)
-    static const Wire wires[] = {{"music", 2211, .145, 80000, .45}, {"hard_drawn", 1783, .190, 79000, .45},
-                                 {"oil_tempered", 1855, .187, 77200, .50}, {"chrome_silicon", 1974, .108, 77200, .50},
-                                 {"stainless_302", 0, 0, 69000, .35}};
+    // Shigley Tables 10-4, 10-5, 10-6 (before set removed); lo and hi are the wire sizes the strength was fitted to.
+    struct Wire { const char* id; double A, m, G, allow, lo, hi; };
+    static const Wire wires[] = {{"music", 2211, .145, 80000, .45, .10, 6.5}, {"hard_drawn", 1783, .190, 79000, .45, .7, 12.7},
+                                 {"oil_tempered", 1855, .187, 77200, .50, .5, 12.7}, {"chrome_silicon", 1974, .108, 77200, .50, 1.6, 9.5},
+                                 {"stainless_302", 0, 0, 69000, .35, .1, 12.7}};
     const std::string id = in.text("wire");
     const Wire& w = *std::find_if(std::begin(wires), std::end(wires), [&](const Wire& k) { return id == k.id; });
     const double d = positive(in, "wire_diameter_mm"), od = positive(in, "outside_diameter_mm"), F = positive(in, "force_n");
@@ -477,8 +481,9 @@ json run_spring(const CalcInputs& in) {
     r.check("travel", "Travel before coils touch", y, free_len - solid, "mm", 1.15, "Coils should not clash at the working load.", "Make the spring longer.");
     r.check("buckling", "Bowing sideways", free_len, 5.26 * D, "mm", 1.0, "Long thin springs bow out unless guided.", "Put it over a rod or in a bore, or use a larger coil.", true);
     if (C < 4 || C > 12) r.warn("A spring index of " + fmt(C, 3) + " is hard to wind. Aim for 4 to 12.");
+    if (d < w.lo || d > w.hi) r.warn("Strength data for this wire covers " + fmt(w.lo) + " to " + fmt(w.hi) + " mm. At " + fmt(d) + " mm it is a guess.");
     if (Na < 3 || Na > 15) r.warn("Aim for 3 to 15 active coils.");
-    r.assume("Round wire, closed and ground ends, flat plates at both ends, steady load.");
+    r.assume("Round wire, closed and ground ends, flat plates at both ends, steady load. For a load that repeats many times, fatigue is not checked.");
     return r.finish("compression_spring", in, outcome(r, "Rate " + fmt(k, 3) + " N/mm; it moves " + fmt(y, 3) + " mm at " + fmt(F, 3) + " N."));
 }
 
@@ -506,6 +511,7 @@ json run_press(const CalcInputs& in) {
     r.check("shaft", "Shaft crushing", shaft_vm, sh.yield, "MPa", sf, "Matters for hollow shafts.", "Use less interference or a solid shaft.");
     if (in.has("torque_needed_nm")) r.check("slip", "Slipping", in.num("torque_needed_nm"), torque / 1000, "N·m", sf, "Torque the fit must carry.", "Use more interference, a longer hub, or a key.");
     r.assume("Use the interference left after tolerances: check the hub at the largest and slipping at the smallest.");
+    r.assume("Pressing smooths the surfaces and loses a few micrometres of grip, which matters on small shafts. That loss, heat, fast spinning and shocks are not included. Friction varies widely, so test a joint that must not slip.");
     if (delta > 0.003 * d) r.warn("This interference is over 3 µm per mm of diameter, which is unusually heavy.");
     return r.finish("press_fit", in, outcome(r, "It holds " + fmt(torque / 1000, 3) + " N·m and needs " + fmt(axial / 1000, 3) + " kN to press on."));
 }
@@ -517,13 +523,17 @@ json run_fatigue(const CalcInputs& in) {
     if (!(sa > 0.0)) throw MechError("the stress does not change, so there is no fatigue; check strength instead");
     const CalcMaterial m = in.material("material");
     const bool steel = m.E > 150000;
+    // Pull and push stresses the whole section, so there is no size effect but a lower limit (Shigley 6-9).
+    const bool axial = in.text("loading") == "axial";
     double ka = 1, kb = 1, ke = 1, Se = 0;
     CalcReport r;
     if (steel) {
         Se = endurance(m.ultimate, positive(in, "size_mm"), in.text("finish"), in.text("reliability"), &ka, &kb, &ke);
-        r.step("Endurance limit of this part", "Se = ka kb ke x 0.5 Sut", fmt(ka) + " x " + fmt(kb) + " x " + fmt(ke) + " x " + fmt(std::min(700.0, 0.5 * m.ultimate)), Se, "MPa", "Shigley Eq. 6-18");
+        if (axial) Se *= 0.85 / kb, kb = 1;
+        r.step("Endurance limit of this part", "Se = ka kb kc ke x 0.5 Sut", fmt(ka) + " x " + fmt(kb) + " x " + (axial ? "0.85" : "1") + " x " + fmt(ke) + " x " + fmt(std::min(700.0, 0.5 * m.ultimate)), Se, "MPa", "Shigley Eq. 6-18");
     } else if (m.key.find("alumin") != std::string::npos) {
         Se = 0.4 * std::min(m.ultimate, 330.0) * 0.8 * 0.85 * (in.text("reliability") == "50" ? 1.0 : 0.814);
+        if (axial) Se *= 0.85;
         r.step("Strength at 5 x 10⁸ cycles", "Sf = 0.4 Sut x finish x size x reliability", "0.4 x " + fmt(std::min(m.ultimate, 330.0)) + " x 0.8 x 0.85", Se, "MPa", "Norton, Machine Design, 6.5");
         r.warn("Aluminum has no endurance limit: it always fails in the end. This is the strength at 500 million cycles.");
     } else {
@@ -547,7 +557,9 @@ json run_fatigue(const CalcInputs& in) {
     r.check("yield", "Yielding at the peak", 1.0, ny, "", n, "Permanent bend on the worst cycle.", "Use more section or a stronger material.");
     r.assume("Enter the stress without the notch, and put the notch in Kf. If the stress comes from FEA at the notch, use Kf = 1.");
     r.assume("No corrosion, welds or plating. Each of these can halve the fatigue strength.");
-    return r.finish("fatigue", in, outcome(r, nf >= 1 ? "It should run forever at this load." : "It will crack eventually at this load."));
+    return r.finish("fatigue", in, outcome(r, nf < 1 ? "It will crack eventually at this load."
+                                         : steel  ? "It should run forever at this load."
+                                                  : "It should last 500 million cycles at this load, not forever."));
 }
 
 json run_stress(const CalcInputs& in) {
@@ -742,6 +754,7 @@ std::vector<CalcDef> machine_element_calcs() {
          "The stress goes up and down thousands of times or more.",
          {number_field("max_stress_mpa", "Highest stress", "stress", json(), "Pull is positive, push negative.", true), number_field("min_stress_mpa", "Lowest stress", "stress", json(), "Zero for on-off; minus the highest for back and forth.", true),
           material_field("material", "Material", "steel_1045", "Steel or aluminum."), number_field("kf", "Notch factor Kf", "ratio", 1.0, "1 smooth, 1.5 to 3 at holes and corners."),
+          choice_field("loading", "Load", "bending", {{"bending", "Bending"}, {"axial", "Pull and push"}}, "Pull and push loads the whole section and cracks it about 15 % sooner."),
           choice_field("finish", "Surface", "machined", kFinish, "Rough surfaces crack sooner."), number_field("size_mm", "Section thickness", "length", 20.0, "Larger parts are a little weaker."),
           choice_field("reliability", "Reliability", "99", kReliability, "Share of parts that must survive.", true), safety_field(1.5)},
          run_fatigue},

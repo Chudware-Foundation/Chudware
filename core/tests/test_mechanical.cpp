@@ -25,6 +25,19 @@ TEST_CASE("gear_check: Shigley Ch. 14 worked example") {
     CHECK(r["disclaimer"].get<std::string>().find("Preliminary") != std::string::npos);
 }
 
+TEST_CASE("bearing_life: static load and what is not checked") {
+    // Hand: P0 = max(1000, 0.6 x 1000 + 0.5 x 8000) = 4600 N against C0 = 4000 N.
+    const json r = bearing_life({{"C", 14000}, {"C0", 4000}, {"Fr", 1000}, {"Fa", 8000}});
+    CHECK(r["static_safety_factor"].get<double>() == doctest::Approx(4000.0 / 4600.0));
+    const std::string notes = r["notes"].dump();
+    CHECK(notes.find("1000 rpm") != std::string::npos);
+    CHECK(notes.find("over half of C") != std::string::npos);
+    CHECK(notes.find("dent the races") != std::string::npos);
+    const json plain = bearing_life({{"C", 14000}, {"Fr", 1000}, {"n_rpm", 500}});
+    CHECK(plain["static_safety_factor"].is_null());
+    CHECK(plain["notes"][0].get<std::string>().find("not checked") != std::string::npos);
+}
+
 TEST_CASE("gear_check: Shigley Ex. 14-4 in SI") {
     // 17 and 52 teeth, module 2.5, 38.1 mm face, 744.67 N, grade 1 steel of 240 and 200 HB.
     json in = {{"Wt", 744.67}, {"module", 2.5}, {"face_width", 38.1}, {"pitch_diameter", 42.5}, {"J", 0.30}, {"I", 0.121},
