@@ -1752,6 +1752,8 @@ void SimManager::persist(AppState &st, const std::string &docId, Study &s) {
     const auto edit = unsavedStudyEdits_.find({docId, studyId});
     if (edit != unsavedStudyEdits_.end() && edit->second == generation)
       unsavedStudyEdits_.erase(edit);
+    if (pendingStudyEdits_.empty())
+      catchUpStudyRevision(st, docId, r.result.value("revision", 0));
   }, docId + "|" + studyId,
      type == StudyType::Motion || type == StudyType::Topology ? 120000 : 15000, 150);
 }
@@ -1874,6 +1876,7 @@ void SimManager::requestNewStudy(AppState &st, StudyType t) {
       return;
     }
     st.markHumanEdit(docId, res.value("revision", 0));
+    catchUpStudyRevision(st, docId, res.value("revision", 0));
     const auto id = res.find("study_id");
     const auto records = res.find("studies");
     if (id == res.end() || !id->is_string() || id->get_ref<const std::string &>().empty() ||
