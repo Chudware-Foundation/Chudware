@@ -4,6 +4,7 @@
 #include "docstall_scenario.h"
 #include "memsoak_scenario.h"
 #include "sketchstall_scenario.h"
+#include "featuredrag_scenario.h"
 #include "ui/feature_tree.h"
 #include "../core/app_state.h"
 #include "../core/frame_stats.h"
@@ -1863,6 +1864,7 @@ void ScenarioRunner::tick(AppState& st) {
     ui::memSoakTick(st);
     ui::docStallTick(st);
     ui::sketchStallTick(st);
+    ui::featureDragTick(st);
     modelHistoryTick(st);
     meshReferenceShotTick(st);
 
@@ -2207,6 +2209,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool sketchStallBreak = false;
     if (ui::sketchStallEndFrame(st, sketchStallBreak))
         return sketchStallBreak ? FrameAction::Break : FrameAction::Continue;
+    bool featureDragBreak = false;
+    if (ui::featureDragEndFrame(st, dw, dh, featureDragBreak))
+        return featureDragBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool modelHistoryBreak = false;
     if (modelHistoryEndFrame(st, dw, dh, screenshotPath, modelHistoryBreak))

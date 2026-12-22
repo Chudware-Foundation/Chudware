@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <unordered_set>
+#include <utility>
 
 #include "imgui.h"
 #include "imgui_internal.h"   // GetWindowDockNode + DockNodeBeginAmendTabBar (tab-bar "+" New file)
@@ -816,7 +817,6 @@ struct DimDrag {
     double      oldValue = 0.0;       // value before the drag
     double      curValue = 0.0;       // current applied value
     double      lastApplied = 1e30;   // last value actually sent (skip dup samples)
-    double      lastFireT = -1e9;     // last time a drag sample fired a preview (rate throttle)
     bool        clamped  = false;     // last sample hit the min/range clamp
     ImVec2      pressPos = {0, 0};    // screen pos at press (drag origin)
     float       dsx = 0, dsy = 0;     // unit screen-space drag direction (value grows along this)
@@ -1117,6 +1117,212 @@ static bool extrudeAxisHandle(AppState& st, const std::string& fid, bool flip, d
 
 }
 
+// ---- live extrude depth ---------------------------------------------------------------------
+// The engine needs a full rebuild for every new depth. Until its mesh arrives the cap of the mesh
+// on screen is slid to the depth in the form, so the solid follows the pointer on every frame and
+// the exact result replaces a picture that already looks like it.
+struct DepthPreview {
+    std::string docId, featureId;
+    uint64_t generation = 0;      // renderer mesh the caps below belong to
+    bool tried = false;           // looked for its caps; once per mesh is enough
+    bool valid = false;           // caps found and their vertex weights on the GPU
+    bool midPlane = false;        // both caps move, half the depth each
+    double meshSigned = 0.0;      // depth of the mesh on screen; negative when reversed
+    Vec3 grow;                    // way the feature grows while "Reverse direction" is off
+    Vec3 cap;                     // a point on the cap the depth arrow sits on (mesh position)
+    float moved = 0.0f;           // how far that cap is drawn from its mesh position, along grow
+};
+static DepthPreview s_depth;
+
+// The depth and side the user wants now: the open form's, else the document's (a form just
+// accepted or cancelled while its mesh still loads). False when there is no plain number.
+static bool wantedDepth(AppState& st, const std::string& fid, double& depth, bool& flip) {
+    const auto* pm = st.propertyManager;
+    if (pm && pm->active() && pm->targetId() == fid) {
+        flip = false;
+        pm->dragGetCheck("flip", flip);
+        return pm->dragGetDim("depth", depth);
+    }
+    const nlohmann::json* feat = findFeature(st.docMirror.tree(), fid);
+    if (!feat || !feat->contains("params") || !(*feat)["params"].is_object()) return false;
+    const auto& params = (*feat)["params"];
+    bool expr = false;
+    flip = params.value("flip", false);
+    return dimParamValue(params, "depth", depth, expr);
+}
+
+// Find the caps of an extrude in the mesh on screen. Needs the tree and the mesh in step.
+static bool findDepthCaps(AppState& st, const std::string& fid, DepthPreview& out) {
+    const nlohmann::json* feat = findFeature(st.docMirror.tree(), fid);
+    if (!feat || feat->value("type", std::string()) != "extrude" || !feat->contains("params") ||
+        !(*feat)["params"].is_object())
+        return false;
+    const auto& params = (*feat)["params"];
+    const std::string end = params.value("end", std::string("blind"));
+    out.midPlane = end == "mid_plane" || params.value("mid_plane", false);
+    if (end != "blind" && !out.midPlane) return false;
+    double depth = 0.0;
+    bool expr = false;
+    if (!dimParamValue(params, "depth", depth, expr) || depth <= 0.0) return false;
+    const bool flip = params.value("flip", false);
+    out.meshSigned = flip ? -depth : depth;
+
+    // The caps lie parallel to the sketch, one depth away from it (half of it each way for a
+    // mid-plane extrude). This also finds the floor of a cut, which has no opposite cap.
+    Vec3 origin, normal;
+    if (extrudeSketchPlane(st, fid, origin, normal)) {
+        const float want = static_cast<float>(out.midPlane ? depth * 0.5 : depth);
+        const float tol = 1e-3f * std::max(1.0f, want) + 1e-3f;
+        bool above = false, below = false;
+        Vec3 capAbove, capBelow;
+        const auto& owners = st.docMirror.ownerMap();
+        const auto owned = owners.find(fid);
+        if (owned == owners.end()) return false;
+        for (const auto& bf : owned->second.faces) {
+            const auto it = st.faceNormalCache.find(((uint64_t)bf.first << 32) | (uint64_t)bf.second);
+            if (it == st.faceNormalCache.end()) continue;
+            const auto& v = it->second;  // {nx,ny,nz, cx,cy,cz}
+            const Vec3 n(v[0], v[1], v[2]), c(v[3], v[4], v[5]);
+            const float len = length(n);
+            if (len < 1e-6f || std::fabs(dot(n, normal)) < 0.999f * len) continue;
+            const float h = dot(c - origin, normal);
+            if (std::fabs(h - want) <= tol) { above = true; capAbove = c; }
+            else if (std::fabs(h + want) <= tol) { below = true; capBelow = c; }
+        }
+        // A second direction of the same depth leaves two candidates, and only one of them moves.
+        if (above && below && !out.midPlane) return false;
+        if (above || below) {
+            const bool up = above && !(out.midPlane && flip && below);
+            out.cap = up ? capAbove : capBelow;
+            out.grow = normal * ((up ? 1.0f : -1.0f) * (flip ? -1.0f : 1.0f));
+            return true;
+        }
+    }
+    if (out.midPlane) return false;
+    // A start offset moves both caps off the sketch plane: match them as a pair instead.
+    Vec3 axis;
+    float anchor[3];
+    if (!extrudeAxisHandle(st, fid, flip, depth, axis, anchor)) return false;
+    out.cap = Vec3(anchor[0], anchor[1], anchor[2]);
+    out.grow = axis * (flip ? -1.0f : 1.0f);
+    return true;
+}
+
+// Weight every vertex and edge point that lies on a cap: 1 on the arrow's cap, -1 on the opposite
+// cap of a mid-plane extrude. Walls and holes that end on the cap share its points and stretch.
+static bool uploadDepthWeights(AppState& st, const DepthPreview& d) {
+    const auto mesh = st.docMeshAnalysisOwner.lock();
+    const auto& owners = st.docMirror.ownerMap();
+    const auto owned = owners.find(d.featureId);
+    if (!mesh || owned == owners.end()) return false;
+    const float level = dot(d.cap, d.grow);
+    const float opposite = level - static_cast<float>(d.meshSigned);
+    const float tol = 1e-3f * std::max(1.0f, static_cast<float>(std::fabs(d.meshSigned))) + 1e-3f;
+    struct Key {
+        long long x, y, z;
+        bool operator==(const Key& o) const { return x == o.x && y == o.y && z == o.z; }
+    };
+    struct Hash {
+        size_t operator()(const Key& k) const {
+            return static_cast<size_t>(k.x * 73856093LL ^ k.y * 19349663LL ^ k.z * 83492791LL);
+        }
+    };
+    const auto key = [](const float* p) {
+        return Key{std::llround(p[0] * 1e3), std::llround(p[1] * 1e3), std::llround(p[2] * 1e3)};
+    };
+    // Which cap plane a point is on, before anything is looked up.
+    const auto side = [&](const float* p) {
+        const float h = p[0] * d.grow.x + p[1] * d.grow.y + p[2] * d.grow.z;
+        if (std::fabs(h - level) <= tol) return 1.0f;
+        return d.midPlane && std::fabs(h - opposite) <= tol ? -1.0f : 0.0f;
+    };
+    const render::BodyMesh* moving = nullptr;
+    std::unordered_set<Key, Hash> points;
+    for (const auto& body : mesh->bodies) {
+        std::unordered_set<uint32_t> faces;
+        for (const auto& bf : owned->second.faces)
+            if (bf.first == body.body_id) faces.insert(bf.second);
+        if (faces.empty()) continue;
+        const size_t before = points.size();
+        for (const auto& range : body.faces) {
+            if (range.surf_type != 0 || !faces.count(range.face_id)) continue;
+            const size_t first = size_t(range.first_tri) * 3;
+            const size_t last = first + size_t(range.tri_count) * 3;
+            if (last == first || last > body.idx.size()) continue;
+            // A cap is a flat face with all its corners on one of the planes; a wall reaches from
+            // one to the other.
+            const float on = side(&body.pos[size_t(body.idx[first]) * 3]);
+            bool cap = on != 0.0f;
+            for (size_t i = first; cap && i < last; ++i)
+                cap = side(&body.pos[size_t(body.idx[i]) * 3]) == on;
+            for (size_t i = first; cap && i < last; ++i)
+                points.insert(key(&body.pos[size_t(body.idx[i]) * 3]));
+        }
+        if (points.size() == before) continue;
+        if (moving) return false;   // caps on two bodies: leave those to the engine
+        moving = &body;
+    }
+    if (!moving) return false;
+    const auto weigh = [&](const std::vector<float>& xyz) {
+        std::vector<float> weights(xyz.size() / 3, 0.0f);
+        for (size_t i = 0; i < weights.size(); ++i) {
+            const float w = side(&xyz[i * 3]);
+            if (w != 0.0f && points.count(key(&xyz[i * 3]))) weights[i] = w;
+        }
+        return weights;
+    };
+    st.renderer->setFaceDrag(moving->body_id, weigh(moving->pos), weigh(moving->edgeLines));
+    return true;
+}
+
+static void updateDepthPreview(AppState& st) {
+    Renderer& renderer = *st.renderer;
+    DepthPreview& d = s_depth;
+    const auto* pm = st.propertyManager;
+    const std::string open = pm && pm->hasPreviewTarget() ? pm->targetId() : std::string();
+    if (d.docId != st.docMirror.docId() || !st.hasDocMesh || (!open.empty() && open != d.featureId)) {
+        renderer.clearFaceDrag();
+        d = DepthPreview{};
+        d.docId = st.docMirror.docId();
+        d.featureId = open;
+    }
+    if (d.featureId.empty() || !st.hasDocMesh) return;
+    const bool inStep = st.committedMeshDocId == d.docId &&
+                        st.committedMeshRevision == st.docMirror.revision();
+    if (d.generation != renderer.meshGeneration()) {
+        DepthPreview fresh;
+        fresh.docId = d.docId;
+        // With the form closed and its last mesh here there is nothing left to bridge.
+        if (!open.empty() || !inStep) fresh.featureId = d.featureId;
+        fresh.generation = renderer.meshGeneration();
+        d = std::move(fresh);
+        if (d.featureId.empty()) return;
+    }
+    // Get ready while the tree matches the mesh: by the time the form moves on, the next preview
+    // may already have replaced the tree.
+    if (inStep && !std::exchange(d.tried, true))
+        d.valid = findDepthCaps(st, d.featureId, d) && uploadDepthWeights(st, d);
+    if (!d.valid) return;
+
+    double depth = 0.0;
+    bool flip = false;
+    float moved = 0.0f;
+    // A depth the engine refused is not one to show.
+    const bool refused = !open.empty() && !pm->previewError().empty();
+    const bool sameEnd = open.empty() || pm->comboChoice("end") == (d.midPlane ? "mid_plane" : "blind");
+    if (!refused && sameEnd && wantedDepth(st, d.featureId, depth, flip) && depth > 0.0) {
+        double target = flip ? -depth : depth;
+        // Mid-plane has no sides. Otherwise a cap dragged through the sketch plane waits there:
+        // the solid on the other side is a different one, and only the engine has it.
+        if (d.midPlane) target = std::copysign(depth, d.meshSigned);
+        else if (target * d.meshSigned < 0.0) target = std::copysign(0.1, d.meshSigned);
+        moved = static_cast<float>((target - d.meshSigned) * (d.midPlane ? 0.5 : 1.0));
+    }
+    if (std::fabs(moved) < 1e-4f) moved = 0.0f;
+    d.moved = moved;
+    renderer.setFaceDragOffset(d.grow * moved);
+}
+
 // Build the draggable-dimension list for the selected feature, reusing the PM-form field table to
 // learn which params are dims and their labels/units. Skips hidden, conditional-off and expr-bound
 // dims, returning at most ~4 candidates (the dims a user actually drives) so the overlay stays
@@ -1221,7 +1427,15 @@ static std::vector<DimCandidate> dimCandidates(AppState& st, const std::string& 
                 if (st.propertyManager->dragGetCheck("flip", pmFlip)) flip = pmFlip;
             }
             Vec3 axis; float capAnchor[3];
-            if (extrudeAxisHandle(st, fid, flip, val, axis, capAnchor)) {
+            if (s_depth.valid && s_depth.featureId == fid) {
+                // Sit on the cap as it is drawn, and start a drag from the depth it shows.
+                bool wantFlip = flip;
+                wantedDepth(st, fid, c.value, wantFlip);
+                const Vec3 cap = s_depth.cap + s_depth.grow * s_depth.moved;
+                c.dirW = s_depth.grow * (flip ? -1.0f : 1.0f);
+                c.anchor[0] = cap.x; c.anchor[1] = cap.y; c.anchor[2] = cap.z;
+                extrudeAnchored = true;
+            } else if (extrudeAxisHandle(st, fid, flip, val, axis, capAnchor)) {
                 c.dirW = axis;
                 c.anchor[0] = capAnchor[0];
                 c.anchor[1] = capAnchor[1];
@@ -3106,8 +3320,14 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         const std::string& previewTarget =
             pmPreviewing ? st.propertyManager->targetId() : s_emptyPreviewTarget;
         const uint64_t previewHidden = viewportSetHash(st.hiddenFeatures);
-        if (s_previewDoc != viewportDocId || s_previewRevision != viewportRevision ||
-            s_previewTarget != previewTarget || s_previewHidden != previewHidden) {
+        // Face ids belong to one mesh: keep the old set until the mesh of this revision is on
+        // screen, or the wrong faces turn translucent for a few frames on every preview.
+        const bool meshBehind = !previewTarget.empty() && s_previewTarget == previewTarget &&
+                                s_previewDoc == viewportDocId && s_previewHidden == previewHidden &&
+                                st.committedMeshRevision != viewportRevision;
+        if (!meshBehind &&
+            (s_previewDoc != viewportDocId || s_previewRevision != viewportRevision ||
+             s_previewTarget != previewTarget || s_previewHidden != previewHidden)) {
             s_previewDoc = viewportDocId;
             s_previewRevision = viewportRevision;
             s_previewTarget = previewTarget;
@@ -3126,6 +3346,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 renderer.clearPreviewIsolation();
             }
         }
+        updateDepthPreview(st);
         // W2 full-bleed viewport: frame the part in the CLEAR region (clr0..clr1: between the pinned
         // columns, below the doc-tab band) via an asymmetric-frustum lens shift plus a zoom=1 fit
         // scale — NOT by moving pan_, so the published cam_.mvp/halfHeight (and thus the id-pass
@@ -4321,26 +4542,18 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                         if (newVal < lo)    { newVal = lo;    s_dim.clamped = true; }
                     }
                     s_dim.curValue = newVal;
-                    // Throttle: push to the PM field (which fires a live-preview rebuild) only when
-                    // the value moved enough to matter (angles a touch coarser) AND at most ~20 Hz.
-                    // Each field write backdates the PM debounce to rebuild immediately; on the shared
-                    // daemon an unthrottled drag machine-guns edit_feature rebuilds (one-in-flight only
-                    // bounds concurrency, not rate), so a slow rebuild stacks into multi-second stalls.
-                    // A flip toggle bypasses the rate gate (direction must feel instant); the release
-                    // always pushes the final value (below), so the committed depth is never throttled off.
-                    const double nowT = ImGui::GetTime();
-                    double thresh = s_dim.angle ? 0.25 : 0.05;
+                    // Push every change to the PM field, so the form, the live cap and the pointer
+                    // agree on each frame. The PropertyManager paces the rebuilds this asks for.
+                    double thresh = s_dim.angle ? 0.25 : 0.01;
                     bool flipChanged = s_dim.autoFlip && (s_dim.curFlip != s_dim.lastFlipApplied);
                     bool moved  = std::fabs(newVal - s_dim.lastApplied) >= thresh;
-                    bool rateOk = (nowT - s_dim.lastFireT) >= 0.05;   // ~20 previews/sec ceiling
-                    if (flipChanged || (moved && rateOk)) {
+                    if (flipChanged || moved) {
                         bool ok = st.propertyManager->dragSetDim(s_dim.param, newVal);
                         if (ok && s_dim.autoFlip)
                             st.propertyManager->dragSetCheck(s_dim.flipKey, s_dim.curFlip);
                         if (ok) {
                             s_dim.lastApplied = newVal;
                             s_dim.lastFlipApplied = s_dim.curFlip;
-                            s_dim.lastFireT = nowT;
                         }
                     }
                 }

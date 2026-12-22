@@ -283,6 +283,16 @@ It checks the sketch and the history against the engine after every step.
 a form pick; the report in `CHUDWARE_SKETCHSTALL_OUT` gives the input-to-screen time of each
 step and how many of the form clicks reached the form.
 
+`CHUDWARE_SHOT=featuredrag` (`host/src/ui/featuredrag_scenario.h`) drags the depth arrow of an
+extrude: creating a boss, then editing the plate under a hole grid
+(`CHUDWARE_FEATUREDRAG_HOLES`), a pocket and a mid-plane pad. Its report in
+`CHUDWARE_FEATUREDRAG_OUT` gives how far the face on screen trails the pointer, how many frames
+it stood still, how far the camera moved, and how many frames changed text in the left column
+outside the field being dragged. The first three stay near zero because `updateDepthPreview`
+(`viewport_panel.cpp`) slides the cap of the mesh on screen to the wanted depth in the vertex
+shader (`Renderer::setFaceDrag`) until the engine's exact mesh arrives, and a mesh loaded for an
+open feature form keeps the picture where it is.
+
 For automated tests, use the isolated suites described in
 [Running tests](../../.github/CONTRIBUTING.md#running-tests).
 

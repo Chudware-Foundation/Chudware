@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include "result_ramp.h"
@@ -32,13 +33,15 @@ const char* kVert = R"(#version 330 core
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNormal;
 layout(location=2) in float aScalar;   // C19: per-vertex scalar (NaN = no data)
+layout(location=3) in float aDrag;     // live face drag weight; 0 without one
 uniform mat4 uMVP;
 uniform vec3 uOffset;                  // per-body view offset (exploded view); 0 otherwise
+uniform vec3 uDrag;                    // live face drag; 0 otherwise
 out vec3 vN;
 out vec3 vPos;
 out float vScalar;
 void main(){
-    vec3 p = aPos + uOffset;
+    vec3 p = aPos + uOffset + uDrag * aDrag;
     vN = aNormal;
     vPos = p;
     vScalar = aScalar;
@@ -289,10 +292,12 @@ void main(){
 
 const char* kEdgeVert = R"(#version 330 core
 layout(location=0) in vec3 aPos;
+layout(location=3) in float aDrag;
 uniform mat4 uMVP;
 uniform vec3 uOffset;
+uniform vec3 uDrag;
 out vec3 vPos;
-void main(){ vPos = aPos + uOffset; gl_Position = uMVP * vec4(vPos, 1.0); })";
+void main(){ vPos = aPos + uOffset + uDrag * aDrag; gl_Position = uMVP * vec4(vPos, 1.0); })";
 
 const char* kEdgeFrag = R"(#version 330 core
 in vec3 vPos;
@@ -1152,6 +1157,8 @@ void Renderer::freeSubVector(std::vector<Sub>& subs) {
         if (s.edgeVao) glDeleteVertexArrays(1, &s.edgeVao);
         if (s.vboEdge) glDeleteBuffers(1, &s.vboEdge);
         if (s.vboScalar) glDeleteBuffers(1, &s.vboScalar);
+        if (s.vboDrag) glDeleteBuffers(1, &s.vboDrag);
+        if (s.vboEdgeDrag) glDeleteBuffers(1, &s.vboEdgeDrag);
     }
     subs.clear();
 }
@@ -1165,6 +1172,55 @@ void Renderer::freeSubs() {
 void Renderer::activeMeshesReplaced() {
     ++meshGeneration_;
     if (!bodyOffsets_.empty()) { bodyOffsets_.clear(); ++contentEpoch_; }
+    clearFaceDrag();
+}
+
+void Renderer::setFaceDrag(uint32_t bodyId, const std::vector<float>& vertexWeights,
+                           const std::vector<float>& edgeWeights) {
+    clearFaceDrag();
+    const auto attach = [](unsigned int vao, unsigned int& vbo, const std::vector<float>& weights) {
+        glGenBuffers(1, &vbo);
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, weights.size() * sizeof(float), weights.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(float), (void*)0);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    };
+    for (auto& s : subs_) {
+        if (s.body_id != bodyId) continue;
+        if (vertexWeights.size() == s.vertexCount) attach(s.vao, s.vboDrag, vertexWeights);
+        if (edgeWeights.size() == static_cast<size_t>(s.edgeVerts))
+            attach(s.edgeVao, s.vboEdgeDrag, edgeWeights);
+    }
+}
+
+void Renderer::setFaceDragOffset(const Vec3& offset) {
+    if (offset.x == faceDragOffset_.x && offset.y == faceDragOffset_.y &&
+        offset.z == faceDragOffset_.z) return;
+    faceDragOffset_ = offset;
+    ++contentEpoch_;
+    // Every pass that draws bodies uses one of these programs; a body without weights reads 0.
+    for (unsigned int program : {prog_, edgeProg_, depthProg_}) {
+        glUseProgram(program);
+        glUniform3f(glGetUniformLocation(program, "uDrag"), offset.x, offset.y, offset.z);
+    }
+    glUseProgram(0);
+}
+
+void Renderer::clearFaceDrag() {
+    for (auto& s : subs_) {
+        for (auto [vao, vbo] : {std::pair{s.vao, &s.vboDrag}, std::pair{s.edgeVao, &s.vboEdgeDrag}}) {
+            if (!*vbo) continue;
+            glBindVertexArray(vao);
+            glDisableVertexAttribArray(3);
+            glBindVertexArray(0);
+            glDeleteBuffers(1, vbo);
+            *vbo = 0;
+        }
+    }
+    setFaceDragOffset(Vec3(0, 0, 0));
 }
 
 void Renderer::setBodyOffsets(std::unordered_map<uint32_t, Vec3> offsets) {
@@ -1855,6 +1911,7 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
         glBindVertexArray(0);
 
         s.idxCount = static_cast<int>(m.indices.size());
+        s.vertexCount = nverts;
         s.edgeVerts = static_cast<int>(m.edgeLines.size() / 3);
         if (!part.disp.empty()) {
             if (movable) {
