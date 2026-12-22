@@ -633,6 +633,11 @@ IntegrityResult authenticateManifest(const fs::path& root, std::string_view byte
 // one-stream speed, so a long file in a lane would still be running when all else is done.
 constexpr std::uintmax_t kOneStreamBytes = 64u << 20;
 
+// The only library in the payload root that may still be unverified when the engine loads. It is
+// long, and neither hostd nor the engine loads it. Every other root program and library is
+// verified first whatever its size, so a new or grown one is safe without a change here.
+constexpr std::string_view kVerifiedAfterEngineLoad = "libcef.dll";
+
 #ifdef CHUDWARE_SHA256_LANES
 // Hash rows eight at a time. next() hands out the next row index, or SIZE_MAX when none is left;
 // done(index, verdict) takes each verdict. A lane that finishes its file starts the next one.
@@ -1076,7 +1081,7 @@ IntegrityResult verifyBytes(const fs::path& root, std::string_view manifestBytes
     if (rootFilesVerified) {
         const auto rest = std::stable_partition(which.begin(), which.end(), [&](std::size_t i) {
             return rows[i].kind != "resource" && rows[i].path.find('/') == std::string::npos &&
-                   rows[i].size < kOneStreamBytes;
+                   rows[i].path != kVerifiedAfterEngineLoad;
         });
         const std::vector<std::size_t> first(which.begin(), rest);
         which.erase(which.begin(), rest);
