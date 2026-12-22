@@ -1,7 +1,6 @@
 // core/piping/solve.h — steady-state 1-D pipe-network hydraulic solver.
-// C++ port of engine_oracle/piping/solve.py: nodal head solve (liquid,
-// Darcy-Weisbach + fitting K-factors, pump curves) and the isothermal-
-// compressible gas solve (mass balance on P^2), plus the per-segment
+// Nodal head solve (liquid, Darcy-Weisbach + fitting K-factors, pump curves) and the
+// isothermal gas solve (exact flow relation with choking, height and Z), plus the per-segment
 // pressure-drop report, pump-curve import with affinity scaling, and the
 // pump operating point + NPSH margin. Pure computation — the `fluids`
 // library calls the oracle makes (Clamond friction factor, Rennels fitting
@@ -23,6 +22,9 @@ inline constexpr double kG = 9.80665;        // m/s²
 inline constexpr double kSnapTolMm = 1.0;    // endpoint snap tolerance
 
 // Deterministic fitting loss preview; uses the same K evaluator as network/pipe_flow.
+// operating_point speed_ratio: keep the ratio the curve was loaded with (1 for CSV text).
+inline constexpr double kCurveOwnSpeed = 0.0;
+
 ojson piping_fitting_k(const ojson& params);
 // Import a pump-curve CSV (text or path) with affinity-law scaling
 // (Q' = Q·r, H' = H·r²). {"ok": true, "points": [[Q_m3h, H_m], ...],
@@ -40,10 +42,9 @@ ojson solve(const ojson& doc, const ojson& boundary, const ojson& fluid = nullpt
             const ojson& pumps = nullptr, const std::string& network_type = "liquid",
             double tol_mm = kSnapTolMm, int max_iter = 100, double tol_head = 1e-6);
 
-// Isothermal-compressible (Weymouth-form) network solve.
+// Isothermal compressible network solve.
 ojson solve_gas(const ojson& doc, const ojson& boundary, const ojson& fluid = nullptr,
-                double tol_mm = kSnapTolMm, int max_iter = 100,
-                double tol_mass = 1e-9);
+                double tol_mm = kSnapTolMm, int max_iter = 100);
 
 // Per-segment pressure-drop report with the K-factor breakdown. Pass a prior
 // solve `result`, or a `boundary` to solve first.
@@ -60,18 +61,20 @@ ojson pressure_drop_report(const ojson& doc, const ojson& result = nullptr,
 // sim layer can take it as a callback (sim::PipeRunLossFn).
 // {ok, run_id, inner_dia_mm, velocity_ms, reynolds, friction_factor, roughness_mm,
 //  material_roughness_mm, dynamic_pressure_pa, centreline_length_mm, bend_radius_mm, bends,
-//  friction_pa, fittings:[{id,type,K,method,dp_pa}], fittings_K, fittings_pa, total_pa}
+//  friction_pa, fittings:[{id,type,K,method,dp_pa}], fittings_K, fittings_pa, total_pa,
+//  warnings}
 //  | {ok:false, reason, hint}.
 nlohmann::json run_loss_1d(const nlohmann::json& doc, const std::string& run_id, double rho,
                            double mu, double flow_m3s, double roughness_mm);
 
 // Pump duty point + NPSH margin. pump_curve: CSV text/path or a
 // load_pump_curve result. system: {"static_head_m", "k"}; derived from
-// doc+boundary when omitted.
+// doc+boundary when omitted. bep {flow_m3h, head_m, speed_rpm, stages} is the pump's water best-
+// efficiency point; with it the curve is corrected for the fluid's viscosity (ANSI/HI 9.6.7).
 ojson operating_point(const ojson& pump_curve, const ojson& system = nullptr,
                       const ojson& doc = nullptr, const ojson& boundary = nullptr,
                       const ojson& fluid = nullptr, const ojson& q_ref_m3h = nullptr,
                       const ojson& npshr_curve = nullptr, const ojson& suction = nullptr,
-                      double speed_ratio = 1.0);
+                      double speed_ratio = kCurveOwnSpeed, const ojson& bep = nullptr);
 
 }  // namespace chudware::piping

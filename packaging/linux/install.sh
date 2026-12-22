@@ -17,9 +17,9 @@
 #   * the AppImage is checked against the release's signed update manifest
 #     (update-linux-x86_64.json): size, SHA-256 and the domain-separated Ed25519
 #     artifact signature against public keys pinned in this script;
-#   * .deb and .rpm packages are checked against the release's SHA256SUMS; the
-#     payload inside them carries the same signed manifest the application
-#     verifies at startup;
+#   * .deb and .rpm packages are checked against the release's SHA256SUMS, after
+#     SHA256SUMS itself is checked against SHA256SUMS.sig, an Ed25519 signature
+#     by the same pinned keys;
 #   * nothing is installed from a partial download — the verify step happens
 #     after the transfer completes, on the complete file;
 #   * privilege escalation is announced before it happens and never assumed.
@@ -226,6 +226,26 @@ release_public_key() {
     esac
 }
 
+# Verifies SHA256SUMS.sig, the raw Ed25519 signature over the exact bytes of
+# SHA256SUMS (contracts/update_manifest.md section 3). The file names no key, so
+# try each pinned one.
+verify_checksums_signature() {
+    for _key_id in release-ci-v1 release-v1; do
+        release_public_key "$_key_id" | openssl base64 -d -A > "$TMP/release-key.der" ||
+            die "cannot decode the pinned release public key"
+        if openssl pkeyutl -verify -pubin -keyform DER \
+            -inkey "$TMP/release-key.der" -rawin -in "$TMP/SHA256SUMS" \
+            -sigfile "$TMP/SHA256SUMS.sig" > "$TMP/verify.log" 2>&1; then
+            info "Ed25519 signature on SHA256SUMS OK: $_key_id"
+            return 0
+        fi
+    done
+    die "SHA256SUMS SIGNATURE VERIFICATION FAILED. Nothing has been installed.
+       SHA256SUMS.sig does not match SHA256SUMS under any pinned release key.
+       Re-run; if it happens again, report it at https://github.com/$REPO/issues.
+       Verification needs OpenSSL 3 or newer with Ed25519 support."
+}
+
 verify_artifact_signature() {
     # Decode and round-trip to reject OpenSSL's permissive base64 parsing,
     # including noncanonical pad bits. Ed25519 signatures are exactly 64 bytes.
@@ -316,6 +336,65 @@ if [ "$WANT_FORMAT" != "appimage" ] && [ "$CAN_ESCALATE" = "no" ]; then
     die "--format $FORMAT installs a system package, which needs root; re-run with sudo, or use --format appimage"
 fi
 
+announce_escalation() {
+    if [ -n "$AS_ROOT" ]; then
+        step "Escalating with sudo to run: $*"
+        info "    (you may be prompted for your password)"
+    else
+        step "Running as root: $*"
+    fi
+}
+
+run_privileged() {
+    announce_escalation "$@"
+    if [ -n "$AS_ROOT" ]; then
+        "$AS_ROOT" "$@"
+    else
+        "$@"
+    fi
+}
+
+# Fedora and openSUSE desktops do not always have the openssl command. A .deb or
+# .rpm install already has root and a package manager, so get it from there.
+ensure_openssl() {
+    have openssl && return 0
+    step "Installing openssl, which checks the release signature"
+    # stdin may be this script (curl | sh): keep the package manager from reading it.
+    if [ "$WANT_FORMAT" = "deb" ]; then
+        run_privileged apt-get install -y openssl < /dev/null || true
+    elif have dnf; then
+        run_privileged dnf install -y openssl < /dev/null || true
+    elif have yum; then
+        run_privileged yum install -y openssl < /dev/null || true
+    elif have zypper; then
+        run_privileged zypper --non-interactive install openssl < /dev/null || true
+    fi
+    have openssl || die "OpenSSL 3 or newer is required to verify the release signature.
+       Nothing has been installed."
+}
+
+# ---------------------------------------------------------------------------
+# Scratch directory
+# ---------------------------------------------------------------------------
+
+trap cleanup EXIT HUP INT TERM
+# TMPDIR is honoured, but only when it actually exists: a stale TMPDIR in the
+# environment (very common in service accounts and CI shells) otherwise turns
+# into a bare "mktemp: failed to create directory via template" with no clue
+# which variable is at fault.
+SCRATCH="${TMPDIR:-/tmp}"
+if [ ! -d "$SCRATCH" ] || [ ! -w "$SCRATCH" ]; then
+    [ -z "${TMPDIR:-}" ] || warn "TMPDIR is not a writable directory ($SCRATCH); using /tmp"
+    SCRATCH="/tmp"
+fi
+TMP="$(mktemp -d "$SCRATCH/chudware-install.XXXXXX")" ||
+    die "could not create a temporary directory in $SCRATCH"
+# mktemp -d gives 0700. apt-get drops to the unprivileged `_apt` user to touch a
+# local .deb and cannot read it out of a 0700 directory, so widen the directory
+# (the artifact is a public release, there is nothing secret in here) while the
+# trap still guarantees it is removed on any exit.
+chmod 0755 "$TMP"
+
 # ---------------------------------------------------------------------------
 # Resolve the release
 # ---------------------------------------------------------------------------
@@ -347,21 +426,28 @@ esac
 
 # The update manifest names exactly one artifact: the AppImage.
 APPIMAGE_NAME="Chudware-$VERSION-linux-$ARCH.AppImage"
-SUMS=""
 case "$WANT_FORMAT" in
     deb|rpm)
         step "Fetching SHA256SUMS"
-        SUMS="$(http_body "$ASSETS/SHA256SUMS")" ||
+        http_body "$ASSETS/SHA256SUMS" > "$TMP/SHA256SUMS" ||
             die "could not fetch $ASSETS/SHA256SUMS; the .$WANT_FORMAT package cannot be verified"
         # Releases up to 0.3.0 put the version in these names.
         case "$WANT_FORMAT" in
             deb) PATTERN='(Chudware\.|chudware_.*_)amd64\.deb' ;;
             *) PATTERN='(Chudware|chudware-.*)\.x86_64\.rpm' ;;
         esac
-        ENTRY="$(printf '%s\n' "$SUMS" | grep -E "^[0-9a-f]{64}  $PATTERN\$" || true)"
+        ENTRY="$(grep -E "^[0-9a-f]{64}  $PATTERN\$" "$TMP/SHA256SUMS" || true)"
         if [ -z "$ENTRY" ]; then
             warn "no .$WANT_FORMAT package is published for linux/$ARCH in this release"
             info "Falling back to the AppImage."
+            WANT_FORMAT="appimage"
+        elif ! http_body "$ASSETS/SHA256SUMS.sig" > "$TMP/SHA256SUMS.sig"; then
+            # Older releases have no SHA256SUMS.sig. Their AppImage is signed.
+            [ "$FORMAT" = "auto" ] ||
+                die "could not fetch $ASSETS/SHA256SUMS.sig, so the .$WANT_FORMAT package cannot be verified.
+       Releases before SHA256SUMS was signed can be installed with --format appimage."
+            warn "this release has no signature for its .$WANT_FORMAT package"
+            info "Falling back to the AppImage, which is signed."
             WANT_FORMAT="appimage"
         else
             [ "$(printf '%s\n' "$ENTRY" | wc -l | tr -d ' ')" = "1" ] ||
@@ -369,10 +455,14 @@ case "$WANT_FORMAT" in
             EXPECTED_SHA="${ENTRY%% *}"
             ARTIFACT_NAME="${ENTRY#*  }"
             EXPECTED_SIZE=""
-            # The checksum list must agree with the signed manifest about the AppImage.
-            LISTED_APPIMAGE="$(printf '%s\n' "$SUMS" | grep -F "  $APPIMAGE_NAME" | cut -d' ' -f1 || true)"
-            if [ -n "$LISTED_APPIMAGE" ] && [ "$LISTED_APPIMAGE" != "$APPIMAGE_SHA" ]; then
+            # The package names carry no version. The AppImage's name does, so this line
+            # ties the signed list to the release the manifest names.
+            grep -Fxq "$APPIMAGE_SHA  $APPIMAGE_NAME" "$TMP/SHA256SUMS" ||
                 die "SHA256SUMS and the signed release manifest disagree about $APPIMAGE_NAME; refusing to continue"
+            if [ "$DRY_RUN" = "no" ]; then
+                ensure_openssl
+                step "Verifying the Ed25519 signature on SHA256SUMS"
+                verify_checksums_signature
             fi
         fi
         ;;
@@ -397,9 +487,9 @@ ARTIFACT_URL="$ASSETS/$ARTIFACT_NAME"
 
 case "$WANT_FORMAT" in
     deb) PLAN="install the .deb package with apt/dpkg into /opt/chudware"
-         CHECK="SHA-256 from SHA256SUMS" ;;
+         CHECK="SHA-256 from SHA256SUMS, and its Ed25519 signature" ;;
     rpm) PLAN="install the .rpm package with dnf/yum/zypper/rpm into /opt/chudware"
-         CHECK="SHA-256 from SHA256SUMS" ;;
+         CHECK="SHA-256 from SHA256SUMS, and its Ed25519 signature" ;;
     *) PLAN="install the AppImage as $PREFIX/$PROGRAM"
        CHECK="size, SHA-256 and Ed25519 signature (key $KEY_ID) from the signed manifest" ;;
 esac
@@ -415,7 +505,7 @@ info "  plan      $PLAN"
 info ""
 
 if [ "$DRY_RUN" = "yes" ]; then
-    step "Dry run: stopping before any download or install"
+    step "Dry run: stopping before the package download and install"
     info "Would download: $ARTIFACT_URL"
     info "Artifact NOT authenticated: dry run does not download or verify bytes."
     info "Would then $PLAN, only after verification passes."
@@ -430,24 +520,6 @@ fi
 # ---------------------------------------------------------------------------
 # Download and verify
 # ---------------------------------------------------------------------------
-
-trap cleanup EXIT HUP INT TERM
-# TMPDIR is honoured, but only when it actually exists: a stale TMPDIR in the
-# environment (very common in service accounts and CI shells) otherwise turns
-# into a bare "mktemp: failed to create directory via template" with no clue
-# which variable is at fault.
-SCRATCH="${TMPDIR:-/tmp}"
-if [ ! -d "$SCRATCH" ] || [ ! -w "$SCRATCH" ]; then
-    [ -z "${TMPDIR:-}" ] || warn "TMPDIR is not a writable directory ($SCRATCH); using /tmp"
-    SCRATCH="/tmp"
-fi
-TMP="$(mktemp -d "$SCRATCH/chudware-install.XXXXXX")" ||
-    die "could not create a temporary directory in $SCRATCH"
-# mktemp -d gives 0700. apt-get drops to the unprivileged `_apt` user to touch a
-# local .deb and cannot read it out of a 0700 directory, so widen the directory
-# (the artifact is a public release, there is nothing secret in here) while the
-# trap still guarantees it is removed on any exit.
-chmod 0755 "$TMP"
 
 case "$WANT_FORMAT" in
     deb) ARTIFACT="$TMP/chudware.deb" ;;
@@ -490,24 +562,6 @@ chmod 0644 "$ARTIFACT"
 # ---------------------------------------------------------------------------
 # Install
 # ---------------------------------------------------------------------------
-
-announce_escalation() {
-    if [ -n "$AS_ROOT" ]; then
-        step "Escalating with sudo to run: $*"
-        info "    (you may be prompted for your password)"
-    else
-        step "Running as root: $*"
-    fi
-}
-
-run_privileged() {
-    announce_escalation "$@"
-    if [ -n "$AS_ROOT" ]; then
-        "$AS_ROOT" "$@"
-    else
-        "$@"
-    fi
-}
 
 install_deb() {
     # apt-get resolves the package's dependencies; dpkg alone does not, so it is

@@ -81,6 +81,15 @@ def test_single_pipe_darcy_weisbach_swamee_jain_hand_calculation():
     _continuity(net, ts)
 
 
+def test_pressure_below_atmospheric_is_reported():
+    # 58 m is available over 1 km of 0.2 m main, C 130. By h = 10.667 L Q^1.852 / (C^1.852 D^4.871),
+    # 0.119 m3/s loses 63.9 m and 0.130 m3/s loses 75.3 m.
+    for flow, text in ((0.05, None), (0.119, "contamination"), (0.130, "boils")):
+        warnings = [w for w in water.solve(_single(flow=flow))["warnings"] if "below atmospheric" in w]
+        assert len(warnings) == bool(text)
+        assert all(text in w for w in warnings)
+
+
 def test_darcy_laminar_hagen_poiseuille_and_zero_flow():
     net = _single(flow=1e-6, formula="D-W", roughness=0.0001)
     ts = _first(net)

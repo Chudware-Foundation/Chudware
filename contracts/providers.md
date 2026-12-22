@@ -315,7 +315,9 @@ unchanged.
   A policy or a config.json that exists but cannot be read counts as on.
 - `DisableAgentShell` / `disable_agent_shell` removes the Copilot's general shell, code cells and
   file-writing built-ins. Lockdown implies it. `run_shell` then answers `shell_disabled`.
-- `compliance_mode: "redact"` allows online turns with a local model only.
+- `compliance_mode: "redact"` allows online turns with a local model only. The runtime process
+  then starts with `egress.LOCAL_ONLY_ENV`, a chat's process is replaced when the mode changes,
+  and `model_policy` answers `refused` for a cloud provider before every model call.
 - Online, a provider is local only when the agent runtime will reach it on loopback: `openai`
   never is, and `OLLAMA_BASE_URL`, `OLLAMA_HOST`, `LLAMA_CPP_BASE_URL` and `LM_STUDIO_BASE_URL`
   must name this computer when set.

@@ -125,10 +125,7 @@ rename the same bytes or use a shell copy.
   fall back to copying.
 - Never `cp`/`rsync`/`fs_write`/shell-copy G-code onto media. Nothing can stop a shell copy;
   the tool is what makes the delivery hash-verified, revisioned and fully reported, and
-  ad-hoc copies are how stale duplicates pile up. Humans have the same path:
-  `python3 scripts/print_media.py inventory ROOT` and `python3 scripts/print_media.py publish
-  ROOT --project PROJECT --jobs-file JOBS.json --expected-inventory TOKEN --media-idle
-  [--layout project] [--retire-path RELPATH …]`.
+  ad-hoc copies are how stale duplicates pile up.
 
 ## Geometry rules (0.4 mm nozzle, 0.2 mm layers; scale with nozzle)
 - Walls/skins: use the bound ProcessProfile minimum, not a recalled nozzle-based floor.

@@ -540,7 +540,7 @@ TEST_CASE("redaction scrub_messages blocks images outbound") {
     CHECK(content[1].value("text", std::string()).find("/tmp/shot.png") == std::string::npos);
 }
 
-TEST_CASE("compliance_mode=local_only refuses non-loopback, redact threads descriptor") {
+TEST_CASE("compliance_mode=local_only and redact refuse non-loopback providers") {
     // local_only reuses the offline machinery: cloud refused before any network use.
     json refused = resolve_provider(std::string("anthropic"),
                                     json{{"compliance_mode", "local_only"},
@@ -556,15 +556,15 @@ TEST_CASE("compliance_mode=local_only refuses non-loopback, redact threads descr
     REQUIRE(local.is_object());
     CHECK_FALSE(local.contains("error"));
     CHECK(local.value("offline_safe", false) == true);
-    // redact mode does NOT refuse cloud — it threads the mode so complete() wraps traffic.
+    // redact refuses a cloud model too: the scrub cannot make one acceptable.
     json redact = resolve_provider(std::string("anthropic"),
                                    json{{"compliance_mode", "redact"},
                                         {"api_key", "sk-test"}},
                                    json::object());
-    REQUIRE(redact.is_object());
-    CHECK_FALSE(redact.contains("error"));
-    CHECK(redact.value("compliance_mode", std::string()) == "redact");
-    CHECK(redact.value("offline_safe", true) == false);
+    REQUIRE(redact.contains("error"));
+    CHECK(redact["error"].get<std::string>().find("nothing was sent") != std::string::npos);
+    CHECK_FALSE(resolve_provider(std::string("mock"), json{{"compliance_mode", "redact"}},
+                                 json::object()).contains("error"));
 }
 
 TEST_CASE("assist prompt retains numeric form values and document context") {

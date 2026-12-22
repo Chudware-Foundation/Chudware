@@ -695,7 +695,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "length_m, k_fittings); returns standard round or rect sizes, velocity, "
             "pressure drops, the critical path and fan_static_pa. A velocity warning "
             "means lower friction_pa_per_m (bigger duct) or split the branch, not "
-            "ignore it."
+            "ignore it. Above about 300 m pass altitude_m."
         ),
     },
 }
