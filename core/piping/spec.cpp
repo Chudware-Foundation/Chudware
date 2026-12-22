@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@ struct Material {
     double modulus_gpa;             // B31.3 Table C-6 at 21 °C
     double density;                 // kg/m3
     bool stainless;
+    double joint_default;           // E when the caller does not say how the pipe is made
 };
 
 // Sources (checked 2026-10 against the published code text):
@@ -56,13 +58,16 @@ constexpr const char* kSource =
     "ASME B31.3-2024 Table A-1C (A53 B / A106 B / A333 6); BPVC II-D 2023 Table 1A lower "
     "row (A312 TP304 / TP316); ASME B16.5-2025 Tables 2-1.1 / 2-2.1 / 2-2.2 (bar)";
 
+// Joint factor E (B31.3 Table A-1B): A106 is made seamless only (1.0). The others are also sold
+// welded, and the document does not say which, so they take their welded value: resistance
+// welded A53 B and A333 6 0.85, single-butt-welded A312 0.80. joint_factor=1 says seamless.
 const std::vector<Material>& materials() {
     static const std::vector<Material> m = {
-        {"A106-B", -29.0, kTempF, kCsKsi, "1.1", 203.4, 7850.0, false},
-        {"A53-B", -29.0, kTempF, kCsKsi, "1.1", 203.4, 7850.0, false},
-        {"A333-6", -46.0, kTempF, kCsKsi, "1.1", 203.4, 7850.0, false},
-        {"A312-TP304", -254.0, kTempF, kTp304Ksi, "2.1", 195.1, 8000.0, true},
-        {"A312-TP316", -254.0, kTempF, kTp316Ksi, "2.2", 195.1, 8000.0, true},
+        {"A106-B", -29.0, kTempF, kCsKsi, "1.1", 203.4, 7850.0, false, 1.0},
+        {"A53-B", -29.0, kTempF, kCsKsi, "1.1", 203.4, 7850.0, false, 0.85},
+        {"A333-6", -46.0, kTempF, kCsKsi, "1.1", 203.4, 7850.0, false, 0.85},
+        {"A312-TP304", -254.0, kTempF, kTp304Ksi, "2.1", 195.1, 8000.0, true, 0.80},
+        {"A312-TP316", -254.0, kTempF, kTp316Ksi, "2.2", 195.1, 8000.0, true, 0.80},
     };
     return m;
 }
@@ -317,6 +322,7 @@ ojson piping_spec_check(const ojson& params) {
         return jerr("invalid_params", "corrosion_allowance_mm must be a number >= 0");
     if (!num("mill_tolerance_frac", 0.125, mill) || mill < 0 || mill >= 0.5)
         return jerr("invalid_params", "mill_tolerance_frac must be in [0, 0.5) (0.125 = 12.5 %)");
+    const bool ej_given = params.contains("joint_factor") && !params["joint_factor"].is_null();
     if (!num("joint_factor", 1.0, ej) || ej <= 0 || ej > 1)
         return jerr("invalid_params", "joint_factor (E, Table A-1B) must be in (0, 1]");
     if (!num("fluid_density_kgm3", 1000.0, rho_f) || rho_f < 0)
@@ -329,6 +335,7 @@ ojson piping_spec_check(const ojson& params) {
     std::vector<std::string> warnings;
     ojson runs = ojson::array();
     std::vector<std::string> failing;
+    std::set<std::string> welded;
     for (const auto& run : doc["runs"]) {
         if (run.value("suppressed", false)) continue;
         const std::string rid = pyutil::py_str(run["id"]);
@@ -343,7 +350,7 @@ ojson piping_spec_check(const ojson& params) {
             warnings.push_back("run " + rid + ": " + allow["material"].get<std::string>() +
                                " below its Table A-1 minimum temperature (" +
                                pyutil::fmt_f(allow["min_temp_c"].get<double>(), 0) +
-                               " °C) needs impact testing per B31.3 323.2.2");
+                               " °C) needs impact testing per B31.3 323.2.2, so the run is not passed");
         }
         const std::string sched = pyutil::py_str(run.value("schedule", ojson("40")));
         const ojson pipe = nearest_pipe(run["nps"], sched);
@@ -354,19 +361,30 @@ ojson piping_spec_check(const ojson& params) {
         const double D = pipe["outer_dia"].get<double>();
         const double tn = pipe["wall"].get<double>();
         const double S = allow["allowable_mpa"].get<double>();
-        const double sew = S * ej * kW;
+        const Material* m = find_material(mat);
+        const double e_run = ej_given ? ej : m->joint_default;
+        if (e_run > m->joint_default && welded.insert(m->name).second)
+            warnings.push_back(std::string(m->name) + " was checked with joint factor " +
+                               pyutil::fmt_f(e_run, 2) + ", which is right only for seamless pipe; welded "
+                               "pipe of this grade has E = " + pyutil::fmt_f(m->joint_default, 2));
+        if (!ej_given && e_run < 1.0 && welded.insert(m->name).second)
+            warnings.push_back(std::string(m->name) + " is sold seamless and welded; the welded joint "
+                               "factor E = " + pyutil::fmt_f(e_run, 2) + " was used. Pass "
+                               "joint_factor=1 only for seamless pipe");
+        const double sew = S * e_run * kW;
         const double t_p = P * D / (2.0 * (sew + P * kY));       // eq. (3a)
         const double t_m = t_p + ca;                              // eq. (2)
         const double t_req = t_m / (1.0 - mill);                  // nominal incl. mill tol
         const double t_avail = tn * (1.0 - mill) - ca;
         const double mawp = t_avail > 0 ? 2.0 * sew * t_avail / (D - 2.0 * kY * t_avail) : 0.0;
-        const bool pass = tn + 1e-9 >= t_req;
-        if (t_p >= D / 6.0 || P / sew > 0.385) {
+        const bool thick = t_p >= D / 6.0 || P / sew > 0.385;
+        const bool cold = allow["below_min_temp"].get<bool>();
+        const bool pass = !thick && !cold && tn + 1e-9 >= t_req;
+        if (thick) {
             warnings.push_back("run " + rid +
                                ": t >= D/6 or P/(SE) > 0.385 — eq. (3a) is outside its range; "
-                               "B31.3 304.1.2(b) requires special design");
+                               "B31.3 304.1.2(b) requires special design, so the run is not passed");
         }
-        const Material* m = find_material(mat);
         const Span span = support_span(D, tn, ca, S, P, *m, rho_f, insul);
         if (span.span_m <= 0.0) {
             warnings.push_back("run " + rid +
@@ -384,6 +402,7 @@ ojson piping_spec_check(const ojson& params) {
         r["t_pressure_mm"] = pyround(t_p, 3);
         r["t_required_mm"] = pyround(t_req, 3);
         r["allowable_mpa"] = pyround(S, 2);
+        r["joint_factor"] = e_run;
         r["mawp_kpa"] = pyround(mawp * 1000.0, 1);
         r["utilization"] = pyround(t_req / tn, 3);
         r["support_span_m"] = pyround(span.span_m, 2);
@@ -406,6 +425,7 @@ ojson piping_spec_check(const ojson& params) {
             std::sort(cands.begin(), cands.end());
             ojson sug = nullptr;
             for (const auto& [w, nm] : cands) {
+                if (thick || cold) break;  // no schedule cures either
                 if (w + 1e-9 >= t_req) {
                     sug = nm;
                     break;
@@ -463,7 +483,7 @@ ojson piping_spec_check(const ojson& params) {
     design["temp_c"] = temp;
     design["corrosion_allowance_mm"] = ca;
     design["mill_tolerance_frac"] = mill;
-    design["joint_factor"] = ej;
+    design["joint_factor"] = ej_given ? ojson(ej) : ojson(nullptr);
     design["Y"] = kY;
     design["W"] = kW;
 
@@ -476,8 +496,15 @@ ojson piping_spec_check(const ojson& params) {
     out["flanges"] = std::move(flanges);
     out["all_pass"] = failing.empty();
     out["warnings"] = warnings;
+    out["not_checked"] = ojson::array(
+        {"wall thinning in pipe bent on site (304.2.1); B16.9 elbows of the same schedule are "
+         "taken as rated like straight pipe",
+         "branch reinforcement of stub-in branches (304.3); B16.9 tees are taken as rated",
+         "thread or groove depth (add it to corrosion_allowance_mm)",
+         "valve, gasket and bolting ratings", "thermal expansion stress (319)",
+         "wind, earthquake, surge and external pressure"});
     if (failing.empty()) {
-        out["hint"] = "every run and flange passes at " + pyutil::fmt_g(p_kpa, 6) + " kPa / " +
+        out["hint"] = "every straight pipe wall and flange rating passes at " + pyutil::fmt_g(p_kpa, 6) + " kPa / " +
                       pyutil::fmt_g(temp, 6) + " °C";
         out["next_actions"] = ojson::array({"piping_bom", "piping_solve"});
     } else {

@@ -185,6 +185,10 @@ def validate_run(run: dict, loc: str = "run") -> list[str]:
     br = run.get("bend_radius")
     if br is not None and (isinstance(br, bool) or not isinstance(br, (int, float)) or br <= 0):
         errs.append(f"{loc}.bend_radius: must be a positive number (mm) or null, got {br!r}")
+    rough = run.get("roughness_mm")
+    if rough is not None and (not isinstance(rough, (int, float)) or isinstance(rough, bool)
+                              or rough < 0):
+        errs.append(f"{loc}.roughness_mm: must be a number >= 0 (mm) or null, got {rough!r}")
     bore = run.get("bore_mm")
     if bore is not None and (isinstance(bore, bool)
                              or not isinstance(bore, (int, float)) or bore <= 0):

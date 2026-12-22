@@ -568,14 +568,20 @@ def register_piping_tools(mcp) -> None:
         ``fluid`` selects the working fluid: ``null`` (water @20 °C), an explicit
         ``{"rho":kg/m³,"mu":Pa·s}`` override, or a **sourced lookup**
         ``{"name":"water"|"air"|"methane"|"natural_gas"|"nitrogen"|"carbon_dioxide","T":K,"P":Pa}``
-        (properties come from the core's cited built-in models — IAPWS/NIST water +
-        ideal-gas/Sutherland gases; see ``piping_fluid``). ``pumps`` is a list of
+        (see ``piping_fluid``). ``pumps`` is a list of
         ``{"run":"r1","curve":<CSV text/path>,"speed_ratio":1.0,"direction":"a_to_b"}``.
 
         ``network_type`` = ``"liquid"`` (incompressible, default) or ``"gas"``
         (isothermal-compressible mass-balance solve; needs a named gas ``fluid``, boundary
         pressures are kPa gauge, demands are ``mass_demand`` kg/h or ``std_demand`` Nm³/h, and
-        links report ``mass_flow_kgh`` / ``std_flow_nm3h`` / ``dp_kpa``).
+        links report ``mass_flow_kgh`` / ``std_flow_nm3h`` / ``dp_kpa`` / ``outlet_mach`` and
+        ``choked``; a demand above the choked flow is refused).
+
+        A run may set ``roughness_mm`` (default: clean pipe of its material; steel 0.046) and
+        ``bore_mm``. A check valve needs ``params.flow_direction`` = ``"a_to_b"``|``"b_to_a"``
+        along its run, or it cannot stop reverse flow. Tee losses follow the solved flow split
+        (Crane TP-410). Read ``warnings`` (boiling, pump runout or reverse flow, transition) and
+        ``assumptions``; surge is not computed and pipe ends lose nothing unless a fitting says so.
 
         EXTERNALLY-SUPPLIED NETWORKS: ``source_handoff`` accepts an
         ``aicad.simhandoff/1`` handoff envelope (or a producer result carrying one
@@ -742,8 +748,9 @@ def register_piping_tools(mcp) -> None:
         """Sourced thermophysical properties for a named fluid at ``T`` (K), ``P`` (Pa absolute).
 
         Supported: ``water, air, methane, natural_gas, nitrogen, carbon_dioxide``. Returns density
-        (kg/m³), dynamic viscosity (Pa·s), saturation/vapour pressure (Pa; liquids), the backend
-        used (the core's cited built-in models) and a ``source`` citation — the same values the
+        (kg/m³), dynamic viscosity (Pa·s), saturation/vapour pressure (Pa; liquids) or ``Z``
+        (gases) and a ``source`` citation. Water: IAPWS-IF97, 0–350 °C, liquid only (pass ``P``
+        above 100 °C). Gases: Lee-Kesler, 200–1000 K, to 10 times the critical pressure — the same values the
         solver pulls for ``fluid={"name":...}``. Never fabricates: an unknown fluid or
         out-of-range condition returns ``{"ok": false, "reason", "hint"}``.
         """
@@ -1107,6 +1114,8 @@ def register_piping_tools(mcp) -> None:
         tees always return paths.run/paths.branch {K, method}.
         Returns K, method, inner_dia_mm, fT, reynolds and a 24-point curve; report
         method with K. nps/schedule resolve the bore; fluid is a name or rho/mu.
+        A tee's real loss depends on how the flow splits: by_flow_split lists it, and
+        piping_solve uses that, not the single K.
         """
         try:
             ft = _as_obj(fitting)
@@ -1280,7 +1289,7 @@ def register_piping_tools(mcp) -> None:
                           design_temp_c: float = 40.0,
                           corrosion_allowance_mm: float = 1.5,
                           mill_tolerance_frac: float = 0.125,
-                          joint_factor: float = 1.0,
+                          joint_factor: Optional[float] = None,
                           fluid_density_kgm3: float = 1000.0,
                           insulation_kgm: float = 0.0,
                           doc_id: Optional[str] = None,
@@ -1295,6 +1304,9 @@ def register_piping_tools(mcp) -> None:
         interpolated at ``design_temp_c``, MAWP and utilization; per flange the B16.5 class
         P-T rating; per run the max support span (2.5 mm sag and bending-stress limits with
         pipe + ``fluid_density_kgm3`` contents + ``insulation_kgm``). Pressures kPa gauge.
+        ``joint_factor`` left out takes the welded value for grades sold welded (A53 and A333
+        0.85, A312 0.80); pass 1 only for seamless pipe. ``not_checked`` lists what this does
+        not cover (stub-in branches, threads, valves, flexibility, wind, surge): say so.
         With ``doc_id`` the check is saved into the network's ``piping_network`` study.
         """
         target, refusal = _target_doc(doc_id)
@@ -1555,6 +1567,7 @@ def register_piping_tools(mcp) -> None:
         Give ``inner_diameter_mm`` and either ``tan_tan_length_mm`` or a required
         ``volume_m3`` (the length is then solved). Shell UG-27(c)(1) t = PR/(SE−0.6P); heads
         UG-32 for ``head_type`` = ``ellipsoidal_2_1`` | ``hemispherical`` | ``torispherical``;
+        head t/L is kept at 0.002 or more, clear of the Appendix 1-4(f) thin-head rule;
         nominal thicknesses round up to standard plate after ``corrosion_allowance_mm``.
         ``material``: SA-516-70, SA-285-C, SA-240-304, SA-240-316 (allowable stress at
         ``design_temp_c``); ``joint_efficiency`` E. Hydrotest per UG-99(b). Masses: empty,
@@ -1632,7 +1645,8 @@ def register_piping_tools(mcp) -> None:
         (or rect W×H at ``aspect_ratio``, Huebscher equivalent diameter) meeting
         ``friction_pa_per_m`` and ``max_velocity_ms``; Colebrook friction with
         ``roughness_mm`` and air at ``air_temp_c``. Path losses sum through the tree; the
-        worst is the ``critical_path`` and sets ``fan_static_pa``. ``length_m`` and
+        worst is the ``critical_path`` and sets ``fan_static_pa`` (its total-pressure loss, for
+        air at sea level). ``length_m`` and
         ``k_fittings`` are the real developed length and fitting losses; when the user gave
         none, assume a representative layout and state it — 1 m stubs with no fittings make
         ``fan_static_pa`` meaningless (a warning says so). With ``doc_id`` the design is

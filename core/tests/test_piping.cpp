@@ -29,6 +29,14 @@
 using namespace chudware::piping;
 using chudware::pyutil::ojson;
 
+static bool warns(const ojson& reply, const std::string& text) {
+    for (const auto& w : reply["warnings"])
+        if (w.is_string() && w.get<std::string>().find(text) != std::string::npos) return true;
+    return false;
+}
+
+static const char* kPumpCurveText = "flow,head\n0,50\n20,45\n40,30\n";
+
 static ojson single_pipe_doc() {
     ojson doc = new_piping("case1");
     doc["runs"].push_back(
@@ -49,22 +57,60 @@ TEST_CASE("properties: water reference point @20 °C") {
     CHECK(r["backend"] == "builtin");
 }
 
-TEST_CASE("properties: water out of range soft-fails") {
-    const ojson r = fluid_properties("water", 450.0);  // 176 °C — past the table
+TEST_CASE("properties: water that is steam, frozen or past the formulation is refused") {
+    ojson r = fluid_properties("water", 450.0);  // 176 °C at 1 atm
+    CHECK(r["ok"] == false);
+    CHECK(r["reason"].get<std::string>().find("steam") != std::string::npos);
+    CHECK(fluid_properties("water", 363.15, 2e4)["ok"] == false);  // boils at 60 °C
+    r = fluid_properties("water", 700.0, 3e7);
     CHECK(r["ok"] == false);
     CHECK(r["reason"].get<std::string>().find("range") != std::string::npos);
 }
 
-TEST_CASE("properties: air ideal gas + pressure scaling") {
+TEST_CASE("properties: pressurised and saturated water against NIST") {
+    // NIST Chemistry WebBook (IAPWS-95): T K, P Pa, kg/m3, uPa s; then saturation pressures, Pa.
+    const double states[][4] = {{298.15, 1e5, 997.05, 890.02},    {453.15, 1.1e6, 887.06, 150.41},
+                                {453.15, 2.11e7, 899.79, 155.31}, {335, 1e5, 982.24, 453.29},
+                                {575, 8.82e6, 708.30, 85.158}};
+    for (const auto& x : states) {
+        const ojson r = fluid_properties("water", x[0], x[1]);
+        REQUIRE(r["ok"] == true);
+        CHECK(r["rho"].get<double>() == doctest::Approx(x[2]).epsilon(2e-4).scale(0));
+        CHECK(r["mu"].get<double>() * 1e6 == doctest::Approx(x[3]).epsilon(5e-4).scale(0));
+    }
+    const double boil[][2] = {{275, 698.45}, {295, 2621.2}, {355, 51080}, {455, 1.0462e6}, {575, 8.814e6}};
+    for (const auto& x : boil)
+        CHECK(fluid_properties("water", x[0], std::max(x[1] * 1.001, 1e5))["pvap"].get<double>() ==
+              doctest::Approx(x[1]).epsilon(5e-4).scale(0));
+}
+
+TEST_CASE("properties: dense gases against NIST, condensed gases refused") {
+    struct Row { const char* gas; double T, P, rho, mu, rho_tol, mu_tol; };
+    // NIST Chemistry WebBook. Carbon dioxide is within 0.12 MPa of condensing in its last row.
+    const Row rows[] = {{"methane", 288.15, 1e6, 6.8292, 10.879, .003, .025},
+                        {"methane", 288.15, 1e7, 80.856, 13.644, .003, .025},
+                        {"nitrogen", 293.15, 2.01e7, 219.48, 23.137, .003, .025},
+                        {"carbon_dioxide", 293.15, 1.2e6, 23.200, 14.802, .003, .025},
+                        {"carbon_dioxide", 350, 9e6, 194.64, 20.932, .005, .025},
+                        {"carbon_dioxide", 293.15, 5.6e6, 181.38, 17.479, .015, .06}};
+    for (const Row& x : rows) {
+        const ojson r = fluid_properties(x.gas, x.T, x.P);
+        REQUIRE(r["ok"] == true);
+        CHECK(r["rho"].get<double>() == doctest::Approx(x.rho).epsilon(x.rho_tol).scale(0));
+        CHECK(r["mu"].get<double>() * 1e6 == doctest::Approx(x.mu).epsilon(x.mu_tol).scale(0));
+    }
+    CHECK(fluid_properties("carbon_dioxide", 293.15, 8e6)["ok"] == false);  // liquid above 5.73 MPa
+    CHECK(fluid_properties("air", 50.0)["ok"] == false);
+}
+
+TEST_CASE("properties: air at sea level is an ideal gas") {
     const ojson a = fluid_properties("air", 288.15, P_ATM);
     REQUIRE(a["ok"] == true);
     CHECK(a["phase"] == "gas");
     const double hand = P_ATM * 0.0289647 / (R_UNIVERSAL * 288.15);
-    CHECK(std::abs(a["rho"].get<double>() - hand) < 1e-6);
+    CHECK(a["rho"].get<double>() == doctest::Approx(hand).epsilon(1e-3).scale(0));  // Z = 0.9996
     CHECK(std::abs(a["rho"].get<double>() - 1.225) < 0.005);
     CHECK(std::abs(a["mu"].get<double>() - 1.81e-5) < 5e-7);  // Sutherland @20 °C
-    const ojson a2 = fluid_properties("air", 288.15, 2 * P_ATM);
-    CHECK(std::abs(a2["rho"].get<double>() - 2 * a["rho"].get<double>()) < 1e-6);
 }
 
 TEST_CASE("properties: Sutherland viscosity rises with T; gases have molar mass") {
@@ -520,7 +566,27 @@ TEST_CASE("pressure report: parallel branches are path totals, not a series sum"
 
 // ── gas network solve (test_solve.py) ────────────────────────────────────────
 
-TEST_CASE("solve gas: single pipe matches the Weymouth closed form") {
+// Colebrook by plain substitution, for references that must not use the solver's friction code.
+static double colebrook(double re, double rel) {
+    double x = 8.0;
+    for (int i = 0; i < 200; ++i) x = -2 * std::log10(rel / 3.7 + 2.51 * x / re);
+    return 1 / (x * x);
+}
+
+static ojson bore_pipe(double length_m, double rise_m, double bore_mm, double rough_mm) {
+    ojson doc = new_piping("bore");
+    ojson run = new_pipe_run("r1", ojson::parse("[[0,0,0],[1,0,0]]"), 2, "40");
+    run["path"][1] = {1000 * std::sqrt(length_m * length_m - rise_m * rise_m), 0, 1000 * rise_m};
+    run["bore_mm"] = bore_mm;
+    run["roughness_mm"] = rough_mm;
+    doc["runs"].push_back(run);
+    return doc;
+}
+
+static const ojson kIdealAir = ojson::parse(
+    R"({"name":"dry air","rho":1.2,"mu":1.846e-5,"phase":"gas","molar_mass":0.0289647,"T_K":300})");
+
+TEST_CASE("solve gas: a kilometre of methane pipe against NIST density and viscosity") {
     ojson doc = new_piping("gas1");
     doc["runs"].push_back(
         new_pipe_run("r1", ojson::parse("[[0,0,0],[1000000,0,0]]"), 8, "40"));
@@ -534,19 +600,68 @@ TEST_CASE("solve gas: single pipe matches the Weymouth closed form") {
     CHECK(res["network_type"] == "gas");
     CHECK(std::abs(res["max_imbalance_kgh"].get<double>()) < 1e-3);
     const ojson lk = res["links"][0];
-    // Hand calc: ṁ² = A²·M/(R·T)·(P1²−P2²)/(f·L/D) with the solver's own fd.
-    const ojson spec = nearest_pipe(8, "40");
-    const double D = spec["inner_dia"].get<double>() / 1000.0;
-    const double A = M_PI * D * D / 4.0;
-    const double M = 0.0160425, T = 288.15, Lm = 1000.0;
-    const double P1 = 3000 * 1000 + 101325, P2 = 2900 * 1000 + 101325;
-    const double fd = lk["friction_factor"].get<double>();
-    const double mdot =
-        std::sqrt(A * A * M / (R_UNIVERSAL * T) * (P1 * P1 - P2 * P2) / (fd * Lm / D));
-    CHECK(std::abs(lk["mass_flow_kgh"].get<double>() - mdot * 3600.0) / (mdot * 3600.0) <
-          0.01);
+    const double D = 0.20272, A = M_PI * D * D / 4.0;
+    const double P1 = 3000e3 + 101325, P2 = 2900e3 + 101325;
+    // NIST at 288.15 K: Z = 0.9805 at 1 MPa and 0.9236 at 4 MPa, 11.2 uPa s at 3 MPa.
+    const double Z = 0.9805 - (0.9805 - 0.9236) * ((P1 + P2) / 2e6 - 1) / 3;
+    double mdot = 5.0;
+    for (int i = 0; i < 20; ++i)
+        mdot = std::sqrt(A * A * 0.0160425 / (Z * 8.314462618 * 288.15) * (P1 * P1 - P2 * P2) /
+                         (colebrook(mdot * D / A / 11.2e-6, 4.6e-5 / D) * 1000 / D));
+    CHECK(lk["mass_flow_kgh"].get<double>() == doctest::Approx(mdot * 3600).epsilon(0.004).scale(0));
     CHECK(lk["std_flow_nm3h"].get<double>() > 0);
-    CHECK(lk["mass_flow_kgh"].get<double>() > 0);
+}
+
+TEST_CASE("solve gas: fast flow and a tall rise against the momentum equation integrated here") {
+    struct Row { double d, len, rise, p2; };
+    for (const Row& x : {Row{0.05, 5, 0, 6e5}, Row{0.1, 100, 0, 5e5}, Row{0.1, 100, 90, 9.5e5},
+                         Row{0.1, 100, -90, 9.5e5}, Row{0.3, 5000, 1500, 7e5}}) {
+        const ojson r = solve(bore_pipe(x.len, x.rise, x.d * 1e3, 0.046),
+                              ojson::array({ojson{{"node", "n0"}, {"pressure_abs", 1000}},
+                                            ojson{{"node", "n1"}, {"pressure_abs", x.p2 / 1e3}}}),
+                              kIdealAir, nullptr, "gas");
+        REQUIRE(r["ok"] == true);
+        const double G = r["links"][0]["mass_flow_kgh"].get<double>() / 3600 / (M_PI * x.d * x.d / 4);
+        const double rt = 8.314462618 * 300 / 0.0289647;
+        const double f = colebrook(G * x.d / 1.846e-5, 4.6e-5 / x.d);
+        const auto slope = [&](double p) {
+            return -(G * G * rt / p * f / x.d / 2 + 9.80665 * x.rise / x.len * p / rt) /
+                   (1 - G * G * rt / (p * p));
+        };
+        double p = 1e6;
+        const int n = 20000;
+        const double h = x.len / n;
+        for (int i = 0; i < n; ++i) p += h * slope(p + h / 2 * slope(p));
+        CHECK(1e6 - p == doctest::Approx(1e6 - x.p2).epsilon(0.002).scale(0));
+    }
+}
+
+TEST_CASE("solve gas: a choked pipe passes the isothermal limit and no more") {
+    // Textbook problem: 10 mm x 1 m, f 0.03, air at 1 MPa and 300 K: 0.1116 kg/s, exit 0.417 MPa.
+    // By hand: x^2 (3 - 2 ln x + 1) = 1 with x = p_exit/p_inlet; flow = A p_exit / sqrt(RT).
+    const ojson pipe = bore_pipe(1, 0, 10, 0.04733);
+    double x = 0.4;
+    for (int i = 0; i < 100; ++i) x = 1 / std::sqrt(4 - 2 * std::log(x));
+    const double limit = M_PI * 25e-6 * x * 1e6 / std::sqrt(8.314462618 * 300 / 0.0289647);
+    CHECK(limit == doctest::Approx(0.1116).epsilon(0.001).scale(0));
+    const auto gas = [&](const char* key, double v) {
+        ojson end{{"node", "n1"}};
+        end[key] = v;
+        return solve(pipe, ojson::array({ojson{{"node", "n0"}, {"pressure_abs", 1000}}, end}),
+                     kIdealAir, nullptr, "gas");
+    };
+    for (double p_out : {101.325, 300.0}) {
+        const ojson r = gas("pressure_abs", p_out);
+        REQUIRE(r["ok"] == true);
+        const ojson l = r["links"][0];
+        CHECK(l["choked"] == true);
+        CHECK(l["mass_flow_kgh"].get<double>() / 3600 == doctest::Approx(limit).epsilon(0.003).scale(0));
+        CHECK(l["exit_pressure_abs_kpa"].get<double>() == doctest::Approx(1000 * x).epsilon(0.003).scale(0));
+    }
+    CHECK(gas("mass_demand", 0.110 * 3600)["ok"] == true);
+    const ojson over = gas("mass_demand", 0.113 * 3600);
+    CHECK(over["ok"] == false);
+    CHECK(over["reason"].get<std::string>().find("choked") != std::string::npos);
 }
 
 TEST_CASE("solve gas: series mass conservation + named-fluid requirement") {
@@ -612,7 +727,7 @@ TEST_CASE("operating point: duty point, NPSH margin, no-intersection, derived cu
     CHECK(std::abs(npsh["npshr_m"].get<double>() - 3.55) < 0.1);
     CHECK(std::abs(npsh["margin_m"].get<double>() -
                    (npsh["npsha_m"].get<double>() - npsh["npshr_m"].get<double>())) < 2e-3);
-    CHECK(npsh["pvap_source"].get<std::string>().find("NIST") != std::string::npos);
+    CHECK(npsh["pvap_source"].get<std::string>().find("IAPWS") != std::string::npos);
 
     // Static lift (60 m) above the pump shutoff head (50 m) -> no duty point.
     op = operating_point(kPumpCsv, ojson::parse(R"({"static_head_m":60.0,"k":0.001})"));
@@ -622,10 +737,19 @@ TEST_CASE("operating point: duty point, NPSH margin, no-intersection, derived cu
     CHECK(operating_point(kPumpCsv,
                           ojson::parse(R"({"static_head_m":20.0,"k":-0.001})"))["ok"] ==
           false);
-    CHECK(operating_point(kPumpCsv,
-                          ojson::parse(R"({"static_head_m":20.0,"k":0.002})"),
-                          nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                          0.0)["ok"] == false);
+    for (double speed : {0.0, -1.0}) {
+        REQUIRE(call("piping_operating_point",
+                     ojson{{"pump_curve", kPumpCsv}, {"speed_ratio", speed},
+                           {"system", ojson::parse(R"({"static_head_m":20.0,"k":0.002})")}}, op));
+        CHECK(op["ok"] == false);
+    }
+    // A curve object follows the affinity laws like the CSV does: shutoff 50 m at 80 % is 32 m.
+    ojson slow;
+    REQUIRE(call("piping_operating_point",
+                            ojson{{"pump_curve", ojson::parse(R"({"ok":true,"speed_ratio":1.0,"points":[[0,50],[50,45],[100,30]]})")},
+                                  {"speed_ratio", 0.8},
+                                  {"system", ojson::parse(R"({"static_head_m":10.0,"k":0.002})")}}, slow));
+    CHECK(slow["pump"]["shutoff_head_m"].get<double>() == doctest::Approx(32));
 
     ojson bad_suction = operating_point(
         kPumpCsv, ojson::parse(R"({"static_head_m":20.0,"k":0.002})"),
@@ -1072,6 +1196,46 @@ TEST_CASE("spec_check: B31.3 eq. (3a) hand calc, MAWP, undersized schedule") {
     CHECK(r["ok"] == false);
     CHECK(r["reason"] == "unknown_material");
     CHECK(r["hint"].get<std::string>().find("PVC") != std::string::npos);
+}
+
+TEST_CASE("spec_check: welded pipe grades take their joint factor; very thick walls do not pass") {
+    // NPS 4 Sch 40 (D 114.3, t 6.02 mm), no corrosion allowance, S = 20 ksi, mill tolerance 12.5 %.
+    // t_req = P D / (2 (S E + 0.4 P)) / 0.875 at 12 MPa: E 1.0 gives 5.49 mm, E 0.85 gives 6.42 mm.
+    ojson params{{"piping", spec_doc("40")}, {"design_pressure_kpa", 12000}, {"design_temp_c", 100},
+                 {"corrosion_allowance_mm", 0}};
+    ojson r;
+    REQUIRE(call("piping_spec_check", params, r));
+    CHECK(r["runs"][0]["pass"] == true);  // A106 is seamless
+    params["piping"]["material"] = "A53-B";
+    REQUIRE(call("piping_spec_check", params, r));
+    CHECK(r["runs"][0]["pass"] == false);
+    CHECK(r["runs"][0]["t_required_mm"].get<double>() == doctest::Approx(6.42).epsilon(0.002).scale(0));
+    CHECK(warns(r, "welded"));
+    params["joint_factor"] = 1.0;
+    REQUIRE(call("piping_spec_check", params, r));
+    CHECK(r["runs"][0]["pass"] == true);
+    // NPS 1 Sch 160 is 6.35 mm of 33.4 mm: at 60 MPa eq. (3a) asks for more than D/6 of wall,
+    // where 304.1.2(b) takes over.
+    params["piping"] = spec_doc("160");
+    for (auto& run : params["piping"]["runs"]) run["nps"] = 1, run["schedule"] = "160";
+    params["design_pressure_kpa"] = 60000;
+    REQUIRE(call("piping_spec_check", params, r));
+    CHECK(r["runs"][0]["pass"] == false);
+    CHECK_FALSE(r["not_checked"].empty());
+    // Worked example, whatispiping.com "Pipe Thickness Calculation": A106-B NPS 4, 1200 psig,
+    // 500 °F, 3 mm corrosion, 12.5 % mill tolerance: 7.45 mm, so Sch 80.
+    params = ojson{{"piping", spec_doc("80")}, {"design_pressure_kpa", 1200 * 6.894757},
+                   {"design_temp_c", 260}, {"corrosion_allowance_mm", 3}};
+    REQUIRE(call("piping_spec_check", params, r));
+    CHECK(r["runs"][0]["t_required_mm"].get<double>() == doctest::Approx(7.45).epsilon(0.001).scale(0));
+    CHECK(r["runs"][0]["pass"] == true);
+    // A106-B is exempt from impact tests only down to -29 °C (Table A-1).
+    params["piping"] = spec_doc("40");
+    params["design_pressure_kpa"] = 2000;
+    params["design_temp_c"] = -60;
+    REQUIRE(call("piping_spec_check", params, r));
+    CHECK(r["all_pass"] == false);
+    CHECK(warns(r, "impact"));
 }
 
 TEST_CASE("spec_check: B16.5 flange rating — class 150 exceeded, class 300 passes") {
@@ -1644,11 +1808,6 @@ static const ojson* by_type(const ojson& fittings, const std::string& type) {
     for (const auto& f : fittings) if (f["type"] == type) return &f;
     return nullptr;
 }
-static bool warns(const ojson& reply, const std::string& text) {
-    for (const auto& w : reply["warnings"])
-        if (w.is_string() && w.get<std::string>().find(text) != std::string::npos) return true;
-    return false;
-}
 static double fitting_dp(const ojson& doc, const ojson& solved, const std::string& type) {
     double dp = 0.0;
     const ojson rep = pressure_drop_report(doc, solved);
@@ -1856,29 +2015,154 @@ TEST_CASE("solve: a corner without an elbow fitting still loses pressure") {
     }
 }
 
-TEST_CASE("tee: the through loss sits on the leg that carries flow away") {
+TEST_CASE("tee: published losses by flow split, combining and dividing") {
+    // Returns {run K, branch K} on the velocity in the leg that carries everything, from the
+    // solved node heads with the 0.5 m legs' own friction taken off.
+    const auto tee = [](double run_flow, double branch_flow, bool combining) {
+        auto doc = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[1000,0,0]]", 4),
+                                                  add_run_op("[[500,0,0],[500,500,0]]", 4)}))["piping"];
+        const double s = combining ? -3600 : 3600;
+        const auto r = solve(doc, ojson::array({ojson{{"at", {0, 0, 0}}, {"demand", s * run_flow}},
+                                                ojson{{"at", {500, 500, 0}}, {"demand", s * branch_flow}},
+                                                ojson{{"at", {1000, 0, 0}}, {"head", 50}}}), kWater);
+        REQUIRE(r["ok"] == true);
+        std::map<std::string, double> head;
+        for (const auto& n : r["nodes"]) head[n["id"]] = n["head_m"];
+        double vc = 0;
+        std::array<double, 2> k{};
+        for (const auto& l : r["links"]) vc = std::max(vc, std::abs(l["velocity_ms"].get<double>()));
+        for (const auto& l : r["links"]) {
+            const double v = l["velocity_ms"];
+            if (std::abs(v) > vc * 0.9999) continue;
+            const double friction = l["friction_factor"].get<double>() * 0.5 / 0.10226 * v * v;
+            const double drop = (head[l["from"]] - head[l["to"]]) * 2 * 9.80665 * (v > 0 ? 1 : -1);
+            k[l["id"] == doc["fittings"][0]["params"]["branch_run"]] = (drop - friction) / (vc * vc);
+        }
+        return k;
+    };
+    // Crane TP-410 (2009) example 7-35: 1135 L/min joined by 380 L/min.
+    auto k = tee(0.018917, 0.00633, true);
+    CHECK(k[0] == doctest::Approx(0.3258).epsilon(0.01).scale(0));
+    CHECK(std::abs(k[1] + 0.0403) < 0.003);
+    // Its dividing equations for an equal 90 degree tee, worked by hand at a branch share of 0.4:
+    // run 2(2*0.4 - 1)*0.4^2 = -0.064, branch (1 + 0.3*0.4^2)^2 = 1.0983.
+    k = tee(0.012, 0.008, false);
+    CHECK(std::abs(k[0] + 0.064) < 0.003);
+    CHECK(k[1] == doctest::Approx(1.0983).epsilon(0.005).scale(0));
+}
+
+TEST_CASE("tee: the report adds up to the solved pressure drops, near-idle branch included") {
     const auto doc = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[4000,0,0]]", 2),
                                                     add_run_op("[[2000,0,0],[2000,2000,0]]", 2)}))["piping"];
-    const ojson tee = *by_type(doc["fittings"], "tee");
-    const auto k_of = [&](const ojson& solved, const ojson& id) {
-        for (const auto& l : solved["links"]) if (l["id"] == id) return l["k_total"].get<double>();
-        return -1.0;
-    };
-    // Crane: fT = 0.0190 for this bore; run 20·fT = 0.379, branch 60·fT = 1.138.
-    const ojson ends[] = {ojson::parse("[0,0,0]"), ojson::parse("[4000,0,0]")};
-    const ojson ids = tee["params"]["run_ids"];
-    for (int from : {0, 1}) {
-        const auto r = solve(doc, ojson::array({ojson{{"at", ends[from]}, {"pressure", 300}},
-                                                ojson{{"at", ends[1 - from]}, {"demand", 10}},
-                                                ojson{{"at", ojson::parse("[2000,2000,0]")}, {"demand", 10}}}), kWater);
+    for (double branch : {0.5, 5.0, -0.5}) {
+        const ojson bc = ojson::array({ojson{{"at", {0, 0, 0}}, {"pressure", 300}},
+                                       ojson{{"at", {4000, 0, 0}}, {"demand", 10}},
+                                       ojson{{"at", {2000, 2000, 0}}, {"demand", branch}}});
+        const ojson r = solve(doc, bc, kWater);
+        const ojson rep = pressure_drop_report(doc, nullptr, bc, kWater);
         REQUIRE(r["ok"] == true);
-        for (const auto& l : r["links"]) {
-            const bool feeds = l["id"] != tee["params"]["branch_run"] &&
-                               std::abs(std::abs(l["flow_m3h"].get<double>()) - 20.0) < 0.01;
-            const double want = l["id"] == tee["params"]["branch_run"] ? 1.138 : feeds ? 0.0 : 0.379;
-            CHECK(k_of(r, l["id"]) == doctest::Approx(want).epsilon(0.01).scale(want > 0 ? 0 : 1));
+        for (size_t i = 0; i < 3; ++i) {
+            // The report counts loss along the flow, the solve along the run.
+            const double way = r["links"][i]["flow_m3h"].get<double>() < 0 ? -1 : 1;
+            CHECK(std::abs(rep["segments"][i]["dp_kpa"].get<double>() -
+                           way * r["links"][i]["dp_kpa"].get<double>()) < 0.002);
         }
     }
+}
+
+TEST_CASE("solve: three reservoirs from Larock, Jeppson and Watters, example 2.7") {
+    // Levels 100, 85 and 60 m, 0.5 mm roughness, 0.06 m3/s drawn at the junction.
+    // Published: 0.1023, 0.0200 and 0.0622 m3/s.
+    ojson doc = new_piping("ljw");
+    const double bore[] = {300, 250, 250};
+    const ojson path[] = {ojson::parse("[[2000000,0,0],[0,0,0]]"), ojson::parse("[[0,1500000,0],[0,0,0]]"),
+                          ojson::parse("[[0,0,0],[0,0,3000000]]")};
+    for (int i = 0; i < 3; ++i) {
+        ojson run = new_pipe_run("r" + std::to_string(i + 1), path[i], 10, "40");
+        run["bore_mm"] = bore[i];
+        run["roughness_mm"] = 0.5;
+        doc["runs"].push_back(run);
+    }
+    const auto r = solve(doc, ojson::parse(R"([{"at":[2000000,0,0],"head":100},{"at":[0,1500000,0],"head":85},
+        {"at":[0,0,3000000],"head":60},{"at":[0,0,0],"demand":216}])"), ojson::parse(R"({"rho":999.7,"mu":0.001306})"));
+    REQUIRE(r["ok"] == true);
+    const double want[] = {0.1023, 0.0200, 0.0622};
+    for (int i = 0; i < 3; ++i)
+        CHECK(r["links"][i]["flow_m3h"].get<double>() / 3600 == doctest::Approx(want[i]).epsilon(0.003).scale(0));
+}
+
+TEST_CASE("solve: hair-thin parallel tubes split by Hagen-Poiseuille") {
+    // 0.5 and 0.4 mm bore side by side, 0.1 L/h: the split is exactly (0.5/0.4)^4 and the drop is
+    // 128 mu L Q / (pi (d1^4 + d2^4)).
+    ojson doc = new_piping("tubes");
+    for (int i = 0; i < 2; ++i) {
+        ojson run = new_pipe_run("r" + std::to_string(i + 1), ojson::parse("[[0,0,0],[1000,0,0]]"), 2, "40");
+        run["bore_mm"] = i ? 0.4 : 0.5;
+        doc["runs"].push_back(run);
+    }
+    const auto r = solve(doc, ojson::parse(R"([{"at":[0,0,0],"pressure":10},{"at":[1000,0,0],"demand":1e-4}])"),
+                         ojson::parse(R"({"rho":1000,"mu":0.001})"));
+    REQUIRE(r["ok"] == true);
+    const double d4 = std::pow(0.5e-3, 4) + std::pow(0.4e-3, 4);
+    const double q = 1e-4 / 3600;
+    CHECK(r["links"][0]["friction_factor"].get<double>() ==
+          doctest::Approx(64 / r["links"][0]["reynolds"].get<double>()).epsilon(0.01).scale(0));
+    CHECK(r["links"][0]["flow_m3h"].get<double>() / r["links"][1]["flow_m3h"].get<double>() ==
+          doctest::Approx(std::pow(1.25, 4)).epsilon(0.002).scale(0));
+    CHECK(10 - r["nodes"][1]["pressure_kpa"].get<double>() ==
+          doctest::Approx(128e-3 * q / (M_PI * d4) / 1e3).epsilon(0.005).scale(0));
+}
+
+TEST_CASE("solve: a check valve stops reverse flow only when its direction is given") {
+    auto doc = edit_ok(nullptr, ojson::array({add_run_op("[[0,0,0],[100000,0,0]]", 2),
+        ojson::parse(R"({"op":"add_fitting","type":"valve","run_id":"r1","at":[50000,0,0],
+                         "params":{"valve_type":"check_swing"}})")}))["piping"];
+    ojson* valve = nullptr;
+    for (auto& f : doc["fittings"]) if (f["type"] == "valve") valve = &f;
+    REQUIRE(valve != nullptr);
+    const auto flow = [&](double h0, double h1) {
+        return solve(doc, ojson::array({ojson{{"at", {0, 0, 0}}, {"head", h0}},
+                                        ojson{{"at", {100000, 0, 0}}, {"head", h1}}}), kWater);
+    };
+    const ojson forward = flow(20, 0);
+    const double open = std::abs(forward["links"][0]["flow_m3h"].get<double>());
+    CHECK(open > 1);
+    CHECK(warns(flow(0, 20), "check valve"));
+    (*valve)["params"]["flow_direction"] = "a_to_b";
+    REQUIRE(validate_piping(doc).empty());
+    int shut = 0;
+    for (const auto& ends : {std::array<double, 2>{20, 0}, std::array<double, 2>{0, 20}}) {
+        const auto r = flow(ends[0], ends[1]);
+        REQUIRE(r["ok"] == true);
+        const double q = std::abs(r["links"][0]["flow_m3h"].get<double>());
+        if (q < 1e-6) ++shut;
+        else CHECK(q == doctest::Approx(open).epsilon(1e-4).scale(0));
+    }
+    CHECK(shut == 1);
+    (*valve)["params"]["flow_direction"] = "sideways";
+    CHECK_FALSE(validate_piping(doc).empty());
+}
+
+TEST_CASE("solve: siphon tops, pump limits and transition flow are warned about") {
+    ojson siphon = new_piping("siphon");
+    siphon["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[0,0,9000],[5000,0,9000],[5000,0,-5000]]"), 2));
+    const auto ends = ojson::parse(R"([{"node":"n0","pressure":0},{"node":"n1","pressure":0}])");
+    // Both ends are at 0 kPa gauge, so only the 9 m top is in trouble.
+    CHECK(warns(solve(siphon, ends, kWater), "at height 9.00 m"));
+
+    const auto pumped = [&](double lift, double length_mm) {
+        ojson doc = new_piping("pump");
+        doc["runs"].push_back(new_pipe_run("r1", ojson::parse("[[0,0,0],[1000,0,0]]"), 6));
+        doc["runs"][0]["path"][1][0] = length_mm;
+        return solve(doc, ojson::array({ojson{{"node", "n0"}, {"head", 0}}, ojson{{"node", "n1"}, {"head", lift}}}),
+                     kWater, ojson::array({ojson{{"run", "r1"}, {"curve", kPumpCurveText}}}));
+    };
+    CHECK(warns(pumped(0, 5000), "past the last point"));
+    CHECK(warns(pumped(80, 5000), "backwards"));
+
+    const auto slow = solve(single_pipe_doc(), flow_bc(0.35, ojson::parse("[0,0,0]"), ojson::parse("[10000,0,0]")), kWater);
+    CHECK(slow["links"][0]["reynolds"].get<double>() == doctest::Approx(2354).epsilon(0.02).scale(0));
+    CHECK(warns(slow, "transition"));
 }
 
 TEST_CASE("fitting_k: laminar elbows follow Hooper 2-K and join the turbulent curve without a step") {
@@ -1922,7 +2206,7 @@ TEST_CASE("solve: impossible pressures, choked gas and size steps are warned abo
                                          ojson{{"node", "n1"}, {"pressure_abs", p_out}}}),
                      ojson::parse(R"({"name":"air","T":293.15,"P":1000000})"), nullptr, "gas");
     };
-    CHECK(gas(101.325)["links"][0]["outlet_mach"].get<double>() > 1.0);
+    CHECK(gas(101.325)["links"][0]["choked"] == true);
     CHECK(warns(gas(101.325), "choked"));
     const auto quick = gas(900);
     CHECK_FALSE(warns(quick, "choked"));

@@ -97,6 +97,17 @@ TEST_CASE("vessel: UG-27 shell + UG-32 2:1 head hand calc (ID 1500, 1000 kPa, SA
     CHECK(r["next_actions"].is_array());
 }
 
+TEST_CASE("vessel: shell thickness of the Hexagon CodeCalc help example") {
+    // SA-516 70 at S = 20 ksi, E 0.85, 46 in. ID, 0.125 in. corrosion allowance, 275 psi: 0.3777 in.
+    ojson p = base_vessel();
+    p["inner_diameter_mm"] = 46 * 25.4;
+    p["design_pressure_kpa"] = 275 * 6.894757;
+    p["corrosion_allowance_mm"] = 0.125 * 25.4;
+    const ojson r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    CHECK(r["shell"]["t_pressure_mm"].get<double>() / 25.4 == doctest::Approx(0.3777).epsilon(0.0005).scale(0));
+}
+
 TEST_CASE("vessel: volume_m3 solves the tan-tan length") {
     ojson p = base_vessel();
     p.erase("tan_tan_length_mm");
@@ -165,6 +176,20 @@ TEST_CASE("vessel: stainless interpolation, hydrotest stress ratio, head types")
     CHECK(t["heads"]["t_pressure_mm"].get<double>() ==
           doctest::Approx(0.885 * 1.0 * 1506.0 / (se - 0.1)).epsilon(1e-3));
     CHECK(t["heads"]["depth_mm"].get<double>() == doctest::Approx(0.16934 * 1500.0).epsilon(1e-3));
+}
+
+TEST_CASE("vessel: a wide low-pressure head stays out of the thin-head buckling range") {
+    // 3 m across at 200 kPa: UG-32 alone asks for 2.18 mm, t/L = 0.0008. Appendix 1-4(f) governs
+    // below 0.002, so the corroded head must be 0.002 * 0.9 * 3006 = 5.41 mm for a 2:1 head.
+    ojson p = base_vessel();
+    p["inner_diameter_mm"] = 3000.0;
+    p["tan_tan_length_mm"] = 6000.0;
+    p["design_pressure_kpa"] = 200.0;
+    const ojson r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    CHECK((r["heads"]["t_nominal_mm"].get<double>() - 3.0) / (0.9 * 3006.0) >= 0.002);
+    p["head_type"] = "torispherical";
+    CHECK((vessel_size(p)["heads"]["t_nominal_mm"].get<double>() - 3.0) / 3006.0 >= 0.002);
 }
 
 TEST_CASE("vessel: refusals name the problem") {

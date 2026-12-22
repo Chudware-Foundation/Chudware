@@ -824,7 +824,12 @@ ojson vessel_size(const ojson& params) {
         return jerr("thick_head_beyond_ug32",
                     "hemispherical head thickness exceeds 0.356L; UG-32(f) is invalid — use Appendix 1-3");
     }
-    const double t_head_req = std::max(t_head_p, kUg16MinMm) + ca;
+    // UG-32: a formed head with t/L below 0.002 can buckle at its knuckle under internal pressure
+    // and needs Appendix 1-4(f) as well. Kept at or above that ratio instead (L = crown radius,
+    // 0.9D for 2:1).
+    const double crown_l = head.type == HeadType::Torispherical ? d_corr : 0.9 * d_corr;
+    const double t_head_thin = head.type == HeadType::Hemispherical ? 0.0 : 0.002 * crown_l;
+    const double t_head_req = std::max({t_head_p, kUg16MinMm, t_head_thin}) + ca;
     double t_head_nom = round_plate(t_head_req);
     if (t_head_nom < 0) {
         return jerr("plate_beyond_series", "heads need " + fmt_f(t_head_req, 2) +
@@ -959,13 +964,16 @@ ojson vessel_size(const ojson& params) {
                                        2.0 * se * t_shell_av / (r_corr - 0.4 * t_shell_av));
     const double t_head_av = t_head_nom - ca;
     const double mawp_head = head_mawp(head, t_head_av, d_corr, se);
-    if (head.type != HeadType::Hemispherical) {
-        const double crown_l = head.type == HeadType::Torispherical ? d_corr : d_corr * 0.9;  // 2:1 K-factor crown ≈ 0.9D
-        if (t_head_av / crown_l < 0.002) {
-            warnings.push_back("head t/L = " + fmt_f(t_head_av / crown_l, 5) +
-                               " < 0.002: thin-head knuckle buckling check per Appendix 1-4(f) required");
-        }
-    }
+    if (t_head_thin > std::max(t_head_p, kUg16MinMm))
+        warnings.push_back("head thickness is set by t/L >= 0.002, which keeps the knuckle clear of "
+                           "the thin-head buckling rule of Appendix 1-4(f), not by the UG-32 "
+                           "pressure formula (" + fmt_f(t_head_p, 2) + " mm)");
+    if (mat->carbon_steel && std::min(t_shell_av, t_head_av) < 2.5)
+        warnings.push_back("a wall is under 2.5 mm without its corrosion allowance: UG-16(b)(4) does "
+                           "not allow that for carbon steel in compressed air, steam or water service");
+    if (mat->carbon_steel && std::max(t_shell_nom, t_head_nom) > 10.0)
+        warnings.push_back("carbon steel over 10 mm thick can be brittle well above -29 °C: check the "
+                           "minimum design metal temperature against UCS-66 (not evaluated here)");
 
     // ── MAWP (at the top, net of static head), hydrotest ──
     const bool shell_governs = mawp_shell <= mawp_head;
@@ -1052,6 +1060,7 @@ ojson vessel_size(const ojson& params) {
     ojson heads = ojson::object();
     heads["type"] = head.name;
     heads["t_pressure_mm"] = pyround(t_head_p, 3);
+    if (t_head_thin > 0) heads["t_thin_head_mm"] = pyround(t_head_thin, 3);
     heads["t_required_mm"] = pyround(t_head_req, 3);
     heads["t_nominal_mm"] = t_head_nom;
     heads["mawp_kpa"] = pyround(mawp_head * 1000.0 - static_kpa, 2);

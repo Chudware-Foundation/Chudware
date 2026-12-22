@@ -89,6 +89,8 @@ values.
 1. Run `piping_solve(doc=doc, boundary=boundary, fluid=fluid, doc_id=doc_id, network=network)`. At least one node must fix
    pressure or head. Address the first boundary as `{run, end}`, then read
    `node_menu`.
+   Act on `warnings`: boiling, a pump off its curve and choked gas mean the design does not
+   work as solved. A check valve needs `params.flow_direction` to stop reverse flow.
 2. `piping_report()` gives the per-segment K-factor and dP table.
 3. For a pump, run `piping_operating_point(pump_curve, system)`. Report the duty point
    and the NPSH margin. A negative margin is a failed design.
@@ -99,6 +101,8 @@ values.
 
 1. Run `piping_spec_check(design_pressure_kpa=design_pressure_kpa, piping=piping,
    design_temp_c=design_temp_c, doc_id=doc_id, network=network)` (ASME B31.3 eq. 3a, B16.5 flange rating, support span).
+   Leave `joint_factor` out unless the pipe is known to be seamless, and repeat
+   `not_checked` in the report.
 2. `all_pass:false` blocks delivery. Raise the schedule, change the material, or raise
    the flange class, then re-check.
 3. Cite per run: `t_required_mm`, `t_nominal_mm`, `mawp_kpa`, `utilization`,

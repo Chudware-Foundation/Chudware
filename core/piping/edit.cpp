@@ -374,7 +374,7 @@ struct Editor {
         const auto c=ends(p);
         if(c.size()!=2 || dot(c[0].direction,c[1].direction)>-1+1e-9) {junction(p);return;}
         const auto r1=doc["runs"][find("runs",c[0].id)],r2=doc["runs"][find("runs",c[1].id)];
-        for(const char* k:{"nps","schedule","material","bend_radius","end_type","bore_mm","suppressed"})
+        for(const char* k:{"nps","schedule","material","bend_radius","end_type","bore_mm","roughness_mm","suppressed"})
             if(r1.value(k,ojson(nullptr))!=r2.value(k,ojson(nullptr))) {junction(p);return;}
         auto left=r1["path"],right=r2["path"];
         if(c[0].start) std::reverse(left.begin(),left.end());

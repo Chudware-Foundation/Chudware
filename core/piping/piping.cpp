@@ -202,13 +202,14 @@ ojson m_piping_report(const ojson& params) {
 }
 
 ojson m_piping_operating_point(const ojson& params) {
+    const ojson speed = get(params, "speed_ratio");
+    if (speed.is_number() && speed.get<double>() <= 0)
+        return jerr("speed_ratio must be finite and > 0");
     return operating_point(get(params, "pump_curve"), get(params, "system"),
                            get(params, "doc"), get(params, "boundary"), get(params, "fluid"),
                            get(params, "q_ref_m3h"), get(params, "npshr_curve"),
                            get(params, "suction"),
-                           get(params, "speed_ratio").is_number()
-                               ? get(params, "speed_ratio").get<double>()
-                               : 1.0);
+                           speed.is_number() ? speed.get<double>() : kCurveOwnSpeed);
 }
 
 ojson m_piping_fluid(const ojson& params) {

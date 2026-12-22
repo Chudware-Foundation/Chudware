@@ -386,7 +386,8 @@ ojson duct_size(const ojson& params) {
     out["fan_static_pa"] = pyround(segs[crit].path_pa, 2);
     out["warnings"] = warnings;
     out["hint"] =
-        "fan_static_pa is the duct-system loss along the critical path; add terminal devices, coils, filters "
+        "fan_static_pa is the total-pressure loss along the critical path for air at sea level: "
+        "take off the outlet dynamic pressure for a true static-pressure duty; add terminal devices, coils, filters "
         "and dampers from manufacturer data before selecting the fan";
     out["next_actions"] = ojson::array(
         {"persist the sizing with sim_study_add {type:'duct_system', engine:'cpp-industrial', params, results}",
