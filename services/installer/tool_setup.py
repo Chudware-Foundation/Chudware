@@ -27,6 +27,7 @@ import contextlib
 import faulthandler
 import glob
 import hashlib
+import io
 import json
 import logging
 import os
@@ -297,6 +298,26 @@ def _target(base: Path, member: str, strip: int) -> Path | None:
     return base.joinpath(*parts[strip:]) if len(parts) > strip else None
 
 
+def _parts(tool: dict[str, Any]) -> list[dict[str, Any]]:
+    """The tool's own download and, for a Linux package, those of the libraries it needs."""
+    return [tool, *tool.get("also", ())]
+
+
+def _unpack_deb(archive: Path, destination: Path) -> None:
+    """Lay a Debian package's files out under *destination*, without dpkg or root."""
+    with open(archive, "rb") as package:
+        if package.read(8) != b"!<arch>\n":
+            raise ToolSetupError("the download is not a Debian package")
+        while header := package.read(60):
+            name, size = header[:16].decode("ascii").strip().rstrip("/"), int(header[48:58])
+            if name.startswith("data.tar"):
+                with tarfile.open(fileobj=io.BytesIO(package.read(size))) as files:
+                    files.extractall(destination, filter="data")
+                return
+            package.seek(size + size % 2, os.SEEK_CUR)
+    raise ToolSetupError("the package holds no files")
+
+
 def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
     strip = int(tool.get("strip", 0))
     if tool["archive"] == "zip":
@@ -318,6 +339,8 @@ def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
                 if entry.islnk():
                     entry.linkname = _target(destination, entry.linkname, strip).relative_to(destination).as_posix()
                 bundle.extract(entry, destination, filter="data")
+    elif tool["archive"] == "deb":
+        _unpack_deb(archive, destination)
     elif tool["archive"] == "msi":
         _unpack_msi(archive, destination)
     elif tool["archive"] == "file":
@@ -577,10 +600,10 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
     """Download, check, unpack and test one tool, then put it in place in one step."""
     root = tools_root()
     root.mkdir(parents=True, exist_ok=True)
-    needed = int(tool["size"]) + int(tool["unpacked"]) + _SPARE_BYTES
+    needed = sum(int(part["size"]) for part in _parts(tool)) + int(tool["unpacked"]) + _SPARE_BYTES
     if shutil.disk_usage(root).free < needed:
         raise ToolSetupError(f"it needs {needed / 1e9:.1f} GB of free disk space")
-    archive = download(tool, on_progress)
+    archives = [download(part, on_progress) for part in _parts(tool)]
     destination, staging, old = (root / name for name in (
         tool["name"], f".new-{tool['name']}", f".old-{tool['name']}"))
     try:
@@ -588,7 +611,9 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
         _remove(staging)
         _remove(old)
         staging.mkdir()
-        unpack(archive, tool, staging)
+        for library in archives[1:]:  # the same kind of archive, with no steps of its own
+            unpack(library, {"archive": tool["archive"]}, staging)
+        unpack(archives[0], tool, staging)
         program, *arguments = tool["check"]
         if tool.get("data"):
             # A source tree or data set, with nothing to run: the self-test reads the file.
@@ -617,13 +642,14 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
         _remove(staging)
         if destination.exists():  # else the old copy is the only one left
             _remove(old)
-    archive.unlink(missing_ok=True)
+    for archive in archives:
+        archive.unlink(missing_ok=True)
     return destination
 
 
 def _drop_stale_downloads() -> None:
     """Delete partial downloads of versions that are no longer pinned."""
-    wanted = {f"{tool['sha256']}.part" for tool in catalogue()}
+    wanted = {f"{part['sha256']}.part" for tool in catalogue() for part in _parts(tool)}
     for part in (tools_root() / ".downloads").glob("*.part"):
         if part.name not in wanted:
             with contextlib.suppress(OSError):

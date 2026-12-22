@@ -171,16 +171,17 @@ run_cfd_flow(velocity, aoa, fluid) — LBM wind tunnel over the whole part/assem
 
 run_cfd_accurate(velocity, aoa, fluid, preset) — body-fitted OpenFOAM RANS (k-omega SST + prism
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
-  subprocesses (GPL isolation — never linked). Closer than run_cfd_flow's coarse
-  LBM estimate, but not an absolute Cd/Cl to rely on alone: measured sphere 45% below to
-  12% above experiment, cube 61-66% above (tools/foam_validation.py). Requires OpenFOAM — Chudware's setup installs it on
-  Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
-  If absent the tool returns an honest {ok:false} with what to do (on Linux
-  `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
+  subprocesses (GPL isolation — never linked). Solves in free air on two meshes and returns
+  cd_error/cl_error, the numerical error; the turbulence model's own error comes on top (largest
+  in separated flow, near stall and at Re 5e4 to 3e6). steady=false: cd is an average over
+  shedding, cd_swing its range. ref_area_mm2 sets the coefficient area (planform for a wing).
+  Chudware's setup installs the official OpenFOAM on Windows and Linux by itself; a build that
+  fails an exact-flow check is refused (some published packages compute wrong forces). If none
+  is ready the tool returns {ok:false} with the reason. Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
-  run_cfd_accurate at two presets on the chosen design; confirm a decision with test data.
-  Conjugate-heat-transfer variant (buoyant chtMultiRegionFoam) lives at the engine seam:
+  run_cfd_accurate on the chosen design; refine while cd_error matters, and confirm a decision
+  with test data. Conjugate-heat-transfer variant (steady chtMultiRegionSimpleFoam) lives at the engine seam:
   engine.sim.openfoam.run_openfoam_tunnel(thermal={enabled, mode:"conjugate", inlet_temp_c,
   solids:[{name, stl_path, kappa_w_mk, power_w}, ...]}) — multi-solid regions with per-solid
   volumetric heat sources (board + components handoff).
@@ -250,7 +251,7 @@ CROSS-SIM HANDOFF (aicad.simhandoff/1 — contracts/sim_handoff.md):
   ECAD → CHT airflow (LIVE, coupling ecad_to_cht): when the convection PRESETS
   aren't enough (enclosures, fans), ecad_airflow_handoff(inlet_mps=…, inlet_temp_c=…,
   enclosure={"clearance_mm":10,"wall_mm":2}?) exports the board slab + every POWERED
-  component as separate watertight STL solids and runs OpenFOAM chtMultiRegionFoam via
+  component as separate watertight STL solids and runs OpenFOAM chtMultiRegionSimpleFoam via
   the multi-solid CHT seam (per-region volumetric heat sources; optional passive
   4-wall enclosure duct open along the flow axis), mapping per-region mean/peak °C back
   to component refs. ecad_verify_airflow() then answers "was the film-coefficient

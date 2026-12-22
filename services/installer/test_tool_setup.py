@@ -4,10 +4,12 @@ from __future__ import annotations
 import functools
 import hashlib
 import http.server
+import io
 import json
 import os
 import shutil
 import sys
+import tarfile
 import threading
 import zipfile
 from pathlib import Path
@@ -167,6 +169,46 @@ def test_the_pinned_source_trees_name_a_file_to_check():
     assert {tool["name"] for tool in trees} == {"pico-sdk", "tinyusb", "mesa"}
     for tool in trees:
         assert tool["bin"] == [] and tool["commands"] == [] and len(tool["check"]) == 1
+
+
+def _deb(member: str, text: str) -> bytes:
+    """A Debian package holding one file and a link to it, as `dpkg-deb` would write it."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:xz") as files:
+        entry = tarfile.TarInfo(f"./{member}")
+        entry.size = len(text)
+        files.addfile(entry, io.BytesIO(text.encode()))
+        link = tarfile.TarInfo(f"./{member}.1")
+        link.type, link.linkname = tarfile.SYMTYPE, Path(member).name
+        files.addfile(link)
+    package = b"!<arch>\n"
+    for name, body in (("debian-binary", b"2.0\n"), ("control.tar.xz", b"odd"), ("data.tar.xz", data.getvalue())):
+        package += f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(body):<10}`\n".encode() + body + b"\n" * (len(body) % 2)
+    return package
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Debian packages are the Linux tools")
+def test_a_linux_package_is_unpacked_with_its_libraries(world):
+    """OpenFOAM comes as an official .deb plus the libraries it needs; no root, no dpkg."""
+    tool = world.add("flow")
+    pieces = [("flow.deb", _deb("usr/bin/tool.py", "print('tool 1.0')")),
+              ("mpi.deb", _deb("usr/lib/libmpi.so.40", "library"))]
+    parts = []
+    for name, body in pieces:
+        (world.site / name).write_bytes(body)
+        parts.append({"url": tool["url"].replace("flow.zip", name), "sha256": hashlib.sha256(body).hexdigest(),
+                      "size": len(body)})
+    tool.update(parts[0], archive="deb", check=["usr/bin/tool.py"], also=parts[1:], strip=0)
+    assert tool_setup.run()["failed"] == {}
+    root = tool_setup.tools_root()
+    assert (root / "flow/usr/lib/libmpi.so.40.1").read_text() == "library"
+    assert not list((root / ".downloads").iterdir())
+
+    # A library that is not the pinned one stops the whole tool.
+    shutil.rmtree(root / "flow")
+    (world.site / "mpi.deb").write_bytes(b"x" * parts[1]["size"])
+    assert "checksum" in tool_setup.run()["failed"]["Flow"]
+    assert not (root / "flow").exists()
 
 
 def test_a_run_for_some_tools_sets_up_only_those_and_leaves_the_state_to_the_full_run(world):

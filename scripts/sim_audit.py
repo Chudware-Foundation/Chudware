@@ -1797,8 +1797,7 @@ def audit_cfd() -> None:
     if not caps.get("openfoam"):
         _skip("OpenFOAM [RANS]",
               "no working OpenFOAM runner detected by services.sim.foam_runner",
-              install="python -m tools.provision_openfoam --install (Linux user-space "
-                      "environment; Windows native blueCFD or WSL; subprocess only)")
+              install="python -m tools.provision_openfoam --install")
         return
 
     _record("OpenFOAM [capability]", "REAL",

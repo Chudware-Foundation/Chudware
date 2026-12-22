@@ -64,6 +64,10 @@ def lock_errors(tools: list[dict]) -> list[str]:
         for key in ("url", "source"):
             if not tool[key].startswith("https://"):
                 errors.append(f"tools.lock.json: {name} {key} is not https")
+        for part in tool.get("also", ()):
+            if (not re.fullmatch(r"[0-9a-f]{64}", part.get("sha256", "")) or not part.get("size")
+                    or not part.get("url", "").startswith("https://")):
+                errors.append(f"tools.lock.json: {name} has a library without an https url, sha256 and size")
     return errors
 
 

@@ -5935,13 +5935,13 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
     ) -> str:
         """Body-fitted external-aero CFD via OpenFOAM (steady RANS, k-omega SST + prism layers).
 
-        Closer than run_cfd_flow (the built-in LBM), but NOT an absolute Cd/Cl to size a part on
-        by itself. Measured on blunt shapes: sphere 45% below to 12% above experiment, cube 61-66% above
-        (tools/foam_validation.py), and Cd still moves with the preset. Streamlined shapes have
-        not been measured. Compare two presets, and check a decision against test data. It body-fits a
-        snappyHexMesh with boundary layers and solves to convergence, so it takes MINUTES and
-        requires OpenFOAM installed — detected automatically on Linux (sourced env / system install /
-        user-space conda env / CHUDWARE_OPENFOAM root), native Windows blueCFD, or WSL openfoam2412.
+        Solves the part in free air on two meshes, the reported one and one 1.5x coarser, and
+        returns the numerical error that the difference implies (cd_error, cl_error). That error
+        does not cover the turbulence model: check a decision against test data, above all for
+        separated flow, stall and Re 5e4 to 3e6, where laminar-to-turbulent transition matters
+        and is not modelled. Before solving it checks that the installed OpenFOAM reproduces an
+        exact flow and refuses one that does not. It takes MINUTES. Chudware's setup installs the
+        official OpenFOAM build by itself on Windows and Linux.
         All OpenFOAM invocations are subprocesses (GPL isolation — never linked), and they run
         inside the JOB's process group, so they always run in the background: this returns a
         job_id immediately; poll get_job(job_id) (which reports live meshing/solve progress)
@@ -5951,11 +5951,14 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         CONVENTIONS match run_cfd_flow (Z-up): freestream +X, lift +Z, +aoa pitches nose up.
         velocity : m/s.   aoa : degrees.   fluid : "air" | "water".
-        preset   : "coarse" (fastest, ~600 iters) | "medium" | "fine" | "xfine" (finest/slowest).
-                   Start coarse to sanity-check, refine if you need the digits.
+        preset   : "coarse" (fastest) | "medium" | "fine" | "xfine" (slowest); each has 1.5x
+                   finer cells. Start coarse; refine when cd_error is too large for the decision.
+        ref_area_mm2 : area for cd and cl; 0 = the frontal area. Give a wing its planform area.
 
-        Result (via get_job): {cd, cl, ld (lift/drag), drag_n, lift_n, reynolds, ref_area_mm2,
-        vmax_mps, converged, iters, notes}. If `converged` is false, raise the preset / iterations.
+        Result (via get_job): {cd, cd_error, cl, cl_error, ld (lift/drag), drag_n, lift_n,
+        reynolds, ref_area_mm2, frontal_area_mm2, steady, cd_swing, y_plus, layer_coverage,
+        blockage, cells, converged, iters, notes}. steady=false means the flow kept shedding:
+        cd is then an average and cd_swing its peak-to-peak range. Read notes before quoting.
         """
         try:
             velocity = _finite_float(velocity, "velocity")
@@ -5987,25 +5990,15 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
             caps = capabilities()
             if not caps.get("openfoam"):
-                import os as _os
-
                 from services.installer.tool_setup import not_ready
 
-                how = (
-                    "`python -m tools.provision_openfoam --install` (user-space conda-forge "
-                    "env, no sudo), or unpack an openfoam.com tarball under ~/OpenFOAM/, or "
-                    "set CHUDWARE_OPENFOAM to an install root"
-                    if _os.name == "posix"
-                    else "`python -m tools.provision_openfoam --install` (WSL openfoam2412) or "
-                    "install blueCFD-Core natively and set %CHUDWARE_OPENFOAM%"
-                )
                 return _dumps(
                     {
                         "ok": False,
                         "skipped": True,
                         "reason": "openfoam_not_installed",
                         "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. "
-                                           f"Provision it with {how}.")
+                                           "Run `python -m tools.provision_openfoam --install`.")
                         + " The coarse LBM run_cfd_flow still works.",
                     }
                 )

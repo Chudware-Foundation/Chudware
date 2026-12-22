@@ -101,13 +101,14 @@ class History:
 
 def _require_runner():
     runner = get_runner()
-    if runner is None or not runner.available():
+    if runner is None:
         from services.installer.tool_setup import not_ready
 
         raise RuntimeError(
             not_ready("OpenFOAM", "OpenFOAM is not available. Provision it with "
                                   "`python -m tools.provision_openfoam --install`.")
         )
+    runner.require_sound()
     return runner
 
 
@@ -312,7 +313,7 @@ def run_openfoam_cht(stl_path, direction, speed_mps, preset, on_progress,
         prog("mesh", 6, "blockMesh...")
         runner.run(case_dir, "blockMesh")
         runner.run(case_dir, "surfaceFeatureExtract")
-        prog("mesh", 8, "snappyHexMesh (solids, fluid and boundary layers)...")
+        prog("mesh", 8, "snappyHexMesh (solids and fluid)...")
         runner.run(case_dir, "snappyHexMesh", ["-overwrite"])
         prog("mesh", 24, "splitMeshRegions (solid/fluid)...")
         if len(info.solid_regions) > 1:
@@ -326,6 +327,9 @@ def run_openfoam_cht(stl_path, direction, speed_mps, preset, on_progress,
         if not (Path(case_dir) / "constant" / "fluid" / "polyMesh" / "owner").is_file():
             raise FoamError("splitMeshRegions", -1, "the solids enclose a sealed air pocket, "
                             "which this set-up cannot solve; open it or fill it with a solid")
+
+        prog("mesh", 24, "snappyHexMesh (boundary layers in the fluid)...")
+        runner.run(case_dir, "snappyHexMesh", ["-region", "fluid", "-overwrite"])
 
         state = CHTState(info.solid_regions, info.power_w, info.inlet_temp_k)
         prog("solve", 25, f"{info.app} (at most {info.iters} iterations)...")

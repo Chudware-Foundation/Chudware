@@ -476,7 +476,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "OpenFOAM external-aero RANS; the tool capability-checks first and returns "
             "ok:false, skipped:true when unavailable. Always returns job_id when started; "
             "poll get_job. Inputs are velocity m/s, aoa degrees, fluid air|water. Start "
-            "preset='coarse', then refine; only quote Cd/Cl when converged is true."
+            "preset='coarse', then refine; quote Cd/Cl with cd_error/cl_error, only when "
+            "converged is true, and say so when steady is false."
         ),
     },
     "run_pipe_flow": {

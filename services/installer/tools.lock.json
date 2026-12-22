@@ -1045,6 +1045,101 @@
         "picotool"
       ],
       "feature": "Turns RP2040 and RP2350 firmware into the UF2 image that is copied onto the board."
+    },
+    {
+      "name": "openfoam",
+      "title": "OpenFOAM",
+      "platform": "linux-x86_64",
+      "version": "v2412",
+      "license": "GPL-3.0-or-later; its libraries: Open MPI, hwloc, libevent, PMIx and bzip2 (BSD-style), Scotch (CeCILL-C), libnuma (LGPL-2.1), MUNGE (LGPL-3.0 and GPL-3.0)",
+      "homepage": "https://www.openfoam.com/",
+      "source": "https://dl.openfoam.com/source/v2412/OpenFOAM-v2412.tgz",
+      "url": "https://dl.openfoam.com/repos/deb/dists/noble/main/pool/2412_260127/binary-amd64/openfoam2412_2412.260127-1_amd64.deb",
+      "sha256": "7022b3d4d20fbda9198e7e85510785ce094d91424713233f7571e97cb0d1c80c",
+      "size": 65053332,
+      "also": [
+        {
+          "url": "https://dl.openfoam.com/repos/deb/dists/noble/main/pool/2412_260127/binary-all/openfoam2412-common_2412.260127-1_all.deb",
+          "sha256": "8d734715802a207de0875ecfc2a2b44399c28cbd4a3f59471a682c56ddaf0310",
+          "size": 1299660
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libopenmpi3t64_4.1.6-7ubuntu2_amd64.deb",
+          "sha256": "4709aa89fd1064c6df3b8e7e460f530d8f2df24937a1d8df8fbf4948b391e99b",
+          "size": 2563070
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/openmpi-bin_4.1.6-7ubuntu2_amd64.deb",
+          "sha256": "b99dc4516afc262ad59b52128784565bda9ef16bbe8de4500699d87ec67b1f34",
+          "size": 113584
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/openmpi-common_4.1.6-7ubuntu2_all.deb",
+          "sha256": "1246554675cd86baa4e7e2e4195bed0f7a16d6538d484c347e2379f82791f821",
+          "size": 169738
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libhwloc15_2.10.0-1build1_amd64.deb",
+          "sha256": "45acb4e6676f968d0f32ff1c5115cad0b61165931afa1a59282bda6f00d13c3b",
+          "size": 172340
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2.2_amd64.deb",
+          "sha256": "2a5264b572f5fe50fc9d63e115d308c79b9fb746d13cc55b5ea1f0f01a78daa7",
+          "size": 91942
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libevent-pthreads-2.1-7t64_2.1.12-stable-9ubuntu2.2_amd64.deb",
+          "sha256": "0adf5bc30f0326ad4aa36541f4dfa4a0d5f42c5564f74c0112caf8b3c13a7fbb",
+          "size": 7988
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libscotch-7.0_7.0.4-1ubuntu2_amd64.deb",
+          "sha256": "aea6cb51c92c259751c065ec061908ed3beba62d54185e4dfae5d8eb3230160a",
+          "size": 449314
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libptscotch-7.0_7.0.4-1ubuntu2_amd64.deb",
+          "sha256": "62e612c5aaa5de5e2d8ecac038e26ad07c0b8c130db2985a958c5c3baae77c64",
+          "size": 729220
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libpmix2t64_5.0.1-4.1build1_amd64.deb",
+          "sha256": "54874f3e936e9862c2fdc2785a61e6e7220739228f911c150d41dffd788bedd0",
+          "size": 697360
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libmunge2_0.5.15-4ubuntu0.1_amd64.deb",
+          "sha256": "1cd371adfbe0cb19bb2479a0fe2340a12b09d42bffbcb85d2beb9bb2d4ef09ca",
+          "size": 14846
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libnuma1_2.0.18-1build1_amd64.deb",
+          "sha256": "508daa855e99959acaa945e6a89d218e0be6b5727fd28773580942ff37cf5805",
+          "size": 23268
+        },
+        {
+          "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libbz2-1.0_1.0.8-5.1ubuntu0.1_amd64.deb",
+          "sha256": "36ee08b00b1ee5018b2fce02881b7d2d73c9b4e32990bde3388400d86c48126a",
+          "size": 34562
+        }
+      ],
+      "unpacked": 350000000,
+      "archive": "deb",
+      "bin": [
+        "usr/lib/openfoam/openfoam2412/bin"
+      ],
+      "check": [
+        "usr/lib/openfoam/openfoam2412/platforms/linux64GccDPInt32Opt/bin/simpleFoam",
+        "-help"
+      ],
+      "check_ok": "OpenFOAM-2412",
+      "check_env": {
+        "WM_PROJECT_DIR": "{dir}/usr/lib/openfoam/openfoam2412",
+        "LD_LIBRARY_PATH": "{dir}/usr/lib/openfoam/openfoam2412/platforms/linux64GccDPInt32Opt/lib:{dir}/usr/lib/openfoam/openfoam2412/platforms/linux64GccDPInt32Opt/lib/sys-openmpi:{dir}/usr/lib/x86_64-linux-gnu"
+      },
+      "commands": [],
+      "feature": "Accurate air and water flow simulation, and cooling of electronics."
     }
   ]
 }
