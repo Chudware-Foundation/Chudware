@@ -722,6 +722,83 @@ Found and fixed. The first four made a system look safer than it is:
 **Not checked:** measurements from a real hydraulic circuit (none were used), NEMA frames below 1 hp, and
 culvert headwater against anything better than chart readings (8 % low for a pipe, 5 % high for a box).
 
+### Pipe networks, ducts, pressure vessels and pipe strength
+
+This covers the network calculation (`piping_solve`) and the sizing tools, which use published
+correlations for friction and fittings. The 3-D flow inside a single fitting is a different solver.
+
+**What it assumes**, in plain words.
+
+| # | Assumption | It fails when |
+|---|---|---|
+| N1 | The flow is steady | Valves shut quickly or pumps trip. No water hammer is calculated here |
+| N2 | A pipe's friction depends on its bore, wall roughness and speed only, by Colebrook's formula | The wall roughness is not known. Real new steel pipe and the formula differ, see below |
+| N3 | Each fitting causes a loss of its own, as if long straight pipes sat on both sides | Fittings follow each other closely |
+| N4 | Gas stays at one temperature along the pipe | Insulated, fast gas flow. Its largest possible flow is then up to 7 % higher |
+| N5 | One fluid, one phase | Liquid boils or gas condenses. Refused when the inlet state is already on the wrong side |
+
+**Is the network solved correctly?** The reference is a separate program that balances loops, where
+Chudware balances the junctions.
+
+| Quantity | Reference | Error |
+|---|---|---|
+| 200 random networks with loops and pumps, laminar to rough | Separate loop solver | 0.0001 % of the largest flow |
+| Three-reservoir problem | Larock, Jeppson and Watters, example 2.7 | up to 0.13 % |
+| Friction factor, Re 4000 to 10⁸ | Colebrook, iterated fully | 0.05 % |
+| Pumps: duty point, speed, two in series, two and three in parallel | Worked separately | below 0.001 % |
+| Gas pressure drop, up to Mach 0.78 and 1500 m of rise | The flow equation integrated along the pipe | 0.03 % |
+| Choked gas flow | Closed form | 0.02 % |
+| Published gas examples | Giles, Evett and Liu; Menon | up to 1.5 % |
+| Water properties, 275 to 615 K | NIST | 0.02 % |
+| Methane and nitrogen, to 10 and 20 MPa | NIST | density 0.3 %, viscosity 2.1 % |
+| Carbon dioxide | NIST | density 1.3 %, viscosity 5.7 % near its condensing pressure |
+| Pump suction head | Purdue and two other worked examples | 0.1 % |
+| Site water networks (Hazen–Williams), 100 random | Balance of every junction and loop | below 0.0001 % |
+
+**How far the correlations are from measurements.** This is the real uncertainty of a design, and no
+solver removes it.
+
+| Quantity | Measurement or other source | Chudware against it |
+|---|---|---|
+| Smooth pipe, Re 3×10⁴ to 3.5×10⁷ | Princeton superpipe | 0 to 5 % low |
+| New steel pipe, 150 to 350 mm, default roughness | US Bureau of Reclamation | 1 % low to 20 % high, 8 % high on average |
+| Sand-roughened pipe, between smooth and fully rough | Nikuradse | up to 19 % high |
+| Orifice plates | ISO 5167-2 | 1 to 4 % low |
+| 90° bends | Four other published formulas | From 61 % below to 4 times ours |
+| Reducers | Six other published formulas | **At the low end:** others are up to 9 times ours |
+| Tees | Crane's examples; Gardel; Ito and Imai | Crane 0.3 %; others differ by up to 0.4 velocity heads |
+
+So the sum of many fittings can be wrong by tens of percent. For a loss that decides the design, enter
+the maker's own K value.
+
+**Strength checks.**
+
+| Quantity | Reference | Error |
+|---|---|---|
+| Pipe wall, ASME B31.3 | Published example | 0.03 % |
+| Vessel shell and head, ASME VIII-1 | CodeCalc; Farr and Jawad | 0.03 % |
+| Nozzle reinforcement and neck wall | Published scrubber example | 0.02 % |
+| Collapse under vacuum, allowable pressure | Five published examples | 0.2 % |
+| Air pressure at altitude, for ducts | ISO 2533 | below 0.001 % |
+
+Found and fixed. The first six could make a system look safer than it is:
+
+| Where | What was wrong |
+|---|---|
+| Nozzles on a vessel under vacuum | Not checked for reinforcement under outside pressure, and the neck of a vacuum-only vessel was checked against the minimum plate thickness alone |
+| Pipe wall | Welded pipe was treated as seamless, which overstates A312 by 25 % and A53 by 18 % |
+| Pipe wall, very thick or very cold | Could still be reported as passed when the code asks for special design or impact testing |
+| Checking a pipe against 3-D flow | Accepted the drag of a wind-tunnel run as the pressure loss inside the pipe |
+| Site water networks | No warning when pressure fell below atmospheric |
+| Pumps with thick liquids | The water curve was used unchanged. It is now corrected by ANSI/HI 9.6.7, or a warning asks for the best-efficiency point |
+| Networks with tees | Some never settled. None of 24 000 random ones is refused now |
+| Ducts | Sized with sea-level air at any altitude |
+
+**Not checked:** measurements from a complete real pipe network. B31.3 flexibility, wind, earthquake and
+branch reinforcement, and the brittle-fracture temperature of vessels (UCS-66), are **not calculated**;
+the results list them. Some allowable stresses in the material tables could not be compared with a
+published copy, so check them against your own edition of the code.
+
 ## 5. What is not proven
 
 - **The code itself.** Matching the theoretical order on the cases above makes a remaining error in
@@ -761,7 +838,9 @@ How far each solver can be relied on today:
 | Hydraulic circuits | Closed forms, a separate integrator, a water-hammer solution, section 4 | Design work for pressures, motion and valve-closure spikes within H1 to H5. Give relief valves a `response_ms`, and judge hoses on `peak_with_surge_bar` |
 | Hydraulic sizing | NIST gas data, Euler, EU and maker tables | Choosing the next standard size up. Pass the real pin-to-pin length and gas temperature range |
 | Culverts and runoff | Published worked examples | Design work where it does not refuse; allow 10 % on headwater |
-| Piping networks | Separate solution of a looped network | Design work; fitting losses depend on the K values you choose |
+| Piping networks | Separate loop solver, NIST, published examples, measured friction, section 4 | Design work within N1 to N5. Allow 20 % on friction in steel pipe and more on fittings, or enter measured K values |
+| Pipe strength and pressure vessels | Published ASME examples, section 4 | Preliminary sizing. Read the list of what is not checked. A vessel needs a qualified engineer and, where the law asks, an inspector |
+| Duct sizing | Darcy friction, ISO 2533, section 4 | Design work |
 | Composite layup | Separate derivation | Stiffness and ply stress, design work with your own material data. The built-in cards are illustrative |
 | 3-D composites | Beam theory, one case; delamination by exact cases in its own tests | With a convergence study: one element per ply was 16 % too stiff |
 | Topology optimisation | Only its own tests: gradients against finite differences, closed-form optima | Finding shapes. Re-analyse the final part with tet10 |
@@ -820,6 +899,7 @@ python -m tools.foam_validation                                # needs OpenFOAM
 python -m pytest services/ecad/test_impedance.py services/ecad/test_board_em.py services/ecad/test_pdn.py
 python -m pytest services/ecad/test_antenna.py services/sim/em
 python benchmarks/hydraulics/verify_hydraulics.py              # seconds; needs CHUDWARE_LIBCHUDWARE
+python benchmarks/piping/network_verification.py               # a minute; needs the rpc_cli target
 python benchmarks/electromagnetics/copper_loss.py              # seconds
 python benchmarks/electromagnetics/antennas.py                 # up to an hour; needs a C++ compiler
 ```
