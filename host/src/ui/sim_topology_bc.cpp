@@ -805,6 +805,8 @@ std::vector<Issue> validateBoundaries(const json &study,
   const std::string physics = studyPhysics(study);
   if (physics.empty())
     return out; // validateTopology reports the missing physics
+  if (physics == "multiphysics")
+    return out; // validateTopology blocks it: its boundaries are per simulation
   const std::string pname = physicsName(physics);
 
   // Mesh: tet4 only (never silently changed).

@@ -90,9 +90,16 @@ bool thermal_drive(const ThermalBoundary &tb) {
 
 class ThermomechanicalPhysics final : public Physics {
 public:
-  explicit ThermomechanicalPhysics(std::shared_ptr<const Problem> problem)
-      : problem_(std::move(problem)) {
+  ThermomechanicalPhysics(std::shared_ptr<const Problem> problem,
+                          const FieldSource *temperature,
+                          const FieldSource *pressure)
+      : problem_(std::move(problem)), temperature_source_(temperature),
+        pressure_source_(pressure) {
     const Problem &p = *problem_;
+    check_source(temperature_source_, p.external_temperature, "temperature",
+                 temperature_source_ && temperature_source_->has_temperature());
+    check_source(pressure_source_, p.external_pressure, "pressure",
+                 pressure_source_ && pressure_source_->has_pressure());
     const StructuralBoundary &sb = *p.structural;
     alpha_ = *p.material.expansion_per_k;
 
@@ -104,7 +111,9 @@ public:
                                " prescribes a nonzero support displacement; "
                                "thermoelastic compliance needs fixed "
                                "supports at zero");
-    const bool drive = alpha_ != 0.0 && thermal_drive(*p.thermal);
+    const bool drive =
+        pressure_source_ ||
+        (alpha_ != 0.0 && (temperature_source_ || thermal_drive(*p.thermal)));
     if (!drive)
       for (const StructuralCase &c : sb.cases)
         if (c.load_nodes.empty())
@@ -134,7 +143,8 @@ public:
     admit_elastic_memory(p, std::max(1, sets), dense,
                          "topology thermomechanical evaluator");
 
-    thermal_ = std::make_unique<ThermalSystem>(problem_);
+    if (!temperature_source_)
+      thermal_ = std::make_unique<ThermalSystem>(problem_);
     model_ = std::make_shared<ElasticModel>(problem_);
     cases_ = std::make_unique<ElasticCases>(model_);
 
@@ -164,8 +174,14 @@ public:
     const int C = cases_->case_count();
 
     // 1. Temperature rise over the strain-free reference.
-    thermal_->solve(rho, cancel);
-    const Eigen::VectorXd &theta = thermal_->temperature_rise();
+    if (temperature_source_) {
+      temperature_source_->source_temperature_k(theta_);
+      theta_.array() -= p.thermal->reference_temperature_k;
+    } else {
+      thermal_->solve(rho, cancel);
+      theta_ = thermal_->temperature_rise();
+    }
+    const Eigen::VectorXd &theta = theta_;
     double mean_rise = 0;
     for (int e = 0; e < E; ++e) {
       const double t = 0.25 * (theta[mesh.tets(0, e)] + theta[mesh.tets(1, e)] +
@@ -184,6 +200,10 @@ public:
     model.add_eigenstrain_force(rho, e0_, thermal_force_);
     forces_ = cases_->reference_forces();
     forces_.colwise() += thermal_force_;
+    if (pressure_source_) {
+      build_pressure_force(rho);
+      forces_.colwise() += pressure_force_;
+    }
     for (int c = 0; c < C; ++c) {
       const double norm = forces_.col(c).norm();
       if (!std::isfinite(norm))
@@ -207,6 +227,7 @@ public:
     if (derivatives) {
       ev.objective_gradient.setZero(E);
       grad_e0_.setZero();
+      begin_pressure_adjoint();
     }
     for (int c = 0; c < C; ++c) {
       const ElasticCaseState &st = cases_->state(c);
@@ -220,6 +241,8 @@ public:
                                         -w, ev.objective_gradient);
         model.eigenstrain_force_adjoint(rho, e0_, st.displacement, 2.0 * w,
                                         &ev.objective_gradient, &grad_e0_);
+        pressure_force_adjoint(rho, st.displacement, 2.0 * w,
+                               ev.objective_gradient);
       }
     }
     if (derivatives)
@@ -285,6 +308,8 @@ public:
           grad_e0_ = stress[c].d_eigenstrain; // direct e0 in C (B u - e0)
           model.eigenstrain_force_adjoint(rho, e0_, adjoint_.col(col), 1.0,
                                           &k.gradient, &grad_e0_);
+          begin_pressure_adjoint();
+          pressure_force_adjoint(rho, adjoint_.col(col), 1.0, k.gradient);
           add_temperature_chain(grad_e0_, k.gradient, cancel);
           k.gradient /= k.limit;
           ++col;
@@ -313,6 +338,8 @@ public:
           grad_e0_.setZero();
           model.eigenstrain_force_adjoint(rho, e0_, adjoint_.col(col), 1.0,
                                           &k.gradient, &grad_e0_);
+          begin_pressure_adjoint();
+          pressure_force_adjoint(rho, adjoint_.col(col), 1.0, k.gradient);
           add_temperature_chain(grad_e0_, k.gradient, cancel);
           k.gradient /= k.limit;
           ++col;
@@ -355,11 +382,14 @@ public:
 
     // 5. Fields.
     Field temperature{"temperature", "K", FieldLocation::Node, 1, {}};
-    thermal_->temperature(temperature.values);
+    temperature.values =
+        theta_.array() + p.thermal->reference_temperature_k;
     ev.fields.push_back(std::move(temperature));
-    Field flux{"heat_flux", "W/m2", FieldLocation::Element, 3, {}};
-    thermal_->heat_flux(flux.values);
-    ev.fields.push_back(std::move(flux));
+    if (thermal_) {
+      Field flux{"heat_flux", "W/m2", FieldLocation::Element, 3, {}};
+      thermal_->heat_flux(flux.values);
+      ev.fields.push_back(std::move(flux));
+    }
     ev.fields.push_back({"thermal_strain", "-", FieldLocation::Element, 1,
                          Eigen::VectorXd(e0_.row(0).transpose())});
 
@@ -407,6 +437,10 @@ public:
                        {"compliance_j", cases_->state(c).compliance},
                        {"mechanical_load_work_j", mech_work[c]},
                        {"thermal_load_work_j", thermal_work[c]},
+                       {"fluid_pressure_work_j",
+                        pressure_source_ ? pressure_force_.dot(
+                                               cases_->state(c).displacement)
+                                         : 0.0},
                        {"elastic_strain_energy_j", elastic_energy[c]}});
     Eigen::Vector3d resultant = Eigen::Vector3d::Zero();
     double gross = 0;
@@ -419,14 +453,15 @@ public:
         {"formulation", formulation_},
         {"objective",
          {{"name", "compliance"},
-          {"definition", "sum_c w_c (f_mech,c + f_th).u_c with f_th = sum_e "
+          {"definition", "sum_c w_c (f_mech,c + f_th [+ f_pressure]).u_c with "
+           "f_th = sum_e "
                          "s(rho_e) V_e B_e^T C e0_e"},
           {"unit", "J"},
           {"value", ev.objective},
           {"terms", std::move(terms)}}},
         {"coupling",
          {{"expansion_per_k", alpha_},
-          {"strain_free_reference_k", thermal_->reference_temperature_k()},
+          {"strain_free_reference_k", p.thermal->reference_temperature_k},
           {"eigenstrain", "alpha * mean_element(T - T_ref) * [1,1,1,0,0,0]"},
           {"density_model",
            "alpha intrinsic; stiffness and thermal load share s(rho)"},
@@ -435,19 +470,118 @@ public:
           {"thermal_load_resultant_n", vec3_json(resultant)},
           {"thermal_load_relative_resultant",
            gross > 0 ? resultant.norm() / gross : 0.0}}},
-        {"thermal", thermal_->evidence()},
+        {"thermal", thermal_ ? thermal_->evidence()
+                             : nlohmann::json{{"source", "coupled"}}},
         {"elastic", cases_->evidence()},
         {"stress",
          {{"measure", "eta(rho)*von_mises(C (B u - e0)), qp-relaxed"},
           {"cases", std::move(stress_ev)}}},
         {"responses", std::move(resp_ev)}};
+    if (pressure_source_) {
+      Eigen::Vector3d total = Eigen::Vector3d::Zero();
+      for (int n = 0; n < model.node_count(); ++n)
+        total += pressure_force_.segment<3>(3 * n);
+      ev.evidence["fluid_pressure"] = {
+          {"definition", "sum_e (1 - f(rho)) p V grad N, exterior faces removed"},
+          {"min_pa", nodal_pressure_.minCoeff()},
+          {"max_pa", nodal_pressure_.maxCoeff()},
+          {"load_norm_n", pressure_force_.norm()},
+          {"load_resultant_n", vec3_json(total)}};
+    }
     if (!temperature_ev.is_null())
       ev.evidence["max_temperature"] = std::move(temperature_ev);
     return ev;
   }
 
 private:
-  // grad += mu^T (-K_T' theta) with K_T mu = sum_e (d e0_e / d theta)^T
+  void check_source(const FieldSource *source, bool wanted, const char *what,
+                    bool provides) const {
+    if (wanted != (source != nullptr))
+      fail("coupling_source_missing",
+           std::string("the problem ") +
+               (wanted ? "needs a " : "does not take a ") + what + " source");
+    if (source && (!provides || source->source_problem().mesh != problem_->mesh))
+      fail("coupling_not_applicable",
+           std::string("the ") + what +
+               " source must solve that field on the same mesh");
+  }
+
+  // Force of the fluid on the wetted surfaces inside the part. The exterior
+  // faces are taken out: an open port has no wall, and a wall outside the
+  // design domain carries its own load.
+  void build_pressure_force(const Eigen::VectorXd &rho) {
+    const TetMesh &mesh = *problem_->mesh;
+    const Interpolation &ip = problem_->interpolation;
+    pressure_source_->source_pressure_pa(nodal_pressure_);
+    pressure_force_.setZero(3 * mesh.node_count());
+    for (int e = 0; e < mesh.element_count(); ++e) {
+      double pe = 0;
+      for (int a = 0; a < 4; ++a)
+        pe += 0.25 * nodal_pressure_[mesh.tets(a, e)];
+      const double k = (1.0 - ip.shape(rho[e])) * pe * mesh.volume_m3[e];
+      const auto G = mesh.element_gradients(e);
+      for (int a = 0; a < 4; ++a)
+        pressure_force_.segment<3>(3 * mesh.tets(a, e)) += k * G.col(a);
+    }
+    for (int f = 0; f < mesh.surface_count(); ++f) {
+      double pf = 0;
+      for (int a = 0; a < 3; ++a)
+        pf += nodal_pressure_[mesh.surface_nodes(a, f)] / 3.0;
+      const double k = (1.0 - ip.shape(rho[mesh.surface_element[f]])) * pf *
+                       mesh.surface_area_m2[f] / 3.0;
+      for (int a = 0; a < 3; ++a)
+        pressure_force_.segment<3>(3 * mesh.surface_nodes(a, f)) -=
+            k * mesh.surface_normal.col(f);
+    }
+  }
+
+  void begin_pressure_adjoint() {
+    if (pressure_source_)
+      g_pressure_.setZero(problem_->mesh->node_count());
+  }
+
+  // Transpose of build_pressure_force: grad += weight (d f_p/d rho)|p^T v and
+  // g_pressure_ += weight (d f_p/d p)^T v.
+  void pressure_force_adjoint(const Eigen::VectorXd &rho,
+                              const Eigen::Ref<const Eigen::VectorXd> &v,
+                              double weight, Eigen::VectorXd &grad) {
+    if (!pressure_source_)
+      return;
+    const TetMesh &mesh = *problem_->mesh;
+    const Interpolation &ip = problem_->interpolation;
+    for (int e = 0; e < mesh.element_count(); ++e) {
+      const auto G = mesh.element_gradients(e);
+      double pe = 0, divergence = 0;
+      for (int a = 0; a < 4; ++a) {
+        const int n = mesh.tets(a, e);
+        pe += 0.25 * nodal_pressure_[n];
+        divergence += G.col(a).dot(v.segment<3>(3 * n));
+      }
+      const double k = weight * mesh.volume_m3[e] * divergence;
+      grad[e] -= ip.shape_derivative(rho[e]) * pe * k;
+      const double dp = 0.25 * (1.0 - ip.shape(rho[e])) * k;
+      for (int a = 0; a < 4; ++a)
+        g_pressure_[mesh.tets(a, e)] += dp;
+    }
+    for (int f = 0; f < mesh.surface_count(); ++f) {
+      const int e = mesh.surface_element[f];
+      double pf = 0, normal = 0;
+      for (int a = 0; a < 3; ++a) {
+        const int n = mesh.surface_nodes(a, f);
+        pf += nodal_pressure_[n] / 3.0;
+        normal += mesh.surface_normal.col(f).dot(v.segment<3>(3 * n));
+      }
+      const double k = weight * mesh.surface_area_m2[f] / 3.0 * normal;
+      grad[e] += ip.shape_derivative(rho[e]) * pf * k;
+      const double dp = (1.0 - ip.shape(rho[e])) * k / 3.0;
+      for (int a = 0; a < 3; ++a)
+        g_pressure_[mesh.surface_nodes(a, f)] -= dp;
+    }
+  }
+
+  // Chains the eigenstrain sensitivity g_e0 and the collected pressure
+  // sensitivity g_pressure_ through whatever solved those fields. Own
+  // conduction: grad += mu^T (-K_T' theta) with K_T mu = sum_e (d e0_e / d theta)^T
   // g_e0(:, e): the eigenstrain sensitivity chained through the conduction
   // solve. d e0_e / d theta_n = alpha / 4 [1,1,1,0,0,0] for the 4 nodes of e.
   void add_temperature_chain(const Mat6X &g_e0, Eigen::VectorXd &grad,
@@ -464,10 +598,20 @@ private:
       for (int a = 0; a < 4; ++a)
         g_theta_[mesh.tets(a, e)] += s;
     }
-    if (!any)
-      return;
-    thermal_->solve_adjoint(g_theta_, mu_, cancel);
-    thermal_->add_state_gradient(mu_, 1.0, grad);
+    const Eigen::VectorXd none;
+    if (thermal_) {
+      if (any) {
+        thermal_->solve_adjoint(g_theta_, mu_, cancel);
+        thermal_->add_state_gradient(mu_, 1.0, grad);
+      }
+    } else if (any || pressure_source_ == temperature_source_) {
+      // One coupled solve when the same simulation provides both fields.
+      temperature_source_->add_source_gradient(
+          g_theta_, pressure_source_ == temperature_source_ ? g_pressure_ : none,
+          grad, cancel);
+    }
+    if (pressure_source_ && pressure_source_ != temperature_source_)
+      pressure_source_->add_source_gradient(none, g_pressure_, grad, cancel);
   }
 
   std::string build_formulation() const {
@@ -475,8 +619,13 @@ private:
     const Interpolation &ip = p.interpolation;
     std::string s =
         "one-way coupled steady thermoelasticity on tet4 (isotropic, small "
-        "strain): conduction k = k_s s(rho) solved for theta = T - T_ref with "
-        "T_ref the strain-free reference; element eigenstrain alpha * "
+        "strain): ";
+    s += temperature_source_
+             ? "theta = T - T_ref with T from the coupled simulation and "
+             : "conduction k = k_s s(rho) solved for theta = T - T_ref with ";
+    if (pressure_source_)
+      s += "coupled fluid pressure on the walls (1 - f(rho)) p, ";
+    s += "T_ref the strain-free reference; element eigenstrain alpha * "
         "mean(theta) [1,1,1,0,0,0] with intrinsic alpha (not interpolated); "
         "stiffness and thermal load share s(rho) = eps + (1 - eps) f, ";
     s += ip.kind == Interpolation::Kind::Simp
@@ -502,6 +651,8 @@ private:
   }
 
   std::shared_ptr<const Problem> problem_;
+  const FieldSource *temperature_source_ = nullptr, *pressure_source_ = nullptr;
+  Eigen::VectorXd theta_, nodal_pressure_, pressure_force_, g_pressure_;
   double alpha_ = 0;
   std::unique_ptr<ThermalSystem> thermal_;
   std::shared_ptr<const ElasticModel> model_;
@@ -518,9 +669,11 @@ private:
 } // namespace
 
 std::unique_ptr<Physics>
-make_thermomechanical_physics(std::shared_ptr<const Problem> problem) {
+make_thermomechanical_physics(std::shared_ptr<const Problem> problem,
+                              const FieldSource *temperature,
+                              const FieldSource *pressure) {
   return std::make_unique<ThermomechanicalPhysics>(
-      require_thermomechanical(std::move(problem)));
+      require_thermomechanical(std::move(problem)), temperature, pressure);
 }
 
 } // namespace topology

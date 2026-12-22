@@ -202,6 +202,19 @@ void testValidation() {
   mass["volume_fraction"] = 0.35;
   CHECK(!topo::hasBlocking(topo::validateTopology(mass, caps)));
 
+  // Several simulations: one plain message, not one per boundary it stores elsewhere.
+  json several = ok;
+  several["physics"] = "multiphysics";
+  several["objective"] = "mass";
+  const std::vector<topo::Issue> multi = topo::validateTopology(several, caps);
+  CHECK(multi.size() == 1);
+  CHECK(topo::hasBlocking(multi));
+  CHECK(multi[0].message.find("several simulations") != std::string::npos);
+  std::string why;
+  CHECK(!caps.supports("simp", "multiphysics", &why));
+  CHECK(why == multi[0].message);
+  CHECK(topo::physicsLabel("multiphysics", &caps) == "Several simulations");
+
   json unsupported = {
       {"physics", "flow"}, {"method", "beso"}, {"objective", "dissipation"}};
   CHECK(hasIssue(topo::validateTopology(unsupported, caps), "method"));

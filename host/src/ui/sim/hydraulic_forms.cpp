@@ -455,18 +455,18 @@ void HydraulicPanel::drawAddComponent(AppState& st) {
                 labels.push_back(std::string(types[i].label) + "###palette_" + std::to_string(i));
             return labels;
         }();
-        kit::dimText("Drag a type onto the central schematic, or define its exact placement below.");
+        kit::dimText("Click a type, then click the schematic for each one (or drag it). Exact placement is below.");
         kit::chipFlowBegin("palette");
         for (int i = 0; i < (int)defs.size(); ++i) {
             kit::chipFlowItem(ImGui::CalcTextSize(defs[i].label).x + 2.0f * ImGui::GetStyle().FramePadding.x);
-            if (kit::secondaryButton(paletteLabels[i].c_str(), !busy())) addType_ = i;
+            const bool placing = jstr(canvas_.placement, "type") == defs[i].type;
+            if (placing ? kit::primaryButton(paletteLabels[i].c_str(), !busy())
+                        : kit::secondaryButton(paletteLabels[i].c_str(), !busy())) {
+                if (placing) canvas_.placement = json();
+                else armPlacement(st, i);
+            }
             if (!busy() && ImGui::BeginDragDropSource()) {
-                const json params = i == addParamsType_ ? addParams_ : defaultParams(defs[i]);
-                const std::string payload = json{{"doc_id", store_.activeDocId(st)}, {"study_id", slot_.id},
-                                                {"circuit_name", jstr(circuit_, "name")},
-                                                {"circuit_generation", circuitGeneration_},
-                                                {"type", defs[i].type}, {"name", addName_},
-                                                {"params", params}}.dump();
+                const std::string payload = placementPayload(st, i).dump();
                 ImGui::SetDragDropPayload(kHydraulicComponentPayload, payload.c_str(), payload.size() + 1, ImGuiCond_Once);
                 kit::dimText(defs[i].label);
                 ImGui::EndDragDropSource();
@@ -683,7 +683,8 @@ namespace {
 // is remembered for this field. An unlinked sizing says so inline: its result is a calculation.
 // The combo sits in its OWN field group: its text width must not stack the numeric fields
 // (each sizing card keeps one label-left layout for its numbers).
-bool targetField(const char* id, const char* label, const json& circuit, const char* type, std::string& target) {
+bool targetField(const char* id, const char* label, const json& circuit, const char* type, std::string& target,
+                 std::string& picked) {
     std::vector<std::string> ids = {""};
     std::vector<std::string> items = {"(not linked)"};
     for (const auto& c : jarr(circuit, "components"))
@@ -703,9 +704,19 @@ bool targetField(const char* id, const char* label, const json& circuit, const c
         target = ids[idx];
         changed = true;
     }
+    // The component clicked on the schematic becomes this form's.
+    for (int i = 1; i < (int)ids.size(); ++i)
+        if (ids[i] == picked) {
+            idx = i;
+            target = picked;
+            storage->SetBool(unlinkedKey, false);
+            changed = true;
+        }
+    picked.clear();
     if (kit::fieldCombo(id, label, &idx, items,
                         kit::FieldOpts().withTip(
-                            "The circuit component this sizing belongs to; Apply writes the result into it."))) {
+                            "The circuit component this sizing belongs to; Apply writes the result into it. "
+                            "Clicking one on the schematic picks it here."))) {
         target = ids[idx];
         storage->SetBool(unlinkedKey, idx == 0);
         changed = true;
@@ -725,7 +736,7 @@ void HydraulicPanel::drawCylinderSizing(AppState& st) {
     const char* kWidest = "Working pressure";
     const bool us = SimManager::unitSys(st).us;
     if (kit::cardBegin("cyl_in", "Cylinder", "size_actuator")) {
-        if (targetField("target", "Component", circuit_, "cylinder_linear", cylTarget_)) {
+        if (targetField("target", "Component", circuit_, "cylinder_linear", cylTarget_, sizePick_)) {
             boreNote_.clear();
             const int i = componentIndex(cylTarget_);
             if (i >= 0) {
@@ -810,7 +821,7 @@ void HydraulicPanel::drawCylinderSizing(AppState& st) {
 void HydraulicPanel::drawPumpSizing(AppState& st) {
     const bool us = SimManager::unitSys(st).us;
     if (kit::cardBegin("pump_in", "Pump", "size_pump")) {
-        if (targetField("target", "Component", circuit_, "pump", pumpTarget_)) {
+        if (targetField("target", "Component", circuit_, "pump", pumpTarget_, sizePick_)) {
             const int i = componentIndex(pumpTarget_);
             if (i >= 0) pumpSpeed_ = jnum(jobj(jarr(circuit_, "components")[i], "params"), "speed_rpm", pumpSpeed_);
         }
@@ -860,7 +871,7 @@ void HydraulicPanel::drawMotorSizing(AppState& st) {
     // flips to stacked fields between tabs); the tips carry the full terms.
     const bool us = SimManager::unitSys(st).us;
     if (kit::cardBegin("motor_in", "Hydraulic motor", "size_motor")) {
-        targetField("target", "Component", circuit_, "motor_hydraulic", motorTarget_);
+        targetField("target", "Component", circuit_, "motor_hydraulic", motorTarget_, sizePick_);
         kit::FieldGroup g("motor", "Torque efficiency");
         kit::fieldNumber("torque", "Output torque", &motTorque_, fieldU("N m", us).withMin(0.0));
         kit::fieldNumber("speed", "Output speed", &motSpeed_, kit::FieldOpts().withUnit(kit::Unit::rpm).withMin(0.0));
@@ -903,7 +914,7 @@ void HydraulicPanel::drawDriveSizing(AppState& st) {
     // every other input (the same widget as Piping > Solve > Pump drive).
     if (drive_.kind == 0) {
         if (kit::cardBegin("drv_pump", "Circuit pump", "pump_drive")) {
-            if (targetField("target", "Pump", circuit_, "pump", driveTarget_) && !driveTarget_.empty())
+            if (targetField("target", "Pump", circuit_, "pump", driveTarget_, sizePick_) && !driveTarget_.empty())
                 setDriveFromPump(driveTarget_);
         }
         kit::cardEnd();
@@ -989,6 +1000,14 @@ void HydraulicPanel::drawSimulateForm(AppState& st) {
             ImGui::PushID(i);
             const std::string title = "Step " + std::to_string(i + 1);
             bool rm = false;
+            const bool sel = r.valve == selectedComponentId();
+            // The last of the clicked valve's steps: the one a click on it just added, if any did.
+            const bool lastOfSel = sel && std::none_of(schedule_.begin() + i + 1, schedule_.end(),
+                                                       [&](const ScheduleRow& o) { return o.valve == r.valve; });
+            if (focusSetup_ && lastOfSel) {
+                ImGui::SetScrollHereY(0.2f);
+                focusSetup_ = false;
+            }
             if (kit::removableCard("step", title.c_str(), "flow_arrow", nullptr, "Remove this step", &rm)) {
                 kit::FieldGroup g("step", "Position");
                 rowChanged |= kit::fieldNumber("t", "Time", &r.t,
@@ -1023,12 +1042,33 @@ void HydraulicPanel::drawSimulateForm(AppState& st) {
         if (kit::secondaryButton("+ Step###add_step")) {
             ScheduleRow r;
             r.t = schedule_.empty() ? 0.0 : schedule_.back().t + 0.5;
-            r.valve = schedule_.empty() ? jstr(comps[valves.front()], "id") : schedule_.back().valve;
+            // The valve selected on the schematic, else the one the schedule last shifted.
+            const bool picked = std::find(valves.begin(), valves.end(), selected_) != valves.end();
+            r.valve = picked ? selectedComponentId()
+                      : schedule_.empty() ? jstr(comps[valves.front()], "id") : schedule_.back().valve;
             r.pos = 2;
             schedule_.push_back(r);
             setupChanged = true;
         }
         kit::itemTooltip("Each step shifts the valve at its time; the spool travels in its response time.");
+        ImGui::SameLine();
+        bool& armed = canvas_.stepArmed;
+        if (armed ? kit::primaryButton("Clicking valves\xe2\x80\xa6###pick_step")
+                  : kit::secondaryButton("Click valves###pick_step", !busy())) {
+            armed = !armed;
+            if (armed) {
+                canvas_.connectArmed = false;
+                canvas_.placement = json();
+                setCentralView(CentralView::Schematic);
+            }
+        }
+        kit::itemTooltip("Each directional valve you click on the schematic gets a step.");
+        if (armed) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::GetIO().WantTextInput) armed = false;
+            kit::FieldGroup g("pick_step_to", "Shift to");
+            kit::fieldEnum("pick_pos", "Shift to", &canvas_.stepPosition, kPosWords, 3,
+                           kit::FieldOpts().withItemTips(kPosLabels).withTip("Position the clicked valve shifts to."));
+        }
     }
 
     // Loads per actuator: one card each, index-scoped.
@@ -1044,7 +1084,13 @@ void HydraulicPanel::drawSimulateForm(AppState& st) {
         const std::string id = jstr(c, "id");
         ImGui::PushID(i);
         const std::string title = componentName(id);
-        if (kit::cardBegin("load", title.c_str(), cyl ? "cylinder_feature" : "rotate_component")) {
+        const bool sel = i == selected_;
+        if (focusSetup_ && sel) {
+            ImGui::SetScrollHereY(0.2f);
+            focusSetup_ = false;
+        }
+        if (kit::cardBegin("load", title.c_str(), cyl ? "cylinder_feature" : "rotate_component", nullptr,
+                           sel ? ui::palette.accent : nullptr)) {
             kit::FieldGroup g("load", "Start position");
             const json& L = jobj(loads_, id.c_str());
             auto loadField = [&](const char* key, const char* label, kit::Unit unit, const char* tip) {
@@ -1081,6 +1127,7 @@ void HydraulicPanel::drawSimulateForm(AppState& st) {
         kit::gapRow();
     }
     if (!anyActuator) kit::dimText("No actuator in the circuit.");
+    focusSetup_ = false;  // a clicked valve with no step yet has nothing to show
 
     if (kit::cardBegin("fluid", "Fluid", "fluid")) {
         kit::FieldGroup g("fluid", "Bulk modulus");

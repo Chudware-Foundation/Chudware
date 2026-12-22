@@ -720,6 +720,7 @@ private:
     void buildMotionTrace(Study& s);
     // Inline form for named driver rows / ranges / samples / interference / fps / loop.
     void drawMotionForm(AppState& st, Study& s);
+    void drawMotionForces(AppState& st, Study& s, const std::string& clicked, bool& changed);
     // Timeline transport bar (rewind / step-back / play-pause / step-fwd / scrub slider).
     void drawMotionTimeline(AppState& st, Study& s);
     void highlightMotionCollisions(AppState& st, const Study& s,
@@ -944,6 +945,8 @@ private:
     void openElectronicsPanel(AppState& st);
     void drawElectronicsPanel(AppState& st);
     void runElectronics(AppState& st);
+    bool solverOptionsBad() const;
+    bool dcSourceInCircuit() const;
     const char* electronicsRunBlocker(bool dispatchText) const;
     void selectElTrace(int idx);          // rebuild xs/ys from raw for probes[idx]
 
@@ -1198,6 +1201,15 @@ private:
     uint64_t modelRestoreGeneration_ = 0;
     bool motionHighlightPose_ = false; // shared selection overlay temporarily carries a sampled pose
     std::string motionHighlightStudyId_; // identity of the pose currently held by the selection overlay
+    // Click-to-apply setup tool: Drive adds a driver, the others assign to a component. The target
+    // is a component clicked in the 3D view or in the list; the tool stays active until Esc.
+    enum class MotionTool { None, Drive, Mass, Density, Load };
+    MotionTool motionTool_ = MotionTool::None;
+    std::string motionToolStudyId_;
+    std::string motionComponent_;        // component selected while no tool was active
+    double motionToolMass_ = 1.0, motionToolDensity_ = 7.85;
+    double motionToolForce_[3] = {0.0, 0.0, -100.0};
+    std::map<std::string, nlohmann::json> motionForcesOff_;  // setup kept while the option is off
 
     // Custom-material editor scratch (filled by the "+ New material…" popup).
     char cmName_[64] = "";

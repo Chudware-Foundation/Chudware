@@ -373,6 +373,23 @@ TEST_CASE("an explicitly selected cylindrical seam rejects the entire fillet") {
     CHECK(exact.Mass() == doctest::Approx(3.141592653589793 * R * R * H).epsilon(1e-8));
 }
 
+// A point on a round rim's +X side is also where the cylinder's seam ends, so both edges are
+// at distance zero. The rim is meant: the seam used to win and the chamfer could not build.
+TEST_CASE("a point on a rim picks the rim, not the seam that ends there") {
+    const double R = 15.0, H = 10.0;
+    for (const char* type : {"chamfer", "fillet"}) {
+        CAPTURE(type);
+        const json rim{{"of", "edge"}, {"near", {R, 0, H / 2}}, {"count", 1}};
+        json dress{{"id", "f"}, {"type", type}, {"edges", json::array({rim})}};
+        dress[std::string(type) == "chamfer" ? "distance" : "radius"] = 0.5;
+        const json doc{{"features", json::array({
+            json{{"id", "c"}, {"type", "cylinder"}, {"radius", R}, {"height", H}}, dress})}};
+        const CompileResult result = compile_document(doc, json::object());
+        REQUIRE(result.statuses.size() == 2);
+        CHECK_MESSAGE(result.statuses.back().ok, result.statuses.back().error);
+    }
+}
+
 // (b) DANGLING SELECTOR (happy path). The same sketch+extrude, but the fillet carries a
 //     SINGLE edge selector whose centroid sits far_edge outside the body ([1000,1000,1000]).
 //     No unique body edge lies within tolerance of it, so the selector dangles: the

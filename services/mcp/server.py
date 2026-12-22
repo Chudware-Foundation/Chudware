@@ -885,7 +885,8 @@ _FULL_INSTRUCTIONS = (
         "Quick clearance messages name pads as REF.PAD. "
         "Preview PCB antennas with ecad_antenna_design. Set array_count, spacing_mm and "
         "steer_deg for a linear array. Only place=True with doc_id writes copper. "
-        "ecad_antenna_analyze reports isolated resonance and ideal array factor. "
+        "ecad_antenna_analyze repeats the design resonance (not a check) and gives the ideal array factor. "
+        "Antenna sizes need trimming against a measurement. "
         "Missing S11 means no match result. See cad_guide('antenna'). "
         "Enter the board "
         "house and material figures with ecad_set_board_specs before routing. Pre-fab checks: "
@@ -1302,7 +1303,7 @@ register_em_tools(_reg.view(mcp, "em"))
 
 # PCB antenna design + EM bridge (mission master): ecad_antenna_design (patch/monopole/IFA/PIFA
 # calculators + board copper geometry) + ecad_antenna_analyze (analytic resonance always, openEMS
-# full-wave S11 when installed). Cross-checks the IPC-2141 feed impedance.
+# full-wave S11 when installed).
 from services.mcp.antenna_tools import register_antenna_tools
 register_antenna_tools(_reg.view(mcp, "em"))
 

@@ -1636,8 +1636,10 @@ const json& exact_geometry_stats(const CompileResult& r,
     for (std::size_t i = 0; i < r.shapes.size(); ++i) {
         const TopoDS_Shape& shape = r.shapes[i];
         if (shape.IsNull()) continue;
-        // Topology validity rides the same memoized pass (parallel, no geometry controls
-        // beyond the default) so an op that yields a corrupt body is reported in its reply.
+        // Topology validity rides the same memoized pass so an op that yields a corrupt body
+        // is reported in its reply. Not BRepCheck's parallel mode: it keeps one curve adaptor
+        // per edge, whose cache the threads checking the faces on either side overwrite for
+        // each other. On a body of swept tubes that corrupted the heap within 1,500 checks.
         bool valid = true, cached = false;
         const auto hit = known.find(shape.TShape().get());
         if (hit != known.end())
@@ -1645,7 +1647,7 @@ const json& exact_geometry_stats(const CompileResult& r,
                 if (v.shape->IsSame(shape)) { valid = v.valid; cached = true; break; }
         if (!cached) {
             try {
-                valid = BRepCheck_Analyzer(shape, Standard_True, Standard_True).IsValid();
+                valid = BRepCheck_Analyzer(shape).IsValid();
             } catch (const Standard_Failure&) {
                 valid = false;
             }
@@ -2972,6 +2974,7 @@ json doc_rebuild(const std::string& doc_id) {
     DocLock lk;
     Session& s = require_session(doc_id);
     if (s.is_assembly()) {
+        retry_failed_components();
         ensure_assembly_current(s, true);
         json response = ops_response_assembly(s, json::object());
         write_back_clean_rebuild(s, response);

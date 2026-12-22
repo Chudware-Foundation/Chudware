@@ -75,9 +75,25 @@ rows give way to icon rows and then a single overflow menu. Keep the measurement
 paths on the same column widths, including split-button arrows. Use `CHUDWARE_SHOT=ribbon`
 and `CHUDWARE_TAB` to inspect an individual tab, or `CHUDWARE_SHOT=sketch` for an active edit.
 
+Groups shrink from the right, so the least used group of a tab goes last (`kTabGroupOrder`). On the
+Sketch tab, Modify and Relations keep their labels until every other group is down to icons. The
+last choice of each split button and the hidden optional tabs (`kOptionalTabs`) are saved under
+`view_prefs` in `config.json`. `CHUDWARE_SHOT=ribbon_choices` checks both with real clicks.
+
 **Add Relations** works before or after picking entities. Ctrl-click changes the selection
-while the panel stays open. **Display/Delete** manages existing relations. When space permits,
-the selection group also offers shortcuts for valid relations.
+while the panel stays open. **Display/Delete** manages existing relations. Both open in the left
+column. When space permits, the ribbon also offers shortcuts for valid relations; when it does not,
+selecting entities shows them in the left column until the offer is closed.
+
+## Left column
+
+The tabs are Explorer, Feature Manager, Configurations and Changes. The Feature Manager tab shows,
+in this order, an open feature form, the last opened tool (`kLeftTools` in `layout.cpp`: Add
+Relations, Display/Delete Relations, Measure, Equations) or the feature tree. A covered tool waits
+and comes back. A tool's window code returns early while `leftToolDocked()` is true and floats
+otherwise: with the column hidden, in a workspace without the Feature Manager, or when it is opened
+during a form. Equations can also be popped out; `view_prefs.equations_float` remembers it.
+`CHUDWARE_SHOT=left_column` checks all of this with real clicks.
 
 ## AI / Activity and Copilot chat
 
@@ -225,9 +241,14 @@ shared work. Version map, File links and Source control hold the less common too
 - **Piping/hydraulics.** Atomic edits and loss coefficients live in `core/piping/`
   (`contracts/piping_schema.md`); MCP tools in `services/mcp/piping_tools.py` and
   `hydraulic_tools.py`. `hydraulic_panel.cpp` owns circuit mutations and bounded undo/redo.
+- **Click to apply.** A setup tool is a toggle button: `kit::primaryButton` while it is on, with
+  its value editable under it. It applies to every target clicked in the list or the view until
+  Esc or a second click; with a target already selected it applies there first. Dragging the
+  same item onto the same target keeps working.
 - **Gates.** `CHUDWARE_SHOT=simaudit` must complete every registered state with zero ID
   conflicts and zero overflows; `siminteractive` exercises real mouse/keyboard input, atomic
-  Apply/Revert and stale/busy fences. `pipedraw`, `hydraulics3d` and `piping` are real-input or
+  Apply/Revert and stale/busy fences. `simclick` sets up piping, CFD ports, ducts, hydraulics,
+  EM, a circuit and motion with real clicks. `pipedraw`, `hydraulics3d` and `piping` are real-input or
   pixel-checking scenarios. `demoreview` with `CHUDWARE_SHOT_DOC=<file.step+>` opens a copy of a
   saved part and captures every saved study, proving the file reopens intact.
 

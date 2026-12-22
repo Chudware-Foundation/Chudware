@@ -3,11 +3,13 @@
 Given a parametric antenna design (from :mod:`services.ecad.antenna`) or an
 already-emitted geometry dict, build:
 
-1. **Analytic estimate (always)** — closed-form resonant frequency + rough
-   fractional bandwidth / return-loss floor from the design equations.
+1. **Analytic estimate (always)** — the design equations read backwards, from
+   size to frequency. It says nothing the design did not: its accuracy is the
+   design rule's, measured in ``docs/simulation/SOLVER_VERIFICATION.md``.
 2. **Full-wave S11 (when openEMS is importable)** — a minimal FDTD model of the
-   radiator (rectangular patch as a metal box on a dielectric slab, or a wire /
-   strip approximation for monopole/IFA) driven by a lumped port. When openEMS
+   radiator (probe-fed rectangular patch, or a strip beside a ground a third of a
+   wavelength square) driven by a lumped port. This model has not been verified
+   against a reference, and its results say so. When openEMS
    is absent the full-wave block is an **honest skip**
    ``{skipped: true, reason: ...}`` — never fabricated numbers.
 
@@ -21,6 +23,7 @@ import os
 import tempfile
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
+from ...ecad.antenna import RESONANCE_TOLERANCE_PCT
 from ...sim.em.analytic import C0
 
 # Re-export for callers that want the vacuum constant from this module.
@@ -77,16 +80,14 @@ def _as_dimensions(spec: Union[dict, Any]) -> dict:
 
 
 def analytic_resonance(spec: Union[dict, Any]) -> dict:
-    """Closed-form resonance + bandwidth estimate (always available).
-
-    Uses the design-time target frequency as the resonant estimate and the
-    textbook bandwidth fraction stored on the dimensions (or a kind default).
-    Also recomputes a cross-check resonant frequency from the stored geometry
-    sizes when possible:
+    """Resonance the design equations give for the stored sizes (always available).
 
       * patch: f = c / (2 (L+2ΔL) √εeff)
-      * monopole: f = vf · c / (4 L)
-      * ifa/pifa: f = c / (4 L_total √εeff)
+      * monopole, ifa, pifa: f = vf · c / (4 L)
+
+    This inverts the equations that chose the sizes, so it returns close to the target by
+    construction and is not an independent check. ``tolerance_pct`` is how far the resonance of
+    these designs was from the target in independent wave simulations.
     """
     d = _as_dimensions(spec)
     kind = str(d.get("kind") or "unknown").lower()
@@ -105,17 +106,11 @@ def analytic_resonance(spec: Union[dict, Any]) -> dict:
         if denom > 0:
             f_est = C0 / denom
             method = "patch-Balanis-14.2"
-    elif kind == "monopole" and d.get("length_mm") is not None:
-        l_m = float(d["length_mm"]) * 1e-3
-        vf = float(d.get("velocity_factor") or (1.0 / math.sqrt(max(eeff, 1.0))))
+    elif d.get("velocity_factor"):
+        l_m = float(d.get("length_mm") or d.get("total_length_mm") or 0.0) * 1e-3
         if l_m > 0:
-            f_est = vf * C0 / (4.0 * l_m)
-            method = "monopole-quarter-wave"
-    elif kind in ("ifa", "pifa") and d.get("total_length_mm") is not None:
-        l_m = float(d["total_length_mm"]) * 1e-3
-        if l_m > 0:
-            f_est = C0 / (4.0 * l_m * math.sqrt(max(eeff, 1.0)))
-            method = "ifa-guided-quarter-wave"
+            f_est = float(d["velocity_factor"]) * C0 / (4.0 * l_m)
+            method = "fitted-quarter-wave"
 
     # Resonance alone does not determine the input match.
     bw_hz = bw_frac * f_est
@@ -133,8 +128,9 @@ def analytic_resonance(spec: Union[dict, Any]) -> dict:
         "s11_est_db": None,
         "eeff": eeff,
         "substrate_er": er,
-        "note": ("analytic closed-form estimate from design equations; "
-                 "not a full-wave solve"),
+        "tolerance_pct": RESONANCE_TOLERANCE_PCT.get(kind),
+        "note": ("inverts the design equations, so it is close to the target by construction; "
+                 "not an independent check and not a full-wave solve"),
     }
 
 
@@ -312,7 +308,6 @@ def _openems_run_antenna(plan: dict) -> dict:
     if kind == "patch":
         patch_w = float(dims.get("width_mm") or 30.0)
         patch_l = float(dims.get("length_mm") or 30.0)
-        feed_x = float(dims.get("inset_mm") or 0.0) * 0.0  # centred; offset via feed_pos
         # Classic inset: feed offset along length (y) from centre toward edge.
         inset = float(dims.get("inset_mm") or patch_l * 0.15)
         feed_pos = -patch_l / 2.0 + max(inset, 1.0)  # y position of the feed
@@ -322,16 +317,15 @@ def _openems_run_antenna(plan: dict) -> dict:
         patch_w = float(dims.get("width_mm") or 1.5)
         patch_l = float(dims.get("length_mm") or 20.0)
         feed_pos = 0.0
-        sub_w = max(patch_l * 1.2, 30.0)
-        sub_l = max(patch_l * 0.8, 20.0)
     else:
         patch_w = float(dims.get("span_mm") or dims.get("arm_length_mm") or 20.0)
         patch_l = float(dims.get("height_mm") or 5.0)
         feed_pos = float(dims.get("short_spacing_mm") or 2.0)
-        sub_w = max(patch_w * 1.4, 30.0)
-        sub_l = max(patch_l * 2.0, 20.0)
 
     f0 = float(sweep["f0_hz"])
+    if kind != "patch":
+        # The board beside the antenna is half of it: the design rules assume a third of a wavelength.
+        sub_w = sub_l = 2.0 * max(C0 / f0 / unit / 3.0, patch_w + 3.0, patch_l + 3.0)
     fc = float(sweep["fc_hz"])
     # openEMS mesh resolution (mm): λ_min / 20 in free space, tutorial style.
     mesh_res = C0_OPENEMS / (f0 + fc) / unit / 20.0
@@ -372,9 +366,9 @@ def _openems_run_antenna(plan: dict) -> dict:
         gnd.AddBox([-sub_w / 2.0, -sub_l / 2.0, 0.0],
                    [sub_w / 2.0, sub_l / 2.0, 0.0], priority=10)
     else:
-        # Partial ground for monopole / IFA (feed side only).
-        gnd.AddBox([-sub_w / 2.0, -sub_l / 2.0, 0.0],
-                   [sub_w / 2.0, 0.0, 0.0], priority=10)
+        # Ground on the feed side only.
+        gnd.AddBox([-sub_w / 4.0, -sub_l / 2.0, 0.0],
+                   [sub_w / 4.0, 0.0, 0.0], priority=10)
     try:
         fdtd.AddEdges2Grid(dirs="xy", properties=gnd)
     except Exception:  # noqa: BLE001
@@ -393,7 +387,7 @@ def _openems_run_antenna(plan: dict) -> dict:
         port_start = [0.0, feed_pos, 0.0]
         port_stop = [0.0, feed_pos, h]
     elif kind == "monopole":
-        # Vertical strip standing on the substrate top (simplified PCB monopole).
+        # Strip running out from the ground's edge.
         metal.AddBox([-patch_w / 2.0, 0.0, h],
                      [patch_w / 2.0, patch_l, h], priority=10)
         try:
@@ -406,6 +400,7 @@ def _openems_run_antenna(plan: dict) -> dict:
         # Planar IFA on substrate top: short + arm.
         tw = float(dims.get("trace_width_mm") or 1.0)
         metal.AddBox([0.0, 0.0, h], [tw, patch_l, h], priority=10)
+        metal.AddBox([0.0, 0.0, 0.0], [tw, 0.0, h], priority=10)  # the short to ground
         metal.AddBox([0.0, patch_l - tw, h], [patch_w, patch_l, h], priority=10)
         metal.AddBox([feed_pos - tw / 2.0, 0.0, h],
                      [feed_pos + tw / 2.0, patch_l, h], priority=10)
@@ -467,6 +462,7 @@ def _openems_run_antenna(plan: dict) -> dict:
         "s11": s11,
         "solver_detail": {
             "method": "openEMS FDTD lumped-port antenna (tutorial layout)",
+            "verified": False,
             "mesh_res_mm": float(mesh_res),
             "sim_path_cleared": True,
             "kind": kind,

@@ -767,7 +767,17 @@ inline std::string topoArtifactFormat(const nlohmann::json &a) {
 struct MotionJoint {
   std::string id, label, type, unit;
   double value = 0.0;
+  std::string components[2];
 };
+
+// The native inverse-dynamics inputs of a Motion study ({} when it only checks motion).
+inline const nlohmann::json *motionDynamics(const Study &s) {
+  const auto motion = s.definition.find("motion");
+  if (motion == s.definition.end() || !motion->is_object())
+    return nullptr;
+  const auto dynamics = motion->find("dynamics");
+  return dynamics != motion->end() && dynamics->is_object() ? &*dynamics : nullptr;
+}
 
 inline std::vector<MotionJoint> motionJoints(const nlohmann::json &tree) {
   std::vector<MotionJoint> joints;
@@ -830,6 +840,8 @@ inline std::vector<MotionJoint> motionJoints(const nlohmann::json &tree) {
     if (joint.label.empty())
       joint.label = "Joint";
     joint.label += " [" + id + "] - " + type + " (" + joint.unit + ")";
+    joint.components[0] = a->first;
+    joint.components[1] = b->first;
     joints.push_back(std::move(joint));
   }
   return joints;
@@ -1350,6 +1362,10 @@ inline bool studyReady(const Study &s, std::string &blocker) {
     }
     if (s.motionSteps < 2 || s.motionSteps > 120) {
       blocker = "Set between 2 and 120 motion steps.";
+      return false;
+    }
+    if (s.motionSteps < 3 && motionDynamics(s)) {
+      blocker = "Joint forces need at least 3 samples.";
       return false;
     }
     return true;

@@ -1,6 +1,7 @@
 #include "security/integrity.h"
 #include "security/release_keys.h"
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <chrono>
@@ -74,6 +75,30 @@ static void manifestLayouts(const fs::path& root){
         if(got.reason!=c.reason)std::cerr<<c.from<<" -> "<<c.to<<": "<<integrityReasonName(got.reason)<<'\n';
         require(got.reason==c.reason,"edited manifest verdict");}
 }
+// Files of every awkward length at once, so CPUs that hash several files side by side refill,
+// pad and finish lanes in all combinations. The expected digests come from the portable hasher.
+static void manyFiles(const fs::path& root){
+    std::vector<std::array<std::string,3>> rows;std::uint32_t x=0x2545F491u;
+    const std::size_t sizes[]={0,1,55,56,63,64,65,119,120,127,128,4096,65471,65472,65535,65536,65537,65599,65600,131072,200001,1048583};
+    for(int copy=0;copy<3;++copy)for(const std::size_t size:sizes){
+        std::string bytes(size,'\0');for(auto& c:bytes){x^=x<<13;x^=x>>17;x^=x<<5;c=static_cast<char>(x);}
+        char name[32];std::snprintf(name,sizeof name,"many/f%03zu.bin",rows.size());rows.push_back({name,"library",bytes});}
+    for(const auto& r:rows)put(root/r[0],r[2]);
+    const std::string bytes=manifestBytes(rows),signature=devSignature(bytes);
+    const auto check=[&]{return verifyPayloadManifestBytes(root,bytes,signature,VerifyMode::Startup);};
+    auto got=check();if(!got.ok)std::cerr<<got.detail<<'\n';
+    require(got.ok&&got.files.size()==rows.size(),"files of every length verify together");
+    for(std::size_t i=0;i<rows.size();++i)require(got.files[i].path==rows[i][0],"verdicts stay in manifest order");
+    // One flipped bit in any one file, at its start, middle or end, is reported for that file.
+    for(std::size_t i=1;i<rows.size();i+=5){const std::string& good=rows[i][2];if(good.empty())continue;
+        for(const std::size_t at:{std::size_t{0},good.size()/2,good.size()-1}){std::string bad=good;bad[at]=static_cast<char>(bad[at]^1);put(root/rows[i][0],bad);
+            got=check();require(!got.ok&&got.reason==IntegrityReason::HashMismatch&&got.files.back().path==rows[i][0],"changed file found among many");}
+        put(root/rows[i][0],good);}
+    put(root/rows[40][0],rows[40][2]+"x");fs::remove(root/rows[50][0]);got=check();
+    require(got.reason==IntegrityReason::SizeMismatch&&got.files.back().path==rows[40][0],"the first failure in manifest order is reported");
+    put(root/rows[40][0],rows[40][2]);got=check();
+    require(got.reason==IntegrityReason::MissingFile&&got.files.back().path==rows[50][0],"missing file found among many");
+}
 #if defined(_WIN32)
 // manifestBytes(rows) and its signature, written as manifest/signature.
 static void signedManifest(const fs::path& manifest,const fs::path& signature,
@@ -107,13 +132,23 @@ static void pinnedPayload(const fs::path& root){
      require(view!=nullptr,"writable view of the library");CloseHandle(map);CloseHandle(w);
      require(!verifyPayloadManifestPinned(root,m,sig,exe).ok,"a live writable mapping blocks pinning");
      UnmapViewOfFile(view);}
-    const auto pinned=verifyPayloadManifestPinned(root,m,sig,exe);
+    int early=0;
+    const auto pinned=verifyPayloadManifestPinned(root,m,sig,exe,[&]{++early;
+        require(writeOpenRefused(exe),"files in the payload root are held before the callback");});
+    require(early==1,"the callback runs once the payload root's own files pass");
     if(!pinned.ok)std::cerr<<pinned.detail<<" reason="<<integrityReasonName(pinned.reason)<<'\n';
     require(pinned.ok,"pinned startup verification");
     require(writeOpenRefused(root/"worker/chudware-worker.exe")&&writeOpenRefused(root/"lib/core.dll")&&writeOpenRefused(exe),"pinned rows refuse write opens");
     require(!writeOpenRefused(root/"res/a.txt"),"resources are not pinned");
     auto spawn=verifyPayloadManifest(root,m,sig,VerifyMode::ProtectedOperation,exe);
     require(spawn.ok&&spawn.files.size()==3&&allPinned(spawn),"spawn check reuses every pinned row");
+    // A damaged program in the payload root never reaches the callback; damage elsewhere does not stop it.
+    const fs::path damaged=root/"damaged";
+    for(const auto& r:rows)put(damaged/r[0],r[2]);
+    put(damaged/"chudware-hostd.exe","HOSTX");
+    require(!verifyPayloadManifestPinned(damaged,m,sig,exe,[&]{++early;}).ok&&early==1,"no callback after a failed root file");
+    put(damaged/"chudware-hostd.exe","HOSTD");put(damaged/"lib/core.dll","CORE-LIBRARX");
+    require(!verifyPayloadManifestPinned(damaged,m,sig,exe,[&]{++early;}).ok&&early==2,"a later failure still fails the payload");
     const auto full=verifyPayloadManifest(root,m,sig,VerifyMode::Full,exe);
     require(full.ok,"full verification");for(const auto& f:full.files)require(f.detail.empty(),"full verification never reuses pins");
     // Pins share delete, so the path can be re-pointed; the new file is hashed.
@@ -188,6 +223,7 @@ require(installedPayloadRoot(root/"chudware")==root,"executable parent root");
 put(root/"manifest.json","{\"product\":\"Chudware\"}\n");put(root/"manifest.sig","AAAA\n");require(verifyPayloadManifest(root,root/"manifest.json",root/"manifest.sig",VerifyMode::Full).reason==IntegrityReason::NonCanonicalManifest,"noncanonical manifest rejected");
 #if defined(CHUDWARE_DEVELOPER_BUILD)
 stage("manifest-layouts");manifestLayouts(root/"layouts");
+stage("many-files");manyFiles(root/"many-files");
 #endif
 #if defined(_WIN32) && defined(CHUDWARE_DEVELOPER_BUILD)
 stage("pinned-payload");pinnedPayload(root/"pinned");

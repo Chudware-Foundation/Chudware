@@ -236,7 +236,7 @@ void SectionTool::updateAndDraw(AppState& st, Renderer& renderer, bool imgHovere
             float arrowAlpha = isActive ? 1.0f : 0.75f;
             float accF[4]; ui::Palette::withAlpha(pal.accent, accF, arrowAlpha);
             const ImU32 accC = ui::Palette::toU32(accF);
-            float rimF[4]; ui::Palette::withAlpha(pal.viewportEdge, rimF, 0.80f*arrowAlpha);
+            float rimF[4]; ui::Palette::withAlpha(pal.modelEdge, rimF, 0.80f*arrowAlpha);
             const ImU32 rimC = ui::Palette::toU32(rimF);
 
             if (isActive)

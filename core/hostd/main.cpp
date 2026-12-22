@@ -655,6 +655,24 @@ static void armShutdownDeadline(const std::string& pidFile) {
     }).detach();
 }
 
+#ifdef _WIN32
+// The engine load that overlaps the payload check. Joined on every way out of main, including
+// a failed check and a lost start race.
+struct EnginePreload {
+    std::thread thread;
+    std::string err;
+    void start() {
+        thread = std::thread([this] { core::cpp_core().ensureLoaded(err); });
+    }
+    // Waits for a started load; "" when it succeeded or never started.
+    std::string finish() {
+        if (thread.joinable()) thread.join();
+        return err;
+    }
+    ~EnginePreload() { finish(); }
+};
+#endif
+
 int main(int argc, char** argv) {
     // Argv dispatch comes BEFORE payload verification, deliberately. The control
     // verbs below either print a compile-time constant or talk to an already-running
@@ -737,20 +755,7 @@ int main(int argc, char** argv) {
     }
 
     const std::filesystem::path executable = selfPath();
-#ifdef _WIN32
-    // Pinned: every worker/agent spawn re-checks the payload (ProtectedOperation), and
-    // without pins each check re-hashed ~1 GB the startup check had just verified.
-    const auto integrity = chudware::security::verifyInstalledPayloadPinned(executable);
-#else
-    const auto integrity = chudware::security::verifyInstalledPayload(
-        executable, chudware::security::VerifyMode::Startup);
-#endif
-    if (!integrity.ok) {
-        std::fprintf(stderr, "chudware-hostd: installed payload integrity failed (%s): %s\n",
-                     chudware::security::integrityReasonName(integrity.reason),
-                     integrity.detail.c_str());
-        return chudware::security::kIntegrityFailureExitCode;
-    }
+    // Before the engine loads, which may read these.
     if (!cell) chudware::platform::exposeManagedTools(executable);
     // Every package installs hostd beside the GUI, whose assets/ carries the materials
     // registry and the CAM starter library. Without this the engine only knows the build
@@ -771,6 +776,26 @@ int main(int argc, char** argv) {
             ::setenv(name, file.c_str(), 1);
 #endif
         }
+    }
+
+#ifdef _WIN32
+    // Pinned: every worker/agent spawn re-checks the payload (ProtectedOperation), and
+    // without pins each check re-hashed ~1 GB the startup check had just verified.
+    // The engine and its libraries are checked first and then load while the rest of the
+    // payload (the Python packages and CEF, most of the bytes) is hashed. Nothing listens or
+    // serves before the whole payload has passed.
+    EnginePreload preload;
+    const auto integrity =
+        chudware::security::verifyInstalledPayloadPinned(executable, [&] { preload.start(); });
+#else
+    const auto integrity = chudware::security::verifyInstalledPayload(
+        executable, chudware::security::VerifyMode::Startup);
+#endif
+    if (!integrity.ok) {
+        std::fprintf(stderr, "chudware-hostd: installed payload integrity failed (%s): %s\n",
+                     chudware::security::integrityReasonName(integrity.reason),
+                     integrity.detail.c_str());
+        return chudware::security::kIntegrityFailureExitCode;
     }
 
     const std::string self = selfPath();
@@ -927,9 +952,12 @@ int main(int argc, char** argv) {
     });
 
     // 3. Load the engine asynchronously (many seconds for OCCT).
-    std::thread loader([&server, cell] {
+    std::thread loader([&] {
         std::string lerr;
-        if (core::cpp_core().ensureLoaded(lerr)) {
+#ifdef _WIN32
+        lerr = preload.finish();
+#endif
+        if (lerr.empty() && core::cpp_core().ensureLoaded(lerr)) {
             if (!server.installCacheRefreshSink()) {
                 if (cell) {
                     server.status().engineErr = "cell engine lacks cache refresh publication export";

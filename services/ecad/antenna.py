@@ -1,19 +1,18 @@
-"""Parametric PCB antenna design helpers (clean-room textbook equations).
+"""Parametric PCB antenna design: rectangular patch, quarter-wave monopole, inverted-F.
 
-Designs rectangular patch, quarter-wave monopole, and meandered inverted-F /
-PIFA antennas from target frequency + substrate parameters, then emits real
-board copper (tracks / zones / pads) placeable on an ``aicad.pcb/1`` document.
+From target frequency and substrate to real board copper (tracks / zones / pads) placeable on an
+``aicad.pcb/1`` document. Feed widths come from :mod:`services.ecad.impedance`.
 
-Feed widths for 50 Ω are synthesised via the existing IPC-2141 / CPWG closed
-forms in :mod:`services.ecad.impedance` (binary search on width).
+  * Patch: size from Balanis *Antenna Theory* 14.2 (cavity model with Hammerstad's length
+    extension); feed inset from the radiation and loss of the same cavity.
+  * Monopole and inverted-F: no closed form covers a trace beside a board's ground, so their length
+    is ``velocity_factor`` quarter waves, with the factor fitted to three-dimensional wave
+    simulations.
 
-References (standard textbook forms, not vendor tables):
-  * Rectangular patch — Balanis *Antenna Theory* §14.2 / Pozar *Microwave
-    Engineering* §14.2 (width from low-er effective medium; length from
-    effective permittivity + Hammerstad length extension ΔL).
-  * Quarter-wave monopole — L = v_f · c / (4 f).
-  * Meandered IFA / PIFA — total copper path ≈ λ_g / 4 on the substrate,
-    folded into a shorted inverted-F layout sized for 2.4 GHz class bands.
+``benchmarks/electromagnetics/antennas.py`` simulates the copper this module returns, with a solver that
+shares nothing with it; ``docs/simulation/SOLVER_VERIFICATION.md`` lists the results. Every design
+here is a starting point: a real board, its enclosure and nearby parts detune an antenna, so leave
+room for a matching network and trim against a measurement.
 """
 from __future__ import annotations
 
@@ -178,6 +177,26 @@ def synthesize_feed_width(
 # --------------------------------------------------------------------------- patch
 
 
+def _patch_edge(f: float, w: float, l: float, h: float, eeff: float,
+                loss_tangent: float) -> Tuple[float, float]:
+    """(resistance at the radiating edge in ohm, loaded Q) of a patch, sizes in mm.
+
+    Two radiating slots a patch length apart (Balanis 14-12 and 14-18a), the dielectric's loss and
+    the copper's, all across the edge voltage."""
+    import numpy as np
+    from scipy.special import j0
+    k = 2.0 * math.pi * f / C0_MM_S
+    angle = np.linspace(0.0, math.pi, 2001)[1:-1]
+    beam = (w / 2.0 * k * np.sinc(k * w / (2.0 * math.pi) * np.cos(angle))) ** 2 * np.sin(angle) ** 3
+    slots = 2.0 * float((beam * (1.0 + j0(k * l * np.sin(angle)))).sum()) * float(angle[1] - angle[0])
+    radiation = slots / (120.0 * math.pi ** 2)
+    skin_mm = 1e3 * math.sqrt(1.72e-8 / (math.pi * f * 4e-7 * math.pi))
+    # Half the parallel-plate capacitance: the voltage falls as a cosine along the patch.
+    susceptance = 2.0 * math.pi * f * 8.8541878128e-15 * eeff * w * l / h / 2.0
+    total = radiation + susceptance * (loss_tangent + skin_mm / h)
+    return 1.0 / total, susceptance / total
+
+
 def design_patch(
     freq_hz: float,
     *,
@@ -186,7 +205,8 @@ def design_patch(
     copper_t_mm: float = 0.035,
     feed_kind: str = "microstrip",
     feed_z0: float = 50.0,
-    inset_frac: float = 0.3,
+    inset_frac: Optional[float] = None,
+    loss_tangent: float = 0.02,
 ) -> dict:
     """Rectangular microstrip patch (Balanis §14.2 / Pozar §14.2).
 
@@ -197,9 +217,10 @@ def design_patch(
         ΔL  = 0.412 h · (εeff+0.3)(W/h+0.264) / ((εeff-0.258)(W/h+0.8))
         L   = c / (2 f √εeff) − 2 ΔL
 
-    Feed is a 50 Ω microstrip/CPW synthesised via :func:`synthesize_feed_width`.
-    Inset feed distance is ``inset_frac · L`` from the radiating edge (classic
-    50 Ω match heuristic; refined by full-wave later).
+    Feed is a 50 Ω microstrip/CPW synthesised via :func:`synthesize_feed_width`, let into the patch
+    by ``inset_frac · L``. Left out, that is the depth where the resistance, which falls from the
+    edge as ``cos⁴(π y/L)`` for a notched feed (Basilio et al., IEEE Trans. AP 49, 2001), equals
+    ``feed_z0``.
     """
     f = float(freq_hz)
     if f <= 0:
@@ -231,13 +252,12 @@ def design_patch(
         feed_z0, substrate_er=er, substrate_h_mm=h_mm,
         copper_t_mm=copper_t_mm, kind=feed_kind,
     )
+    edge_ohm, q = _patch_edge(f, w_mm, l_mm, h_mm, eeff, float(loss_tangent))
+    if inset_frac is None:
+        inset_frac = math.acos(min(1.0, (feed_z0 / edge_ohm) ** 0.25)) / math.pi
     inset_mm = max(0.0, float(inset_frac) * l_mm)
-    # Rough fractional bandwidth for thin substrates (Balanis-ish):
-    # BW ≈ 3.77*(εr-1)/(εr^2) * (h/λ0) * (W/L)  (VSWR 2:1 order estimate)
-    lam0_mm = C0_MM_S / f
-    bw_frac = (3.77 * (er - 1.0) / (er * er)
-               * (h_mm / lam0_mm) * (w_mm / l_mm))
-    bw_frac = max(bw_frac, 0.005)
+    # A matched resonator reflects a tenth of the power 1/(3 Q) either side of its centre.
+    bw_frac = 2.0 / (3.0 * q)
 
     dims = {
         "kind": "patch",
@@ -251,6 +271,8 @@ def design_patch(
         "delta_l_mm": _round(dl_mm, 4),
         "eeff": _round(eeff, 6),
         "inset_mm": _round(inset_mm, 4),
+        "edge_resistance_ohm": _round(edge_ohm, 1),
+        "loss_tangent": float(loss_tangent),
         "feed": feed,
         "bandwidth_frac": _round(bw_frac, 6),
         "bandwidth_hz": _round(bw_frac * f, 1),
@@ -348,6 +370,28 @@ def _geometry_patch(dims: dict, origin: Sequence[float], *, layer: str,
 
 # --------------------------------------------------------------------------- monopole
 
+# Fitted to benchmarks/electromagnetics: length over a free-space quarter wave, and the smallest
+# fraction of the target frequency matched to -10 dB.
+_MONOPOLE_FACTOR = 0.70
+_MONOPOLE_BAND = 0.10
+_IFA_BAND = 0.09
+_IFA_FOLDS = (1.0, 1.21, 1.36, 1.47)  # by meander turns; more were not simulated
+# How far those simulations resonated from the target, worst case.
+RESONANCE_TOLERANCE_PCT = {"patch": 2.5, "monopole": 22.0, "ifa": 8.0, "pifa": 8.0}
+
+
+def _ifa_factor(f: float, er: float, h_mm: float, turns: int) -> float:
+    """Thicker or denser laminate slows the wave along the arm, in proportion as far as was tried."""
+    loading = min((er - 1.0) * h_mm * f / C0_MM_S, 0.06)
+    return (0.944 - 3.9 * loading) * _IFA_FOLDS[min(turns, len(_IFA_FOLDS) - 1)]
+
+
+def _path_factor(given: Optional[float], fitted: float) -> float:
+    factor = fitted if given is None else float(given)
+    if not 0.1 <= factor <= 2.0:
+        raise ValueError("velocity_factor must be in [0.1, 2.0]")
+    return factor
+
 
 def design_monopole(
     freq_hz: float,
@@ -360,16 +404,13 @@ def design_monopole(
     feed_z0: float = 50.0,
     trace_width_mm: Optional[float] = None,
 ) -> dict:
-    """Quarter-wave monopole (PCB trace form).
+    """Quarter-wave monopole: a straight trace running out from the edge of the ground::
 
-    Free-space length L0 = c/(4 f). On a dielectric the effective length shortens
-    by the velocity factor ``v_f`` (default 1/√εeff of a microstrip of the feed
-    width on the given substrate; overridable)::
+        L = velocity_factor · c / (4 f)
 
-        L = v_f · c / (4 f)
-
-    The radiator is a straight F.Cu track of width ``trace_width_mm`` (defaults
-    to the 50 Ω feed width) over a partial ground plane that stops at the feed.
+    There is no ground under the trace, so a microstrip's effective permittivity does not apply. The
+    default factor suits a board whose ground is about a third of a wavelength on a side. The size
+    of that ground moves the resonance as much as the substrate does.
     """
     f = float(freq_hz)
     if f <= 0:
@@ -381,18 +422,8 @@ def design_monopole(
         copper_t_mm=copper_t_mm, kind=feed_kind,
     )
     w_mm = float(trace_width_mm) if trace_width_mm is not None else float(feed["width_mm"])
-    if velocity_factor is None:
-        # Microstrip velocity factor from the feed eeff.
-        vf = 1.0 / math.sqrt(max(feed["eeff"], 1.0))
-    else:
-        vf = float(velocity_factor)
-        if not (0.1 <= vf <= 1.0):
-            raise ValueError("velocity_factor must be in [0.1, 1.0]")
+    vf = _path_factor(velocity_factor, _MONOPOLE_FACTOR)
     l_mm = vf * C0_MM_S / (4.0 * f)
-    # Rough BW for thin monopole ~ few percent.
-    bw_frac = 0.08 * (h_mm / max(l_mm, 1e-6)) ** 0.5
-    bw_frac = min(max(bw_frac, 0.02), 0.15)
-
     dims = {
         "kind": "monopole",
         "freq_hz": f,
@@ -404,8 +435,8 @@ def design_monopole(
         "width_mm": _round(w_mm, 4),
         "velocity_factor": _round(vf, 6),
         "feed": feed,
-        "bandwidth_frac": _round(bw_frac, 6),
-        "bandwidth_hz": _round(bw_frac * f, 1),
+        "bandwidth_frac": _MONOPOLE_BAND,
+        "bandwidth_hz": _round(_MONOPOLE_BAND * f, 1),
         "formula": "L = vf·c/(4f) quarter-wave monopole",
     }
 
@@ -479,20 +510,18 @@ def design_ifa(
     feed_kind: str = "microstrip",
     feed_z0: float = 50.0,
     short_spacing_mm: Optional[float] = None,
+    height_mm: Optional[float] = None,
+    velocity_factor: Optional[float] = None,
 ) -> dict:
-    """Meandered inverted-F antenna (IFA) / planar-IFA (PIFA-class) for ~2.4 GHz.
+    """Inverted-F antenna: a short to ground, an arm along the ground edge, and a feed between.
 
-    Total radiating copper path is sized to a guided quarter-wave on the
-    substrate::
+    The path from the short to the open end is::
 
-        L_total ≈ λ_g / 4 = c / (4 f √εeff)
+        L_total = velocity_factor · c / (4 f)
 
-    folded into a shorted inverted-F: a vertical short to ground, a horizontal
-    radiating arm (optionally meandered), and a feed tap between the short and
-    the open end. Classic layout for 2.4 GHz ISM on FR-4.
-
-    ``meander_turns`` folds the horizontal arm to shrink the bounding box;
-    set 0 for a straight IFA.
+    ``meander_turns`` folds the arm to shorten its span. Folds cancel part of one another, so each
+    turn needs a longer path; 0 is a straight arm, which has the widest band. The defaults suit a
+    board whose ground is about a third of a wavelength on a side.
     """
     f = float(freq_hz)
     if f <= 0:
@@ -503,17 +532,16 @@ def design_ifa(
         feed_z0, substrate_er=er, substrate_h_mm=h_mm,
         copper_t_mm=copper_t_mm, kind=feed_kind,
     )
-    eeff = float(feed["eeff"])
-    # Guided quarter-wave total path length.
-    l_total = C0_MM_S / (4.0 * f * math.sqrt(max(eeff, 1.0)))
-    # Height of the IFA "F" (short length) ~ a few mm; rest is the arm.
-    h_ifa = min(max(h_mm * 2.5, 3.0), l_total * 0.25)
-    arm = max(l_total - h_ifa, l_total * 0.6)
     turns = max(0, int(meander_turns))
+    vf = _path_factor(velocity_factor, _ifa_factor(f, er, h_mm, turns))
+    l_total = vf * C0_MM_S / (4.0 * f)
+    # Height of the "F" above the ground edge; the rest is the arm.
+    h_ifa = float(height_mm) if height_mm is not None else min(0.05 * C0_MM_S / f, l_total / 3.0)
+    arm = max(l_total - h_ifa, l_total * 0.6)
     # Put the feed on a straight section before the folds. Every down/up
     # excursion uses two depths of the available guided quarter-wave path.
     short_s = float(short_spacing_mm) if short_spacing_mm is not None else max(
-        float(feed["width_mm"]) * 0.9, 1.5)
+        0.0286 * C0_MM_S / f, float(feed["width_mm"]) / 2.0 + 0.5)
     if not 0 < short_s < arm:
         raise ValueError("feed tap must be inside the IFA arm; reduce substrate height or frequency")
     meander_depth = min((arm - short_s) / (4 * turns), h_ifa / 2) if turns else 0.0
@@ -522,8 +550,6 @@ def design_ifa(
     w_trace = min(float(feed["width_mm"]), pitch * 0.5, short_s * 0.5)
     if w_trace < 0.1 or short_s <= (float(feed["width_mm"]) + 0.6) / 2:
         raise ValueError("IFA cannot clear the short or folds; reduce turns or feed width")
-    # IFA bandwidth is moderate on FR-4 (~4–8%).
-    bw_frac = 0.06
     dims = {
         "kind": "ifa",
         "freq_hz": f,
@@ -540,11 +566,11 @@ def design_ifa(
         "meander_depth_mm": _round(meander_depth, 4),
         "short_spacing_mm": _round(short_s, 4),
         "trace_width_mm": _round(w_trace, 4),
-        "eeff": _round(eeff, 6),
+        "velocity_factor": _round(vf, 6),
         "feed": feed,
-        "bandwidth_frac": bw_frac,
-        "bandwidth_hz": _round(bw_frac * f, 1),
-        "formula": "L_total≈λg/4 meandered inverted-F (PIFA-class)",
+        "bandwidth_frac": _IFA_BAND,
+        "bandwidth_hz": _round(_IFA_BAND * f, 1),
+        "formula": "L_total = vf·c/(4f) inverted-F",
     }
 
     def geometry(origin: Sequence[float] = (0.0, 0.0),
@@ -566,6 +592,7 @@ def design_pifa(
     meander_turns: int = 2,
     feed_kind: str = "microstrip",
     feed_z0: float = 50.0,
+    velocity_factor: Optional[float] = None,
 ) -> dict:
     """Planar inverted-F (PIFA-class) — thin-board meandered IFA alias.
 
@@ -576,11 +603,11 @@ def design_pifa(
     res = design_ifa(
         freq_hz, substrate_er=substrate_er, substrate_h_mm=substrate_h_mm,
         copper_t_mm=copper_t_mm, meander_turns=meander_turns,
-        feed_kind=feed_kind, feed_z0=feed_z0,
+        feed_kind=feed_kind, feed_z0=feed_z0, velocity_factor=velocity_factor,
     )
     dims = dict(res["dimensions"])
     dims["kind"] = "pifa"
-    dims["formula"] = "L_total≈λg/4 planar inverted-F (PIFA-class PCB)"
+    dims["formula"] = "L_total = vf·c/(4f) planar inverted-F"
     geom_fn = res["geometry"]
 
     def geometry(origin: Sequence[float] = (0.0, 0.0), **kw) -> dict:
@@ -730,7 +757,8 @@ def design_antenna(
         feed_z0=feed_z0,
     )
     if k == "patch":
-        return design_patch(freq_hz, inset_frac=opts.get("inset_frac", 0.3), **common)
+        return design_patch(freq_hz, inset_frac=opts.get("inset_frac"),
+                            loss_tangent=opts.get("loss_tangent", 0.02), **common)
     if k == "monopole":
         return design_monopole(
             freq_hz,
@@ -743,12 +771,15 @@ def design_antenna(
             freq_hz,
             meander_turns=int(opts.get("meander_turns", 3)),
             short_spacing_mm=opts.get("short_spacing_mm"),
+            height_mm=opts.get("height_mm"),
+            velocity_factor=opts.get("velocity_factor"),
             **common,
         )
     if k == "pifa":
         return design_pifa(
             freq_hz,
             meander_turns=int(opts.get("meander_turns", 2)),
+            velocity_factor=opts.get("velocity_factor"),
             **common,
         )
     raise ValueError(f"unknown antenna kind {kind!r}; expected one of {SUPPORTED_KINDS}")

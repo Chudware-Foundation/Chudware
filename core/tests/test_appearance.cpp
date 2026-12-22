@@ -2355,6 +2355,71 @@ TEST_CASE("filtered nested assembly rendering is stable across display activatio
     REQUIRE(doc_close(id));
 }
 
+// What a build that lost extruded spline walls saved: a face row without triangles and no
+// `display_mesh`.
+void save_like_a_build_with_holes(const std::filesystem::path& path) {
+    rewrite_container(path, [](chudware::doc::StepPlusDoc& stored) {
+        auto header = json::parse(stored.extra.at("cache.json"));
+        REQUIRE(header.at("display_mesh") == 2);
+        header.erase("display_mesh");
+        stored.extra["cache.json"] = header.dump();
+        std::string& mesh = stored.extra.at("cache.aicm");
+        const auto face = mesh.find("FACE");
+        REQUIRE(face != std::string::npos);
+        // Chunk header, row count, then face_id and first_tri of the first row.
+        mesh.replace(face + 12 + 4 + 8, 4, 4, '\0');
+    });
+}
+
+TEST_CASE("a saved mesh with an empty face is rebuilt once, without running a feature") {
+    using namespace chudware::doc;
+    const std::string part = make_box_doc();
+    AppearanceFiles files(part);
+    const auto part_path = files.dir / "leaf.step+";
+    doc_save(part, part_path.string());
+    REQUIRE(doc_close(part));
+
+    auto empty_faces = [](const json& opened) {
+        render::DocMesh mesh;
+        std::string error;
+        REQUIRE(render::loadAicmFile(opened.at("tess").at("aicm_path"), mesh, error));
+        long empty = 0, faces = 0;
+        for (const auto& body : mesh.bodies)
+            for (const auto& face : body.faces) { ++faces; empty += face.tri_count == 0; }
+        CHECK(faces > 0);
+        return empty;
+    };
+    auto heals = [&](const std::filesystem::path& path) {
+        save_like_a_build_with_holes(path);
+        const auto before = compile_cache_stats();
+        const json healed = doc_open(path.string());
+        CHECK(healed.at("cache_hit") == false);
+        CHECK(healed.at("cache_miss_reason") == "mesh_incomplete");
+        CHECK(empty_faces(healed) == 0);
+        CHECK(executed_since(before) == 0);
+        drain_background_tasks();
+        REQUIRE(doc_close(healed.at("doc_id")));
+        const json warm = doc_open(path.string());
+        CHECK(warm.at("cache_hit") == true);
+        CHECK(empty_faces(warm) == 0);
+        REQUIRE(doc_close(warm.at("doc_id")));
+    };
+    SUBCASE("part") { heals(part_path); }
+    SUBCASE("assembly that places the part twice") {
+        const std::string assembly = doc_new("assembly", "Pair").at("doc_id");
+        doc_apply_ops(assembly, -1, json::array({
+            {{"op", "asm_insert_component"}, {"source", {{"path", part_path.string()}}},
+             {"fixed", true}},
+            {{"op", "asm_insert_component"}, {"source", {{"path", part_path.string()}}},
+             {"fixed", true}},
+        }), false);
+        const auto path = files.dir / "pair.step+";
+        doc_save(assembly, path.string());
+        REQUIRE(doc_close(assembly));
+        heals(path);
+    }
+}
+
 TEST_CASE("persisted assembly cache: detached imports retain warm display and detect changes") {
     using namespace chudware::doc;
     const std::string part = make_box_doc();

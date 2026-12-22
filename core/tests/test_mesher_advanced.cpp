@@ -1300,6 +1300,29 @@ TEST_CASE("camera cradle: the automatic size puts about two elements through its
     std::filesystem::remove(step);
 }
 
+// fixtures/camera_cradle_gap.brep is a tilt head with a camera body held 3 mm above its
+// cradle. At 5.5 mm elements the fill joins the two over part of that gap, and the camera
+// then moved 0.073 mm instead of 0.225 mm with nothing in the result to say so.
+TEST_CASE("a gap the elements closed is reported, and a part without one is not") {
+    MeshOptions options;
+    options.order = 2;
+    options.target_size_mm = 5.5;
+    const MeshOut head =
+        mesh_step(chudware::source::path("core/tests/fixtures/camera_cradle_gap.brep"), options);
+    INFO(head.error << " " << head.note);
+    REQUIRE(head.ok);
+    MESSAGE("camera cradle: " << head.n_elems << " elements, " << head.buried_cad_area_mm2
+                              << " mm2 of CAD face inside the mesh near z "
+                              << head.buried_cad_point[2]);
+    CHECK(head.buried_cad_area_mm2 > 100.0);
+
+    const std::string step = write_step(BRepPrimAPI_MakeBox(60, 40, 12).Shape(), "no_gap");
+    const MeshOut plain = mesh_step(step, options);
+    REQUIRE(plain.ok);
+    CHECK(plain.buried_cad_area_mm2 == 0.0);
+    std::filesystem::remove(step);
+}
+
 // ── The drone prop guard that the demo could not mesh ───────────────────────
 // fixtures/prop_guard_ring.brep is the full 102 x 102 x 30 mm PETG prop guard from the
 // demo: a 1.6-2.8 mm ring, 2.4 mm jaw plates with 1 mm root fillets, M2

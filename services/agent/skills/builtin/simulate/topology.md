@@ -31,6 +31,14 @@ writes to the document, so Ask/Plan cannot run it.
    The planar, lowest bed face supplies the build direction; alternatively set
    `topology.build_direction`. Overhang control defaults to 45 degrees when only a penalty
    is set. `min_member_mm` is a lower bound, not a guarantee of printable feature size.
+   **Several load conditions or physics on one part** (rocket chambers, manifolds, brackets
+   that must also stay cool): use `topology.physics:"multiphysics"` with `simulations:[...]`
+   instead of separate runs, whose layouts cannot be merged. Each simulation has a `name`,
+   `physics`, its own `limits`, boundaries and optional `material` differences. A
+   thermomechanical one takes `temperature_from` (thermal/cht) and `pressure_from`
+   (flow/cht) by name. Prefer `objective:"mass"` with `volume_fraction:1` when the limits are
+   known. Give combustion gas and engine coolant as thermal flux/convection plus pressure
+   loads; flow/cht stop at Re 1. Read `simulations` in the finished job for every limit.
 3. **Run.** `run_topology_optimization(study=..., background=True)` saves the study before
    solving and returns `job_id`, `study_id`, `run_id` and `artifact_dir`. Re-run a study the
    user built with `study_id=` (given keys overlay the stored study). The same name updates
@@ -45,7 +53,9 @@ writes to the document, so Ask/Plan cannot run it.
    `summary` baseline vs final objective/volume/mass and `convergence_criterion`. Then
    read the thresholded actual-domain reanalysis: `reconstruction`,
    `summary.reanalysis_objective`/`reanalysis_feasible`/`geometry_valid`, and the
-   `reconstruction_response` check. Treat `result.manufacturing.checks` rows by status:
+   `reconstruction_response` check. Quote `summary.mass_reconstructed_g` as the mass saved:
+   `mass_final_g` counts partly dense elements. If they differ much, raise
+   `projection_beta` (8 to 16) or refine the mesh and run again. Treat `result.manufacturing.checks` rows by status:
    `min_member` is intent only (`not_measured`), and overhang is a heuristic, never
    support-free. Use `density.vtu`, `reanalysis.vtu` and `surface.stl` (only when the
    geometry is valid) from `artifact_dir`. `reanalysis.vtu` has a point field

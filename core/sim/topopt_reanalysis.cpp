@@ -1,11 +1,6 @@
 // Topology reconstruction + independent reanalysis — see topopt_reanalysis.h.
 #include "sim/topopt_reanalysis.h"
 
-#include "sim/topopt_elastic.h"
-#include "sim/topopt_flow.h"
-#include "sim/topopt_thermal.h"
-#include "sim/topopt_thermomechanical.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -166,27 +161,6 @@ ReanalysisResult failed(ReanalysisResult r, std::string code,
 }
 
 } // namespace
-
-std::unique_ptr<Physics>
-make_topology_physics(std::shared_ptr<const Problem> problem) {
-  if (!problem)
-    throw ModelError("invalid_input", "no prepared topology problem");
-  switch (problem->settings.physics) {
-  case PhysicsKind::Structural:
-    return make_structural_physics(std::move(problem));
-  case PhysicsKind::Modal:
-  case PhysicsKind::Buckling:
-    return make_spectral_physics(std::move(problem));
-  case PhysicsKind::Thermal:
-    return make_thermal_physics(std::move(problem));
-  case PhysicsKind::Flow:
-  case PhysicsKind::Cht:
-    return make_flow_physics(std::move(problem));
-  case PhysicsKind::Thermomechanical:
-    return make_thermomechanical_physics(std::move(problem));
-  }
-  throw ModelError("unknown_physics", "physics has no evaluator");
-}
 
 double reconstruction_snap(double threshold) {
   return std::min(1e-4, 0.25 * std::min(threshold, 1.0 - threshold));
@@ -369,13 +343,19 @@ ReanalysisResult reanalyze_reconstruction(const Problem &design,
                                           const Reconstruction &rec,
                                           const json &topology,
                                           const BoundaryResolver &resolver,
-                                          const std::atomic<bool> *cancel) {
+                                          const std::atomic<bool> *cancel,
+                                          const Physics *design_physics) {
   ReanalysisResult r;
   const PhysicsKind phys = design.settings.physics;
+  // One mesh serves every simulation, so a study with any flow needs the
+  // solid and the fluid of the reconstruction.
+  bool two_phase = phys == PhysicsKind::Cht;
+  for (const Simulation &sim : design.simulations)
+    two_phase = two_phase || sim.problem->flow.has_value();
   const TetMesh &m = *design.mesh;
   Domain dom;
   json approximation = json::array();
-  if (phys == PhysicsKind::Flow || phys == PhysicsKind::Cht) {
+  if (phys == PhysicsKind::Flow || two_phase) {
     // Fluid complement {d <= t}: the same policy field, mirrored.
     Eigen::VectorXd fluid_field = rec.nodal_density;
     for (Eigen::Index n = 0; n < fluid_field.size(); ++n)
@@ -403,6 +383,10 @@ ReanalysisResult reanalyze_reconstruction(const Problem &design,
           "solid sub-domain modelled by Brinkman resistance alpha_max: flow "
           "through the solid is suppressed, not zero (leakage in "
           "physics_evidence)");
+      if (!design.simulations.empty())
+        approximation.push_back(
+            "solid simulations carry the open region at the stiffness and "
+            "conductivity floor (min_density)");
     }
   } else {
     r.domain = "clipped_solid";
@@ -498,6 +482,8 @@ ReanalysisResult reanalyze_reconstruction(const Problem &design,
 
   try {
     std::unique_ptr<Physics> physics = make_topology_physics(r.problem);
+    if (design_physics)
+      physics->adopt_normalization(*design_physics);
     r.evidence["formulation"] = physics->formulation();
     r.evaluation = physics->evaluate(r.density, false, cancel);
   } catch (const EvaluationCancelled &) {

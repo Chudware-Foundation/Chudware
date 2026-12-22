@@ -3097,9 +3097,9 @@ void simInteractiveTick(AppState& st) {
             const auto label = item.value("label", std::string());
             if (label.find(" end###run_port") != std::string::npos) { source = label; break; }
         }
-        if (source.empty()) { shotScrollTo("Drag a run end"); return; }
+        if (source.empty()) { shotScrollTo("Run ends"); return; }
         I.before = st.simManager->piping().setupDefinition(ui::PipingPanel::Form::Solve);
-        if (!siDragItems(source.c_str(), "Drop run end here", "Drag actual native pipe port across an agent setup refresh")) return;
+        if (!siDragItems(source.c_str(), "Pick run end", "Drag actual native pipe port across an agent setup refresh")) return;
         siNext(); break;
     }
     case 263:
@@ -3272,7 +3272,7 @@ void simInteractiveTick(AppState& st) {
         st.simManager->handleCommand(st, "sim_circuit_ac");
         siNext(); break;
     case 28:
-        if (!siDragItems("V(OUT)", "Copy-drop a native probe here", "Copy native RC output-voltage probe into circuit setup")) return;
+        if (!siDragItems("V(OUT)", "Probe schematic selection", "Copy native RC output-voltage probe into circuit setup")) return;
         siNext(); break;
     case 29: {
         const auto parameters = st.simManager->electronicsSetup();
@@ -3280,7 +3280,7 @@ void simInteractiveTick(AppState& st) {
         if (!check("circuit_probe_copy", std::count(probes.begin(), probes.end(), nlohmann::json("V(OUT)")) == 1,
                    parameters)) return;
         I.before = parameters;
-        if (!siDragItems("V(OUT)", "Copy-drop a native probe here", "Repeat circuit probe copy without duplicate")) return;
+        if (!siDragItems("V(OUT)", "Probe schematic selection", "Repeat circuit probe copy without duplicate")) return;
         siNext(); break;
     }
     case 30:

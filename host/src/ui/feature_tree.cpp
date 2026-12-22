@@ -2216,11 +2216,11 @@ static const char* featureFallback(const std::string& type) {
 //   extrude/revolve/sweep/loft → accent (teal); cuts → statusErr (red-orange)
 //   box/cyl/sphere/cone/torus  → accent (teal solids)
 //   hole                       → statusWarn (amber)
-//   fillet/chamfer/shell/...   → sketchExternal (violet dress-up)
+//   fillet/chamfer/shell/...   → sketchExternal (dress-up)
 //   patterns / mirror          → camPlunge (cyan)
 //   helix / curves             → camArc (violet-blue)
 //   split                      → camCut (blue)
-//   boolean                    → sketchExternal (violet)
+//   boolean                    → sketchExternal
 //   datums (plane/axis/point)  → axisZ (blue); axes/planes keep RGB at call site
 //   import / components        → textDim (neutral slate)
 //   sheet-metal (sm_*)         → statusWarn (amber)
