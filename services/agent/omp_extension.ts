@@ -1089,13 +1089,14 @@ export default async function cadExtension(pi: ExtensionAPI) {
         const initialRevision = revision;
         const credentialProvider = getOAuthCredentialProvider(model.provider);
         const keys = ctx.modelRegistry.authStorage.keys;
-        let policy: { allowed: boolean };
+        let policy: { allowed: boolean; refused?: string };
         try {
-          policy = await request<{ allowed: boolean }>("model_policy", { provider: model.provider });
+          policy = await request<{ allowed: boolean; refused?: string }>("model_policy", { provider: model.provider });
         } catch {
           throw new Error("Cannot verify child model authorization");
         }
         if (typeof policy.allowed !== "boolean") throw new Error("Cannot verify child model authorization");
+        if (policy.refused) throw new Error(policy.refused);
         if (revision !== initialRevision || session.agent.state.model !== model) throw new Error("Model changed during admission");
         if (!keys.source(credentialProvider, { env: "aliases" }) && !policy.allowed) {
           throw new Error(`Provider ${model.provider} has no configured authentication or keyless opt-in`);
@@ -1189,7 +1190,16 @@ export default async function cadExtension(pi: ExtensionAPI) {
     // a new bridge generation. Check it at every model boundary, not just on a
     // timer, so a prompt never observes a stale catalog or an empty device set.
     disposeRefresh?.();
-    disposeRefresh = session.agent.addBeforeModelCallHook(async () => { await refreshTools!(true); });
+    disposeRefresh = session.agent.addBeforeModelCallHook(async () => {
+      // OMP can move a session to another model by itself (a retry fallback), and local-only
+      // use can be turned on during a turn: ask before every call.
+      const provider = session.agent.state.model?.provider;
+      if (provider) {
+        const policy = await request<{ refused?: string }>("model_policy", { provider });
+        if (policy.refused) throw new Error(policy.refused);
+      }
+      await refreshTools!(true);
+    });
     ctx.setInterval(() => {
       void refreshTools?.().catch(() => { /* retry at the next tick or model boundary */ });
     }, 200);

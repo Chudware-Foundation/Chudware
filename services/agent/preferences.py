@@ -61,9 +61,10 @@ def resolve_preferences(cfg: Mapping[str, Any] | None = None, *,
             raise ValueError(f"copilot.{name} must be one of {definition.choices}")
         values[name] = value
     # Existing privacy keys remain authoritative until the Settings cutover.
-    from services.agent.config import local_only_enabled
+    from services.agent.config import compliance_mode, local_only_enabled
 
-    if local_only_enabled(dict(cfg or {})):
+    config = dict(cfg or {})
+    if local_only_enabled(config) or compliance_mode(config) == "redact":
         values["location"] = "this_computer_only"
     return CopilotPreferences(**values)
 

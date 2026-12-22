@@ -251,6 +251,11 @@ class ExtensionBridge:
             provider = data.get("provider")
             if not isinstance(provider, str) or not provider or len(provider) > 256:
                 return {"error": "invalid_request"}
+            from services.agent.role_models import cloud_refusal
+
+            refusal = cloud_refusal(provider)
+            if refusal is not None:
+                return {"allowed": False, "refused": refusal}
             with self._lock:
                 return {"allowed": not self._stopped and provider in self._keyless_providers}
         if action == "bootstrap":

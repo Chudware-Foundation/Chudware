@@ -4335,7 +4335,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
 
     dimText("Choose three model sizes for the team, each with its thinking effort, or turn on "
             "per-role overrides below. Unassigned sizes follow the chat model. "
-            "Redaction remains local and is configured in Advanced overrides.");
+            "The redaction role takes only a local model and is set in Advanced overrides.");
 
     const bool ro = drawModelRolesStatus(st);
     const bool hasDraft = !s_roles.pendingPatch.is_null();
@@ -4418,7 +4418,8 @@ static void drawModelRolesSection(AppState& st, float sc) {
             } else if (std::strcmp(key, "plm") == 0) {
                 helpMarker("Product lifecycle tasks \xe2\x80\x94 releases, document control, versioning, and PLM workflows.");
             } else if (std::strcmp(key, "redaction") == 0) {
-                helpMarker("Local-only model that redacts sensitive data before anything leaves the machine.");
+                helpMarker("Local model that marks sensitive text for the property panels' AI assist. Copilot "
+                           "chats do not use it.");
             } else if (std::strcmp(key, "sketch2d") == 0) {
                 helpMarker("2D specialist: sketches, ECAD drawings, and other planar work. "
                            "Does not build 3D solids — model3d delegates sketch jobs here.");
@@ -4447,8 +4448,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
                 ImGui::PopStyleColor();
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip(
-                        "Local only \xe2\x80\x94 ITAR redaction stage must not leave the machine.\n"
-                        "Hard-locked to loopback providers; cloud picks are refused.");
+                        "Only a model on this computer can be chosen for this role.");
             }
 
             ImGui::TableNextColumn();
@@ -4624,7 +4624,7 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
     ImGui::Dummy(ImVec2(0, 6.0f * sc));
 
     // Include the checkbox, its caption and the help chip when deciding how many cells fit.
-    const char* privacyLabel = "Redact sensitive data (local, IP-safe)";
+    const char* privacyLabel = "Copilot chat: local AI model only";
     const float helpWidth = helpMarkerGap() + helpMarkerWidth();
     const float flagWidth = ImGui::GetTextLineHeight() + ui::metrics::U(2.0f)
                           + ImGui::CalcTextSize(privacyLabel).x + helpWidth
@@ -4673,11 +4673,11 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                              sizeof(settings.complianceMode) - 1);
                 saveSettings(st.settings);
             }
-            helpMarker("Scrubs dimensions, materials, part/drawing numbers, and project "
-                       "ids from outbound cloud traffic and rehydrates replies; images "
-                       "are blocked. Uses your local redaction-role model (Settings -> "
-                       "AI -> Models -> redaction) for a residual pass. Compliance/IP "
-                       "protection for cloud providers.");
+            helpMarker("Copilot chats use only a model on this computer and refuse cloud models. "
+                       "AI assist in property panels can still use a cloud model: it replaces "
+                       "dimensions, materials and part numbers first, but can miss some. Web and "
+                       "vendor lookups still work. To refuse cloud models everywhere, use "
+                       "Offline mode.");
         }
         if (adv) {
             ImGui::TableNextColumn();
@@ -4911,7 +4911,7 @@ static bool drawVisionRoutingSection(AppState& st, float sc) {
         changed = true;
     helpMarker("When on, a vision model judges the rendered viewport during the review/fix "
                "stages (spatial awareness), while the command model above plans and emits ops "
-               "— the Seek-CAD split. It can be local (ITAR-safe) or a cloud vision model. "
+               "— the Seek-CAD split. It can be a local or a cloud vision model. "
                "When off, the command model handles vision too (if it supports images). "
                "Refused under Offline mode if cloud.");
     dimText("Command model emits ops; this vision model sees the screenshot and drives fixes.");

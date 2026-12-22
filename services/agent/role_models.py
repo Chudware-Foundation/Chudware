@@ -1529,7 +1529,7 @@ def resolve_role_model(
             if restricted:
                 assert_redaction_loopback(provider, cfg=cfg)
             elif local_only and not _auto_local_provider(provider, cfg):
-                raise LocalOnlyRoleModelError("This computer only requires a loopback model. Configure a local model in Accounts.")
+                raise LocalOnlyRoleModelError(LOCAL_MODEL_REQUIRED)
             return RoleModelAssignment(role, provider, model, "fixed", source=source,
                                        reason=f"Using the configured {role} model.")
     raise RoleModelError(
@@ -1538,9 +1538,29 @@ def resolve_role_model(
     )
 
 
+LOCAL_MODEL_REQUIRED = (
+    '"Copilot chat: local AI model only" or Offline mode is on, so the Copilot uses only a model '
+    "on this computer and nothing was sent. Choose a local model in Accounts, or turn the setting "
+    "off in Settings > AI > Behavior.")
+# The agent runtime's names for the local servers this module calls lmstudio and llamacpp.
+_RUNTIME_LOCAL_NAMES = {"lm-studio": "lmstudio", "llama.cpp": "llamacpp", "llama-cpp": "llamacpp"}
+
+
+def cloud_refusal(provider) -> str | None:
+    """Why an online call to *provider* is not allowed now, or None when it is."""
+    from services.agent.config import load_config
+    from services.agent.preferences import resolve_preferences
+
+    cfg = dict(load_config() or {})
+    if resolve_preferences(cfg).local_only and not _auto_local_provider(provider, cfg):
+        return LOCAL_MODEL_REQUIRED
+    return None
+
+
 def _auto_local_provider(provider, cfg, base_url=None):
     # Frozen offline table: cloud provider ids never become local by URL alone.
     name = str(provider).lower()
+    name = _RUNTIME_LOCAL_NAMES.get(name, name)
     if name in ("mock", "mock-roles", "base"):
         return True
     if name not in ("openai", "llamacpp", "lmstudio", "ollama", "vllm"):
