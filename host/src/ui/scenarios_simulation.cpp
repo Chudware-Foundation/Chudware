@@ -2782,7 +2782,7 @@ void simInteractiveTick(AppState& st) {
         definition["max_step_s"] = 0.01;
         definition["fluid"] = {{"density_kgm3", 870.0}, {"bulk_modulus_bar", 15000.0},
                                 {"viscosity_cst", 32.0}, {"air_fraction", 0.002},
-                                {"native_note", "retained-fluid-metadata"}};
+                                {"remark", "retained-fluid-metadata"}};
         std::string error;
         // Author the runnable fixture canonically; bad edits and Runs use real GUI controls.
         if (!hp.configureSimulation(st, definition, error)) { siFail("hydraulic_sim_fixture", error); return; }
