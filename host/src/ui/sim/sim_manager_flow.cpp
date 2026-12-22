@@ -1265,8 +1265,9 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
         static const char *const kSolverTips[2] = {
             "Lattice-Boltzmann method: a fast grid solve, for quick design "
             "comparisons and trends.",
-            "Steady RANS (k-omega SST) with boundary-layer meshing: slower, "
-            "but trustworthy Cd / Cl for engineering decisions."};
+            "Steady RANS (k-omega SST) with boundary-layer meshing: slower and "
+            "closer. Drag of blunt shapes can still be tens of percent off; "
+            "confirm decisions with test data."};
         int svi = s.flowSolver == 1 ? 1 : 0;
         if (kit::fieldEnum("engine", "Engine", &svi, kSolverLabels, 2,
                            FieldOpts()

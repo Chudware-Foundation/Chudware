@@ -1,10 +1,9 @@
 """Validate the OpenFOAM CFD bridge against canonical cases with known drag.
 
-This is what turns "the solver runs" into "the numbers can be trusted": each case has a
-literature drag coefficient and an accepted band; the run PASSES if the computed Cd lands in
-the band.  Bands are intentionally generous — RANS on an automatically-generated mesh is a
-sanity/regression gate, not a certification, and bluff-body separation (sphere) is genuinely
-hard for steady RANS.
+Each case has a measured drag coefficient from the literature and a band the computed Cd must
+land in. A PASS means the bridge still behaves as it did, NOT that the number is accurate: the
+bands are set around what steady RANS gives, and the cube's band does not even contain the
+experimental value.
 
 Run (needs a provisioned OpenFOAM — see tools/provision_openfoam.py):
 
