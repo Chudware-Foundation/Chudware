@@ -6,6 +6,7 @@
 
 #include "doc/drawing_session.h"
 #include "doc/dwg.h"
+#include "doc/foreign_shapes.h"
 #include "doc/scad.h"
 #include "doc/scad_projection.h"
 #include "doc/sldprt_native.h"
@@ -890,7 +891,10 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                               f == "brep" || f == "step+" || f == "stepplus");
     if (is_brep_fmt) {
         try {
-            auto reread = import_bodies(out, (f == "stp") ? "step" : (f == "igs") ? "iges" : f);
+            const std::string kernel = f == "stp" ? "step" : f == "igs" ? "iges" : f;
+            // Chudware wrote this file a moment ago: no worker needed.
+            auto reread = kernel == "step" || kernel == "iges" || kernel == "brep"
+                ? read_kernel_bodies(out, kernel) : import_bodies(out, kernel);
             // With solids in the export, compare SOLIDS: the re-read splits non-solid remnants
             // (a drawing profile's faces and construction wires) into several bodies, so a
             // body count would reject a correct file. Without solids, compare bodies.
@@ -2428,7 +2432,7 @@ static std::shared_ptr<CompileResult> hydrate_from_display_cache(const Session& 
                                                                  const std::string& aicm,
                                                                  bool retessellate) {
     auto r = std::make_shared<CompileResult>();
-    r->shapes = brep_cache_decode(brep);
+    r->shapes = read_saved_bodies(brep, s.cache_trust == "verified");
     std::vector<std::string> names;
     if (!aicm.empty()) {
         if (!aicm_body_names(aicm, names) || names.size() != r->shapes.size())
@@ -2663,7 +2667,8 @@ static PartCacheOpen open_part_from_caches(Session& s,
     } else {
         json rep;
         restored = compile_cache_decode(*ck, s.doc, env_from_doc(s.doc), s.display_quality,
-                                        engine, mesh_ok ? ca : nullptr, rep);
+                                        engine, mesh_ok ? ca : nullptr, rep,
+                                        s.cache_trust == "verified");
         if (restored) {
             s.compile_cache = restored;
             // The loaded bytes ARE the encoding of this exact cache: a re-save of the
