@@ -3,6 +3,7 @@
 #include "sim_common.h"
 #include "sim_scene.h"
 
+#include <cctype>
 #include <filesystem>
 
 #include "../../renderer.h"
@@ -529,6 +530,21 @@ void drawAdvisorDisclosure(const Study &s) {
 
 } // namespace
 
+void simmgr::drawEngineWarnings(const nlohmann::json &warnings) {
+  for (const auto &item : warnings) {
+    if (!item.is_string())
+      continue;
+    const std::string w = item.get<std::string>();
+    // "mesh_shape: the mesh ..." carries a code for agents; people read the sentence.
+    std::size_t start = w.find_first_not_of("abcdefghijklmnopqrstuvwxyz_");
+    start = start != std::string::npos && start > 0 && w.compare(start, 2, ": ") == 0 ? start + 2 : 0;
+    std::string text = w.substr(start);
+    if (start > 0 && !text.empty())
+      text[0] = (char)std::toupper((unsigned char)text[0]);
+    kit::inlineStatus(text.c_str(), kit::Tone::Warn);
+  }
+}
+
 // Results step with no result. The pinned footer owns the actions (primary "Run <type>", plus
 // the blocker and "Go to <step>" when setup blocks the run), so the body says only what will
 // appear here — never the blocker again (one place per message).
@@ -1008,6 +1024,7 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                       "Compare peak stress on finer meshes before relying on "
                       "the safety factor.",
                       kit::Tone::Neutral);
+  drawEngineWarnings(s.warnings);
   if (!s.banner.empty())
     kit::inlineStatus(("Qualitative result: " + s.banner).c_str(),
                       kit::Tone::Warn);
@@ -1442,6 +1459,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
     addElementsChip(chips, s);
     drawOutcomeCard(status, chips, verdict);
   }
+  drawEngineWarnings(s.warnings);
 
   drawResultAnalysis(st, s);
   if (s.type == StudyType::Buckling && haveRes) {
@@ -1494,7 +1512,7 @@ void SimManager::drawAdvancedResults(AppState &st, Study &s) {
   } else if (s.type == StudyType::FreqResponse && haveRes) {
     // The response is built on the modal solve, so its warnings apply here too.
     if (const auto modal = res.find("modal_evidence"); modal != res.end() && modal->is_object())
-      sim::warningsList(*modal);
+      drawEngineWarnings(sim::jarr(*modal, "warnings"));
     if (!s.freqs.empty()) {
       std::vector<kit::KeyValueItem> rows;
       for (size_t i = 0; i < s.freqs.size(); ++i)

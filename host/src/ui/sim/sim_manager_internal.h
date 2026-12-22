@@ -215,6 +215,7 @@ inline void clearTransientResult(Study &s) {
   s.frontalMm2 = s.refAreaMm2 = 0.0;
   s.cpMin = s.cpMax = s.vmaxMps = 0.0;
   s.flowFields.clear();
+  s.warnings.clear();
   s.solverNotes.clear();
   s.nNodes = s.nElems = s.nDof = 0;
   s.adaptPasses.clear();
@@ -1592,6 +1593,9 @@ inline bool studyReady(const Study &s, std::string &blocker) {
   }
   return true;
 }
+// The engine's own warnings, one line each, right under a result's headline.
+void drawEngineWarnings(const nlohmann::json &warnings);
+
 } // namespace simmgr
 
 } // namespace ui
