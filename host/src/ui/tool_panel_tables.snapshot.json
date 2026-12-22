@@ -1302,8 +1302,8 @@
   "steering_turning_radius": "TURNING RADIUS of a steered vehicle, from its own solved geometry.",
   "stop_capture_session": "Stop the capture session and optionally run photogrammetry reconstruction.",
   "struct_analyze": "Run member-force and deflection analysis on a structural document.",
-  "struct_check": "Screen structural members for failure; most members get \"not checked\", not a pass.",
-  "struct_estimate": "Estimate structural material and installation costs from a dated rate table.",
+  "struct_check": "Check steel and wood members against AISC 360-16 and the 2018 NDS; preliminary only.",
+  "struct_estimate": "Estimate structural material and installation costs from a table of approximate rates.",
   "submit_bug_report": "Report a suspected Chudware bug, not an ordinary correctable call error.",
   "submit_part_photos": "Register the user's real photo FILES and/or submit the measurements you read from them.",
   "suggest_dimension_scheme": "Propose which dimensions to drive in a sketch, with process-aware tolerances.",
@@ -3253,10 +3253,10 @@
    "timeout_s": 600
   },
   "struct_analyze": {
-   "prompt_note": "struct_check already runs this same analysis plus the member screen — use struct_analyze only when you want raw member forces, no pass/fail."
+   "prompt_note": "struct_check already runs this same analysis plus the member checks — use struct_analyze only when you want raw member forces, no pass/fail."
   },
   "struct_check": {
-   "prompt_note": "A screen that can fail a member, not a go/no-go check. Report a pass only when passed is true; status not_checked is not a pass, and missing_checks says why (every beam in bending and every wood member). Self weight is not added. Input is an aicad.structure/1 JSON file on disk."
+   "prompt_note": "Preliminary member check, not sealed engineering. Report a pass only when passed is true; status not_checked is not a pass, and missing_checks says why. Set self_weight in a dead load case, and unbraced_length_mm only where something really braces the beam. Input is an aicad.structure/1 JSON file on disk."
   },
   "struct_estimate": {
    "prompt_note": "Rate-table budget figures, not vendor prices (those are bom_price — don't mix). Same structure doc as struct_check."

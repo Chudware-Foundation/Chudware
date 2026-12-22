@@ -699,6 +699,8 @@ add_library(chudware_structural STATIC
   structural/solver.cpp
   structural/sections.cpp
   structural/checks.cpp
+  structural/steel.cpp
+  structural/wood.cpp
   structural/estimate.cpp
   structural/structural_rpc.cpp)
 target_include_directories(chudware_structural PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

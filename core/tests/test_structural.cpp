@@ -18,6 +18,8 @@
 #include "structural/model.h"
 #include "structural/sections.h"
 #include "structural/solver.h"
+#include "structural/steel.h"
+#include "structural/wood.h"
 #include "structural/structural_rpc.h"
 
 using nlohmann::json;
@@ -78,15 +80,13 @@ const json* row_for(const json& results, const std::string& element_id) {
 TEST_CASE("material properties reject unknown keys instead of assuming softwood") {
     CHECK(material_properties("steel_a36").E == 200000.0);
     CHECK(material_properties("df_no2").E == 11000.0);
-    CHECK(material_properties("cedar").E == 12000.0);
-    CHECK(material_properties("cedar").G == 750.0);
+    CHECK(material_properties("cedar").E == doctest::Approx(1.0e6 * 0.00689476));  // NDS Table 4A
     CHECK_THROWS_AS(material_properties("something_else"), std::invalid_argument);
 }
 
 TEST_CASE("section properties rectangle") {
     const SectionProps p = section_properties("100x100", "cedar");
-    CHECK(p.E == 12000.0);
-    CHECK(p.G == 750.0);
+    CHECK(p.E == doctest::Approx(0.8e6 * 0.00689476));  // NDS Table 4D: a timber, not lumber
     CHECK(p.A == doctest::Approx(1e4));
     CHECK(p.Iz == doctest::Approx(100 * 100 * 100 * 100 / 12.0));
 }
@@ -220,6 +220,19 @@ TEST_CASE("lumber section lookup") {
     CHECK((*s)["d_actual_mm"].get<double>() == doctest::Approx(89).epsilon(0.01));
     CHECK((*s)["A"].get<double>() == doctest::Approx(3382));
     CHECK(!get_lumber_section("3x7").has_value());
+    CHECK_THROWS_AS(section_properties("3x7", "df_no2"), std::invalid_argument);  // not 3 mm
+    // NDS Supplement Table 1B, in inches: size, Ix, Iy. Iy of the 4x6 was 29 % low and the
+    // 6 in timbers were listed 1/4 in too shallow.
+    const double in4 = 25.4 * 25.4 * 25.4 * 25.4;
+    const struct { const char* size; double ix, iy; } published[] = {
+        {"2x4", 5.359, 0.984}, {"2x12", 178.0, 3.164}, {"4x6", 48.53, 19.65}, {"4x12", 415.3, 40.20},
+        {"6x6", 76.26, 76.26}, {"6x8", 193.4, 104.0}, {"6x10", 393.0, 131.7}, {"6x12", 697.1, 159.4}};
+    for (const auto& row : published) {
+        const auto found = get_lumber_section(row.size);
+        REQUIRE(found.has_value());
+        CHECK((*found)["Ix"].get<double>() / in4 == doctest::Approx(row.ix).epsilon(0.011));
+        CHECK((*found)["Iy"].get<double>() / in4 == doctest::Approx(row.iy).epsilon(0.011));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +264,7 @@ TEST_CASE("cantilever tip deflection hand-calc") {
     // Oracle-parity: PyNite reports exactly these (tip station is sampled).
     check_rel((*r)["shear_n"].get<double>(), 600.0000000000003, 1e-9);
     check_rel((*r)["moment_nmm"].get<double>(), 1800000.0000000005, 1e-9);
-    check_rel((*r)["deflection_mm"].get<double>(), -10.666666666666668, 1e-9);
+    check_rel((*r)["deflection_mm"].get<double>(), -expected_defl, 1e-9);
 }
 
 TEST_CASE("diagonal gravity preserves both normalized load components") {
@@ -342,6 +355,8 @@ TEST_CASE("result row shape matches the contract") {
 // ---------------------------------------------------------------------------
 
 TEST_CASE("portal frame parity (DEAD_LIVE)") {
+    // Reference: a separate solver (40 cubic pieces per member, Gauss quadrature, joints
+    // tied by multipliers) with the NDS stiffness of a cedar post and of a cedar 2x.
     const json out = rpc("struct_analyze",
                          {{"doc", load_fixture("portal.json")}, {"load_combo", "DEAD_LIVE"}});
     REQUIRE(out["results"].size() == 5);
@@ -352,16 +367,16 @@ TEST_CASE("portal frame parity (DEAD_LIVE)") {
     REQUIRE(p2 != nullptr);
     REQUIRE(b1 != nullptr);
     check_rel((*p1)["axial_n"].get<double>(), -10848.0);
-    check_rel((*p1)["shear_n"].get<double>(), -1760.9831581096253);
-    check_rel((*p1)["moment_nmm"].get<double>(), 2818795.9579463103);
-    check_rel((*p1)["deflection_mm"].get<double>(), 5.995169329386544);
+    check_rel((*p1)["shear_n"].get<double>(), -1735.614173);
+    check_rel((*p1)["moment_nmm"].get<double>(), 2777946.906501);
+    check_rel((*p1)["deflection_mm"].get<double>(), 12.854935, 1e-3);
     check_rel((*p2)["axial_n"].get<double>(), -10848.0);
-    check_rel((*p2)["moment_nmm"].get<double>(), -2818795.9579463094);
-    check_rel((*p2)["deflection_mm"].get<double>(), -5.995169329386544);
-    check_rel((*b1)["axial_n"].get<double>(), -1760.9831581096253);
+    check_rel((*p2)["moment_nmm"].get<double>(), -2777946.906501);
+    check_rel((*p2)["deflection_mm"].get<double>(), -12.854935, 1e-3);
+    check_rel((*b1)["axial_n"].get<double>(), -1735.614173);
     check_rel((*b1)["shear_n"].get<double>(), 4192.0);
-    check_rel((*b1)["moment_nmm"].get<double>(), 2818795.9579463103);
-    check_rel((*b1)["deflection_mm"].get<double>(), -90.45101089820633);
+    check_rel((*b1)["moment_nmm"].get<double>(), 2777946.906501);
+    check_rel((*b1)["deflection_mm"].get<double>(), -163.677385, 1e-3);
 }
 
 TEST_CASE("released two-bar truss matches joint-equilibrium closed form") {
@@ -444,36 +459,6 @@ TEST_CASE("multi-combo run (list param)") {
 // D/C checks (mirrors test_checks.py + the oracle check rows)
 // ---------------------------------------------------------------------------
 
-TEST_CASE("check_member steel LRFD hand-calc (W8x31 A992 acceptance case)") {
-    const auto section = get_aisc_section("W8X31");
-    REQUIRE(section.has_value());
-    // φMy = 0.90 × Sx × 344.7; demand at 80% → dc_bending ≈ 0.800.
-    const double capacity = 0.90 * (*section)["Sx"].get<double>() * 344.7;
-    const json row = {{"element_id", "b1"}, {"combo", "DEAD_LIVE"},
-                      {"axial_n", 0.0}, {"moment_nmm", 0.80 * capacity}};
-    const CheckResult cr = check_member(row, *section, "steel_a992");
-    CHECK(cr.dc_bending == doctest::Approx(0.80).epsilon(1e-9));
-    CHECK(cr.governing_limit == "bending_yield_LRFD");
-    CHECK(!cr.passed);  // lateral-torsional buckling is not checked
-    CHECK(cr.to_dict()["disclaimer"] == kCheckDisclaimer);
-    CHECK_THROWS_AS(dc_ratio_axial(1000.0, 0.0, 248.0), std::invalid_argument);
-    CHECK_THROWS_AS(dc_ratio_bending(1000.0, 100.0,
-                                     std::numeric_limits<double>::infinity()),
-                    std::invalid_argument);
-}
-
-TEST_CASE("check_member wood combines axial and bending utilization") {
-    const auto section = get_lumber_section("2x4");
-    REQUIRE(section.has_value());
-    const json row = {{"element_id", "j1"}, {"combo", "DEAD_LIVE"},
-                      {"axial_n", -9000.0}, {"moment_nmm", 100000.0}};
-    const CheckResult cr = check_member(row, *section, "df_no2");
-    CHECK(cr.dc_axial == doctest::Approx(9000.0 / (9.307 * 3382.0)));
-    CHECK(cr.dc_bending == doctest::Approx(100000.0 / (6.205 * 50250.0)));
-    CHECK(cr.dc_ratio == doctest::Approx(cr.dc_axial + cr.dc_bending));
-    CHECK(cr.governing_limit == "combined_axial_bending_ASD_NDS");
-}
-
 TEST_CASE("struct_check reports deflection and unavailable footing checks honestly") {
     const json out = rpc("struct_check",
                          {{"doc", load_fixture("portal.json")}, {"load_combo", "DEAD_LIVE"}});
@@ -554,21 +539,179 @@ bool names(const json& row, const std::string& text) {
 
 }  // namespace
 
-TEST_CASE("column strength matches published AISC examples") {
-    constexpr double kip = 4448.2216152605, in = 25.4, ksi = 6.894757293168;
-    // AISC Design Examples v15.1, E.1A: W14x132 A992, 30 ft pinned, 893 kips.
-    CHECK(steel_column_strength_n(38.8 * in * in, 3.76 * in, 360.0 * in, 50.0 * ksi) / kip ==
+// ---------------------------------------------------------------------------
+// published design examples; values are LRFD unless noted
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr double kIn = 25.4, kKip = 4448.2216152605, kKsi = 6.894757293168;
+constexpr double kKipFt = kKip * 12.0 * kIn, kPsi = kKsi / 1000.0;
+
+struct UsShape { double A, d, bf, tf, tw, Ix, Sx, Zx, Iy, Sy, Zy, J, Cw; };  // inches
+
+json us_shape(const UsShape& u) {
+    const double i2 = kIn * kIn, i3 = i2 * kIn, i4 = i3 * kIn, i6 = i3 * i3;
+    return {{"shape", "I"}, {"A", u.A * i2}, {"d", u.d * kIn}, {"bf", u.bf * kIn},
+            {"tf", u.tf * kIn}, {"tw", u.tw * kIn}, {"Ix", u.Ix * i4}, {"Sx", u.Sx * i3},
+            {"Zx", u.Zx * i3}, {"Iy", u.Iy * i4}, {"Sy", u.Sy * i3}, {"Zy", u.Zy * i3},
+            {"J", u.J * i4}, {"Cw", u.Cw * i6}};
+}
+
+// Hollow section from its inch dimensions; `design_wall` is the wall after B4.2.
+json us_hollow(const char* shape, double depth, double width, double design_wall) {
+    return {{"shape", shape}, {"A", 1.0}, {"Sx", 1.0}, {"Sy", 1.0},  // replaced from the walls
+            {"d", depth * kIn}, {"bf", width * kIn}, {"tw", design_wall / 0.93 * kIn}};
+}
+
+const UsShape kW18x50 = {14.7, 18.0, 7.50, 0.570, 0.355, 800, 88.9, 101, 40.1, 10.7, 16.6, 1.24, 3040};
+const UsShape kW21x48 = {14.1, 20.6, 8.14, 0.430, 0.350, 959, 93.0, 107, 38.7, 9.52, 14.9, 0.803, 3950};
+const UsShape kW14x99 = {29.1, 14.2, 14.6, 0.780, 0.485, 1110, 157, 173, 402, 55.2, 83.6, 5.37, 18000};
+
+}  // namespace
+
+TEST_CASE("AISC examples: beam bending strength") {
+    const double fy = 50.0 * kKsi, ft = 12.0 * kIn;
+    // F.1-2A: W18x50 braced at the third points of 35 ft, Cb neglected: 302 kip-ft (chart).
+    CHECK(*steel_strength(us_shape(kW18x50), fy, 0, 35.0 / 3.0 * ft, 0).bending_major_nmm / kKipFt ==
+          doctest::Approx(302.0).epsilon(0.005));
+    // F.1-3B: 17.5 ft with Cb = 1.30 gives 288, so 288 / 1.30 here (elastic range, F2-4).
+    CHECK(*steel_strength(us_shape(kW18x50), fy, 0, 17.5 * ft, 0).bending_major_nmm / kKipFt ==
+          doctest::Approx(288.0 / 1.30).epsilon(0.005));
+    // F.1-1A: braced all along, 379. F.3: W21x48 has noncompact flanges, 398.
+    CHECK(*steel_strength(us_shape(kW18x50), fy, 0, 1.0, 0).bending_major_nmm / kKipFt ==
+          doctest::Approx(379.0).epsilon(0.005));
+    CHECK(*steel_strength(us_shape(kW21x48), fy, 0, 1.0, 0).bending_major_nmm / kKipFt ==
+          doctest::Approx(398.0).epsilon(0.005));
+    // F.5: W12x58 about its minor axis, 122.
+    const UsShape w12x58 = {17.0, 12.2, 10.0, 0.640, 0.360, 475, 78.0, 86.4, 107, 21.4, 32.5, 2.10, 3570};
+    CHECK(*steel_strength(us_shape(w12x58), fy, 0, 1.0, 0).bending_minor_nmm / kKipFt ==
+          doctest::Approx(122.0).epsilon(0.005));
+    // F.8B: HSS8x8x3/16, slender flange, 45.4. F.7: a compact pipe is 0.9 Fy Z.
+    CHECK(*steel_strength(us_hollow("box", 8, 8, 0.174), fy, 0, 21.0 * ft, 0).bending_major_nmm / kKipFt ==
+          doctest::Approx(45.4).epsilon(0.005));
+    // Bentley AISC 360-16 pipe verification, 10 x 0.25 in: 1070 kip-in.
+    CHECK(*steel_strength(us_hollow("tube", 10, 10, 0.25), fy, 0, 60.0 * kIn, 60.0 * kIn).bending_major_nmm /
+              (kKip * kIn) == doctest::Approx(1070.0).epsilon(0.005));
+}
+
+TEST_CASE("elastic lateral buckling agrees with the classical formula") {
+    // pi/L sqrt(E Iy G J + (pi E / L)^2 Iy Cw), the User Note to F2.
+    const json w = us_shape(kW18x50);
+    const double E = 29000.0, G = 11200.0, L = 40.0 * 12.0;
+    const double pi = 3.14159265358979;
+    const double mcr = pi / L * std::sqrt(E * 40.1 * G * 1.24 + std::pow(pi * E / L, 2) * 40.1 * 3040.0);
+    CHECK(*steel_strength(w, 50.0 * kKsi, 0, L * kIn, 0).bending_major_nmm / (kKip * kIn) ==
+          doctest::Approx(0.9 * mcr).epsilon(0.01));
+}
+
+TEST_CASE("AISC examples: column and shear strength") {
+    const double fy = 50.0 * kKsi, ft = 12.0 * kIn;
+    // E.1A: W14x132, 30 ft, 893 kips.
+    const UsShape w14x132 = {38.8, 14.7, 14.7, 1.03, 0.645, 1530, 209, 234, 548, 74.5, 113, 12.3, 25500};
+    CHECK(*steel_strength(us_shape(w14x132), fy, 30.0 * ft, 0, 0).compression_n / kKip ==
           doctest::Approx(893.0).epsilon(0.005));
-    // Example H.4: W10x33 A992, 14 ft, 168 kips allowable, so 168 x 1.67 x 0.90 here.
-    const auto w10 = get_aisc_section("W10X33");
-    REQUIRE(w10.has_value());
-    const double area = (*w10)["A"].get<double>();
-    CHECK(steel_column_strength_n(area, std::sqrt((*w10)["Iy"].get<double>() / area), 168.0 * in,
-                                  50.0 * ksi) / kip ==
-          doctest::Approx(168.0 * 1.67 * 0.90).epsilon(0.005));
-    // Hand value: 0.6 x 50 ksi x 16.0 in x 0.305 in, phi = 1.0 (AISC 360-16 G2.1a).
-    CHECK(steel_i_shear_strength_n(16.0 * in, 0.305 * in, 0.505 * in, 50.0 * ksi) / kip ==
-          doctest::Approx(146.4).epsilon(0.001));
+    // E.2: built up from 1 x 8 flanges and a slender 1/4 x 15 web, 15 ft, 500 kips.
+    const UsShape e2 = {19.75, 17.0, 8.0, 1.0, 0.25, 1095, 129, 142, 85.4, 21.3, 32.2, 5.4, 5460};
+    CHECK(*steel_strength(us_shape(e2), fy, 15.0 * ft, 0, 0).compression_n / kKip ==
+          doctest::Approx(500.0).epsilon(0.01));
+    // E.10: HSS12x8x3/16, both walls slender, 24 ft, 101 kips allowable.
+    CHECK(*steel_strength(us_hollow("box", 12, 8, 0.174), fy, 24.0 * ft, 0, 0).compression_n / kKip ==
+          doctest::Approx(101.0 * 1.67 * 0.90).epsilon(0.01));
+    // Bentley pipe verification: 337.0 kips over 60 in, 103.4 kips shear.
+    const SteelStrength pipe = steel_strength(us_hollow("tube", 10, 10, 0.25), fy, 60.0 * kIn, 0, 60.0 * kIn);
+    CHECK(*pipe.compression_n / kKip == doctest::Approx(337.0).epsilon(0.005));
+    CHECK(*pipe.shear_major_n / kKip == doctest::Approx(103.4).epsilon(0.005));
+    // G.1: W24x62, 306 kips. G.6: W21x48 along its flanges, 189 kips.
+    const UsShape w24x62 = {18.2, 23.7, 7.04, 0.590, 0.430, 1550, 131, 153, 34.5, 9.80, 15.7, 1.71, 4620};
+    CHECK(*steel_strength(us_shape(w24x62), fy, 0, 0, 0).shear_major_n / kKip ==
+          doctest::Approx(306.0).epsilon(0.005));
+    CHECK(*steel_strength(us_shape(kW21x48), fy, 0, 0, 0).shear_minor_n / kKip ==
+          doctest::Approx(189.0).epsilon(0.005));
+    // G.4: HSS6x4x3/8, Fy = 46 ksi, 85.9 kips.
+    CHECK(*steel_strength(us_hollow("box", 6, 4, 0.349), 46.0 * kKsi, 0, 0, 0).shear_major_n / kKip ==
+          doctest::Approx(85.9).epsilon(0.005));
+}
+
+TEST_CASE("AISC examples: combined bending and compression") {
+    // H.1B: W14x99, 14 ft, 400 kips with 250 and 80 kip-ft second-order moments: 0.928.
+    json section = us_shape(kW14x99);
+    section["length_mm"] = section["beam_length_mm"] = 14.0 * 12.0 * kIn;
+    const SteelStrength c = steel_strength(section, 344.7, 168.0 * kIn, 168.0 * kIn, 0);
+    CHECK(*c.compression_n / kKip == doctest::Approx(1130.0).epsilon(0.005));
+    CHECK(*c.bending_major_nmm / kKipFt == doctest::Approx(642.0).epsilon(0.005));
+    CHECK(*c.bending_minor_nmm / kKipFt == doctest::Approx(311.0).epsilon(0.005));
+    const json row = {{"axial_n", -400.0 * kKip}, {"moment_nmm", 0.0},
+                      {"moment_z_nmm", 250.0 * kKipFt}, {"moment_y_nmm", 80.0 * kKipFt},
+                      {"stability_analysed", true}};
+    const CheckResult r = check_member(row, section, "steel_a992");
+    // The member's own bowing (A-8-3) is added on top of the example's moments.
+    const double ei = 0.8 * 3.14159265358979 * 3.14159265358979 * 29000.0 / (168.0 * 168.0);
+    const double b1x = 1.0 / (1.0 - 400.0 / (ei * 1110.0)), b1y = 1.0 / (1.0 - 400.0 / (ei * 402.0));
+    const double expected = 400.0 / 1130.0 + 8.0 / 9.0 * (b1x * 250.0 / 642.0 + b1y * 80.0 / 311.0);
+    CHECK(400.0 / 1130.0 + 8.0 / 9.0 * (250.0 / 642.0 + 80.0 / 311.0) == doctest::Approx(0.928).epsilon(0.002));
+    CHECK(r.dc_ratio == doctest::Approx(expected).epsilon(0.005));
+    CHECK(r.missing_checks.empty());
+    CHECK(r.governing_limit == "combined_axial_bending_LRFD");
+    CHECK(r.to_dict()["disclaimer"] == kCheckDisclaimer);
+}
+
+TEST_CASE("NDS examples: wood column, beam and combined loading") {
+    // Aghayere and Vigil, Structural Wood Design 2nd ed., example 5.6: 6x6 DF-L No. 1, 12 ft,
+    // D + S. Published FcE 695 psi, CP 0.502, allowable 17463 lb.
+    WoodValues v;
+    v.fb = 1200 * kPsi, v.ft = 825 * kPsi, v.fv = 170 * kPsi, v.fc = 1000 * kPsi;
+    v.e = 1.6e6 * kPsi, v.e_min = 580000 * kPsi;
+    constexpr double lb = kKip / 1000.0;
+    WoodLoad load;
+    load.compression_n = 17000.0 * lb;
+    const WoodRatios column = wood_check(v, 5.5 * kIn, 5.5 * kIn, 144.0 * kIn, 0, 1.15, load);
+    CHECK(column.cp == doctest::Approx(0.502).epsilon(0.005));
+    CHECK(column.compression == doctest::Approx(17000.0 / 17463.0).epsilon(0.005));
+    // Dlubal KB 1714: 2x4 Southern Pine No. 2, 36 in, le = 1.37 lu + 3 d, CD = 1.6.
+    // Published CL 0.982, CP 0.29, eq. 3.9-3 0.98 with a flat-use factor of 1.1 and CL on
+    // the flatwise term, neither of which this check applies.
+    v.fb = 1100 * kPsi, v.fc = 1450 * kPsi, v.e_min = 510000 * kPsi;
+    const double area = 1.5 * 3.5 * kIn * kIn, s1 = 1.5 * 3.5 * 3.5 / 6.0, s2 = 3.5 * 1.5 * 1.5 / 6.0;
+    const double i3 = kIn * kIn * kIn;
+    load.compression_n = 171 * kPsi * area;
+    load.moment_edge_nmm = 353 * kPsi * s1 * i3;
+    load.moment_flat_nmm = 1029 * kPsi * s2 * i3;
+    const WoodRatios truss =
+        wood_check(v, 1.5 * kIn, 3.5 * kIn, 36.0 * kIn, (1.37 * 36.0 + 10.5) * kIn, 1.6, load);
+    CHECK(truss.cl == doctest::Approx(0.982).epsilon(0.002));
+    CHECK(truss.cp == doctest::Approx(0.29).epsilon(0.01));
+    const double fbe = 6577.0, room2 = 1.0 - 171.0 / 728.0 - std::pow(353.0 / fbe, 2);
+    const double published = std::pow(171.0 / 673.0, 2) + 353.0 / (1729.0 * (1.0 - 171.0 / 3963.0)) +
+                             1029.0 / (1936.0 * room2);
+    CHECK(published == doctest::Approx(0.98).epsilon(0.01));
+    CHECK(truss.combined == doctest::Approx(published + 1029.0 / room2 * (1.0 / 1760.0 - 1.0 / 1936.0))
+                                .epsilon(0.005));
+    // Dlubal KB 1587: 4x14, le = 23.86 ft, FbE 2539 psi, CL 0.96.
+    v.fb = 1350 * 0.80 * 1.15 * kPsi, v.e_min = 655500 * kPsi;
+    load = {};
+    load.moment_edge_nmm = 1.0;
+    CHECK(wood_check(v, 3.5 * kIn, 13.25 * kIn, 1.0, 23.86 * 12.0 * kIn, 1.0, load).cl ==
+          doctest::Approx(0.96).epsilon(0.005));
+}
+
+TEST_CASE("wood values follow the NDS Supplement by size") {
+    // Table 4A, DF-L No. 2 2x4: 900 x 1.5, 575 x 1.5, 180, 1350 x 1.15.
+    const WoodValues lumber = wood_values("df_no2", 38, 89);
+    CHECK(lumber.fb / kPsi == doctest::Approx(1350.0));
+    CHECK(lumber.ft / kPsi == doctest::Approx(862.5));
+    CHECK(lumber.fv / kPsi == doctest::Approx(180.0));
+    CHECK(lumber.fc / kPsi == doctest::Approx(1552.5));
+    // Table 4D: a 6x6 is Posts and Timbers, a 6x12 Beams and Stringers. Both are much weaker
+    // than the 2 to 4 in lumber values once used for them.
+    CHECK(wood_values("df_no2", 140, 140).fc / kPsi == doctest::Approx(700.0));
+    CHECK(wood_values("df_no2", 286, 140).fb / kPsi == doctest::Approx(875.0));
+    CHECK(wood_values("df_no2", 140, 286).fc / kPsi == doctest::Approx(600.0));
+    CHECK(wood_values("cedar_no2", 38, 286).fb / kPsi == doctest::Approx(700.0));
+    CHECK(section_properties("6x6", "df_no2").E / kPsi == doctest::Approx(1.3e6));
+    CHECK(section_properties("2x4", "cedar").E / kPsi == doctest::Approx(1.0e6));
+    CHECK(wood_grade_known("DF_No2"));
+    CHECK(!wood_grade_known("df_no3"));
 }
 
 TEST_CASE("a column loaded far past its buckling strength fails") {
@@ -591,15 +734,26 @@ TEST_CASE("a fully checked column passes just below its strength and fails just 
     CHECK(ok["complete"] == true);
     CHECK(ok["passed"] == true);
     CHECK(check_one(column("W8X31", "steel_a992", 10000.0, 1.02 * 240.6e3))["passed"] == false);
-    // The same load on a column whose top is free to sway is not a pass.
-    json sway = column("W8X31", "steel_a992", 10000.0, 100e3);
-    sway["supports"] = {{{"element_id", "m"}, {"end", "i"},
-                         {"restraints", {true, true, true, true, true, true}}}};
-    const json out = check_one(sway);
-    CHECK(out["results"][0]["status"] == "not_checked");
-    CHECK(out["results"][0]["dc_ratio"].is_null());
-    CHECK(names(out["results"][0], "sidesway"));
-    CHECK(out["passed"] == false);
+}
+
+TEST_CASE("a flagpole column fails at its sway buckling load") {
+    // Free at the top: it buckles at a quarter of the pinned load, 0.8 of that with the
+    // reduced stiffness of the direct analysis method, 61 kN here.
+    auto flagpole = [](double factored) {
+        json doc = column("W8X31", "steel_a992", 10000.0, factored);
+        doc["supports"] = {{{"element_id", "m"}, {"end", "i"},
+                            {"restraints", {"ux", "uy", "uz", "rx", "ry", "rz"}}}};
+        return check_one(doc)["results"][0];
+    };
+    const double euler = 3.14159265358979 * 3.14159265358979 * 200000.0 * 15442185.9 / 4e8;
+    const json over = flagpole(1.05 * 0.8 * euler);
+    CHECK(over["status"] == "evaluated");
+    CHECK(over["governing_limit"] == "frame_buckling");
+    CHECK(over["dc_ratio"].get<double>() == doctest::Approx(1.05).epsilon(0.01));
+    CHECK(over["passed"] == false);
+    // The effective length method (K = 2) allows 0.9 x 0.877 x euler, 60 kN, so it agrees.
+    CHECK(1.05 * 0.8 > 0.9 * 0.877);
+    CHECK(flagpole(0.9 * 0.8 * euler)["passed"] == true);
 }
 
 TEST_CASE("a short beam over its shear strength fails") {
@@ -611,58 +765,200 @@ TEST_CASE("a short beam over its shear strength fails") {
     CHECK(row["status"] == "evaluated");
     CHECK(row["governing_limit"] == "shear_LRFD");
     CHECK(row["dc_ratio"].get<double>() == doctest::Approx(2083070.0 / 651148.0).epsilon(0.001));
-    // A hollow section has no shear check, so it says so.
-    CHECK(names(check_one(beam("RHS100x50x4", "steel", 2000.0, json::array({udl("dead", 0.5)})))["results"][0],
+    // A built-up I shape has no shear check, so it says so.
+    CHECK(names(check_one(beam("I200x100x6x10", "steel", 2000.0, json::array({udl("dead", 0.5)})))["results"][0],
                 "shear"));
 }
 
-TEST_CASE("a beam in bending is not a pass without a lateral buckling check") {
-    const json out = check_one(beam("W16X40", "steel_a992", 9000.0, json::array({udl("dead", 2.0)})));
-    const json& row = out["results"][0];
-    CHECK(row["status"] == "not_checked");
+TEST_CASE("a long beam fails by lateral buckling unless its flange is braced") {
+    // W16x40 over 9 m. Unbraced, phi Mn by the classical formula is about 106 kN m; braced, 371.
+    const double w = 200e6 * 8.0 / (9000.0 * 9000.0) / 1.4;
+    json doc = beam("W16X40", "steel_a992", 9000.0, json::array({udl("dead", w)}));
+    json row = check_one(doc)["results"][0];
+    CHECK(row["dc_bending"].get<double>() > 1.7);
+    CHECK(row["governing_limit"] == "bending_LRFD");
     CHECK(row["passed"] == false);
-    CHECK(row["dc_ratio"].is_null());
-    CHECK(row["partial_dc_ratio"].get<double>() < 1.0);
+    doc["elements"][0]["unbraced_length_mm"] = 1000.0;
+    row = check_one(doc)["results"][0];
+    CHECK(row["dc_bending"].get<double>() == doctest::Approx(200e6 / (0.9 * 344.7 * 1196255.672)).epsilon(1e-3));
+    CHECK(row["missing_checks"].empty());
+    // The same beam drawn as two pieces is not braced at the joint between them.
+    doc["elements"][0].erase("unbraced_length_mm");
+    json second = doc["elements"][0];
+    doc["elements"][0]["length_mm"] = second["length_mm"] = 4500.0;
+    second["id"] = "n";
+    second["transform"][3] = 4500.0;
+    doc["elements"].push_back(second);
+    doc["supports"][1]["element_id"] = "n";
+    CHECK(check_one(doc)["results"][0]["dc_bending"].get<double>() > 1.7);
+    // Shapes without bending clauses here still say so.
+    row = check_one(beam("C6X13", "steel_a36", 3000.0, json::array({udl("dead", 0.1)})))["results"][0];
+    CHECK(row["status"] == "not_checked");
     CHECK(names(row, "lateral-torsional"));
-    CHECK(out["complete"] == false);
-    CHECK(out["passed"] == false);
 }
 
-TEST_CASE("wood is not a pass without its stability and grade data") {
-    // 2x4 stud, 2.4 m, 20 kN: Euler load 8.4 kN about the weak axis.
+TEST_CASE("wood is checked for buckling and passes only with a known grade") {
+    // 2x4 stud, 2.4 m, 20 kN: far over its buckling strength.
     const json stud = check_one(column("2x4", "cedar", 2400.0, 20000.0))["results"][0];
     CHECK(stud["passed"] == false);
     CHECK(stud["status"] == "evaluated");
-    CHECK(stud["governing_limit"] == "column_buckling_euler");
-    const json light = check_one(column("2x4", "df_no2", 2400.0, 1000.0))["results"][0];
-    CHECK(light["passed"] == false);
-    CHECK(light["status"] == "not_checked");
-    CHECK(names(light, "NDS 3.7"));
-    CHECK(names(light, "grade"));
+    // 4x4 post, 2.4 m, dead load alone. le/d = 27: FcE = 656 psi, CP by 3.7-1 = 0.412.
+    const double allowable = 0.4116 * 1350 * 1.15 * 0.9 * kPsi * 89 * 89;
+    const json ok = check_one(column("4x4", "df_no2", 2400.0, 1.4 * 0.97 * allowable));
+    CHECK(ok["results"][0]["combo"] == "ASD_DEAD");
+    CHECK(ok["passed"] == true);
+    CHECK(check_one(column("4x4", "df_no2", 2400.0, 1.4 * 1.03 * allowable))["passed"] == false);
+    const json unknown = check_one(column("4x4", "wood", 2400.0, 1000.0))["results"][0];
+    CHECK(unknown["status"] == "not_checked");
+    CHECK(names(unknown, "grade"));
 }
 
-TEST_CASE("a load in no combination is named and blocks the pass") {
+TEST_CASE("every combination the loads call for is checked") {
     const json doc = beam("W8X31", "steel_a992", 4000.0, json::array({udl("dead", 1.0), udl("snow", 500.0)}));
     const json checked = rpc("struct_check", {{"doc", doc}});
-    REQUIRE(checked["loads_not_included"].size() == 1);
-    CHECK(checked["loads_not_included"][0]["kind"] == "snow");
-    CHECK(names(checked["results"][0], "snow"));
-    CHECK(checked["results"][0]["passed"] == false);
+    CHECK(checked["loads_not_included"].empty());
+    CHECK(checked["passed"] == false);  // 1.6 x snow; it passed at 0.02 once
     CHECK(checked["self_weight_included"] == false);
     CHECK(rpc("struct_analyze", {{"doc", doc}})["loads_not_included"].size() == 1);
-    // A column that passes on its own does not pass with a left-out live load.
-    json column_doc = column("W8X31", "steel_a992", 3000.0, 100e3);
-    CHECK(check_one(column_doc)["passed"] == true);
-    column_doc["load_cases"].push_back({{"kind", "live"}, {"point", {{"p_n", 1e7}}}});
-    CHECK(check_one(column_doc)["passed"] == false);
+
+    auto combos_of = [](const std::set<std::string>& kinds) {
+        std::vector<std::string> names;
+        for (const LoadCombo& c : strength_combos(kinds)) names.push_back(c.name);
+        return names;
+    };
+    CHECK(combos_of({"dead"}) == std::vector<std::string>{"DEAD_ONLY"});
+    CHECK(combos_of({"dead", "live"}) == std::vector<std::string>{"DEAD_ONLY", "DEAD_LIVE"});
+    CHECK(combos_of({"dead", "wind"}) ==
+          std::vector<std::string>{"DEAD_ONLY", "DEAD_WIND_LIVE_SNOW", "UPLIFT_WIND"});
+    CHECK(combos_of({"dead", "live", "snow", "wind"}).size() == 7);
+    // Passes 1.2D, fails 1.4D.
+    const json column_doc = column("W8X31", "steel_a992", 10000.0, 1.1 * 240.6e3);
+    CHECK(rpc("struct_check", {{"doc", column_doc}, {"load_combo", "DEAD_LIVE"}})["passed"] == false);
 }
 
-TEST_CASE("1.4D is checked even when another combination is asked for") {
-    // Passes 1.2D, fails 1.4D.
-    json doc = column("W8X31", "steel_a992", 10000.0, 1.1 * 240.6e3);
-    const json out = rpc("struct_check", {{"doc", doc}, {"load_combo", "DEAD_LIVE"}});
-    CHECK(out["load_combos_checked"] == json({"DEAD_LIVE", "DEAD_ONLY"}));
-    CHECK(out["passed"] == false);
+TEST_CASE("wind uplift is found even when gravity loads alone pass") {
+    // Hanger-like column: 100 kN down, 400 kN wind pulling up: 400 - 0.9 x 100 in tension.
+    json doc = column("W8X31", "steel_a992", 3000.0, 140e3);
+    doc["load_cases"].push_back({{"kind", "wind"}, {"gravity", {0, 0, 1}}, {"point", {{"p_n", 400e3}}}});
+    const json out = rpc("struct_check", {{"doc", doc}});
+    bool found = false;
+    for (const json& row : out["results"]) {
+        if (row["combo"] != "UPLIFT_WIND") continue;
+        found = true;
+        CHECK(row["dc_axial"].get<double>() == doctest::Approx(310e3 / (0.9 * 344.7 * 5890.3108)).epsilon(1e-6));
+    }
+    CHECK(found);
+}
+
+TEST_CASE("self weight and loads on chosen members") {
+    json weight = {{"kind", "dead"}, {"self_weight", true}};
+    json doc = beam("W8X31", "steel_a992", 4000.0, json::array({weight}));
+    const json out = rpc("struct_analyze", {{"doc", doc}, {"load_combo", "DEAD_ONLY"}});
+    double total = 0.0;
+    for (const json& r : out["reactions"]) total += r["fz_n"].get<double>();
+    // 31 lb/ft over 4 m is 1.81 kN.
+    CHECK(total / 1.4 == doctest::Approx(31.0 * kKip / 1000.0 / (12.0 * kIn) * 4000.0).epsilon(0.005));
+    CHECK(out["self_weight_included"] == true);
+    // Two separate beams, only one of them loaded.
+    json other = doc["elements"][0];
+    other["id"] = "n";
+    other["transform"][7] = 5000.0;
+    doc["elements"].push_back(other);
+    doc["supports"].push_back({{"element_id", "n"}, {"end", "i"}, {"restraints", {"ux", "uy", "uz", "rx", "ry", "rz"}}});
+    json load = udl("dead", 2.0);
+    load["element_ids"] = {"n"};
+    doc["load_cases"] = json::array({load});
+    const json rows = rpc("struct_analyze", {{"doc", doc}, {"load_combo", "DEAD_ONLY"}})["results"];
+    CHECK(rows[0]["moment_nmm"].get<double>() == 0.0);
+    CHECK(std::abs(rows[1]["moment_nmm"].get<double>()) == doctest::Approx(1.4 * 2.0 * 4000.0 * 4000.0 / 2.0));
+    // Mistyped keys and ids are refused, not ignored.
+    doc["load_cases"][0]["element_ids"] = {"nope"};
+    CHECK(rpc("struct_analyze", {{"doc", doc}})["code"] == "invalid_schema");
+    doc["load_cases"][0] = udl("dead", 2.0);
+    doc["load_cases"][0]["element_id"] = "n";
+    CHECK(rpc("struct_analyze", {{"doc", doc}})["code"] == "invalid_schema");
+}
+
+TEST_CASE("an overhang is judged from the line between its ends") {
+    // Both ends of a beam sink by the same support-free amount would hide; here the chord
+    // deflection of a simple span equals the plain one, 5 w L^4 / 384 E I.
+    const json doc = beam("W8X31", "steel_a992", 4000.0, json::array({udl("dead", 10.0)}));
+    const json row = rpc("struct_analyze", {{"doc", doc}, {"load_combo", "DEAD_ONLY"}})["results"][0];
+    CHECK(row["deflection_from_chord_mm"].get<double>() ==
+          doctest::Approx(5.0 * 14.0 * std::pow(4000.0, 4) / (384.0 * 200000.0 * 45785456.816)).epsilon(1e-3));
+}
+
+// ---------------------------------------------------------------------------
+// second-order analysis against published benchmarks
+// ---------------------------------------------------------------------------
+
+TEST_CASE("second-order cantilever matches AISC 360-16 commentary benchmark case 2") {
+    // W14x48, 28 ft, 1 kip sideways at the top; base moments without shear deformation.
+    json doc = column("W14X48", "steel_a992", 336.0 * kIn, 1.0);
+    doc["supports"] = {{{"element_id", "m"}, {"end", "i"},
+                        {"restraints", {"ux", "uy", "uz", "rx", "ry", "rz"}}},
+                       {{"element_id", "m"}, {"end", "j"}, {"restraints", {"ux"}}}};
+    const double axial[] = {100, 150, 200}, moment[] = {469, 598, 848}, tip[] = {1.33, 1.75, 2.56};
+    for (int i = 0; i < 3; ++i) {
+        doc["load_cases"] = {{{"kind", "dead"}, {"point", {{"p_n", axial[i] * kKip / 1.4}}}},
+                             {{"kind", "dead"}, {"gravity", {0, 1, 0}}, {"point", {{"p_n", kKip / 1.4}}}}};
+        const json row = rpc("struct_analyze", {{"doc", doc}, {"load_combo", "DEAD_ONLY"},
+                                                {"second_order", true}})["results"][0];
+        // The commentary asks for 3 % on moment and 5 % on deflection.
+        CHECK(std::abs(row["moment_nmm"].get<double>()) / (kKip * kIn) ==
+              doctest::Approx(moment[i]).epsilon(0.03));
+        CHECK(std::abs(row["deflection_mm"].get<double>()) / kIn == doctest::Approx(tip[i]).epsilon(0.05));
+    }
+}
+
+TEST_CASE("second-order sway portal matches a published frame") {
+    // Enercalc 3D verification example 4: 60 ft x 24 ft portal, pinned bases, columns
+    // 248 in4 and 13.3 in2, beam 2850 in4 and 24.8 in2. Reference: sway 4.4 then 8.1 in,
+    // beam moments 8708 / 2044 then 9078 / 2661 kip-in.
+    // The built-up I shapes below have those areas and inertias.
+    const double h = 288.0 * kIn, span = 720.0 * kIn, f = kKip / 1.4;
+    const char* post = "I261.62x150.362x8.89x22.106";
+    const json along_y = {-1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, h, 0, 0, 0, 1};
+    json right = kUpright;
+    right[7] = span;
+    json top = right;  // a short unloaded piece above the joint reads the joint's sway
+    top[11] = h;
+    auto member = [](const char* id, const char* section, double length, const json& at) {
+        return json{{"element_type", "beam"}, {"id", id}, {"section_name", section},
+                    {"material", "steel_a992"}, {"length_mm", length}, {"transform", at}};
+    };
+    const json pinned = {"ux", "uy", "uz", "ry", "rz"}, in_plane = {"ux"};
+    json doc = {{"schema", kSchema}, {"units", "mm"},
+                {"elements", {member("left", post, h, kUpright), member("right", post, h, right),
+                              member("beam", "I678.434x244.135x11.684x17.365", span, along_y),
+                              member("mark", post, 25.0, top)}},
+                {"supports", {{{"element_id", "left"}, {"end", "i"}, {"restraints", pinned}},
+                              {{"element_id", "right"}, {"end", "i"}, {"restraints", pinned}},
+                              {{"element_id", "left"}, {"end", "j"}, {"restraints", in_plane}},
+                              {{"element_id", "right"}, {"end", "j"}, {"restraints", in_plane}}}}};
+    auto load = [f](const char* on, const json& direction, double at, double kips) {
+        return json{{"kind", "dead"}, {"gravity", direction}, {"element_ids", {on}},
+                    {"point", {{"at_mm", at}, {"p_n", kips * f}}}};
+    };
+    const json down = {0, 0, -1}, sideways = {0, 1, 0};
+    doc["load_cases"] = {load("beam", down, 240.0 * kIn, 60.0), load("right", down, h, 120.0),
+                         load("beam", sideways, 0.0, 6.0)};
+    auto run = [&doc](bool second_order) {
+        const json out = rpc("struct_analyze", {{"doc", doc}, {"load_combo", "DEAD_ONLY"},
+                                                {"second_order", second_order}});
+        json found;
+        for (const json& row : out["results"]) found[row["element_id"].get<std::string>()] = row;
+        return found;
+    };
+    const json first = run(false), second = run(true);
+    auto kip_in = [](const json& row) { return std::abs(row["moment_nmm"].get<double>()) / (kKip * kIn); };
+    auto sway = [](const json& row) { return std::abs(row["deflection_mm"].get<double>()) / kIn; };
+    CHECK(kip_in(first["beam"]) == doctest::Approx(8708.0).epsilon(0.01));
+    CHECK(kip_in(first["right"]) == doctest::Approx(2044.0).epsilon(0.01));
+    CHECK(sway(first["mark"]) == doctest::Approx(4.4).epsilon(0.02));
+    CHECK(kip_in(second["beam"]) == doctest::Approx(9078.0).epsilon(0.03));
+    CHECK(kip_in(second["right"]) == doctest::Approx(2661.0).epsilon(0.03));
+    CHECK(sway(second["mark"]) == doctest::Approx(8.1).epsilon(0.03));
 }
 
 TEST_CASE("torsion and grades without a known yield stress are not passes") {
@@ -711,10 +1007,29 @@ TEST_CASE("board feet + steel weight + fasteners") {
     CHECK(fastener_count(doc) == 8 + 2 * 10 + 6);
 }
 
+TEST_CASE("lumber takeoff in millimetres, by species, and stud walls") {
+    StructureDoc doc;
+    // 2.4 m of 89x89 is a 4x4: 10.5 board feet. 100x100 once became 6561.
+    doc.elements.push_back({"post", "p", "89x89", "cedar", 2400.0, {}});
+    CHECK(board_feet(doc.elements[0]) == doctest::Approx(16.0 * 2400.0 / 304.8 / 12.0).epsilon(1e-4));
+    doc.elements[0].section_name = "100x100";
+    CHECK(board_feet(doc.elements[0]) == doctest::Approx(10.4987).epsilon(1e-4));
+    CHECK(!estimate(doc, RateTable{})["line_items"][0].contains("rate_note"));
+    doc.elements[0].material = "df_no2";
+    json out = estimate(doc, RateTable{});
+    CHECK(out["complete"] == true);
+    CHECK(out["line_items"][0]["unit"] == "BF");
+    CHECK(out["line_items"][0].contains("rate_note"));
+    doc.elements[0].element_type = "stud_wall";
+    out = estimate(doc, RateTable{});
+    CHECK(out["complete"] == false);
+    CHECK(out["unestimated_element_ids"][0] == "p");
+}
+
 TEST_CASE("struct_estimate mixed doc (oracle byte-parity)") {
     const json out = rpc("struct_estimate", {{"doc", load_fixture("mixed.json")}});
     CHECK(out["currency"] == "USD");
-    CHECK(out["rate_table_date"] == "ENR Q4-2025");
+    CHECK(out["rate_table_date"] == "2025, unverified approximate US rates");
     CHECK(out["disclaimer"] == kEstimateDisclaimer);
     REQUIRE(out["line_items"].size() == 4);
 

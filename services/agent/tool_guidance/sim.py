@@ -659,17 +659,18 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "struct_analyze": {
         "prompt_note": (
-            "struct_check already runs this same analysis plus the member screen "
+            "struct_check already runs this same analysis plus the member checks "
             "— use struct_analyze only when you want raw member forces, "
             "no pass/fail."
         ),
     },
     "struct_check": {
         "prompt_note": (
-            "A screen that can fail a member, not a go/no-go check. Report a pass "
+            "Preliminary member check, not sealed engineering. Report a pass "
             "only when passed is true; status not_checked is not a pass, and "
-            "missing_checks says why (every beam in bending and every wood member). "
-            "Self weight is not added. Input is an aicad.structure/1 JSON file on disk."
+            "missing_checks says why. Set self_weight in a dead load case, and "
+            "unbraced_length_mm only where something really braces the beam. "
+            "Input is an aicad.structure/1 JSON file on disk."
         ),
     },
     "struct_estimate": {
