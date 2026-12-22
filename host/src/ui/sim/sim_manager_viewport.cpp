@@ -545,9 +545,6 @@ void SimManager::applyPickIdentity(AppState &st, const std::string &studyId,
       apply(load.faces);
     if (s.type == StudyType::Topology)
       topology::restampPick(s.topo, clean, body, topo);
-    if (!body)
-      st.toast(ui::ToastLevel::Warn, "A face used by " + s.name +
-                                         " no longer exists. Remove it and pick the face again.");
     return;
   }
 }
@@ -561,6 +558,7 @@ void SimManager::syncPickIdentities(AppState &st) {
   if (pickMesh_.lock() != mesh) {
     pickMesh_ = mesh;
     ++pickMeshGen_;
+    pickIds_.clear();
   }
   Study &s = studies_[sel_];
   std::vector<nlohmann::json> pending;
@@ -587,17 +585,35 @@ void SimManager::syncPickIdentities(AppState &st) {
       collect(load.faces);
   }
   for (auto &clean : pending) {
+    const std::string key = clean.dump();
+    const auto [known, first] = pickIds_.try_emplace(key);
+    if (!first) { // a reply still on its way is applied to whatever holds the selector then
+      if (known->second)
+        applyPickIdentity(st, s.id, clean, known->second->first, known->second->second);
+      continue;
+    }
     nlohmann::json params = {{"doc_id", st.docMirror.docId()}, {"selector", clean}, {"max_n", 1}};
     st.rpc.call("doc_face_points", std::move(params),
-                [this, &st, studyId = s.id, clean, gen = pickMeshGen_](const core::RpcResult &r) {
-                  if (gen != pickMeshGen_ || !r.result.is_object())
+                [this, &st, studyId = s.id, name = s.name, clean, key, gen = pickMeshGen_,
+                 lifetime = std::weak_ptr<int>(rpcLifetime_)](const core::RpcResult &r) {
+                  if (lifetime.expired() || gen != pickMeshGen_)
                     return;
+                  const auto settle = [&](uint32_t body, uint32_t topo) {
+                    pickIds_[key] = std::make_pair(body, topo);
+                    applyPickIdentity(st, studyId, clean, body, topo);
+                  };
                   // Only the engine's own refusal means the face is gone.
-                  if (r.result.value("code", std::string()) == "invalid_op")
-                    applyPickIdentity(st, studyId, clean, 0, 0);
-                  else if (r.ok && r.result.contains("pick"))
-                    applyPickIdentity(st, studyId, clean, r.result["pick"].value("body", 0u),
-                                      r.result["pick"].value("topo", 0u));
+                  if (r.result.is_object() && r.result.value("code", std::string()) == "invalid_op") {
+                    settle(0, 0);
+                    st.toast(ui::ToastLevel::Warn,
+                             "A face used by " + name +
+                                 " no longer exists. Remove it and pick the face again.");
+                  } else if (r.ok && r.result.is_object() && r.result.contains("pick")) {
+                    settle(r.result["pick"].value("body", 0u),
+                           r.result["pick"].value("topo", 0u));
+                  } else {
+                    pickIds_.erase(key); // no answer: ask again after the next edit
+                  }
                 },
                 30000);
   }
